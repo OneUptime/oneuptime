@@ -35,14 +35,14 @@ use uuid::Uuid;
 const SLACK_SECRET: &str = "chat-actions-signing-secret";
 const SLACK_TEAM: &str = "T0CHAT";
 const OTHER_SLACK_TEAM: &str = "T0OTHER";
-const TEAMS_TENANT: &str = "tenant-chat-actions";
-const BOT_APP_ID: &str = "00000000-0000-0000-0000-0000000c4a75";
+pub(crate) const TEAMS_TENANT: &str = "tenant-chat-actions";
+pub(crate) const BOT_APP_ID: &str = "00000000-0000-0000-0000-0000000c4a75";
 
 const RESPONDER: &str = "U0RESPONDER";
 const VIEWER: &str = "U0VIEWER";
 const LEFT: &str = "U0LEFT";
 const STRANGER: &str = "U0STRANGER";
-const RESPONDER_TEAMS: &str = "aad-responder";
+pub(crate) const RESPONDER_TEAMS: &str = "aad-responder";
 const VIEWER_TEAMS: &str = "aad-viewer";
 /// The token the bot posts in a Teams conversation with.
 const TEAMS_BOT_TOKEN: &str = "teams-bot-token";
@@ -64,7 +64,7 @@ fn service_of(pool: &PgPool) -> Arc<PgService> {
 }
 
 /// A project with its states, its people and its records.
-struct World {
+pub(crate) struct World {
     pool: PgPool,
     service: Arc<PgService>,
     acknowledged: Uuid,
@@ -284,7 +284,7 @@ async fn incident(
 }
 
 /// The world, on the fresh database `pool` (whose guard the test holds).
-async fn world(pool: PgPool) -> Result<World, Box<dyn std::error::Error>> {
+pub(crate) async fn world(pool: PgPool) -> Result<World, Box<dyn std::error::Error>> {
     let service = service_of(&pool);
     let project = project(&pool, "Payments").await?;
     let (created, acknowledged, _resolved, severity) = states(&pool, project).await?;
@@ -887,13 +887,13 @@ async fn a_menu_offers_choices_only_to_a_connected_member() -> TestResult {
 // Microsoft Teams
 // ----------------------------------------------------------------------------
 
-struct BotKeys {
-    key_pair: RsaKeyPair,
+pub(crate) struct BotKeys {
+    pub(crate) key_pair: RsaKeyPair,
     openid: FakeProvider,
     _jwks: FakeProvider,
 }
 
-async fn bot_keys() -> Result<BotKeys, Box<dyn std::error::Error>> {
+pub(crate) async fn bot_keys() -> Result<BotKeys, Box<dyn std::error::Error>> {
     let private_key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
     let key_pair = RsaKeyPair::from_pkcs8(private_key.as_der()?.as_ref())?;
     let public_key = key_pair.public_key();
@@ -916,7 +916,7 @@ async fn bot_keys() -> Result<BotKeys, Box<dyn std::error::Error>> {
     })
 }
 
-fn bot_token(key_pair: &RsaKeyPair) -> Result<String, Box<dyn std::error::Error>> {
+pub(crate) fn bot_token(key_pair: &RsaKeyPair) -> Result<String, Box<dyn std::error::Error>> {
     let now = Utc::now().timestamp();
     let header = json!({ "alg": "RS256", "kid": "bot-key-1", "typ": "JWT" });
     let claims = json!({
@@ -1048,23 +1048,25 @@ async fn a_teams_button_acts_only_as_a_connected_member_who_may_act() -> TestRes
 /// The router answering Microsoft Teams, with the Bot Framework's connector faked at
 /// `connector`: what the bot posts in a conversation goes there, with [`TEAMS_BOT_TOKEN`].
 fn teams_app(world: &World, keys: &BotKeys) -> Router {
+    router(teams_state(world, keys))
+}
+
+pub(crate) fn teams_state(world: &World, keys: &BotKeys) -> NotificationRouterState {
     let verifier = BotFrameworkTokenVerifier::new(
         MicrosoftTeamsCloud::Commercial,
         BOT_APP_ID,
         Some(format!("{}/openid", keys.openid.base_url)),
     );
-    router(
-        NotificationRouterState {
-            bot_verifier: Some(Arc::new(verifier)),
-            teams_client: Some(Arc::new(MicrosoftTeamsClient::new(
-                MicrosoftTeamsCloud::Commercial,
-                false,
-            ))),
-            teams_bot_token: Some(TEAMS_BOT_TOKEN.to_owned()),
-            ..NotificationRouterState::default()
-        }
-        .with_pg_stores(world.pool.clone(), Arc::clone(&world.service), None),
-    )
+    NotificationRouterState {
+        bot_verifier: Some(Arc::new(verifier)),
+        teams_client: Some(Arc::new(MicrosoftTeamsClient::new(
+            MicrosoftTeamsCloud::Commercial,
+            false,
+        ))),
+        teams_bot_token: Some(TEAMS_BOT_TOKEN.to_owned()),
+        ..NotificationRouterState::default()
+    }
+    .with_pg_stores(world.pool.clone(), Arc::clone(&world.service), None)
 }
 
 /// A press of a card's button as Teams sends an Adaptive Card's `Action.Submit`, recorded from
@@ -1078,9 +1080,22 @@ async fn teams_submit(
     person: &str,
     value: Value,
 ) -> TestResult {
+    let id = Uuid::new_v4().simple().to_string();
+    deliver_teams_submit(app, keys, connector, person, &id, value).await
+}
+
+/// Delivers the press under the message id `id`, which every message has its own of.
+async fn deliver_teams_submit(
+    app: &Router,
+    keys: &BotKeys,
+    connector: &FakeProvider,
+    person: &str,
+    id: &str,
+    value: Value,
+) -> TestResult {
     let activity = json!({
         "type": "message",
-        "id": "1700000000123",
+        "id": id,
         "timestamp": "2026-12-18T04:00:00.000Z",
         "localTimestamp": "2026-12-18T05:00:00.000+01:00",
         "serviceUrl": connector.base_url,
@@ -1372,4 +1387,25 @@ async fn teams_invoke(
     let reply = send(app, request).await?;
     assert_eq!(reply.status, StatusCode::OK);
     Ok(reply.json()?["value"].to_string())
+}
+
+#[tokio::test]
+async fn a_teams_form_delivered_twice_saves_one_note() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = world(pool).await?;
+    let keys = bot_keys().await?;
+    let connector = FakeProvider::start(StatusCode::OK, r#"{"id":"1:reply"}"#).await?;
+    let app = teams_app(&world, &keys);
+    let form = json!({
+        "actionId": "SubmitIncidentNote",
+        "actionValue": world.incident.to_string(),
+        "note": "Rolled back the deploy."
+    });
+    for id in ["1700000000500", "1700000000500", "1700000000501"] {
+        deliver_teams_submit(&app, &keys, &connector, RESPONDER_TEAMS, id, form.clone()).await?;
+        let expected = if id == "1700000000501" { 2 } else { 1 };
+        assert_eq!(notes(&world.pool, world.incident).await?.len(), expected);
+        assert_eq!(teams_replies(&connector)?.len(), expected);
+    }
+    Ok(())
 }

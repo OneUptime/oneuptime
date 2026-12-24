@@ -1,0 +1,111 @@
+//! A provider that got no answer in time, or an error, sends the same webhook again: what a
+//! delivery asks for is done for the first one only.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use ou_cache::{AtomicCacheBackend, CacheBackend};
+use parking_lot::Mutex;
+
+/// The most deliveries one server remembers itself.
+const MOST_REMEMBERED: usize = 10_000;
+
+/// How long Valkey may take to say whether another server took a delivery.
+const VALKEY_ANSWERS_WITHIN: Duration = Duration::from_secs(2);
+
+/// The deliveries this server took, by key, each with when it may be forgotten.
+#[derive(Debug, Default)]
+pub struct SeenDeliveries {
+    taken: Mutex<HashMap<String, Instant>>,
+}
+
+impl SeenDeliveries {
+    /// Whether this is the first delivery under `key`, which it is no more for `kept_for`. The
+    /// servers of one OneUptime tell each other through Valkey; without it, or while it does not
+    /// answer, each goes by what it took itself.
+    pub(super) async fn is_first(
+        &self,
+        cache: Option<&dyn CacheBackend>,
+        key: &str,
+        kept_for: Duration,
+    ) -> bool {
+        let is_first_here = self.take(key, kept_for);
+        let Some(valkey) = cache.and_then(CacheBackend::as_valkey) else {
+            return is_first_here;
+        };
+        // Asked for one taken here too: Valkey may have been away when it was.
+        let asked = valkey.set_if_absent(key, "1".to_owned(), kept_for);
+        let is_first_anywhere = match tokio::time::timeout(VALKEY_ANSWERS_WITHIN, asked).await {
+            Ok(Ok(is_first)) => is_first,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "Valkey could not say whether a webhook came before: another server may have taken it");
+                true
+            }
+            Err(_) => {
+                tracing::warn!("Valkey did not say in time whether a webhook came before: another server may have taken it");
+                true
+            }
+        };
+        is_first_here && is_first_anywhere
+    }
+
+    fn take(&self, key: &str, kept_for: Duration) -> bool {
+        let now = Instant::now();
+        let mut taken = self.taken.lock();
+        if taken
+            .get(key)
+            .is_some_and(|forgotten_at| now < *forgotten_at)
+        {
+            return false;
+        }
+        if taken.len() >= MOST_REMEMBERED {
+            taken.retain(|_, forgotten_at| now < *forgotten_at);
+        }
+        if taken.len() >= MOST_REMEMBERED {
+            // Still full: the older half goes.
+            let mut ends: Vec<Instant> = taken.values().copied().collect();
+            let half = ends.len() / 2;
+            let (_, middle, _) = ends.select_nth_unstable(half);
+            let middle = *middle;
+            taken.retain(|_, forgotten_at| middle < *forgotten_at);
+        }
+        taken.insert(key.to_owned(), now + kept_for);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_delivery_is_taken_once_until_it_is_forgotten() {
+        let seen = SeenDeliveries::default();
+        let minute = Duration::from_secs(60);
+        assert!(seen.is_first(None, "a", minute).await);
+        assert!(!seen.is_first(None, "a", minute).await);
+        assert!(seen.is_first(None, "b", minute).await);
+
+        assert!(seen.is_first(None, "short", Duration::ZERO).await);
+        assert!(seen.is_first(None, "short", minute).await);
+        assert!(!seen.is_first(None, "short", minute).await);
+    }
+
+    #[tokio::test]
+    async fn the_oldest_are_forgotten_when_too_many_came() {
+        let seen = SeenDeliveries::default();
+        let minute = Duration::from_secs(60);
+        for number in 0..MOST_REMEMBERED {
+            assert!(seen.is_first(None, &number.to_string(), minute).await);
+        }
+        assert!(seen.is_first(None, "one more", minute).await);
+        assert!(seen.taken.lock().len() <= MOST_REMEMBERED / 2 + 1);
+        assert!(!seen.is_first(None, "one more", minute).await);
+        assert!(
+            !seen
+                .is_first(None, &(MOST_REMEMBERED - 1).to_string(), minute)
+                .await
+        );
+        assert!(seen.is_first(None, "0", minute).await);
+    }
+}

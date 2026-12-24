@@ -110,6 +110,7 @@ mod teams_cards;
 mod teams_client;
 mod teams_hosts;
 mod teams_installed_teams_and_slack_org_pg;
+mod teams_messages_to_the_bot_pg;
 mod telegram_polling;
 mod telegram_whatsapp_discord;
 mod telegram_whatsapp_goldens;

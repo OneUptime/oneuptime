@@ -1,7 +1,6 @@
 //! Inbound Microsoft Teams Bot Framework activity routing, Adaptive Card submits, feedback, and Teams AI answers.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -14,15 +13,10 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::chat_ai::{
-    build_teams_history, format_teams_answer, parse_teams_thread_root_message_id,
-    remove_teams_mentions, teams_ai_answer_activity, teams_answer_project_cache_key,
-    teams_with_help_pointer, ChatAiOutcome, ChatAiRequest, ChatAiSurface, DEFAULT_PRODUCT_NAME,
-    TEAMS_AI_ACK_TEXT, TEAMS_AI_FAILED_TEXT, TEAMS_ANSWER_PROJECT_TTL_SECS,
-};
+use crate::chat_ai::teams_answer_project_cache_key;
 use crate::chat_members::{
-    assert_may_create, connected_projects, create_as_member, member_for_record,
-    member_in_workspace, read_as_member, ChatRecordKind, ChatRefusal, ChatWorkspace,
+    assert_may_create, connected_projects, create_as_member, member_for_record, read_as_member,
+    ChatRecordKind, ChatRefusal, ChatWorkspace,
 };
 use crate::operator_slack::{
     ai_answer_feedback_text, is_teams_ai_feedback, post_operator_slack, read_teams_ai_feedback,
@@ -35,15 +29,17 @@ use crate::public_note_approval::{
     build_teams_reject_public_note_card, is_public_note_approval_action,
     PUBLIC_NOTE_REJECT_REASON_FIELD,
 };
-use crate::remediation_approval::{
-    build_remediation_approval_card, is_remediation_action, SUBMIT_APPROVE_REMEDIATION,
-};
+use crate::remediation_approval::{build_remediation_approval_card, is_remediation_action};
 use crate::router::{answers, header_str, json_error, NotificationRouterState};
 use crate::teams::{build_adaptive_card_v15, MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use crate::workspace_app_health::MicrosoftTeamsIncomingOutcome;
 use crate::workspace_app_outcomes::{self};
 
 use super::workspace_common::*;
+
+mod messages;
+
+use messages::{take_teams_message, TeamsMessage};
 
 /// What a press of a Microsoft Teams card's button sent: its action, its value, and what the
 /// card's inputs held (Node's `extractActionFromValue`). An `invoke` carries it in
@@ -1377,93 +1373,17 @@ pub(crate) async fn handle_microsoft_bot_messages(
             )
                 .into_response();
         }
-        "message" if teams_press_of(&activity).is_some() => {
-            if conv_type == "channel" {
-                capture_team_from_bot_activity(
-                    &state,
-                    pool,
-                    tenant_id,
-                    &activity,
-                    service_url,
-                    true,
-                )
-                .await;
-            } else if chat_type_from_activity(&activity).is_some() {
-                capture_chat_from_bot_activity(
-                    &state,
-                    pool,
-                    tenant_id,
-                    &activity,
-                    service_url,
-                    true,
-                )
-                .await;
-            }
-            // An Adaptive Card's Action.Submit: a press of the card's button, answered in the
-            // conversation, as Node routed it to the invoke handler.
-            if let Some(press) = teams_press_of(&activity) {
-                let action_id = teams_action_of(press).unwrap_or("");
-                let card =
-                    answer_teams_press(&state, pool, service, workspace, teams_user_id, press)
-                        .await;
-                reply_in_teams(&state, service_url, conversation_id, &card).await;
-                // Remove submitted remediation approval card best-effort so nobody presses it again.
-                if action_id == SUBMIT_APPROVE_REMEDIATION {
-                    if let (Some(reply_to_id), Some(teams)) = (
-                        activity
-                            .get("replyToId")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty()),
-                        state.teams_client.as_deref(),
-                    ) {
-                        if let (Ok(surl), Some(token)) = (
-                            teams.service_url_of(service_url),
-                            teams_reply_token(&state, teams).await,
-                        ) {
-                            let _ = teams
-                                .delete_activity(&surl, conversation_id, reply_to_id, &token)
-                                .await;
-                        }
-                    }
-                }
-            }
-        }
         "message" => {
-            if conv_type == "channel" {
-                capture_team_from_bot_activity(
-                    &state,
-                    pool,
-                    tenant_id,
-                    &activity,
-                    service_url,
-                    true,
-                )
-                .await;
-            } else if chat_type_from_activity(&activity).is_some() {
-                capture_chat_from_bot_activity(
-                    &state,
-                    pool,
-                    tenant_id,
-                    &activity,
-                    service_url,
-                    true,
-                )
-                .await;
-            }
-            answer_teams_message(
-                &state,
-                pool,
-                TeamsMessageEvent {
-                    workspace,
-                    activity: &activity,
-                    service_url,
-                    conversation_id,
-                    conv_type,
-                    teams_user_id,
-                    project_id,
-                },
-            )
-            .await;
+            let message = TeamsMessage {
+                workspace,
+                activity: &activity,
+                service_url,
+                conversation_id,
+                conv_type,
+                teams_user_id,
+                project_id,
+            };
+            take_teams_message(&state, pool, service, &message).await;
         }
         "messageReaction" => {
             // Bot Framework `messageReaction` activities only fire for the bot's own messages
@@ -1570,363 +1490,6 @@ async fn handle_teams_ai_feedback(state: &NotificationRouterState, activity: &Va
         None,
     )
     .await;
-}
-
-/// Acquires a Microsoft Graph access token for reading Teams chat/channel history: first via
-/// the app's client credentials for `tenant_id`, else the project's stored auth token.
-async fn teams_graph_token_for_project(
-    state: &NotificationRouterState,
-    teams: &MicrosoftTeamsClient,
-    project_id: Uuid,
-    tenant_id: &str,
-) -> Option<String> {
-    if let (Some((client_id, client_secret)), false) =
-        (state.teams_app.client(), tenant_id.trim().is_empty())
-    {
-        if let Ok(token) = teams
-            .get_graph_access_token(tenant_id.trim(), client_id, client_secret)
-            .await
-        {
-            return Some(token);
-        }
-    }
-    bot_token_of(state, project_id, "MicrosoftTeams").await
-}
-
-/// Answers a typed Microsoft Teams message (`personal` chat, `groupChat`, or `channel` mention)
-/// with OneUptime AI (`MicrosoftTeams.answerObservabilityQuestion`, `#15091`).
-struct TeamsMessageEvent<'a> {
-    workspace: ChatWorkspace<'a>,
-    activity: &'a Value,
-    service_url: Option<&'a str>,
-    conversation_id: &'a str,
-    conv_type: &'a str,
-    teams_user_id: &'a str,
-    project_id: Option<Uuid>,
-}
-
-async fn answer_teams_message(
-    state: &NotificationRouterState,
-    pool: &PgPool,
-    event: TeamsMessageEvent<'_>,
-) {
-    let TeamsMessageEvent {
-        workspace,
-        activity,
-        service_url,
-        conversation_id,
-        conv_type,
-        teams_user_id,
-        project_id,
-    } = event;
-    let Some(_) = project_id else {
-        return;
-    };
-    let Some(teams) = state.teams_client.as_deref() else {
-        return;
-    };
-    if conversation_id.is_empty() {
-        return;
-    }
-    let Some(bot_token) = teams_reply_token(state, teams).await else {
-        return;
-    };
-    let Ok(resolved_service_url) = teams.service_url_of(service_url) else {
-        return;
-    };
-
-    let raw_text = activity.get("text").and_then(Value::as_str).unwrap_or("");
-    let cleaned = remove_teams_mentions(raw_text).trim().to_owned();
-    if cleaned.is_empty() {
-        return;
-    }
-
-    let lower = cleaned.to_ascii_lowercase();
-    if lower == "help" || lower == "?" || lower == "ask" {
-        let product = state
-            .product_name
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(DEFAULT_PRODUCT_NAME);
-        let help = format!(
-            "Ask {product} AI any question about your incidents, alerts, monitors, logs, traces, or metrics — for example: \"which monitors are down right now?\""
-        );
-        let _ = teams
-            .send_text(&resolved_service_url, conversation_id, &bot_token, &help)
-            .await;
-        return;
-    }
-
-    let question = if lower.starts_with("ask ") {
-        cleaned[4..].trim().to_owned()
-    } else {
-        cleaned
-    };
-    if question.is_empty() {
-        return;
-    }
-
-    let member = match member_in_workspace(
-        pool,
-        state.auth_resolver.as_deref(),
-        workspace,
-        teams_user_id,
-    )
-    .await
-    {
-        Ok(member) => member,
-        Err(refusal) => {
-            let _ = teams
-                .send_proactive_card(
-                    service_url,
-                    conversation_id,
-                    &bot_token,
-                    DEFAULT_PRODUCT_NAME,
-                    &refusal.text(workspace),
-                    &[],
-                )
-                .await;
-            return;
-        }
-    };
-
-    let Some(chat_ai) = state.chat_ai.as_deref() else {
-        let _ = teams
-            .send_proactive_card(
-                service_url,
-                conversation_id,
-                &bot_token,
-                DEFAULT_PRODUCT_NAME,
-                CHAT_AI_NOT_AVAILABLE,
-                &[],
-            )
-            .await;
-        return;
-    };
-
-    // Pre-checks before typing/placeholder so intentional refusals never leave a stale indicator.
-    if let Some(refusal) = chat_ai.check_before_answering(member.project_id).await {
-        let _ = teams
-            .send_text(
-                &resolved_service_url,
-                conversation_id,
-                &bot_token,
-                &teams_with_help_pointer(&refusal),
-            )
-            .await;
-        return;
-    }
-
-    let is_channel = conv_type == "channel";
-    let is_personal = conv_type == "personal";
-
-    // Personal/groupChat: typing indicator (vanishes on answer). Channel: "Looking into it…"
-    // placeholder replaced in place when the answer arrives.
-    let placeholder_id = if is_channel {
-        teams
-            .send_text(
-                &resolved_service_url,
-                conversation_id,
-                &bot_token,
-                TEAMS_AI_ACK_TEXT,
-            )
-            .await
-            .ok()
-            .filter(|id| !id.is_empty())
-    } else {
-        let _ = teams
-            .send_typing(&resolved_service_url, conversation_id, &bot_token)
-            .await;
-        None
-    };
-
-    // Gather prior conversation turns best-effort via Microsoft Graph.
-    let history = gather_teams_history(
-        state,
-        teams,
-        activity,
-        member.project_id,
-        workspace.id(),
-        conversation_id,
-        conv_type,
-    )
-    .await;
-
-    let teams_channel_id = activity
-        .pointer("/channelData/channel/id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned);
-    let bot_name = activity
-        .pointer("/recipient/name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned);
-    let product_name = state
-        .product_name
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(DEFAULT_PRODUCT_NAME);
-
-    let (reply_activity, is_ai_answer) = match chat_ai
-        .answer_question(ChatAiRequest {
-            project_id: member.project_id,
-            user_id: member.user_id,
-            props: member.props,
-            question,
-            history,
-            surface: ChatAiSurface::MicrosoftTeams { bot_name },
-            channel_id: teams_channel_id,
-        })
-        .await
-    {
-        ChatAiOutcome::Answered(answer) => {
-            let text = format_teams_answer(&answer, product_name, None, is_personal);
-            (teams_ai_answer_activity(&text), true)
-        }
-        ChatAiOutcome::Refused(refusal) => (
-            json!({
-                "type": "message",
-                "text": teams_with_help_pointer(&refusal),
-                "textFormat": "markdown",
-            }),
-            false,
-        ),
-        ChatAiOutcome::Failed => (
-            json!({
-                "type": "message",
-                "text": TEAMS_AI_FAILED_TEXT,
-                "textFormat": "markdown",
-            }),
-            false,
-        ),
-    };
-
-    // Replace channel placeholder in place when present; fall back to sending a new activity.
-    let answer_id = if let Some(pid) = placeholder_id {
-        match teams
-            .update_activity(
-                &resolved_service_url,
-                conversation_id,
-                &pid,
-                &bot_token,
-                &reply_activity,
-            )
-            .await
-        {
-            Ok(()) => Some(pid),
-            Err(err) => {
-                tracing::debug!(
-                    error = %err,
-                    "Microsoft Teams did not replace the placeholder; sending a new reply instead."
-                );
-                teams
-                    .send_activity(
-                        &resolved_service_url,
-                        conversation_id,
-                        &bot_token,
-                        &reply_activity,
-                    )
-                    .await
-                    .ok()
-            }
-        }
-    } else {
-        teams
-            .send_activity(
-                &resolved_service_url,
-                conversation_id,
-                &bot_token,
-                &reply_activity,
-            )
-            .await
-            .ok()
-    };
-
-    if is_ai_answer {
-        if let (Some(cache), Some(msg_id)) = (
-            state.cache.as_deref(),
-            answer_id.as_deref().filter(|id| !id.is_empty()),
-        ) {
-            if let Some(key) =
-                teams_answer_project_cache_key(workspace.id(), conversation_id, msg_id)
-            {
-                let _ = cache
-                    .set(
-                        &key,
-                        member.project_id.to_string(),
-                        Duration::from_secs(TEAMS_ANSWER_PROJECT_TTL_SECS),
-                    )
-                    .await;
-            }
-        }
-    }
-}
-
-/// Fetches prior Microsoft Teams conversation turns via Microsoft Graph, degrading cleanly to
-/// an empty list on any missing ID or Graph failure.
-async fn gather_teams_history(
-    state: &NotificationRouterState,
-    teams: &MicrosoftTeamsClient,
-    activity: &Value,
-    project_id: Uuid,
-    tenant_id: &str,
-    conversation_id: &str,
-    conv_type: &str,
-) -> Vec<crate::chat_ai::ChatAiTurn> {
-    let Some(graph_token) =
-        teams_graph_token_for_project(state, teams, project_id, tenant_id).await
-    else {
-        return Vec::new();
-    };
-    let current_message_id = activity.get("id").and_then(Value::as_str).unwrap_or("");
-    let bot_id = activity
-        .pointer("/recipient/id")
-        .and_then(Value::as_str)
-        .or_else(|| state.teams_app.client().map(|(id, _)| id))
-        .unwrap_or("");
-
-    let raw_messages = if conv_type == "personal" {
-        match teams
-            .chat_messages_raw(&graph_token, conversation_id, 20)
-            .await
-        {
-            Ok(msgs) => msgs,
-            Err(err) => {
-                tracing::debug!(error = %err, "Failed to fetch Teams 1:1 chat history; proceeding statelessly.");
-                return Vec::new();
-            }
-        }
-    } else {
-        let team_id = activity
-            .pointer("/channelData/team/id")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let channel_id = activity
-            .pointer("/channelData/channel/id")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let Some(root_id) = parse_teams_thread_root_message_id(conversation_id) else {
-            return Vec::new();
-        };
-        if team_id.is_empty() || channel_id.is_empty() {
-            return Vec::new();
-        }
-        match teams
-            .channel_thread_messages_raw(&graph_token, team_id, channel_id, root_id, 20)
-            .await
-        {
-            Ok(msgs) => msgs,
-            Err(err) => {
-                tracing::debug!(error = %err, "Failed to fetch Teams channel thread history; proceeding statelessly.");
-                return Vec::new();
-            }
-        }
-    };
-
-    build_teams_history(&raw_messages, bot_id, current_message_id)
 }
 
 #[cfg(test)]
