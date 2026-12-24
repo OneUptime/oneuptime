@@ -24,7 +24,7 @@
 # cost.engine.url set to a URL or auto and the cost agent running, the
 # collector's cost-engine job asks the agent instead (Prometheus http_sd, at
 # the agent's /scrape-targets): the agent reads that engine and finds where
-# its price series are (agents/KubernetesCostAgent/EngineMetrics.ts). The
+# its price series are (ou-agent, k8s_cost/price_metrics.rs). The
 # bundled engine, an explicit cost.metrics.endpoint, and an engine URL while
 # the agent is off are scraped as written, as before.
 #
