@@ -42,6 +42,7 @@ use crate::js::ast::{
 };
 use crate::js::axios;
 use crate::js::builtins;
+use crate::js::clock;
 use crate::js::date;
 use crate::js::heap::{
     self, bump_nesting_epoch, AccessorPair, ArrayBufferCell, Charged, Footprint, JsArrayData,

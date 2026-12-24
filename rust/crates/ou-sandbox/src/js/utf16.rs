@@ -93,61 +93,58 @@ pub fn utf16_slice(s: &str, start: usize, end: usize) -> String {
         .collect()
 }
 
-/// `String.prototype.indexOf` using UTF-16 code-unit positions.
-pub fn utf16_index_of(haystack: &str, needle: &str, from_unit: usize) -> Option<usize> {
-    let hay: Vec<u16> = haystack.encode_utf16().collect();
-    let ned: Vec<u16> = needle.encode_utf16().collect();
-    let start = from_unit.min(hay.len());
-    if ned.is_empty() {
-        return Some(start);
+/// Where the first character that starts at `unit_index` or later is, in bytes and in UTF-16 code
+/// units.
+fn first_character_from(s: &str, unit_index: usize) -> (usize, usize) {
+    let mut units = 0;
+    for (byte_idx, ch) in s.char_indices() {
+        if units >= unit_index {
+            return (byte_idx, units);
+        }
+        units += ch.len_utf16();
     }
-    if ned.len() > hay.len().saturating_sub(start) {
-        return None;
-    }
-    hay[start..]
-        .windows(ned.len())
-        .position(|w| w == ned.as_slice())
-        .map(|pos| start + pos)
+    (s.len(), units)
 }
 
-/// `String.prototype.lastIndexOf` using UTF-16 code-unit positions.
+/// `String.prototype.indexOf` using UTF-16 code-unit positions, in time that grows with both texts.
+pub fn utf16_index_of(haystack: &str, needle: &str, from_unit: usize) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(from_unit.min(utf16_len(haystack)));
+    }
+    let (from, units) = first_character_from(haystack, from_unit);
+    let found = haystack[from..].find(needle)?;
+    Some(units + utf16_len(&haystack[from..from + found]))
+}
+
+/// `String.prototype.lastIndexOf` using UTF-16 code-unit positions, in time that grows with both
+/// texts.
 pub fn utf16_last_index_of(
     haystack: &str,
     needle: &str,
     from_unit: Option<usize>,
 ) -> Option<usize> {
-    let hay: Vec<u16> = haystack.encode_utf16().collect();
-    let ned: Vec<u16> = needle.encode_utf16().collect();
-    let max_pos = from_unit.map_or(hay.len(), |f| f.min(hay.len()));
-    if ned.is_empty() {
-        return Some(max_pos);
+    if needle.is_empty() {
+        let units = utf16_len(haystack);
+        return Some(from_unit.map_or(units, |from| from.min(units)));
     }
-    if ned.len() > hay.len() {
-        return None;
-    }
-    let search_end = max_pos.min(hay.len() - ned.len());
-    (0..=search_end)
-        .rev()
-        .find(|&pos| hay[pos..pos + ned.len()] == ned[..])
+    // It starts there at the latest, and ends so much later.
+    let last = from_unit.map_or(haystack.len(), |from| utf16_to_byte_floor(haystack, from));
+    let end = haystack.floor_char_boundary(last.saturating_add(needle.len()));
+    let found = haystack[..end].rfind(needle)?;
+    Some(utf16_len(&haystack[..found]))
 }
 
 /// `String.prototype.startsWith` using UTF-16 code-unit positions.
 pub fn utf16_starts_with(haystack: &str, needle: &str, from_unit: usize) -> bool {
-    let hay: Vec<u16> = haystack.encode_utf16().collect();
-    let ned: Vec<u16> = needle.encode_utf16().collect();
-    let start = from_unit.min(hay.len());
-    hay.get(start..start.saturating_add(ned.len())) == Some(ned.as_slice())
+    let (from, units) = first_character_from(haystack, from_unit);
+    // No text begins between the two units of one character.
+    needle.is_empty() || (units == from_unit && haystack[from..].starts_with(needle))
 }
 
 /// `String.prototype.endsWith` using UTF-16 code-unit end position.
 pub fn utf16_ends_with(haystack: &str, needle: &str, end_unit: usize) -> bool {
-    let hay: Vec<u16> = haystack.encode_utf16().collect();
-    let ned: Vec<u16> = needle.encode_utf16().collect();
-    let end = end_unit.min(hay.len());
-    if ned.len() > end {
-        return false;
-    }
-    &hay[end - ned.len()..end] == ned.as_slice()
+    let (end, units) = first_character_from(haystack, end_unit);
+    needle.is_empty() || (units <= end_unit && haystack[..end].ends_with(needle))
 }
 
 /// The UTF-16 code units of `s`, each as a text.

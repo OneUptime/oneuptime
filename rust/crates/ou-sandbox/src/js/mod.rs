@@ -3,6 +3,7 @@
 pub mod ast;
 pub mod axios;
 pub mod builtins;
+mod clock;
 pub mod date;
 pub mod eval;
 pub mod heap;
@@ -15,6 +16,8 @@ pub mod regexp_backtrack;
 mod regexp_case;
 mod regexp_class;
 mod regexp_linear;
+mod regexp_visits;
+mod regexp_walk;
 pub mod source;
 pub mod utf16;
 pub mod value;
@@ -141,6 +144,7 @@ async fn run_script(
     host: Arc<HostRuntime>,
 ) -> Result<Option<js_json::JsValue>, SandboxError> {
     let _tracking = heap::track_on_this_thread(Arc::clone(&host.memory));
+    let _clock = clock::keep_on_this_thread(Arc::clone(&host));
     let code = parse_program(code)?;
     let evaluator = Evaluator::new(Arc::clone(&host));
     let root_env = evaluator.create_root_env(args)?;
@@ -151,8 +155,7 @@ async fn run_script(
 
     let outcome = match res {
         Ok(Ok(js_val)) => match host
-            .memory
-            .check()
+            .check_budget(0)
             .and_then(|()| js_val.to_json(&host.memory))
         {
             Ok(json_opt) => Ok(json_opt),
@@ -167,7 +170,8 @@ async fn run_script(
             }
             Err(err) => Err(evaluator.report_error(err)),
         },
-        Ok(Err(err)) => Err(err),
+        // What it threw can be made of a text that was cut short.
+        Ok(Err(err)) => Err(host.cut_short().unwrap_or(err)),
         Err(_) => Err(host.overall_timeout()),
     };
     evaluator.end();

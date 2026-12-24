@@ -59,9 +59,6 @@ impl Evaluator {
         } else {
             (args.first().map(JsValue::to_js_string), None, args.get(1))
         };
-        // An address made of an array's text the run had no room for is no
-        // address to send to.
-        self.host.memory.check()?;
         let merged_config = axios::merge_config(defaults, given_config);
         let raw_config_val = merged_config.as_ref();
 
@@ -163,6 +160,9 @@ impl Evaluator {
             ));
         }
 
+        // A text the run had no room or no time for is only part of one, and
+        // nothing to send.
+        self.host.check_budget(0)?;
         let sent_bytes = final_url.len() + body_bytes.as_ref().map_or(0, Vec::len);
         self.host.memory.send_or_read(sent_bytes)?;
 
@@ -454,10 +454,7 @@ impl Evaluator {
         out: &mut String,
         value: &JsValue,
     ) -> Result<(), SandboxError> {
-        let memory = &self.host.memory;
-        value
-            .write_js_string(out, memory.room())
-            .map_err(|needed| memory.out_of_room(needed))
+        value.write_js_string(out, self.host.memory.room())
     }
 
     pub(super) fn ensure_room_for_strings(
