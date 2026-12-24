@@ -36,6 +36,7 @@ use ou_ingest::session_replay::{
     self, SessionReplayChunkStorage, SessionReplaySettings, SessionReplayState,
     SESSION_REPLAY_CONFIG_VARY,
 };
+use ou_telemetry::decode_budget;
 use ou_telemetry::ttl_cache::SystemClock;
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Map, Value};
@@ -1474,6 +1475,32 @@ async fn a_chunk_is_taken_though_its_application_cannot_be_marked_alive() -> Tes
         "Could not refresh RUM application liveness from session replay: the database is gone",
     )
     .await
+}
+
+/// A chunk shares the memory for the requests that are read at the same time.
+#[tokio::test]
+async fn a_chunk_waits_until_others_leave_room_for_it() -> TestResult {
+    let Some(replay) = build(Backend::Memory, Options::default()).await? else {
+        return Ok(());
+    };
+    replay.put_app("shop", &json!({}), 42).await?;
+    let budget = decode_budget::global();
+    let others = budget.acquire(budget.max_bytes(), None).await?;
+    let headers = for_app("shop");
+    let request = post(
+        CHUNK,
+        &borrowed(&headers),
+        chunk("shop", "s1", 0, json!({})),
+    )?;
+    let answering = send(&replay.app, request);
+    tokio::pin!(answering);
+    let answered = tokio::time::timeout(Duration::from_millis(200), &mut answering).await;
+    assert!(answered.is_err(), "it did not wait");
+    assert_eq!(budget.waiting_count(), 1);
+    drop(others);
+    assert_eq!(answering.await?.status, StatusCode::ACCEPTED);
+    assert_eq!(budget.in_flight_bytes(), 0);
+    Ok(())
 }
 
 #[tokio::test]

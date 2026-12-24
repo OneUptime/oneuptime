@@ -1,13 +1,13 @@
 //! The body of an OTLP request on its way to the decoder, held to the decode budget.
 //!
 //! What a body takes is counted before it is decoded, and a request that does not fit beside the
-//! others waits with nothing but its packed body in hand: many small requests that unpack to much
-//! never hold more than the budget at once.
+//! others waits. Only a few wait unpacked, the others as they were sent: many small requests that
+//! unpack to much never hold much more than the budget at once.
 
 use crate::auth::BudgetSignal;
 use crate::decode_budget::{
-    estimate_initial_decode_bytes, DecodeByteLease, TelemetryDecodeBudgetTimeoutError,
-    TelemetryDecodeByteBudget, DEFAULT_DECODE_BUDGET_TIMEOUT,
+    DecodeByteLease, TelemetryDecodeBudgetTimeoutError, TelemetryDecodeByteBudget,
+    DEFAULT_DECODE_BUDGET_TIMEOUT,
 };
 use crate::decompress::{
     decompress_payload_with_limit, ContentEncoding, DecompressError, MAX_ZSTD_WINDOW_BYTES,
@@ -16,11 +16,6 @@ use crate::otlp_codec::decoded_bytes;
 use crate::otlp_http::IngestProcessError;
 use crate::unpacked::Unpacked;
 use std::borrow::Cow;
-
-/// How far a packed body is unpacked at first at least: most come to less.
-const FIRST_UNPACKED_BYTES: usize = 1024 * 1024;
-/// How many times further it is unpacked where it comes to more.
-const UNPACKED_FURTHER: usize = 8;
 
 /// A request's body, unpacked, and the lease on what it takes until its records are stored.
 #[derive(Debug)]
@@ -40,7 +35,7 @@ pub(crate) enum BodyRefusal {
     Records(IngestProcessError),
 }
 
-/// Unpacks `body` no further than `budget` has room for, until it and its records have theirs.
+/// Unpacks `body` and waits until `budget` has room for it and its records.
 pub(crate) async fn unpack_within_budget<'a>(
     budget: &TelemetryDecodeByteBudget,
     signal: BudgetSignal,
@@ -49,39 +44,29 @@ pub(crate) async fn unpack_within_budget<'a>(
     encoding: ContentEncoding,
     max_unpacked_bytes: usize,
 ) -> Result<UnpackedBody<'a>, BodyRefusal> {
-    let room = |bytes| budget.acquire(bytes, Some(DEFAULT_DECODE_BUDGET_TIMEOUT));
-    if encoding == ContentEncoding::Identity {
-        let taken = taken_bytes(signal, is_protobuf, body)?;
-        return Ok(UnpackedBody {
-            bytes: Cow::Borrowed(body),
-            lease: room(taken).await.map_err(BodyRefusal::NoRoom)?,
-        });
-    }
-    let mut reserved =
-        estimate_initial_decode_bytes(body.len(), true, is_protobuf, max_unpacked_bytes)
-            .max(FIRST_UNPACKED_BYTES);
-    loop {
-        let mut lease = room(reserved).await.map_err(BodyRefusal::NoRoom)?;
-        let limit = reserved.min(max_unpacked_bytes);
-        let bytes =
-            match decompress_payload_with_limit(body, encoding, limit, MAX_ZSTD_WINDOW_BYTES) {
-                Err(DecompressError::DecompressedTooLarge { .. }) if limit < max_unpacked_bytes => {
-                    reserved = limit
-                        .saturating_mul(UNPACKED_FURTHER)
-                        .min(max_unpacked_bytes);
-                    continue;
-                }
-                unpacked => unpacked.map_err(BodyRefusal::Packing)?,
-            };
-        let taken = taken_bytes(signal, is_protobuf, &bytes)?;
-        if lease.adjust(taken) {
-            return Ok(UnpackedBody {
-                bytes: Cow::Owned(bytes),
-                lease,
-            });
-        }
-        reserved = taken;
-    }
+    let is_packed = encoding != ContentEncoding::Identity;
+    let place = if is_packed {
+        let place = budget.place_to_unpack().await;
+        Some(place.map_err(BodyRefusal::NoRoom)?)
+    } else {
+        None
+    };
+    let bytes = if is_packed {
+        let unpacked = decompress_payload_with_limit(
+            body,
+            encoding,
+            max_unpacked_bytes,
+            MAX_ZSTD_WINDOW_BYTES,
+        );
+        Cow::Owned(unpacked.map_err(BodyRefusal::Packing)?)
+    } else {
+        Cow::Borrowed(body)
+    };
+    let taken = taken_bytes(signal, is_protobuf, &bytes)?;
+    let room = budget.acquire(taken, Some(DEFAULT_DECODE_BUDGET_TIMEOUT));
+    let lease = room.await.map_err(BodyRefusal::NoRoom)?;
+    drop(place);
+    Ok(UnpackedBody { bytes, lease })
 }
 
 /// What an unpacked body and the records in it take, unless that is more than a request may.
@@ -172,7 +157,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_request_waits_for_its_room_with_its_packed_body_alone(
+    async fn a_request_waits_until_there_is_room_for_its_records(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let budget = TelemetryDecodeByteBudget::new(100 * 1024 * 1024);
         let before_it = budget

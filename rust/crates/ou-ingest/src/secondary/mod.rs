@@ -47,12 +47,11 @@ pub(super) use crate::otlp_bridge::{
     OverBudget,
 };
 pub(super) use crate::secondary_decoders::{
-    build_kubernetes_cost_rows_and_metrics, cloudwatch_log_event_to_otlp,
-    decode_pyroscope_payload_to_otlp_bounded, decompress_pyroscope_if_needed,
-    kubernetes_cost_retention, mqtt_payload_to_otlp_metrics, resolve_kubernetes_cluster_id,
-    wrap_scope_logs, PyroscopeDecodeError, PyroscopeDecodeInput,
-    MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES, MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES,
-    PYROSCOPE_TOO_LARGE_MESSAGE,
+    build_kubernetes_cost_rows_and_metrics, cloudwatch_log_event_to_otlp, decode_pyroscope_profile,
+    decompress_pyroscope_if_needed, kubernetes_cost_retention, mqtt_payload_to_otlp_metrics,
+    resolve_kubernetes_cluster_id, unpack_pyroscope_upload, wrap_scope_logs, PyroscopeDecodeError,
+    PyroscopeDecodeInput, MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
+    MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES, PYROSCOPE_TOO_LARGE_MESSAGE,
 };
 pub(super) use crate::secondary_stores::{
     DedupClaimOutcome, DedupNamespace, DATA_PIPELINE_METRICS,
@@ -61,12 +60,12 @@ pub(super) use crate::telemetry_writer::{
     telemetry_wal_handoff, telemetry_writer_insert, telemetry_writer_shed_rate,
 };
 pub(super) use crate::wire::{
-    capture_request_id, decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded,
-    header_str, is_gzip_magic, json_error, json_refusal, json_refusal_with_retry_after,
-    log_requests_too_large, map_wire_codec_error, parse_multipart_form, read_body_within,
-    unexplained_refusal_response, verify_hmac_sha1_hex, verify_hmac_sha256_hex, write_ch_rows,
-    write_rows_http, BodyReadRefusal, ProtoReader, WireCodecError,
-    UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    capture_request_id, decode_http_body, extract_bearer_token, gunzip_bounded, header_str,
+    hold_share, is_gzip_magic, json_error, json_refusal, json_refusal_with_retry_after,
+    log_requests_too_large, map_wire_codec_error, parse_multipart_form, read_body_http,
+    read_body_within, unexplained_refusal_response, unpack_in_room, verify_hmac_sha1_hex,
+    verify_hmac_sha256_hex, wait_for_room, write_ch_rows, write_rows_http, BodyReadRefusal,
+    ProtoReader, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 pub(super) use axum::body::{Body, Bytes};
 pub(super) use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -445,6 +444,7 @@ pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> 
             key_store,
             stamp_key_use,
         ))
+        .layer(axum::middleware::from_fn(hold_share))
         .layer(axum::middleware::from_fn(log_requests_too_large))
         .layer(axum::middleware::from_fn(capture_request_id))
         .layer(axum::middleware::from_fn_with_state(

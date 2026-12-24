@@ -5,7 +5,7 @@ use crate::auth::CloudStreamConnection;
 use crate::cloud_logging::{read_message, PushedMessage};
 use crate::wire::{note_project, read_json};
 use ou_telemetry::aws_stream_stack::AwsStreamStack;
-use ou_telemetry::unpacked::{texts_bytes, Unpacked};
+use ou_telemetry::unpacked::{texts_bytes, Unpacked, UnpackedTooLarge};
 
 // ============================================================================
 // 4. Cloud Streams (AWS Firehose, GCP Pub/Sub, Azure Event Hubs, Vercel)
@@ -225,11 +225,11 @@ pub(super) async fn handle_firehose(
         };
     note_project(&conn.project_id);
 
-    let envelope =
-        match decode_firehose_envelope(&state, &conn, &headers, body, &hdr_request_id).await {
-            Ok(env) => env,
-            Err(resp) => return resp,
-        };
+    let delivery = read_firehose_delivery(&state, &conn, &headers, body, &hdr_request_id).await;
+    let UnpackedDelivery { envelope, records } = match delivery {
+        Ok(delivery) => delivery,
+        Err(resp) => return resp,
+    };
 
     let request_id = if !envelope.request_id.trim().is_empty() {
         envelope.request_id.clone()
@@ -264,7 +264,7 @@ pub(super) async fn handle_firehose(
 
     let batch = match decode_firehose_records(
         &delivery,
-        &envelope,
+        records,
         is_metrics,
         &arn_account_id,
         &arn_region,
@@ -447,13 +447,81 @@ async fn authorize_firehose_delivery(
     Ok((conn, service_name))
 }
 
-async fn decode_firehose_envelope(
+/// A delivery as it is read.
+struct UnpackedDelivery {
+    envelope: FirehoseEnvelope,
+    /// The bytes of its records.
+    records: Vec<Vec<u8>>,
+}
+
+/// Why a delivery is not read: the status it is answered with, what its connection is noted to
+/// have done, and the words for both.
+struct UnreadableDelivery(StatusCode, CloudStreamRefusalReason, String);
+
+impl UnreadableDelivery {
+    fn too_large(message: &str) -> Self {
+        let reason = CloudStreamRefusalReason::TooLarge;
+        Self(StatusCode::PAYLOAD_TOO_LARGE, reason, message.to_string())
+    }
+
+    fn malformed(message: impl Into<String>) -> Self {
+        let reason = CloudStreamRefusalReason::Malformed;
+        Self(StatusCode::BAD_REQUEST, reason, message.into())
+    }
+}
+
+/// Unpacks a delivery and its records, and says to how many bytes.
+fn unpack_firehose_delivery(
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<(UnpackedDelivery, usize), UnreadableDelivery> {
+    let (max_wire, max_decoded) = (FIREHOSE_MAX_WIRE_BYTES, FIREHOSE_MAX_DECODED_BYTES);
+    let json =
+        decode_http_body(headers, body, max_wire, max_decoded, false).map_err(|err| match err {
+            WireCodecError::TooLarge { .. } => {
+                UnreadableDelivery::too_large(FIREHOSE_TOO_LARGE_MESSAGE)
+            }
+            err => UnreadableDelivery::malformed(err.to_string()),
+        })?;
+    let mut envelope: FirehoseEnvelope = js_json::from_slice(&json)
+        .map_err(|_| UnreadableDelivery::malformed("Invalid Firehose JSON envelope."))?;
+    let mut records = Vec::with_capacity(envelope.records.len());
+    let mut unpacked_bytes = 0;
+    for record in std::mem::take(&mut envelope.records) {
+        let sent = BASE64_STD
+            .decode(record.data.trim())
+            .map_err(|_| UnreadableDelivery::malformed("Invalid base64 record payload."))?;
+        let bytes = if is_gzip_magic(&sent) {
+            gunzip_bounded(&sent, FIREHOSE_MAX_RECORD_BYTES)
+        } else if sent.len() > FIREHOSE_MAX_RECORD_BYTES {
+            let max_bytes = FIREHOSE_MAX_RECORD_BYTES;
+            Err(WireCodecError::TooLarge { max_bytes })
+        } else {
+            Ok(sent)
+        };
+        let bytes = bytes.map_err(|err| match err {
+            WireCodecError::TooLarge { .. } => {
+                UnreadableDelivery::too_large("Firehose record exceeds 8 MiB decoded limit.")
+            }
+            _ => UnreadableDelivery::malformed("Corrupt gzip record payload."),
+        })?;
+        unpacked_bytes += bytes.len();
+        if unpacked_bytes > max_decoded {
+            let message = "Firehose batch exceeds 32 MiB total decoded limit.";
+            return Err(UnreadableDelivery::too_large(message));
+        }
+        records.push(bytes);
+    }
+    Ok((UnpackedDelivery { envelope, records }, unpacked_bytes))
+}
+
+async fn read_firehose_delivery(
     state: &TelemetryState,
     conn: &CloudStreamConnection,
     headers: &HeaderMap,
     body: Body,
     hdr_request_id: &str,
-) -> Result<FirehoseEnvelope, Response> {
+) -> Result<UnpackedDelivery, Response> {
     // 7. Its body, as sent (`readCloudStreamBody`): at most 4 MiB, a declared length past it
     // refused before a byte is read, and a body that grows past it at the chunk that does.
     let body = match read_body_within(headers, body, FIREHOSE_MAX_WIRE_BYTES).await {
@@ -477,47 +545,31 @@ async fn decode_firehose_envelope(
             ));
         }
     };
-    let decoded_wire = match decode_http_body(
-        headers,
-        &body,
-        FIREHOSE_MAX_WIRE_BYTES,
-        FIREHOSE_MAX_DECODED_BYTES,
-        false,
-    ) {
-        Ok(b) => b,
-        Err(WireCodecError::TooLarge { .. }) => {
+    let unpacking = async { unpack_firehose_delivery(headers, &body) };
+    match unpack_in_room(unpacking).await {
+        Ok(Ok(delivery)) => Ok(delivery),
+        Ok(Err(UnreadableDelivery(status, reason, message))) => {
             state
                 .key_store
-                .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
-            return Err(firehose_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                hdr_request_id,
-                Some(FIREHOSE_TOO_LARGE_MESSAGE),
-            ));
+                .note_cloud_stream_refusal(&conn.connection_id, reason);
+            Err(firehose_response(status, hdr_request_id, Some(&message)))
         }
-        Err(err) => {
-            state.key_store.note_cloud_stream_refusal(
-                &conn.connection_id,
-                CloudStreamRefusalReason::Malformed,
-            );
-            return Err(firehose_response(
-                StatusCode::BAD_REQUEST,
-                hdr_request_id,
-                Some(&err.to_string()),
-            ));
-        }
-    };
+        Err(no_room) => Err(firehose_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            hdr_request_id,
+            Some(&no_room.to_string()),
+        )),
+    }
+}
 
-    js_json::from_slice(&decoded_wire).map_err(|_| {
+/// Notes that a stream sent more at once than is accepted. One that there was only no room for
+/// just now did nothing wrong.
+fn note_too_large(state: &TelemetryState, conn: &CloudStreamConnection, refusal: UnpackedTooLarge) {
+    if matches!(refusal, UnpackedTooLarge::Always { .. }) {
         state
             .key_store
-            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::Malformed);
-        firehose_response(
-            StatusCode::BAD_REQUEST,
-            hdr_request_id,
-            Some("Invalid Firehose JSON envelope."),
-        )
-    })
+            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
+    }
 }
 
 struct FirehoseDeliveryContext<'a> {
@@ -529,39 +581,32 @@ struct FirehoseDeliveryContext<'a> {
 }
 
 impl FirehoseDeliveryContext<'_> {
-    /// Refuses the delivery for its size.
-    async fn too_large(&self, message: &str) -> Response {
+    /// Refuses the delivery for what its records come to.
+    async fn too_large(&self, refusal: UnpackedTooLarge) -> Response {
         self.state
             .release_dedup(DedupNamespace::Firehose, self.dedup_key)
             .await;
-        self.state.key_store.note_cloud_stream_refusal(
-            &self.conn.connection_id,
-            CloudStreamRefusalReason::TooLarge,
-        );
+        note_too_large(self.state, self.conn, refusal);
         firehose_response(
             StatusCode::PAYLOAD_TOO_LARGE,
             self.request_id,
-            Some(message),
+            Some(&refusal.to_string()),
         )
     }
 }
 
 async fn decode_firehose_records(
     ctx: &FirehoseDeliveryContext<'_>,
-    envelope: &FirehoseEnvelope,
+    records: Vec<Vec<u8>>,
     is_metrics: bool,
     arn_account_id: &str,
     arn_region: &str,
     now_ns: u64,
 ) -> Result<DecodedFirehoseBatch, Response> {
     let FirehoseDeliveryContext {
-        state,
-        conn,
-        service_name,
-        request_id,
-        dedup_key,
+        conn, service_name, ..
     } = *ctx;
-    let mut total_decoded: usize = 0;
+    let total_decoded = records.iter().map(Vec::len).sum();
     let mut raw_metric_resources: Vec<ResourceMetrics> = Vec::new();
     let mut log_records: Vec<OtlpLogRecord> = Vec::new();
     let mut log_sightings: HashMap<String, FirehoseLogSightingAccum> = HashMap::new();
@@ -569,57 +614,7 @@ async fn decode_firehose_records(
     let mut unpacked = Unpacked::default();
     let mut frames = Unpacked::decoded();
 
-    for rec in &envelope.records {
-        let Ok(raw_rec) = BASE64_STD.decode(rec.data.trim()) else {
-            state
-                .release_dedup(DedupNamespace::Firehose, dedup_key)
-                .await;
-            state.key_store.note_cloud_stream_refusal(
-                &conn.connection_id,
-                CloudStreamRefusalReason::Malformed,
-            );
-            return Err(firehose_response(
-                StatusCode::BAD_REQUEST,
-                request_id,
-                Some("Invalid base64 record payload."),
-            ));
-        };
-        let rec_bytes = if is_gzip_magic(&raw_rec) {
-            match gunzip_bounded(&raw_rec, FIREHOSE_MAX_RECORD_BYTES) {
-                Ok(b) => b,
-                Err(WireCodecError::TooLarge { .. }) => {
-                    let message = "Firehose record exceeds 8 MiB decoded limit.";
-                    return Err(ctx.too_large(message).await);
-                }
-                Err(_) => {
-                    state
-                        .release_dedup(DedupNamespace::Firehose, dedup_key)
-                        .await;
-                    state.key_store.note_cloud_stream_refusal(
-                        &conn.connection_id,
-                        CloudStreamRefusalReason::Malformed,
-                    );
-                    return Err(firehose_response(
-                        StatusCode::BAD_REQUEST,
-                        request_id,
-                        Some("Corrupt gzip record payload."),
-                    ));
-                }
-            }
-        } else {
-            if raw_rec.len() > FIREHOSE_MAX_RECORD_BYTES {
-                let message = "Firehose record exceeds 8 MiB decoded limit.";
-                return Err(ctx.too_large(message).await);
-            }
-            raw_rec
-        };
-
-        total_decoded = total_decoded.saturating_add(rec_bytes.len());
-        if total_decoded > FIREHOSE_MAX_DECODED_BYTES {
-            let message = "Firehose batch exceeds 32 MiB total decoded limit.";
-            return Err(ctx.too_large(message).await);
-        }
-
+    for rec_bytes in records {
         if rec_bytes.is_empty() {
             continue;
         }
@@ -632,7 +627,7 @@ async fn decode_firehose_records(
             if trimmed_start.starts_with('{') {
                 let docs = match read_concatenated_json(text) {
                     Ok(docs) => docs,
-                    Err(err) => return Err(ctx.too_large(&err.to_string()).await),
+                    Err(err) => return Err(ctx.too_large(err).await),
                 };
                 let mut saw_cw_log = false;
                 for doc in &docs {
@@ -665,7 +660,7 @@ async fn decode_firehose_records(
                         }
                         let of_an_event = texts_bytes([log_group, log_stream, acct, arn_region]);
                         if let Err(err) = unpacked.records(events.len(), of_an_event) {
-                            return Err(ctx.too_large(&err.to_string()).await);
+                            return Err(ctx.too_large(err).await);
                         }
                         for ev in events {
                             log_records.push(cloudwatch_log_event_to_otlp(
@@ -681,7 +676,7 @@ async fn decode_firehose_records(
             if !recognized {
                 let json_resources = match decode_json_metric_record(text, &mut unpacked) {
                     Ok(resources) => resources,
-                    Err(err) => return Err(ctx.too_large(&err.to_string()).await),
+                    Err(err) => return Err(ctx.too_large(err).await),
                 };
                 if !json_resources.is_empty() {
                     for rm in json_resources {
@@ -701,7 +696,7 @@ async fn decode_firehose_records(
         if !recognized {
             let otlp_resources = match decode_delimited_otlp_metrics(&rec_bytes, &mut frames) {
                 Ok(resources) => resources,
-                Err(err) => return Err(ctx.too_large(&err.to_string()).await),
+                Err(err) => return Err(ctx.too_large(err).await),
             };
             if let Some(otlp_resources) = otlp_resources {
                 for rm in otlp_resources {
@@ -724,7 +719,7 @@ async fn decode_firehose_records(
                     .and_then(|()| read_json(line.as_bytes(), &mut Unpacked::default()));
                 let json = match read {
                     Ok(json) => json,
-                    Err(err) => return Err(ctx.too_large(&err.to_string()).await),
+                    Err(err) => return Err(ctx.too_large(err).await),
                 };
                 if let Some(val) = json {
                     let (_, _, rec) = fluent_record_to_otlp_log(val, now_ns);
@@ -990,6 +985,9 @@ pub(super) async fn gcp_pubsub_ingest(
         }
     };
 
+    if let Err(no_room) = wait_for_room(body.len()).await {
+        return pubsub_answer(StatusCode::PAYLOAD_TOO_LARGE, &no_room.to_string());
+    }
     let envelope: PubSubEnvelope = match js_json::from_slice(&body) {
         Ok(e) => e,
         Err(_) => {
@@ -1055,9 +1053,7 @@ pub(super) async fn gcp_pubsub_ingest(
             state
                 .release_dedup(DedupNamespace::PubSub, &dedup_key)
                 .await;
-            state
-                .key_store
-                .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
+            note_too_large(&state, &conn, err);
             return pubsub_answer(StatusCode::PAYLOAD_TOO_LARGE, &err.to_string());
         }
     };
@@ -1582,7 +1578,7 @@ pub(super) async fn vercel_log_drain_ingest(
             .iter()
             .any(|secret| verify_hmac_sha1_hex(secret.as_bytes(), &body, sig));
 
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
 
     let decoded_signed = raw_signed
         || (!sig.is_empty()
@@ -2049,15 +2045,14 @@ mod tests {
         );
         *ks.service.lock() = Ok(Some("Cloud".to_string()));
 
-        // Firehose decode_firehose_envelope malformed encoding & invalid JSON
+        // A delivery that says it is packed, and is not.
         let conn = sample_conn(true, None);
         let mut bad_enc = HeaderMap::new();
         bad_enc.insert(
             header::CONTENT_ENCODING,
             axum::http::HeaderValue::from_static("gzip"),
         );
-        let bad =
-            decode_firehose_envelope(&st, &conn, &bad_enc, Body::from("not-gzip"), "r1").await;
+        let bad = read_firehose_delivery(&st, &conn, &bad_enc, Body::from("not-gzip"), "r1").await;
         assert_eq!(bad.err().map(|r| r.status()), Some(StatusCode::BAD_REQUEST));
     }
 }

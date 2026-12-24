@@ -64,7 +64,7 @@ pub(super) async fn fluent_ingest(
         ));
     }
 
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
     let records = read_records(&content_type, &String::from_utf8_lossy(&decoded))
         .map_err(|refusal| json_refusal(refusal.status(), refusal.to_string()))?;
 

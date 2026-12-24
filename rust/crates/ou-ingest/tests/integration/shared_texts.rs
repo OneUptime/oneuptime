@@ -438,11 +438,7 @@ async fn a_long_text_that_many_records_share_is_held_to_a_limit() -> TestResult 
         let uri = request.uri[..request.uri.len().min(60)].to_string();
         let (status, answer, rows) = answer(request).await?;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{uri}: {answer}");
-        let said = if uri.starts_with("/pyroscope/") {
-            "Profile payload is too large once decompressed."
-        } else {
-            "This request comes to more than 256 MB once its records are unpacked"
-        };
+        let said = " MB once its records are unpacked, more than is accepted at once";
         assert!(answer.contains(said), "{uri}: {answer}");
         assert_eq!(rows, 0, "{uri}: a part is stored");
     }

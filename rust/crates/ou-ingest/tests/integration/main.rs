@@ -45,6 +45,7 @@ mod replay_on_two_servers;
 mod replay_policy;
 mod replay_policy_on_postgres;
 mod replay_routes;
+mod requests_at_once;
 mod secondary_protocols;
 mod security_events;
 mod shared_texts;

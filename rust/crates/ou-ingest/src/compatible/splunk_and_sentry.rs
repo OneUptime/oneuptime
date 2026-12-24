@@ -97,7 +97,7 @@ pub(super) async fn splunk_hec_events(
         ));
     }
 
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
     let text = String::from_utf8_lossy(&decoded);
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -438,7 +438,7 @@ pub(super) async fn splunk_hec_raw(
         return Ok(splunk_shed_response(shed.retry_after_seconds));
     }
 
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
     let text = String::from_utf8_lossy(&decoded);
     let now_ns = datetime_to_unix_nano(Utc::now());
     let query_time_ns = query
@@ -936,7 +936,7 @@ pub(super) async fn sentry_envelope(
         ));
     }
 
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
     let parsed = parse_sentry_envelope(&decoded).map_err(sentry_failure)?;
     write_sentry_decoded(&state, &policy, &headers, &parsed, decoded.len() as u64).await?;
 
@@ -977,7 +977,7 @@ pub(super) async fn sentry_store(
         ));
     }
 
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
     let ev = read_json(&decoded, &mut Unpacked::default())
         .map_err(|err| sentry_failure(err.into()))?
         .filter(Value::is_object)

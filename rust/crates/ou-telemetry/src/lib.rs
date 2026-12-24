@@ -61,6 +61,7 @@ pub mod pipelines;
 pub mod production;
 pub mod profile_frames;
 pub mod replay_footage;
+pub mod request_share;
 pub mod retention_edition;
 pub mod scrub_built_in_patterns;
 pub mod scrub_json_keys;
@@ -126,11 +127,9 @@ pub use correlation::{
     OpenStackTraceEntityKeys,
 };
 pub use decode_budget::{
-    estimate_initial_decode_bytes, telemetry_decode_max_inflight_bytes, DecodeByteLease,
-    TelemetryDecodeBudgetTimeoutError, TelemetryDecodeByteBudget,
-    DEFAULT_COMPRESSED_DECODE_ESTIMATE_BYTES, DEFAULT_DECODE_BUDGET_TIMEOUT,
-    DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES, PROTOBUF_DECODED_BYTES_PER_BODY_BYTE,
-    TELEMETRY_DECODE_MAX_INFLIGHT_BYTES_ENV,
+    telemetry_decode_max_inflight_bytes, DecodeByteLease, TelemetryDecodeBudgetTimeoutError,
+    TelemetryDecodeByteBudget, DEFAULT_DECODE_BUDGET_TIMEOUT,
+    DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES, TELEMETRY_DECODE_MAX_INFLIGHT_BYTES_ENV,
 };
 pub use decompress::{
     build_raw_zstd_frame, check_content_length_header, check_wire_length, decompress_payload,

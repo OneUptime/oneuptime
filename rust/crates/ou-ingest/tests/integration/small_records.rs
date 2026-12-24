@@ -14,10 +14,10 @@ use serde_json::json;
 use std::io::Write as _;
 
 /// How many records a request has: objects of a JSON list, lines of text, or protobuf messages.
-struct Records {
-    objects: usize,
-    lines: usize,
-    messages: usize,
+pub(crate) struct Records {
+    pub(crate) objects: usize,
+    pub(crate) lines: usize,
+    pub(crate) messages: usize,
 }
 
 impl Records {
@@ -184,7 +184,7 @@ fn feeds(records: &Records) -> Vec<Sent> {
         .collect()
 }
 
-fn requests(records: &Records) -> std::io::Result<Vec<Sent>> {
+pub(crate) fn requests(records: &Records) -> std::io::Result<Vec<Sent>> {
     let mut requests = logs(records);
     requests.extend(metrics(records));
     requests.extend(traces(records));
@@ -214,11 +214,7 @@ async fn a_request_of_many_small_records_is_held_to_a_limit() -> TestResult {
         for request in requests(records)? {
             let (uri, content_type) = (request.uri.clone(), request.content_type);
             let (status, answer, rows) = answer(request).await?;
-            let said = if uri.starts_with("/pyroscope/") {
-                "Profile payload is too large once decompressed."
-            } else {
-                " MB once its records are unpacked, more than is accepted at once"
-            };
+            let said = " MB once its records are unpacked, more than is accepted at once";
             let is_refused = status == StatusCode::PAYLOAD_TOO_LARGE;
             let is_right = if are_too_many {
                 is_refused && answer.contains(said) && rows == 0

@@ -54,10 +54,12 @@ pub const PYROSCOPE_TOO_LARGE_MESSAGE: &str =
 /// malformed profiles.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum PyroscopeDecodeError {
-    /// Decompressed bytes exceeded the per-profile (32 MiB) or per-request (64 MiB) limit, or the
-    /// texts written out for each sample or profile they belong to exceeded theirs.
+    /// Decompressed bytes exceeded the per-profile (32 MiB) or per-request (64 MiB) limit.
     #[error("{PYROSCOPE_TOO_LARGE_MESSAGE}")]
     TooLarge,
+    /// The samples come to more than is accepted once they are read.
+    #[error(transparent)]
+    Unpacked(#[from] UnpackedTooLarge),
     /// Payload was empty, corrupt, or unparseable.
     #[error("{0}")]
     Invalid(String),
@@ -66,15 +68,10 @@ pub enum PyroscopeDecodeError {
 impl From<WireCodecError> for PyroscopeDecodeError {
     fn from(err: WireCodecError) -> Self {
         match err {
-            WireCodecError::TooLarge { .. } | WireCodecError::UnpackedTooLarge(_) => Self::TooLarge,
+            WireCodecError::TooLarge { .. } => Self::TooLarge,
+            WireCodecError::UnpackedTooLarge(err) => Self::Unpacked(err),
             other => Self::Invalid(other.to_string()),
         }
-    }
-}
-
-impl From<UnpackedTooLarge> for PyroscopeDecodeError {
-    fn from(_: UnpackedTooLarge) -> Self {
-        Self::TooLarge
     }
 }
 
@@ -280,7 +277,7 @@ fn parse_pprof_full(bytes: &[u8], unpacked: &mut Unpacked) -> Result<ParsedPprof
         }
     }
 
-    unpacked.add(r.taken())?;
+    r.count_in(unpacked)?;
     Ok(prof)
 }
 
@@ -329,7 +326,21 @@ pub fn decompress_pyroscope_if_needed(
     Ok((raw.to_vec(), 0))
 }
 
-/// Inputs for decoding a single Pyroscope profile payload under bounded decompression limits.
+/// [`decompress_pyroscope_if_needed`] of the one profile of an upload, which must have one.
+pub fn unpack_pyroscope_upload(
+    raw: &[u8],
+    max_profile_bytes: usize,
+    remaining_request_budget: usize,
+) -> Result<(Vec<u8>, usize), PyroscopeDecodeError> {
+    if raw.is_empty() {
+        return Err(PyroscopeDecodeError::Invalid(
+            "Empty Pyroscope profile payload.".to_string(),
+        ));
+    }
+    decompress_pyroscope_if_needed(raw, max_profile_bytes, remaining_request_budget)
+}
+
+/// Inputs for decoding a single Pyroscope profile.
 #[derive(Debug, Clone, Copy)]
 pub struct PyroscopeDecodeInput<'a> {
     /// Service name to attach as `service.name`.
@@ -340,23 +351,17 @@ pub struct PyroscopeDecodeInput<'a> {
     pub format_hint: &'a str,
     /// Additional resource labels extracted from the Pyroscope selector.
     pub extra_labels: &'a [(String, String)],
-    /// Raw (possibly gzip-compressed) profile payload bytes.
-    pub raw: &'a [u8],
-    /// Maximum decompressed bytes permitted for this single profile.
-    pub max_profile_bytes: usize,
+    /// The profile, unpacked with [`decompress_pyroscope_if_needed`].
+    pub profile: &'a [u8],
     /// Timestamp to stamp on the decoded OTLP profile.
     pub now: DateTime<Utc>,
 }
 
-/// Decodes a Pyroscope profile payload (gzipped or raw pprof protobuf, or folded stack text)
-/// into a complete [`OtlpProfilesRequest`], enforcing both per-profile and aggregate
-/// per-request decompression budgets. Deducts inflated bytes from `remaining_request_budget`
-/// immediately after decompression (even if subsequent pprof/folded parsing fails) so an
-/// attacker cannot bypass the aggregate budget by sending unparseable zero-filled gzip bombs.
-/// What the profiles of the request take once they are read is counted in `unpacked`.
-pub fn decode_pyroscope_payload_to_otlp_bounded(
+/// Decodes an unpacked Pyroscope profile (pprof protobuf, or folded stack text) into a complete
+/// [`OtlpProfilesRequest`]. What the profiles of the request take once they are read is counted in
+/// `unpacked`.
+pub fn decode_pyroscope_profile(
     input: &PyroscopeDecodeInput<'_>,
-    remaining_request_budget: &mut usize,
     unpacked: &mut Unpacked,
 ) -> Result<(OtlpProfilesRequest, usize), PyroscopeDecodeError> {
     let PyroscopeDecodeInput {
@@ -364,18 +369,9 @@ pub fn decode_pyroscope_payload_to_otlp_bounded(
         spy_name,
         format_hint,
         extra_labels,
-        raw,
-        max_profile_bytes,
+        profile,
         now,
     } = *input;
-    if raw.is_empty() {
-        return Err(PyroscopeDecodeError::Invalid(
-            "Empty Pyroscope profile payload.".to_string(),
-        ));
-    }
-    let (inflated, spent) =
-        decompress_pyroscope_if_needed(raw, max_profile_bytes, *remaining_request_budget)?;
-    *remaining_request_budget = remaining_request_budget.saturating_sub(spent);
 
     let now_ns = datetime_to_unix_nano(now);
     let profile_id = Uuid::new_v4().simple().to_string();
@@ -390,12 +386,12 @@ pub fn decode_pyroscope_payload_to_otlp_bounded(
         }
     }
 
-    let (req, samples) =
-        if format_hint.eq_ignore_ascii_case("folded") || looks_like_folded(&inflated) {
-            decode_pyroscope_folded(&inflated, spy_name, profile_id, res_attrs, now_ns, unpacked)
-        } else {
-            decode_pyroscope_pprof(&inflated, spy_name, profile_id, res_attrs, now_ns, unpacked)
-        }?;
+    let (req, samples) = if format_hint.eq_ignore_ascii_case("folded") || looks_like_folded(profile)
+    {
+        decode_pyroscope_folded(profile, spy_name, profile_id, res_attrs, now_ns, unpacked)
+    } else {
+        decode_pyroscope_pprof(profile, spy_name, profile_id, res_attrs, now_ns, unpacked)
+    }?;
     Ok((req, samples))
 }
 
@@ -410,21 +406,17 @@ pub fn decode_pyroscope_payload_to_otlp(
     max_decoded_bytes: usize,
     now: DateTime<Utc>,
 ) -> Result<(OtlpProfilesRequest, usize), String> {
-    let mut budget = max_decoded_bytes;
-    decode_pyroscope_payload_to_otlp_bounded(
-        &PyroscopeDecodeInput {
-            service_name,
-            spy_name,
-            format_hint,
-            extra_labels,
-            raw,
-            max_profile_bytes: max_decoded_bytes,
-            now,
-        },
-        &mut budget,
-        &mut Unpacked::decoded(),
-    )
-    .map_err(|err| err.to_string())
+    let (profile, _) = unpack_pyroscope_upload(raw, max_decoded_bytes, max_decoded_bytes)
+        .map_err(|err| err.to_string())?;
+    let input = PyroscopeDecodeInput {
+        service_name,
+        spy_name,
+        format_hint,
+        extra_labels,
+        profile: &profile,
+        now,
+    };
+    decode_pyroscope_profile(&input, &mut Unpacked::decoded()).map_err(|err| err.to_string())
 }
 
 fn wrap_pyroscope_profile(
