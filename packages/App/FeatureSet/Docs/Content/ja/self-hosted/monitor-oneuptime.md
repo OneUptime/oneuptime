@@ -338,7 +338,7 @@ OneUptime が自身について記録するすべてのメトリクスを、測�
 
 メトリクスは、OneUptime が最初に記録したときに現れます。プローブのメトリクスはプローブにだけ現れ、ジョブのメトリクスはジョブが実行されたときに現れます。
 
-This release records all of them, but for those the note above a table leaves out.
+このリリースは、表の上の注記が除いているものを除き、すべてを記録します。
 
 ### HTTP リクエスト
 
@@ -399,7 +399,7 @@ OneUptime 自身の PostgreSQL、ClickHouse、Valkey。`db.system.name` はデ�
 
 ### Valkey、キャッシュ、ロック
 
-`oneuptime.cache.rule_set.generation.count` stays empty: a Rust server keeps no project's rules between the incidents and alerts it creates, reading them each time, so no generation of them starts.
+`oneuptime.cache.rule_set.generation.count` は空のままです。Rust のサーバーは、インシデントやアラートを作成するたびにプロジェクトのルールを読み、次の作成まで保持しないので、ルールの新しい世代が始まることはありません。
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
@@ -416,7 +416,7 @@ OneUptime 自身の PostgreSQL、ClickHouse、Valkey。`db.system.name` はデ�
 
 OneUptime のすべてのプロセスがこれらを記録します。Prometheus の形式では、`process.runtime.nodejs.eventloop.lag` は専用の属性の代わりに `quantile` ラベルを持ちます。値は `mean`、`p99`、`max` です。
 
-The names are those of the Node.js releases, so dashboards and alerts made with them keep working. What only Node.js has is no longer recorded: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` and `process.runtime.nodejs.active_resources`. Watch `process.runtime.nodejs.memory.rss` against the container's memory limit instead.
+名前は Node.js のリリースのものと同じなので、それらで作ったダッシュボードやアラートはそのまま動きます。Node.js だけにある次のものは、記録されなくなりました: `process.runtime.nodejs.memory.heap.used`、`process.runtime.nodejs.memory.heap.total`、`process.runtime.nodejs.memory.heap.limit`、`process.runtime.nodejs.memory.heap.utilization`、`process.runtime.nodejs.memory.external`、`process.runtime.nodejs.memory.array_buffers`、`process.runtime.nodejs.gc.duration`、`process.runtime.nodejs.active_resources`。代わりに `process.runtime.nodejs.memory.rss` をコンテナーのメモリ制限と比べて監視してください。
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
@@ -533,7 +533,7 @@ OneUptime がプロジェクトのために取り込むログ、メトリクス�
 
 各 `notification.*` メトリクスが数えるものと、その属性の値は、 [通知配信メトリクス](/docs/self-hosted/notification-delivery-metrics) にあります。
 
-This release records every metric of this table except `oneuptime.create_chain.unfinished_at_shutdown.count`, which stays empty: before a Rust server answers a create, it has run the record's rules, written its on-call policies' runs and queued the job that opens its channels, which runs even if that server stops, so nothing a create sets off is lost when a server stops.
+このリリースは、空のままの `oneuptime.create_chain.unfinished_at_shutdown.count` を除き、この表のすべてのメトリクスを記録します。Rust のサーバーは、作成に応答する前に、そのレコードのルールを実行し、オンコールポリシーの実行を書き込み、チャネルを開くジョブをキューに入れています。このジョブはそのサーバーが停止しても実行されるので、サーバーが停止しても、作成がきっかけで始まることは何も失われません。
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
@@ -555,7 +555,7 @@ This release records every metric of this table except `oneuptime.create_chain.u
 
 開いているページは、表示しているレコードをライブ更新で追いかけます。
 
-This release records the pages connected and what they follow, the requests to follow records, the connections by transport, the changes queued, told and dropped, and how long a write waited to learn who could read its records before it. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server does not look for the pages listening on the other servers. It sends each change to them all, and each tells its own pages; before a write that may take a record away from someone, it asks them all who among their own pages could read it.
+このリリースは、接続しているページとそれらが追いかけるもの、レコードを追いかけるリクエスト、トランスポートごとの接続、キューに入れた変更、伝えた変更、破棄した変更、そして、書き込みの前に誰がそのレコードを読めたかを知るまで書き込みが待った時間を記録します。`oneuptime.realtime.cluster.rpc.duration` と `oneuptime.realtime.cluster.rpc.timeout.count` は空のままです。Rust のサーバーは、ほかのサーバーで待ち受けているページを探しません。すべてのサーバーに変更を送り、それぞれが自分のページに伝えます。誰かがレコードを読めなくなる可能性のある書き込みの前には、それぞれのページのうち誰が読めたかを、すべてのサーバーに尋ねます。
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |

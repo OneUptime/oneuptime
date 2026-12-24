@@ -338,7 +338,7 @@ Elk attribuut bevat een van een paar waarden, zoals de naam van een wachtrij of 
 
 Een metric verschijnt zodra OneUptime hem voor het eerst vastlegt: die van een sonde alleen in de sondes, en die van een taak zodra er een taak draait.
 
-This release records all of them, but for those the note above a table leaves out.
+Deze release legt ze allemaal vast, behalve die welke de opmerking boven een tabel weglaat.
 
 ### HTTP-verzoeken
 
@@ -399,7 +399,7 @@ De eigen PostgreSQL, ClickHouse en Valkey van OneUptime. `db.system.name` noemt 
 
 ### Valkey, caches en locks
 
-`oneuptime.cache.rule_set.generation.count` stays empty: a Rust server keeps no project's rules between the incidents and alerts it creates, reading them each time, so no generation of them starts.
+`oneuptime.cache.rule_set.generation.count` blijft leeg: een Rust-server bewaart de regels van een project niet tussen de incidenten en waarschuwingen die hij aanmaakt, maar leest ze elke keer, dus er begint geen nieuwe generatie van.
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |
@@ -416,7 +416,7 @@ De eigen PostgreSQL, ClickHouse en Valkey van OneUptime. `db.system.name` noemt 
 
 Elk proces van OneUptime legt deze vast. In het formaat van Prometheus heeft `process.runtime.nodejs.eventloop.lag` een label `quantile` in plaats van een eigen attribuut: `mean`, `p99` of `max`.
 
-The names are those of the Node.js releases, so dashboards and alerts made with them keep working. What only Node.js has is no longer recorded: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` and `process.runtime.nodejs.active_resources`. Watch `process.runtime.nodejs.memory.rss` against the container's memory limit instead.
+De namen zijn die van de Node.js-releases, dus dashboards en waarschuwingen die ermee zijn gemaakt, blijven werken. Wat alleen Node.js heeft, wordt niet meer vastgelegd: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` en `process.runtime.nodejs.active_resources`. Houd in plaats daarvan `process.runtime.nodejs.memory.rss` in de gaten ten opzichte van de geheugenlimiet van de container.
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |
@@ -533,7 +533,7 @@ De sondes leggen deze vast, behalve de metrics `probe.scheduling.*`, `probe.disp
 
 Wat elke `notification.*`-metric telt, en de waarden van de attributen ervan, staan op [Metrics voor de bezorging van meldingen](/docs/self-hosted/notification-delivery-metrics).
 
-This release records every metric of this table except `oneuptime.create_chain.unfinished_at_shutdown.count`, which stays empty: before a Rust server answers a create, it has run the record's rules, written its on-call policies' runs and queued the job that opens its channels, which runs even if that server stops, so nothing a create sets off is lost when a server stops.
+Deze release legt elke metric in deze tabel vast, behalve `oneuptime.create_chain.unfinished_at_shutdown.count`, die leeg blijft: voordat een Rust-server antwoordt op het aanmaken van een record, heeft hij de regels van dat record uitgevoerd, de uitvoeringen van het bereikbaarheidsbeleid geschreven en de taak die de kanalen opent in de wachtrij gezet. Die taak draait ook als de server stopt, dus niets van wat het aanmaken in gang zet, gaat verloren als een server stopt.
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |
@@ -555,7 +555,7 @@ This release records every metric of this table except `oneuptime.create_chain.u
 
 De pagina's die mensen open hebben, volgen via live-updates de records die ze tonen.
 
-This release records the pages connected and what they follow, the requests to follow records, the connections by transport, the changes queued, told and dropped, and how long a write waited to learn who could read its records before it. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server does not look for the pages listening on the other servers. It sends each change to them all, and each tells its own pages; before a write that may take a record away from someone, it asks them all who among their own pages could read it.
+Deze release legt vast: de verbonden pagina's en wat ze volgen, de verzoeken om records te volgen, de verbindingen per transport, de wijzigingen die in de wachtrij zijn gezet, doorgegeven en weggelaten, en hoe lang een schrijfactie wachtte om te weten te komen wie haar records ervoor kon lezen. `oneuptime.realtime.cluster.rpc.duration` en `oneuptime.realtime.cluster.rpc.timeout.count` blijven leeg: een Rust-server zoekt niet naar de pagina's die op de andere servers luisteren. Hij stuurt elke wijziging naar alle servers, en elk daarvan geeft haar door aan zijn eigen pagina's. Vóór een schrijfactie die iemand een record kan ontnemen, vraagt hij ze allemaal wie van hun eigen pagina's het kon lezen.
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |

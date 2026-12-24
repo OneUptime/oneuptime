@@ -338,7 +338,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 یک متریک وقتی ظاهر می‌شود که OneUptime نخستین بار آن را ثبت کند: متریک یک پراب فقط در پراب‌ها، و متریک یک کار وقتی کاری اجرا شود.
 
-This release records all of them, but for those the note above a table leaves out.
+این نسخه همهٔ آن‌ها را ثبت می‌کند، به‌جز آن‌هایی که یادداشت بالای یک جدول کنار می‌گذارد.
 
 ### درخواست‌های HTTP
 
@@ -416,7 +416,7 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 
 هر فرایند OneUptime این‌ها را ثبت می‌کند. در قالب Prometheus، `process.runtime.nodejs.eventloop.lag` به‌جای ویژگی خودش یک برچسب `quantile` دارد: `mean`، `p99` یا `max`.
 
-The names are those of the Node.js releases, so dashboards and alerts made with them keep working. What only Node.js has is no longer recorded: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` and `process.runtime.nodejs.active_resources`. Watch `process.runtime.nodejs.memory.rss` against the container's memory limit instead.
+نام‌ها همان نام‌های نسخه‌های Node.js است، پس داشبوردها و هشدارهایی که با آن‌ها ساخته شده‌اند همچنان کار می‌کنند. آنچه فقط Node.js دارد دیگر ثبت نمی‌شود: `process.runtime.nodejs.memory.heap.used`، `process.runtime.nodejs.memory.heap.total`، `process.runtime.nodejs.memory.heap.limit`، `process.runtime.nodejs.memory.heap.utilization`، `process.runtime.nodejs.memory.external`، `process.runtime.nodejs.memory.array_buffers`، `process.runtime.nodejs.gc.duration` و `process.runtime.nodejs.active_resources`. به‌جای آن‌ها `process.runtime.nodejs.memory.rss` را در برابر محدودیت حافظهٔ کانتینر زیر نظر بگیرید.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
@@ -533,7 +533,7 @@ The names are those of the Node.js releases, so dashboards and alerts made with 
 
 اینکه هر متریک `notification.*` چه چیزی را می‌شمارد، و مقادیر ویژگی‌هایش، در [متریک‌های تحویل اعلان](/docs/self-hosted/notification-delivery-metrics) آمده است.
 
-This release records every metric of this table except `oneuptime.create_chain.unfinished_at_shutdown.count`, which stays empty: before a Rust server answers a create, it has run the record's rules, written its on-call policies' runs and queued the job that opens its channels, which runs even if that server stops, so nothing a create sets off is lost when a server stops.
+این نسخه همهٔ متریک‌های این جدول را ثبت می‌کند به‌جز `oneuptime.create_chain.unfinished_at_shutdown.count` که خالی می‌ماند: پیش از آنکه یک سرور Rust به ایجاد یک رکورد پاسخ دهد، قوانین آن رکورد را اجرا کرده، اجراهای سیاست‌های آنکال آن را نوشته و کاری را که کانال‌هایش را باز می‌کند در صف گذاشته است. این کار حتی اگر آن سرور متوقف شود اجرا می‌شود، پس هیچ‌چیز از آنچه یک ایجاد به راه می‌اندازد با توقف یک سرور از دست نمی‌رود.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
@@ -555,7 +555,7 @@ This release records every metric of this table except `oneuptime.create_chain.u
 
 صفحه‌هایی که افراد باز کرده‌اند، رکوردهایی را که نشان می‌دهند از راه به‌روزرسانی‌های زنده دنبال می‌کنند.
 
-This release records the pages connected and what they follow, the requests to follow records, the connections by transport, the changes queued, told and dropped, and how long a write waited to learn who could read its records before it. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server does not look for the pages listening on the other servers. It sends each change to them all, and each tells its own pages; before a write that may take a record away from someone, it asks them all who among their own pages could read it.
+این نسخه این‌ها را ثبت می‌کند: صفحه‌های متصل و آنچه دنبال می‌کنند، درخواست‌های دنبال کردن رکوردها، اتصال‌ها بر اساس نوع انتقال، تغییرهایی که در صف گذاشته، خبر داده و کنار گذاشته شده‌اند، و اینکه یک نوشتن چقدر منتظر ماند تا بداند پیش از آن چه کسانی می‌توانستند رکوردهایش را بخوانند. `oneuptime.realtime.cluster.rpc.duration` و `oneuptime.realtime.cluster.rpc.timeout.count` خالی می‌مانند: یک سرور Rust دنبال صفحه‌هایی که روی سرورهای دیگر گوش می‌دهند نمی‌گردد. هر تغییر را به همهٔ آن‌ها می‌فرستد و هر کدام آن را به صفحه‌های خودش خبر می‌دهد. پیش از نوشتنی که ممکن است رکوردی را از کسی بگیرد، از همهٔ آن‌ها می‌پرسد که در میان صفحه‌های خودشان چه کسی می‌توانست آن را بخواند.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
