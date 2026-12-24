@@ -434,6 +434,32 @@ async fn live_postgres_query_supports_show_and_explain_and_blocks_file_read(
         blocked.is_err(),
         "pg_read_file inside ARRAY[...] must be rejected"
     );
+
+    // The rows are read up to a size in all.
+    for (rows, refused) in [(20, None), (80, Some("takes more than 64 MB"))] {
+        let query = format!("SELECT repeat('x', 1000000) AS note FROM generate_series(1, {rows})");
+        let read = executor
+            .query_postgres(
+                &source,
+                &DataSourceQueryRequest {
+                    project_id: "proj-pg-live",
+                    source: Some(&source),
+                    query: &query,
+                    result_kind: "Table",
+                    start_date: start,
+                    end_date: now,
+                    step_in_seconds: None,
+                    service_ids: None,
+                    excluded_service_ids: None,
+                    series_labels: None,
+                },
+            )
+            .await;
+        match refused {
+            None => assert_eq!(read?.result["rows"].as_array().map(Vec::len), Some(rows)),
+            Some(words) => assert!(read.err().is_some_and(|said| said.contains(words))),
+        }
+    }
     Ok(())
 }
 
