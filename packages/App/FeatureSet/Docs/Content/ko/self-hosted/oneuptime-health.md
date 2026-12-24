@@ -817,19 +817,21 @@ Helm 값에서 `probes.<name>.monitorFetchLimit` 값을 높이고(예: `50`) `pr
 
 프로브가 네이티브 ICMP 핑을 보낼 수 없어서 핑 모니터가 대체 방식으로 전환되거나 실패합니다. 프로브에는 `NET_RAW` 기능이나, 프로브의 사용자를 포함하는 `net.ipv4.ping_group_range`가 필요합니다.
 
+See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 :::tabs
 @tab Docker Compose
 ```bash
 npm run logs -- probe-1
 ```
 
-OneUptime의 프로브 `probe-1`과 `probe-2`에는 `NET_RAW`가 부여됩니다. 직접 실행하는 프로브라면 `docker run`에 `--cap-add NET_RAW`를 추가하거나, Compose 서비스에 `cap_add: [NET_RAW]`를 추가하세요.
+OneUptime의 프로브 `probe-1`과 `probe-2`에는 `NET_RAW`가 부여됩니다. 발견 항목에 `no-new-privileges`가 나오면 Compose 파일이 프로브 이미지보다 오래된 것입니다. `npm run update`를 실행하면 둘 다 같은 릴리스가 됩니다. 직접 실행하는 프로브라면 `docker run`에 `--cap-add NET_RAW`를 추가하거나, Compose 서비스에 `cap_add: [NET_RAW]`를 추가하세요.
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-차트는 프로브에 `NET_RAW`를 부여합니다. 이를 제거하는 Pod Security admission 수준이나 정책이 있으면 핑이 작동하지 않습니다. 프로브의 파드에 이를 허용하거나, 파드 보안 컨텍스트에서 sysctl `net.ipv4.ping_group_range`를 `0 2147483647`로 설정하세요.
+차트는 프로브에 `NET_RAW`를 부여하고 파드의 sysctl `net.ipv4.ping_group_range`를 `0 2147483647`로 설정하므로, 정책이 이 기능을 제거하는 곳에서도 핑을 보냅니다. 그래도 프로브가 핑을 보낼 수 없으면 Helm 값의 `probes.<name>.podSecurityContext.sysctls`에 이 sysctl을 추가하세요. 그곳에 설정한 목록이 차트의 목록을 대신합니다.
 :::
 
 ### 프로브 신세틱 브라우저

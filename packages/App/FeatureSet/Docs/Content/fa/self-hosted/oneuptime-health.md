@@ -817,19 +817,21 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
 
 پراب نمی‌تواند پینگ ICMP بومی بفرستد، پس مانیتورهای پینگ به روش جایگزین روی می‌آورند یا ناموفق می‌شوند. پراب به قابلیت `NET_RAW` نیاز دارد، یا به یک `net.ipv4.ping_group_range` که کاربر آن را در بر بگیرد.
 
+See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 :::tabs
 @tab Docker Compose
 ```bash
 npm run logs -- probe-1
 ```
 
-پراب‌های OneUptime، یعنی `probe-1` و `probe-2`، قابلیت `NET_RAW` را دارند. پرابی که خودتان اجرا می‌کنید: `--cap-add NET_RAW` را به `docker run` آن، یا `cap_add: [NET_RAW]` را به سرویس Compose آن اضافه کنید.
+پراب‌های OneUptime، یعنی `probe-1` و `probe-2`، قابلیت `NET_RAW` را دارند. اگر یافته از `no-new-privileges` نام می‌برد، فایل‌های Compose شما از ایمیج پراب قدیمی‌ترند: `npm run update` را اجرا کنید که هر دو را به یک نسخه می‌رساند. پرابی که خودتان اجرا می‌کنید: `--cap-add NET_RAW` را به `docker run` آن، یا `cap_add: [NET_RAW]` را به سرویس Compose آن اضافه کنید.
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-چارت به پراب‌هایش `NET_RAW` می‌دهد. سطح یا سیاستی از Pod Security admission که آن را حذف کند نمی‌گذارد پینگ‌ها کار کنند: آن را برای پادهای پراب مجاز کنید، یا sysctl `net.ipv4.ping_group_range` را در security context پادهای آن روی `0 2147483647` بگذارید.
+چارت به پراب‌هایش `NET_RAW` می‌دهد و sysctl `net.ipv4.ping_group_range` را برای پادهایشان روی `0 2147483647` می‌گذارد، تا حتی جایی که سیاستی این قابلیت را حذف می‌کند پینگ کنند. اگر پرابی باز هم نمی‌تواند پینگ کند، این sysctl را به `probes.<name>.podSecurityContext.sysctls` در مقادیر Helm خود اضافه کنید: فهرستی که آنجا تنظیم کنید جای فهرست چارت را می‌گیرد.
 :::
 
 ### مرورگر شبیه‌سازی پراب
