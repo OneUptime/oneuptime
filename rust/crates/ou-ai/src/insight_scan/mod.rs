@@ -182,6 +182,25 @@ pub const SEVERITY_MEDIUM: &str = "Medium";
 /// `AIInsightSeverity.Low`.
 pub const SEVERITY_LOW: &str = "Low";
 
+/// What the insights of a web application's own readings are of: the clicks and pages of its
+/// visitors, and the steps of its funnels.
+const OF_WEB_APPLICATIONS: [&str; 3] = [
+    RUM_FRUSTRATION_SPIKE,
+    RUM_WEB_VITALS_REGRESSION,
+    PRODUCT_FUNNEL_DROP,
+];
+
+/// Whether an insight is about a resource that is no service, so that no service is looked for by
+/// its name: a host or a cluster may be called like one. The insights of a web application's own
+/// readings go by the application's name.
+pub(crate) fn is_about_no_service(
+    insight_type: &str,
+    names_a_resource: bool,
+    names_a_service: bool,
+) -> bool {
+    names_a_resource && !names_a_service && !OF_WEB_APPLICATIONS.contains(&insight_type)
+}
+
 /// One finding a detector hands the store (Node's `InsightCandidate`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct InsightCandidate {
@@ -197,7 +216,7 @@ pub struct InsightCandidate {
     pub severity: &'static str,
     /// The evidence JSON the Dashboard and the triage read.
     pub evidence: Value,
-    /// The service it was found in, by name.
+    /// What it was found in, by name: a service, or a host, a cluster or another resource.
     pub service_name: Option<String>,
     /// What it is about: a resource of any kind, a data check for its table, or the project itself
     /// by its own id. Whoever may read that reads the insight ([`about`]). `None` where that is the
@@ -211,6 +230,17 @@ pub struct InsightCandidate {
     pub trace_id: Option<String>,
     /// The metric it is about.
     pub metric_name: Option<String>,
+}
+
+impl InsightCandidate {
+    /// Whether it is about a resource that is no service ([`is_about_no_service`]).
+    pub(crate) fn is_about_no_service(&self) -> bool {
+        is_about_no_service(
+            self.insight_type,
+            self.resource_id.is_some(),
+            self.telemetry_service_id.is_some(),
+        )
+    }
 }
 
 /// What a detector reads a project's telemetry with, for one scan (Node's
@@ -269,21 +299,6 @@ pub trait InsightDetector: Send + Sync + std::fmt::Debug {
 
     /// What it finds in the project now.
     async fn detect(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String>;
-}
-
-/// The name of the project's service `primary_entity_id`, when it is one (an exception's or
-/// a log line's entity can be a host or a cluster too).
-pub(crate) async fn service_name_of(pool: &PgPool, primary_entity_id: Uuid) -> Option<String> {
-    sqlx::query_scalar::<_, Option<String>>(
-        r#"SELECT "name" FROM "Service" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(primary_entity_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .flatten()
-    .filter(|name| !name.is_empty())
 }
 
 /// The project's services whose company AI tool's conversations only owners and admins read

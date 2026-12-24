@@ -885,6 +885,7 @@ async fn ai_insights_opens_the_fix_of_a_code_fault_and_of_a_latency_regression()
     let row = sqlx::query(
         r#"SELECT r."codeFixTaskType", r."userId" IS NULL AS "isOneUptimes",
                   r."taskContext"->>'traceId' AS "traceId",
+                  r."taskContext"->>'serviceName' AS "serviceName",
                   jsonb_array_length(r."taskContext"->'performanceFindings') AS "findings",
                   i.status::text AS status, i."fixAiRunId" = r."_id" AS linked
              FROM "AIRun" r JOIN "AIInsight" i ON i."_id" = r."triggeredByAiInsightId"
@@ -899,12 +900,47 @@ async fn ai_insights_opens_the_fix_of_a_code_fault_and_of_a_latency_regression()
     );
     assert!(row.try_get::<bool, _>("isOneUptimes")?);
     assert_eq!(row.try_get::<String, _>("traceId")?, TRACE_ID);
+    assert_eq!(row.try_get::<String, _>("serviceName")?, "checkout");
     assert_eq!(row.try_get::<i32, _>("findings")?, 1);
     assert_eq!(row.try_get::<String, _>("status")?, "FixOpened");
     assert!(row.try_get::<bool, _>("linked")?);
     // A second regression on the same request waits for the fix on its way.
     let again = seed_latency_regression(&h.pool).await?;
     assert_eq!(route_new_latency_fix(&h.code, project, again).await?, None);
+    Ok(())
+}
+
+/// The requests of a function that is called like the checkout service got slower: its fix is not
+/// looked for in the service's repository.
+#[tokio::test]
+async fn the_fix_of_a_function_that_is_called_like_a_service_names_no_service() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let project = Uuid::parse_str(PROJ)?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "enableInsightFixTasks" = TRUE,
+               "enableAutomaticTraceRemediation" = FALSE WHERE "_id" = $1::uuid"#,
+    )
+    .bind(PROJ)
+    .execute(&h.pool)
+    .await?;
+    let latency = seed_latency_regression(&h.pool).await?;
+    sqlx::query(
+        r#"UPDATE "AIInsight" SET "telemetryServiceId" = NULL, "resourceId" = $2,
+               "resourceType" = 'ServerlessFunction' WHERE "_id" = $1"#,
+    )
+    .bind(latency)
+    .bind(Uuid::new_v4())
+    .execute(&h.pool)
+    .await?;
+    let run = route_new_latency_fix(&h.code, project, latency)
+        .await?
+        .ok_or("no fix of the latency regression")?;
+    let service_name: Option<String> =
+        sqlx::query_scalar(r#"SELECT "taskContext"->>'serviceName' FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(run)
+            .fetch_one(&h.pool)
+            .await?;
+    assert_eq!(service_name, None);
     Ok(())
 }
 

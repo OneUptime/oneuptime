@@ -717,12 +717,22 @@ export function getErrorLogSpikeThreshold(data: {
   let serviceSpikeCount: number | null = null;
 
   for (const topService of topServices) {
-    const entry: { serviceName?: unknown; count?: unknown } | null = asObject<{
+    const entry: {
       serviceName?: unknown;
       count?: unknown;
+      resourceType?: unknown;
+    } | null = asObject<{
+      serviceName?: unknown;
+      count?: unknown;
+      resourceType?: unknown;
     }>(topService);
 
-    if (entry && entry.serviceName === data.serviceName) {
+    // A cluster or a host in the list may be called like the service.
+    if (
+      entry &&
+      !entry.resourceType &&
+      entry.serviceName === data.serviceName
+    ) {
       serviceSpikeCount = finiteNumberOrNull(entry.count);
       break;
     }
@@ -943,10 +953,10 @@ function buildErrorLogSpikeMonitor(input: AIInsightMonitorInput): MonitorShape {
   const serviceName: string | null = trimmedOrNull(input.serviceName);
 
   /*
-   * Scoped to the service only when its id is known. A spike attributed to
-   * an entity that is not a Service stores no id, and its "name" is then the
-   * raw entity id — a filter on that would match nothing. The project-wide
-   * monitor is exactly the scope the detector itself measures.
+   * Scoped to the service only when its id is known. A spike in what is no
+   * service - a host, a cluster - stores no service id, and its name is that
+   * resource's, which a service may share. The project-wide monitor is
+   * exactly the scope the detector itself measures.
    */
   const isServiceScoped: boolean = Boolean(serviceId && serviceName);
 

@@ -3,10 +3,10 @@
 //!
 //! Two reads, as Node's: the project's Error/Fatal lines in 5-minute buckets over the last
 //! 25 hours, split into the last hour and the 24 before it; only when that is a spike, the
-//! services with the most of the last hour's lines. Each service's insight then counts and names
-//! what everybody who reads it may read: a third read has the lines of the resources that are set
-//! apart from somebody ([`SetApart`]), and without them, its own excepted, it still has to be a
-//! spike.
+//! services with the most of the last hour's lines - or the hosts, clusters and other resources,
+//! whose lines come from no service. Each one's insight then counts and names what everybody who
+//! reads it may read: a third read has the lines of the resources that are set apart from somebody
+//! ([`SetApart`]), and without them, its own excepted, it still has to be a spike.
 
 use std::collections::HashMap;
 
@@ -16,12 +16,13 @@ use ou_db_ch::{ChParamType, ParamOptions, QuerySettings, Statement};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_telemetry::LOG_SEVERITY_INFERRED_ATTRIBUTE;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
+use super::about::{places, Place};
 use super::{
-    clickhouse_time, service_name_of, to_fixed, DetectorContext, InsightCandidate, InsightDetector,
-    SetApart, ERROR_LOG_SPIKE, SEVERITY_HIGH, SEVERITY_MEDIUM,
+    clickhouse_time, to_fixed, DetectorContext, InsightCandidate, InsightDetector, SetApart,
+    ERROR_LOG_SPIKE, SEVERITY_HIGH, SEVERITY_MEDIUM,
 };
 
 /// The spike window.
@@ -242,17 +243,40 @@ async fn read_top_entities(
         .collect())
 }
 
-/// A service the spike's lines came from.
+/// What the spike's lines came from: a service, or a host, a cluster or another resource.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ErrorLogSpikeService {
     /// The entity id the lines carry.
     pub entity_id: String,
-    /// Its service's name, or the id when it is no service of the project.
-    pub service_name: String,
-    /// The id, when it is a service's.
-    pub service_id: Option<Uuid>,
+    /// What that is, when the project still has it.
+    pub place: Option<Place>,
     /// Its Error/Fatal lines in the last hour.
     pub count: u64,
+}
+
+impl ErrorLogSpikeService {
+    /// Its name, or the id of what nobody knows.
+    fn name(&self) -> &str {
+        match &self.place {
+            Some(place) => &place.name,
+            None => &self.entity_id,
+        }
+    }
+
+    /// What it is, when that is no service.
+    fn other_than_a_service(&self) -> Option<&Place> {
+        let place = self.place.as_ref();
+        place.filter(|place| place.service_id().is_none())
+    }
+
+    /// What the evidence keeps of it: its kind too, when it is no service.
+    fn evidence(&self) -> Value {
+        let mut kept = json!({ "serviceName": self.name(), "count": self.count });
+        if let Some(place) = self.other_than_a_service() {
+            kept["resourceType"] = json!(place.kind);
+        }
+        kept
+    }
 }
 
 /// What an error-log spike's insight says (Node's detail lines).
@@ -279,16 +303,15 @@ pub fn build_error_log_spike_detail(
         lines.push("Top contributing services in the spike window:".to_string());
         for service in services {
             let count = service.count.to_string();
-            lines.push(
-                FeedMarkdown::template(
-                    &["- ", ": ", " error logs"],
-                    &[
-                        MarkdownArg::Text(&service.service_name),
-                        MarkdownArg::Text(&count),
-                    ],
-                )
-                .into_string(),
-            );
+            let (name, count) = (MarkdownArg::Text(service.name()), MarkdownArg::Text(&count));
+            let line = match service.other_than_a_service() {
+                Some(place) => FeedMarkdown::template(
+                    &["- ", " (", "): ", " error logs"],
+                    &[name, MarkdownArg::Text(place.kind_in_words()), count],
+                ),
+                None => FeedMarkdown::template(&["- ", ": ", " error logs"], &[name, count]),
+            };
+            lines.push(line.into_string());
         }
     }
     lines.join("\n")
@@ -304,7 +327,7 @@ fn error_log_spike_candidate(
 ) -> InsightCandidate {
     let place = about.map_or_else(
         || "across the project".to_string(),
-        |service| format!("in {}", service.service_name),
+        |service| format!("in {}", service.name()),
     );
     InsightCandidate {
         insight_type: ERROR_LOG_SPIKE,
@@ -323,16 +346,16 @@ fn error_log_spike_candidate(
                 "windowMinutes": ERROR_LOG_SPIKE_RECENT_WINDOW_MINUTES,
                 "topServices": services
                     .iter()
-                    .map(|service| json!({ "serviceName": service.service_name, "count": service.count }))
+                    .map(|service| service.evidence())
                     .collect::<Vec<_>>(),
             }
         }),
-        service_name: about.map(|service| service.service_name.clone()),
+        service_name: about.map(|service| service.name().to_string()),
         resource_id: match about {
             Some(service) => Uuid::parse_str(&service.entity_id).ok(),
             None => Some(project_id),
         },
-        telemetry_service_id: about.and_then(|service| service.service_id),
+        telemetry_service_id: about.and_then(|service| service.place.as_ref()?.service_id()),
         telemetry_exception_id: None,
         trace_id: None,
         metric_name: None,
@@ -402,27 +425,21 @@ impl InsightDetector for ErrorLogSpikeDetector {
         }
         let counts_set_apart = read_counts_set_apart(ctx, baseline_start, recent_start).await?;
 
-        let mut services = Vec::new();
-        for (entity_id, count) in read_top_entities(ctx, recent_start).await? {
-            let service = match Uuid::parse_str(&entity_id) {
-                Ok(id) => service_name_of(ctx.pool, id).await.map(|name| (name, id)),
-                Err(_) => None,
-            };
-            services.push(match service {
-                Some((service_name, id)) => ErrorLogSpikeService {
-                    entity_id,
-                    service_name,
-                    service_id: Some(id),
-                    count,
-                },
-                None => ErrorLogSpikeService {
-                    service_name: entity_id.clone(),
-                    entity_id,
-                    service_id: None,
-                    count,
-                },
-            });
-        }
+        let top = read_top_entities(ctx, recent_start).await?;
+        let id_of = |entity_id: &str| Uuid::parse_str(entity_id).ok();
+        let ids: Vec<Uuid> = top
+            .iter()
+            .filter_map(|(entity_id, _)| id_of(entity_id))
+            .collect();
+        let mut places = places(ctx.pool, ctx.project_id, &ids).await;
+        let services: Vec<ErrorLogSpikeService> = top
+            .into_iter()
+            .map(|(entity_id, count)| ErrorLogSpikeService {
+                place: id_of(&entity_id).and_then(|id| places.remove(&id)),
+                entity_id,
+                count,
+            })
+            .collect();
         Ok(error_log_spike_candidates(
             ctx.project_id,
             total,
@@ -476,6 +493,20 @@ mod tests {
         ErrorLogCounts { recent, prior }
     }
 
+    /// The lines of one resource.
+    fn lines_of(kind: &str, id: u128, name: &str, count: u64) -> ErrorLogSpikeService {
+        let place = Place {
+            id: Uuid::from_u128(id),
+            kind: kind.to_string(),
+            name: name.to_string(),
+        };
+        ErrorLogSpikeService {
+            entity_id: place.id.to_string(),
+            place: Some(place),
+            count,
+        }
+    }
+
     #[test]
     fn a_spike_files_one_insight_a_service_or_one_for_the_project() {
         let project = filed(lines(400, 240), &[]);
@@ -489,16 +520,10 @@ mod tests {
 
         let service_id = Uuid::from_u128(7);
         let services = [
-            ErrorLogSpikeService {
-                entity_id: service_id.to_string(),
-                service_name: "api".to_string(),
-                service_id: Some(service_id),
-                count: 300,
-            },
+            lines_of("Service", 7, "api", 300),
             ErrorLogSpikeService {
                 entity_id: "host-1".to_string(),
-                service_name: "host-1".to_string(),
-                service_id: None,
+                place: None,
                 count: 100,
             },
         ];
@@ -524,13 +549,44 @@ mod tests {
     }
 
     #[test]
+    fn a_spike_in_a_cluster_says_its_name_and_a_service_of_that_name_is_another() {
+        let services = [
+            lines_of("Service", 1, "nova-api", 300),
+            lines_of("OpenStackCloud", 2, "nova-api", 100),
+        ];
+        let filed = filed(lines(400, 240), &services);
+        let title = "Error-log spike: 40.0x normal volume in nova-api";
+        for (insight, id) in filed.iter().zip([1, 2]) {
+            assert_eq!(insight.title, title);
+            assert_eq!(insight.service_name.as_deref(), Some("nova-api"));
+            assert_eq!(insight.resource_id, Some(Uuid::from_u128(id)));
+            assert!(
+                insight.detail_markdown.ends_with(
+                    "\n- nova-api: 300 error logs\n- nova-api (OpenStack Cloud): 100 error logs"
+                ),
+                "{}",
+                insight.detail_markdown
+            );
+            assert_eq!(
+                insight.evidence["logSpike"]["topServices"],
+                json!([
+                    { "serviceName": "nova-api", "count": 300 },
+                    { "serviceName": "nova-api", "count": 100, "resourceType": "OpenStackCloud" },
+                ])
+            );
+        }
+        let services: Vec<Option<Uuid>> = filed
+            .iter()
+            .map(|insight| insight.telemetry_service_id)
+            .collect();
+        assert_eq!(services, [Some(Uuid::from_u128(1)), None]);
+        assert!(!filed[0].is_about_no_service());
+        assert!(filed[1].is_about_no_service());
+    }
+
+    #[test]
     fn an_insight_counts_and_names_the_services_its_readers_read() {
-        let service = |id: u128, name: &str, count: u64| ErrorLogSpikeService {
-            entity_id: Uuid::from_u128(id).to_string(),
-            service_name: name.to_string(),
-            service_id: Some(Uuid::from_u128(id)),
-            count,
-        };
+        let service = |id, name, count| lines_of("Service", id, name, count);
         let services = [
             service(1, "api", 500),
             service(2, "payroll", 300),
@@ -576,12 +632,7 @@ mod tests {
 
     #[test]
     fn a_spike_of_a_service_set_apart_is_told_to_its_own_readers() {
-        let service = |id: u128, name: &str, count: u64| ErrorLogSpikeService {
-            entity_id: Uuid::from_u128(id).to_string(),
-            service_name: name.to_string(),
-            service_id: Some(Uuid::from_u128(id)),
-            count,
-        };
+        let service = |id, name, count| lines_of("Service", id, name, count);
         let services = [service(1, "payroll", 900), service(2, "api", 100)];
         let set_apart = SetApart::of([Uuid::from_u128(1).to_string()]);
         // Without payroll's lines the project has its usual 100 an hour.

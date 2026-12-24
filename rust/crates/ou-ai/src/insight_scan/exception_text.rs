@@ -12,6 +12,7 @@ use ou_telemetry::{normalize_exception_text, parse_stack_trace, sha256_hex, Stac
 use regex_automata::meta::Regex;
 use serde::Serialize;
 
+use super::about::Place;
 use crate::redaction::ToolResultSerializer;
 
 /// How much of the message rides in an insight's title.
@@ -327,8 +328,8 @@ pub struct NewExceptionDetail<'a> {
     pub label: &'a str,
     /// The sanitized message.
     pub message: &'a str,
-    /// The service it was raised in.
-    pub service_name: Option<&'a str>,
+    /// What it was raised in: a service, a host or another resource.
+    pub place: Option<&'a Place>,
     /// When it was first seen.
     pub first_seen_at: Option<DateTime<Utc>>,
     /// How far back "new" reaches.
@@ -351,8 +352,11 @@ pub fn build_new_exception_detail(detail: &NewExceptionDetail<'_>) -> String {
     if is_message_line_needed(detail.label, detail.message) {
         lines.push(line(&["- Message: ", ""], &[detail.message]));
     }
-    if let Some(service) = detail.service_name {
-        lines.push(line(&["- Service: ", ""], &[service]));
+    if let Some(place) = detail.place {
+        lines.push(line(
+            &["- ", ": ", ""],
+            &[place.kind_in_words(), &place.name],
+        ));
     }
     let first_seen = format_first_seen(detail.first_seen_at);
     let lookback = detail.lookback_hours.to_string();
@@ -383,8 +387,8 @@ pub struct ExceptionSpikeDetail<'a> {
     pub label: &'a str,
     /// The sanitized message.
     pub message: &'a str,
-    /// The service it was raised in.
-    pub service_name: Option<&'a str>,
+    /// What it was raised in: a service, a host or another resource.
+    pub place: Option<&'a Place>,
     /// No occurrence in the whole baseline, then a burst.
     pub is_dormant_awakening: bool,
     /// The recent window's length.
@@ -421,8 +425,11 @@ pub fn build_exception_spike_detail(detail: &ExceptionSpikeDetail<'_>) -> String
     if is_message_line_needed(detail.label, detail.message) {
         lines.push(line(&["- Message: ", ""], &[detail.message]));
     }
-    if let Some(service) = detail.service_name {
-        lines.push(line(&["- Service: ", ""], &[service]));
+    if let Some(place) = detail.place {
+        lines.push(line(
+            &["- ", ": ", ""],
+            &[place.kind_in_words(), &place.name],
+        ));
     }
     let recent_hours = detail.recent_window_hours.to_string();
     let recent = format_count(detail.recent_occurrence_count as f64);
@@ -529,6 +536,7 @@ pub fn person_exception_fix_kind(classification: Option<&str>) -> ExceptionFixKi
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use uuid::Uuid;
 
     #[test]
     fn a_label_says_the_type_and_the_message_once() {
@@ -586,12 +594,43 @@ mod tests {
         assert_eq!(read_own_code(None).stack_frame_count, 0);
     }
 
+    fn place(kind: &str, name: &str) -> Place {
+        Place {
+            id: Uuid::nil(),
+            kind: kind.to_string(),
+            name: name.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_detail_says_the_kind_of_what_an_exception_was_raised_in() {
+        let raised_in = |place: &Place| {
+            build_new_exception_detail(&NewExceptionDetail {
+                label: "TypeError: boom",
+                message: "boom",
+                place: Some(place),
+                first_seen_at: None,
+                lookback_hours: 24,
+                total_occurrence_count: 3,
+                group_count: 1,
+                own_code: None,
+            })
+        };
+        let service = raised_in(&place("Service", "resize"));
+        assert!(service.contains("\n- Service: resize\n"), "{service}");
+        let function = raised_in(&place("ServerlessFunction", "resize"));
+        assert!(
+            function.contains("\n- Serverless Function: resize\n"),
+            "{function}"
+        );
+    }
+
     #[test]
     fn a_spike_detail_says_the_numbers() {
         let detail = build_exception_spike_detail(&ExceptionSpikeDetail {
             label: "TypeError: boom",
             message: "boom",
-            service_name: Some("api"),
+            place: Some(&place("Service", "api")),
             is_dormant_awakening: false,
             recent_window_hours: 1,
             recent_occurrence_count: 1200,
@@ -622,7 +661,7 @@ mod tests {
         let detail = build_new_exception_detail(&NewExceptionDetail {
             label: "TypeError: boom",
             message: "boom",
-            service_name: None,
+            place: None,
             first_seen_at: None,
             lookback_hours: 24,
             total_occurrence_count: 3,

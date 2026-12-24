@@ -331,7 +331,8 @@ export default class AIInsight extends BaseModel {
     required: false,
     type: TableColumnType.LongText,
     title: "Service Name",
-    description: "Name of the telemetry service this insight is about.",
+    description:
+      "Name of what this insight is about: a service, a host, a cluster, a web application and so on.",
     canReadOnRelationQuery: true,
   })
   public serviceName?: string = undefined;

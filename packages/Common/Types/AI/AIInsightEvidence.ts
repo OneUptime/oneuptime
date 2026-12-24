@@ -115,7 +115,16 @@ export interface LogSpikeInsightEvidence {
   baselineHourlyAverage: number;
   spikeMultiplier: number;
   windowMinutes: number;
-  topServices: Array<{ serviceName: string; count: number }>;
+  /*
+   * What logged the most errors. An entry that is no service - a host, a
+   * cluster, a web application - says its kind (the resource's table): it
+   * may be called like a service.
+   */
+  topServices: Array<{
+    serviceName: string;
+    count: number;
+    resourceType?: string | undefined;
+  }>;
 }
 
 // Evidence for TraceLatencyRegression insights.

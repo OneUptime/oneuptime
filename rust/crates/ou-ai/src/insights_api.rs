@@ -256,7 +256,9 @@ fn to_finding(row: &AiInsightHighlightRow) -> Value {
 
 /// `InsightHighlightsBuilder.getTopService`: the service behind the most open findings - at
 /// least [`AI_INSIGHT_HIGHLIGHTS_SERVICE_MIN`] of them, more than any other service, and not
-/// every open finding there is (that would only say the project has one service).
+/// every open finding there is (that would only say the project has one service). It is a host, a
+/// cluster or another resource where the findings are about that, and is counted apart from a
+/// service that is called the same.
 fn top_service(rows: &[AiInsightHighlightRow]) -> Option<Value> {
     struct Service {
         id: Option<String>,
@@ -270,9 +272,10 @@ fn top_service(rows: &[AiInsightHighlightRow]) -> Option<Value> {
         if name.is_empty() {
             continue;
         }
-        let key = row
-            .telemetry_service_id
-            .clone()
+        let id = row.telemetry_service_id.as_ref();
+        let key = id
+            .or(row.resource_id.as_ref())
+            .cloned()
             .unwrap_or_else(|| format!("name:{}", name.to_lowercase()));
         let service = services.entry(key.clone()).or_insert_with(|| {
             order.push(key);
@@ -726,6 +729,7 @@ mod tests {
             severity: severity.to_string(),
             service_name: None,
             telemetry_service_id: None,
+            resource_id: None,
             occurrence_count: Some(1),
             first_seen_at: Some(now - Duration::days(30)),
             last_seen_at: Some(now - Duration::hours(last_seen_hours_ago)),
@@ -773,6 +777,24 @@ mod tests {
         tied[3].service_name = Some("search".to_string());
         let highlights = build_insight_highlights(Utc::now(), &tied, false);
         assert!(highlights.get("topService").is_none());
+    }
+
+    #[test]
+    fn highlights_count_a_cluster_apart_from_a_service_that_is_called_the_same() {
+        let mut rows = vec![row("a", "High", 1), row("b", "High", 2), row("c", "Low", 3)];
+        rows[0].service_name = Some("checkout".to_string());
+        rows[0].resource_id = Some("cluster".to_string());
+        rows[1].service_name = Some("checkout".to_string());
+        let highlights = build_insight_highlights(Utc::now(), &rows, false);
+        assert!(highlights.get("topService").is_none());
+
+        // Two findings in the cluster lead.
+        rows[1].resource_id = Some("cluster".to_string());
+        let highlights = build_insight_highlights(Utc::now(), &rows, false);
+        assert_eq!(
+            highlights["topService"],
+            json!({"name": "checkout", "count": 2})
+        );
     }
 
     #[test]

@@ -232,6 +232,15 @@ pub fn extract_service_id(telemetry_service_id: Option<Uuid>, evidence: Option<&
     String::new()
 }
 
+/// The normalized name a finding's service is looked for by: none for a finding about a host, a
+/// cluster or another resource that is no service.
+fn service_name_of(candidate: &InsightCandidate) -> String {
+    if candidate.is_about_no_service() {
+        return String::new();
+    }
+    extract_service_name(candidate.service_name.as_deref(), Some(&candidate.evidence))
+}
+
 /// Extract the normalized service name from a candidate or insight.
 pub fn extract_service_name(service_name: Option<&str>, evidence: Option<&Value>) -> String {
     let direct = normalize_name(service_name);
@@ -324,8 +333,7 @@ pub async fn rank_candidates(
         if !sid.is_empty() && service_id_seen.insert(sid.clone()) {
             service_ids.push(sid);
         }
-        let sname =
-            extract_service_name(candidate.service_name.as_deref(), Some(&candidate.evidence));
+        let sname = service_name_of(candidate);
         if !sname.is_empty() && service_name_seen.insert(sname.clone()) {
             service_names.push(sname);
         }
@@ -490,8 +498,7 @@ fn build_signals_for_candidate(
 ) -> ImpactPrioritySignals {
     let raw_service_id =
         extract_service_id(candidate.telemetry_service_id, Some(&candidate.evidence));
-    let raw_service_name =
-        extract_service_name(candidate.service_name.as_deref(), Some(&candidate.evidence));
+    let raw_service_name = service_name_of(candidate);
     let service_id = if !raw_service_id.is_empty() {
         raw_service_id
     } else {
