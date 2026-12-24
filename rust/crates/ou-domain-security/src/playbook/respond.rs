@@ -880,7 +880,7 @@ impl StepContext<'_> {
                 }),
                 Err(error) => {
                     tracing::error!(
-                        %session_id,
+                        session = %session_id,
                         case_number = %self.case.number,
                         "Security playbook: session replay could not be kept: {error}"
                     );
