@@ -2,6 +2,7 @@
 //! OneUptime.
 
 use super::super::engines::CostEngines;
+use super::super::prometheus::MemoryPeaks;
 use super::super::*;
 use super::serve;
 use crate::config::{AgentRuntimeConfig, CollectorKind};
@@ -17,8 +18,10 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::{Json, Router};
 use flate2::read::GzDecoder;
 use parking_lot::Mutex;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde_json::json;
 use std::io::Read;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 pub(super) type Failure = Box<dyn std::error::Error>;
@@ -33,7 +36,12 @@ pub(super) struct Cluster {
     /// The port that every program answers at.
     port: u16,
     services: Vec<Value>,
+    pub(super) pods: Vec<Value>,
+    pub(super) config_maps: Vec<Value>,
     pub(super) is_api_down: bool,
+    /// The Prometheus servers by their hosts, with the labels of the series of the containers'
+    /// memory, and the bytes of each.
+    pub(super) prometheus: Vec<(&'static str, Vec<Value>)>,
     /// The programs that answer about costs: their Service, what stands before their paths, and
     /// the cluster that each of their rows names. The rows are parts of one container's costs.
     pub(super) engines: Vec<(&'static str, &'static str, Vec<&'static str>)>,
@@ -64,41 +72,78 @@ impl Cluster {
             }
             self.services.push(service);
         }
+        for (kind, installed) in [
+            ("pods", &mut self.pods),
+            ("configMaps", &mut self.config_maps),
+        ] {
+            for item in set[kind].as_array().into_iter().flatten() {
+                let mut item = item.clone();
+                move_addresses(&mut item, self.port);
+                installed.push(item);
+            }
+        }
         Ok(())
     }
 
-    /// What the Kubernetes API answers to `query`.
-    fn services_for(&self, query: &str) -> Response {
+    /// What the Kubernetes API answers at `path` to `query`.
+    fn listed(&self, path: &str, query: &str) -> Response {
         if self.is_api_down {
             return (StatusCode::SERVICE_UNAVAILABLE, "etcd has no leader").into_response();
+        }
+        let path: Vec<&str> = path.trim_start_matches("/api/v1/").split('/').collect();
+        let (namespace, kind, name) = match path[..] {
+            ["namespaces", namespace, kind] => (Some(namespace), kind, None),
+            ["namespaces", namespace, kind, name] => (Some(namespace), kind, Some(name)),
+            [kind] => (None, kind, None),
+            _ => return StatusCode::NOT_FOUND.into_response(),
+        };
+        let items = match kind {
+            "services" => &self.services,
+            "pods" => &self.pods,
+            "configmaps" => &self.config_maps,
+            _ => return StatusCode::NOT_FOUND.into_response(),
+        };
+        let is_there =
+            |item: &&Value| namespace.is_none_or(|here| item["metadata"]["namespace"] == here);
+        let mut items = items.iter().filter(is_there);
+        if let Some(name) = name {
+            let item = items.find(|item| item["metadata"]["name"] == name);
+            return item.map_or(StatusCode::NOT_FOUND.into_response(), |item| {
+                Json(item).into_response()
+            });
         }
         let query: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
             .into_owned()
             .collect();
-        let is_meant = |service: &&Value| {
+        let is_meant = |item: &&Value| {
+            let labels = &item["metadata"]["labels"];
             let is_labelled = query.get("labelSelector").is_none_or(|selector| {
-                selector.split_once(" in (").is_some_and(|(label, names)| {
-                    let given = service["metadata"]["labels"][label].as_str();
+                if let Some((label, names)) = selector.split_once(" in (") {
                     let mut names = names.trim_end_matches(')').split(',');
-                    names.any(|name| given == Some(name))
-                })
+                    return names.any(|name| labels[label] == name);
+                }
+                let mut pairs = selector.split(',').map(|pair| pair.split_once('='));
+                pairs.all(|pair| pair.is_some_and(|(label, value)| labels[label] == value))
             });
             let is_named = query.get("fieldSelector").is_none_or(|selector| {
                 selector.split(',').all(|field| {
                     field.split_once('=').is_some_and(|(field, value)| {
-                        service["metadata"][field.trim_start_matches("metadata.")] == value
+                        item["metadata"][field.trim_start_matches("metadata.")] == value
                     })
                 })
             });
             is_labelled && is_named
         };
-        let items: Vec<&Value> = self.services.iter().filter(is_meant).collect();
-        Json(json!({ "kind": "ServiceList", "items": items })).into_response()
+        let items: Vec<&Value> = items.filter(is_meant).collect();
+        Json(json!({ "kind": "List", "items": items })).into_response()
     }
 
     /// What the program behind the Service `host` answers.
     fn answer(&mut self, host: &str, uri: &Uri) -> Response {
         self.asked.push(format!("{host}{}", uri.path()));
+        if let Some((_, series)) = self.prometheus.iter().find(|(name, _)| *name == host) {
+            return Json(memory_of(series, uri)).into_response();
+        }
         let engine = self.engines.iter().find(|(service, ..)| {
             let (namespace, name) = service.split_once('/').unwrap_or_default();
             host == format!("{name}.{namespace}.svc")
@@ -162,13 +207,92 @@ impl Cluster {
     }
 }
 
+/// Gives the addresses that a chart wrote into `item` the port that every program answers at.
+fn move_addresses(item: &mut Value, port: u16) {
+    match item {
+        Value::String(text) if text.starts_with("http://") => {
+            if let Ok(mut url) = Url::parse(text) {
+                let _ = url.set_port(Some(port));
+                *text = url.to_string();
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| move_addresses(item, port)),
+        Value::Object(items) => items
+            .values_mut()
+            .for_each(|item| move_addresses(item, port)),
+        _ => {}
+    }
+}
+
+/// What a Prometheus with these series of containers' memory answers: how many there are, or, at
+/// the end of an hour, the most bytes, by the labels that the question names.
+fn memory_of(series: &[Value], uri: &Uri) -> Value {
+    let query = uri.query().unwrap_or_default();
+    let query: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
+        .into_owned()
+        .collect();
+    let question = query.get("query").map(String::as_str).unwrap_or_default();
+    let time: Option<i64> = query.get("time").and_then(|time| time.parse().ok());
+    let is_count = question.starts_with("count");
+    let is_answered = is_count || time.is_some_and(|time| time % 3600 == 0);
+    let labels = question.split_once(" by (").map(|(_, rest)| rest);
+    let labels = labels.and_then(|rest| rest.split_once(") ("));
+    let (labels, of) = labels.unwrap_or_default();
+    let labels: Vec<&str> = labels.split(", ").collect();
+    let matchers = of
+        .split_once('{')
+        .and_then(|(_, rest)| rest.split_once('}'));
+    let (matchers, _) = matchers.unwrap_or_default();
+    let is_meant = |series: &&Value| {
+        is_answered
+            && matchers.split(',').all(|matcher| {
+                let (label, value) = matcher.split_once('=').unwrap_or_default();
+                let value = value.trim_matches('"');
+                match label.strip_suffix('!') {
+                    Some(label) => series[label] != value,
+                    None => series[label] == value,
+                }
+            })
+    };
+    let mut groups: BTreeMap<String, (Value, f64)> = BTreeMap::new();
+    for series in series.iter().filter(is_meant) {
+        let metric = labels.iter().filter_map(|label| {
+            let value = series.get(*label)?;
+            Some(((*label).to_string(), value.clone()))
+        });
+        let metric = Value::Object(metric.collect());
+        let (_, number) = groups.entry(metric.to_string()).or_insert((metric, 0.0));
+        let bytes = series["bytes"].as_f64().unwrap_or_default();
+        *number = if is_count {
+            *number + 1.0
+        } else {
+            f64::max(*number, bytes)
+        };
+    }
+    let result: Vec<Value> = groups
+        .into_values()
+        .map(|(metric, number)| json!({ "metric": metric, "value": [0, number.to_string()] }))
+        .collect();
+    json!({ "status": "success", "data": { "resultType": "vector", "result": result } })
+}
+
+/// Leads every name to one address.
+struct OneAddress(SocketAddr);
+
+impl Resolve for OneAddress {
+    fn resolve(&self, _name: Name) -> Resolving {
+        let addresses: Addrs = Box::new(std::iter::once(self.0));
+        Box::pin(std::future::ready(Ok(addresses)))
+    }
+}
+
 /// A running cluster.
 pub(super) struct World {
     pub(super) cluster: Arc<Mutex<Cluster>>,
     /// Where the Kubernetes API and OneUptime answer.
     pub(super) url: String,
     port: u16,
-    /// Knows the names of the cluster's Services.
+    /// Reaches every program by its name.
     pub(super) http: Client,
     /// Settings beside the usual ones, or in place of them.
     pub(super) more_settings: Vec<(&'static str, String)>,
@@ -188,7 +312,10 @@ async fn answer(
         .unwrap_or_default();
     let mut cluster = cluster.lock();
     match uri.path() {
-        "/api/v1/services" => cluster.services_for(uri.query().unwrap_or_default()),
+        "/api/v1/query" => cluster.answer(host, &uri),
+        path if path.starts_with("/api/v1/") => {
+            cluster.listed(path, uri.query().unwrap_or_default())
+        }
         "/telemetry/kubernetes-cost/ingest" => {
             let mut text = String::new();
             let _ = GzDecoder::new(&body[..]).read_to_string(&mut text);
@@ -228,20 +355,8 @@ impl World {
                 cluster.install(what)?;
             }
         }
-        let http = cluster
-            .lock()
-            .services
-            .iter()
-            .filter_map(|service| {
-                let metadata = &service["metadata"];
-                let namespace = metadata["namespace"].as_str()?;
-                Some(format!("{}.{namespace}.svc", metadata["name"].as_str()?))
-            })
-            .chain(["oneuptime-opencost.oneuptime.svc".to_string()])
-            .fold(agent_http_builder().no_proxy(), |http, name| {
-                http.resolve(&name, at)
-            })
-            .build()?;
+        let http = agent_http_builder().no_proxy();
+        let http = http.dns_resolver(Arc::new(OneAddress(at))).build()?;
         Ok(Self {
             cluster,
             url: format!("http://{at}"),
@@ -277,8 +392,21 @@ impl World {
     ) -> Result<CostEngines, Failure> {
         let mut cfg = K8sCostConfig::from_env(&self.settings(cost_engine_url, prefer_existing))?;
         cfg.rediscovery_seconds = 0;
+        Ok(CostEngines::new(&cfg, self.http.clone(), Ok(self.api()?)))
+    }
+
+    /// The choice of the Prometheus with these settings. It looks again each time it is asked.
+    pub(super) fn memory_peaks(&self, settings: &EnvSource) -> Result<MemoryPeaks, Failure> {
+        let cfg = K8sCostConfig::from_env(settings)?;
+        let mut peaks = MemoryPeaks::new(&cfg, self.http.clone(), Ok(self.api()?));
+        peaks.good_for = Duration::ZERO;
+        peaks.look_again_after = Duration::ZERO;
+        Ok(peaks)
+    }
+
+    pub(super) fn api(&self) -> Result<Arc<KubernetesApi>, Failure> {
         let api = KubernetesApi::new(self.url.clone(), "/nonexistent", "/nonexistent".to_string())?;
-        Ok(CostEngines::new(&cfg, self.http.clone(), Ok(api)))
+        Ok(Arc::new(api))
     }
 
     /// Runs the collector with these settings, a look every 20 milliseconds, until `done` says so,

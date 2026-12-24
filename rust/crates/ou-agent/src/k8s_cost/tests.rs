@@ -3,8 +3,10 @@ mod coverage;
 mod engines;
 mod hours;
 mod prices;
+mod prometheus;
 mod world;
 
+use super::prometheus::{peaks_of, Series};
 use super::*;
 use crate::config::{AgentRuntimeConfig, CollectorKind};
 use crate::framework::build_http_client;
@@ -207,10 +209,13 @@ async fn engine_and_prometheus_clients_handle_bad_urls_bodies_and_transport_erro
         "{err}"
     );
 
+    let series = Series {
+        job: "c".to_string(),
+        cluster: None,
+    };
     for prom in ["prom-text", "prom-empty"] {
-        let peaks =
-            fetch_prometheus_memory_peaks(&http, &format!("{base}/{prom}"), "c", ws, we).await;
-        assert!(peaks.is_empty(), "{prom}");
+        let peaks = peaks_of(&http, &format!("{base}/{prom}"), &series, ws, we).await;
+        assert!(peaks.is_err(), "{prom}: {peaks:?}");
     }
     Ok(())
 }
@@ -642,32 +647,24 @@ async fn config_collapse_engine_errors_prometheus_errors_and_shipper_retries(
         CostEngineClient::new(format!("{base}/missing-root"), None, true, http.clone());
     assert!(all404.fetch_allocations(ws, we).await.is_err());
 
-    // Prometheus error/edge paths never panic and return empty maps
-    assert!(
-        fetch_prometheus_memory_peaks(&http, "not a url", "c", ws, we)
-            .await
-            .is_empty()
-    );
-    assert!(
-        fetch_prometheus_memory_peaks(&http, &format!("{base}/prom-err"), "c", ws, we)
-            .await
-            .is_empty()
-    );
-    assert!(
-        fetch_prometheus_memory_peaks(&http, &format!("{base}/prom-fail"), "c", ws, we)
-            .await
-            .is_empty()
-    );
-    assert!(
-        fetch_prometheus_memory_peaks(&http, &format!("{base}/prom-neg"), "c", ws, we)
-            .await
-            .is_empty()
-    );
-    assert!(
-        fetch_prometheus_memory_peaks(&http, "http://127.0.0.1:1", "c", ws, we)
-            .await
-            .is_empty()
-    );
+    // A Prometheus that does not answer the question says so
+    let series = Series {
+        job: "c".to_string(),
+        cluster: None,
+    };
+    for url in [
+        "not a url",
+        "{base}/prom-err",
+        "{base}/prom-fail",
+        "http://127.0.0.1:1",
+    ] {
+        let url = url.replace("{base}", &base);
+        let peaks = peaks_of(&http, &url, &series, ws, we).await;
+        assert!(peaks.is_err(), "{url}: {peaks:?}");
+    }
+    // and one without a peak of a container has none
+    let peaks = peaks_of(&http, &format!("{base}/prom-neg"), &series, ws, we).await?;
+    assert!(peaks.is_empty(), "{peaks:?}");
 
     // CostShipper permanent 400, retry-and-succeed, retries-exhausted 503, transport failure
     let perm = CostShipper::new(
