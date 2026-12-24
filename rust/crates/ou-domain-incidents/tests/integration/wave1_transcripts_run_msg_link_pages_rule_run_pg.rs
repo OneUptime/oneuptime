@@ -44,9 +44,6 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-const ENC_SECRET: &str = "wave1-enc-secret-0123456789abcdef";
-const PREV_ENC_SECRET: &str = "wave1-prev-secret-fedcba9876543210";
-
 async fn read_body_string(resp: axum::response::Response) -> TestResult<String> {
     let bytes = resp.into_body().collect().await?.to_bytes();
     Ok(String::from_utf8_lossy(&bytes).into_owned())
