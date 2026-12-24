@@ -53,6 +53,7 @@ use crate::remediation_approval::{
 };
 use crate::router::NotificationRouterState;
 use crate::slack::SlackClient;
+use crate::workflow_approval::{decide_in_chat, WorkflowApprovalAnswer, WorkflowApprovalChatPress};
 use crate::workspace_app_outcomes::{self};
 use crate::workspace_broken_state::{connections_of, mark_connections_broken, BrokenNotice};
 
@@ -281,6 +282,28 @@ pub(super) async fn press_public_note_approval(
             signed_value: signed_value.to_owned(),
         }),
         Err(refusal) => said(&refusal.text(workspace)),
+    }
+}
+
+/// Decides a workflow's request for approval with a press of its Approve or Dismiss: what whoever
+/// pressed is told.
+pub(super) async fn press_workflow_approval(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    press: WorkflowApprovalChatPress<'_>,
+) -> Result<ChatAnswer, NotConnected> {
+    let answer = decide_in_chat(
+        pool,
+        state.auth_resolver.as_deref(),
+        state.token_signing_key.as_deref().unwrap_or(""),
+        state.workflow_approvals.as_deref(),
+        press,
+    );
+    match answer.await {
+        WorkflowApprovalAnswer::Said(answer) => Ok(ChatAnswer::of(answer)),
+        WorkflowApprovalAnswer::Connect { project_id } => Err(NotConnected {
+            project_id: Some(project_id),
+        }),
     }
 }
 

@@ -88,7 +88,8 @@ fn allowing_the_chat_server() -> SsrfPolicy {
     }
 }
 
-/// An approval's card for a channel of the connected Mattermost server.
+/// An approval's card for a channel of the connected Mattermost server, which is asked what team
+/// the channel is in: the card's buttons are signed for it.
 fn mattermost_card() -> Value {
     json!({ "kind": "mattermost", "channel": "mmchan12345678901234567890" })
 }
@@ -165,6 +166,7 @@ async fn what_a_step_sends_goes_through_the_proxy() -> TestResult {
             "CONNECT example.webhook.office.com:443",
             "CONNECT discord.com:443",
             "POST http://mattermost.example.com/hooks/abcdefghij0123456789abcdef",
+            "GET http://mattermost.example.com/api/v4/channels/mmchan12345678901234567890",
             "POST http://mattermost.example.com/api/v4/posts",
             "POST http://zabbix.example.com/api_jsonrpc.php",
         ]
@@ -232,7 +234,13 @@ async fn what_a_step_sends_to_a_host_in_no_proxy_goes_there_directly() -> TestRe
         assert_eq!(posted, ("success".to_owned(), Value::Null));
         assert_eq!(
             *heard.lock(),
-            ["/slack", "/teams", "/discord", "/api/v4/posts"]
+            [
+                "/slack",
+                "/teams",
+                "/discord",
+                "/api/v4/channels/mmchan12345678901234567890",
+                "/api/v4/posts",
+            ]
         );
         return Ok(());
     }

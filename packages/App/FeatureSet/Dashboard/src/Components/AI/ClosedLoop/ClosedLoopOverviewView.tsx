@@ -1,16 +1,14 @@
 import {
   CLOSED_LOOP_AUTONOMY_LANES_TEST_ID,
   CLOSED_LOOP_COPY,
-  CLOSED_LOOP_ENGINE_LABELS_COPY,
   CLOSED_LOOP_FUNNEL_TEST_ID,
   CLOSED_LOOP_LANE_LABELS_COPY,
   CLOSED_LOOP_LEVEL_LABELS,
   CLOSED_LOOP_MORE_SETTINGS_TEST_ID,
-  CLOSED_LOOP_PENDING_APPROVALS_TEST_ID,
-  CLOSED_LOOP_RISK_LABELS_COPY,
   RELATED_PAGES_PLACE,
   SAFETY_GUARDS_PLACE,
 } from "./ClosedLoopOverviewCopy";
+import PendingApprovalsCard from "./PendingApprovalsCard";
 import AppLink from "../../AppLink/AppLink";
 import { AutonomyTrustLevel } from "Common/Types/AI/AutonomyTrustLevel";
 import {
@@ -21,10 +19,7 @@ import {
 } from "Common/Types/AI/ClosedLoopOverview";
 import CodeFixTaskType from "Common/Types/AI/CodeFixTaskType";
 import Route from "Common/Types/API/Route";
-import {
-  UnifiedApprovalDecisionAction,
-  UnifiedApprovalRiskLevel,
-} from "Common/Types/Approval/UnifiedApproval";
+import { UnifiedApprovalDecisionAction } from "Common/Types/Approval/UnifiedApproval";
 import IconProp from "Common/Types/Icon/IconProp";
 import AdvancedPageSection from "Common/UI/Components/AdvancedPageSection/AdvancedPageSection";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
@@ -98,18 +93,6 @@ export interface ComponentProps {
     item: ClosedLoopPendingApprovalItem,
     action: UnifiedApprovalDecisionAction,
   ) => void;
-}
-
-function getRiskTone(riskLevel: UnifiedApprovalRiskLevel): PillTone {
-  switch (riskLevel) {
-    case UnifiedApprovalRiskLevel.Critical:
-    case UnifiedApprovalRiskLevel.High:
-      return PillTone.Danger;
-    case UnifiedApprovalRiskLevel.Medium:
-      return PillTone.Warning;
-    default:
-      return PillTone.Info;
-  }
 }
 
 function getTrustLevelTone(level: AutonomyTrustLevel): PillTone {
@@ -383,155 +366,12 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
 
       {/* 1. Pending Unified Approvals Strip — shown ONLY when action is needed. */}
       {hasPendingApprovals ? (
-        <div data-testid={CLOSED_LOOP_PENDING_APPROVALS_TEST_ID}>
-          <Card
-            title={CLOSED_LOOP_COPY.pendingApprovalsTitle}
-            description={CLOSED_LOOP_COPY.pendingApprovalsDescription}
-            rightElement={
-              <Pill
-                tone={PillTone.Warning}
-                isDotHidden={true}
-                isUserContent={true}
-                text={translator.translatePlural(
-                  CLOSED_LOOP_COPY.pendingApprovalsCount,
-                  data.pendingApprovalsTotalCount,
-                )}
-                dataTestId="closed-loop-pending-approvals-count"
-              />
-            }
-          >
-            <div className="divide-y divide-gray-200">
-              {data.pendingApprovals.map(
-                (item: ClosedLoopPendingApprovalItem): ReactElement => {
-                  const isDecidingThis: boolean =
-                    props.decidingApprovalId === item.id;
-                  const isAnyDeciding: boolean = Boolean(
-                    props.decidingApprovalId,
-                  );
-
-                  return (
-                    <div
-                      key={item.id}
-                      className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
-                      data-testid={`closed-loop-approval-item-${item.id}`}
-                    >
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Pill
-                            size={PillSize.Small}
-                            tone={getRiskTone(item.riskLevel)}
-                            text={CLOSED_LOOP_RISK_LABELS_COPY[item.riskLevel]}
-                          />
-                          <Pill
-                            size={PillSize.Small}
-                            tone={PillTone.Neutral}
-                            isDotHidden={true}
-                            text={CLOSED_LOOP_ENGINE_LABELS_COPY[item.engine]}
-                          />
-                          {item.requiredApprovals > 1 ? (
-                            <Pill
-                              size={PillSize.Small}
-                              tone={PillTone.Info}
-                              isDotHidden={true}
-                              isUserContent={true}
-                              text={translator.translateTemplate(
-                                CLOSED_LOOP_COPY.approvalsProgressTemplate,
-                                {
-                                  received: translator.formatNumber(
-                                    item.receivedApprovals,
-                                  ),
-                                  required: translator.formatNumber(
-                                    item.requiredApprovals,
-                                  ),
-                                },
-                              )}
-                            />
-                          ) : (
-                            <></>
-                          )}
-                        </div>
-                        <p className="text-sm font-medium text-gray-900">
-                          {item.title}
-                        </p>
-                        {item.summary && item.summary !== item.title ? (
-                          <p className="text-xs text-gray-600">
-                            {item.summary}
-                          </p>
-                        ) : (
-                          <></>
-                        )}
-                        {!item.canCurrentUserApprove &&
-                        item.cannotApproveReason ? (
-                          <p className="text-xs text-gray-500">
-                            {item.cannotApproveReason}
-                          </p>
-                        ) : (
-                          <></>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
-                        {item.canCurrentUserApprove ? (
-                          <>
-                            <Button
-                              title={CLOSED_LOOP_COPY.approveButton}
-                              buttonStyle={ButtonStyleType.SUCCESS_OUTLINE}
-                              buttonSize={ButtonSize.Small}
-                              isLoading={isDecidingThis}
-                              disabled={isAnyDeciding}
-                              onClick={() => {
-                                props.onDecideApproval(
-                                  item,
-                                  UnifiedApprovalDecisionAction.Approve,
-                                );
-                              }}
-                              dataTestId={`closed-loop-approve-${item.id}`}
-                            />
-                            {!item.requiresDismissReason ? (
-                              <Button
-                                title={CLOSED_LOOP_COPY.dismissButton}
-                                buttonStyle={ButtonStyleType.OUTLINE}
-                                buttonSize={ButtonSize.Small}
-                                disabled={isAnyDeciding}
-                                onClick={() => {
-                                  props.onDecideApproval(
-                                    item,
-                                    UnifiedApprovalDecisionAction.Dismiss,
-                                  );
-                                }}
-                                dataTestId={`closed-loop-dismiss-${item.id}`}
-                              />
-                            ) : (
-                              <></>
-                            )}
-                          </>
-                        ) : (
-                          <></>
-                        )}
-                        {item.deepLinkPath ? (
-                          <AppLink
-                            to={new Route(item.deepLinkPath)}
-                            className="inline-flex items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-700"
-                            dataTestId={`closed-loop-approval-open-${item.id}`}
-                          >
-                            <span>
-                              {translator.translateText(
-                                CLOSED_LOOP_COPY.openLink,
-                              )}
-                            </span>
-                            <DirectionArrow isDecorative={true} />
-                          </AppLink>
-                        ) : (
-                          <></>
-                        )}
-                      </div>
-                    </div>
-                  );
-                },
-              )}
-            </div>
-          </Card>
-        </div>
+        <PendingApprovalsCard
+          items={data.pendingApprovals}
+          totalCount={data.pendingApprovalsTotalCount}
+          decidingApprovalId={props.decidingApprovalId}
+          onDecide={props.onDecideApproval}
+        />
       ) : (
         <></>
       )}

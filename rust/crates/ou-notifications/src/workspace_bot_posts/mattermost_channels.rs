@@ -1,4 +1,4 @@
-//! A channel of a project's Mattermost server, by the name a person typed: its handle, as in
+//! A channel of a project's Mattermost server, by what a person typed: its id, its handle, as in
 //! `~incidents`, or the name it is shown by, as in "Incidents"; and a post in it.
 
 use super::*;
@@ -19,24 +19,69 @@ pub trait MattermostBot: Send + Sync {
     ) -> Result<Value, ServerError>;
 }
 
-/// Posts `message` in the channel that `channel_name` names, looked for in the connection's
-/// default team first, then in the bot's other ones: the channel's id, or none when the bot can
-/// see no such channel.
-///
-/// # Errors
-///
-/// Why the server could not say, or did not take the message.
-pub async fn post_in_channel_named(
-    bot: &dyn MattermostBot,
-    channel_name: &str,
-    default_team_id: Option<&str>,
-    message: &Value,
-) -> Result<Option<String>, ServerError> {
-    let Some(channel) = find_channel(bot, channel_name, None, default_team_id).await? else {
-        return Ok(None);
-    };
-    post_in_channel(bot, &channel, message, None).await?;
-    Ok(Some(channel.id))
+/// A channel of a project's Mattermost server that its bot posts in.
+#[derive(Debug, Clone)]
+pub struct MattermostChannel(Channel);
+
+impl MattermostChannel {
+    /// The channel that `typed` names, by its id or by a name, which is looked for in the
+    /// connection's default team first, then in the bot's other ones. None when the bot can see no
+    /// channel of that name.
+    ///
+    /// # Errors
+    ///
+    /// Why the server could not say.
+    pub async fn find(
+        bot: &dyn MattermostBot,
+        typed: &str,
+        default_team_id: Option<&str>,
+    ) -> Result<Option<Self>, ServerError> {
+        let name = typed.trim().trim_start_matches(['#', '~']).trim();
+        if !is_mattermost_id(name) {
+            let found = find_channel(bot, name, None, default_team_id).await?;
+            return Ok(found.map(Self));
+        }
+        let read = bot
+            .call(Method::GET, &format!("/api/v4/channels/{name}"), None)
+            .await;
+        let read = match read {
+            Ok(channel) => mattermost_channel(&channel),
+            // The bot may not read a channel it is not in: posting there says why not.
+            Err(error) if error.status.is_some() => None,
+            Err(error) => return Err(error),
+        };
+        Ok(Some(Self(read.unwrap_or_else(|| Channel::new(name, name)))))
+    }
+
+    /// Its id.
+    pub fn id(&self) -> &str {
+        &self.0.id
+    }
+
+    /// The team it is in: none for a direct message, or when the server did not say.
+    pub fn team_id(&self) -> Option<&str> {
+        self.0.team_id.as_deref()
+    }
+
+    /// Whether it is a direct or group message, which belongs to no team.
+    pub fn is_direct(&self) -> bool {
+        matches!(self.0.membership_type.as_deref(), Some("D" | "G"))
+    }
+
+    /// Posts `message` in it, joining it first when it is a public one the bot is not in: the
+    /// post's id, where the server said it.
+    ///
+    /// # Errors
+    ///
+    /// Why the server did not take the message.
+    pub async fn post(
+        &self,
+        bot: &dyn MattermostBot,
+        message: &Value,
+    ) -> Result<Option<String>, ServerError> {
+        let sent = send_in_channel(bot, &self.0, message, None).await?;
+        Ok(post_id_of(&sent))
+    }
 }
 
 /// Posts in a channel, joining it first when it is a public one the bot is not in
@@ -47,32 +92,46 @@ pub(super) async fn post_in_channel(
     message: &Value,
     thread: Option<&str>,
 ) -> Result<String, ServerError> {
+    let sent = send_in_channel(bot, channel, message, thread).await?;
+    post_id_of(&sent).ok_or_else(|| ServerError {
+        status: None,
+        code: String::new(),
+        message: "Mattermost answered with a post OneUptime could not read.".to_string(),
+    })
+}
+
+/// The id of a post that the server took.
+fn post_id_of(sent: &Value) -> Option<String> {
+    sent.get("id")
+        .and_then(Value::as_str)
+        .filter(|id| is_mattermost_id(id))
+        .map(str::to_string)
+}
+
+/// Posts in a channel as [`post_in_channel`] does: what the server answered.
+async fn send_in_channel(
+    bot: &dyn MattermostBot,
+    channel: &Channel,
+    message: &Value,
+    thread: Option<&str>,
+) -> Result<Value, ServerError> {
     let mut post = message.clone();
     post["channel_id"] = json!(channel.id);
     if let Some(thread) = thread.filter(|thread| is_mattermost_id(thread)) {
         post["root_id"] = json!(thread);
     }
     let send = || bot.call(Method::POST, "/api/v4/posts", Some(&post));
-    let sent = match send().await {
+    match send().await {
         Err(mut err) if err.status == Some(403) => {
             if channel.membership_type.as_deref() != Some("O") {
                 err.message = format!("OneUptime's bot is not a member of the private Mattermost channel {}. Add the bot to the channel in Mattermost, then try again.", channel.name);
                 return Err(err);
             }
             join_channel(bot, &channel.id).await?;
-            send().await?
+            send().await
         }
-        sent => sent?,
-    };
-    sent.get("id")
-        .and_then(Value::as_str)
-        .filter(|id| is_mattermost_id(id))
-        .map(str::to_string)
-        .ok_or_else(|| ServerError {
-            status: None,
-            code: String::new(),
-            message: "Mattermost answered with a post OneUptime could not read.".to_string(),
-        })
+        sent => sent,
+    }
 }
 
 /// Adds the bot itself to a public channel (`joinChannel`).
