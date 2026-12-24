@@ -10,6 +10,7 @@
 //!   reason, not V8's.
 
 use ou_http_kit::WEBHOOK_PRIVATE_NETWORK_HINT;
+use ou_runtime::job_places::WaitsOutside;
 use ou_sandbox::SandboxOptions;
 use serde_json::{json, Map, Value};
 
@@ -88,7 +89,7 @@ async fn run_script(
         ..SandboxOptions::default()
     };
     let code = args.get("code").and_then(Value::as_str).unwrap_or_default();
-    let result = ctx.sandbox_runner.run_code(code, options).await;
+    let result = ctx.sandbox_runner.run_code(code, options).outside().await;
     ctx.logs.extend(result.log_messages);
     // The sandbox, as Node's, says "Sandbox script failed" when what was
     // thrown has nothing to say: never an empty reason.

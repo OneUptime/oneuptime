@@ -1,4 +1,5 @@
 use super::*;
+use ou_runtime::job_places::WaitsOutside;
 
 pub(super) async fn load_connection(
     service: &PgService,
@@ -397,7 +398,12 @@ pub(super) async fn delete_teams_calendar_event(
         organizer.path,
         encode_uri_component(event_id)
     );
-    let _ = client.delete(&url).bearer_auth(access_token).send().await;
+    let _ = client
+        .delete(&url)
+        .bearer_auth(access_token)
+        .send()
+        .outside()
+        .await;
 }
 
 pub(super) async fn find_teams_calendar_meeting_id(

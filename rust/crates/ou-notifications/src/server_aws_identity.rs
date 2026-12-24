@@ -8,6 +8,7 @@
 //! token or what a `credential_process` printed. Credentials AWS no longer takes are dropped, so
 //! the next email fetches new ones.
 
+use ou_runtime::job_places::WaitsOutside;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -227,6 +228,7 @@ impl ServerAwsIdentityCheck {
             .header(reqwest::header::ACCEPT, "application/xml")
             .body(body)
             .send()
+            .outside()
             .await
             .map_err(|error| {
                 let why = if error.is_timeout() {

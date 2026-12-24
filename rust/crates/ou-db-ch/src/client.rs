@@ -19,6 +19,7 @@ use flate2::Compression;
 use ou_config::{ClickHouseReadEndpoint, ConfigWarning, EnvSource};
 use ou_runtime::app_metrics::database::{self as db_metrics, DbPoolRole, DbSystem};
 use ou_runtime::app_metrics::telemetry_ingest;
+use ou_runtime::job_places::WaitsOutside;
 use parking_lot::Mutex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -912,7 +913,12 @@ impl ClickHouseClient {
     pub(super) async fn ping_at(&self, url: &str) -> Result<(), ClickHouseError> {
         let started = Instant::now();
         let result = async {
-            let resp = self.http.get(format!("{url}/ping")).send().await?;
+            let resp = self
+                .http
+                .get(format!("{url}/ping"))
+                .send()
+                .outside()
+                .await?;
             if resp.status().is_success() {
                 Ok(())
             } else {
@@ -985,9 +991,9 @@ impl ClickHouseClient {
             if !extra_settings.is_empty() {
                 req = req.query(extra_settings);
             }
-            let resp = req.body(sql.to_string()).send().await?;
+            let resp = req.body(sql.to_string()).send().outside().await?;
             let status = resp.status();
-            let text = resp.text().await?;
+            let text = resp.text().outside().await?;
             if status.is_success() {
                 Ok(text)
             } else if is_clickhouse_timeout_response(status.as_u16(), &text) {
@@ -1127,10 +1133,11 @@ impl ClickHouseClient {
             let response = self
                 .statement_request(statement, settings, Some("JSONEachRow"), &[])
                 .send()
+                .outside()
                 .await?;
             let status = response.status();
             if !status.is_success() {
-                let text = response.text().await?;
+                let text = response.text().outside().await?;
                 return Err(if is_clickhouse_timeout_response(status.as_u16(), &text) {
                     ClickHouseError::Timeout(format!("HTTP {status}: {text}"))
                 } else {
@@ -1227,9 +1234,10 @@ impl ClickHouseClient {
             let resp = self
                 .statement_request(statement, settings, format, extra_http_params)
                 .send()
+                .outside()
                 .await?;
             let status = resp.status();
-            let text = resp.text().await?;
+            let text = resp.text().outside().await?;
             if status.is_success() {
                 Ok(text)
             } else if is_clickhouse_timeout_response(status.as_u16(), &text) {
@@ -1283,9 +1291,10 @@ impl ClickHouseClient {
                 .query(&ceilings)
                 .body(query)
                 .send()
+                .outside()
                 .await?;
             let status = resp.status();
-            let text = resp.text().await?;
+            let text = resp.text().outside().await?;
             if !status.is_success() {
                 return if is_clickhouse_timeout_response(status.as_u16(), &text) {
                     Err(ClickHouseError::Timeout(format!("HTTP {status}: {text}")))
@@ -1329,9 +1338,10 @@ impl ClickHouseClient {
                 .query(&pairs)
                 .body(sql.to_string())
                 .send()
+                .outside()
                 .await?;
             let status = resp.status();
-            let text = resp.text().await?;
+            let text = resp.text().outside().await?;
             if status.is_success() {
                 Ok(text)
             } else if is_clickhouse_timeout_response(status.as_u16(), &text) {
@@ -1392,7 +1402,7 @@ impl ClickHouseClient {
             if let Some(encoding) = compression.content_encoding() {
                 request = request.header("Content-Encoding", encoding);
             }
-            let resp = request.body(body).send().await?;
+            let resp = request.body(body).send().outside().await?;
             let status = resp.status();
             if status.is_success() {
                 // What ClickHouse took, by table (Node's `telemetry.ingest.persisted.*`, counted
@@ -1407,7 +1417,7 @@ impl ClickHouseClient {
                 self.notify_insert_accepted(table, ndjson_bytes);
                 Ok(())
             } else {
-                let body = resp.text().await.unwrap_or_default();
+                let body = resp.text().outside().await.unwrap_or_default();
                 let err = if is_clickhouse_timeout_response(status.as_u16(), &body) {
                     ClickHouseError::Timeout(format!("insert HTTP {status}: {body}"))
                 } else {

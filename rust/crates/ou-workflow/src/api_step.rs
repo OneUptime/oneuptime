@@ -44,6 +44,7 @@ use ou_http_kit::tls::is_certificate_pem;
 use ou_http_kit::{
     BoundedResponse, CertificateCheck, HttpClientError, PinnedRequest, RetryConfig, TlsOptions,
 };
+use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Map, Value};
 use url::{form_urlencoded, Url};
 
@@ -732,7 +733,9 @@ async fn send_with_retries(
             "{failed}{reason}. Retrying ({attempt}/{}) in {delay_ms}ms.",
             retry.max_retries
         ));
-        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        tokio::time::sleep(Duration::from_millis(delay_ms))
+            .outside()
+            .await;
     }
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use ou_runtime::job_places::WaitsOutside;
 
 impl WorkspaceBotPosts {
     // ------------------------------------------------------ Microsoft Teams
@@ -145,6 +146,7 @@ impl WorkspaceBotPosts {
             .bearer_auth(token)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .send()
+            .outside()
             .await
             .map_err(|err| TeamsError::Transport(err.without_url().to_string()))?;
         let status = response.status();

@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::{find_table, InteractionProps, PgService};
+use ou_runtime::job_places::WaitsOutside;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::{Client, Method};
 use serde_json::{json, Map, Value};
@@ -333,7 +334,7 @@ impl MicrosoftTeamsTags {
         if method == GraphMethod::Post {
             builder = builder.json(body.unwrap_or(&json!({})));
         }
-        let response = match builder.send().await {
+        let response = match builder.send().outside().await {
             Ok(response) => response,
             Err(err) => {
                 tracing::debug!(error = %err, "Microsoft Graph did not answer a tag request.");
@@ -586,6 +587,7 @@ impl MicrosoftTeamsTags {
                 ("scope", scope.as_str()),
             ])
             .send()
+            .outside()
             .await
             .map_err(|err| tracing::error!(error = %err, "Could not refresh the Microsoft Teams access token."))
             .ok()?;
@@ -694,6 +696,7 @@ impl MicrosoftTeamsTags {
                 .get(&url)
                 .bearer_auth(&bot_token)
                 .send()
+                .outside()
                 .await
                 .map_err(|_| no_answer)?;
             let status = response.status();

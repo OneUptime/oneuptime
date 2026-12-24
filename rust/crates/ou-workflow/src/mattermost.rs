@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use http::StatusCode;
 use ou_http_kit::SsrfPolicy;
 use ou_markdown::{fit_text_to_length, TRUNCATED_TEXT_NOTE};
+use ou_runtime::job_places::WaitsOutside;
 use ou_sandbox::DnsLookup;
 use serde_json::{json, Map, Value};
 use url::Url;
@@ -320,6 +321,7 @@ impl MattermostSender<'_> {
         };
         let answer = post
             .send()
+            .outside()
             .await
             .map_err(|code| describe_failure(&code, time_left))?;
         if answer.status.is_success() {

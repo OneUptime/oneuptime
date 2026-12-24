@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use ou_model_hooks::js;
+use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Row};
@@ -269,7 +270,7 @@ async fn wait(
             .await?;
             continue;
         }
-        tokio::time::sleep(LOOK_EVERY).await;
+        tokio::time::sleep(LOOK_EVERY).outside().await;
     }
 }
 

@@ -41,6 +41,7 @@ use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, telephony_failure_reason, CallAndSmsGatewayClient,
     CallAndSmsGatewayEvent, GatewayPayloadInput, TwilioClient, TwimlStep,
 };
+use ou_runtime::job_places::WaitsOutside;
 use ou_sandbox::DnsLookup;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -1825,6 +1826,7 @@ impl IntegrationBackend for LiveIntegrationBackend {
                     self.irc_tls_connector.as_deref(),
                     ctx,
                 )
+                .outside()
                 .await
             }
             _ => {

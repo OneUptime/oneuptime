@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
 use ou_cache::AtomicCacheBackend;
+use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -223,6 +224,7 @@ async fn fetch_sns_cert_unvalidated(cert_url: &str) -> Result<String, String> {
     let resp = client
         .get(cert_url)
         .send()
+        .outside()
         .await
         .map_err(|e| format!("failed to fetch sns signing cert: {e}"))?;
     read_bounded_sns_cert_response(resp).await

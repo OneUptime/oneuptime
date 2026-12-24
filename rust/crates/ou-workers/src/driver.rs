@@ -43,19 +43,17 @@ use crate::queues::{QueueName, SCHEDULE_CLAIMED_QUEUES};
 use crate::{JobProcessOutcome, WorkerConfig, WorkerError, WorkerRuntime};
 use chrono::{DateTime, Utc};
 use ou_jobs::ClaimedJob;
-use ou_runtime::app_metrics::database::{
-    observe_queue_job_connections, QueueJobConnectionsSnapshot,
-};
 use ou_runtime::faults::{caught, essential};
+use ou_runtime::job_places::{JobPlace, JobPlaces};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, watch, Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, watch, Notify};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
@@ -91,6 +89,15 @@ const WORKER_HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
 /// How long a per-queue worker heartbeat stays live if the process dies ungracefully.
 const WORKER_HEARTBEAT_TTL: Duration = Duration::from_secs(90);
 
+/// The queues whose jobs page people and decide whether to, in the order they get places of
+/// their own among the jobs that may run at once: nothing another queue runs keeps them waiting
+/// (Node gave paging a queue of its own for the same reason, #11749).
+const COME_FIRST: [QueueName; 3] = [
+    QueueName::WorkerCritical,
+    QueueName::WorkerNotifications,
+    QueueName::MonitorIngest,
+];
+
 /// How often the queues' sizes are read for `queue.size`.
 const QUEUE_SIZES_READ_EVERY: Duration = Duration::from_secs(30);
 
@@ -107,8 +114,8 @@ pub struct DriverSettings {
     /// Every queue's job lease, in place of the queue's lock; `None` keeps
     /// each queue's.
     pub lock_duration: Option<Duration>,
-    /// Optional process-wide cap on concurrent jobs across all queues, keeping
-    /// total DB connection demand bounded under load (`#14409`).
+    /// How many jobs of all queues may use the database at once, where that is bounded
+    /// (`#14409`). A job that waits for something else does not count ([`JobPlaces`]).
     pub max_concurrent_jobs: Option<usize>,
 }
 
@@ -128,7 +135,7 @@ impl DriverSettings {
         }
     }
 
-    /// Caps total in-flight jobs across all worked queues on this process (`#14409`).
+    /// Lets `max` jobs of all queues of this process use the database at once (`#14409`).
     pub fn with_max_concurrent_jobs(mut self, max: usize) -> Self {
         self.max_concurrent_jobs = Some(max.max(1));
         self
@@ -180,7 +187,7 @@ struct QueueLoopContext {
     wake: Arc<Notify>,
     stop: Stop,
     counts: Arc<Counts>,
-    global_slots: Option<Arc<QueueJobSlots>>,
+    places: Option<Arc<JobPlaces>>,
     claimed_tx: mpsc::UnboundedSender<(String, Option<DateTime<Utc>>)>,
 }
 
@@ -329,20 +336,12 @@ impl WorkerRuntime {
                 .collect(),
         );
         let counts = Arc::new(Counts::default());
-        let global_slots = settings
+        let places = settings
             .max_concurrent_jobs
-            .map(|cap| Arc::new(QueueJobSlots::new(cap.max(1))));
-        let _slots_active = global_slots.as_ref().map(|slots| {
-            let active = Arc::new(AtomicBool::new(true));
-            let reader_slots = Arc::clone(slots);
-            let reader_active = Arc::clone(&active);
-            observe_queue_job_connections(move || {
-                reader_active
-                    .load(Ordering::Acquire)
-                    .then(|| reader_slots.snapshot())
-            });
-            ActiveGuard(active)
-        });
+            .map(|all| Arc::new(JobPlaces::new(all, &COME_FIRST.map(QueueName::as_str))));
+        if let Some(places) = &places {
+            places.observe();
+        }
         let (claimed_tx, claimed_rx) = mpsc::unbounded_channel::<(String, Option<DateTime<Utc>>)>();
         let mut tasks = JoinSet::new();
         match self.queue_backend.job_wakeups().await {
@@ -369,7 +368,7 @@ impl WorkerRuntime {
                     wake,
                     stop: stop.clone(),
                     counts: Arc::clone(&counts),
-                    global_slots: global_slots.clone(),
+                    places: places.clone(),
                     claimed_tx: claimed_tx.clone(),
                 }),
             ));
@@ -391,7 +390,7 @@ impl WorkerRuntime {
                     wake,
                     stop.clone(),
                     Arc::clone(&counts),
-                    global_slots.clone(),
+                    places.clone(),
                 ),
             ));
             let every = settings
@@ -589,7 +588,7 @@ impl WorkerRuntime {
             wake,
             mut stop,
             counts,
-            global_slots,
+            places,
             claimed_tx,
         } = loop_ctx;
         let at_once = self.config.concurrency_for(queue).max(1);
@@ -609,16 +608,15 @@ impl WorkerRuntime {
                 }
                 continue;
             }
-            let permit = match acquire_global_slot(&global_slots, &mut stop).await {
-                Some(permit) => permit,
-                None => break,
+            let Some(place) = next_place(places.as_ref(), queue, &mut stop).await else {
+                break;
             };
             match claimed(self.claim_job(queue, lease)).await {
                 Ok(Some(claimed)) => {
                     // If shutdown began while `claim_job` was in flight, immediately
                     // hand the job back instead of starting new work during drain (`#14396`).
                     if stop.borrow().is_some() {
-                        drop(permit);
+                        drop(place);
                         if let Err(err) = self
                             .queue_backend
                             .move_to_delayed(claimed.id, &self.config.worker_id, Duration::ZERO)
@@ -653,16 +651,16 @@ impl WorkerRuntime {
                     }
                     counts.jobs_taken.fetch_add(1, Ordering::SeqCst);
                     taken += 1;
-                    let place = Running::start(&jobs, (claimed.id, taken), queue, &claimed);
-                    running.spawn(Arc::clone(&self).run_job(queue, claimed, lease, place, permit));
+                    let started = Running::start(&jobs, (claimed.id, taken), queue, &claimed);
+                    running.spawn(Arc::clone(&self).run_job(queue, claimed, lease, started, place));
                 }
                 Ok(None) => {
-                    drop(permit);
+                    drop(place);
                     let wait = self.time_to_look_again(queue, look_again).await;
                     wait_for_work(&wake, wait, &mut stop).await;
                 }
                 Err(err) => {
-                    drop(permit);
+                    drop(place);
                     say_queue_error(queue, &err);
                     wait_for_work(&wake, look_again, &mut stop).await;
                 }
@@ -694,7 +692,7 @@ impl WorkerRuntime {
         wake: Arc<Notify>,
         mut stop: Stop,
         counts: Arc<Counts>,
-        global_slots: Option<Arc<QueueJobSlots>>,
+        places: Option<Arc<JobPlaces>>,
     ) -> Vec<String> {
         let queue = binding.parent_queue;
         let at_once = self.config.concurrency_for(queue).max(1);
@@ -714,9 +712,8 @@ impl WorkerRuntime {
                 }
                 continue;
             }
-            let permit = match acquire_global_slot(&global_slots, &mut stop).await {
-                Some(permit) => permit,
-                None => break,
+            let Some(place) = next_place(places.as_ref(), queue, &mut stop).await else {
+                break;
             };
             let claiming =
                 self.queue_backend
@@ -724,7 +721,7 @@ impl WorkerRuntime {
             match claimed(claiming).await {
                 Ok(Some(claimed)) => {
                     if stop.borrow().is_some() {
-                        drop(permit);
+                        drop(place);
                         if let Err(err) = self
                             .queue_backend
                             .move_to_delayed(claimed.id, &self.config.worker_id, Duration::ZERO)
@@ -741,17 +738,17 @@ impl WorkerRuntime {
                     }
                     counts.jobs_taken.fetch_add(1, Ordering::SeqCst);
                     taken += 1;
-                    let place = Running::start(&jobs, (claimed.id, taken), queue, &claimed);
+                    let started = Running::start(&jobs, (claimed.id, taken), queue, &claimed);
                     running.spawn(
-                        Arc::clone(&self).run_raw_job(binding, claimed, lease, place, permit),
+                        Arc::clone(&self).run_raw_job(binding, claimed, lease, started, place),
                     );
                 }
                 Ok(None) => {
-                    drop(permit);
+                    drop(place);
                     wait_for_work(&wake, look_again, &mut stop).await;
                 }
                 Err(err) => {
-                    drop(permit);
+                    drop(place);
                     say_queue_error(queue, &err);
                     wait_for_work(&wake, look_again, &mut stop).await;
                 }
@@ -781,8 +778,8 @@ impl WorkerRuntime {
         binding: crate::NamedQueueBinding,
         claimed: ClaimedJob,
         lease: Duration,
-        place: Running,
-        _permit: Option<OwnedSemaphorePermit>,
+        started: Running,
+        place: Option<JobPlace>,
     ) {
         let queue = binding.parent_queue;
         let job_id = claimed.id;
@@ -795,6 +792,7 @@ impl WorkerRuntime {
             Some(binding.default_job_name),
             Some(lease_deadline.clone()),
         );
+        let job = in_place(place, job);
         tokio::pin!(job);
         let mut lease_active = true;
         let ended: Result<JobProcessOutcome, WorkerError> = loop {
@@ -810,7 +808,7 @@ impl WorkerRuntime {
         if let Err(err) = ended {
             say_queue_error(queue, &err);
         }
-        drop(place);
+        drop(started);
     }
 
     /// How long a queue's worker that found no job waits before looking
@@ -825,15 +823,15 @@ impl WorkerRuntime {
         })
     }
 
-    /// Runs a claimed job, renewing its lease every half of it until it ends;
-    /// it keeps its `place` among its queue's running jobs until then.
+    /// Runs a claimed job in its `place`, renewing its lease every half of it until it ends;
+    /// it is `started` among its queue's running jobs until then.
     async fn run_job(
         self: Arc<Self>,
         queue: QueueName,
         claimed: ClaimedJob,
         lease: Duration,
-        place: Running,
-        _permit: Option<OwnedSemaphorePermit>,
+        started: Running,
+        place: Option<JobPlace>,
     ) {
         let job_id = claimed.id;
         let lease_deadline = JobDeadline::none();
@@ -845,6 +843,7 @@ impl WorkerRuntime {
             None,
             Some(lease_deadline.clone()),
         );
+        let job = in_place(place, job);
         tokio::pin!(job);
         let mut lease_active = true;
         let ended: Result<JobProcessOutcome, WorkerError> = loop {
@@ -861,7 +860,7 @@ impl WorkerRuntime {
             Ok(_) => {}
             Err(err) => say_queue_error(queue, &err),
         }
-        drop(place);
+        drop(started);
     }
 
     /// Renews the row lease for `job_id`. Returns `false` when the lease was
@@ -1146,66 +1145,28 @@ impl WorkerRuntime {
     }
 }
 
-/// Acquires a process-wide concurrency permit when `global_slots` is enabled,
-/// returning `None` if shutdown begins before a permit becomes available.
-struct ActiveGuard(Arc<AtomicBool>);
-
-impl Drop for ActiveGuard {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-
-struct QueueJobSlots {
-    semaphore: Arc<Semaphore>,
-    capacity: usize,
-    waiting: AtomicUsize,
-}
-
-struct WaitingSlotGuard<'a>(&'a AtomicUsize);
-
-impl Drop for WaitingSlotGuard<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-impl QueueJobSlots {
-    fn new(capacity: usize) -> Self {
-        Self {
-            semaphore: Arc::new(Semaphore::new(capacity)),
-            capacity,
-            waiting: AtomicUsize::new(0),
-        }
-    }
-
-    fn snapshot(&self) -> QueueJobConnectionsSnapshot {
-        let running = self
-            .capacity
-            .saturating_sub(self.semaphore.available_permits());
-        let waiting = self.waiting.load(Ordering::Acquire);
-        QueueJobConnectionsSnapshot {
-            running: u64::try_from(running).unwrap_or(u64::MAX),
-            waiting: u64::try_from(waiting).unwrap_or(u64::MAX),
-        }
-    }
-}
-
-async fn acquire_global_slot(
-    global_slots: &Option<Arc<QueueJobSlots>>,
+/// Waits for a place for a job of `queue`, where the jobs' places are counted. `None` once the
+/// driver stops.
+async fn next_place(
+    places: Option<&Arc<JobPlaces>>,
+    queue: QueueName,
     stop: &mut Stop,
-) -> Option<Option<OwnedSemaphorePermit>> {
-    let Some(slots) = global_slots else {
+) -> Option<Option<JobPlace>> {
+    let Some(places) = places else {
         return Some(None);
     };
-    if let Ok(permit) = Arc::clone(&slots.semaphore).try_acquire_owned() {
-        return Some(Some(permit));
-    }
-    slots.waiting.fetch_add(1, Ordering::AcqRel);
-    let _waiting = WaitingSlotGuard(&slots.waiting);
     tokio::select! {
-        res = Arc::clone(&slots.semaphore).acquire_owned() => res.ok().map(Some),
+        biased;
+        place = places.take(queue.as_str()) => Some(Some(place)),
         _ = stop.changed() => None,
+    }
+}
+
+/// Runs `job` in its `place`, where it has one.
+async fn in_place<F: Future>(place: Option<JobPlace>, job: F) -> F::Output {
+    match place {
+        Some(place) => place.hold_while(job).await,
+        None => job.await,
     }
 }
 
@@ -1566,77 +1527,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queue_job_slots_reports_running_and_waiting_connections() {
-        let slots = Arc::new(QueueJobSlots::new(1));
-        let slots_for_gauge = Arc::clone(&slots);
-        ou_runtime::app_metrics::database::observe_queue_job_connections(move || {
-            Some(slots_for_gauge.snapshot())
-        });
-        let (_stop_tx, mut stop_rx) = watch::channel(None);
+    async fn the_metrics_tell_how_many_jobs_have_and_wait_for_a_place() {
+        let places = Arc::new(JobPlaces::new(1, &[]));
+        places.observe();
+        let read = || {
+            (
+                QUEUE_JOB_CONNECTIONS_RUNNING.read_now(),
+                QUEUE_JOB_CONNECTIONS_WAITING.read_now(),
+            )
+        };
+        let told = |running, waiting| (vec![(running, vec![])], vec![(waiting, vec![])]);
+        let (_stop_tx, mut stop) = watch::channel(None);
+        assert_eq!(read(), told(0.0, 0.0));
 
-        assert_eq!(
-            QUEUE_JOB_CONNECTIONS_RUNNING.read_now(),
-            vec![(0.0, vec![])]
-        );
-        assert_eq!(
-            QUEUE_JOB_CONNECTIONS_WAITING.read_now(),
-            vec![(0.0, vec![])]
-        );
+        let first = next_place(Some(&places), QueueName::Worker, &mut stop).await;
+        assert!(first.as_ref().is_some_and(Option::is_some));
+        assert_eq!(read(), told(1.0, 0.0));
 
-        let first = acquire_global_slot(&Some(Arc::clone(&slots)), &mut stop_rx)
-            .await
-            .flatten();
-        assert!(first.is_some());
-        assert_eq!(
-            QUEUE_JOB_CONNECTIONS_RUNNING.read_now(),
-            vec![(1.0, vec![])]
-        );
-        assert_eq!(
-            QUEUE_JOB_CONNECTIONS_WAITING.read_now(),
-            vec![(0.0, vec![])]
-        );
-
-        let waiting_slots = Arc::clone(&slots);
-        let mut waiter_stop = stop_rx.clone();
-        let waiter = tokio::spawn(async move {
-            acquire_global_slot(&Some(waiting_slots), &mut waiter_stop)
-                .await
-                .flatten()
-        });
-        tokio::task::yield_now().await;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while slots.snapshot().waiting == 0 && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        assert_eq!(
-            QUEUE_JOB_CONNECTIONS_RUNNING.read_now(),
-            vec![(1.0, vec![])]
-        );
-        assert_eq!(
-            QUEUE_JOB_CONNECTIONS_WAITING.read_now(),
-            vec![(1.0, vec![])]
-        );
+        let mut waiter_stop = stop.clone();
+        let waiting = next_place(Some(&places), QueueName::Worker, &mut waiter_stop);
+        tokio::pin!(waiting);
+        let not_yet = tokio::time::timeout(Duration::from_millis(20), &mut waiting).await;
+        assert!(not_yet.is_err());
+        assert_eq!(read(), told(1.0, 1.0));
 
         drop(first);
-        let second = waiter.await.ok().flatten();
-        assert!(second.is_some());
-        assert_eq!(
-            QUEUE_JOB_CONNECTIONS_RUNNING.read_now(),
-            vec![(1.0, vec![])]
-        );
-        assert_eq!(
-            QUEUE_JOB_CONNECTIONS_WAITING.read_now(),
-            vec![(0.0, vec![])]
-        );
-
+        let second = waiting.await;
+        assert!(second.as_ref().is_some_and(Option::is_some));
+        assert_eq!(read(), told(1.0, 0.0));
         drop(second);
-        assert_eq!(
-            QUEUE_JOB_CONNECTIONS_RUNNING.read_now(),
-            vec![(0.0, vec![])]
-        );
-        assert_eq!(
-            QUEUE_JOB_CONNECTIONS_WAITING.read_now(),
-            vec![(0.0, vec![])]
-        );
+        assert_eq!(read(), told(0.0, 0.0));
+        // Where they are not counted a job runs without one.
+        let uncounted = next_place(None, QueueName::Worker, &mut stop).await;
+        assert!(uncounted.is_some_and(|place| place.is_none()));
     }
 }

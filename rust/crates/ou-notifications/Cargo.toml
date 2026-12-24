@@ -34,6 +34,7 @@ ou-http-kit.workspace = true
 ou-i18n.workspace = true
 ou-markdown.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-runtime.workspace = true
 ou-security.workspace = true
 ou-setup.workspace = true
 ou-tz.workspace = true
@@ -74,8 +75,6 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 # A CA made at run time, and tests run again in a child process.
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-jobs.workspace = true
-# What the senders record in OneUptime's own metrics, read back.
-ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 # The SIP voice gateway the image runs: the app's client is tested against it.
 ou-sip-gateway.workspace = true

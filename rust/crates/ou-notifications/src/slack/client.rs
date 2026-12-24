@@ -1,4 +1,5 @@
 use super::*;
+use ou_runtime::job_places::WaitsOutside;
 
 // ============================================================================
 // 2. Host Pinning: Incoming Webhooks & Upload URLs
@@ -442,6 +443,7 @@ impl SlackClient {
             .header(http::header::CONTENT_TYPE, "application/octet-stream")
             .body(raw_bytes)
             .send()
+            .outside()
             .await;
         match upload_res {
             Ok(r) if r.status().is_success() => {}
@@ -500,6 +502,7 @@ impl SlackClient {
                 .bearer_auth(auth_token)
                 .form(form)
                 .send()
+                .outside()
                 .await
             {
                 Ok(resp) => resp,
@@ -565,6 +568,7 @@ impl SlackClient {
                 .bearer_auth(auth_token)
                 .json(payload)
                 .send()
+                .outside()
                 .await
             {
                 Ok(resp) => resp,
@@ -836,7 +840,14 @@ impl SlackClient {
         };
         let mut attempt = 0usize;
         loop {
-            let resp = match self.client.post(webhook_url).json(&payload).send().await {
+            let resp = match self
+                .client
+                .post(webhook_url)
+                .json(&payload)
+                .send()
+                .outside()
+                .await
+            {
                 Ok(resp) => resp,
                 Err(err) => {
                     if attempt < self.retry_max_attempts {
@@ -1509,6 +1520,7 @@ impl SlackClient {
             .post(response_url)
             .json(payload)
             .send()
+            .outside()
             .await
             .map_err(|e| SlackError::Transport(e.to_string()))?;
         if !resp.status().is_success() {

@@ -26,6 +26,7 @@ use ou_notifications::slack::{is_valid_slack_incoming_webhook_url, SlackClient};
 use ou_notifications::teams::{
     is_valid_teams_incoming_webhook_url, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
+use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -1782,6 +1783,7 @@ pub(super) async fn send_unsigned_subscriber_webhook(
             .header(reqwest::header::USER_AGENT, "OneUptime-Webhook/1.0")
             .json(payload)
             .send()
+            .outside()
             .await
         {
             Ok(resp) if resp.status().is_success() => return true,

@@ -672,7 +672,21 @@ async fn finished_jobs_are_trimmed_in_memory_too() -> TestResult {
     };
     assert_eq!(backend.trim_finished(QueueName::Worker, &keep).await?, 2);
     assert_eq!(backend.trim_finished(QueueName::Worker, &keep).await?, 0);
-    assert!(backend.job_wakeups().await?.is_none());
+    Ok(())
+}
+
+/// In memory too, whoever listens hears of a job as it is queued, and one who left is forgotten.
+#[tokio::test]
+async fn a_job_queued_in_memory_is_heard_of_at_once() -> TestResult {
+    let backend = InMemoryQueueBackend::new();
+    drop(backend.job_wakeups().await?);
+    let mut wakeups = backend.job_wakeups().await?.ok_or("nobody would hear")?;
+    for queue in ["Worker", "Telemetry"] {
+        let job = EnqueueJob::new(queue, json!({"jobName": "Test:Heard"}));
+        backend.enqueue(&job).await?;
+        let heard = tokio::time::timeout(Duration::from_secs(5), wakeups.recv()).await?;
+        assert_eq!(heard.as_deref(), Some(queue));
+    }
     Ok(())
 }
 

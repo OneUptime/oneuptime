@@ -37,6 +37,7 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use http::Method;
+use ou_runtime::job_places::WaitsOutside;
 use ou_security_connectors::{ConnectorTransport, HttpRequest};
 use serde_json::{json, Map, Value};
 
@@ -123,7 +124,9 @@ impl Pacing for RealPacing {
     }
 
     async fn sleep(&self, ms: i64) {
-        tokio::time::sleep(Duration::from_millis(u64::try_from(ms.max(0)).unwrap_or(0))).await;
+        tokio::time::sleep(Duration::from_millis(u64::try_from(ms.max(0)).unwrap_or(0)))
+            .outside()
+            .await;
     }
 }
 

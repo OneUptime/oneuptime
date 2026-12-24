@@ -23,6 +23,7 @@ use chrono::{SecondsFormat, Utc};
 use http::{HeaderName, StatusCode};
 use ou_http_kit::{trusting_only, trusting_process_roots, PinnedDnsResolver, SsrfPolicy};
 use ou_markdown::{fit_text_to_length, MAX_SMS_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN};
+use ou_runtime::job_places::WaitsOutside;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use reqwest::{redirect, Client, RequestBuilder};
 use serde::{Deserialize, Serialize};
@@ -1188,6 +1189,7 @@ impl AlternativeTelephonyDispatcher {
 
         let response = request
             .send()
+            .outside()
             .await
             .map_err(|error| request_error(provider_name(cfg.kind, is_call), error))?;
         let status = response.status();
@@ -1238,6 +1240,7 @@ impl AlternativeTelephonyDispatcher {
         }
         let response = req
             .send()
+            .outside()
             .await
             .map_err(|error| request_error(provider_name(cfg.kind, true), error))?;
         let status = response.status();

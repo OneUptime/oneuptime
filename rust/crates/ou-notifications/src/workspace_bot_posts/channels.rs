@@ -4,6 +4,7 @@
 //! `archiveChannels` of each workspace).
 
 use ou_db_pg::workspace_messaging::WorkspaceType;
+use ou_runtime::job_places::WaitsOutside;
 use reqwest::Method;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -246,6 +247,7 @@ impl WorkspaceBotPosts {
                 "membershipType": if is_private { "private" } else { "standard" },
             }))
             .send()
+            .outside()
             .await
             .map_err(|error| {
                 ChannelRefused::because(describe_teams_error(&TeamsError::Transport(

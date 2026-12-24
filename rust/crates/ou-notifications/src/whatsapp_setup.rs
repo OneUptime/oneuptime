@@ -14,6 +14,7 @@ use crate::sending_health::{
 };
 use crate::whatsapp_templates::WHATSAPP_TEMPLATES;
 use ou_http_kit::{unanswered_reason, Unanswered};
+use ou_runtime::job_places::WaitsOutside;
 use serde::Serialize;
 use serde_json::Value;
 use std::time::Duration;
@@ -255,7 +256,7 @@ impl WhatsAppClient {
             .bearer_auth(access_token)
             .timeout(GRAPH_TIMEOUT);
         let answered = async {
-            let response = request.send().await?;
+            let response = request.send().outside().await?;
             let status = response.status();
             Ok::<_, reqwest::Error>((status, response.text().await?))
         };

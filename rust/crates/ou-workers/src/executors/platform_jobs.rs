@@ -34,6 +34,7 @@ use ou_notifications::workspace_app_health::{
     MicrosoftTeamsAppSettings,
 };
 use ou_notifications::TelegramClient;
+use ou_runtime::job_places::WaitsOutside;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -351,6 +352,7 @@ pub async fn instance_check_in(
                 "oneuptimeVersion": version,
             }))
             .send()
+            .outside()
             .await;
         let _ = deps
             .cache

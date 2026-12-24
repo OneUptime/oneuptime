@@ -1,4 +1,5 @@
 use super::*;
+use ou_runtime::job_places::WaitsOutside;
 
 // ============================================================================
 // 4. RFC 5322 MIME Builder + Pure-Rust SMTP + XOAUTH2 OAuth Service
@@ -435,6 +436,7 @@ impl SmtpOAuthService {
             .post(validated_url)
             .form(&form)
             .send()
+            .outside()
             .await
             .map_err(|e| EmailError::OAuth(e.to_string()))?;
         let status = resp.status();
@@ -1258,7 +1260,7 @@ impl MailTransport for SmtpTransport {
         let attempts = self.retries.attempts.max(1);
         let mut attempt = 1;
         loop {
-            let err = match self.session(&security, &login, &composed).await {
+            let err = match self.session(&security, &login, &composed).outside().await {
                 Ok(message_id) => return Ok(message_id),
                 Err(err) => err,
             };
@@ -1275,7 +1277,7 @@ impl MailTransport for SmtpTransport {
             }
             let base = self.retries.base_delay * 2u32.saturating_pow(attempt - 1);
             let jitter = self.retries.base_delay.mul_f64(rand::random::<f64>());
-            tokio::time::sleep(base + jitter).await;
+            tokio::time::sleep(base + jitter).outside().await;
             attempt += 1;
         }
     }

@@ -27,6 +27,7 @@ use super::exception_fix::on_its_way_message;
 use crate::code_task::CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE;
 use ou_code_host::task_type::{CodeFixContextKind, CodeFixTaskType};
 use ou_db_pg::{relation_id, DbError, PgRow};
+use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use std::time::{Duration, Instant};
@@ -490,7 +491,7 @@ impl FixesOnTheirWay {
                     "Another fix of this project was still being written.".to_string(),
                 ));
             }
-            tokio::time::sleep(BETWEEN_TRIES).await;
+            tokio::time::sleep(BETWEEN_TRIES).outside().await;
         }
     }
 
