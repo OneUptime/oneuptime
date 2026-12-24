@@ -409,6 +409,11 @@ pub(super) fn snmp_err_resp(
 // bounded SNMP OID tree walk (on-demand diagnostics)
 // ---------------------------------------------------------------------------
 
+/// An error-status (RFC 1157 4.1.1): the answer would not fit into one message.
+const TOO_BIG: i64 = 1;
+/// An error-status: the device does not have the object that the error-index names.
+const NO_SUCH_NAME: i64 = 2;
+
 /// SNMPv2 system group OIDs (`1.3.6.1.2.1.1.{1..6}.0`), read in their own best-effort GET.
 pub(super) const SYSTEM_GROUP_OIDS: [&str; 6] = [
     "1.3.6.1.2.1.1.1.0", // sysDescr
@@ -1254,28 +1259,81 @@ impl SnmpSession {
         unreadable::attempt("The device", answer).await
     }
 
+    /// Reads these objects, at most `at_once` of them with a request.
+    ///
+    /// Of a request that the device refuses because of one object, that one is left out and the
+    /// rest asked for again, as `snmpget` does: SNMPv1 cannot say otherwise that a device does not
+    /// have it (RFC 1157 4.1.2). It is answered as SNMPv2 answers it, as `noSuchInstance`. When the
+    /// device does not say which object it is, or cannot answer so many at once, they are asked
+    /// for in halves. It fails when the device refuses every object of the first request with
+    /// another word than that it does not have it.
+    pub(super) async fn get(
+        &mut self,
+        oids: &[String],
+        at_once: usize,
+        timeout: Duration,
+    ) -> Result<Vec<SnmpVarbind>, (String, bool)> {
+        let mut read = Vec::with_capacity(oids.len());
+        let mut has_answered = false;
+        for chunk in oids.chunks(at_once.max(1)) {
+            let mut objection = None;
+            let mut requests = vec![chunk.to_vec()];
+            while let Some(mut asked) = requests.pop() {
+                let mut reply = self.exchange(PDU_GET_REQUEST, 0, 0, &asked, timeout).await;
+                // Among several requests one lost answer is likely, and does not fail them all.
+                if asked.len() < oids.len() && matches!(reply, Err((_, true))) {
+                    reply = self.exchange(PDU_GET_REQUEST, 0, 0, &asked, timeout).await;
+                }
+                let mut reply = reply?;
+                if reply.error_status == 0 {
+                    has_answered = true;
+                    read.append(&mut reply.varbinds);
+                    continue;
+                }
+                if reply.error_status == NO_SUCH_NAME {
+                    has_answered = true;
+                } else {
+                    objection.get_or_insert_with(|| refusal(&reply));
+                }
+                let named = usize::try_from(reply.error_index)
+                    .ok()
+                    .and_then(|index| index.checked_sub(1))
+                    .filter(|at| reply.error_status != TOO_BIG && *at < asked.len());
+                let refused = if asked.len() == 1 { Some(0) } else { named };
+                match refused {
+                    Some(at) => read.push(SnmpVarbind {
+                        oid: asked.remove(at),
+                        value: SnmpValue::NoSuchInstance,
+                    }),
+                    None => requests.push(asked.split_off(asked.len() / 2)),
+                }
+                if !asked.is_empty() {
+                    requests.push(asked);
+                }
+            }
+            if let (false, Some(cause)) = (has_answered, objection) {
+                return Err((cause, false));
+            }
+        }
+        let place = |varbind: &SnmpVarbind| oids.iter().position(|oid| *oid == varbind.oid);
+        read.sort_by_cached_key(|varbind| place(varbind).unwrap_or(usize::MAX));
+        Ok(read)
+    }
+
+    /// The objects among these that the device has.
     pub(crate) async fn get_scalars(
         &mut self,
         oids: &[String],
         timeout: Duration,
     ) -> Result<Vec<SnmpVarbind>, (String, bool)> {
-        let reply = self.exchange(PDU_GET_REQUEST, 0, 0, oids, timeout).await?;
-        if reply.error_status != 0 {
-            return Err((
-                format!("SNMP agent returned error status {}", reply.error_status),
-                false,
-            ));
-        }
-        Ok(reply
-            .varbinds
-            .into_iter()
-            .filter(|vb| {
-                !matches!(
-                    vb.value,
-                    SnmpValue::NoSuchObject | SnmpValue::NoSuchInstance | SnmpValue::EndOfMibView
-                )
-            })
-            .collect())
+        let mut read = self.get(oids, oids.len(), timeout).await?;
+        read.retain(|varbind| {
+            !matches!(
+                varbind.value,
+                SnmpValue::NoSuchObject | SnmpValue::NoSuchInstance | SnmpValue::EndOfMibView
+            )
+        });
+        Ok(read)
     }
 
     pub(crate) async fn walk_subtree(
@@ -1336,16 +1394,10 @@ impl SnmpSession {
             }
             if reply.error_status != 0 {
                 // noSuchName (2) in SNMPv1 signals end of MIB.
-                if self.version == SnmpVersion::V1 && reply.error_status == 2 {
+                if self.version == SnmpVersion::V1 && reply.error_status == NO_SUCH_NAME {
                     break;
                 }
-                return Err((
-                    format!(
-                        "SNMP agent returned error-status {} at index {}",
-                        reply.error_status, reply.error_index
-                    ),
-                    false,
-                ));
+                return Err((refusal(&reply), false));
             }
             if reply.varbinds.is_empty() {
                 break;
@@ -1387,6 +1439,14 @@ impl SnmpSession {
     }
 }
 
+/// The device's answer that it does not give what it was asked for.
+fn refusal(reply: &SnmpMessage) -> String {
+    format!(
+        "SNMP agent returned error-status {} at index {}",
+        reply.error_status, reply.error_index
+    )
+}
+
 /// Whether a device answered that it does not give what it was asked for. It is there and heard
 /// the question, unlike one whose answer was lost.
 pub(super) fn is_refusal(cause: &str) -> bool {
@@ -1401,38 +1461,16 @@ pub(super) fn is_non_retryable_snmp_error(cause: &str) -> bool {
         || cause.contains("replied without privacy")
 }
 
-/// Reads the 6-OID SNMPv2 system group (`1.3.6.1.2.1.1.{1..6}.0`) best-effort, falling back to
-/// individual per-OID GETs for SNMPv1 when `noSuchName` (error-status 2) is returned.
+/// Reads the six objects of the system group, as far as the device has them.
 pub(super) async fn read_system_group_best_effort(
     session: &mut SnmpSession,
     timeout: Duration,
 ) -> Vec<SnmpVarbind> {
-    let sys_oids: Vec<String> = SYSTEM_GROUP_OIDS.iter().map(|s| (*s).to_string()).collect();
-    match session
-        .exchange(PDU_GET_REQUEST, 0, 0, &sys_oids, timeout)
+    let group = SYSTEM_GROUP_OIDS.map(str::to_string);
+    session
+        .get_scalars(&group, timeout)
         .await
-    {
-        Ok(msg) if msg.pdu_tag != PDU_REPORT && msg.error_status == 0 => msg.varbinds,
-        Ok(msg)
-            if session.version == SnmpVersion::V1
-                && msg.pdu_tag != PDU_REPORT
-                && msg.error_status == 2 =>
-        {
-            let mut out = Vec::new();
-            for oid in &sys_oids {
-                if let Ok(single) = session
-                    .exchange(PDU_GET_REQUEST, 0, 0, std::slice::from_ref(oid), timeout)
-                    .await
-                {
-                    if single.pdu_tag != PDU_REPORT && single.error_status == 0 {
-                        out.extend(single.varbinds);
-                    }
-                }
-            }
-            out
-        }
-        Ok(_) | Err(_) => Vec::new(),
-    }
+        .unwrap_or_default()
 }
 
 /// Executes a full SNMP monitor/device poll (GET OIDs + best-effort system info + optional
@@ -1653,31 +1691,16 @@ async fn poll_configured_oid_chunks(
     combined_varbinds: &mut Vec<SnmpVarbind>,
 ) -> Option<(String, bool, bool)> {
     // Poll ONLY the user's configured OIDs — never combine system OIDs here!
-    for oid_chunk in query_oids.chunks(chunk_size) {
-        match session
-            .exchange(PDU_GET_REQUEST, 0, 0, oid_chunk, timeout)
-            .await
-        {
-            Ok(msg) if msg.pdu_tag == PDU_REPORT => {
-                return Some((format_snmp_report_error(&msg), false, true));
-            }
-            Ok(msg) if msg.error_status == 0 => {
-                combined_varbinds.extend(msg.varbinds);
-            }
-            Ok(msg) => {
-                let cause = format!(
-                    "SNMP agent returned error-status {} at index {}",
-                    msg.error_status, msg.error_index
-                );
-                return Some((cause, false, true));
-            }
-            Err((cause, is_timeout)) => {
-                let non_retry = !is_timeout && is_non_retryable_snmp_error(&cause);
-                return Some((cause, is_timeout, non_retry));
-            }
+    match session.get(query_oids, chunk_size, timeout).await {
+        Ok(mut read) => {
+            combined_varbinds.append(&mut read);
+            None
+        }
+        Err((cause, is_timeout)) => {
+            let is_final = is_refusal(&cause) || is_non_retryable_snmp_error(&cause);
+            Some((cause, is_timeout, !is_timeout && is_final))
         }
     }
-    None
 }
 
 async fn poll_liveness_probe_oids(
@@ -1707,26 +1730,12 @@ async fn poll_liveness_probe_oids(
                 combined_varbinds.extend(msg.varbinds);
                 return None;
             }
-            Ok(msg) if msg.error_status == 2 => {
+            Ok(msg) if msg.error_status == NO_SUCH_NAME => {
                 // noSuchName on this scalar — try the next fallback scalar.
-                chunk_err = Some((
-                    format!(
-                        "SNMP agent returned error-status {} at index {}",
-                        msg.error_status, msg.error_index
-                    ),
-                    false,
-                    true,
-                ));
+                chunk_err = Some((refusal(&msg), false, true));
             }
             Ok(msg) => {
-                return Some((
-                    format!(
-                        "SNMP agent returned error-status {} at index {}",
-                        msg.error_status, msg.error_index
-                    ),
-                    false,
-                    true,
-                ));
+                return Some((refusal(&msg), false, true));
             }
             Err((cause, is_timeout)) => {
                 let non_retry = !is_timeout && is_non_retryable_snmp_error(&cause);

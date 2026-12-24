@@ -2,8 +2,8 @@
 
 use crate::monitors::snmp::{
     compare_oid_str, decode_snmp_message, encode_snmp_v1_v2c_message, oid_is_under, SnmpMessage,
-    SnmpValue, SnmpVarbind, PDU_GET_BULK_REQUEST, PDU_GET_NEXT_REQUEST, PDU_GET_REQUEST,
-    PDU_GET_RESPONSE,
+    SnmpValue, SnmpVarbind, SnmpVersion, PDU_GET_BULK_REQUEST, PDU_GET_NEXT_REQUEST,
+    PDU_GET_REQUEST, PDU_GET_RESPONSE,
 };
 use parking_lot::Mutex;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -64,7 +64,7 @@ pub(crate) async fn spawn_mock_snmp_walk_agent(
 
 /// What an agent that holds `tree` answers.
 fn snmp_answer(tree: &[SnmpVarbind], request: &SnmpMessage) -> Option<Vec<u8>> {
-    let varbinds = match request.pdu_tag {
+    let varbinds: Vec<SnmpVarbind> = match request.pdu_tag {
         PDU_GET_REQUEST => request
             .varbinds
             .iter()
@@ -96,18 +96,42 @@ fn snmp_answer(tree: &[SnmpVarbind], request: &SnmpMessage) -> Option<Vec<u8>> {
         }
         _ => Vec::new(),
     };
-    let community = request.community.as_deref().unwrap_or("public");
+    // SNMPv1 has no word for an object that is not there: it refuses the whole request with
+    // noSuchName, and names the object (RFC 1157 4.1.2).
+    let is_not_there = |found: &SnmpVarbind| {
+        request.version == SnmpVersion::V1
+            && matches!(
+                found.value,
+                SnmpValue::NoSuchObject | SnmpValue::EndOfMibView
+            )
+    };
+    match varbinds.iter().position(is_not_there) {
+        Some(at) => snmp_reply(request, (2, i64::try_from(at).ok()? + 1), &request.varbinds),
+        None => snmp_reply(request, (0, 0), &varbinds),
+    }
+}
+
+/// An agent's reply to `request`, with this error-status and error-index.
+fn snmp_reply(
+    request: &SnmpMessage,
+    (status, index): (i64, i64),
+    varbinds: &[SnmpVarbind],
+) -> Option<Vec<u8>> {
     encode_snmp_v1_v2c_message(
         request.version,
-        community,
+        request.community.as_deref().unwrap_or("public"),
         PDU_GET_RESPONSE,
         request.request_id,
-        0,
-        0,
-        &varbinds,
+        status,
+        index,
+        varbinds,
     )
     .ok()
 }
+
+/// For which requests an agent has another answer than what it holds: the error-status and the
+/// error-index that it refuses them with.
+pub(crate) type Refuses = fn(&SnmpMessage) -> Option<(i64, i64)>;
 
 /// An SNMP agent over v1 and v2c for tests of how a device is asked. It says what it was asked
 /// for, it can lose requests, and it can come to hold something else.
@@ -122,6 +146,7 @@ struct SnmpAgentState {
     holds: Vec<SnmpVarbind>,
     asked: Vec<String>,
     lost: (String, usize),
+    refuses: Option<Refuses>,
 }
 
 impl SnmpAgent {
@@ -162,6 +187,11 @@ impl SnmpAgent {
         self.state.lock().lost = (root.to_string(), requests);
     }
 
+    /// Refuses the requests that `refuses` names from now on.
+    pub(crate) fn refuse(&self, refuses: Refuses) {
+        self.state.lock().refuses = Some(refuses);
+    }
+
     /// What it was asked for since the last call, answered or not.
     pub(crate) fn asked(&self) -> Vec<String> {
         std::mem::take(&mut self.state.lock().asked)
@@ -183,6 +213,9 @@ impl SnmpAgentState {
         if is_lost {
             *requests -= 1;
             return None;
+        }
+        if let Some(refused) = self.refuses.and_then(|refuses| refuses(request)) {
+            return snmp_reply(request, refused, &request.varbinds);
         }
         snmp_answer(&self.holds, request)
     }
