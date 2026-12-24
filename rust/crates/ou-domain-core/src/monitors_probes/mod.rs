@@ -77,6 +77,7 @@ pub(super) use uuid::Uuid;
 pub use ou_workers::executors::monitor_status_follow_up::{
     MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE, MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE,
 };
+pub use ou_workers::executors::monitors::DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE;
 
 /// Node's refusal when deleting the monitor's sole status event (`MonitorStatusEventDelete`).
 pub const MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE: &str = "The monitor's only status event can't be deleted: the monitor would have no status, and status pages would show it gray. To change its status, add a new status event.";
@@ -264,11 +265,6 @@ pub const CHANGE_MONITORS_REFUSED_MESSAGE: &str = "You may not edit monitors in 
 /// changes of their template (`MonitorTemplateChangeRunner.assertCanSeeChanges`).
 pub const SEE_TEMPLATE_CHANGES_REFUSED_MESSAGE: &str =
     "You may not see this project's monitors, so you cannot see changes of their template.";
-
-/// Node's refusal of a person who may not delete monitor templates when requesting
-/// `deleteTemplateWhenDone` (`MonitorTemplateChangeRunner.assertCanDeleteTemplate`).
-pub const DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE: &str =
-    "You may not delete monitor templates in this project. Ask a Project Owner or Project Admin.";
 
 /// Permissions allowed to edit `NetworkDeviceAutoImportRule` (`#13942`).
 pub const AUTO_IMPORT_RULE_EDIT_PERMISSIONS: &[&str] = &[

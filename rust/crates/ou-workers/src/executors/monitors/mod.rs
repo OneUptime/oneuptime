@@ -9,6 +9,7 @@ mod probe_status;
 mod rule_move;
 mod template_change_auth;
 mod template_change_requests;
+mod template_end;
 mod template_sync;
 #[cfg(test)]
 mod tests;
@@ -55,6 +56,8 @@ use template_change_auth::{
     actor_can_read_template, is_db_refusal, read_monitor_name_as_actor, TemplateChangeActor,
     MONITOR_UNREACHABLE_MESSAGE,
 };
+pub use template_end::DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE;
+use template_end::{delete_unlinked_template, TemplateEnd};
 use uuid::Uuid;
 
 pub(super) const BATCH_LIMIT: i64 = 500;
@@ -486,7 +489,7 @@ async fn persist_template_change_progress(
             lines,
             resolved_incidents,
             resolved_alerts,
-            is_template_deleted: false,
+            template_end: None,
             rule_move: None,
             error_message: None,
             mark_completed: status != "Running",
@@ -602,7 +605,7 @@ impl ClaimedTemplateChange {
                 lines: &self.lines,
                 resolved_incidents: self.resolved_incidents,
                 resolved_alerts: self.resolved_alerts,
-                is_template_deleted: false,
+                template_end: None,
                 rule_move: None,
                 error_message: Some(error_message),
                 mark_completed: true,
@@ -904,19 +907,14 @@ async fn run_claimed_template_change(
         return Ok(true);
     }
 
-    let mut is_template_deleted = false;
+    let mut template_end: Option<TemplateEnd> = None;
     let mut rule_move: Option<RuleMove> = None;
 
-    if run.delete_template_when_done && run.kind == "unlink" {
-        if let Some(tid) = run.template_id {
-            is_template_deleted =
-                try_delete_unlinked_template(deps, &actor, run.project_id, tid).await;
-        }
-    }
-
-    if let (Some(rule_id), Some(tid)) = (run.auto_import_rule_id, run.template_id) {
-        if run.kind == "link" {
-            // Kept first: when the rule cannot be read, the change goes on from here later.
+    if let Some(tid) = run.template_id {
+        let deletes_template = run.delete_template_when_done && run.kind == "unlink";
+        let moved_rule = run.auto_import_rule_id.filter(|_| run.kind == "link");
+        if deletes_template || moved_rule.is_some() {
+            // Kept first: when what follows cannot be read, the change goes on from here later.
             persist_template_change_progress(
                 &deps.pool,
                 change_id,
@@ -927,6 +925,11 @@ async fn run_claimed_template_change(
                 run.resolved_alerts,
             )
             .await?;
+        }
+        if deletes_template {
+            template_end = Some(delete_unlinked_template(deps, &actor, run.project_id, tid).await?);
+        }
+        if let Some(rule_id) = moved_rule {
             rule_move =
                 Some(point_auto_import_rule(deps, &actor, run.project_id, rule_id, tid).await?);
         }
@@ -956,7 +959,7 @@ async fn run_claimed_template_change(
             lines: &run.lines,
             resolved_incidents: run.resolved_incidents,
             resolved_alerts: run.resolved_alerts,
-            is_template_deleted,
+            template_end: template_end.as_ref(),
             rule_move: rule_move.as_ref(),
             error_message: None,
             mark_completed: true,
@@ -1416,59 +1419,6 @@ async fn process_single_monitor_in_template_change(
     }
 }
 
-async fn try_delete_unlinked_template(
-    deps: &ExecutorDeps,
-    actor: &TemplateChangeActor,
-    project_id: Uuid,
-    template_id: Uuid,
-) -> bool {
-    let pool = &deps.pool;
-    let remaining_monitors: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "Monitor"
-           WHERE "projectId" = $1 AND "monitorTemplateId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(template_id)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(1);
-    if remaining_monitors > 0 {
-        return false;
-    }
-    let blocking_policies: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "NetworkAlertPolicy"
-           WHERE "projectId" = $1 AND "monitorTemplateId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(template_id)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0);
-    if blocking_policies > 0 {
-        return false;
-    }
-    let blocking_rules: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "NetworkDeviceAutoImportRule"
-           WHERE "projectId" = $1 AND "monitorTemplateId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(template_id)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0);
-    if blocking_rules > 0 {
-        return false;
-    }
-
-    let Some(tpl_table) = find_table("MonitorTemplate") else {
-        return false;
-    };
-    deps.service
-        .delete_one_by_id(tpl_table, template_id, false, actor.props())
-        .await
-        .is_ok_and(|deleted| deleted > 0)
-}
-
 struct TemplateChangePersistState<'a> {
     change_id: Uuid,
     status: &'a str,
@@ -1476,7 +1426,7 @@ struct TemplateChangePersistState<'a> {
     lines: &'a [Value],
     resolved_incidents: u64,
     resolved_alerts: u64,
-    is_template_deleted: bool,
+    template_end: Option<&'a TemplateEnd>,
     rule_move: Option<&'a RuleMove>,
     error_message: Option<&'a str>,
     mark_completed: bool,
@@ -1493,7 +1443,7 @@ async fn persist_template_change_state(
         lines,
         resolved_incidents,
         resolved_alerts,
-        is_template_deleted,
+        template_end,
         rule_move,
         error_message,
         mark_completed,
@@ -1528,10 +1478,8 @@ async fn persist_template_change_state(
     let mut results_obj = Map::new();
     results_obj.insert("processedCount".to_string(), json!(lines.len()));
     results_obj.insert("lines".to_string(), Value::Array(lines.to_vec()));
-    results_obj.insert(
-        "isTemplateDeleted".to_string(),
-        Value::Bool(is_template_deleted),
-    );
+    results_obj.insert("isTemplateDeleted".to_string(), json!(false));
+    results_obj.extend(template_end.map(TemplateEnd::as_result));
     results_obj.extend(rule_move.map(RuleMove::as_result));
 
     sqlx::query(
