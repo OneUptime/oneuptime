@@ -12,6 +12,8 @@
 //!   in a hidden input (never acting on GET so mail scanners cannot acknowledge or escalate);
 //! - Already-acknowledged and already-resolved pages showing who answered and when (`answer`);
 //! - Observer pages ("Mark as seen") that explicitly never acknowledge the record;
+//! - Without the message's own token, or once that is over, each of them says so, names the kind
+//!   of record and opens it in the Dashboard, which shows it to whoever may read it (#18872);
 //! - Pass-on pages with escalation level radio choices (`escalationRuleId`), warnings when
 //!   nobody else is left to page, and an "Acknowledge instead" form;
 //! - Branded HTML confirmation pages on browser form POST (while preserving JSON responses for
@@ -154,6 +156,63 @@ fn dashboard_path_and_type(kind: TriggeredRecordKind) -> Option<(&'static str, &
         TriggeredRecordKind::IncidentEpisode => Some(("incidents/episodes", "Incident Episode")),
         TriggeredRecordKind::AlertEpisode => Some(("alerts/episodes", "Alert Episode")),
         TriggeredRecordKind::TestPage => None,
+    }
+}
+
+/// What a message tells of its record without the record being read: which kind it is, and where
+/// it opens in the Dashboard.
+struct RecordLink {
+    notification_type: &'static str,
+    /// Empty where there is no record to open, as for a test page.
+    view_details_url: String,
+    view_details_text: String,
+    is_observer: bool,
+    is_test_page: bool,
+}
+
+impl RecordLink {
+    fn of(
+        state: &IncidentsDomainState,
+        item: &UserOnCallLogTimelineRecord,
+        run: Option<&ExecutionLogRecord>,
+    ) -> Self {
+        let record_kind = run.map_or(TriggeredRecordKind::Incident, |r| r.record_kind);
+        let record_id = run.map(|r| r.record_id.as_str()).unwrap_or("");
+        let is_test_page =
+            run.is_some_and(|r| r.is_test_page) || record_kind == TriggeredRecordKind::TestPage;
+        let (dashboard_path, notification_type) = match dashboard_path_and_type(record_kind) {
+            Some((path, name)) if !is_test_page => (Some(path), name),
+            _ => (None, "Test Page"),
+        };
+        let view_details_url = match dashboard_path {
+            Some(path) if !record_id.is_empty() => {
+                let base = public_base_url(state);
+                format!("{base}/dashboard/{}/{path}/{record_id}", item.project_id)
+            }
+            _ => String::new(),
+        };
+        Self {
+            notification_type,
+            view_details_url,
+            view_details_text: format!("View {notification_type}"),
+            is_observer: item.is_observer || run.is_some_and(|r| r.is_observer_page),
+            is_test_page,
+        }
+    }
+
+    /// Which kind of record the link was for, to follow the sentence that refuses it.
+    fn was_for(&self) -> String {
+        let kind = self.notification_type.to_lowercase();
+        if self.is_test_page {
+            format!(" This link was for a {kind}.")
+        } else if self.view_details_url.is_empty() {
+            String::new()
+        } else {
+            let sentence = format!(
+                " This link was for an {kind}. You can open the {kind} in OneUptime when you are signed in."
+            );
+            installation_brand().text(&sentence).into_owned()
+        }
     }
 }
 
@@ -336,23 +395,19 @@ async fn read_record_context(
     item: &UserOnCallLogTimelineRecord,
     run: Option<&ExecutionLogRecord>,
 ) -> Result<RecordContext, DomainError> {
-    let base = public_base_url(state);
-    let record_kind = run.map_or(TriggeredRecordKind::Incident, |r| r.record_kind);
-    let record_id = run.map(|r| r.record_id.as_str()).unwrap_or("");
-    let is_test_page =
-        run.is_some_and(|r| r.is_test_page) || record_kind == TriggeredRecordKind::TestPage;
-    let is_observer = item.is_observer || run.is_some_and(|r| r.is_observer_page);
-
-    let (dashboard_path, notification_type) = match dashboard_path_and_type(record_kind) {
-        Some((p, t)) if !is_test_page => (Some(p), t.to_string()),
-        _ => (None, "Test Page".to_string()),
-    };
+    let RecordLink {
+        notification_type,
+        view_details_url,
+        view_details_text,
+        is_observer,
+        is_test_page,
+    } = RecordLink::of(state, item, run);
     let timezone = state.oncall_store.timezone_of(&item.user_id).await?;
 
     let paged_as = run.map(|r| r.trigger_title.clone()).unwrap_or_default();
-    let (known, details) = match run.filter(|_| !is_test_page && !record_id.is_empty()) {
+    let (known, details) = match run.filter(|r| !is_test_page && !r.record_id.is_empty()) {
         Some(run) => (
-            read_known_record(state, record_kind, record_id).await?,
+            read_known_record(state, run.record_kind, &run.record_id).await?,
             details_of(state, run, timezone.as_deref()).await,
         ),
         None => (None, Vec::new()),
@@ -360,16 +415,8 @@ async fn read_record_context(
     let known = known.unwrap_or_default();
     let ended = read_ending(state, item, run, known.standing).await?;
 
-    let view_details_url = match dashboard_path {
-        Some(path) if !record_id.is_empty() => {
-            format!("{base}/dashboard/{}/{path}/{record_id}", item.project_id)
-        }
-        _ => String::new(),
-    };
-    let view_details_text = format!("View {notification_type}");
-
     Ok(RecordContext {
-        notification_type,
+        notification_type: notification_type.to_string(),
         // One that is gone is called what it was called as it paged.
         title: Some(known.title)
             .filter(|title| !title.trim().is_empty())
@@ -730,26 +777,40 @@ fn pass_on_wording(
 }
 
 /// Why the link of a message cannot acknowledge its page.
-const fn acknowledge_refusal(ctx: &RecordContext) -> &'static str {
-    if ctx.is_observer {
+const fn acknowledge_refusal(is_observer: bool) -> &'static str {
+    if is_observer {
         OBSERVER_LINK_REFUSED
     } else {
         ACKNOWLEDGE_LINK_REFUSED
     }
 }
 
-/// The page of a link without its message's token, or with one that is over: `refusal`, and what
-/// the message was about.
-fn render_expired(status: StatusCode, ctx: &RecordContext, refusal: &str) -> Response {
-    render_view_message(
+/// The page of a link without its message's token, or with one that is over: why it opens
+/// nothing (`refusal`, for an observer or not), which kind of record it was for, and the button
+/// that opens that in the Dashboard. The record itself is not read for it.
+async fn render_expired(
+    state: &IncidentsDomainState,
+    item: &UserOnCallLogTimelineRecord,
+    status: StatusCode,
+    refusal: fn(bool) -> &'static str,
+) -> Result<Response, DomainError> {
+    let store = &state.oncall_store;
+    let run = store.get_execution_log(&item.execution_log_id).await?;
+    let link = RecordLink::of(state, item, run.as_ref());
+    let message = format!("{}{}", refusal(link.is_observer), link.was_for());
+    let button = (
+        link.view_details_url.as_str(),
+        link.view_details_text.as_str(),
+    );
+    Ok(render_view_message(
         status,
-        &ctx.titled(LINK_EXPIRED_TITLE),
-        refusal,
+        LINK_EXPIRED_TITLE,
+        &message,
         false,
         None,
-        (!ctx.is_test_page).then_some(ctx),
         None,
-    )
+        Some(button),
+    ))
 }
 
 fn is_valid_token(
@@ -776,6 +837,10 @@ pub async fn render_acknowledge_page(
         Ok(item) => item,
         Err(fault) => return Ok(fault.page(state)),
     };
+    let valid_token = page_token.filter(|t| is_valid_token(state, &item, Some(t)));
+    let Some(token) = valid_token else {
+        return render_expired(state, &item, StatusCode::OK, acknowledge_refusal).await;
+    };
     let run = state
         .oncall_store
         .get_execution_log(&item.execution_log_id)
@@ -799,16 +864,6 @@ pub async fn render_acknowledge_page(
     if let Some(ended) = &ctx.ended {
         return Ok(render_ended(&ctx, ended, state.clock.now()));
     }
-
-    // Verify page link token before rendering any action form.
-    let valid_token = page_token.filter(|t| is_valid_token(state, &item, Some(t)));
-    let Some(token) = valid_token else {
-        return Ok(render_expired(
-            StatusCode::OK,
-            &ctx,
-            acknowledge_refusal(&ctx),
-        ));
-    };
 
     if ctx.is_test_page {
         let ack_form = render_acknowledge_form(
@@ -1001,9 +1056,7 @@ pub async fn handle_acknowledge_post(
         if !is_browser(headers) {
             return Err(DomainError::Forbidden(ACKNOWLEDGE_LINK_REFUSED.to_string()));
         }
-        let (_, _, ctx) = read_now(state, &item).await?;
-        let refusal = acknowledge_refusal(&ctx);
-        return Ok(render_expired(StatusCode::FORBIDDEN, &ctx, refusal));
+        return render_expired(state, &item, StatusCode::FORBIDDEN, acknowledge_refusal).await;
     }
 
     let run = state
@@ -1148,16 +1201,15 @@ pub async fn render_pass_on_page(
         Ok(item) => item,
         Err(fault) => return Ok(fault.page(state)),
     };
+    let valid_token = page_token.filter(|t| is_valid_token(state, &item, Some(t)));
+    let Some(token) = valid_token else {
+        return render_expired(state, &item, StatusCode::OK, |_| PASS_ON_LINK_REFUSED).await;
+    };
     let run = state
         .oncall_store
         .get_execution_log(&item.execution_log_id)
         .await?;
     let ctx = read_record_context(state, &item, run.as_ref()).await?;
-
-    let valid_token = page_token.filter(|t| is_valid_token(state, &item, Some(t)));
-    let Some(token) = valid_token else {
-        return Ok(render_expired(StatusCode::OK, &ctx, PASS_ON_LINK_REFUSED));
-    };
 
     if ctx.is_observer {
         return Ok(render_view_message(
@@ -1294,12 +1346,10 @@ pub async fn handle_pass_on_post(
         if !is_browser(headers) {
             return Err(DomainError::Forbidden(PASS_ON_LINK_REFUSED.to_string()));
         }
-        let (_, _, ctx) = read_now(state, &item).await?;
-        return Ok(render_expired(
-            StatusCode::FORBIDDEN,
-            &ctx,
-            PASS_ON_LINK_REFUSED,
-        ));
+        return render_expired(state, &item, StatusCode::FORBIDDEN, |_| {
+            PASS_ON_LINK_REFUSED
+        })
+        .await;
     }
 
     let run = state
