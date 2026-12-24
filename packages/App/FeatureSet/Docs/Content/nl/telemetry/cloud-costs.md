@@ -401,7 +401,7 @@ Een Slack- of Microsoft Teams-kanaal krijgt een kort bericht: het totaal en de v
 - **E-mailadressen** buiten het project, zoals dat van uw accountant, en Slack- en Microsoft Teams-kanalen vereisen de machtiging Cloudbeheerder, of Projectbeheerder of Projecteigenaar, omdat OneUptime niet kan weten wie ze leest. Ze krijgen het rapport zoals de persoon die ze toevoegde het mag lezen, en krijgen het niet meer als die persoon de machtiging verliest. Een API-sleutel kan ze niet instellen. Zonder de machtiging kunt u de rest van het rapport nog steeds wijzigen en adressen en kanalen weghalen. Verliest de persoon die ze toevoegde de machtiging, dan kan iemand die haar heeft ze opnieuw opslaan.
 - Wie de andere Cloud-records mag maken, vanaf Cloudlid, kan rapporten maken, wijzigen en verwijderen. Wie Cloud op het niveau Kijker heeft, kan ze lezen.
 
-Een rapport gaat naar hoogstens 200 mensen, 25 adressen en 10 kanalen van elk soort. **Laatste verzending** zegt wanneer het voor het laatst uitging, en wie het wegliet en waarom.
+Een rapport gaat naar hoogstens 200 mensen, 25 adressen en 10 kanalen van elk soort. **Laatste verzending** zegt wanneer het voor het laatst uitging, en wie het wegliet en waarom. Een rapport dat niet kan worden gelezen wanneer het aan de beurt is, of dat niet iedereen heeft bereikt, wordt elke minuut opnieuw geprobeerd tot het volgende aan de beurt is, en niemand krijgt het twee keer. **Laatste verzending** zegt **Niet verzonden** zolang het niemand heeft bereikt, en **Voorbeeld** somt op wat er misging.
 
 ### Een deel voor elk team
 

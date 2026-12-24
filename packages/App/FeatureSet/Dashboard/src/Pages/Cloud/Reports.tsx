@@ -16,6 +16,10 @@ import {
   CloudCostReportPeriod,
   CloudCostReportScope,
 } from "Common/Types/Cloud/CloudCostReport";
+import {
+  getCloudCostReportSendErrors,
+  hasCloudCostReportReachedAnyone,
+} from "Common/Types/Cloud/CloudCostReportSendErrors";
 import OneUptimeDate from "Common/Types/Date";
 import EventInterval from "Common/Types/Events/EventInterval";
 import Recurring from "Common/Types/Events/Recurring";
@@ -287,6 +291,57 @@ export function getCoversText(
     .join(" · ");
 }
 
+// What became of a report's last send, in a word or two.
+export interface LastSend {
+  text: string;
+  tone: PillTone;
+}
+
+// When a report was last sent and how many it left out, or that it was not.
+export function getLastSend(
+  report: CloudCostReport,
+  translator: Translator,
+): LastSend {
+  const result: JSONObject | undefined = report.lastSendResult;
+
+  if (!result) {
+    return {
+      text: translator.translateText(NOT_SENT_YET) || NOT_SENT_YET,
+      tone: PillTone.Neutral,
+    };
+  }
+
+  // The report may keep the date of an earlier send that reached someone.
+  if (!report.lastSentAt || !hasCloudCostReportReachedAnyone(result)) {
+    return {
+      text: translator.translateText(NOT_SENT) || NOT_SENT,
+      tone: PillTone.Danger,
+    };
+  }
+
+  const skipped: unknown = result["skipped"];
+  const leftOut: number =
+    (Array.isArray(skipped) ? skipped.length : 0) +
+    getCloudCostReportSendErrors(result).length;
+  const date: string = OneUptimeDate.getDateAsFormattedStringInTimezone({
+    date: report.lastSentAt,
+    timezone:
+      report.timezone?.toString() ||
+      WorkspaceSummaryScheduleUtil.DEFAULT_TIMEZONE.toString(),
+    hideYear: true,
+  });
+
+  return leftOut > 0
+    ? {
+        text: translator.translatePlural(SENT_LEFT_OUT, leftOut, { date }),
+        tone: PillTone.Warning,
+      }
+    : {
+        text: translator.translateTemplate(SENT_ON, { date }),
+        tone: PillTone.Success,
+      };
+}
+
 const CloudReports: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
@@ -546,61 +601,13 @@ const CloudReports: FunctionComponent<
             title: "Last Send",
             type: FieldType.Element,
             getElement: (item: CloudCostReport): ReactElement => {
-              const result: JSONObject = (item.lastSendResult ||
-                {}) as JSONObject;
-              const left: number = Array.isArray(result["skipped"])
-                ? (result["skipped"] as Array<unknown>).length
-                : 0;
-              const errors: number = Array.isArray(result["errors"])
-                ? (result["errors"] as Array<unknown>).length
-                : 0;
-
-              if (!item.lastSendResult) {
-                return (
-                  <Pill
-                    text={
-                      translator.translateText(NOT_SENT_YET) || NOT_SENT_YET
-                    }
-                    isUserContent={true}
-                    tone={PillTone.Neutral}
-                  />
-                );
-              }
-
-              if (!item.lastSentAt) {
-                return (
-                  <Pill
-                    text={translator.translateText(NOT_SENT) || NOT_SENT}
-                    isUserContent={true}
-                    tone={PillTone.Danger}
-                  />
-                );
-              }
-
-              const date: string =
-                OneUptimeDate.getDateAsFormattedStringInTimezone({
-                  date: item.lastSentAt,
-                  timezone:
-                    item.timezone?.toString() ||
-                    WorkspaceSummaryScheduleUtil.DEFAULT_TIMEZONE.toString(),
-                  hideYear: true,
-                });
+              const lastSend: LastSend = getLastSend(item, translator);
 
               return (
                 <Pill
-                  text={
-                    left + errors > 0
-                      ? translator.translatePlural(
-                          SENT_LEFT_OUT,
-                          left + errors,
-                          {
-                            date,
-                          },
-                        )
-                      : translator.translateTemplate(SENT_ON, { date })
-                  }
+                  text={lastSend.text}
                   isUserContent={true}
-                  tone={left + errors > 0 ? PillTone.Warning : PillTone.Success}
+                  tone={lastSend.tone}
                 />
               );
             },

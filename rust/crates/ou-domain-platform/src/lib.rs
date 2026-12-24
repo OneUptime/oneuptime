@@ -170,6 +170,7 @@ pub mod status_page_listing_monitors;
 mod status_page_reach;
 pub mod status_page_subscribers;
 pub mod status_page_test_report;
+pub mod status_page_undelivered_report;
 pub mod status_page_uptime;
 pub mod status_pages_forms;
 pub mod teams_app;

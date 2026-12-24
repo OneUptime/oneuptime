@@ -87,7 +87,7 @@ API:et och Terraform avvisar en regel som skulle vänta tills händelsen börjar
 
 Ägarna får varje påminnelse som **Påminnelse om underhåll**, som är påslagen via e-post för varje ny medlem. Att spara, ändra eller ta bort en påminnelseregel matchar varje händelse som inte är slutförd på nytt. För att stoppa påminnelserna för en händelse stänger du av **Skicka påminnelser** på dess sida **Inställningar**; reglaget sparas i samma stund som du slår om det.
 
-De här påminnelserna är för ditt team. De påminnelser som dina statussideprenumeranter får innan en händelse börjar ställs in på själva händelsen, under **Påminnelser före händelsen**.
+De här påminnelserna är för ditt team. De påminnelser som dina statussideprenumeranter får innan en händelse börjar ställs in på själva händelsen, under **Påminnelser före händelsen**. En påminnelse som inte kan skickas när den ska försöks igen varje minut tills händelsen börjar eller dess nästa påminnelse ska skickas, och ingen får den två gånger. Händelsens feed säger när en har getts upp.
 
 ## Inställningar
 

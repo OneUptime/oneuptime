@@ -7,7 +7,9 @@ import Recurring from "Common/Types/Events/Recurring";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import StatusPageReportPeriodType from "Common/Types/StatusPage/StatusPageReportPeriodType";
-import { StatusPageReportScheduleWrite } from "Common/Utils/StatusPage/ReportSchedule";
+import StatusPageReportScheduleUtil, {
+  StatusPageReportScheduleWrite,
+} from "Common/Utils/StatusPage/ReportSchedule";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
 import Detail from "Common/UI/Components/Detail/Detail";
@@ -55,6 +57,7 @@ import {
   STATUS_PAGE_REPORT_SCHEDULE_TEST_ID,
   StatusPageReportsCopy,
 } from "./StatusPageReportsCopy";
+import StatusPageUndeliveredReport from "./StatusPageUndeliveredReport";
 import { useCardRuledBodyClassName } from "Common/UI/Components/Card/CardSurface";
 
 /*
@@ -374,6 +377,12 @@ const StatusPageReportsCard: FunctionComponent<ComponentProps> = (
             className="border-t border-gray-200 px-5 py-4 md:px-6"
             data-testid={STATUS_PAGE_REPORT_SCHEDULE_TEST_ID}
           >
+            <StatusPageUndeliveredReport
+              statusPageId={props.statusPageId}
+              timezone={StatusPageReportScheduleUtil.getTimezone(
+                page.reportTimezone,
+              )}
+            />
             <ScheduleLines
               columns={getShownReportColumns({ page: page, isOn: isOn })}
             />

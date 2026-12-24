@@ -22,6 +22,10 @@ const BLUE: &str = "#3b82f6";
 const RED: &str = "#ef4444";
 const YELLOW: &str = "#eab308";
 
+/// Beside the entry of a reminder that did not come to its last subscriber.
+const NEXT_RUN_GOES_ON: &str =
+    "OneUptime goes on with the others in the next minute, until the maintenance starts.";
+
 const NOT_SENT_FOR_THE_CREATION: &str =
     "📧 **No notification sent to subscribers** for the creation of ";
 
@@ -68,12 +72,46 @@ pub(super) async fn write_reminder_entry(
     reminded: Result<&DeliveryRecord, &'static str>,
 ) {
     let (settlement, more) = match reminded {
-        Ok(record) => (
-            record.settlement(),
-            more_information(Kind::ScheduledMaintenanceCreated, None, record),
-        ),
+        Ok(record) => {
+            let more = more_information(Kind::ScheduledMaintenanceCreated, None, record);
+            let goes_on = FeedMarkdown::as_markdown(NEXT_RUN_GOES_ON);
+            let more = if record.is_cut_short() {
+                FeedMarkdown::join(&[(&more).into(), (&goes_on).into()], "\n\n")
+            } else {
+                more
+            };
+            (record.settlement(), more)
+        }
         Err(reason) => (Settlement::Skipped, FeedMarkdown::as_markdown(reason)),
     };
+    write_reminder(deps, project_id, id, settlement, more).await;
+}
+
+/// Writes that nobody is reminded of the maintenance event `id` any more, and `why`.
+/// `is_with_some`: some of the subscribers were reminded before.
+pub(super) async fn write_given_up_reminder(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    id: Uuid,
+    is_with_some: bool,
+    why: &'static str,
+) {
+    let settlement = if is_with_some {
+        Settlement::FellShort
+    } else {
+        Settlement::Skipped
+    };
+    let more = FeedMarkdown::as_markdown(why);
+    write_reminder(deps, project_id, id, settlement, more).await;
+}
+
+async fn write_reminder(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    id: Uuid,
+    settlement: Settlement,
+    more: MarkdownText,
+) {
     let (before, after) = match settlement {
         Settlement::Sent => (
             "🗓️ **Reminder Notification Sent to Subscribers for ",

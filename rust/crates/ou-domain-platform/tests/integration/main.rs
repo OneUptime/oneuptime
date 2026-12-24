@@ -142,6 +142,7 @@ mod status_page_subscriber_links_pg;
 mod status_page_subscriber_sms_pg;
 mod status_page_subscriptions_pg;
 mod status_page_test_report;
+mod status_page_undelivered_report;
 mod status_page_uptime_figures;
 mod status_page_uptime_pg;
 mod status_pages_maintenance_forms;

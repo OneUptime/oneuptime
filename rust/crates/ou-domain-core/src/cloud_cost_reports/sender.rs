@@ -12,6 +12,7 @@
 use super::channels::{chat_blocks, ChannelPost};
 use super::content::{build, BuildRequest, ReportContent, Sources, StoredReport};
 use super::email::{report_email, ReportEmail};
+use super::run::{Reader, Run};
 use super::words::{
     write_report, ReportText, REPORT_GROUP_SECTION, REPORT_WHY_ADDRESS, REPORT_WHY_GROUP,
     REPORT_WHY_MEMBER,
@@ -29,6 +30,8 @@ use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEma
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_channel_posts::{ChannelResult, NoTeam};
+use ou_workers::begun_notices::BegunNotice;
+use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::BrandingSource;
 use ou_workers::executors::workspace_summaries::workspace_bot_posts_of;
 use ou_workers::user_notifications::{
@@ -53,6 +56,9 @@ pub const CLOUD_COST_REPORT_EVENT: &str =
 
 /// What a send of a report that is gone says.
 const WHAT_REPORT_NOT_FOUND_SAYS: &str = "The report was not found.";
+
+/// What a send says of its addresses and channels when their report cannot be read.
+const OUTSIDE_NOT_READ: &str = "The report for its addresses and channels could not be read.";
 
 /// Why someone or somewhere was not sent the report (`CloudCostReportSkipReason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -117,7 +123,7 @@ pub struct SendResult {
 }
 
 impl SendResult {
-    fn new(at: DateTime<Utc>) -> Self {
+    pub(super) fn new(at: DateTime<Utc>) -> Self {
         Self {
             sent_at: at.to_rfc3339_opts(SecondsFormat::Millis, true),
             ..Self::default()
@@ -130,7 +136,7 @@ impl SendResult {
     }
 
     /// Counts a channel the report was posted in, or keeps why it was not.
-    fn count_channel(&mut self, posted: ChannelResult) {
+    pub(super) fn count_channel(&mut self, posted: ChannelResult) {
         if posted.is_posted {
             self.channels += 1;
         } else {
@@ -171,6 +177,15 @@ impl Person {
 struct Audience {
     person: Person,
     group: Option<(String, String)>,
+}
+
+impl Audience {
+    fn reader(&self) -> Reader<'_> {
+        match &self.group {
+            Some((group_id, _)) => Reader::Section(&self.person.id, group_id),
+            None => Reader::Person(&self.person.id),
+        }
+    }
 }
 
 /// Whether `props` may read the project's costs (`mayReadCosts`): a member,
@@ -581,53 +596,49 @@ impl ReportSender {
         Ok(audiences)
     }
 
-    /// Sends report `report_id` as it stood at `at` (`send`): to everyone
-    /// it goes to, or only to `only_to_user_id`. A report that cannot be
-    /// read at all is an error; what failed for one reader is said in the
-    /// result, and the rest are still sent theirs.
-    pub async fn send(
-        &self,
-        report_id: &str,
-        at: DateTime<Utc>,
-        only_to_user_id: Option<&str>,
-    ) -> Result<SendResult, String> {
-        let mut result = SendResult::new(at);
-        let Some(report) = StoredReport::load(self.pool(), report_id)
-            .await
-            .map_err(|error| error.to_string())?
+    /// Sends the due report `notice` as it stood when it fell due (`send`),
+    /// until `deadline`: to everyone it goes to whom no run before this one
+    /// tried. What failed for one reader is said in the result, and the rest
+    /// are still sent theirs. Those whose report cannot be read are left to
+    /// the next run.
+    pub(super) async fn go_on<'a>(
+        &'a self,
+        notice: &'a BegunNotice,
+        deadline: Option<&'a JobDeadline>,
+    ) -> Result<Run<'a>, sqlx::Error> {
+        let mut run = Run::of(self.pool(), notice, deadline).await?;
+        if let Err(error) = self.send(&mut run, notice).await {
+            run.leave("The report could not be read.", error);
+        }
+        Ok(run)
+    }
+
+    /// [`Self::go_on`]. An error is one of the report as a whole.
+    async fn send(&self, run: &mut Run<'_>, notice: &BegunNotice) -> Result<(), sqlx::Error> {
+        let at = notice.due_at;
+        let Some(report) = StoredReport::load(self.pool(), &notice.about.to_string())
+            .await?
             .filter(|report| !report.project_id.is_empty())
         else {
-            result.errors.push(WHAT_REPORT_NOT_FOUND_SAYS.to_string());
-            return Ok(result);
+            (run.result.errors).push(WHAT_REPORT_NOT_FOUND_SAYS.to_string());
+            return Ok(());
         };
         let project_id = report.project_id.clone();
-        let project_name = self
-            .reader
-            .project_name(&project_id)
-            .await
-            .map_err(|error| error.to_string())?;
+        let project_name = self.reader.project_name(&project_id).await?;
         let (window, _) = report.windows(at);
         let (start, last_day) = window.day_texts();
-        result.start = Some(start);
-        result.last_day = Some(last_day);
-        let audiences = match only_to_user_id {
-            Some(user_id) => self
-                .people(&[user_id.to_string()])
-                .await
-                .map_err(|error| error.to_string())?
-                .into_iter()
-                .map(|person| Audience {
-                    person,
-                    group: None,
-                })
-                .collect(),
-            None => self
-                .audiences(&report, &mut result)
-                .await
-                .map_err(|error| error.to_string())?,
-        };
+        run.result.start = Some(start);
+        run.result.last_day = Some(last_day);
+        let audiences = self.audiences(&report, &mut run.result).await?;
         let mut built: HashMap<String, Result<Arc<ReportContent>, String>> = HashMap::new();
         for audience in audiences {
+            if run.is_out_of_time() {
+                return Ok(());
+            }
+            let reader = audience.reader();
+            if run.has_tried(reader) {
+                continue;
+            }
             let who = audience.person.who();
             let props =
                 match props_of_person_in_project(self.pool(), &audience.person.id, &project_id)
@@ -635,52 +646,45 @@ impl ReportSender {
                 {
                     Ok(props) => props,
                     Err(error) => {
-                        tracing::error!(
-                            "Cloud cost report {report_id} could not be sent to user {}: {error}",
-                            audience.person.id
-                        );
-                        result.errors.push(format!("{who}: {error}"));
+                        run.leave_reader(&who, error);
                         continue;
                     }
                 };
             if !may_read_costs(&props, &project_id) {
-                result.skip(who, SkipReason::MayNotRead, None);
+                run.result.skip(who, SkipReason::MayNotRead, None);
                 continue;
             }
             let group_id = audience.group.as_ref().map(|(id, _)| id.as_str());
             let content = self
                 .content_for(&mut built, &report, &project_name, &props, at, group_id)
                 .await;
-            let sent = match content {
-                Ok(content) => {
-                    self.send_to_person(
-                        &report,
-                        &project_name,
-                        &audience.person,
-                        &content,
-                        audience.group.as_ref().map(|(_, name)| name.as_str()),
-                    )
-                    .await
-                }
-                Err(error) => Err(error),
-            };
-            match sent {
-                Ok(()) if audience.group.is_some() => result.group_sections += 1,
-                Ok(()) => result.people += 1,
+            let content = match content {
+                Ok(content) => content,
                 Err(error) => {
-                    tracing::error!(
-                        "Cloud cost report {report_id} could not be sent to user {}: {error}",
-                        audience.person.id
-                    );
-                    result.errors.push(format!("{who}: {error}"));
+                    run.leave_reader(&who, error);
+                    continue;
                 }
+            };
+            if !run.takes(reader, &who).await {
+                continue;
+            }
+            let group_name = audience.group.as_ref().map(|(_, name)| name.as_str());
+            let sent = self.send_to_person(
+                &report,
+                &project_name,
+                &audience.person,
+                &content,
+                group_name,
+            );
+            match sent.await {
+                Ok(()) => run.reached(reader),
+                // How they want to be told could not be read: nothing was sent.
+                Err(error) => run.give_back(reader, &who, error).await,
             }
         }
-        if only_to_user_id.is_none() {
-            self.send_outside(&report, &project_name, at, &mut built, &mut result)
-                .await;
-        }
-        Ok(result)
+        self.send_outside(&report, &project_name, at, &mut built, run)
+            .await;
+        Ok(())
     }
 
     /// What the report says for `props` (and `group_id`'s section): worked
@@ -812,23 +816,23 @@ impl ReportSender {
         project_name: &str,
         at: DateTime<Utc>,
         built: &mut HashMap<String, Result<Arc<ReportContent>, String>>,
-        result: &mut SendResult,
+        run: &mut Run<'_>,
     ) {
-        let addresses = &report.email_addresses;
-        let slack_channels = &report.slack_channel_names;
-        let teams_channels = &report.microsoft_teams_channel_names;
-        if addresses.is_empty() && slack_channels.is_empty() && teams_channels.is_empty() {
+        let addresses = (report.email_addresses.iter()).map(|name| (Reader::Address(name), name));
+        let slack = report.slack_channel_names.iter();
+        let slack = slack.map(|name| (Reader::SlackChannel(name), name));
+        let teams = report.microsoft_teams_channel_names.iter();
+        let teams = teams.map(|name| (Reader::TeamsChannel(name), name));
+        let everyone: Vec<String> = (addresses.chain(slack).chain(teams))
+            .filter(|(reader, _)| !run.has_tried(*reader))
+            .map(|(_, name)| name.clone())
+            .collect();
+        if everyone.is_empty() || run.is_out_of_time() {
             return;
         }
-        let everyone: Vec<String> = addresses
-            .iter()
-            .chain(slack_channels)
-            .chain(teams_channels)
-            .cloned()
-            .collect();
         let Some(setter) = report.outside_recipients_set_by_user_id.clone() else {
             for who in everyone {
-                result.skip(who, SkipReason::NoOutsideSetter, None);
+                run.result.skip(who, SkipReason::NoOutsideSetter, None);
             }
             return;
         };
@@ -836,9 +840,7 @@ impl ReportSender {
         {
             Ok(props) => props,
             Err(error) => {
-                result.errors.push(format!(
-                    "The report for its addresses and channels could not be read: {error}"
-                ));
+                run.leave(OUTSIDE_NOT_READ, error);
                 return;
             }
         };
@@ -847,7 +849,7 @@ impl ReportSender {
             || !may_read_costs(&props, &report.project_id)
         {
             for who in everyone {
-                result.skip(who, SkipReason::OutsideSetterMayNot, None);
+                run.result.skip(who, SkipReason::OutsideSetterMayNot, None);
             }
             return;
         }
@@ -857,10 +859,7 @@ impl ReportSender {
         {
             Ok(content) => content,
             Err(error) => {
-                tracing::error!("Cloud cost report {}: {error}", report.id);
-                result.errors.push(format!(
-                    "The report for its addresses and channels could not be read: {error}"
-                ));
+                run.leave(OUTSIDE_NOT_READ, error);
                 return;
             }
         };
@@ -871,7 +870,11 @@ impl ReportSender {
             envelope,
             attachments,
         } = report_email(&content, &text, &translator, &why);
-        for address in addresses {
+        for address in &report.email_addresses {
+            let reader = Reader::Address(address);
+            if run.is_out_of_time() || !run.takes(reader, address).await {
+                continue;
+            }
             let options = EmailSendOptions {
                 project_id: Some(report.project_id.clone()),
                 ..EmailSendOptions::default()
@@ -883,28 +886,23 @@ impl ReportSender {
                 ..OutgoingEmail::default()
             };
             match self.mail.send(&email, &options).await {
-                Ok(()) => result.addresses += 1,
+                Ok(()) => run.reached(reader),
                 Err(error) => {
                     tracing::error!("Cloud cost report {} to {address}: {error}", report.id);
-                    result.errors.push(format!("{address}: {error}"));
+                    run.missed(reader, error.to_string()).await;
                 }
             }
         }
-        self.post_in_channels(report, &text, result).await;
+        self.post_in_channels(report, &text, run).await;
     }
 
     /// Posts the report in each Slack and Microsoft Teams channel it names, and says of each
     /// why it was not. A Microsoft Teams team that is not found skips its channels.
-    async fn post_in_channels(
-        &self,
-        report: &StoredReport,
-        text: &ReportText,
-        result: &mut SendResult,
-    ) {
-        let (slack, teams) = (
-            &report.slack_channel_names,
-            &report.microsoft_teams_channel_names,
-        );
+    async fn post_in_channels(&self, report: &StoredReport, text: &ReportText, run: &mut Run<'_>) {
+        let slack = &report.slack_channel_names;
+        let teams: Vec<&String> = (report.microsoft_teams_channel_names.iter())
+            .filter(|channel| !run.has_tried(Reader::TeamsChannel(channel)))
+            .collect();
         let Ok(project_id) = Uuid::parse_str(&report.project_id) else {
             return;
         };
@@ -926,8 +924,15 @@ impl ReportSender {
             product_name: &product_name,
         };
         for channel in slack {
+            let reader = Reader::SlackChannel(channel);
+            if run.is_out_of_time() || !run.takes(reader, channel).await {
+                continue;
+            }
             let posted = message.post_in(WorkspaceType::Slack, channel, None).await;
-            result.count_channel(posted);
+            match posted.reason {
+                Some(reason) => run.missed(reader, reason).await,
+                None => run.reached(reader),
+            }
         }
         if teams.is_empty() {
             return;
@@ -940,20 +945,27 @@ impl ReportSender {
         for channel in teams {
             match &team {
                 Ok(Some(team_id)) => {
+                    let reader = Reader::TeamsChannel(channel);
+                    if run.is_out_of_time() || !run.takes(reader, channel).await {
+                        continue;
+                    }
                     let posted = message
                         .post_in(WorkspaceType::MicrosoftTeams, channel, Some(team_id))
                         .await;
-                    result.count_channel(posted);
+                    match posted.reason {
+                        Some(reason) => run.missed(reader, reason).await,
+                        None => run.reached(reader),
+                    }
                 }
-                Ok(None) => result.skip(channel.clone(), SkipReason::TeamsTeamUnknown, None),
-                Err(NoTeam::Unknown(reason)) => result.skip(
+                Ok(None) => (run.result).skip(channel.clone(), SkipReason::TeamsTeamUnknown, None),
+                Err(NoTeam::Unknown(reason)) => run.result.skip(
                     channel.clone(),
                     SkipReason::TeamsTeamUnknown,
                     Some(reason.clone()),
                 ),
                 Err(NoTeam::Failed(error)) => {
-                    tracing::error!("Cloud cost report {} to {channel}: {error}", report.id);
-                    result.errors.push(format!("{channel}: {error}"));
+                    let what = format!("{channel}: Its Microsoft Teams team could not be read.");
+                    run.leave(&what, error);
                 }
             }
         }
@@ -977,6 +989,7 @@ mod tests {
     use super::*;
     use ou_cache::LocalCacheBackend;
     use ou_db_pg::{PgService, UserPermission, UserTenantAccessPermission};
+    use ou_workers::begun_notices::BegunNoticeKind;
 
     fn props_with(rows: Vec<UserPermission>, user: &str) -> InteractionProps {
         let mut props = InteractionProps::for_user(user, Some("p1"));
@@ -1074,6 +1087,21 @@ mod tests {
         assert_eq!(res.channels, 1);
         assert_eq!(res.skipped.len(), 1);
         assert_eq!(res.skipped[0].reason, SkipReason::NotPosted);
+    }
+
+    /// What the first run of `report`, which is due at `now`, did.
+    async fn one_run(
+        sender: &ReportSender,
+        report: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<SendResult, Box<dyn std::error::Error>> {
+        let kind = BegunNoticeKind::CloudCostReport;
+        let mut connection = sender.pool().acquire().await?;
+        BegunNotice::begin(&mut connection, kind, report, now, now).await?;
+        let notice = BegunNotice::next(sender.pool(), kind, now).await?;
+        let notice = notice.ok_or("no report under way")?;
+        assert_eq!(notice.about, report);
+        Ok(sender.go_on(&notice, None).await?.result)
     }
 
     #[tokio::test]
@@ -1246,39 +1274,26 @@ mod tests {
 
         let now = Utc::now();
         // Missing report
-        let missing = sender.send(&Uuid::new_v4().to_string(), now, None).await?;
+        let missing = one_run(&sender, Uuid::new_v4(), now).await?;
         assert_eq!(missing.errors, vec![WHAT_REPORT_NOT_FOUND_SAYS.to_string()]);
 
         // Report 1 full send (hits audiences, team members, group sections, MayNotRead, send_to_person, send_outside, email, Slack & Teams channels)
-        let r1 = sender.send(&report_id.to_string(), now, None).await?;
+        let r1 = one_run(&sender, report_id, now).await?;
         assert!(r1.start.is_some());
         assert!(r1
             .skipped
             .iter()
             .any(|s| s.reason == SkipReason::MayNotRead));
 
-        // Report 1 only_to_user_id
-        let _r1_only = sender
-            .send(
-                &report_id.to_string(),
-                now,
-                Some(&owner_user_id.to_string()),
-            )
-            .await?;
-
         // Report 2 -> NoOutsideSetter
-        let r2 = sender
-            .send(&report_no_setter_id.to_string(), now, None)
-            .await?;
+        let r2 = one_run(&sender, report_no_setter_id, now).await?;
         assert!(r2
             .skipped
             .iter()
             .any(|s| s.reason == SkipReason::NoOutsideSetter));
 
         // Report 3 -> OutsideSetterMayNot
-        let r3 = sender
-            .send(&report_unauth_setter_id.to_string(), now, None)
-            .await?;
+        let r3 = one_run(&sender, report_unauth_setter_id, now).await?;
         assert!(r3
             .skipped
             .iter()

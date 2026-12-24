@@ -401,7 +401,7 @@ En Slack- eller Microsoft Teams-kanal får ett kort meddelande: summan och dess 
 - **E-postadresser** utanför projektet, till exempel din revisors, och Slack- och Microsoft Teams-kanaler kräver behörigheten Molnadministratör, eller Projektadministratör eller Projektägare, eftersom OneUptime inte kan veta vem som läser dem. De får rapporten så som personen som lade till dem får läsa den, och slutar få den om personen förlorar behörigheten. En API-nyckel kan inte ange dem. Utan behörigheten kan du ändå ändra resten av rapporten och ta bort adresser och kanaler. Om personen som lade till dem förlorar behörigheten kan någon som har den spara dem igen.
 - Den som får skapa de andra Moln-posterna, från Molnmedlem och uppåt, kan skapa, ändra och ta bort rapporter. Den som har Moln på nivån Tittare kan läsa dem.
 
-En rapport går till högst 200 personer, 25 adresser och 10 kanaler av varje slag. **Senaste utskick** säger när den senast skickades, och vem den utelämnade och varför.
+En rapport går till högst 200 personer, 25 adresser och 10 kanaler av varje slag. **Senaste utskick** säger när den senast skickades, och vem den utelämnade och varför. En rapport som inte kan läsas när den ska skickas, eller som inte har nått alla, försöks igen varje minut tills nästa ska skickas, och ingen får den två gånger. **Senaste utskick** visar **Inte skickad** så länge den inte har nått någon, och **Förhandsgranskning** visar vad som gick fel.
 
 ### Ett avsnitt för varje team
 
