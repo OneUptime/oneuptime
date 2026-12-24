@@ -29,7 +29,7 @@ const SERVER_SECRET: &str = "the-server-s-own-secret";
 const NUMBER: &str = "+14155550100";
 
 /// The webhook `provider` posts about somebody calling `number`, signed with `secret`.
-fn new_call(provider: &str, secret: &str, number: &str) -> Result<Webhook, BoxError> {
+fn new_call(provider: &str, secret: &str, number: &str) -> Result<Webhook, String> {
     let (to, from) = if posts_forms(provider) {
         ("To", "From")
     } else {

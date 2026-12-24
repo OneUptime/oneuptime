@@ -286,7 +286,7 @@ impl World {
 
     /// `key`, pressed on a call that sends its keys to `path`, as the provider brings it. Nothing
     /// pressed is an empty key.
-    fn key(&self, secret: &str, path: &str, key: &str) -> TestResult<Webhook> {
+    fn key(&self, secret: &str, path: &str, key: &str) -> Result<Webhook, String> {
         let provider = self.provider;
         if posts_forms(provider) {
             let mut fields = vec![("CallUUID", "call-1")];

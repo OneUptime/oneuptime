@@ -22,13 +22,12 @@ use crate::voice_sms::{compute_twilio_signature, sign_sip_voice_gateway_payload}
 /// The address the app is known by, which the providers sign for.
 pub const PUBLIC_BASE: &str = "https://oneuptime.example.com";
 
-type Failure = Box<dyn std::error::Error + Send + Sync>;
+/// Why something could not be signed, in words that the error of any test can be made of.
+type Failure = String;
 
 /// The key pair that stands for `secret` where a provider signs with one (Telnyx).
 fn telnyx_key(secret: &str) -> Result<Ed25519KeyPair, Failure> {
-    Ok(Ed25519KeyPair::from_seed_unchecked(&Sha256::digest(
-        secret,
-    ))?)
+    Ed25519KeyPair::from_seed_unchecked(&Sha256::digest(secret)).map_err(|error| error.to_string())
 }
 
 /// What an account has as Telnyx' public key, whose webhooks are signed with `secret`.
@@ -169,11 +168,14 @@ impl Webhook {
             "Sinch" => {
                 let (key, secret) = secret.split_once(':').ok_or("no application of Sinch")?;
                 let now = now.to_rfc3339_opts(SecondsFormat::Secs, true);
-                let path = url::Url::parse(&url)?.path().to_owned();
+                let secret = STANDARD.decode(secret).map_err(|error| error.to_string())?;
+                let url = url::Url::parse(&url).map_err(|error| error.to_string())?;
                 let hash = STANDARD.encode(Md5::digest(&body));
-                let signed = format!("POST\n{hash}\n{content_type}\nx-timestamp:{now}\n{path}");
-                let signature = hmac_sha256(&STANDARD.decode(secret)?, &signed);
-                let signature = STANDARD.encode(signature);
+                let signed = format!(
+                    "POST\n{hash}\n{content_type}\nx-timestamp:{now}\n{}",
+                    url.path()
+                );
+                let signature = STANDARD.encode(hmac_sha256(&secret, &signed));
                 vec![
                     ("x-timestamp", now),
                     ("authorization", format!("application {key}:{signature}")),
