@@ -11,6 +11,7 @@ mod bridge_migrations_pg_edge;
 mod checks_elsewhere;
 mod column_lengths;
 mod copied_values;
+mod custom_field_files;
 mod deeply_nested_json;
 mod deleted_resource_limits;
 mod empty_values;

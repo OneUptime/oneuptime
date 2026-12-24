@@ -31,7 +31,7 @@ pub(crate) use targets::{
 pub use validation::*;
 pub(crate) use validation::{clean_single_line_answer, is_whole_email_address};
 
-use ou_security::file_content::CUSTOM_FIELD_FILE_MIME_TYPES;
+use ou_wire::file_content::CUSTOM_FIELD_FILE_MIME_TYPES;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 

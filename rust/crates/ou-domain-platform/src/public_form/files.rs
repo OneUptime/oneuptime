@@ -16,11 +16,11 @@ use crate::PlatformError;
 use base64::alphabet;
 use base64::engine::{GeneralPurpose, GeneralPurposeConfig};
 use base64::Engine;
-use ou_security::file_content::is_file_content_of_type;
 use ou_security::malware_scan::{
     MalwareScanRefusal, ScanLogAttributes, ScannedFile, MALWARE_SCAN_UNAVAILABLE_MESSAGE,
 };
 use ou_security::RateLimitDecision;
+use ou_wire::file_content::is_file_content_of_type;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
