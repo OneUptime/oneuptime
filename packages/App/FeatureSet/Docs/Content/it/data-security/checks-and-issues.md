@@ -250,7 +250,7 @@ Sono i fatti a formare un gruppo, mai OneUptime AI. I problemi di uno stesso con
 | Chi li ha creati | L'identità che li ha creati secondo il log delle modifiche del cloud, per gli archivi i cui tag non nominano nulla di ciò che li ha creati |
 | Uno schema di nomi | Una parte dei loro nomi che pochi altri archivi hanno, come `static-site-*` |
 
-Un gruppo contiene almeno due problemi, un problema sta al massimo in un gruppo, e un problema resta nel suo gruppo finché il suo archivio dati condivide il fatto del gruppo. Finché **Lavora sui nuovi problemi** è attivo in **Sicurezza dei dati → IA**, OneUptime AI dà un nome a ogni gruppo a partire dai suoi fatti, come «il modulo static-site disattiva i log di accesso», e un nome che dice qualcosa che i fatti non dicono non viene tenuto. Altrimenti un gruppo prende il nome dal suo fatto.
+Un gruppo contiene almeno due problemi, un problema sta al massimo in un gruppo, e un problema resta nel suo gruppo finché il suo archivio dati condivide il fatto del gruppo. A part of their names that many of your stores on the same cloud have, such as your company's name, makes no group. Finché **Lavora sui nuovi problemi** è attivo in **Sicurezza dei dati → IA**, OneUptime AI dà un nome a ogni gruppo a partire dai suoi fatti, come «il modulo static-site disattiva i log di accesso», e un nome che dice qualcosa che i fatti non dicono non viene tenuto. Altrimenti un gruppo prende il nome dal suo fatto.
 
 **Correggi la causa** su un gruppo dice cosa cambia, cosa esclude e perché, prima che cambi qualcosa:
 
