@@ -5,10 +5,12 @@ use ou_db_pg::{CancelOnTimeoutPool, SqlxPgExecutor};
 use ou_testkit::{SilentRelay, TestPgDatabase};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
-use std::future::{poll_fn, Future};
+use std::future::Future;
 use std::pin::pin;
-use std::task::Poll;
+use std::sync::Arc;
+use std::task::{Context, Wake, Waker};
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -276,6 +278,15 @@ async fn transaction_statement_timeout_cancels_rolls_back_and_refuses_further_st
     Ok(())
 }
 
+/// Whether what is polled by hand was woken.
+struct Woken(Notify);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.notify_one();
+    }
+}
+
 /// Goes away from `beginning` at the worst moment: PostgreSQL has begun the transaction in its
 /// process `pid`, and nobody has heard of it yet.
 async fn go_away_once_begun<T>(
@@ -284,29 +295,30 @@ async fn go_away_once_begun<T>(
     pid: i32,
 ) -> TestResult {
     let mut beginning = pin!(beginning);
-    let give_up_at = Instant::now() + SOON;
-    while Instant::now() < give_up_at {
-        let is_there =
-            poll_fn(|context| Poll::Ready(beginning.as_mut().poll(context).is_ready())).await;
-        if is_there {
-            return Err("the transaction was there before anybody could go away".into());
-        }
-        // PostgreSQL has a second for what was just sent, and nobody reads its answer.
-        for _ in 0..50 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            let is_begun = sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-                                 WHERE pid = $1 AND state = 'idle in transaction')",
-            )
-            .bind(pid)
-            .fetch_one(watch)
-            .await?;
-            if is_begun {
-                return Ok(());
-            }
+    let woken = Arc::new(Woken(Notify::new()));
+    let waker = Waker::from(Arc::clone(&woken));
+    while beginning
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending()
+    {
+        // An answer wakes it, and nobody has read that yet. PostgreSQL says what it does before
+        // it answers.
+        tokio::time::timeout(SOON, woken.0.notified())
+            .await
+            .map_err(|_| "no transaction was begun")?;
+        let is_begun = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                             WHERE pid = $1 AND state = 'idle in transaction')",
+        )
+        .bind(pid)
+        .fetch_one(watch)
+        .await?;
+        if is_begun {
+            return Ok(());
         }
     }
-    Err("no transaction was begun".into())
+    Err("the transaction was there before anybody could go away".into())
 }
 
 /// A request whose client goes away, or a job whose time is over, can end while its transaction
