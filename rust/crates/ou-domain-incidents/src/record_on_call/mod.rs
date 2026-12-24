@@ -71,7 +71,7 @@ mod state_taken_back;
 mod tests;
 
 use changes::one_run_of_rules_at_a_time;
-pub(crate) use changes::{Changed, RecordChange};
+pub(crate) use changes::{queue_pages_of_new_texts, Changed, RecordChange};
 pub use follow_up::FollowUpPaging;
 pub(crate) use owner_changes::{is_being_created, is_noted_in_create, NewAlert};
 pub(crate) use quiet_alerts::{is_paged_by_episode, leave_paging_to_episode};
