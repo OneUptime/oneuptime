@@ -2248,8 +2248,7 @@ fn json_decoders_skip_what_they_cannot_read_and_fill_defaults() -> TestResult {
     );
 
     // A sum with no temporality reads as unspecified; exemplars read
-    // asDouble, and an asInt past int64 keeps its 64 bits while a fraction
-    // reads as 0 (Node reads both as doubles: a follow-up).
+    // asDouble, and an asInt past int64 or with a fraction as a double.
     let metrics = decode_metrics_json(
         br#"{"resourceMetrics":[{},{"scopeMetrics":[{},{"metrics":[{"name":"m","sum":{"dataPoints":[{"asInt":"5","exemplars":[{"asDouble":1.5},{"asInt":18446744073709551615},{"asInt":1.5}]}]}}]}]}]}"#,
     )?;
@@ -2272,8 +2271,8 @@ fn json_decoders_skip_what_they_cannot_read_and_fill_defaults() -> TestResult {
         values,
         [
             Some(NumberValue::Double(1.5)),
-            Some(NumberValue::Int(-1)),
-            Some(NumberValue::Int(0))
+            Some(NumberValue::Double(18_446_744_073_709_551_615.0)),
+            Some(NumberValue::Double(1.5))
         ]
     );
 
@@ -2926,5 +2925,258 @@ fn a_row_knows_which_of_its_attributes_were_sent_as_lists() {
         assert_eq!(stored["a list"], text);
         assert_eq!(stored["a text"], text);
         assert_eq!(lists, BTreeSet::from(["a list".to_string()]));
+    }
+}
+
+/// A whole number as senders write it: Python writes `time.time() * 1e9` as
+/// `1.7661234567890123e+18`, and what it divided as `5.0`.
+#[test]
+fn a_whole_number_is_read_however_its_sender_writes_it() -> TestResult {
+    let as_a_double = 1_766_123_456_789_012_224;
+    for (written, number) in [
+        ("5", 5),
+        ("\"5\"", 5),
+        ("\" 5 \"", 5),
+        ("5.0", 5),
+        ("\"5.0\"", 5),
+        ("5e0", 5),
+        ("\"0.5e1\"", 5),
+        ("5.9", 5),
+        ("1766123456789012345", 1_766_123_456_789_012_345),
+        ("\"1766123456789012345\"", 1_766_123_456_789_012_345),
+        ("1.7661234567890123e+18", as_a_double),
+        ("\"1.7661234567890123e+18\"", as_a_double),
+        ("18446744073709551615", u64::MAX),
+        ("\"18446744073709551615\"", u64::MAX),
+        ("0", 0),
+        ("-5", 0),
+        ("-5.0", 0),
+        ("1e40", 0),
+        ("null", 0),
+        ("true", 0),
+        ("[5]", 0),
+        ("\"\"", 0),
+        ("\"five\"", 0),
+        ("\"5 ms\"", 0),
+        ("\"NaN\"", 0),
+    ] {
+        let logs = decode_logs_json(
+            format!(
+                r#"{{"resourceLogs":[{{"scopeLogs":[{{"logRecords":[{{
+                    "timeUnixNano":{written},"observedTimeUnixNano":{written}
+                }}]}}]}}]}}"#
+            )
+            .as_bytes(),
+        )?;
+        let record = &logs.resource_logs[0].scope_logs[0].log_records[0];
+        assert_eq!(record.time_unix_nano, number, "{written}");
+        assert_eq!(record.observed_time_unix_nano, number, "{written}");
+
+        let traces = decode_traces_json(
+            format!(
+                r#"{{"resourceSpans":[{{"scopeSpans":[{{"spans":[{{
+                    "startTimeUnixNano":{written},"endTimeUnixNano":{written},
+                    "events":[{{"timeUnixNano":{written}}}]
+                }}]}}]}}]}}"#
+            )
+            .as_bytes(),
+        )?;
+        let span = &traces.resource_spans[0].scope_spans[0].spans[0];
+        assert_eq!(span.start_time_unix_nano, number, "{written}");
+        assert_eq!(span.end_time_unix_nano, number, "{written}");
+        assert_eq!(span.events[0].time_unix_nano, number, "{written}");
+
+        let metrics = decode_metrics_json(
+            format!(
+                r#"{{"resourceMetrics":[{{"scopeMetrics":[{{"metrics":[{{"name":"m","histogram":{{
+                    "dataPoints":[{{
+                        "startTimeUnixNano":{written},"timeUnixNano":{written},"count":{written},
+                        "bucketCounts":[{written},1],"explicitBounds":["5.0"]
+                    }}]
+                }}}}]}}]}}]}}"#
+            )
+            .as_bytes(),
+        )?;
+        let metric = &metrics.resource_metrics[0].scope_metrics[0].metrics[0];
+        let OtlpMetricData::Histogram { data_points, .. } = &metric.data else {
+            return Err("expected a histogram".into());
+        };
+        let point = &data_points[0];
+        assert_eq!(point.start_time_unix_nano, number, "{written}");
+        assert_eq!(point.time_unix_nano, number, "{written}");
+        assert_eq!(point.count, number, "{written}");
+        assert_eq!(point.bucket_counts, [number, 1], "{written}");
+        assert_eq!(point.explicit_bounds, [5.0]);
+    }
+    Ok(())
+}
+
+/// A constant is its name or its number, and "unspecified" for anything else.
+#[test]
+fn a_constant_is_read_by_its_name_and_by_its_number() -> TestResult {
+    for (written, number) in [
+        ("2", 2),
+        ("\"2\"", 2),
+        ("2.0", 2),
+        ("\"2.0\"", 2),
+        ("\"two\"", 0),
+        ("null", 0),
+        ("4294967298", 0),
+    ] {
+        let logs = decode_logs_json(
+            format!(
+                r#"{{"resourceLogs":[{{"scopeLogs":[{{"logRecords":[{{"severityNumber":{written}}}]}}]}}]}}"#
+            )
+            .as_bytes(),
+        )?;
+        let record = &logs.resource_logs[0].scope_logs[0].log_records[0];
+        assert_eq!(record.severity_number, number, "{written}");
+        let traces = decode_traces_json(
+            format!(
+                r#"{{"resourceSpans":[{{"scopeSpans":[{{"spans":[{{
+                    "kind":{written},"status":{{"code":{written}}}
+                }}]}}]}}]}}"#
+            )
+            .as_bytes(),
+        )?;
+        let span = &traces.resource_spans[0].scope_spans[0].spans[0];
+        assert_eq!((span.kind, span.status_code), (number, number), "{written}");
+        let metrics = decode_metrics_json(
+            format!(
+                r#"{{"resourceMetrics":[{{"scopeMetrics":[{{"metrics":[{{"name":"m","sum":{{
+                    "aggregationTemporality":{written},"dataPoints":[]
+                }}}}]}}]}}]}}"#
+            )
+            .as_bytes(),
+        )?;
+        let metric = &metrics.resource_metrics[0].scope_metrics[0].metrics[0];
+        let OtlpMetricData::Sum {
+            aggregation_temporality,
+            ..
+        } = metric.data
+        else {
+            return Err("expected a sum".into());
+        };
+        assert_eq!(aggregation_temporality, number, "{written}");
+    }
+    Ok(())
+}
+
+/// A reading keeps its fraction and its size, and what is no number is no reading: never a 0 that
+/// nobody measured.
+#[test]
+fn a_reading_is_the_number_that_was_sent() -> TestResult {
+    let int = |number| Some(NumberValue::Int(number));
+    let double = |number| Some(NumberValue::Double(number));
+    for (point, reading) in [
+        (r#""asInt":42"#, int(42)),
+        (r#""asInt":"42""#, int(42)),
+        (r#""asInt":"-42""#, int(-42)),
+        (r#""asInt":42.0"#, double(42.0)),
+        (r#""asInt":"42.0""#, double(42.0)),
+        (r#""asInt":" 42 ""#, int(42)),
+        (r#""asInt":12.5"#, double(12.5)),
+        (r#""asInt":"1e3""#, double(1000.0)),
+        (
+            r#""asInt":18446744073709551615"#,
+            double(18_446_744_073_709_551_615.0),
+        ),
+        (r#""asInt":"n/a""#, None),
+        (r#""asInt":"""#, None),
+        (r#""asInt":null"#, None),
+        (r#""asInt":true"#, None),
+        (r#""asDouble":1.5"#, double(1.5)),
+        (r#""asDouble":"1.5""#, double(1.5)),
+        (r#""asDouble":5"#, double(5.0)),
+        (r#""asDouble":"NaN""#, None),
+        (r#""asDouble":"NaN","asInt":"3""#, int(3)),
+        (r#""flags":0"#, None),
+    ] {
+        let body = format!(
+            r#"{{"resourceMetrics":[{{"scopeMetrics":[{{"metrics":[{{"name":"m","gauge":{{
+                "dataPoints":[{{{point},"exemplars":[{{{point}}}]}}]
+            }}}}]}}]}}]}}"#
+        );
+        let metrics = decode_metrics_json(body.as_bytes())?;
+        let metric = &metrics.resource_metrics[0].scope_metrics[0].metrics[0];
+        let OtlpMetricData::Gauge(points) = &metric.data else {
+            return Err("expected a gauge".into());
+        };
+        assert_eq!(points[0].value, reading, "{point}");
+        assert_eq!(points[0].exemplars[0].value, reading, "{point}");
+    }
+    Ok(())
+}
+
+/// An attribute's value of another type than its field's name says is kept as it was sent.
+#[test]
+fn an_attribute_s_value_is_the_one_that_was_sent() -> TestResult {
+    for (value, stored) in [
+        (r#"{"stringValue":"checkout"}"#, "checkout"),
+        (r#"{"stringValue":8080}"#, "8080"),
+        (r#"{"stringValue":true}"#, "true"),
+        (r#"{"stringValue":""}"#, ""),
+        (r#"{"intValue":"12"}"#, "12"),
+        (r#"{"intValue":12}"#, "12"),
+        (r#"{"intValue":12.0}"#, "12"),
+        (r#"{"intValue":12.5}"#, "12.5"),
+        (r#"{"intValue":"twelve"}"#, "twelve"),
+        (
+            r#"{"intValue":"18446744073709551615"}"#,
+            "18446744073709551615",
+        ),
+        (r#"{"doubleValue":12.5}"#, "12.5"),
+        (r#"{"doubleValue":"12.5"}"#, "12.5"),
+        (r#"{"doubleValue":12}"#, "12"),
+        (r#"{"doubleValue":"NaN"}"#, "NaN"),
+        (r#"{"boolValue":true}"#, "true"),
+        (r#"{"boolValue":"true"}"#, "true"),
+        (r#"{"boolValue":"False"}"#, "false"),
+        (r#"{"boolValue":1}"#, "1"),
+        (
+            r#"{"stringValue":null,"intValue":null,"doubleValue":2.5}"#,
+            "2.5",
+        ),
+        (r#"{"intValue":null,"boolValue":false}"#, "false"),
+        (r#""plain""#, "plain"),
+        ("7", "7"),
+    ] {
+        let body = format!(
+            r#"{{"resourceLogs":[{{"scopeLogs":[{{"logRecords":[{{
+                "attributes":[{{"key":"k","value":{value}}}]
+            }}]}}]}}]}}"#
+        );
+        let logs = decode_logs_json(body.as_bytes())?;
+        let record = &logs.resource_logs[0].scope_logs[0].log_records[0];
+        let attributes = flatten_attributes(None, None, &record.attributes);
+        assert_eq!(
+            attributes.get("k").map(String::as_str),
+            Some(stored),
+            "{value}"
+        );
+    }
+    Ok(())
+}
+
+/// A number that names no severity leaves it to the record's text: a logger's own level 50 is an
+/// error of OpenTelemetry's only by its word.
+#[test]
+fn a_severity_past_the_last_one_is_read_from_the_text() {
+    for (number, text, severity, severity_number) in [
+        (17, "", "Error", 17),
+        (17, "info", "Error", 17),
+        (24, "", "Fatal", 24),
+        (0, "error", "Error", 17),
+        (25, "error", "Error", 17),
+        (50, "error", "Error", 17),
+        (30, "INFO", "Information", 9),
+        (30, "", "Unspecified", 0),
+        (-1, "warn", "Warning", 13),
+    ] {
+        assert_eq!(
+            normalize_severity_text(text, number),
+            (severity.to_string(), severity_number),
+            "{number} {text}"
+        );
     }
 }
