@@ -6,6 +6,7 @@ use ou_db_pg::{
     InteractionProps, ModelHooks, OnCreate, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
 use ou_domain_core::network_alert_policy_engine::{ActiveMonitorLimitGuard, MonitorPlanCheck};
+use ou_telemetry::budget_ceiling::KeyBudgetHooks;
 use ou_telemetry::log_recording_rule_definition::log_recording_rule_definition_to_store;
 use ou_telemetry::team_label_budget::TeamLabelBudgetHooks;
 use ou_telemetry::validation::{
@@ -1005,6 +1006,7 @@ pub fn register_telemetry_validation_hooks(
         "TelemetryIngestionTeamLabelBudget",
         Arc::new(TeamLabelBudgetHooks::new(pool)),
     )?;
+    registry.register_additional("TelemetryIngestionKey", Arc::new(KeyBudgetHooks))?;
     registry.register_additional(
         "LogScrubRule",
         Arc::new(TelemetryScrubRuleValidationHooks { is_trace: false }),
