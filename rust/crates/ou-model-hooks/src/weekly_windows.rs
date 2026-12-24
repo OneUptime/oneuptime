@@ -17,11 +17,8 @@ use chrono::{
 };
 use ou_db_pg::DbError;
 use ou_tz::Tz;
+use ou_wire::{LEGACY_RESTRICTION_TYPE_KEY, RESTRICTION_TYPE_KEY};
 use serde_json::{json, Map, Value};
-
-/// The key a restriction's type is written under, and its older spelling, read as well.
-const RESTRICTION_TYPE_KEY: &str = "restrictionType";
-const LEGACY_RESTRICTION_TYPE_KEY: &str = "restictionType";
 
 /// The types a restriction may have, as a refusal spells them.
 const SPELLED_TYPES: &str = "None (on call around the clock), Daily or Weekly";
