@@ -1,6 +1,11 @@
 //! `IncidentPostmortemActionItemAPI` and `IncidentVideoCallAPI` HTTP route handlers.
 
 use super::*;
+use crate::hooks::{write_feed_entry, FeedEntryWrite, FeedRecordKind, TRACKED_FROM_NOTE_FLAG};
+use crate::postmortem_note_action_items::{
+    action_items_tracked_markdown, due_date, read_action_items, untracked_action_items,
+};
+use ou_model_hooks::feed::GRAY_500;
 
 // ============================================================================
 // IncidentPostmortemActionItemAPI
@@ -31,7 +36,10 @@ pub(super) const ACTION_ITEM_UPDATE: TableAccess = TableAccess::from_ir(
 /// (`MAX_ACTION_ITEM_INSTRUCTIONS_LENGTH`).
 pub(super) const MAX_ACTION_ITEM_INSTRUCTIONS_LENGTH: usize = 3000;
 
-/// `IncidentPostmortemActionItemService.trackFromPostmortemNote`.
+/// `IncidentPostmortemActionItemService.trackFromPostmortemNote`: each item of the postmortem's
+/// Action Items section that the incident does not track yet becomes an action item - done when
+/// the note ticks it off, due on the day the note gives, in the reader's time zone - and one feed
+/// entry says so.
 pub(super) async fn track_action_items_from_postmortem(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -83,38 +91,19 @@ pub(super) async fn track_action_items_from_postmortem(
     )
     .await?;
 
-    // Extract markdown checklist items (`- [ ] ...` or `* [ ] ...`); a checked one is done.
-    let listed: Vec<(String, bool)> = incident
-        .postmortem_note
-        .lines()
-        .filter_map(|line| {
-            let trimmed = line.trim();
-            let (rest, is_done) = trimmed
-                .strip_prefix("- [ ] ")
-                .or_else(|| trimmed.strip_prefix("* [ ] "))
-                .map(|rest| (rest, false))
-                .or_else(|| {
-                    trimmed
-                        .strip_prefix("- [x] ")
-                        .or_else(|| trimmed.strip_prefix("- [X] "))
-                        .map(|rest| (rest, true))
-                })?;
-            let title = rest.trim();
-            (!title.is_empty()).then(|| (title.to_string(), is_done))
-        })
-        .collect();
-
-    let existing_titles: HashSet<String> = state
+    let timezone = body_map
+        .get("timezone")
+        .and_then(Value::as_str)
+        .unwrap_or("UTC");
+    let listed = read_action_items(&incident.postmortem_note);
+    let tracked_titles: Vec<String> = state
         .incidents_store
         .list_action_items(&incident_id)
         .await?
-        .iter()
-        .map(|i| i.title.trim().to_lowercase())
+        .into_iter()
+        .map(|item| item.title)
         .collect();
-    let untracked: Vec<&(String, bool)> = listed
-        .iter()
-        .filter(|(title, _)| !existing_titles.contains(&title.to_lowercase()))
-        .collect();
+    let untracked = untracked_action_items(&listed, &tracked_titles);
     if !untracked.is_empty() {
         // Each item is created with the caller's props.
         assert_credential_can_write(&props)?;
@@ -145,27 +134,47 @@ pub(super) async fn track_action_items_from_postmortem(
                 let mut caller_props = props.clone();
                 caller_props.tenant_id = Some(project_id.clone());
                 caller_props.is_multi_tenant_request = false;
-                for (title, is_done) in &untracked {
+                for item in &untracked {
                     let mut row = PgRow::new();
                     row.insert("projectId".to_string(), json!(project_id));
                     row.insert("incidentId".to_string(), json!(incident_id));
-                    row.insert("title".to_string(), json!(title));
+                    row.insert("title".to_string(), json!(item.title));
+                    // When an item was closed, and by whom, is written by its hooks: a person
+                    // may not write those columns.
                     row.insert(
                         "status".to_string(),
-                        json!(if *is_done { "Done" } else { "Open" }),
+                        json!(if item.is_done { "Done" } else { "Open" }),
                     );
-                    if *is_done {
+                    if let Some(day) = item.due_day {
                         row.insert(
-                            "closedAt".to_string(),
-                            json!(state.clock.now().to_rfc3339()),
+                            "dueDate".to_string(),
+                            json!(due_date(day, timezone).to_rfc3339()),
                         );
                     }
-                    let create_by = CreateBy::new(row, caller_props.clone());
+                    let mut create_by = CreateBy::new(row, caller_props.clone());
+                    create_by
+                        .misc_data_props
+                        .insert(TRACKED_FROM_NOTE_FLAG.to_string(), json!(true));
                     service
                         .create_with(item_table, create_by)
                         .await
                         .map_err(DomainError::from)?;
                 }
+                let titles: Vec<&str> = untracked.iter().map(|item| item.title.as_str()).collect();
+                write_feed_entry(
+                    &service,
+                    FeedEntryWrite {
+                        kind: FeedRecordKind::Incident,
+                        project_id: &project_id,
+                        record_id: &incident_id,
+                        event_type: "PostmortemNote",
+                        markdown: action_items_tracked_markdown(&titles).into_string(),
+                        more_info: None,
+                        display_color: Some(GRAY_500.to_string()),
+                    },
+                    &caller_props,
+                )
+                .await;
                 return Ok(json_no_cache(&json!({
                     "trackedCount": untracked.len(),
                     "listedCount": listed.len(),
@@ -174,16 +183,16 @@ pub(super) async fn track_action_items_from_postmortem(
         }
     }
 
-    for (title, is_done) in &untracked {
+    for item in &untracked {
         state
             .incidents_store
             .upsert_action_item(PostmortemActionItemRecord {
                 id: Uuid::new_v4().to_string(),
                 project_id: project_id.clone(),
                 incident_id: incident_id.clone(),
-                title: title.clone(),
-                due_date: None,
-                is_completed: *is_done,
+                title: item.title.clone(),
+                due_date: item.due_day.map(|day| due_date(day, timezone).to_rfc3339()),
+                is_completed: item.is_done,
             })
             .await?;
     }

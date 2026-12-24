@@ -494,6 +494,34 @@ fn a_state_change_follows_on_for_whoever_made_it() {
 }
 
 #[test]
+fn a_postmortem_note_that_reads_the_same_is_no_change() {
+    let stored = row(json!({"postmortemNote": "## Summary\n\nThe disk filled up."}));
+    let changes = |written: Value| is_postmortem_note_changed(&stored, &row(written));
+    for same in [
+        json!({"postmortemNote": "## Summary\n\nThe disk filled up."}),
+        json!({"postmortemNote": "## Summary\r\n\r\nThe disk filled up.\r\n"}),
+        json!({"postmortemNote": "## Summary\r\rThe disk filled up."}),
+        // The mark some editors save in front of a file is white space to Node.
+        json!({"postmortemNote": "\u{feff}\n## Summary\n\nThe disk filled up. "}),
+        // The note is not written.
+        json!({"showPostmortemOnStatusPage": true}),
+    ] {
+        assert!(!changes(same.clone()), "{same}");
+    }
+    for changed in [
+        json!({"postmortemNote": "## Summary\nThe disk filled up."}),
+        json!({"postmortemNote": ""}),
+        json!({"postmortemNote": null}),
+    ] {
+        assert!(changes(changed.clone()), "{changed}");
+    }
+    // An empty note is no note.
+    let none = row(json!({"postmortemNote": null}));
+    let blank = row(json!({"postmortemNote": " \r\n "}));
+    assert!(!is_postmortem_note_changed(&none, &blank));
+}
+
+#[test]
 fn owners_are_named_once_each() {
     let ids = json!(["a", {"_type": "ObjectID", "value": "b"}, "a", "", null, "A"]);
     assert_eq!(unique_ids(Some(&ids)), ["a", "b", "A"]);

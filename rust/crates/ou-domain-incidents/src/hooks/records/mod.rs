@@ -36,10 +36,11 @@ use super::state_on_update::{
     StateWrittenByUpdate, ALERT_EPISODE_STATE, ALERT_STATE, INCIDENT_EPISODE_STATE, INCIDENT_STATE,
 };
 use super::{
-    columns, find_rows, id_of, invalidate_maintenance_suppression_projects, is_project_member,
-    is_set, is_uuid, millis_text, moment_of, now_text, object, project_of, read, refuse,
-    request_network_site_rollups_for_event, table, FormFollowUpStateChangeRelay,
+    columns, find_rows, id_of, in_the_background, invalidate_maintenance_suppression_projects,
+    is_project_member, is_set, is_uuid, millis_text, moment_of, now_text, object, project_of, read,
+    refuse, request_network_site_rollups_for_event, table, FormFollowUpStateChangeRelay,
     IncidentAnalyticsMilestone, IncidentsHookDeps, MeasuredRecordKind, MeasurementAndAnalyticsSink,
+    PostmortemExternalNoteChangeCallback,
 };
 use crate::escalation::TriggeredRecordKind;
 use crate::grouping::{
@@ -81,7 +82,7 @@ use ou_db_pg::{
     find_table, resolve_reference_ids, CarryForward, CreateBy, DatabaseRequestType, DbError,
     DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete,
     OnUpdate, OwnerTableRegistry, PendingRecord, PgHookRegistry, PgRow, PostgresErrorTranslator,
-    UpdateBy,
+    UpdateBy, WriteSource,
 };
 use ou_delivery_ledger::timing as on_call_timing;
 use ou_model_hooks::column_value::to_stored_boolean;
@@ -183,6 +184,7 @@ pub(super) fn register(
             feeds: deps.feeds(),
             cache: deps.cache.clone(),
             analytics: Arc::clone(&deps.measurement_and_analytics_sink),
+            postmortem_external_note_change: deps.postmortem_external_note_change.clone(),
         };
         registry.register(record.names().table, Arc::new(hooks))?;
         registry.register(
@@ -809,6 +811,9 @@ pub(super) struct RecordHooks {
     cache: Option<Arc<dyn CacheBackend>>,
     /// Live measurement recomputation & ClickHouse analytics sink (`A4-T2-04`).
     analytics: Arc<dyn MeasurementAndAnalyticsSink>,
+    /// What merges a postmortem note written outside its editor into the postmortem as people are
+    /// editing it, when the server has one.
+    postmortem_external_note_change: Option<PostmortemExternalNoteChangeCallback>,
 }
 
 /// Counts an incident or an alert just created, which notifies people, for whoever runs OneUptime

@@ -18,22 +18,29 @@
 //! - Posts `PublicNote` or `PublicNoteApproval` activity feed entries on create.
 //! - Refuses creating/updating a `PublicNoteApprovalStep` without at least one approver user or
 //!   team, and refuses deleting the last step of an enabled approval policy.
+//! - Has the people a note waits for asked, once it is written or the steps change, and the chat
+//!   messages that asked about it say what became of it ([`crate::public_note_approvals`]).
 
 use super::feeds::extract_relation_ids;
 use super::{
     columns, find_rows, id_of, is_set, now_text, object, project_of, refuse, IncidentsHookDeps,
 };
+use crate::policy_runs::schedule_roster::ScheduleChangeTellerRelay;
+use crate::public_note_approvals::{
+    ApprovalEventType, ApproverChange, CopiesOfDeleted, Deleting, PublicNoteAsks,
+};
 use async_trait::async_trait;
 use ou_db_pg::relation_id::read as read_id;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, ModelHooks,
-    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
+    ModelHooks, MovedRow, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::YELLOW_500;
 use ou_model_hooks::note_entries::NoteTable;
 use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
+use ou_notifications::public_note_approval::PublicNoteKind;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -84,19 +91,96 @@ pub(super) fn register(
     registry: &mut PgHookRegistry,
     deps: &IncidentsHookDeps,
 ) -> Result<(), HookRegistryError> {
+    let teller = &deps.schedule_change_teller;
     for spec in PUBLIC_NOTE_SPECS {
         let feeds = deps.feeds();
-        registry.register_additional(spec.table, Arc::new(PublicNoteHooks { spec, feeds }))?;
+        registry.register_additional(
+            spec.table,
+            Arc::new(PublicNoteHooks {
+                spec,
+                feeds,
+                teller: teller.clone(),
+            }),
+        )?;
+        registry.register_additional(
+            spec.parent_table,
+            Arc::new(RecordOfPublicNotesHooks {
+                kind: spec.kind,
+                teller: teller.clone(),
+            }),
+        )?;
     }
     registry.register_additional(
         "PublicNoteApprovalStep",
-        Arc::new(PublicNoteApprovalStepHooks),
+        Arc::new(PublicNoteApprovalStepHooks {
+            teller: teller.clone(),
+        }),
     )?;
     Ok(())
 }
 
+/// What asks the people who approve public notes, once the server handed it over. Without it
+/// nobody is asked, and nobody is written down as asked: whoever changes the note or its steps
+/// where it is there has them asked.
+fn asks(teller: &ScheduleChangeTellerRelay) -> Option<&PublicNoteAsks> {
+    let asks = teller.get().map(|teller| teller.public_note_asks());
+    if asks.is_none() {
+        tracing::warn!("Public note approval: nothing here tells people, so nobody was asked to approve a public note");
+    }
+    asks
+}
+
+/// The project and id of each of `rows`.
+fn projects_and_ids(rows: &[PgRow]) -> Vec<(Uuid, Uuid)> {
+    let id = |row: &PgRow, column: &str| Uuid::parse_str(&id_of(row, column)).ok();
+    rows.iter()
+        .filter_map(|row| Some((id(row, "projectId")?, id(row, "_id")?)))
+        .collect()
+}
+
+/// Holds `delete_by` to the rows it removes and reads the approval messages people got in chat
+/// about them - notes of `kind`, or the records of such notes - which go with them.
+async fn hold_and_read_copies(
+    ctx: HookContext<'_>,
+    teller: &ScheduleChangeTellerRelay,
+    (kind, deleting): (PublicNoteKind, Deleting),
+    mut delete_by: DeleteBy,
+) -> Result<OnDelete, DbError> {
+    // Where nobody is told, no message was sent.
+    let Some(teller) = teller.get() else {
+        return Ok(OnDelete::new(delete_by));
+    };
+    let rows = ctx
+        .service
+        .find_rows_and_hold_delete_to_them(
+            ctx.table,
+            &mut delete_by,
+            &columns(&["_id", "projectId"]),
+        )
+        .await?;
+    let copies = teller
+        .public_note_asks()
+        .copies_of_deleted(kind, deleting, &projects_and_ids(&rows))
+        .await;
+    Ok(OnDelete::with_carry_forward(
+        delete_by,
+        CarryForward::new(copies),
+    ))
+}
+
+/// Has the messages [`hold_and_read_copies`] read say that what they asked about was deleted.
+fn say_deleted(teller: &ScheduleChangeTellerRelay, on_delete: &mut OnDelete, deleted_ids: &[Uuid]) {
+    if let (Some(copies), Some(teller)) = (
+        on_delete.carry_forward.take::<CopiesOfDeleted>(),
+        teller.get(),
+    ) {
+        teller.public_note_asks().after_deleted(copies, deleted_ids);
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct PublicNoteSpec {
+    kind: PublicNoteKind,
     table: &'static str,
     parent_table: &'static str,
     parent_column: &'static str,
@@ -109,6 +193,7 @@ struct PublicNoteSpec {
 
 const PUBLIC_NOTE_SPECS: [PublicNoteSpec; 3] = [
     PublicNoteSpec {
+        kind: PublicNoteKind::Incident,
         table: "IncidentPublicNote",
         parent_table: "Incident",
         parent_column: "incidentId",
@@ -119,6 +204,7 @@ const PUBLIC_NOTE_SPECS: [PublicNoteSpec; 3] = [
         record_type: WorkspaceEventType::Incident,
     },
     PublicNoteSpec {
+        kind: PublicNoteKind::IncidentEpisode,
         table: "IncidentEpisodePublicNote",
         parent_table: "IncidentEpisode",
         parent_column: "incidentEpisodeId",
@@ -129,6 +215,7 @@ const PUBLIC_NOTE_SPECS: [PublicNoteSpec; 3] = [
         record_type: WorkspaceEventType::IncidentEpisode,
     },
     PublicNoteSpec {
+        kind: PublicNoteKind::ScheduledMaintenance,
         table: "ScheduledMaintenancePublicNote",
         parent_table: "ScheduledMaintenance",
         parent_column: "scheduledMaintenanceId",
@@ -143,6 +230,7 @@ const PUBLIC_NOTE_SPECS: [PublicNoteSpec; 3] = [
 struct PublicNoteHooks {
     spec: PublicNoteSpec,
     feeds: RecordFeeds,
+    teller: ScheduleChangeTellerRelay,
 }
 
 #[derive(Debug)]
@@ -408,6 +496,11 @@ impl ModelHooks for PublicNoteHooks {
             }
             return Ok(created);
         }
+        if let (Some(asks), Ok(note_id)) =
+            (asks(&self.teller), Uuid::parse_str(&id_of(&created, "_id")))
+        {
+            asks.after_notes_written(self.spec.kind, &[note_id]);
+        }
         // Its channels hear of it once it is published.
         let record = WorkspaceRecord::new(
             id_of(&created, "projectId"),
@@ -671,6 +764,17 @@ impl ModelHooks for PublicNoteHooks {
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let update_by = &on_update.update_by;
+        // Sent for approval again, dropped, decided or published: whom it waits for changed, or
+        // what they were asked is no longer so.
+        let is_approval_written = update_by.data.contains_key("note")
+            || APPROVAL_COLUMNS
+                .iter()
+                .any(|column| update_by.data.contains_key(*column));
+        if is_approval_written && !updated_ids.is_empty() {
+            if let Some(asks) = asks(&self.teller) {
+                asks.after_notes_written(self.spec.kind, updated_ids);
+            }
+        }
         let Some(of) =
             NoteTable::named(self.spec.table).filter(|_| is_set(&update_by.data, "note"))
         else {
@@ -710,13 +814,98 @@ impl ModelHooks for PublicNoteHooks {
         }
         Ok(())
     }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let deleting = (self.spec.kind, Deleting::Notes);
+        hold_and_read_copies(ctx, &self.teller, deleting, delete_by).await
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        say_deleted(&self.teller, on_delete, deleted_ids);
+        Ok(())
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        say_deleted(&self.teller, on_delete, deleted_ids);
+        Ok(())
+    }
+}
+
+/// An incident, an episode or a maintenance event that is deleted takes its public notes with
+/// it, and what approvers were asked about them (`PublicNoteApprovalEngine.beforeRecordsDelete`).
+struct RecordOfPublicNotesHooks {
+    /// The kind of its notes.
+    kind: PublicNoteKind,
+    teller: ScheduleChangeTellerRelay,
+}
+
+#[async_trait]
+impl ModelHooks for RecordOfPublicNotesHooks {
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let deleting = (self.kind, Deleting::Records);
+        hold_and_read_copies(ctx, &self.teller, deleting, delete_by).await
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        say_deleted(&self.teller, on_delete, deleted_ids);
+        Ok(())
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        say_deleted(&self.teller, on_delete, deleted_ids);
+        Ok(())
+    }
 }
 
 // ============================================================================
-// PublicNoteApprovalStep Hooks (`PublicNoteApprovalStepService`, `#14406` F1)
+// PublicNoteApprovalStep Hooks (`PublicNoteApprovalStepService`, `#14406` F1, `A5-T2-14`)
 // ============================================================================
 
-struct PublicNoteApprovalStepHooks;
+struct PublicNoteApprovalStepHooks {
+    teller: ScheduleChangeTellerRelay,
+}
+
+/// Whose notes the steps of a delete approve.
+#[derive(Debug)]
+struct DeletedSteps(Vec<ApproverChange>);
+
+impl PublicNoteApprovalStepHooks {
+    /// The notes these steps approve are followed up: another step, or another person, may be
+    /// the one they wait for now.
+    fn after_changed(&self, changes: impl IntoIterator<Item = ApproverChange>) {
+        if let Some(asks) = asks(&self.teller) {
+            asks.after_steps_changed(changes);
+        }
+    }
+}
 
 fn approval_switch_for_event_type(event_type: &str) -> Option<&'static str> {
     match event_type {
@@ -724,6 +913,14 @@ fn approval_switch_for_event_type(event_type: &str) -> Option<&'static str> {
         "ScheduledMaintenance" => Some("requireApprovalForScheduledMaintenancePublicNotes"),
         _ => None,
     }
+}
+
+/// Whose notes `step` approves; none for a row that does not say.
+fn approver_change_of(step: &PgRow) -> Option<ApproverChange> {
+    Some(ApproverChange {
+        project_id: Uuid::parse_str(&id_of(step, "projectId")).ok()?,
+        event_type: ApprovalEventType::from_value(step.get("eventType")?.as_str()?)?,
+    })
 }
 
 #[async_trait]
@@ -749,6 +946,16 @@ impl ModelHooks for PublicNoteApprovalStepHooks {
             return refuse(APPROVAL_STEP_NEEDS_APPROVER_MESSAGE);
         }
         Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        self.after_changed(approver_change_of(&created));
+        Ok(created)
     }
 
     async fn on_before_update(
@@ -784,6 +991,35 @@ impl ModelHooks for PublicNoteApprovalStepHooks {
             }
         }
         Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if !updated_ids.is_empty() {
+            if let Some(asks) = asks(&self.teller) {
+                asks.after_steps_updated(updated_ids);
+            }
+        }
+        Ok(())
+    }
+
+    /// Another order is another step to wait for.
+    async fn on_move_in_list_success(
+        &self,
+        _ctx: HookContext<'_>,
+        row: &PgRow,
+        _changed_rows: &[MovedRow],
+        _props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        if let (Some(asks), Ok(step_id)) = (asks(&self.teller), Uuid::parse_str(&id_of(row, "_id")))
+        {
+            asks.after_steps_updated(&[step_id]);
+        }
+        Ok(())
     }
 
     async fn on_before_delete(
@@ -848,6 +1084,24 @@ impl ModelHooks for PublicNoteApprovalStepHooks {
                 return refuse(LAST_APPROVAL_STEP_WHILE_ON_MESSAGE);
             }
         }
-        Ok(OnDelete::new(delete_by))
+        let deleted = DeletedSteps(deleting.iter().filter_map(approver_change_of).collect());
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(deleted),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if let Some(DeletedSteps(changes)) = on_delete.carry_forward.take() {
+            if !deleted_ids.is_empty() {
+                self.after_changed(changes);
+            }
+        }
+        Ok(())
     }
 }

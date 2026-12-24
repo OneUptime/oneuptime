@@ -31,10 +31,10 @@ use ou_domain_incidents::state::{
     MonitorSummary, NoteKind, NoteRecord, OnCallPolicyRecord, OnCallStore,
     PostmortemActionItemRecord, PrivacyScope, ProjectRecord, ProviderTranscriptResult,
     PublicNoteApprovalPolicy, PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord,
-    PublicNoteApprovalStatus, ReferenceTranscriptProvider, RootCauseSuggestionStatus,
-    StateDefinition, StateTimelineRecordKind, StatusPageSummary, UnconfiguredAiDraftProvider,
-    UnconfiguredTranscriptProvider, UndeliveredNotificationDispatcher, WhoWasToldEntry,
-    CODE_TASK_NO_LLM_PROVIDER_MESSAGE, NO_LLM_PROVIDER_MESSAGE,
+    PublicNoteApprovalStatus, PublicNoteApprovalStepRecord, ReferenceTranscriptProvider,
+    RootCauseSuggestionStatus, StateDefinition, StateTimelineRecordKind, StatusPageSummary,
+    UnconfiguredAiDraftProvider, UnconfiguredTranscriptProvider, UndeliveredNotificationDispatcher,
+    WhoWasToldEntry, CODE_TASK_NO_LLM_PROVIDER_MESSAGE, NO_LLM_PROVIDER_MESSAGE,
 };
 use ou_domain_incidents::who_is_told::for_model::describe_for_model;
 use ou_wire::{HEADER_API_KEY, HEADER_MULTI_TENANT};
@@ -329,6 +329,7 @@ fn approval_steps(steps: &[(u32, &str, &[&str], &[&str])]) -> PublicNoteApproval
         steps: steps
             .iter()
             .map(|(order, name, users, teams)| PublicNoteApprovalPolicyStep {
+                id: None,
                 order: *order,
                 name: (*name).to_string(),
                 approver_user_ids: users.iter().map(ToString::to_string).collect(),

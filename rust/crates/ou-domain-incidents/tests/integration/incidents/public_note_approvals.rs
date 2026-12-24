@@ -564,10 +564,20 @@ async fn deciding_takes_an_approver_of_the_step_the_note_waits_for() -> TestResu
     Ok(())
 }
 
-/// A step taken out since: an edit waiting for a step past the last waits for the last
-/// step, asked again, and its approval publishes the edit.
-// In memory only: Node keeps where a note stands in its approval as the approvals of its
-// round, never as a step's number, so no request waits past the last step there.
+/// A step's approval of a note in its round.
+fn approved_by(order: u32, user_id: &str) -> PublicNoteApprovalStepRecord {
+    PublicNoteApprovalStepRecord {
+        step_id: None,
+        order,
+        status: "Approved".to_string(),
+        decided_by_user_id: Some(user_id.to_string()),
+        text: None,
+        decided_at: Some(Utc::now()),
+    }
+}
+
+/// Every step there is approved the edit, and the one it waited for was taken out: it waits for
+/// the last step, asked again, and its approval publishes the edit.
 #[tokio::test]
 async fn an_edit_waiting_past_the_last_step_is_asked_the_last_step_again() -> TestResult {
     let w = World::new().await?;
@@ -584,9 +594,9 @@ async fn an_edit_waiting_past_the_last_step_is_asked_the_last_step_again() -> Te
     let mut edited = note(NOTE_2, kind, INC_1);
     edited.pending_edit_note = Some("Fixed.".to_string());
     w.store.upsert_note(edited).await?;
-    w.store
-        .upsert_approval_request(waiting_request(NOTE_2, kind, 7))
-        .await?;
+    let mut waiting = waiting_request(NOTE_2, kind, 7);
+    waiting.step_records = vec![approved_by(1, OWNER), approved_by(2, ADMIN)];
+    w.store.upsert_approval_request(waiting).await?;
     let answer = w
         .post(
             &format!("/incident-public-note/{NOTE_2}/approve"),

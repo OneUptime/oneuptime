@@ -155,14 +155,9 @@ impl ModelHooks for RecordHooks {
             self.feeds
                 .tell_edited(ctx.service, &record, data, row, props)
                 .await;
-            if let Some(note) = data.get("postmortemNote") {
-                let note = note.as_str().unwrap_or_default().trim();
-                let was = row.get("postmortemNote").and_then(Value::as_str);
-                if self.record == Record::Incident && note != was.unwrap_or_default().trim() {
-                    self.feeds
-                        .tell_postmortem_note(ctx.service, &record, note, props)
-                        .await;
-                }
+            if self.record == Record::Incident && is_postmortem_note_changed(row, data) {
+                self.tell_postmortem_note_changed(ctx, &record, data, props)
+                    .await;
             }
             if changes_topic(data) {
                 self.feeds
@@ -693,6 +688,44 @@ impl ModelHooks for RecordHooks {
 }
 
 impl RecordHooks {
+    /// What follows from a postmortem note that reads differently now
+    /// (`IncidentService.applyPostmortemUpdate`): the incident's feed and channels say it was
+    /// updated or cleared, and the postmortem as people are editing it takes the note in, without
+    /// holding the update up.
+    ///
+    /// Neither follows from what the postmortem editor writes back: the note comes from there,
+    /// and its entry is written once, when the editing session closes. Only the props say so,
+    /// which the server sets. What a request sends beside its change (`miscDataProps`) is its
+    /// caller's to write: a mark there would let anybody who may edit an incident change its
+    /// postmortem with nothing said.
+    async fn tell_postmortem_note_changed(
+        &self,
+        ctx: HookContext<'_>,
+        incident: &WorkspaceRecord,
+        written: &PgRow,
+        props: &InteractionProps,
+    ) {
+        let is_collab_writeback = props.write_source == Some(WriteSource::PostmortemEditor);
+        if is_collab_writeback {
+            return;
+        }
+        let note = written
+            .get("postmortemNote")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        self.feeds
+            .tell_postmortem_note(ctx.service, incident, js::trim(note), props)
+            .await;
+        if let Some(merge) = &self.postmortem_external_note_change {
+            in_the_background(merge(
+                incident.project_id.clone(),
+                incident.id.clone(),
+                note.to_string(),
+            ))
+            .await;
+        }
+    }
+
     async fn emit_post_update_analytics(
         &self,
         ctx: HookContext<'_>,

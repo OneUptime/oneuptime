@@ -32,6 +32,8 @@ pub mod pg;
 pub mod policy_runs;
 pub mod postmortem;
 pub mod postmortem_drafts;
+mod postmortem_note_action_items;
+pub mod public_note_approvals;
 #[cfg(test)]
 mod pure_helpers_coverage_tests;
 pub mod readiness;
