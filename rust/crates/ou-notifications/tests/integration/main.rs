@@ -135,6 +135,7 @@ mod subscriber_preview_pg;
 mod summary_schedule_pg;
 mod teams_bot_tokens;
 mod teams_cards;
+mod teams_chats_pg;
 mod teams_client;
 mod teams_hosts;
 mod teams_installed_teams_and_slack_org_pg;

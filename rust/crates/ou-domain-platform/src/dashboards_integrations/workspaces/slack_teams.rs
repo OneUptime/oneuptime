@@ -15,6 +15,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use ou_notifications::teams::chats::group_chat_name;
 use ou_notifications::teams::TeamsError;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -488,28 +489,22 @@ pub(in super::super) async fn teams_refresh_chats(
 
         for chat_id in &group_chat_ids {
             match client.get_chat_topic(&graph_token, chat_id).await {
-                Ok(Some(topic)) => {
-                    if let Some(Value::Object(entry)) = chats_map.get_mut(chat_id) {
-                        let prev_name = entry.get("name").and_then(Value::as_str).unwrap_or("");
-                        let prev_topic = entry.get("topic").and_then(Value::as_str);
-                        if prev_name != topic || prev_topic != Some(topic.as_str()) {
-                            entry.insert("name".to_owned(), Value::String(topic.clone()));
-                            entry.insert("topic".to_owned(), Value::String(topic.clone()));
-                            renamed.insert(chat_id.clone(), (topic.clone(), Some(topic)));
-                        }
+                Ok(topic) => {
+                    let Some(Value::Object(entry)) = chats_map.get_mut(chat_id) else {
+                        continue;
+                    };
+                    let name = group_chat_name(entry, topic.as_deref());
+                    let stored = |key: &str| entry.get(key).and_then(Value::as_str);
+                    if stored("name") == Some(name.as_str()) && stored("topic") == topic.as_deref()
+                    {
+                        continue;
                     }
-                }
-                Ok(None) => {
-                    if let Some(Value::Object(entry)) = chats_map.get_mut(chat_id) {
-                        if entry.remove("topic").is_some() {
-                            let name = entry
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("Group chat")
-                                .to_owned();
-                            renamed.insert(chat_id.clone(), (name, None));
-                        }
-                    }
+                    entry.insert("name".to_owned(), Value::String(name.clone()));
+                    match &topic {
+                        Some(topic) => entry.insert("topic".to_owned(), json!(topic)),
+                        None => entry.remove("topic"),
+                    };
+                    renamed.insert(chat_id.clone(), (name, topic));
                 }
                 Err(TeamsError::Api {
                     status_code: 401 | 403,
