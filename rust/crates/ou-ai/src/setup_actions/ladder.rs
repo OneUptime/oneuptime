@@ -1566,6 +1566,7 @@ impl SetupAction for SetHowToReachMe {
                     description: describe_ladder_for_person(&plan.from_default),
                     named_arguments: Vec::new(),
                     described_arguments: vec!["steps".to_string()],
+                    ..CardWords::default()
                 },
             },
             Err(_) => Prepared {

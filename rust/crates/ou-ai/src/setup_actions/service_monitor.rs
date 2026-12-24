@@ -473,6 +473,7 @@ impl SetupAction for SetUpServiceMonitor {
                 description,
                 named_arguments: vec!["monitor".to_string()],
                 described_arguments: vec!["service".to_string(), "serviceId".to_string()],
+                ..CardWords::default()
             },
         }
     }

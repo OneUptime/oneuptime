@@ -530,7 +530,7 @@ async fn code_task_api_state_methods_cover_repos_trees_codeowners_and_data_secur
     assert_ne!(ds_case_task_id, ds_task_id);
 
     let (tl_id, _) = state
-        .enqueue_telemetry_leak_fix(
+        .enqueue_telemetry_leak_fix_with_options(
             &props,
             project_id,
             repo_id,
@@ -538,6 +538,8 @@ async fn code_task_api_state_methods_cover_repos_trees_codeowners_and_data_secur
                 "telemetryLeakFix".to_string(),
                 json!({"serviceName": "checkout", "leaks": [{"issueId": issue_id}]}),
             )]),
+            None,
+            None,
         )
         .await?;
     assert!(state
@@ -546,7 +548,7 @@ async fn code_task_api_state_methods_cover_repos_trees_codeowners_and_data_secur
         .is_some());
 
     let (tl_prov_id, _) = state
-        .enqueue_telemetry_leak_fix_with_provider(
+        .enqueue_telemetry_leak_fix_with_options(
             &props,
             project_id,
             repo_id,
@@ -555,6 +557,7 @@ async fn code_task_api_state_methods_cover_repos_trees_codeowners_and_data_secur
                 json!({"serviceName": "checkout", "leaks": []}),
             )]),
             Some(llm_id),
+            None,
         )
         .await?;
     assert_ne!(tl_prov_id, tl_id);
