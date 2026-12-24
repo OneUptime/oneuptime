@@ -136,8 +136,11 @@ pub struct AiActivityAccess {
     pub can_read_alerts: bool,
     /// Caller may read `AutoRemediationSuggestion` (Fixes).
     pub can_read_fixes: bool,
-    /// Caller may read `RunnerJob` (Commands).
+    /// Caller may read `RunnerJob` (Commands): that one ran, how it ended and its error.
     pub can_read_commands: bool,
+    /// Caller may read what a `RunnerJob` ran (`payload` and `script`), which fewer people read
+    /// than the job.
+    pub can_read_command_text: bool,
     /// Caller may read `OnCallDutyPolicyExecutionLog` (Held Pages).
     pub can_read_pages: bool,
     /// Caller may read `AIAgentTaskPullRequest` (Pull Request Fixes).
@@ -201,10 +204,12 @@ pub fn build_logs_response(
 ) -> Value {
     let mut hidden_kinds: Vec<&'static str> = Vec::new();
     let wants = |k: &str| requested_kinds.is_none_or(|ks| ks.iter().any(|r| r == k));
+    // The page tells of a command by what it ran, so whoever may not read that reads none.
+    let reads_commands = access.can_read_commands && access.can_read_command_text;
     if wants("Fix") && !access.can_read_fixes {
         hidden_kinds.push("Fix");
     }
-    if wants("Command") && !access.can_read_commands {
+    if wants("Command") && !reads_commands {
         hidden_kinds.push("Command");
     }
 
@@ -217,9 +222,7 @@ pub fn build_logs_response(
         if !wants(kind) {
             continue;
         }
-        if (kind == "Fix" && !access.can_read_fixes)
-            || (kind == "Command" && !access.can_read_commands)
-        {
+        if (kind == "Fix" && !access.can_read_fixes) || (kind == "Command" && !reads_commands) {
             continue;
         }
         if let Some(b) = before {
