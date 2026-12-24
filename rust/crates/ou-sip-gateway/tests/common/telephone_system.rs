@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::io::{split, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, WriteHalf};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
-use tokio::time::{sleep, Instant};
+use tokio::time::{sleep, timeout, Instant};
 
 use ou_http_kit::testing::TestCa;
 use ou_sip_gateway::rtp::{encode_rfc4733_event_packet, encode_rtp_packet, Rfc4733Event};
@@ -31,6 +31,8 @@ pub const TIMERS: SipTimers = SipTimers {
     sends_again_after: Duration::from_millis(50),
     longest_pause: Duration::from_millis(200),
     waits_for: Duration::from_millis(1500),
+    keeps_open_every: Duration::from_millis(100),
+    silent_for: Duration::from_secs(5 * 60),
 };
 
 /// Which way a message goes.
@@ -199,6 +201,14 @@ enum Peer {
     ),
 }
 
+impl Peer {
+    async fn close(&self) {
+        if let Self::Stream(_, writer) = self {
+            let _ = writer.lock().await.shutdown().await;
+        }
+    }
+}
+
 /// A call the gateway placed, or was brought.
 struct PhoneCall {
     peer: Peer,
@@ -236,6 +246,8 @@ struct Inner {
     contact: Mutex<Option<SocketAddr>>,
     /// Whether it opens a connection for each thing it asks for.
     opens_connections: AtomicBool,
+    /// How long nothing may come by a connection before it closes that.
+    closes_after: Mutex<Option<Duration>>,
     /// What it says of the sound of a phone that is picked up, instead of what holds.
     answers_with: Mutex<Option<String>>,
     /// What its confirmation of a call it brings says of the sound.
@@ -367,6 +379,7 @@ impl TelephoneSystem {
             address,
             contact: Mutex::default(),
             opens_connections: AtomicBool::default(),
+            closes_after: Mutex::default(),
             answers_with: Mutex::default(),
             confirms_with: Mutex::default(),
             authority,
@@ -428,6 +441,23 @@ impl TelephoneSystem {
     /// It opens a connection from now on for each thing it asks for.
     pub fn opens_connections(&self) {
         self.inner.opens_connections.store(true, Ordering::SeqCst);
+    }
+
+    /// It closes a connection from now on by which nothing comes for `time`.
+    pub fn closes_unused(&self, time: Duration) {
+        *lock(&self.inner.closes_after) = Some(time);
+    }
+
+    /// The connection breaks by which the gateway placed the call `of`, or the one there is.
+    pub async fn breaks_off(&self, of: Option<&str>) {
+        let peers: Vec<Peer> = lock(&self.inner.calls)
+            .iter()
+            .filter(|(id, _)| of.is_none_or(|of| of == *id))
+            .map(|(_, call)| call.peer.clone())
+            .collect();
+        for peer in &peers {
+            peer.close().await;
+        }
     }
 
     /// A phone that is picked up says `sound` of its own from now on.
@@ -579,7 +609,11 @@ impl Inner {
         let (system, peer) = (Arc::clone(self), connection.clone());
         tokio::spawn(async move {
             let (mut buf, mut chunk) = (Vec::new(), vec![0_u8; 65_536]);
-            while let Ok(len @ 1..) = reader.read(&mut chunk).await {
+            loop {
+                let unused_for = lock(&system.closes_after).unwrap_or(Duration::MAX);
+                let Ok(Ok(len @ 1..)) = timeout(unused_for, reader.read(&mut chunk)).await else {
+                    break;
+                };
                 buf.extend_from_slice(&chunk[..len]);
                 let (messages, rest) = extract_sip_stream_messages(&buf);
                 buf = rest;
@@ -587,6 +621,7 @@ impl Inner {
                     system.receive(message, peer.clone()).await;
                 }
             }
+            peer.close().await;
         });
         connection
     }

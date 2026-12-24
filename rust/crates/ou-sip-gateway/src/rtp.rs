@@ -15,7 +15,7 @@ use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::time::{sleep_until, Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
 use crate::g711::{decode_alaw, decode_mulaw, encode_alaw, encode_mulaw};
@@ -205,6 +205,8 @@ struct RtpState {
     next_listener_id: u64,
     srtp_send: Option<SrtpContext>,
     srtp_receive: Option<SrtpContext>,
+    /// When sound of the other end last came, or the call was put on hold or taken back.
+    sounded_at: Instant,
     is_closed: bool,
 }
 
@@ -358,6 +360,7 @@ impl RtpInner {
                 st.log_other_sound(from);
                 return;
             }
+            st.sounded_at = Instant::now();
             let frame = IncomingRtpFrame {
                 payload_type,
                 marker: packet[1] & 0x80 != 0,
@@ -487,6 +490,7 @@ impl RtpSession {
                     next_listener_id: 0,
                     srtp_send: None,
                     srtp_receive: None,
+                    sounded_at: Instant::now(),
                     is_closed: false,
                 }),
                 is_on_hold: watch::Sender::new(false),
@@ -687,9 +691,19 @@ impl RtpSession {
             theirs.telephone_event_payload_type,
         )
         .await;
+        self.inner.state().sounded_at = Instant::now();
         self.inner
             .is_on_hold
             .send_replace(!theirs.direction.takes_sound());
+    }
+
+    /// Since when the other end is silent. While it holds the call, it has nothing to say.
+    fn silent_since(&self) -> Instant {
+        if *self.inner.is_on_hold.borrow() {
+            Instant::now()
+        } else {
+            self.inner.state().sounded_at
+        }
     }
 
     /// Waits for `time` at a stretch in which the other end could hear.
@@ -906,6 +920,17 @@ impl Drop for RtpBridge {
     }
 }
 
+/// Waits until neither end of a conversation was heard for `time`, while none of them holds it.
+pub(crate) async fn nobody_speaks(one: &RtpSession, other: &RtpSession, time: Duration) {
+    loop {
+        let until = one.silent_since().max(other.silent_since()) + time;
+        if until <= Instant::now() {
+            return;
+        }
+        sleep_until(until).await;
+    }
+}
+
 fn relay(src: Weak<RtpInner>, dst: Weak<RtpInner>) -> impl Fn(&IncomingRtpFrame) + Send + Sync {
     move |frame: &IncomingRtpFrame| {
         let (Some(src), Some(dst)) = (src.upgrade(), dst.upgrade()) else {
@@ -976,6 +1001,23 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test(start_paused = true)]
+    async fn nobody_speaks_once_both_ends_are_silent_and_none_of_them_holds_the_call() {
+        let minutes = |minutes: u64| Duration::from_secs(60 * minutes);
+        let (one, other) = (RtpSession::new(), RtpSession::new());
+        let begins = Instant::now();
+        let silence = nobody_speaks(&one, &other, minutes(5));
+        tokio::join!(silence, async {
+            tokio::time::sleep(minutes(3)).await;
+            other.inner.state().sounded_at = Instant::now();
+        });
+        assert_eq!(begins.elapsed().as_secs(), 8 * 60);
+
+        one.inner.is_on_hold.send_replace(true);
+        let silence = nobody_speaks(&one, &other, minutes(5));
+        assert!(tokio::time::timeout(minutes(60), silence).await.is_err());
+    }
 
     #[tokio::test]
     async fn rtp_session_accessors_port_alignment_playback_and_close_paths() -> TestResult {
