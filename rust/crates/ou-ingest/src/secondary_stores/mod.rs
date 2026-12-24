@@ -197,6 +197,9 @@ pub struct PipelineIngestOutcome {
     pub accepted: usize,
     /// `oneuptime.data.pipeline.*` metric rows to write to `MetricItemV3`.
     pub metric_rows: Vec<Value>,
+    /// Why the rest of the events was not recorded, when the database could not be asked: what
+    /// is above is to be kept, and the sender told to send the request again.
+    pub interrupted_by: Option<String>,
 }
 
 /// Metric catalog definition for `oneuptime.data.pipeline.*` series (`DATA_PIPELINE_METRICS`).
@@ -311,6 +314,9 @@ pub trait SecondaryFeedStore: Send + Sync + fmt::Debug {
 
 /// Maximum dataset labels retained on a `DataPipeline` or `DataPipelineRun` (`MAX_DATASETS_KEPT`).
 const MAX_DATASETS_KEPT: usize = 50;
+/// The most datasets of what one event reads, and of what it writes, that are matched with the
+/// watched tables (`MAX_DATASETS_PER_EVENT`).
+const MAX_DATASETS_PER_EVENT: usize = 200;
 /// Maximum error message length stored on pipeline runs (`MAX_ERROR_LENGTH`).
 const MAX_ERROR_LENGTH: usize = 2000;
 /// Maximum sessions returned to an Android device in one exchange (`MAX_SESSIONS_FOR_DEVICE`).
@@ -585,7 +591,7 @@ fn find_schema_tables(catalog: &ProjectCatalog, schema_name: &str) -> Vec<Uuid> 
     }
     let mut ids = by_store.into_values().next().unwrap_or_default();
     ids.sort();
-    ids.truncate(MAX_DATASETS_KEPT);
+    ids.truncate(MAX_DATASETS_PER_EVENT);
     ids
 }
 
@@ -648,9 +654,11 @@ impl PgSecondaryFeedStore {
     }
 }
 
+mod openlineage;
 mod pg_feeds;
 mod pg_pipelines;
 
+use openlineage::{is_refused_for_good, OpenLineageFeed};
 use pg_pipelines::*;
 
 #[cfg(test)]
