@@ -279,6 +279,22 @@ impl UpdateBy {
         update_by.limit = 1;
         update_by
     }
+
+    /// Empties `column` in the rows `ids` of those it writes, and leaves it as it is in the
+    /// others.
+    pub fn empty_in_rows(&mut self, column: &'static str, ids: &[Uuid]) {
+        if ids.is_empty() {
+            return;
+        }
+        let ids: Vec<String> = ids.iter().map(|id| format!("'{id}'")).collect();
+        self.row_write_sql.insert(
+            column.to_string(),
+            format!(
+                r#"CASE WHEN "_id" IN ({}) THEN NULL ELSE "{column}" END"#,
+                ids.join(", ")
+            ),
+        );
+    }
 }
 
 /// A delete, as its hooks are handed it (Node's `DeleteBy`).

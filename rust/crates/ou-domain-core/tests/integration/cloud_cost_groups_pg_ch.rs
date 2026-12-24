@@ -20,8 +20,8 @@ use ou_db_ch::{testing::fresh_clickhouse, ClickHouseClient};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     find_table, testing::fresh_pool, DbError, InteractionProps, PermissionScope, PgHookRegistry,
-    PgRow, PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    PgRow, PgService, PgServiceConfig, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_core::cloud_cost_groups::hooks::{
     CloudCostGroupHooks, CloudCostViewMakesGroups, AUTOMATIC_RULES_ERROR, PERCENTAGES_VIEW_ERROR,
@@ -93,6 +93,16 @@ async fn create(
         .await?
         .record;
     id_of(&created)
+}
+
+/// A person of the project, who may change its groups.
+fn person_of(project: Uuid) -> InteractionProps {
+    InteractionProps {
+        is_root: false,
+        is_master_admin: true,
+        tenant_id: Some(project.to_string()),
+        ..InteractionProps::root()
+    }
 }
 
 /// A view's groups as they are stored, in their order: name, what it was made for, its rules
@@ -311,12 +321,7 @@ async fn a_group_is_checked_and_tidied_as_it_is_written() -> TestResult {
         .bind(payments)
         .execute(&pool)
         .await?;
-    let person = InteractionProps {
-        is_root: false,
-        is_master_admin: true,
-        tenant_id: Some(p.clone()),
-        ..InteractionProps::root()
-    };
+    let person = person_of(project);
     let rule_of = |value: &str| {
         json!([{"conditions": [
             {"field": "tag", "operator": "is", "key": "team", "values": [value]}
@@ -701,6 +706,80 @@ async fn a_made_group_that_a_person_deletes_is_not_made_again() -> TestResult {
     Ok(())
 }
 
+/// Gives the groups of a view that have one of these names the rule that takes the costs of
+/// `team`, as a person does.
+async fn rewrite(
+    service: &Arc<PgService>,
+    (project, view): (Uuid, Uuid),
+    names: &[&str],
+    team: &str,
+) -> Result<u64, DbError> {
+    let table = find_table("CloudCostGroup")
+        .ok_or_else(|| DbError::BadData("CloudCostGroup is a table".to_string()))?;
+    let groups = data(json!({
+        "cloudCostViewId": view.to_string(),
+        "name": {"_type": "Includes", "value": names},
+    }));
+    let rules = data(json!({"rules": tag_rule("team", team)}));
+    let update = UpdateBy::new(groups, rules, person_of(project));
+    service.update_by(table, update).await
+}
+
+/// In a view that a person has changed to groups of their own, the rules of the groups that
+/// OneUptime made may be changed, and such a group is the person's. When OneUptime makes the
+/// view's groups again, it leaves that one as it is and makes none in its place (#20682).
+#[tokio::test]
+async fn the_rules_of_a_made_group_may_be_changed_in_a_view_of_own_groups() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let project = seed_project(&pool).await?;
+    let service = hooked(&pool)?;
+    let costs = [
+        ("USD", json!({"team": "core"}), 40.0),
+        ("USD", json!({"team": "payments"}), 10.0),
+    ];
+    insert_costs(&clickhouse, project, &costs).await?;
+    let view = create(
+        &service,
+        "CloudCostView",
+        json!({"projectId": project.to_string(), "name": "By team",
+            "grouping": "TagValue", "tagKey": "team"}),
+        &InteractionProps::root(),
+    )
+    .await?;
+    assert_eq!(make_groups(&pool, &service, &clickhouse, view).await?, 2);
+    let of = (project, view);
+    let refused = refusal(rewrite(&service, of, &["core"], "payments").await);
+    assert!(refused.contains(AUTOMATIC_RULES_ERROR), "{refused}");
+
+    // Of two that are given the same rule, the one that has it already stays OneUptime's.
+    let own_groups = json!({"grouping": "Rules"});
+    save_view(&pool, &service, &clickhouse, view, own_groups).await?;
+    rewrite(&service, of, &["core", "payments"], "payments").await?;
+    let group = |name: &str, key: Value| json!({"name": name, "key": key, "rules": tag_rule("team", "payments"), "team": null});
+    let groups = [
+        group("core", Value::Null),
+        group("payments", json!("payments")),
+    ];
+    assert_eq!(groups_of(&pool, view).await?, groups);
+
+    let by_team = json!({"grouping": "TagValue", "tagKey": "team"});
+    assert_eq!(
+        save_view(&pool, &service, &clickhouse, view, by_team).await?,
+        0
+    );
+    assert_eq!(groups_of(&pool, view).await?, groups);
+    let refused = refusal(rewrite(&service, of, &["payments"], "data").await);
+    assert!(refused.contains(AUTOMATIC_RULES_ERROR), "{refused}");
+    rewrite(&service, of, &["core"], "data").await?;
+    assert_eq!(
+        groups_of(&pool, view).await?[0]["rules"],
+        tag_rule("team", "data")
+    );
+    Ok(())
+}
+
 /// A group OneUptime made that was changed since, or that something names, is not taken away
 /// without a word: the change of the view that would do it is refused, naming the group, and
 /// nothing is saved. Once nothing names it any more, the view is changed.
@@ -763,15 +842,9 @@ async fn a_view_is_not_changed_while_that_takes_a_group_of_somebodys_away() -> T
             }
             // The last case: a person renamed it.
             None => {
-                let person = InteractionProps {
-                    is_root: false,
-                    is_master_admin: true,
-                    tenant_id: Some(p.clone()),
-                    ..InteractionProps::root()
-                };
                 let renamed = data(json!({"name": "payments and checkout"}));
                 service
-                    .update_one_by_id(groups, payments, renamed, None, &person)
+                    .update_one_by_id(groups, payments, renamed, None, &person_of(project))
                     .await?;
                 None
             }

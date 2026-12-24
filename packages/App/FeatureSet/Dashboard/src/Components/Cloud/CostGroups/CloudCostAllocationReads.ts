@@ -11,6 +11,7 @@ import {
   CloudCostAllocationGroupResult,
   CloudCostAllocationInterval,
   CloudCostAllocationResult,
+  CloudCostViewGrouping,
 } from "Common/Types/Cloud/CloudCostAllocation";
 import { CloudCostBasis } from "Common/Types/Cloud/CloudCostBasis";
 import {
@@ -170,6 +171,27 @@ export function readGroupRules(group: CloudCostGroup): Array<CloudCostRule> {
   } catch {
     return [];
   }
+}
+
+// Whether OneUptime makes a view's groups: one per value of its tag, or per owner team.
+export function areGroupsMadeByOneUptime(
+  view: CloudCostView | undefined,
+): boolean {
+  return (
+    view?.grouping === CloudCostViewGrouping.TagValue ||
+    view?.grouping === CloudCostViewGrouping.OwnerTeam
+  );
+}
+
+/*
+ * Whether a group's rules are OneUptime's own, which a person cannot change:
+ * those of a group it made, while it makes the groups of the view.
+ */
+export function areRulesMadeByOneUptime(
+  group: CloudCostGroup,
+  view: CloudCostView | undefined,
+): boolean {
+  return Boolean(group.automaticKey) && areGroupsMadeByOneUptime(view);
 }
 
 /*

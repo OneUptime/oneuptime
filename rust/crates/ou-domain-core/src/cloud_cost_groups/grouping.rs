@@ -74,7 +74,7 @@ impl MadePer {
 
 /// What OneUptime has made groups of a view for so far (`CloudCostView.groupsMadeFor`): the tag's
 /// values, in lower case, or the teams' IDs. One that has no group any more was deleted by a
-/// person.
+/// person, or given rules of their own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct MadeSoFar {
     per: MadePer,

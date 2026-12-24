@@ -91,10 +91,11 @@ pub enum GroupsError {
     Groups(String),
 }
 
-/// What a run does about the groups that it made before and a person has deleted since.
+/// What a run does about the groups that OneUptime made before and a person has deleted, or
+/// given rules of their own, since.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeletedGroups {
-    /// It leaves them deleted.
+    /// It makes none in their place.
     StayAway,
     /// It makes them again.
     AreMadeAgain,
