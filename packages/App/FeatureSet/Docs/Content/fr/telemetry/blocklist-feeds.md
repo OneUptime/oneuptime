@@ -97,6 +97,8 @@ Après dix minutes sans récupération, la puce indique que le pare-feu n'a pas 
 
 Un blocage qui expire ou qui est levé disparaît de la récupération suivante, et sa puce attend qu'un pare-feu récupère la liste sans lui. Quand OneUptime ne peut pas lire quelles adresses sont protégées, le flux répond `503 Service Unavailable` avec `Retry-After: 60` plutôt qu'une liste qui pourrait en contenir une, et le pare-feu conserve la liste qu'il a.
 
+Un flux fournit au plus 20 000 adresses et plages. Quand il y en a davantage de bloquées, il fournit d'abord celles qu'une personne a bloquées, puis les plus récentes, et sa puce dans **Appliqué sur** indique qu'il est plein pour chaque blocage qui n'y a pas de place.
+
 ## Quand un pare-feu cesse de lire
 
 OneUptime apprend à quelle fréquence chaque flux est récupéré. Quand un flux n'a pas été récupéré pendant trois fois son intervalle habituel, et au moins dix minutes, son statut indique **Lecture arrêtée**, la **Liste de blocage** le nomme au-dessus de sa liste, et les Propriétaires du projet reçoivent un seul e-mail : « Your firewall stopped reading the blocklist feed _nom du flux_ ». Tant qu'un pare-feu n'a pas récupéré un flux deux fois, OneUptime attend une récupération toutes les cinq minutes, toutes les heures pour OPNsense et tous les jours pour pfSense.

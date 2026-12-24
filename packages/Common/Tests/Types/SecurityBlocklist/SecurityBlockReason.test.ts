@@ -14,6 +14,7 @@ import {
   toSecurityBlockReasonJson,
   wordSecurityBlockReason,
 } from "../../../Types/SecurityBlocklist/SecurityBlockReason";
+import { SECURITY_BLOCKLIST_FEED_FULL_REASON } from "../../../Types/SecurityBlocklist/SecurityBlocklistFeed";
 import { Translator, createTranslator } from "../../../Types/Translator";
 
 /*
@@ -68,6 +69,35 @@ describe("a reason", () => {
     );
     expect(fillSecurityBlockReason(framed)).toBe(
       "Not applied: Application Gateway matches IPv4 addresses only, so it cannot block 2001:db8::7.",
+    );
+  });
+
+  test("says that a feed is full, as the server keeps it, in the reader's words and digits", () => {
+    const stored: SecurityBlockReason = readSecurityBlockReason({
+      template: SECURITY_BLOCK_REASON_FRAMES.notApplied,
+      parts: {
+        reason: {
+          template: SECURITY_BLOCKLIST_FEED_FULL_REASON,
+          values: { feed: "Edge FW" },
+          numbers: { entries: 20000 },
+        },
+      },
+    })!;
+    const german: Translator = translatorOf(
+      {
+        [SECURITY_BLOCK_REASON_FRAMES.notApplied]:
+          "Nicht angewendet: {{reason}}",
+        [SECURITY_BLOCKLIST_FEED_FULL_REASON]:
+          "{{feed}} ist voll: Ein Feed liefert höchstens {{entries}} Adressen, zuerst die von einer Person gesperrten, dann die neuesten.",
+      },
+      "de",
+    );
+
+    expect(wordSecurityBlockReason(stored, german)).toBe(
+      "Nicht angewendet: Edge FW ist voll: Ein Feed liefert höchstens 20.000 Adressen, zuerst die von einer Person gesperrten, dann die neuesten.",
+    );
+    expect(fillSecurityBlockReason(stored)).toBe(
+      "Not applied: Edge FW is full: a feed serves at most 20,000 addresses, first those a person blocked, then the newest.",
     );
   });
 

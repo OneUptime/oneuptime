@@ -97,6 +97,8 @@ Efter ti minutter uden hentning siger chippen, at firewallen ikke har hentet fee
 
 En blokering, der udløber eller ophæves, er væk fra den næste hentning, og dens chip venter på, at en firewall henter listen uden den. Når OneUptime ikke kan læse, hvilke adresser der er beskyttet, svarer feedet med `503 Service Unavailable` og `Retry-After: 60` i stedet for en liste, der måske indeholder en af dem, og firewallen beholder den liste, den har.
 
+Et feed leverer højst 20.000 adresser og intervaller. Når flere er blokeret, leverer det først dem, en person har blokeret, og derefter de nyeste, og dets chip under **Håndhævet hos** siger på hver blokering, der ikke er plads til, at det er fuldt.
+
 ## Når en firewall holder op med at læse
 
 OneUptime lærer, hvor ofte hvert feed hentes. Når et feed ikke er blevet hentet i tre gange sit sædvanlige interval, og mindst ti minutter, viser dets status **Stoppet med at læse**, **Blokeringsliste** nævner det over listen, og Projektejerne får én e-mail: "Your firewall stopped reading the blocklist feed _feednavn_". Indtil en firewall har hentet et feed to gange, forventer OneUptime en hentning hvert femte minut, hver time fra OPNsense og hver dag fra pfSense.
