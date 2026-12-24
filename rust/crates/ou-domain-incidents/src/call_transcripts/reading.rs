@@ -72,7 +72,7 @@ impl CallTranscripts {
         self.mark_reading(call_id, "Pending", Some(&run_id), None)
             .await?;
         let (work, user_id) = (self.clone(), user_id.map(str::to_string));
-        let reading = tokio::spawn(async move {
+        let reading = ou_runtime::requests::spawn(async move {
             let read = work.read(call_id, &run_id, &transcript, user_id.as_deref());
             if let Err(error) = read.await {
                 tracing::error!(%project_id, %call_id, %error, "Could not keep what OneUptime AI read in a call");

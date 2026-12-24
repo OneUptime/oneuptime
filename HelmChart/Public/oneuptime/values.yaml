@@ -3791,8 +3791,8 @@ logLevel: INFO
 # text, the default: the time (UTC), the level and, for a line written while
 # answering a request, that request's reference - the one an error message
 # shows - then the message. json: one JSON object a line, with the request's
-# ids and an Error's stack trace as fields, for a log collector that would
-# split a stack into a record a line. The OTLP export is the same with either.
+# reference and id and what else the line names as fields, for a log collector
+# that reads fields. The OTLP export is the same with either.
 logFormat: text
 
 # Ack mode for telemetry ClickHouse inserts (applies to every pod that

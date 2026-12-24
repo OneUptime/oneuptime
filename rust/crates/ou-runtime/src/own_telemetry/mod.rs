@@ -371,7 +371,7 @@ pub fn traceparent_for_outbound_url(url: &str) -> Option<String> {
     current_traceparent()
 }
 
-/// The process-wide [`OwnTelemetryCollector`] attached to [`crate::init_tracing_with`] and
+/// The process-wide [`OwnTelemetryCollector`] attached to [`crate::init_tracing`] and
 /// wired to `otel.sdk.processor.log.queue.{size,capacity}`.
 pub fn own_telemetry_collector() -> &'static OwnTelemetryCollector {
     static GLOBAL_COLLECTOR: OnceLock<OwnTelemetryCollector> = OnceLock::new();

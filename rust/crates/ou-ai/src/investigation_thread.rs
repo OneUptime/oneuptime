@@ -248,7 +248,7 @@ pub async fn investigation_conversation_send_message(
         permission_mode,
         props: viewer.props.clone(),
     };
-    tokio::spawn(answer_in_thread(
+    ou_runtime::requests::spawn(answer_in_thread(
         deps, turn, pool, service, kind, subject_id, None,
     ));
 
@@ -358,7 +358,7 @@ pub async fn investigation_conversation_respond_to_approval(
         permission_mode: PermissionMode::AskForApproval,
         props: viewer.props.clone(),
     };
-    tokio::spawn(answer_in_thread(
+    ou_runtime::requests::spawn(answer_in_thread(
         deps,
         turn,
         pool,

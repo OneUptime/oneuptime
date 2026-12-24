@@ -376,7 +376,7 @@ impl ProjectMilestones {
             return;
         }
         let this = Arc::clone(self);
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             let _ = this.reach(&project_id, milestone, reached_at).await;
         });
     }
@@ -430,7 +430,7 @@ impl ProjectMilestones {
             return;
         }
         let this = Arc::clone(self);
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             let _ = this.note_second_member_joined(&project_id).await;
         });
     }

@@ -439,11 +439,17 @@ fn json_ok_no_store(status: &SelfMonitoringStatus) -> Response {
     (StatusCode::OK, headers, body).into_response()
 }
 
+/// The answer where what the page shows could not be read: `why` goes to the log.
+fn failed(why: &dyn std::fmt::Display, req_id: &str) -> Response {
+    ou_runtime::requests::failed_because(why);
+    unexplained_answer(req_id)
+}
+
 /// `GET /api/admin/self-monitoring`.
 pub(crate) async fn handle_get(State(state): State<AdminState>, headers: HeaderMap) -> Response {
     let req_id = request_id(&headers);
     let Some(pool) = state.postgres_pool() else {
-        return unexplained_answer(&req_id);
+        return failed(&"this server has no database", &req_id);
     };
     let (env_endpoint, telemetry_disabled) = state.telemetry_flags();
     match read_self_monitoring_status_with_heartbeat(
@@ -459,7 +465,7 @@ pub(crate) async fn handle_get(State(state): State<AdminState>, headers: HeaderM
             status.is_available = !state.health_settings().is_billing_enabled;
             json_ok_no_store(&status)
         }
-        Err(_) => unexplained_answer(&req_id),
+        Err(err) => failed(&err, &req_id),
     }
 }
 
@@ -485,7 +491,7 @@ pub(crate) async fn handle_post(
     };
 
     let Some(pool) = state.postgres_pool() else {
-        return unexplained_answer(&req_id);
+        return failed(&"this server has no database", &req_id);
     };
 
     let outcome = if enabled {
@@ -520,6 +526,6 @@ pub(crate) async fn handle_post(
             status.is_available = !state.health_settings().is_billing_enabled;
             json_ok_no_store(&status)
         }
-        Err(_) => unexplained_answer(&req_id),
+        Err(err) => failed(&err, &req_id),
     }
 }
