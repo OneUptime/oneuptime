@@ -16,10 +16,15 @@ use ou_domain_incidents::hooks::{
     register_model_hooks, register_monitor_pause_hooks, IncidentsHookDeps,
     MONITOR_STATUS_LOCKED_AFTER_START_MESSAGE,
 };
+use ou_domain_incidents::register_executors;
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
 };
+use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
+use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
@@ -344,6 +349,61 @@ impl World {
             self.owner(),
         );
         self.service.update_by(table, update).await.map(|_| ())
+    }
+
+    async fn delete(&self, name: &str, id: Uuid) -> TestResult {
+        let delete = DeleteBy::new(object(json!({ "_id": id.to_string() })), self.owner());
+        self.service.delete_by(table(name)?, delete).await?;
+        Ok(())
+    }
+
+    /// While a table has another name, every read of it fails.
+    async fn rename_table(&self, from: &str, to: &str) -> TestResult {
+        let rename = format!(r#"ALTER TABLE "{from}" RENAME TO "{to}""#);
+        sqlx::query(sqlx::AssertSqlSafe(rename))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Whether the incident is marked as holding its monitors.
+    async fn holds(&self, incident: Uuid) -> TestResult<Option<bool>> {
+        Ok(
+            sqlx::query_scalar(r#"SELECT "holdsMonitors" FROM "Incident" WHERE "_id" = $1"#)
+                .bind(incident)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Minutes go by after the state changes made so far.
+    async fn minutes_go_by(&self) -> TestResult {
+        for timeline in ["IncidentStateTimeline", "ScheduledMaintenanceStateTimeline"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE "{timeline}" SET "createdAt" = "createdAt" - INTERVAL '5 minutes'"#
+            )))
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Runs the job that gives back the monitors nothing pauses, as a server does: how many.
+    async fn run_job(&self) -> TestResult<u64> {
+        let cache = Arc::new(LocalCacheBackend::new(100));
+        let deps = ExecutorDeps::new(self.pool.clone(), self.service.clone(), cache);
+        let mut registry = DomainExecutorRegistry::ported_only();
+        register_executors(&mut registry, &deps);
+        let job = registry
+            .extra_jobs()
+            .iter()
+            .copied()
+            .find(|job| job.name == "Monitor:GiveBackMonitorsNothingPauses")
+            .ok_or("no such job")?;
+        assert!(registry.runs(job));
+        let context = WorkerJobContext::new(job.name, job.queue, json!({}), JobDeadline::none());
+        let ran = registry.resolve(job).execute(job, &context).await?;
+        Ok(ran.records_processed)
     }
 
     pub(super) async fn status_of(&self, monitor: Uuid) -> TestResult<Uuid> {
@@ -960,5 +1020,194 @@ async fn a_status_starts_when_the_incident_was_declared() -> TestResult {
     );
     let followed_up: BTreeSet<usize> = world.follow_ups().await?.into_iter().collect();
     assert_eq!(followed_up, BTreeSet::from([1]));
+    Ok(())
+}
+
+/// A read fails while two incidents are resolved, so their monitors stay paused. The incidents
+/// hold them still: the next resolve of one gives its monitor back, and the delete of the other
+/// (#17520).
+#[tokio::test]
+async fn monitors_a_resolve_left_paused_are_given_back_by_the_next_or_by_a_delete() -> TestResult {
+    let Some(world) = World::start().await? else {
+        return Ok(());
+    };
+    let monitors = [
+        world.monitor("API", world.operational).await?,
+        world.monitor("Web", world.operational).await?,
+    ];
+    let more = json!({ "changeMonitorStatusToId": world.down });
+    let owner = world.owner();
+    let reopened = world.declare(&owner, &monitors[..1], more.clone()).await?;
+    let deleted = world.declare(&owner, &monitors[1..], more).await?;
+    world
+        .rename_table("ScheduledMaintenanceState", "Away")
+        .await?;
+    world.resolve(reopened).await?;
+    world.resolve(deleted).await?;
+    world
+        .rename_table("Away", "ScheduledMaintenanceState")
+        .await?;
+    for monitor in monitors {
+        assert_eq!(world.status_of(monitor).await?, world.down);
+        assert_eq!(world.pauses_of(monitor).await?, (true, false));
+    }
+
+    // An incident is opened again by taking its resolve off its timeline.
+    let resolve: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "IncidentStateTimeline"
+           WHERE "incidentId" = $1 AND "incidentStateId" = $2"#,
+    )
+    .bind(reopened)
+    .bind(world.incident_resolved)
+    .fetch_one(&world.pool)
+    .await?;
+    world.delete("IncidentStateTimeline", resolve).await?;
+    world.resolve(reopened).await?;
+    world.delete("Incident", deleted).await?;
+    for monitor in monitors {
+        assert_eq!(world.status_of(monitor).await?, world.operational);
+        assert_eq!(world.pauses_of(monitor).await?, (false, false));
+    }
+    assert_eq!(world.holds(reopened).await?, Some(false));
+    Ok(())
+}
+
+/// The server stops right after the states of an incident and of a maintenance event were
+/// saved, so nothing gives their monitors back. A job does some minutes later, once, and leaves
+/// those alone that something pauses (#17520).
+#[tokio::test]
+async fn a_job_gives_back_the_monitors_nothing_pauses() -> TestResult {
+    let Some(world) = World::start().await? else {
+        return Ok(());
+    };
+    let left_by_incident = world.monitor("API", world.operational).await?;
+    let left_by_event = world.monitor("Cluster", world.operational).await?;
+    let in_open_incident = world.monitor("Web", world.operational).await?;
+    let in_maintenance = world.monitor("Database", world.operational).await?;
+    let more = json!({ "changeMonitorStatusToId": world.down });
+    let owner = world.owner();
+    let both = [left_by_incident, in_open_incident];
+    let incident = world.declare(&owner, &both, more.clone()).await?;
+    world.declare(&owner, &both[1..], more).await?;
+    let degraded = Some(world.degraded);
+    let event = world.event(&[left_by_event], degraded).await?;
+    world.move_event(event, world.ongoing).await?;
+    // Still in progress, in a state of the project's own.
+    let going_on = world.event(&[in_maintenance], degraded).await?;
+    world.move_event(going_on, world.verifying).await?;
+    for (saved, record, state) in [
+        (
+            r#"UPDATE "Incident" SET "currentIncidentStateId" = $2 WHERE "_id" = $1"#,
+            incident,
+            world.incident_resolved,
+        ),
+        (
+            r#"UPDATE "ScheduledMaintenance"
+               SET "currentScheduledMaintenanceStateId" = $2 WHERE "_id" = $1"#,
+            event,
+            world.ended,
+        ),
+    ] {
+        sqlx::query(saved)
+            .bind(record)
+            .bind(state)
+            .execute(&world.pool)
+            .await?;
+    }
+
+    let too_soon = "what the last change does to the monitors may still be under way";
+    assert_eq!(world.run_job().await?, 0, "{too_soon}");
+    assert_eq!(world.pauses_of(left_by_incident).await?, (true, false));
+    assert_eq!(world.pauses_of(left_by_event).await?, (false, true));
+
+    world.minutes_go_by().await?;
+    assert_eq!(world.run_job().await?, 2);
+    for monitor in [left_by_incident, left_by_event] {
+        assert_eq!(world.status_of(monitor).await?, world.operational);
+        assert_eq!(world.pauses_of(monitor).await?, (false, false));
+    }
+    assert_eq!(world.status_of(in_open_incident).await?, world.down);
+    assert_eq!(world.pauses_of(in_open_incident).await?, (true, false));
+    assert_eq!(world.status_of(in_maintenance).await?, world.degraded);
+    assert_eq!(world.pauses_of(in_maintenance).await?, (false, true));
+
+    // The incident holds nothing from here: what a check finds later is left as it is.
+    assert_eq!(world.holds(incident).await?, Some(false));
+    world.set_status(left_by_incident, world.down).await?;
+    assert_eq!(world.run_job().await?, 0);
+    world.delete("Incident", incident).await?;
+    assert_eq!(world.status_of(left_by_incident).await?, world.down);
+    Ok(())
+}
+
+/// One of an incident's three monitors cannot be given back when it is resolved. The two others
+/// are, for good, and the job gives the one back later (#17520).
+#[tokio::test]
+async fn a_monitor_that_cannot_be_given_back_holds_no_other_up() -> TestResult {
+    let Some(world) = World::start().await? else {
+        return Ok(());
+    };
+    let [first, second, third] = [
+        world.monitor("API", world.operational).await?,
+        world.monitor("Web", world.operational).await?,
+        world.monitor("Mail", world.operational).await?,
+    ];
+    let more = json!({ "changeMonitorStatusToId": world.down });
+    let owner = world.owner();
+    let incident = world.declare(&owner, &[first, second, third], more).await?;
+    for statement in [
+        "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
+         AS $$ BEGIN RAISE EXCEPTION 'this row cannot be written'; END $$"
+            .to_string(),
+        format!(
+            r#"CREATE TRIGGER refuse BEFORE UPDATE ON "Monitor"
+               FOR EACH ROW WHEN (OLD."_id" = '{second}') EXECUTE FUNCTION refuse()"#
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&world.pool)
+            .await?;
+    }
+    world.resolve(incident).await?;
+    for monitor in [first, third] {
+        assert_eq!(world.status_of(monitor).await?, world.operational);
+        assert_eq!(world.pauses_of(monitor).await?, (false, false));
+    }
+    assert_eq!(world.pauses_of(second).await?, (true, false));
+    assert_eq!(world.holds(incident).await?, Some(false));
+
+    world.set_status(first, world.down).await?;
+    world.minutes_go_by().await?;
+    assert_eq!(world.run_job().await?, 0, "it still cannot be written");
+    sqlx::query(r#"DROP TRIGGER refuse ON "Monitor""#)
+        .execute(&world.pool)
+        .await?;
+    assert_eq!(world.run_job().await?, 1);
+    assert_eq!(world.status_of(second).await?, world.operational);
+    assert_eq!(world.pauses_of(second).await?, (false, false));
+    assert_eq!(world.status_of(first).await?, world.down);
+    Ok(())
+}
+
+/// A read fails as a maintenance event ends: its monitor stays paused until the job gives it
+/// back (#17520).
+#[tokio::test]
+async fn a_monitor_an_event_left_paused_is_given_back_by_the_job() -> TestResult {
+    let Some(world) = World::start().await? else {
+        return Ok(());
+    };
+    let monitor = world.monitor("API", world.operational).await?;
+    let event = world.event(&[monitor], Some(world.degraded)).await?;
+    world.move_event(event, world.ongoing).await?;
+    world.rename_table("IncidentState", "Away").await?;
+    world.move_event(event, world.ended).await?;
+    world.rename_table("Away", "IncidentState").await?;
+    assert_eq!(world.status_of(monitor).await?, world.degraded);
+    assert_eq!(world.pauses_of(monitor).await?, (false, true));
+
+    world.minutes_go_by().await?;
+    assert_eq!(world.run_job().await?, 1);
+    assert_eq!(world.status_of(monitor).await?, world.operational);
+    assert_eq!(world.pauses_of(monitor).await?, (false, false));
     Ok(())
 }

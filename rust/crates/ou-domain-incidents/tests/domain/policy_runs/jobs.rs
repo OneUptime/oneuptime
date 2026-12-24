@@ -19,7 +19,7 @@ use ou_domain_incidents::policy_runs::user_on_call_pending::{
     USER_ON_CALL_EXECUTE_PENDING, USER_ON_CALL_SETTLE_STUCK_TIMELINES,
 };
 use ou_domain_incidents::readiness::digest::WEEKLY_READINESS_DIGEST;
-use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
+use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::{DeadlineReason, JobDeadline};
 use ou_workers::not_ported::is_not_run;
@@ -110,12 +110,24 @@ async fn the_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResult
         WEEKLY_READINESS_DIGEST,
     ];
     expected.extend(OVERRIDDEN_JOBS);
+    // Not in Node's catalog.
+    let jobs_of_its_own: Vec<&JobSpec> = registry.extra_jobs().to_vec();
+    let names: Vec<&str> = jobs_of_its_own.iter().map(|job| job.name).collect();
+    assert_eq!(names, ["Monitor:GiveBackMonitorsNothingPauses"]);
+    expected.extend(names);
     expected.sort();
     assert_eq!(overrides, expected);
     // Each has its executor, and runs unless the not-ported register says it
     // is not run (#14546): then it is neither scheduled nor taken.
     for job_name in expected {
-        let spec = find_job_spec(job_name, false).ok_or("the catalog has the job")?;
+        let spec = find_job_spec(job_name, false)
+            .or_else(|| {
+                jobs_of_its_own
+                    .iter()
+                    .copied()
+                    .find(|job| job.name == job_name)
+            })
+            .ok_or("the catalog has the job")?;
         assert!(registry.has_executor(spec), "registry must have {job_name}");
         assert_eq!(
             registry.runs(spec),
