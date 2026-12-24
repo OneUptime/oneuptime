@@ -1205,9 +1205,8 @@ impl AppDatabase {
             analytics,
         ));
         let security_data_arrivals = observe_stored_rows(datastores, &milestones);
-        // WorkflowLog rows are written through a service whose writes start no
-        // workflow (preventing any circular reference while keeping hooks and
-        // emitters consistent).
+        // WorkflowLog rows are written through a service without a workflow emitter: the emitter
+        // is made of it below. The table starts no workflows.
         let runs_service = Arc::new(
             PgService::new(Arc::clone(&executor), base_config.clone())
                 .with_access_changes(deps.access_changes.clone())
@@ -1281,6 +1280,8 @@ impl AppDatabase {
             Arc::clone(&service),
             deps.dashboard_url.clone(),
         ));
+        // The writers that hold only a pool tell of what they write through it (#17122).
+        ou_db_pg::install_server_service(Arc::clone(&service));
         let http_protocol = env.http_protocol();
         let host = env
             .get_non_empty("HOST")

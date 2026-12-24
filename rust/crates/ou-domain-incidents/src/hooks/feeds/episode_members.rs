@@ -123,8 +123,9 @@ pub(crate) async fn most_severe_severity_of_records(
 
 /// Recounts live episode members, updates `incidentCount`/`alertCount`, `last*AddedAt` (when
 /// `added` is true), and re-renders count-based title/description templates without triggering
-/// episode update hooks (matching Node's `countIncidentsAdded` / `countAlertsAdded`).
-/// Returns the updated member count.
+/// episode update hooks (matching Node's `countIncidentsAdded` / `countAlertsAdded`). Records
+/// that went from it start the episode's workflows, as they do in Node (`updateIncidentCount` /
+/// `updateAlertCount`); records added do not. Returns the updated member count.
 pub(crate) async fn sync_episode_count_and_templates(
     pool: &PgPool,
     is_incident: bool,
@@ -222,22 +223,37 @@ pub(crate) async fn sync_episode_count_and_templates(
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
     } else {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"UPDATE "{ep_table}"
+        let is_new: Option<(bool, bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{ep_table}" e
                SET "{count_col}" = $2,
-                   "title" = COALESCE($3, "title"),
-                   "description" = COALESCE($4, "description"),
+                   "title" = COALESCE($3, e."title"),
+                   "description" = COALESCE($4, e."description"),
                    "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+                   "version" = e."version" + 1
+               FROM (SELECT "{count_col}" AS "count", "title", "description"
+                     FROM "{ep_table}" WHERE "_id" = $1) old
+               WHERE e."_id" = $1 AND e."deletedAt" IS NULL
+               RETURNING e."{count_col}" IS DISTINCT FROM old."count",
+                         e."title" IS DISTINCT FROM old."title",
+                         e."description" IS DISTINCT FROM old."description""#
         )))
         .bind(episode_id)
         .bind(count_i32)
         .bind(rendered_title)
         .bind(rendered_desc)
-        .execute(pool)
+        .fetch_optional(pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
+        let (count, title, description) = is_new.unwrap_or_default();
+        let changed: Vec<&str> = [
+            (count_col, count),
+            ("title", title),
+            ("description", description),
+        ]
+        .into_iter()
+        .filter_map(|(column, is_new)| is_new.then_some(column))
+        .collect();
+        announce_update(ep_table, &[episode_id], &changed).await;
     }
     Ok(count_i32)
 }

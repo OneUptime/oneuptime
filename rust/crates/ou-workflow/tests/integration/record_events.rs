@@ -943,6 +943,97 @@ async fn an_incident_the_app_creates_starts_its_workflows_unless_private() -> Te
     Ok(())
 }
 
+/// What the server writes with SQL of its own on a private incident, and tells of afterwards,
+/// starts no workflow either; the same write on a public one starts the workflows that watch
+/// what it changed.
+#[tokio::test]
+async fn a_write_told_of_afterwards_starts_nothing_on_a_private_record() -> TestResult {
+    let Some(app) = App::start(PgAuthSettings::default()).await? else {
+        return Ok(());
+    };
+    let pool = &app.pool;
+    let project = seed_project(pool, None, None, false).await?;
+    let needs = seed_incident_needs(pool, &project).await?;
+    let on_create = seed_workflow(pool, &project, "incident-on-create", None, ON).await?;
+    let watches = json!({ "listen-on": { "rootCause": true } });
+    let on_update = seed_workflow(pool, &project, "incident-on-update", Some(watches), ON).await?;
+    let private = seed_incident(pool, &project, needs, true, false).await?;
+    let public = seed_incident(pool, &project, needs, false, false).await?;
+    for incident in [private, public] {
+        app.service.announce_insert("Incident", &[incident]).await;
+        for columns in [["rootCause"], ["showPostmortemOnStatusPage"]] {
+            (app.service)
+                .announce_update("Incident", &[incident], &columns)
+                .await;
+        }
+    }
+    let logs = run_logs(pool, &project).await?;
+    assert_eq!(logs.len(), 2, "{logs:?}");
+    for (workflow, trigger) in [(&on_create, "create"), (&on_update, "update")] {
+        let run = run_of(&logs, workflow)?;
+        let values = run.trigger_values.as_ref().ok_or("the run's values")?;
+        assert_eq!(
+            values["data"]["_id"],
+            json!(public.to_string()),
+            "{trigger}"
+        );
+    }
+    Ok(())
+}
+
+/// The run of a test page of an on-call policy starts nothing, and a real one its own.
+#[tokio::test]
+async fn a_test_page_starts_no_workflow() -> TestResult {
+    let Some(app) = App::start(PgAuthSettings::default()).await? else {
+        return Ok(());
+    };
+    let pool = &app.pool;
+    let project = seed_project(pool, None, None, false).await?;
+    for trigger in ["create", "update"] {
+        let trigger = format!("on-call-duty-policy-execution-log-on-{trigger}");
+        seed_workflow(pool, &project, &trigger, None, ON).await?;
+    }
+    let policy = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO \"OnCallDutyPolicy\" (\"_id\", version, \"projectId\", name, slug) \
+         VALUES ($1, 1, $2::uuid, 'Database', $3)",
+    )
+    .bind(policy)
+    .bind(&project)
+    .bind(format!("database-{policy}"))
+    .execute(pool)
+    .await?;
+    let table = "OnCallDutyPolicyExecutionLog";
+    for (kind, expected) in [("Test Page", 0), ("Incident Created", 1)] {
+        let run = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO \"OnCallDutyPolicyExecutionLog\" (\"_id\", version, \"projectId\", \"onCallDutyPolicyId\", \
+             status, \"statusMessage\", \"userNotificationEventType\") \
+             VALUES ($1, 1, $2::uuid, $3, 'Started', 'Started', $4)",
+        )
+        .bind(run)
+        .bind(&project)
+        .bind(policy)
+        .bind(kind)
+        .execute(pool)
+        .await?;
+        let updated = WorkflowTriggerEvent {
+            trigger: "on-update".to_string(),
+            data: row(json!({ "status": "Executing" })),
+            ..created(table, run, &project)
+        };
+        for event in [created(table, run, &project), updated] {
+            assert_eq!(
+                app.emitter.start_runs(&event).await?.len(),
+                expected,
+                "{kind} {}",
+                event.trigger
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The plans billing holds projects to, by their price ids.
 fn billing() -> PgAuthSettings {
     let plans = ["Free", "Growth", "Scale", "Enterprise"]

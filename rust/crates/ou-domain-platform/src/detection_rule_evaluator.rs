@@ -41,6 +41,7 @@ use crate::detection_reads::{read_date, read_number, read_rows, ArrivedEvents, D
 use crate::detection_rule_exceptions::{
     and_restrictions, exceptions_filter, load_exceptions_for_project, DetectionRuleException,
 };
+use crate::security_arrivals::iso;
 use crate::security_project_turns::{give_turns, Turn};
 use crate::sigma_clickhouse::{compile, field_expression};
 use crate::sigma_correlations::Correlation;
@@ -52,6 +53,7 @@ use ou_security::sigma::rule_set::describe_timespan;
 use ou_security::sigma::{DetectionRuleDefinition, DetectionRuleHeader, SigmaCorrelationType};
 use ou_security_rules::reader::RuleReader;
 use ou_workers::ExecutorDeps;
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use std::time::{Duration as StdDuration, Instant};
@@ -927,15 +929,13 @@ pub(super) async fn evaluate_scheduled_rule(
 pub(super) async fn record_failure(context: &RunContext<'_>, rule_id: Uuid, error: &str) {
     tracing::error!(%rule_id, error, "DetectionRuleEvaluator: error evaluating rule");
     let message: String = error.chars().take(1000).collect();
-    let written = sqlx::query(
-        r#"UPDATE "DetectionRule" SET "lastError" = $2, "lastFailedAt" = $3, "updatedAt" = $3
-           WHERE "_id" = $1"#,
-    )
-    .bind(rule_id)
-    .bind(message)
-    .bind(context.now)
-    .execute(&context.deps.pool)
-    .await;
+    let failed = [
+        ("lastError", json!(message)),
+        ("lastFailedAt", json!(iso(context.now))),
+    ];
+    let written = (context.deps.service)
+        .write_columns("DetectionRule", rule_id, failed)
+        .await;
     if let Err(error) = written {
         tracing::error!(%rule_id, error = %error, "DetectionRuleEvaluator: the rule's failure could not be recorded");
     }
@@ -1009,21 +1009,20 @@ pub(super) async fn record_scheduled_run(
     if let Some(notice) = &notice {
         tracing::warn!(rule_id = %rule.id, "DetectionRuleEvaluator: {notice}");
     }
-    sqlx::query(
-        r#"UPDATE "DetectionRule"
-           SET "lastEvaluatedAt" = $2, "evaluatingUntil" = NULL, "lastFailedAt" = NULL,
-               "lastError" = $3,
-               "lastMatchAt" = CASE WHEN $4 THEN $2 ELSE "lastMatchAt" END,
-               "updatedAt" = NOW()
-           WHERE "_id" = $1"#,
-    )
-    .bind(rule.id)
-    .bind(judged_until)
-    .bind(notice)
-    .bind(judgement.matched_groups > 0)
-    .execute(&context.deps.pool)
-    .await
-    .map_err(|e| format!("Where the rule's run got to could not be recorded: {e}"))?;
+    let judged_until = json!(iso(judged_until));
+    let mut run = vec![
+        ("evaluatingUntil", Value::Null),
+        ("lastFailedAt", Value::Null),
+        ("lastError", json!(notice)),
+    ];
+    if judgement.matched_groups > 0 {
+        run.push(("lastMatchAt", judged_until.clone()));
+    }
+    run.push(("lastEvaluatedAt", judged_until));
+    (context.deps.service)
+        .write_columns("DetectionRule", rule.id, run)
+        .await
+        .map_err(|e| format!("Where the rule's run got to could not be recorded: {e}"))?;
     Ok(())
 }
 
@@ -1034,15 +1033,14 @@ pub(super) async fn mark_scheduled_run(
     arrived_after: DateTime<Utc>,
     judged_until: DateTime<Utc>,
 ) -> Result<(), String> {
-    sqlx::query(
-        r#"UPDATE "DetectionRule" SET "lastEvaluatedAt" = $2, "evaluatingUntil" = $3 WHERE "_id" = $1"#,
-    )
-    .bind(rule.id)
-    .bind(arrived_after)
-    .bind(judged_until)
-    .execute(&context.deps.pool)
-    .await
-    .map_err(|e| format!("The stretch being judged could not be marked on the rule: {e}"))?;
+    let stretch = [
+        ("lastEvaluatedAt", json!(iso(arrived_after))),
+        ("evaluatingUntil", json!(iso(judged_until))),
+    ];
+    (context.deps.service)
+        .write_columns("DetectionRule", rule.id, stretch)
+        .await
+        .map_err(|e| format!("The stretch being judged could not be marked on the rule: {e}"))?;
     Ok(())
 }
 

@@ -65,10 +65,13 @@ async fn a_service_a_source_map_adds_takes_its_projects_rules() -> TestResult {
         pool.clone(),
         BlobStore::from_config(&BlobBackendConfig::Memory)?,
     );
+    let told = ou_db_pg::testing::ToldWorkflows::install(&pool);
     let service = store
         .resolve_or_create_service(PROJECT, "web-frontend")
         .await?;
     assert_eq!(ruled(&pool, "Service", &service).await?, took(&rules));
+    // The workflows that wait for a new service start on it.
+    assert_eq!(told.created("Service"), [service]);
     Ok(())
 }
 

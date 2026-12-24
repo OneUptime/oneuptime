@@ -23,7 +23,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use chrono::Utc;
 use ou_blob::{BlobError, BlobStore};
-use ou_db_pg::Slug;
+use ou_db_pg::{announce_insert, Slug};
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_model_hooks::telemetry_source_map::{compress_source_map_brotli, inflate_source_map_brotli};
@@ -531,6 +531,7 @@ impl SourceMapsStore for PgSourceMapsStore {
                 // label and owner rules are applied (`onCreateSuccess`).
                 write_discovered_line_in(&self.pool, "Service", &id).await;
                 apply_rules_to_discovered_resource(&self.pool, "Service", project_id, &id).await;
+                announce_insert("Service", &[new_id]).await;
                 Ok(id)
             }
             Err(err) => {

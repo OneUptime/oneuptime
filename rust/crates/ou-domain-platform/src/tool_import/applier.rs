@@ -722,13 +722,17 @@ impl ApplyRun<'_> {
     ) -> Result<(), ApplyStop> {
         let sql = format!(
             r#"UPDATE "{table}" SET "isOwnerNotified" = true, "updatedAt" = now()
-                WHERE "{column}" = $1 AND "isOwnerNotified" IS DISTINCT FROM true"#
+                WHERE "{column}" = $1 AND "isOwnerNotified" IS DISTINCT FROM true
+                RETURNING "_id""#
         );
-        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let told: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(uuid(record_id)?)
-            .execute(self.input.pool)
+            .fetch_all(self.input.pool)
             .await
             .map_err(|error| database_error(&error))?;
+        (self.input.service)
+            .announce_update(table, &told, &["isOwnerNotified"])
+            .await;
         Ok(())
     }
 

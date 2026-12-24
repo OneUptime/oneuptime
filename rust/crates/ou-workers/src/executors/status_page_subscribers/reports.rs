@@ -178,6 +178,10 @@ async fn remind_of_event(
     if claimed.rows_affected() == 0 {
         return Ok(false);
     }
+    let columns = ["nextSubscriberNotificationBeforeTheEventAt"];
+    (deps.service)
+        .announce_update("ScheduledMaintenance", &[id], &columns)
+        .await;
 
     match to_send {
         Ok((payload, prepared)) => {
@@ -771,6 +775,9 @@ async fn send_page_report(
     if claimed.rows_affected() == 0 {
         return Ok(false);
     }
+    (deps.service)
+        .announce_update("StatusPage", &[page_id], &["sendNextReportBy"])
+        .await;
     let Some(report) = report else {
         return Ok(true);
     };

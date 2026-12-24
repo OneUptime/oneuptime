@@ -19,6 +19,8 @@
 //! list changes and `updatedCustomFields`), carries `isPartOfCreate` (so `-on-create-or-update`
 //! triggers skip updates made during the record's own create) and `heardOnlyWhereWatched`
 //! (for bookkeeping updates that should reach only workflows watching a changed field).
+//!
+//! The run of a test page of an on-call policy starts none: it is no news about the project.
 
 use std::fmt;
 use std::sync::Arc;
@@ -33,6 +35,9 @@ use sqlx::PgPool;
 use crate::components::pascal_case_to_dashes;
 use crate::private_records::is_about_private_record;
 use crate::run_queue::{PgRunQueue, QueuedRun, RunQueueError, RunRequest};
+
+/// The runs of on-call policies, a test page's among them.
+const ON_CALL_RUNS: &str = "OnCallDutyPolicyExecutionLog";
 
 /// The column a hashed column's salt is written to, beside it.
 const PASSWORD_SALT_COLUMN: &str = "passwordSalt";
@@ -113,7 +118,7 @@ impl PgWorkflowTriggerEmitter {
             Some(v) => v,
             None => is_about_private_record(&self.pool, table, &event.record_id).await?,
         };
-        if is_private {
+        if is_private || self.is_test_page(event).await {
             return Ok(Vec::new());
         }
         let is_public_note = PUBLIC_NOTE_TABLES.contains(&table.table_name);
@@ -163,6 +168,32 @@ impl PgWorkflowTriggerEmitter {
             runs.push(queued);
         }
         Ok(runs)
+    }
+
+    /// Whether the record is the run of a test page, whose create and updates start nothing
+    /// (Node's `OnCallDutyPolicyExecutionLogService.onTriggerWorkflow`). One that cannot be read
+    /// is not taken for a test.
+    async fn is_test_page(&self, event: &WorkflowTriggerEvent) -> bool {
+        if event.trigger == "on-delete" || event.table_name != ON_CALL_RUNS {
+            return false;
+        }
+        let is_test: Result<Option<bool>, sqlx::Error> = sqlx::query_scalar(
+            "SELECT \"userNotificationEventType\" = 'Test Page' \
+             FROM \"OnCallDutyPolicyExecutionLog\" WHERE \"_id\" = $1::uuid",
+        )
+        .bind(&event.record_id)
+        .fetch_optional(&self.pool)
+        .await;
+        is_test
+            .map(Option::unwrap_or_default)
+            .unwrap_or_else(|error| {
+                tracing::error!(
+                    record_id = %event.record_id,
+                    %error,
+                    "Could not read whether an on-call run is a test page: its workflows start"
+                );
+                false
+            })
     }
 
     /// The project the record is of: the one the write was made in, or the one the row names

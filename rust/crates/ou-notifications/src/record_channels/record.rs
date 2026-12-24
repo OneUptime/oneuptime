@@ -5,6 +5,7 @@
 //! `WorkspaceRecordOwners`.
 
 use chrono::{DateTime, Duration, Utc};
+use ou_db_pg::announce_update;
 use ou_db_pg::workspace_messaging::{
     WorkspaceChannelNameSource, WorkspaceEventType, WorkspaceRecord, WorkspaceRecordChannel,
     WorkspaceType,
@@ -683,14 +684,17 @@ pub(crate) async fn store_channels(
         return Ok(());
     }
     let table = kind.table;
-    sqlx::query(AssertSqlSafe(format!(
+    let written: Option<Uuid> = sqlx::query_scalar(AssertSqlSafe(format!(
         r#"UPDATE "{table}" SET "postUpdatesToWorkspaceChannels" = $2, "updatedAt" = NOW()
-           WHERE "_id" = $1"#
+           WHERE "_id" = $1 AND "postUpdatesToWorkspaceChannels" IS DISTINCT FROM $2
+           RETURNING "_id""#
     )))
     .bind(id)
     .bind(Value::Array(channels.iter().map(channel_json).collect()))
-    .execute(pool)
+    .fetch_optional(pool)
     .await?;
+    let written: Vec<Uuid> = written.into_iter().collect();
+    announce_update(table, &written, &["postUpdatesToWorkspaceChannels"]).await;
     Ok(())
 }
 

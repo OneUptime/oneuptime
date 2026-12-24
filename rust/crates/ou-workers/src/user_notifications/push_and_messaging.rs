@@ -1,6 +1,7 @@
 //! Push, WhatsApp, Telegram, and signed personal webhook delivery and log persistence.
 
 use chrono::Utc;
+use ou_db_pg::announce_insert;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryProvider};
 use ou_notifications::email_log::clip_text;
 use ou_notifications::messaging_push::{
@@ -251,6 +252,7 @@ impl ChannelDispatcher {
             .is_ok()
             {
                 wrote_push_log = true;
+                announce_insert("PushNotificationLog", &[push_log_id]).await;
             }
         }
 
@@ -381,7 +383,7 @@ impl ChannelDispatcher {
             .ok();
 
         delivery.set_provider(DeliveryProvider::MetaWhatsApp);
-        match self
+        let outcome = match self
             .whatsapp_client
             .send_template_message(
                 &access_token,
@@ -479,7 +481,11 @@ impl ChannelDispatcher {
                     cost_cents: 0,
                 }
             }
+        };
+        if let Some(id) = log_id.filter(|id| !id.is_nil()) {
+            announce_insert("WhatsAppLog", &[id]).await;
         }
+        outcome
     }
 
     async fn check_whatsapp_project_gate(
@@ -718,6 +724,10 @@ impl ChannelDispatcher {
         .bind(about.user_on_call_log_timeline_id)
         .execute(&self.pool)
         .await?;
+        // One on its way is told of once it says what became of it.
+        if status != "Queued" {
+            announce_insert("WhatsAppLog", &[id]).await;
+        }
         Ok(id)
     }
 
@@ -1084,6 +1094,7 @@ impl ChannelDispatcher {
         .bind(about.on_call_duty_policy_schedule_id)
         .execute(&self.pool)
         .await?;
+        announce_insert("TelegramLog", &[id]).await;
         Ok(id)
     }
 
@@ -1217,7 +1228,8 @@ impl ChannelDispatcher {
         };
 
         if let Some(project_id) = about.project_id {
-            let _ = sqlx::query(
+            let log_id = Uuid::new_v4();
+            let written = sqlx::query(
                 r#"INSERT INTO "WebhookLog" (
                        "_id", "createdAt", "updatedAt", "version", "projectId",
                        "webhookUrl", "requestBody", "responseStatusCode", "responseBody",
@@ -1235,7 +1247,7 @@ impl ChannelDispatcher {
                        $18, $19, $20
                    )"#,
             )
-            .bind(Uuid::new_v4())
+            .bind(log_id)
             .bind(project_id)
             .bind(clip_text(&logged_url, 500))
             .bind(truncated_for_webhook_log(
@@ -1260,6 +1272,9 @@ impl ChannelDispatcher {
             .bind(about.on_call_duty_policy_schedule_id)
             .execute(&self.pool)
             .await;
+            if written.is_ok() {
+                announce_insert("WebhookLog", &[log_id]).await;
+            }
         }
 
         if let Some(tid) = about.user_on_call_log_timeline_id {

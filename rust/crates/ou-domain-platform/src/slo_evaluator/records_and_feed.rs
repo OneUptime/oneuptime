@@ -81,16 +81,6 @@ pub(super) fn log_slo_no_longer_evaluated(project_id: Uuid, slo_id: Uuid) {
     );
 }
 
-/// Tells open pages that an evaluation changed the SLO's numbers or its status: its page and
-/// the list of SLOs read it again.
-pub(super) async fn tell_open_pages_of_slo(deps: &ExecutorDeps, project_id: Uuid, slo_id: Uuid) {
-    if let Some(table) = find_table("ServiceLevelObjective") {
-        deps.service
-            .tell_open_pages_of_update(table, slo_id, project_id)
-            .await;
-    }
-}
-
 /// A guard that stops the measurement (`setGuardStatusAndResolveOpenAlerts`): Waiting,
 /// Misconfigured or Paused, and why.
 pub(super) struct SloGuard<'a> {
@@ -130,16 +120,14 @@ impl SloGuard<'_> {
             SLO_DISABLED_OR_DELETED_ROOT_CAUSE,
         )
         .await?;
-        sqlx::query(
-            r#"UPDATE "ServiceLevelObjective" SET "sloStatus" = $2, "updatedAt" = NOW()
-               WHERE "_id" = $1"#,
-        )
-        .bind(self.slo_id)
-        .bind(status)
-        .execute(&self.deps.pool)
-        .await
-        .map_err(|err| format!("Failed to set the status of SLO {}: {err}", self.slo_id))?;
-        tell_open_pages_of_slo(self.deps, self.project_id, self.slo_id).await;
+        (self.deps.service)
+            .write_columns(
+                "ServiceLevelObjective",
+                self.slo_id,
+                [("sloStatus", json!(status))],
+            )
+            .await
+            .map_err(|err| format!("Failed to set the status of SLO {}: {err}", self.slo_id))?;
         let parts = status_changed_feed_parts(
             self.slo_markdown_link,
             Some(self.stored_status),
@@ -784,25 +772,16 @@ pub(super) fn is_within_refire_suppression(
     last_resolved_at.is_some_and(|at| (now - at).num_minutes() < minutes)
 }
 
-/// Stamps `columns` of the source's row at the evaluation's clock, in one write.
+/// Stamps `columns` of the source's row at the evaluation's clock, in one write, which starts
+/// the workflows that wait for a rule or tier to open or resolve something.
 pub(super) async fn stamp_source(
     ctx: &RecordContext<'_>,
     source: &RecordSource<'_>,
     columns: &[&str],
 ) -> Result<(), String> {
-    let assignments: Vec<String> = columns
-        .iter()
-        .map(|column| format!(r#""{column}" = $2"#))
-        .collect();
-    let sql = format!(
-        r#"UPDATE "{}" SET {}, "updatedAt" = NOW() WHERE "_id" = $1"#,
-        source.table,
-        assignments.join(", ")
-    );
-    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(source.id)
-        .bind(ctx.now)
-        .execute(&ctx.deps.pool)
+    let stamps = (columns.iter()).map(|column| (*column, json!(iso(ctx.now))));
+    (ctx.deps.service)
+        .write_columns(source.table, source.id, stamps)
         .await
         .map_err(|err| {
             format!(

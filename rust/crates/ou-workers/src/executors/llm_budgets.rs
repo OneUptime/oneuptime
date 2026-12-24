@@ -32,6 +32,7 @@ use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, generate_time_ordered_id,
     ChParamType, ClickHouseClient, ParamOptions, QuerySettings, Statement, TimeoutOverflowMode,
 };
+use ou_db_pg::PgService;
 use ou_telemetry::llm_calls::{llm_provider_name, llm_provider_stored_values};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -1103,28 +1104,22 @@ async fn read_project_spend_rows(
     Ok(Some((spans.rows, metrics.rows)))
 }
 
-/// Stamps a budget's spend for the Budgets tab.
+/// Stamps a budget's spend for the Budgets tab, and for the workflows that wait for it.
 async fn stamp_spend(
-    pool: &PgPool,
+    service: &PgService,
     budget_id: Uuid,
     spend_in_usd: f64,
     now: DateTime<Utc>,
 ) -> Result<(), String> {
-    sqlx::query(
-        r#"UPDATE "LlmCostBudget"
-           SET "currentDaySpendInUSD" = $2::float8::numeric,
-               "spendLastEvaluatedAt" = $3,
-               "updatedAt" = $3,
-               "version" = "version" + 1
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(budget_id)
-    .bind(spend_in_usd)
-    .bind(now)
-    .execute(pool)
-    .await
-    .map(|_| ())
-    .map_err(describe)
+    let measured = [
+        ("currentDaySpendInUSD", json!(spend_in_usd)),
+        ("spendLastEvaluatedAt", json!(now)),
+    ];
+    (service
+        .write_columns("LlmCostBudget", budget_id, measured)
+        .await)
+        .map(|_| ())
+        .map_err(describe)
 }
 
 /// Evaluates one project's budgets: their spends, from one read of the project's day when
@@ -1133,7 +1128,7 @@ async fn stamp_spend(
 /// fails the budgets it was for, never the sweep (Node's `evaluateProjectBudgets` and
 /// `recordSpend`).
 async fn evaluate_project_budgets(
-    pool: &PgPool,
+    deps: &ExecutorDeps,
     clickhouse: &ClickHouseClient,
     budgets: &[LlmCostBudget],
     now: DateTime<Utc>,
@@ -1176,7 +1171,9 @@ async fn evaluate_project_budgets(
                 source = ?resolved.source,
                 "LLM cost budget spend"
             );
-            if let Err(error) = stamp_spend(pool, budget.id, resolved.spend_in_usd, now).await {
+            if let Err(error) =
+                stamp_spend(&deps.service, budget.id, resolved.spend_in_usd, now).await
+            {
                 spends.push(Err(format!("its spend could not be saved: {error}")));
                 continue;
             }
@@ -1215,7 +1212,7 @@ async fn evaluate_project_budgets(
     }
     // What makes the two names show up in the metric picker and the monitor builder.
     ensure_metric_type_catalog_entries(
-        pool,
+        &deps.pool,
         project_id,
         &[
             (
@@ -1314,7 +1311,7 @@ pub async fn evaluate_llm_cost_budgets(
             if deadline.has_passed() {
                 return (project.len(), None);
             }
-            let spends = evaluate_project_budgets(&deps.pool, clickhouse, &project, now).await;
+            let spends = evaluate_project_budgets(deps, clickhouse, &project, now).await;
             for (budget, spend) in project.iter().zip(&spends) {
                 if let Err(error) = spend {
                     tracing::warn!(

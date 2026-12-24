@@ -5,6 +5,7 @@
 //! PostgreSQL holding the Node release's schema (`OU_TEST_PG_URL`; skipped without it unless
 //! `OU_TEST_REQUIRE_SERVICES=1`).
 
+use ou_db_pg::testing::ToldWorkflows;
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, seed, took};
 use ou_telemetry::discovery::{database_report, Batch, DiscoveredResource};
 use ou_telemetry::otlp_codec::{AnyValue, KeyValue};
@@ -96,8 +97,11 @@ async fn every_resource_telemetry_adds_takes_its_projects_rules() -> TestResult 
         assert_eq!(ruled(&pool, table, &id).await?, took(&rules), "{table}");
     }
     let rules = rules_for_every_new(&pool, PROJECT, "Service").await?;
+    let told = ToldWorkflows::install(&pool);
     let service = store.create_service(PROJECT, "checkout").await?.service_id;
     assert_eq!(ruled(&pool, "Service", &service).await?, took(&rules));
+    // The workflows that wait for a new service start on it.
+    assert_eq!(told.created("Service"), [service]);
     Ok(())
 }
 

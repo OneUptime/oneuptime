@@ -70,7 +70,7 @@ macro_rules! timeline_of_monitor {
 }
 
 /// A monitor's own columns written; its project and slug only when it is
-/// made, and nothing when nothing changed.
+/// made, and nothing when nothing changed. Hands back the monitor it wrote.
 pub(super) const UPSERT_MONITOR: &str = r#"
     INSERT INTO "Monitor" AS m ("_id", "projectId", "name", "slug", "monitorType",
       "currentMonitorStatusId", "disableActiveMonitoring", "isArchived",
@@ -106,7 +106,8 @@ pub(super) const UPSERT_MONITOR: &str = r#"
       EXCLUDED."isArchived", EXCLUDED."disableActiveMonitoringBecauseOfManualIncident",
       EXCLUDED."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
       EXCLUDED."monitorSteps", EXCLUDED."monitoringInterval", EXCLUDED."minimumProbeAgreement",
-      EXCLUDED."customFields", EXCLUDED."monitorTemplateId", EXCLUDED."networkDeviceId")"#;
+      EXCLUDED."customFields", EXCLUDED."monitorTemplateId", EXCLUDED."networkDeviceId")
+    RETURNING to_jsonb(m)"#;
 
 /// Probe `$2` added to monitor `$1` as Node adds one: in the monitor's
 /// project, enabled, due now (`MonitorProbeService`); made after the one

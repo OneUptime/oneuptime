@@ -689,3 +689,104 @@ async fn a_private_users_password_is_stored_again_as_node_stores_it() -> TestRes
     }
     Ok(())
 }
+
+/// The workflows that wait for a page's visitors hear of each one sign-in adds, and of what
+/// changed when it writes them again: nothing, when nothing did.
+#[tokio::test]
+async fn whoever_waits_for_a_visitor_hears_of_those_sign_in_writes() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let store = store(&pool);
+    let told = ou_db_pg::testing::ToldWorkflows::install(&pool);
+    for (kind, table) in [
+        (PrivateResourceKind::StatusPage, "StatusPagePrivateUser"),
+        (PrivateResourceKind::Dashboard, "DashboardPrivateUser"),
+        (PrivateResourceKind::Form, "FormPrivateUser"),
+    ] {
+        let resource = Uuid::new_v4().to_string();
+        store
+            .seed_private_resource(&PrivateResourceConfig {
+                kind,
+                resource_id: resource.clone(),
+                project_id: resource.clone(),
+                require_sign_in: true,
+                allow_password_sign_in: true,
+                public_url: String::new(),
+                name: "Private Page".to_string(),
+                allow_magic_link_sign_in: false,
+            })
+            .await?;
+        let visitor = PrivateUserRecord {
+            id: Uuid::new_v4().to_string(),
+            kind,
+            resource_id: resource.clone(),
+            project_id: resource,
+            email: "ada@example.com".to_string(),
+            password_hash: NODE_BARE_HASH.to_string(),
+            password_salt: None,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        };
+        let moved = PrivateUserRecord {
+            email: "ada@example.org".to_string(),
+            ..visitor.clone()
+        };
+        for written in [&visitor, &moved, &moved] {
+            store.upsert_private_user(written.clone()).await?;
+        }
+        assert_eq!(told.created(table), [visitor.id.as_str()]);
+        assert_eq!(
+            told.updated(table),
+            [(visitor.id, json!({ "email": "ada@example.org" }))]
+        );
+    }
+    Ok(())
+}
+
+/// The workflows that wait for a project's members hear of an invitation somebody accepts by
+/// signing in through the project's identity provider, and of each team that puts them in.
+#[tokio::test]
+async fn whoever_waits_for_a_member_hears_of_those_single_sign_on_brings() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    node_writes_ada(&pool).await?;
+    let [project, invited_to, put_in, invitation] = [(); 4].map(|()| Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ('{project}', 1, 'Acme', 'acme');
+           INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ('{invited_to}', 1, '{project}', 'SRE', 'sre'), ('{put_in}', 1, '{project}', 'Support', 'support');
+           INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ('{invitation}', 1, '{project}', '{invited_to}', '{ADA}', false)"#
+    )))
+    .execute(&pool)
+    .await?;
+    let store = store(&pool);
+    let told = ou_db_pg::testing::ToldWorkflows::install(&pool);
+    let id = project.to_string();
+    for accepted in [1, 0] {
+        assert_eq!(
+            store.accept_pending_project_invitations(&id, ADA).await?,
+            accepted
+        );
+    }
+    let teams = [invited_to, put_in].map(|team| team.to_string());
+    for _ in 0..2 {
+        store.add_user_to_project_teams(&id, ADA, &teams).await?;
+    }
+    assert_eq!(
+        told.columns_updated("TeamMember"),
+        ["hasAcceptedInvitation", "invitationAcceptedAt"]
+    );
+    assert_eq!(told.updated("TeamMember")[0].0, invitation.to_string());
+    let joined: Uuid = sqlx::query_scalar(r#"SELECT "_id" FROM "TeamMember" WHERE "teamId" = $1"#)
+        .bind(put_in)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(told.created("TeamMember"), [joined.to_string()]);
+    Ok(())
+}

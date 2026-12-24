@@ -3,7 +3,7 @@
 //! cloud's monitoring find, and what the cloud streams to it - named after the connection,
 //! made the first time it is needed and linked to the connection (`CloudConnection.serviceId`).
 
-use ou_db_pg::Slug;
+use ou_db_pg::{announce_insert, Slug};
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use rand::Rng;
@@ -106,6 +106,7 @@ pub async fn ensure_cloud_connection_service(
     // (`ServiceService.onCreateSuccess`).
     write_discovered_line_in(pool, "Service", &service_id).await;
     apply_rules_to_discovered_resource(pool, "Service", &project_id, &service_id).await;
+    announce_insert("Service", Uuid::parse_str(&service_id).ok().as_slice()).await;
     sqlx::query(LINK_CONNECTION_SERVICE_SQL)
         .bind(&service_id)
         .bind(connection_id)
@@ -172,12 +173,15 @@ mod tests {
         tx.commit().await?;
 
         // First call creates the service and links CloudConnection.serviceId.
+        let told = ou_db_pg::testing::ToldWorkflows::install(&pool);
         let created = ensure_cloud_connection_service(&pool, &conn1.to_string()).await?;
         assert_eq!(created.as_deref(), Some("prod"));
 
         // Second call returns the existing linked service name directly.
         let reused = ensure_cloud_connection_service(&pool, &conn1.to_string()).await?;
         assert_eq!(reused.as_deref(), Some("prod"));
+        // The workflows that wait for a new service started on it once.
+        assert_eq!(told.created("Service").len(), 1);
 
         // Second connection with the same name gets disambiguated ("prod 2").
         let second = ensure_cloud_connection_service(&pool, &conn2.to_string()).await?;

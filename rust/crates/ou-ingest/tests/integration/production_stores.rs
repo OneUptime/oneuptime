@@ -1271,6 +1271,7 @@ async fn a_pipeline_seen_for_the_first_time_is_handed_to_its_project_s_owner_rul
             "job": { "namespace": "airflow://prod", "name": "daily_orders" },
         }])
     };
+    let told = ou_db_pg::testing::ToldWorkflows::install(&pool);
     // A START, then a COMPLETE of the same run: one pipeline, recorded once.
     for state in ["START", "COMPLETE"] {
         let answer = app
@@ -1301,6 +1302,8 @@ async fn a_pipeline_seen_for_the_first_time_is_handed_to_its_project_s_owner_rul
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert_eq!(seen, vec![(project_str, pipeline.to_string())]);
+    // The workflows that wait for a new pipeline started on it once.
+    assert_eq!(told.created("DataPipeline"), [pipeline.to_string()]);
     Ok(())
 }
 

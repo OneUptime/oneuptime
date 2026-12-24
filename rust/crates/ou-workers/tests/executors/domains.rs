@@ -274,6 +274,7 @@ async fn on_call_executors_advance_and_settle_postgres_state() -> TestResult {
     // Cloud (billing_enabled = true) prunes ONLY ended time logs > 200 days old,
     // sparing recent ended rows AND open rows (`endsAt IS NULL`).
     let cloud_deps = deps.clone().with_billing_enabled(true);
+    let told = ou_db_pg::testing::ToldWorkflows::install(&pool);
     assert_eq!(
         run_job(
             &cloud_deps,
@@ -291,6 +292,11 @@ async fn on_call_executors_advance_and_settle_postgres_state() -> TestResult {
     .fetch_one(&pool)
     .await?;
     assert!(!old_ended_exists);
+    // The workflows that wait for its end start on it.
+    assert_eq!(
+        told.deleted("OnCallDutyPolicyTimeLog"),
+        [old_ended_time_log_id.to_string()]
+    );
     let recent_ended_exists: bool = sqlx::query_scalar(
         r#"SELECT EXISTS(SELECT 1 FROM "OnCallDutyPolicyTimeLog" WHERE _id = $1)"#,
     )

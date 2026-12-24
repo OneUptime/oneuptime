@@ -16,6 +16,7 @@ use crate::schedule_math::{
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, Utc};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
+use ou_db_pg::announce_update;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::{
     groups_following_schedules, request_sync_for_schedules, SyncCache, WorkspaceUserGroupSync,
@@ -78,11 +79,13 @@ async fn read_stored_roster(
     }))
 }
 
-/// Stores `roster` on `schedule_id`, as Node's refresh writes it (without hooks). A layer
+/// Stores `roster` on `schedule_id` in place of `previous`, as Node's refresh writes it: none
+/// of the schedule's hooks run, and the workflows that wait for its updates start. A layer
 /// change waiting on `rosterRefreshDueAt` is left waiting: `TellLayerChanges` tells it.
 async fn store_roster(
     pool: &PgPool,
     schedule_id: Uuid,
+    previous: &StoredRoster,
     roster: &StoredRoster,
 ) -> Result<(), DomainError> {
     sqlx::query(
@@ -116,6 +119,8 @@ async fn store_roster(
     .execute(pool)
     .await
     .map_err(db_err)?;
+    let changed = previous.columns_unlike(roster);
+    announce_update("OnCallDutyPolicySchedule", &[schedule_id], &changed).await;
     Ok(())
 }
 
@@ -243,7 +248,7 @@ async fn refresh_locked_schedule_roster(
         return Ok(RosterRefresh::Unchanged);
     }
     tell_schedule_handoff(deps, schedule_id, &previous, &new, &turn, now).await?;
-    store_roster(deps.pool, schedule_id, &new).await?;
+    store_roster(deps.pool, schedule_id, &previous, &new).await?;
     if previous.current_user_id != new.current_user_id {
         groups_follow_the_roster(deps, schedule_id).await;
     }
@@ -302,7 +307,7 @@ pub(crate) async fn refresh_schedule_roster_and_bump_shift_config(
                 off_hours_until: snapshot.roster_off_hours_until,
             };
             if !previous.is_same(&new) {
-                store_roster(pool, schedule_id, &new).await?;
+                store_roster(pool, schedule_id, &previous, &new).await?;
             }
         }
     }

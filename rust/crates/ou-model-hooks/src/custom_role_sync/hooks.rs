@@ -519,6 +519,9 @@ impl ModelHooks for TeamCustomRoleHooks {
                     .execute(pool)
                     .await
                     .map_err(|e| DbError::Database(e.to_string()))?;
+                    ctx.service
+                        .announce_delete("TeamCustomRole", &[given], pid)
+                        .await;
                 }
                 if let Some(team) = read_uuid_field(&created, "teamId") {
                     refresh_team_members(pool, &self.deps.permissions, pid, &[team]).await;
@@ -792,6 +795,9 @@ impl ModelHooks for ApiKeyCustomRoleHooks {
                     .execute(pool)
                     .await
                     .map_err(|e| DbError::Database(e.to_string()))?;
+                    ctx.service
+                        .announce_delete("ApiKeyCustomRole", &[given], pid)
+                        .await;
                 }
                 bump_api_key_permissions_generation(self.deps.cache.as_ref(), pid).await;
                 return Err(err);

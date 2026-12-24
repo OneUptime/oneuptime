@@ -320,6 +320,7 @@ impl TestSend<'_> {
         if let Err(error) = written {
             tracing::error!(%error, log_id = id, "a test send's log could not be finished");
         }
+        store.tell_of_log(self.calls, id).await;
     }
 
     /// The test went out, from this number.
