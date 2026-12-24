@@ -1,22 +1,26 @@
 //! Keeping a subnet discovery scan honest, as Node's
 //! `NetworkDeviceDiscovery:RequeueRecurringScans` job keeps it
-//! (`App/FeatureSet/Workers/Jobs/NetworkDeviceDiscovery/RequeueRecurringScans.ts`). Three
+//! (`App/FeatureSet/Workers/Jobs/NetworkDeviceDiscovery/RequeueRecurringScans.ts`). Four
 //! passes, every minute:
 //!
 //! 1. A scan In Progress whose probe has said nothing about it for
 //!    [`STALE_IN_PROGRESS_HOURS`] - not even progress - lost its probe mid-sweep: it is failed,
 //!    saying so, and a recurring one is due again at once.
-//! 2. A recurring scan whose next run is due (Completed or Failed, `nextScanAt` passed) is
+//! 2. A scan that waits, or is due again, on a probe that OneUptime hosts ends as failed: those
+//!    probes run none, and the scan says so.
+//! 3. A recurring scan whose next run is due (Completed or Failed, `nextScanAt` passed) is
 //!    queued again as a fresh Pending scan, and its probe is told within seconds
 //!    ([`crate::probe_pending_work`]).
-//! 3. A scan still Pending after [`UNCLAIMED_PENDING_MINUTES`] because no probe took it is
+//! 4. A scan still Pending after [`UNCLAIMED_PENDING_MINUTES`] because no probe took it is
 //!    explained: its status message says whether its probe is offline or connected but not
 //!    claiming scans (`UnclaimedScanDiagnosis`). It stays Pending, runnable the moment the
 //!    probe comes back.
 
+use crate::infra_inventory::is_hosted_probe;
+use crate::network_parity::HOSTED_PROBE_RUNS_NO_SCAN;
 use crate::probe_pending_work::{self, feature};
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_db_pg::{find_table, InteractionProps};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -168,6 +172,8 @@ pub fn build_unclaimed_scan_diagnosis(
 pub struct RequeueRun {
     /// Scans failed because their probe went silent mid-sweep.
     pub rescued: u64,
+    /// Scans failed because their probe is one that OneUptime hosts, which runs none.
+    pub without_a_probe: u64,
     /// Recurring scans queued again.
     pub requeued: u64,
     /// Unclaimed scans whose status message now says why.
@@ -238,7 +244,58 @@ async fn rescue_silent_scans(deps: &ExecutorDeps, now: DateTime<Utc>) -> Result<
     Ok(rescued)
 }
 
-/// The second pass: due recurring scans queued again, and their probes told.
+/// The second pass: a scan on a probe that OneUptime hosts, where none can be made any more, does
+/// not wait there for ever. It keeps the hosts it last found, and a scan that repeats has no next
+/// time until somebody picks another probe.
+async fn end_scans_on_hosted_probes(
+    deps: &ExecutorDeps,
+    now: DateTime<Utc>,
+) -> Result<u64, HandlerError> {
+    if !deps.billing_enabled {
+        return Ok(0);
+    }
+    let table = find_table("NetworkDeviceDiscoveryScan")
+        .ok_or_else(|| job_error("NetworkDeviceDiscoveryScan is no table of the schema"))?;
+    let to_run: Vec<(Uuid, Option<bool>, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT scan."_id", probe."isGlobalProbe", probe."projectId"
+           FROM "NetworkDeviceDiscoveryScan" scan
+           JOIN "Probe" probe ON probe."_id" = scan."probeId"
+           WHERE scan."deletedAt" IS NULL
+             AND (scan."status" = 'Pending'
+               OR (scan."status" IN ('Completed', 'Failed')
+                 AND scan."isRecurring" = TRUE
+                 AND scan."nextScanAt" <= $1))"#,
+    )
+    .bind(now)
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(failed)?;
+    let root = InteractionProps::root();
+    let mut ended = 0;
+    for (id, is_global, project) in to_run {
+        if !is_hosted_probe(is_global, project, deps.billing_enabled) {
+            continue;
+        }
+        let ended_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let data = Map::from_iter([
+            ("status".to_string(), json!("Failed")),
+            (
+                "statusMessage".to_string(),
+                json!(HOSTED_PROBE_RUNS_NO_SCAN),
+            ),
+            ("completedAt".to_string(), json!(ended_at)),
+            ("nextScanAt".to_string(), Value::Null),
+        ]);
+        deps.service
+            .update_one_by_id(table, id, data, None, &root)
+            .await
+            .map_err(job_error)?;
+        ended += 1;
+    }
+    Ok(ended)
+}
+
+/// The third pass: due recurring scans queued again, and their probes told.
 async fn requeue_due_scans(deps: &ExecutorDeps, now: DateTime<Utc>) -> Result<u64, HandlerError> {
     let table = find_table("NetworkDeviceDiscoveryScan")
         .ok_or_else(|| job_error("NetworkDeviceDiscoveryScan is no table of the schema"))?;
@@ -292,7 +349,7 @@ async fn requeue_due_scans(deps: &ExecutorDeps, now: DateTime<Utc>) -> Result<u6
     Ok(requeued)
 }
 
-/// The third pass (`explainUnclaimedScans`): a scan no probe has claimed says why.
+/// The fourth pass (`explainUnclaimedScans`): a scan no probe has claimed says why.
 async fn explain_unclaimed_scans(
     deps: &ExecutorDeps,
     now: DateTime<Utc>,
@@ -389,13 +446,15 @@ async fn explain_unclaimed_scans(
     Ok(explained)
 }
 
-/// One run of the job's three passes, as of `now`.
+/// One run of the job's four passes, as of `now`.
 pub async fn run(deps: &ExecutorDeps, now: DateTime<Utc>) -> Result<RequeueRun, HandlerError> {
     let rescued = rescue_silent_scans(deps, now).await?;
+    let without_a_probe = end_scans_on_hosted_probes(deps, now).await?;
     let requeued = requeue_due_scans(deps, now).await?;
     let explained = explain_unclaimed_scans(deps, now).await?;
     Ok(RequeueRun {
         rescued,
+        without_a_probe,
         requeued,
         explained,
     })
@@ -416,10 +475,10 @@ impl DomainJobExecutor for RequeueRecurringScans {
     ) -> Result<JobExecutionResult, HandlerError> {
         let ran = run(&self.deps, Utc::now()).await?;
         Ok(JobExecutionResult {
-            records_processed: ran.rescued + ran.requeued + ran.explained,
+            records_processed: ran.rescued + ran.without_a_probe + ran.requeued + ran.explained,
             summary: format!(
-                "Failed {} silent discovery scan(s), queued {} recurring scan(s) again and explained {} unclaimed scan(s).",
-                ran.rescued, ran.requeued, ran.explained
+                "Failed {} silent discovery scan(s) and {} on probes that run none, queued {} recurring scan(s) again and explained {} unclaimed scan(s).",
+                ran.rescued, ran.without_a_probe, ran.requeued, ran.explained
             ),
         })
     }

@@ -603,7 +603,7 @@ Klik på **Gennemgå resultater** på scanningen, vælg de værter, der skal imp
 | Felt | Beskrivelse | Påkrævet |
 | --- | --- | --- |
 | Scanmål | De adresser, der skal scannes, i [CIDR- eller oktetområdenotation](#notation-for-scanmål). | Ja |
-| Sonde | Den sonde, der kører scanningen. Den skal kunne nå området direkte. Et projekt med præcis én brugerdefineret sonde starter med den. Et projekt uden egen sonde får det at vide, med **Tilføj en sonde** ved siden af feltet. | Ja |
+| Sonde | Den sonde, der kører scanningen. Den skal kunne nå området direkte. På OneUptime Cloud skal det være en af dine egne: OneUptimes sonder på internettet kører ikke scanninger. Et projekt med præcis én brugerdefineret sonde starter med den. Et projekt uden egen sonde får det at vide, med **Tilføj en sonde** ved siden af feltet. | Ja |
 | Scanningsmetode | **ICMP (ping)** pinger hver adresse i området og viser, hvad der svarer, uden loginoplysninger: en [ICMP-scanning](#icmp-scanninger). **SNMP** pinger også og spørger derefter hver vært, der svarer, om dens navn og producent. En ny scanning starter på **ICMP (ping)**; **Rediger** ændrer det senere, og scanningen kører igen. | Ja |
 | Loginoplysninger, der skal prøves | Det andet trin i en SNMP-scanning: de sæt loginoplysninger, der skal prøves, i rækkefølge. Hver vært spørges med hvert sæt, indtil ét svarer, så tilføj ét sæt pr. gruppe af enheder, der deler version og community eller v3-bruger. **Tilføj flere loginoplysninger** tilføjer ét. | Når metoden er SNMP |
 
