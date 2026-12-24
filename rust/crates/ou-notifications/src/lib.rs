@@ -32,6 +32,7 @@ pub mod matrix_markdown;
 pub mod mattermost_text;
 pub mod messaging_push;
 pub mod microsoft_teams_reaction_notes;
+pub mod missed_calls;
 pub mod model_hooks;
 #[cfg(any(test, feature = "testkit"))]
 pub mod mqtt_broker;
