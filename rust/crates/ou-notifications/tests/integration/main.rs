@@ -68,6 +68,7 @@ mod internal_send_checks;
 mod internal_send_counts;
 mod messaging_rules_router_e2e;
 mod microsoft_teams_app_check;
+mod missed_calls_pg;
 mod model_hooks;
 mod nested_templates;
 mod notifications_channels_and_webhooks_parity;
