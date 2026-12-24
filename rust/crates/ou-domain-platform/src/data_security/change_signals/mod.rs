@@ -145,8 +145,8 @@ pub(super) async fn record_store_changes(
     Ok(recorded)
 }
 
-/// Stores the events the project does not hold yet under Data Security's own service, and has
-/// its real-time rules look at them (`storeDataSecurityEvents`): how many there were.
+/// Queues the events the project does not hold yet for its real-time rules and stores them under
+/// Data Security's own service (`storeDataSecurityEvents`): how many there were.
 async fn store_events(
     deps: &ExecutorDeps,
     clickhouse: &ClickHouseClient,
@@ -162,8 +162,6 @@ async fn store_events(
         product_name: PRODUCT_NAME.to_string(),
         events,
     };
-    let mut rows: Vec<Value> = Vec::new();
-    let written = &mut rows;
     let stored = store_new(
         clickhouse,
         &cluster,
@@ -174,16 +172,16 @@ async fn store_events(
             let service = telemetry_service_from_name(&deps.pool, project_id, SERVICE_NAME).await?;
             enrich_normalized_events(clickhouse, project_id, &mut fresh).await;
             let now = Utc::now();
-            *written = fresh
+            let rows: Vec<Value> = fresh
                 .iter()
                 .map(|event| build_security_event_row(event, project_id, &service, now))
                 .collect();
+            real_time::screen(&deps.pool, project_id, &rows).await?;
             // Seen by the next run, before the lock is released.
-            insert_security_event_rows_sync(clickhouse, written).await
+            insert_security_event_rows_sync(clickhouse, &rows).await
         },
     )
     .await?;
-    real_time::screen(&deps.pool, project_id, &rows).await;
     Ok(stored.len())
 }
 

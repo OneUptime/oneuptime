@@ -132,13 +132,7 @@ pub(super) async fn security_events_ingest(
     // Counted at the rows it stored, as Security Events usage is; a batch that
     // could not be stored, and is sent again, counts nothing.
     settle(&state, charge.as_ref(), stored.as_deref().unwrap_or(&[])).await;
-    let rows = stored?;
-
-    // The rules that run in real time judge them once they can be read.
-    if let Some(pool) = &state.pg_pool {
-        ou_security_rules::real_time::screen(pool, project, &rows).await;
-    }
-    Ok(ingested(&rows))
+    Ok(ingested(&stored?))
 }
 
 /// The format a request names: in its address, else in a header, else at the top of its body.
@@ -175,7 +169,8 @@ fn normalized(
     Ok(kept)
 }
 
-/// Stores the events under the project's service of that name, and says what was stored.
+/// Stores the events under the project's service of that name, once its rules that run in real
+/// time are told of them, and says what was stored.
 async fn store(
     state: &TelemetryState,
     project: Uuid,
@@ -191,8 +186,20 @@ async fn store(
         .iter()
         .map(|event| build_security_event_row(event, project, &service, now))
         .collect();
+    // They judge them once they can be read.
+    if let Some(pool) = &state.pg_pool {
+        ou_security_rules::real_time::screen(pool, project, &rows)
+            .await
+            .map_err(|error| not_stored(project, &error))?;
+    }
     write_rows_http(state.ingest_buffer.as_ref(), "SecurityEventItemV1", &rows).await?;
     Ok(rows)
+}
+
+/// The answer to events that could not be stored, which are to be sent again.
+fn not_stored(project: Uuid, error: &str) -> Response {
+    tracing::error!(%project, error, "security events could not be stored");
+    json_refusal_with_retry_after(StatusCode::SERVICE_UNAVAILABLE, NOT_STORED_MESSAGE, 5)
 }
 
 /// The project's service of that name, made when it has none, and how long security events are
@@ -207,16 +214,18 @@ async fn service_named(
         tracing::error!("security events need a service, but this ingest has no service resolver");
         return Err(unexplained_refusal_response(None));
     };
-    let not_stored = |error: String| {
-        tracing::error!(%project, error, "security events could not be filed under their service");
-        json_refusal_with_retry_after(StatusCode::SERVICE_UNAVAILABLE, NOT_STORED_MESSAGE, 5)
+    let no_service = |error: String| {
+        not_stored(
+            project,
+            &format!("their service could not be read: {error}"),
+        )
     };
     let project_id = project.to_string();
     let service = otlp
         .service_resolver
         .telemetry_service_from_name(&project_id, name, now)
         .await
-        .map_err(|error| not_stored(error.to_string()))?;
+        .map_err(|error| no_service(error.to_string()))?;
     let config = otlp
         .pipeline_config
         .get_project_config(&project_id, BudgetSignal::SecurityEvents)
@@ -224,7 +233,7 @@ async fn service_named(
         .map_err(|error| not_stored(project, &error.to_string()))?;
     Ok(TelemetryServiceMetadata {
         service_id: Uuid::parse_str(&service.service_id)
-            .map_err(|error| not_stored(error.to_string()))?,
+            .map_err(|error| no_service(error.to_string()))?,
         entity_type: SERVICE_ENTITY_TYPE,
         retention_days: resolve_telemetry_retention_days(
             TelemetryPillar::SecurityEvents,

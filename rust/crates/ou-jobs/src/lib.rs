@@ -805,6 +805,25 @@ impl PgJobQueue {
         Ok(id)
     }
 
+    /// [`Self::enqueue`] in the transaction that `conn` is in: once what that writes is there, so
+    /// is its job, and never without it.
+    pub async fn enqueue_on(conn: &mut PgConnection, job: &EnqueueJob) -> Result<(), JobError> {
+        let waits_once = job.waiting_dedup_key.is_some() && job.idempotency_key.is_none();
+        let rows = if waits_once {
+            insert_waiting_dedup_batch(&mut *conn, std::slice::from_ref(job)).await
+        } else {
+            insert_regular_batch(&mut *conn, &[job]).await
+        };
+        let outcome = match &rows {
+            Ok(rows) if rows.iter().any(|(_, is_new)| *is_new) => Enqueued::Enqueued,
+            Ok(_) => Enqueued::Deduplicated,
+            Err(_) => Enqueued::Error,
+        };
+        count_enqueue(&job.queue, outcome);
+        wake_queues(conn, rows?).await?;
+        Ok(())
+    }
+
     /// Inserts `jobs` in bulk, as BullMQ's `addBulk` added them in one round trip, and
     /// wakes the workers of each queue that took one (`NOTIFY ou_jobs_available`). A job whose
     /// `idempotency_key` an active job of its queue already holds is left out, as [`Self::enqueue`]
@@ -2309,6 +2328,50 @@ mod tests {
             .await?;
         assert_eq!(queue.enqueue_many(&batch).await?, 3);
         assert_eq!(queued().await?, 3);
+        Ok(())
+    }
+
+    /// #18824
+    #[tokio::test]
+    async fn a_job_queued_with_what_it_goes_with_is_there_with_it_or_not_at_all(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let queue = PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+        let mut job = EnqueueJob::new("Together", json!({ "of": "a record" }));
+        job.max_attempts = 10;
+        job.idempotency_key = Some("record-1".to_string());
+        let claim = || queue.claim_next("Together", "w", Duration::from_secs(30));
+
+        let mut tx = pool.begin().await?;
+        PgJobQueue::enqueue_on(&mut tx, &job).await?;
+        assert!(claim().await?.is_none(), "the record is not there yet");
+        tx.rollback().await?;
+        assert!(claim().await?.is_none(), "there is no record");
+
+        let mut tx = pool.begin().await?;
+        // Twice is once, as for any job of a name.
+        PgJobQueue::enqueue_on(&mut tx, &job).await?;
+        PgJobQueue::enqueue_on(&mut tx, &job).await?;
+        tx.commit().await?;
+        let claimed = claim().await?.ok_or("the job came with its record")?;
+        assert_eq!(
+            (claimed.payload, claimed.max_attempts),
+            (job.payload.clone(), 10)
+        );
+        assert!(claim().await?.is_none());
+
+        // The latest of those that wait once.
+        job.waiting_dedup_key = job.idempotency_key.take();
+        let mut tx = pool.begin().await?;
+        PgJobQueue::enqueue_on(&mut tx, &job).await?;
+        job.payload = json!({ "of": "its change" });
+        PgJobQueue::enqueue_on(&mut tx, &job).await?;
+        tx.commit().await?;
+        let claimed = claim().await?.ok_or("the job of the change")?;
+        assert_eq!(claimed.payload, job.payload);
+        assert!(claim().await?.is_none());
         Ok(())
     }
 
