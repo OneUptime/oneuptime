@@ -8,6 +8,7 @@
 //!   the graph the Builder saves, built from it and laid out as a template is.
 //! - [`lint`]: the Builder's own checks of a graph: settings still to fill in, a reference to a
 //!   step or a value that does not exist, a step nothing leads to.
+//! - [`graph_changes`]: what changed from one saved graph to the next, as a person would say it.
 //! - [`rules`], [`template_syntax`], [`switch_cases`], [`out_ports`] and [`passed_on_fields`]:
 //!   what those read of a step - which settings it shows and needs, the `{{...}}` references
 //!   in them, a Switch / Case's cases, a step's outputs, the fields a record step passes on.
@@ -16,6 +17,7 @@
 
 pub mod catalog;
 pub mod draft;
+pub mod graph_changes;
 pub mod lint;
 pub mod out_ports;
 pub mod passed_on_fields;
@@ -65,7 +67,7 @@ fn root_primary(c: char) -> Option<u32> {
 /// that ties, a lower case letter before its capital, from the first that differs. Characters
 /// beyond ASCII come after `z`, by code point, where ICU would sort an accented letter with
 /// its base letter.
-pub(crate) fn locale_compare(a: &str, b: &str) -> Ordering {
+pub fn locale_compare(a: &str, b: &str) -> Ordering {
     let primaries = |text: &str| text.chars().filter_map(root_primary).collect::<Vec<_>>();
     let cases = |text: &str| {
         text.chars()
