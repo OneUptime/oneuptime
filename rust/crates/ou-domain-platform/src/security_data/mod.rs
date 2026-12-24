@@ -11,10 +11,7 @@ use crate::state::PlatformDomainState;
 use crate::PlatformError;
 use axum::routing::{any, get, post};
 use axum::Router;
-use chrono::Utc;
-use ou_jobs::{EnqueueJob, PgJobQueue};
-use ou_workers::queues::QueueName;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -474,28 +471,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
 // ============================================================================
 // SecurityCase, DetectionRule, Watchlist, Campaign & Context Handlers
 // ============================================================================
-
-pub(super) async fn enqueue_platform_worker_job(
-    pool: &PgPool,
-    job_name: &str,
-    data: Value,
-    dedup_key: Option<String>,
-) {
-    let mut job = EnqueueJob::new(
-        QueueName::Worker.as_str(),
-        json!({
-            "jobName": job_name,
-            "isScheduledRun": false,
-            "dueAt": Utc::now().to_rfc3339(),
-            "data": data,
-        }),
-    );
-    job.max_attempts = QueueName::Worker.policy().retry.max_attempts;
-    job.idempotency_key = dedup_key;
-    if let Err(err) = PgJobQueue::new(pool.clone()).enqueue(&job).await {
-        tracing::warn!(%err, job_name, "Failed to enqueue worker job from security_data handler");
-    }
-}
 
 pub(super) async fn write_case_feed_pg(
     pool: &PgPool,
