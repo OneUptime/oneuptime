@@ -500,7 +500,7 @@ pub struct PostmortemActionItemRecord {
     pub title: String,
     /// Optional due date string.
     pub due_date: Option<String>,
-    /// Whether completed.
+    /// Whether it is closed: done, or decided against.
     pub is_completed: bool,
 }
 
