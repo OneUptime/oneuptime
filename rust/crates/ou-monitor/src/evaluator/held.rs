@@ -127,7 +127,6 @@ impl PgMonitorEvaluator {
                 reporting_probe_id,
                 &effective_step_id,
                 response,
-                monitor.keep_response_content,
                 now,
             )
             .await?;
@@ -217,7 +216,6 @@ impl PgMonitorEvaluator {
                         reporting_probe_id,
                         &effective_step_id,
                         response,
-                        monitor.keep_response_content,
                         now,
                     )
                     .await?;
@@ -696,16 +694,13 @@ impl PgMonitorEvaluator {
                 let step_key = reported_step_id
                     .clone()
                     .unwrap_or_else(|| "default".to_string());
-                let _ = persist_probe_last_monitoring_log(
-                    &self.pool,
-                    monitor_id,
-                    probe_id,
-                    &step_key,
-                    response,
-                    monitor.keep_response_content,
-                    now,
+                let kept = persist_probe_last_monitoring_log(
+                    &self.pool, monitor_id, probe_id, &step_key, response, now,
                 )
                 .await;
+                if let Err(error) = kept {
+                    tracing::warn!(%monitor_id, %probe_id, %error, "could not keep a device's last check for the monitor's page");
+                }
             }
             let effective_step_id = reported_step_id.clone().or_else(|| {
                 find_step_to_judge(&monitor.steps, None).and_then(|s| stored_id(s.get("id")))
