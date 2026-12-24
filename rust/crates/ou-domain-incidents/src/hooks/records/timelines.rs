@@ -27,14 +27,13 @@ struct TimelineUpdatedRows {
 
 /// What a timeline row's create carries from before its write to after: the rows either side
 /// of where it goes, its cross-replica state-change lock (held until the record is in its
-/// state), any validated `miscDataProps` side effects, and whether this is a grouping reopen.
+/// state), and any validated `miscDataProps` side effects.
 #[derive(Debug)]
 pub(super) struct TimelineCreate {
     pub(super) before: Option<PgRow>,
     pub(super) after: Option<PgRow>,
     pub(super) lock: TimelineStateLock,
     pub(super) side_effects: StateTransitionSideEffects,
-    pub(super) is_grouping_reopen: bool,
 }
 
 impl TimelineCreate {
@@ -199,7 +198,6 @@ impl ModelHooks for TimelineHooks {
             after,
             lock,
             side_effects,
-            is_grouping_reopen: false,
         };
         Ok(OnCreate::with_carry_forward(
             create_by,
@@ -208,18 +206,24 @@ impl ModelHooks for TimelineHooks {
     }
 
     /// The row before it ends where it starts, and a row that does not end moves its record to its
-    /// state, for whoever changed it (`StateChangeFollowOn.getEventWriteProps`).
+    /// state, for whoever changed it (`StateChangeFollowOn.getEventWriteProps`). The job that goes
+    /// on with what that sets off goes with it.
     async fn on_create_permitted(
         &self,
         ctx: HookContext<'_>,
         on_create: &mut OnCreate,
     ) -> Result<(), DbError> {
-        move_with_line(ctx, self.record.names().delete_spec(), on_create).await
+        let names = self.record.names();
+        move_with_line(ctx, names.delete_spec(), on_create).await?;
+        queue_steps_with_line(self.postgres.as_ref(), names.timeline_table, on_create);
+        Ok(())
     }
 
     /// Node's `onCreateSuccess`: the record's lock is let go, followed by notes/root-cause side
     /// effects, on-call updates, linked-alert sync, SLA, monitor release, reminders, and activity
-    /// feeds.
+    /// feeds. A step that fails is left to the row's job, and the others are done ([`StateSteps`]).
+    /// A row that is not the record's current one any more, as that job goes on with it, does what
+    /// still stands of it.
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -249,6 +253,13 @@ impl ModelHooks for TimelineHooks {
         // Let go of before the follow-ups, so that what they write (linked alerts, notes, SLAs,
         // monitors) never waits for it.
         held.lock.release().await;
+        let (mut steps, told) = StateSteps::begin(
+            self.postgres.as_ref(),
+            names.timeline_table,
+            on_create,
+            &created,
+            had_before && is_current,
+        );
         let side_effects = held.side_effects;
 
         let unsaved = lifecycle::apply_state_change_side_effects(
@@ -275,7 +286,7 @@ impl ModelHooks for TimelineHooks {
         on_create.shortfall = unsaved.into_answer();
 
         let mut incident_stage = lifecycle::IncidentStage::default();
-        if is_current {
+        if is_current || steps.are_by_its_job() {
             if let (Some(ref pool), Ok(proj_uuid), Ok(rec_uuid), Ok(state_uuid)) = (
                 &self.postgres,
                 Uuid::parse_str(&proj_id_str),
@@ -294,16 +305,9 @@ impl ModelHooks for TimelineHooks {
                     changed_by_user_id: changed_by(&created, &on_create.create_by.props),
                 };
                 let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
-                match on_record_state_changed(pool, Some(feed), change, Utc::now()).await {
-                    Ok(true) => self.run_starter.answer_pages(change).await,
-                    Ok(false) => {}
-                    Err(err) => tracing::error!(
-                        record_id = %rec_uuid,
-                        project_id = %proj_uuid,
-                        error = %err,
-                        "Failed to update on-call runs on state change"
-                    ),
-                }
+                steps
+                    .page(feed, &self.run_starter, change, is_current)
+                    .await;
                 self.run_starter.acknowledge_episodes_in_background(change);
 
                 match self.record {
@@ -320,13 +324,20 @@ impl ModelHooks for TimelineHooks {
                                 changed_by_user_id: change.changed_by_user_id,
                                 checked_monitor: checked_monitor(&on_create.create_by),
                                 grading: &grading,
+                                left: steps.left(),
                             },
                         )
                         .await;
                     }
                     Record::Alert => {
                         lifecycle::run_alert_state_change_follow_ups(
-                            ctx, pool, proj_uuid, rec_uuid, state_uuid, &grading,
+                            ctx,
+                            pool,
+                            proj_uuid,
+                            rec_uuid,
+                            state_uuid,
+                            &grading,
+                            steps.left(),
                         )
                         .await;
                     }
@@ -344,27 +355,47 @@ impl ModelHooks for TimelineHooks {
             props: &on_create.create_by.props,
             members_moved: 0,
         };
-        let is_told = is_told_already(ctx, &self.feeds, on_create, &created, &change).await?;
-        let posted_as = if is_told {
-            None
-        } else {
-            feeds::tell_state_changed(
-                ctx,
-                &self.feeds,
-                self.postgres.as_ref(),
-                &on_create.create_by.misc_data_props,
-                &id_of(&created, "_id"),
-                &change,
-            )
-            .await
-        };
+        let posted_as = feeds::tell_state_changed(
+            ctx,
+            &self.feeds,
+            self.postgres.as_ref(),
+            on_create,
+            &id_of(&created, "_id"),
+            &change,
+            &steps,
+        )
+        .await;
         let ws_record_for_calls = change.record.clone();
         let by = TakenAlongBy {
             record: change.record,
             posted_as,
         };
-        if let (Some(pool), true) = (&self.postgres, incident_stage.is_acknowledged) {
-            lifecycle::follow_incident(ctx, pool, &self.feeds, by);
+        // Notify followers of any public form request tied to this record when its current state
+        // moves — never on its initial state (`FormFollowUp.tellOfStateChangeInBackground`,
+        // `A4-T3-02`).
+        if is_current
+            && had_before
+            && !proj_id_str.is_empty()
+            && !rec_id_str.is_empty()
+            && !state_id_str.is_empty()
+        {
+            steps.tell_last(FollowersNotice {
+                relay: self.form_follow_up_state_changes.clone(),
+                project_id: proj_id_str.clone(),
+                table: names.table,
+                record_id: rec_id_str.clone(),
+                state_id: state_id_str.clone(),
+            });
+        }
+        match &self.postgres {
+            Some(pool) if incident_stage.is_acknowledged => {
+                let incident = LeadingIncident {
+                    incident: by,
+                    steps,
+                };
+                lifecycle::follow_incident(ctx, pool, &self.feeds, incident);
+            }
+            _ => steps.end().await,
         }
         // A workspace rule conditioned on a later state (for example, Acknowledged) may now match:
         // start its video call while the incident is still open (`startVideoCallsOnStateTransition`,
@@ -377,24 +408,6 @@ impl ModelHooks for TimelineHooks {
             self.feeds
                 .workspace_messaging
                 .start_video_calls_for_record(&ws_record_for_calls)
-                .await;
-        }
-        // Notify followers of any public form request tied to this record when its current state
-        // moves — never on its initial state (`FormFollowUp.tellOfStateChangeInBackground`,
-        // `A4-T3-02`).
-        if is_current
-            && had_before
-            && !proj_id_str.is_empty()
-            && !rec_id_str.is_empty()
-            && !state_id_str.is_empty()
-        {
-            self.form_follow_up_state_changes
-                .notify_state_change(
-                    &proj_id_str,
-                    self.record.names().table,
-                    &rec_id_str,
-                    &state_id_str,
-                )
                 .await;
         }
         // When `!had_before` no neighbour row was updated, so emit the initial measurement &
@@ -418,6 +431,9 @@ impl ModelHooks for TimelineHooks {
                     )
                     .await;
             }
+        }
+        if is_a_step_left(told).await {
+            on_create.steps_left.leave();
         }
         Ok(created)
     }
@@ -698,7 +714,6 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
             after,
             lock,
             side_effects,
-            is_grouping_reopen: false,
         };
         Ok(OnCreate::with_carry_forward(
             create_by,

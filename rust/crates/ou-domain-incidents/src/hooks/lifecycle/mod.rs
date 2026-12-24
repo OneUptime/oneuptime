@@ -20,13 +20,16 @@ pub(super) use crate::monitor_pause::{
     is_event_holding, pause_monitors_on_maintenance_start, release_monitors_on_incident_resolve,
     release_monitors_on_maintenance_end,
 };
+use crate::pg::pg_err;
+use crate::postmortem_drafts::want_draft;
 pub(super) use crate::record_locks::{LockName, LockTimes, RecordLock};
 pub(super) use crate::rules::{
     load_maintenance_states, load_state_definitions, on_incident_state_changed_sla,
-    refresh_open_records_for_reminder_rule, stop_or_restart_reminders, ReminderRecordKind,
+    refresh_open_records_for_reminder_rule, stop_or_restart_reminders,
+    try_stop_or_restart_reminders, ReminderRecordKind,
 };
 pub(super) use crate::state::{
-    is_acknowledged_among, is_resolved_among, StateDefinition, StateTimelineRecordKind,
+    is_acknowledged_among, is_resolved_among, DomainError, StateDefinition, StateTimelineRecordKind,
 };
 pub(super) use crate::state_timeline::{StateTimelineEngine, StateTransitionSideEffects};
 pub(super) use async_trait::async_trait;
@@ -38,7 +41,7 @@ pub(super) use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceReco
 pub(super) use ou_db_pg::PgService;
 pub(super) use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
-    ModelHooks, MovedRow, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    ModelHooks, MovedRow, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, StepsLeft, UpdateBy,
 };
 pub(super) use ou_model_hooks::entry_words::{
     alert_link_changed, declared_from_alerts, incident_link_changed, linked_mention, with_number,
@@ -350,14 +353,6 @@ impl ResolveGrading {
 // Incident, Alert, Episode, and Maintenance State Change Follow-Ups (`#14418` F1-F3)
 // ============================================================================
 
-/// Runs all post-lock follow-ups when an `Incident`'s current state changes:
-/// 1. Auto-assigns Incident Commander (primary `IncidentRole`) to the acting user if none set.
-/// 2. Marks open `IncidentSla` records responded and/or resolved.
-/// 3. Releases held monitors (`holdsMonitors`, pause flag, operational status) on resolve.
-/// 4. Stops its reminders, or starts them again.
-///
-/// Its linked alerts follow it once its own move is told of ([`follow_incident`]).
-///
 /// Context for [`run_incident_state_change_follow_ups`].
 pub(crate) struct IncidentStateFollowUp<'a> {
     pub(crate) project_id: Uuid,
@@ -370,6 +365,8 @@ pub(crate) struct IncidentStateFollowUp<'a> {
     /// The monitor whose own check changed the state, when that check decides its status.
     pub(crate) checked_monitor: Option<Uuid>,
     pub(crate) grading: &'a ResolveGrading,
+    /// Where a step that fails is noted.
+    pub(crate) left: &'a StepsLeft,
 }
 
 /// How far along the state is that an incident moved into.
@@ -380,6 +377,14 @@ pub(crate) struct IncidentStage {
     pub(crate) is_resolved: bool,
 }
 
+/// Runs all post-lock follow-ups when an `Incident`'s current state changes:
+/// 1. Auto-assigns Incident Commander (primary `IncidentRole`) to the acting user if none set.
+/// 2. Marks open `IncidentSla` records responded and/or resolved.
+/// 3. Releases held monitors (`holdsMonitors`, pause flag, operational status) on resolve.
+/// 4. Stops its reminders, or starts them again.
+///
+/// Its linked alerts follow it once its own move is told of ([`follow_incident`]). A step that
+/// fails keeps no other from being done.
 pub(crate) async fn run_incident_state_change_follow_ups(
     ctx: HookContext<'_>,
     pool: &PgPool,
@@ -394,11 +399,16 @@ pub(crate) async fn run_incident_state_change_follow_ups(
         changed_by_user_id,
         checked_monitor,
         grading,
+        left,
     } = follow_up;
+    let failed = |what: &str, error: &DomainError| {
+        left.leave_unless_refused(error);
+        tracing::error!(%project_id, %incident_id, %error, "Failed {what} of an incident whose state changed");
+    };
     let states = match load_state_definitions(pool, "IncidentState", project_id).await {
-        Ok(s) => s,
-        Err(err) => {
-            tracing::error!(project_id = %project_id, error = %err, "Failed loading IncidentState list in state follow-up");
+        Ok(states) => states,
+        Err(error) => {
+            failed("to read the states", &error);
             return IncidentStage::default();
         }
     };
@@ -413,67 +423,43 @@ pub(crate) async fn run_incident_state_change_follow_ups(
         .unwrap_or_default();
     if had_before {
         if let Some(user_id) = changed_by_user_id {
-            if let Err(err) = auto_assign_incident_commander(
+            let assigned = auto_assign_incident_commander(
                 ctx,
                 pool,
                 project_id,
                 incident_id,
                 user_id,
                 state_name,
-            )
-            .await
-            {
-                tracing::error!(
-                    project_id = %project_id,
-                    incident_id = %incident_id,
-                    %user_id,
-                    error = %err,
-                    "Failed auto-assigning Incident Commander"
-                );
+            );
+            if let Err(error) = assigned.await {
+                failed("to assign the commander", &error.into());
             }
         }
     }
 
     // 2. Mark open IncidentSla records responded / resolved.
-    if let Err(err) =
-        on_incident_state_changed_sla(pool, project_id, incident_id, new_state_id, starts_at).await
-    {
-        tracing::error!(
-            project_id = %project_id,
-            incident_id = %incident_id,
-            error = %err,
-            "Failed updating IncidentSla on state change"
-        );
+    let sla = on_incident_state_changed_sla(pool, project_id, incident_id, new_state_id, starts_at);
+    if let Err(error) = sla.await {
+        failed("to bring forward the SLA", &error);
     }
 
     // 3. Release monitors held by this incident when transitioning to a resolved state.
     if is_resolved {
-        if let Err(err) = release_monitors_on_incident_resolve(
+        let released = release_monitors_on_incident_resolve(
             ctx.service,
             pool,
             project_id,
             incident_id,
             starts_at,
             checked_monitor,
-        )
-        .await
-        {
-            tracing::error!(
-                project_id = %project_id,
-                incident_id = %incident_id,
-                error = %err,
-                "Failed releasing monitors on incident resolve"
-            );
+        );
+        if let Err(error) = released.await {
+            failed("to release the monitors", &error);
         }
         // Its postmortem is drafted by itself, when the project wants one.
-        if let Err(err) = crate::postmortem_drafts::want_draft(pool, project_id, incident_id).await
-        {
-            tracing::error!(
-                project_id = %project_id,
-                incident_id = %incident_id,
-                error = %err,
-                "Failed to ask for the postmortem draft of a resolved incident"
-            );
+        let wanted = want_draft(pool, project_id, incident_id).await;
+        if let Err(error) = wanted.map_err(pg_err("postmortem drafts")) {
+            failed("to ask for the postmortem draft", &error);
         }
     }
     // OneUptime AI's investigation of it is graded against the root cause people wrote.
@@ -487,7 +473,10 @@ pub(crate) async fn run_incident_state_change_follow_ups(
 
     // 4. Its reminders stop, or start again.
     let record = (project_id, incident_id);
-    stop_or_restart_reminders(pool, ReminderRecordKind::Incident, record).await;
+    let reminders = try_stop_or_restart_reminders(pool, ReminderRecordKind::Incident, record);
+    if let Err(error) = reminders.await {
+        failed("to stop or restart the reminders", &error);
+    }
     IncidentStage {
         is_acknowledged: is_acknowledged_among(&states, &state_str),
         is_resolved,
@@ -540,6 +529,8 @@ pub(crate) async fn is_incident_resolved(
 /// 1. When it is resolved now and was not before, resolves the incidents it was the last
 ///    unresolved alert of, where the project wants that.
 /// 2. Stops its reminders, or starts them again.
+///
+/// A step that fails is `left`, and keeps no other from being done.
 pub(crate) async fn run_alert_state_change_follow_ups(
     ctx: HookContext<'_>,
     pool: &PgPool,
@@ -547,25 +538,23 @@ pub(crate) async fn run_alert_state_change_follow_ups(
     alert_id: Uuid,
     new_state_id: Uuid,
     grading: &ResolveGrading,
+    left: &StepsLeft,
 ) {
+    let failed = |what: &str, error: &DomainError| {
+        left.leave_unless_refused(error);
+        tracing::error!(%project_id, %alert_id, %error, "Failed {what} of an alert whose state changed");
+    };
     let alert_states = match load_state_definitions(pool, "AlertState", project_id).await {
-        Ok(s) => s,
-        Err(err) => {
-            tracing::error!(project_id = %project_id, error = %err, "Failed loading AlertState list in alert follow-up");
-            return;
-        }
+        Ok(states) => states,
+        Err(error) => return failed("to read the states", &error),
     };
 
     let is_resolved = is_resolved_among(&alert_states, &new_state_id.to_string());
     if grading.is_resolving(&alert_states, is_resolved) {
         let alert = (project_id, alert_id);
-        if let Err(err) = resolve_incidents_of(ctx, pool, &alert_states, alert).await {
-            tracing::error!(
-                project_id = %project_id,
-                alert_id = %alert_id,
-                error = %err,
-                "Failed checking auto-resolve of linked incidents for resolved alert"
-            );
+        let resolved = resolve_incidents_of(ctx, pool, &alert_states, alert, left);
+        if let Err(error) = resolved.await {
+            failed("to resolve the incidents", &error.into());
         }
     }
     // OneUptime AI's investigation of it is graded against the root cause people wrote, as an
@@ -578,7 +567,23 @@ pub(crate) async fn run_alert_state_change_follow_ups(
         is_resolved,
     );
 
-    stop_or_restart_reminders(pool, ReminderRecordKind::Alert, (project_id, alert_id)).await;
+    let record = (project_id, alert_id);
+    let reminders = try_stop_or_restart_reminders(pool, ReminderRecordKind::Alert, record);
+    if let Err(error) = reminders.await {
+        failed("to stop or restart the reminders", &error);
+    }
+}
+
+/// An episode's move into a state that it takes its members along into.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EpisodeMove {
+    /// Whether it is an episode of incidents, not of alerts.
+    pub(crate) is_incident: bool,
+    pub(crate) project_id: Uuid,
+    pub(crate) episode_id: Uuid,
+    pub(crate) state_id: Uuid,
+    /// Only the members that joined it up to then, when given.
+    pub(crate) members_up_to: Option<DateTime<Utc>>,
 }
 
 /// A record of an episode: its id, its state, and when the last entry of its timeline begins.
@@ -588,15 +593,21 @@ type EpisodeRecordNow = (Uuid, Uuid, Option<DateTime<Utc>>);
 /// incidents/alerts whose current state order is strictly earlier than the episode's target state:
 /// what moved. OneUptime moves them: their owners are not told of it (`isOwnerNotified`). They
 /// move now, whatever time the episode's change is dated (`IncidentStatesChange`): what a record
-/// went through since then stays before it in its timeline.
+/// went through since then stays before it in its timeline. One that cannot be moved is `left`, and
+/// keeps no other from it.
 pub(crate) async fn cascade_episode_state_to_members(
     ctx: HookContext<'_>,
     pool: &PgPool,
-    is_incident: bool,
-    project_id: Uuid,
-    episode_id: Uuid,
-    target_state_id: Uuid,
+    episode: EpisodeMove,
+    left: &StepsLeft,
 ) -> Taken {
+    let EpisodeMove {
+        is_incident,
+        project_id,
+        episode_id,
+        state_id: target_state_id,
+        members_up_to,
+    } = episode;
     let (
         state_table,
         member_table,
@@ -633,7 +644,8 @@ pub(crate) async fn cascade_episode_state_to_members(
     let states = match load_state_definitions(pool, state_table, project_id).await {
         Ok(s) => s,
         Err(err) => {
-            tracing::error!(project_id = %project_id, error = %err, "Failed loading states for episode cascade");
+            left.leave_unless_refused(&err);
+            tracing::error!(%project_id, %episode_id, error = %err, "Failed loading states for episode cascade");
             return Taken::default();
         }
     };
@@ -655,15 +667,18 @@ pub(crate) async fn cascade_episode_state_to_members(
              ON r."_id" = m."{rec_col}" AND r."deletedAt" IS NULL
            WHERE m."{ep_col}" = $1
              AND m."projectId" = $2
-             AND m."deletedAt" IS NULL"#
+             AND m."deletedAt" IS NULL
+             AND ($3::timestamptz IS NULL OR m."createdAt" <= $3)"#
     )))
     .bind(episode_id)
     .bind(project_id)
+    .bind(members_up_to)
     .fetch_all(pool)
     .await
     {
         Ok(rows) => rows,
         Err(err) => {
+            left.leave();
             tracing::error!(
                 episode_id = %episode_id,
                 error = %err,
@@ -716,6 +731,7 @@ pub(crate) async fn cascade_episode_state_to_members(
                 row.insert("subscriberNotificationStatus".to_string(), json!("Skipped"));
             }
             if let Err(err) = ctx.service.create(tl_tbl, row, &root, Vec::new()).await {
+                left.leave_unless_refused(&err);
                 tracing::error!(
                     episode_id = %episode_id,
                     record_id = %rec_id,

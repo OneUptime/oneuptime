@@ -189,41 +189,7 @@ pub async fn start_sla_for_incident(
     };
 
     let states = load_state_definitions(pool, "IncidentState", project_id).await?;
-    let tl_rows_raw: Vec<(Uuid, Uuid, Option<DateTime<Utc>>)> = sqlx::query_as(
-        r#"SELECT "_id", "incidentStateId", "startsAt"
-           FROM "IncidentStateTimeline"
-           WHERE "incidentId" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-           ORDER BY "startsAt" ASC NULLS LAST, "createdAt" ASC"#,
-    )
-    .bind(incident_id)
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| pg_failed("IncidentStateTimeline.sla", e))?;
-
-    let tl_rows: Vec<StateTimelineRow> = tl_rows_raw
-        .into_iter()
-        .filter_map(|(id, st_id, starts_at)| {
-            let st_str = st_id.to_string();
-            let is_created = states
-                .iter()
-                .any(|s| s.id.eq_ignore_ascii_case(&st_str) && s.is_created_state);
-            Some(StateTimelineRow {
-                id: id.to_string(),
-                project_id: project_id.to_string(),
-                record_kind: StateTimelineRecordKind::Incident,
-                record_id: incident_id.to_string(),
-                state_id: st_str,
-                state_name: String::new(),
-                is_created_state: is_created,
-                is_resolved_state: false,
-                starts_at: starts_at?,
-                ends_at: None,
-                deleted_at: None,
-            })
-        })
-        .collect();
-
+    let tl_rows = read_timeline_of(pool, project_id, incident_id, &states).await?;
     let now = Utc::now();
     let start = IncidentSlaEngine::compute_start(
         declared_at,
@@ -236,6 +202,46 @@ pub async fn start_sla_for_incident(
     );
 
     create_sla(service, project_id, incident_id, &rule, start).await
+}
+
+/// An incident's state timeline, as its SLA reads it.
+async fn read_timeline_of(
+    pool: &PgPool,
+    project_id: Uuid,
+    incident_id: Uuid,
+    states: &[StateDefinition],
+) -> Result<Vec<StateTimelineRow>, DomainError> {
+    let lines: Vec<(Uuid, Uuid, Option<DateTime<Utc>>)> = sqlx::query_as(
+        r#"SELECT "_id", "incidentStateId", "startsAt"
+           FROM "IncidentStateTimeline"
+           WHERE "incidentId" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+           ORDER BY "startsAt" ASC NULLS LAST, "createdAt" ASC"#,
+    )
+    .bind(incident_id)
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| pg_failed("IncidentStateTimeline.sla", e))?;
+    let lines = lines.into_iter().filter_map(|(id, state_id, starts_at)| {
+        let state_id = state_id.to_string();
+        let is_created_state = states
+            .iter()
+            .any(|state| state.id.eq_ignore_ascii_case(&state_id) && state.is_created_state);
+        Some(StateTimelineRow {
+            id: id.to_string(),
+            project_id: project_id.to_string(),
+            record_kind: StateTimelineRecordKind::Incident,
+            record_id: incident_id.to_string(),
+            state_id,
+            state_name: String::new(),
+            is_created_state,
+            is_resolved_state: false,
+            starts_at: starts_at?,
+            ends_at: None,
+            deleted_at: None,
+        })
+    });
+    Ok(lines.collect())
 }
 
 /// Starts a new SLA of an incident that is open again since `at`, as the row that resolved it was
@@ -326,6 +332,9 @@ async fn create_sla(
 /// - sets `respondedAt` when it is acknowledged for the first time (`is_acknowledged_among`);
 /// - sets `resolvedAt` and final `status` (`Met` / `Response Breached` / `Resolution Breached`)
 ///   when entering a resolved state (judged by state `order`).
+///
+/// Both are when the incident's timeline says, which may be of an earlier change that could not
+/// write them, and `starts_at` where it says nothing.
 pub async fn on_incident_state_changed_sla(
     pool: &PgPool,
     project_id: Uuid,
@@ -355,6 +364,12 @@ pub async fn on_incident_state_changed_sla(
     .fetch_all(pool)
     .await
     .map_err(|e| pg_failed("IncidentSla.open_for_state_change", e))?;
+    if sla_rows.is_empty() {
+        return Ok(());
+    }
+    let timeline = read_timeline_of(pool, project_id, incident_id, &states).await?;
+    let was_responded_at = IncidentSlaEngine::get_responded_at(&timeline, &states);
+    let was_resolved_at = IncidentSlaEngine::get_resolved_at(&timeline, &states);
 
     for row in sla_rows {
         let sla_id: Uuid = row
@@ -397,9 +412,10 @@ pub async fn on_incident_state_changed_sla(
             deleted_at: None,
         };
 
-        let mut changed = IncidentSlaEngine::mark_responded(&mut rec, starts_at);
+        let mut changed =
+            IncidentSlaEngine::mark_responded(&mut rec, was_responded_at.unwrap_or(starts_at));
         if is_resolved {
-            IncidentSlaEngine::mark_resolved(&mut rec, starts_at);
+            IncidentSlaEngine::mark_resolved(&mut rec, was_resolved_at.unwrap_or(starts_at));
             changed = true;
         }
         if !changed {
@@ -846,8 +862,7 @@ pub(crate) async fn stop_or_restart_reminders(
     kind: ReminderRecordKind,
     record: (Uuid, Uuid),
 ) {
-    let written = write_next_reminder(pool, kind, record, Utc::now(), ReminderCause::State);
-    if let Err(err) = written.await {
+    if let Err(err) = try_stop_or_restart_reminders(pool, kind, record).await {
         tracing::error!(
             project_id = %record.0,
             record_id = %record.1,
@@ -856,6 +871,16 @@ pub(crate) async fn stop_or_restart_reminders(
             "Failed to stop or restart the reminders of a record whose state changed"
         );
     }
+}
+
+/// As [`stop_or_restart_reminders`], for whoever tries again what fails.
+pub(crate) async fn try_stop_or_restart_reminders(
+    pool: &PgPool,
+    kind: ReminderRecordKind,
+    record: (Uuid, Uuid),
+) -> Result<(), DomainError> {
+    write_next_reminder(pool, kind, record, Utc::now(), ReminderCause::State).await?;
+    Ok(())
 }
 
 /// Has the next reminder of a maintenance event follow its start, which was `before`: where its

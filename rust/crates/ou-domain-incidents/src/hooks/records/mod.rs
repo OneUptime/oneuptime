@@ -39,11 +39,12 @@ use super::incident_templates::{
     readable_status_pages, status_pages_of_readable_templates, unreadable_status_pages_message,
 };
 use super::lifecycle::{self, TimelineStateLock};
-use super::moved_together::{self, TakenAlongBy};
+use super::moved_together::{self, LeadingIncident, TakenAlongBy};
 use super::public_notes::is_told_by_its_note;
 use super::state_on_update::{
     StateWrittenByUpdate, ALERT_EPISODE_STATE, ALERT_STATE, INCIDENT_EPISODE_STATE, INCIDENT_STATE,
 };
+use super::state_steps::{is_a_step_left, FollowersNotice, StateSteps};
 use super::{
     columns, find_rows, id_of, in_the_background, invalidate_maintenance_suppression_projects,
     is_project_member, is_set, is_uuid, millis_text, moment_of, now_text, object, project_of,
@@ -64,7 +65,7 @@ use crate::policy_runs::execute_pending::PendingRecordKind;
 use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::record_on_call::created_handled::tell_that_no_one_was_paged;
 use crate::record_on_call::{
-    leave_paging_to_episode, on_record_state_changed, schedule_on_call_policies_for_new_record,
+    leave_paging_to_episode, schedule_on_call_policies_for_new_record,
     schedule_on_call_policies_for_record, schedule_on_call_policies_of_reopened_episode,
     tell_on_call_rules, NewAlert, RecordStateChange, ScheduledRecordPolicies,
 };
@@ -72,9 +73,9 @@ use crate::record_on_call::{on_record_state_taken_back, StateTakenBack};
 use crate::record_on_call::{Changed, RecordChange};
 use crate::rules::{
     apply_label_rules, apply_owner_rules, apply_runbook_rules, evaluate_alert_incident_rules,
-    load_state_definitions, on_incident_state_changed_sla, recalculate_sla_for_incident,
-    refresh_reminder_schedule, start_sla_for_incident, start_sla_if_reopened,
-    stop_or_restart_reminders, AlertIncidentRuleResult, ReminderRecordKind, RuleRecordKind,
+    load_state_definitions, on_incident_state_changed_sla, refresh_reminder_schedule,
+    start_sla_for_incident, start_sla_if_reopened, stop_or_restart_reminders,
+    AlertIncidentRuleResult, ReminderRecordKind, RuleRecordKind,
 };
 use crate::state::{
     is_acknowledged_among, is_resolved_among, EpisodeKind, StateDefinition, StateTimelineRecordKind,
@@ -956,24 +957,27 @@ fn writes_rule_input(data: &PgRow, severity_keys: &[&str]) -> bool {
 }
 
 /// Queues with an update of `rows` the job that pages for the change of each, should this server
-/// not get to it. `changed` says what of a row the data written changes for who is paged.
+/// not get to it. `changed` says what of a row the data written changes for who is paged or
+/// reminded; none when it changes nothing for them.
 fn queue_pages_with_update(
     update_by: &mut UpdateBy,
     kind: TriggeredRecordKind,
     rows: &[PgRow],
-    changed: impl Fn(&PgRow, &PgRow) -> Changed,
+    changed: impl Fn(&PgRow, &PgRow) -> Option<Changed>,
 ) {
     for row in rows {
         let project_id = Uuid::parse_str(&id_of(row, "projectId"));
         let record_id = Uuid::parse_str(&id_of(row, "_id"));
-        let (Ok(project_id), Ok(record_id)) = (project_id, record_id) else {
+        let (Ok(project_id), Ok(record_id), Some(changed)) =
+            (project_id, record_id, changed(&update_by.data, row))
+        else {
             continue;
         };
         let change = RecordChange {
             kind,
             project_id,
             record_id,
-            changed: changed(&update_by.data, row),
+            changed,
         };
         let job = change.job(Uuid::new_v4());
         update_by.jobs.insert(record_id, job);

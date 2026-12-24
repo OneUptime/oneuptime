@@ -5,6 +5,7 @@
 //! opened for it, of it alone; a channel that hears of several of them, of all in one message that
 //! links to what took them along - and not where that was posted, which says how many moved.
 
+use super::state_steps::StateSteps;
 use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceMessage, WorkspaceMessageOfMany, WorkspaceMessagesOfMany,
     WorkspaceRecord, WorkspaceUpdateKind,
@@ -40,7 +41,16 @@ pub(super) struct Taken {
     /// The records that moved, whose channels are still to be told ([`tell`]).
     pub(super) moved: Vec<MovedRecord>,
     /// The incidents among them whose linked alerts are still to follow.
-    pub(super) incidents: Vec<TakenAlongBy>,
+    pub(super) incidents: Vec<LeadingIncident>,
+}
+
+/// An incident in a state that its linked alerts follow it into.
+#[derive(Debug)]
+pub(super) struct LeadingIncident {
+    /// The incident, as the alerts are taken along by it.
+    pub(super) incident: TakenAlongBy,
+    /// What its own move sets off, which ends with its alerts.
+    pub(super) steps: StateSteps,
 }
 
 /// The records moving along in a task.
@@ -88,7 +98,7 @@ pub(super) fn is_along(change: &StateChange<'_>) -> bool {
 
 /// Keeps an incident that moves along with its episode, whose linked alerts follow with those of
 /// the others. Gives back one that moves on its own.
-pub(super) fn keep_incident(incident: TakenAlongBy) -> Option<TakenAlongBy> {
+pub(super) fn keep_incident(incident: LeadingIncident) -> Option<LeadingIncident> {
     let along = ALONG.try_with(|along| {
         let is_kept = along.kinds.contains(&WorkspaceEventType::Incident);
         is_kept.then(|| Arc::clone(&along.taken))
@@ -324,7 +334,7 @@ async fn telling(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_db_pg::InteractionProps;
+    use ou_db_pg::{CreateBy, InteractionProps, OnCreate, PgRow};
     use ou_model_hooks::entry_words::StateStage;
 
     fn change<'a>(
@@ -394,9 +404,13 @@ mod tests {
 
     #[tokio::test]
     async fn the_alerts_of_an_incident_follow_with_those_of_its_episode_s_others() {
-        let incident = || TakenAlongBy {
-            record: WorkspaceRecord::new("p", WorkspaceEventType::Incident, "i"),
-            posted_as: None,
+        let line = OnCreate::new(CreateBy::new(PgRow::new(), InteractionProps::root()));
+        let incident = || LeadingIncident {
+            incident: TakenAlongBy {
+                record: WorkspaceRecord::new("p", WorkspaceEventType::Incident, "i"),
+                posted_as: None,
+            },
+            steps: StateSteps::begin(None, "IncidentStateTimeline", &line, &PgRow::new(), true).0,
         };
         let (is_on_its_own, taken) =
             take_along(INCIDENTS, async { keep_incident(incident()).is_some() }).await;
