@@ -23,7 +23,7 @@ use crate::marketplace_clients::{
     HttpMarketplacePurchaseResolver, OidcJwtVerifier, AZURE_MARKETPLACE_API_RESOURCE_ID,
     GOOGLE_OIDC_ISSUERS, GOOGLE_OIDC_JWKS_URL,
 };
-use crate::pg_billing::{subscription_plans_from_env, PgBillingStore};
+use crate::pg_billing::subscription_plans_from_env;
 use crate::server::{is_billing_enabled, stripe_client};
 use axum::body::Bytes;
 use axum::extract::{Query, State};
@@ -39,11 +39,11 @@ use ou_billing::{SubscriptionPlan, SubscriptionPlans};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
+use ou_domain_core::projects_served_again::{read_served, resume};
 use ou_security::ClientIpResolver;
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::PgPool;
-use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -1010,19 +1010,18 @@ async fn complete_purchase(
             )
         }
     })?;
-    let billing = PgBillingStore::new(state.store.pool().clone());
+    let pool = state.store.pool();
     let (target, served_before) = match &choice {
-        Choice::Existing(project_id) => {
-            let served = billing.read_served_projects(&[*project_id]).await;
-            let served = served.map_err(|failure| caller.failed(failure))?;
-            (LinkTarget::Existing(*project_id), served)
-        }
+        Choice::Existing(project_id) => (
+            LinkTarget::Existing(*project_id),
+            read_served(pool, &[*project_id]).await,
+        ),
         Choice::New { name, plan } => (
             LinkTarget::New {
                 name: name.trim(),
                 plan,
             },
-            HashSet::new(),
+            None,
         ),
     };
     let link = PurchaseLink {
@@ -1039,23 +1038,16 @@ async fn complete_purchase(
         .await
         .map_err(|err| err.into_response(caller))?;
     let project_id = linked.project_id;
+    let notices = state.store.notices();
+    notices.subscription_changed(pool, project_id, &[]).await;
     if let Choice::New { .. } = choice {
         // As for anyone who joins a project; one who has none is told by default.
-        let pool = state.store.pool();
         let _ = seed_default_notification_settings_for_user(pool, project_id, user_id).await;
-    } else {
-        // A project the move serves again has its probe work made due now (#12697).
-        let resumed = billing
-            .resume_served_projects(&[project_id], &served_before, Utc::now())
-            .await;
-        resumed.map_err(|failure| caller.failed(failure))?;
     }
+    // A project the move serves again has its probe work made due now (#12697).
+    let cache = notices.cache.as_deref();
+    resume(pool, cache, &[project_id], served_before.as_ref()).await;
     end_card_subscriptions(state.stripe.as_deref(), &linked.card_subscriptions).await;
-    state
-        .store
-        .notices()
-        .subscription_changed(state.store.pool(), project_id, &[])
-        .await;
     Ok(project_id)
 }
 

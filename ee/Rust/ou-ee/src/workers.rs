@@ -95,7 +95,7 @@ pub struct EnterpriseJobContext {
     pub semaphore: Arc<Semaphore>,
     /// Optional transactional billing mailer (`ProjectSubscriptionOverdue.hbs`).
     pub billing_mailer: Option<Arc<dyn BillingMailer>>,
-    /// Who hears that a purchase, and with it its project's subscription, changed.
+    /// Who hears that a project's subscription changed.
     pub notices: SubscriptionNotices,
     /// Base dashboard URL for overdue email links.
     pub dashboard_url: String,
@@ -245,7 +245,7 @@ impl EnterpriseJobContext {
         self
     }
 
-    /// The same, telling `notices` of every purchase that changes a project's subscription.
+    /// The same, telling `notices` of every change of a project's subscription.
     #[must_use]
     pub fn telling(mut self, notices: SubscriptionNotices) -> Self {
         self.notices = notices;
@@ -638,7 +638,9 @@ impl EnterpriseJobExecutor {
         now: DateTime<Utc>,
     ) -> Result<JobExecutionResult, HandlerError> {
         let billing_store = Arc::new(
-            PgBillingStore::new(self.ctx.pool.clone()).with_clickhouse(self.ctx.clickhouse.clone()),
+            PgBillingStore::new(self.ctx.pool.clone())
+                .with_clickhouse(self.ctx.clickhouse.clone())
+                .telling(self.ctx.notices.clone()),
         );
         let billing_settings = billing_settings_from_env(&self.ctx.env);
         let billing_service =

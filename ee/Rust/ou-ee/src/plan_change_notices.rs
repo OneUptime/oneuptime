@@ -13,6 +13,7 @@
 
 use crate::pg_billing::BillingMailer;
 use chrono::{DateTime, Utc};
+use ou_base_api::AuthResolver;
 use ou_billing::SubscriptionPlans;
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
@@ -20,6 +21,7 @@ use ou_db_pg::{PgService, PgServiceConfig, PlanType, SqlxPgExecutor};
 use ou_domain_core::billing_projects::PlanChanged;
 use ou_notifications::slack::SlackClient;
 use ou_telemetry::forget_billing_answer;
+use parking_lot::RwLock;
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -287,15 +289,38 @@ fn plan_type_of(plans: &SubscriptionPlans, plan_id: Option<&str>) -> Option<Plan
         .and_then(PlanType::parse)
 }
 
-/// Who hears that a project's subscription is another, or has another status: every server, which
-/// works out again whether the project may use what is billed by usage, and the people who run
-/// this one, in Slack. By default nobody. None of it ever fails or holds up the change.
+/// Who hears that a project's subscription is another, or has another status: this server, which
+/// goes by it from the project's next request on, every server, which works out again whether the
+/// project may use what is billed by usage, and the people who run this one, in Slack. By default
+/// nobody. None of it ever fails or holds up the change.
 #[derive(Clone, Default)]
 pub struct SubscriptionNotices {
-    /// The cache every server's pay-as-you-go answer is shared in.
+    /// The cache every server's pay-as-you-go answer is shared in, and what each probe is told
+    /// of its work.
     pub cache: Option<Arc<dyn CacheBackend>>,
     /// The operator's Slack channel for subscription changes.
     pub operator_slack: Option<OperatorSlack>,
+    /// The plans and statuses this server remembers.
+    pub plans: RememberedPlans,
+}
+
+/// The plan and status this server remembers of each project, for a minute: its access checks'
+/// own memory, once it answers requests. Every clone is the same one.
+#[derive(Clone, Default)]
+pub struct RememberedPlans(Arc<RwLock<Option<Arc<dyn AuthResolver>>>>);
+
+impl RememberedPlans {
+    /// They are the ones `auth` remembers, from now on.
+    pub fn kept_by(&self, auth: Arc<dyn AuthResolver>) {
+        *self.0.write() = Some(auth);
+    }
+
+    async fn forget(&self, project_id: Uuid) {
+        let auth = self.0.read().clone();
+        if let Some(auth) = auth {
+            auth.forget_current_plan(&project_id.to_string()).await;
+        }
+    }
 }
 
 /// A Slack channel of the operator's, and what posts to it.
@@ -332,18 +357,26 @@ impl SubscriptionNotices {
                 webhook,
                 client: SlackClient::default(),
             }),
+            plans: RememberedPlans::default(),
         }
     }
 
-    /// The project's subscription is written: the pay-as-you-go answer from before is forgotten,
-    /// and the operator hears of the change, and of `not_cancelled`, the subscriptions it
-    /// replaced and could not cancel.
+    /// The project's plan, or the status of its subscription, is written: this server reads them
+    /// again for the project's next request (`forgetCurrentPlan`). Others do within a minute.
+    pub async fn forget_plan(&self, project_id: Uuid) {
+        self.plans.forget(project_id).await;
+    }
+
+    /// The project's subscription is written: the plan and the pay-as-you-go answer from before
+    /// are forgotten, and the operator hears of the change, and of `not_cancelled`, the
+    /// subscriptions it replaced and could not cancel.
     pub async fn subscription_changed(
         &self,
         pool: &PgPool,
         project_id: Uuid,
         not_cancelled: &[String],
     ) {
+        self.forget_plan(project_id).await;
         forget_billing_answer(self.cache.as_deref(), &project_id.to_string()).await;
         self.alert_on_subscriptions_pending_cancellation(project_id, not_cancelled);
         self.send_plan_changed_to_slack(pool, project_id).await;
