@@ -1,8 +1,9 @@
-//! Links between devices, discovered devices and auto-import rules, written through the generic
-//! CRUD API with the server's hooks.
+//! Links between devices, discovered devices, discovery scans and auto-import rules, written
+//! through the generic CRUD API with the server's hooks.
 
-use crate::api::{id_of, message_of, Api, Res};
+use crate::api::{id_of, message_of, ok, Api, Res};
 use axum::http::StatusCode;
+use ou_domain_core::network_parity::register_network_hooks;
 use ou_domain_core::network_rules::register_network_rule_hooks;
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
@@ -264,5 +265,97 @@ async fn an_auto_import_rule_needs_a_condition_an_interval_and_a_template_that_f
         message_of(&body),
         "At least one of Host IP Is In, System Name Pattern, System Description Pattern, or System Object ID Pattern is required."
     );
+    Ok(())
+}
+
+/// A save that has a scan repeat names an interval of at least 15 minutes, whether it makes the
+/// scan, turns its repetition on or changes the interval. A scan with less from before that goes on
+/// every 15 minutes, and the rest of it can be changed.
+#[tokio::test]
+async fn a_recurring_scan_is_saved_with_an_interval_of_at_least_15_minutes() -> TestResult {
+    let api = or_skip!(Api::start(register_network_hooks).await?);
+    let path = "network-device-discovery-scan";
+    let probe = api.own_probe().await?;
+    let scan = |is_recurring: bool, minutes: Value| {
+        json!({
+            "cidr": "10.0.0.0/24", "probeId": probe,
+            "isRecurring": is_recurring, "rescanIntervalInMinutes": minutes,
+        })
+    };
+    let refusal = "A recurring scan needs a Rescan Interval of at least 15 minutes.";
+    let too_short = [
+        json!(null),
+        json!(""),
+        json!(0),
+        json!(-5),
+        json!(14),
+        json!("5"),
+    ];
+    let refused = too_short
+        .clone()
+        .map(|minutes| (scan(true, minutes), refusal));
+    api.refuses_creates(path, &refused).await?;
+    let unnamed = json!({ "cidr": "10.0.0.0/24", "probeId": probe, "isRecurring": true });
+    api.refuses_creates(path, &[(unnamed, refusal)]).await?;
+
+    // What a scan that runs once has as its interval counts from when it repeats.
+    let id = id_of(&ok(api.create(path, scan(false, json!(5))).await?));
+    let turned_on = json!({ "isRecurring": true });
+    api.refuses_updates(path, &id, &[(turned_on, refusal)])
+        .await?;
+    let every_15 = json!({ "isRecurring": true, "rescanIntervalInMinutes": "15" });
+    ok(api.update(path, &id, every_15).await?);
+    let refused = too_short.map(|minutes| (json!({ "rescanIntervalInMinutes": minutes }), refusal));
+    api.refuses_updates(path, &id, &refused).await?;
+
+    // One that was saved with less, by a save of its whole form with another name.
+    sqlx::query(
+        r#"UPDATE "NetworkDeviceDiscoveryScan"
+           SET "rescanIntervalInMinutes" = 5, "status" = 'Completed', "completedAt" = '2026-12-25T08:00:00Z'"#,
+    )
+    .execute(&api.pool)
+    .await?;
+    let mut form = scan(true, json!(5));
+    form["name"] = json!("Stores");
+    ok(api.update(path, &id, form).await?);
+    let saved = sqlx::query(
+        r#"SELECT "name", "rescanIntervalInMinutes",
+                  ("nextScanAt" = "completedAt" + INTERVAL '15 minutes') AS "isNextIn15"
+           FROM "NetworkDeviceDiscoveryScan""#,
+    )
+    .fetch_one(&api.pool)
+    .await?;
+    assert_eq!(saved.try_get::<String, _>("name")?, "Stores");
+    assert_eq!(saved.try_get::<i32, _>("rescanIntervalInMinutes")?, 5);
+    assert_eq!(saved.try_get::<Option<bool>, _>("isNextIn15")?, Some(true));
+    Ok(())
+}
+
+/// A device's own polling interval is a minute at least, on a create and on an edit. One that was
+/// saved with less goes on as it did, and the rest of it can be changed.
+#[tokio::test]
+async fn a_device_is_saved_with_a_polling_interval_of_at_least_a_minute() -> TestResult {
+    let api = or_skip!(Api::start(register_network_hooks).await?);
+    let path = "network-device";
+    let device = |minutes: Value| json!({ "name": "core", "hostname": "core.lan", "pollingIntervalInMinutes": minutes });
+    let refusal = "Polling Interval must be at least 1 minute.";
+    let refused = [json!(0), json!(-5), json!("0")].map(|minutes| (device(minutes), refusal));
+    api.refuses_creates(path, &refused).await?;
+    let id = id_of(&ok(api.create(path, device(json!(1))).await?));
+    api.refuses_updates(path, &id, &refused).await?;
+    for minutes in [json!("3"), json!(null)] {
+        ok(api.update(path, &id, device(minutes)).await?);
+    }
+
+    sqlx::query(r#"UPDATE "NetworkDevice" SET "pollingIntervalInMinutes" = 0"#)
+        .execute(&api.pool)
+        .await?;
+    let mut form = device(json!(0));
+    form["name"] = json!("edge");
+    ok(api.update(path, &id, form).await?);
+    let name: String = sqlx::query_scalar(r#"SELECT "name" FROM "NetworkDevice""#)
+        .fetch_one(&api.pool)
+        .await?;
+    assert_eq!(name, "edge");
     Ok(())
 }

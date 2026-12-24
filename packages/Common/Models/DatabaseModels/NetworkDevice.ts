@@ -2011,7 +2011,7 @@ export default class NetworkDevice extends BaseModel {
     type: TableColumnType.Number,
     title: "Polling Interval (Minutes)",
     description:
-      "How often, in minutes, the assigned probe polls this device via SNMP",
+      "How often, in minutes, the assigned probe polls this device: at least 1. Empty: every 5 minutes.",
     example: "5",
   })
   public pollingIntervalInMinutes?: number = undefined;
