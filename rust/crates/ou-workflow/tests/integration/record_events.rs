@@ -14,7 +14,7 @@ use ou_config::EnvSource;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
     find_table, DbError, InteractionProps, ListChange, ListChanges, PgRow, PgService,
-    PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, WorkflowTriggerEmitter,
+    PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, WorkflowChange, WorkflowTriggerEmitter,
     WorkflowTriggerEvent,
 };
 use ou_testkit::TestPgDatabase;
@@ -39,6 +39,8 @@ use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
+
+mod changes;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
@@ -875,9 +877,11 @@ async fn a_public_note_starts_its_workflows_once_it_is_published() -> TestResult
 
         update(json!({ "isPublished": true })).await?;
         assert_eq!(since().await?, ["update"], "{record}: it is published");
-        app.service
-            .start_workflows_of_create(table, notes[0], Some(project.clone()))
-            .await;
+        let new = (app.service)
+            .awaited_create(table, notes[0], Some(project.clone()))
+            .await
+            .ok_or("its workflows wait for it")?;
+        app.service.start_awaited_workflows(&new).await;
         assert_eq!(
             since().await?,
             ["create", "create-or-update: created"],
@@ -1312,12 +1316,12 @@ async fn a_new_records_workflows_start_once_however_often_it_is_told_of() -> Tes
     let label = create_label(&app, &project, "Production").await?;
     let started = run_logs(pool, &project).await?;
     assert_eq!(started.len(), 2, "{started:?}");
-    let event = created("Label", Uuid::parse_str(&label)?, &project);
-    app.emitter.emit_create(event).await?;
+    let new = WorkflowChange::new(created("Label", Uuid::parse_str(&label)?, &project));
+    app.emitter.emit_change(&new).await?;
     assert_eq!(run_logs(pool, &project).await?, started);
 
-    let other = created("Label", Uuid::new_v4(), &project);
-    let told = || app.emitter.emit_create(other.clone());
+    let other = WorkflowChange::new(created("Label", Uuid::new_v4(), &project));
+    let told = || app.emitter.emit_change(&other);
     let (a, b, c, d) = tokio::join!(told(), told(), told(), told());
     for told in [a, b, c, d] {
         told?;
@@ -1333,10 +1337,7 @@ async fn a_new_records_workflows_start_once_however_often_it_is_told_of() -> Tes
             .filter(|run| run.workflow_id == *workflow)
             .filter_map(|run| run.trigger_values.as_ref()?["data"]["_id"].as_str())
             .collect();
-        assert_eq!(
-            records,
-            BTreeSet::from([label.as_str(), other.record_id.as_str()])
-        );
+        assert_eq!(records, BTreeSet::from([label.as_str(), other.id.as_str()]));
     }
     Ok(())
 }
@@ -1352,10 +1353,10 @@ async fn a_new_records_workflows_that_do_not_start_for_now_start_later() -> Test
     let pool = &app.pool;
     let project = seed_project(pool, None, None, false).await?;
     let workflow = seed_workflow(pool, &project, "label-on-create", None, ON).await?;
-    let event = created("Label", Uuid::new_v4(), &project);
+    let new = WorkflowChange::new(created("Label", Uuid::new_v4(), &project));
     for table in ["Workflow", "ou_jobs"] {
         rename_table(pool, table, "away").await?;
-        let told = app.emitter.emit_create(event.clone()).await;
+        let told = app.emitter.emit_change(&new).await;
         rename_table(pool, "away", table).await?;
         assert!(
             matches!(told, Err(DbError::Database(_))),
@@ -1364,10 +1365,10 @@ async fn a_new_records_workflows_that_do_not_start_for_now_start_later() -> Test
         assert!(jobs(pool).await?.is_empty(), "{table}");
     }
     let waiting = run_logs(pool, &project).await?;
-    app.emitter.emit_create(event.clone()).await?;
+    app.emitter.emit_change(&new).await?;
     assert_eq!(run_logs(pool, &project).await?, waiting);
     let run = run_of(&waiting, &workflow)?;
-    let values = json!({ "data": { "_id": event.record_id } });
+    let values = json!({ "data": { "_id": new.event.record_id } });
     assert_scheduled(run, &values)?;
     let queued = jobs(pool).await?;
     assert_eq!(queued.len(), 1, "{queued:?}");
@@ -1375,8 +1376,8 @@ async fn a_new_records_workflows_that_do_not_start_for_now_start_later() -> Test
 
     let blocked = seed_project(pool, None, None, true).await?;
     seed_workflow(pool, &blocked, "label-on-create", None, ON).await?;
-    let event = created("Label", Uuid::new_v4(), &blocked);
-    app.emitter.emit_create(event).await?;
+    let new = WorkflowChange::new(created("Label", Uuid::new_v4(), &blocked));
+    app.emitter.emit_change(&new).await?;
     assert!(run_logs(pool, &blocked).await?.is_empty());
     Ok(())
 }

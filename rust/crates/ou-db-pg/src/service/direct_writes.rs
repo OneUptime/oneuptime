@@ -2,6 +2,8 @@
 //! record, the pages open on it, and what listens to the writes of its table
 //! ([`crate::written_rows`]).
 //!
+//! An update of one row that [`make_update`] makes is told of as it is made, together with the row.
+//!
 //! [`PgService`] tells them of each write made through it. OneUptime also writes rows around it:
 //! together with other rows in one transaction, on a condition the row has to meet, or in a crate
 //! that holds only a pool. Node makes most of these writes through its database service, where
@@ -15,12 +17,20 @@
 //! [`PgService::write_columns`]. Bookkeeping that nobody is to hear of has only what is worked out
 //! from it follow: [`PgService::follow_bookkeeping`].
 
+use super::executor::queue_awaited;
 use super::*;
 use crate::heap_future::boxed;
 use crate::hooks::HookContext;
 use crate::metadata::find_table;
+use crate::query_timeout::{CancelOnTimeoutPool, PgConnFuture};
 use parking_lot::RwLock;
+use sqlx::PgConnection;
 use std::collections::BTreeSet;
+use std::time::Duration;
+
+/// How long it is waited, each time, before what a write left in a row is read again when it
+/// could not be.
+const READ_AGAIN_AFTER: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(2)];
 
 /// The server's own service, for the writers that hold only a pool.
 static SERVER_SERVICE: RwLock<Option<Arc<PgService>>> = RwLock::new(None);
@@ -62,6 +72,86 @@ pub async fn announce_delete(table_name: &str, ids: &[Uuid], project_id: Uuid) {
     if let Some(service) = server_service() {
         boxed(|| service.announce_delete(table_name, ids, project_id)).await;
     }
+}
+
+/// An update of one row that OneUptime makes with a statement of its own ([`make_update`]).
+#[derive(Debug, Clone, Copy)]
+pub struct OwnUpdate<'a> {
+    /// The table of the row.
+    pub table_name: &'a str,
+    /// The row.
+    pub id: Uuid,
+    /// The project of the row, where the writer knows it.
+    pub project_id: Option<Uuid>,
+    /// The columns it changes, where it changes the row at all.
+    pub columns: &'a [&'a str],
+    /// Whether it is bookkeeping, such as a reminder moved on: only the workflows that watch one
+    /// of the columns hear of it (Node's `HEARD_ONLY_WHERE_WATCHED_KEY`), and nobody else.
+    pub is_bookkeeping: bool,
+}
+
+/// Makes `update` with `write`, which answers whether it changed the row, and tells of it through
+/// `service`, or through the server's own where the writer holds only a pool: as
+/// [`PgService::announce_update`] does, but for what workflows wait for, which goes with the row.
+/// Returns whether the row was changed.
+///
+/// # Errors
+///
+/// When the row, or what goes with it, could not be written: then neither is.
+pub async fn make_update<F>(
+    service: Option<&PgService>,
+    pool: &PgPool,
+    update: OwnUpdate<'_>,
+    write: F,
+) -> Result<bool, sqlx::Error>
+where
+    F: for<'c> FnOnce(&'c mut PgConnection) -> PgConnFuture<'c, bool> + Send,
+{
+    let servers = server_service();
+    let pool = CancelOnTimeoutPool::from_process_default(pool.clone());
+    let told = service.or(servers.as_deref());
+    let Some((service, table)) = told.zip(announced_table(update.table_name)) else {
+        return pool.execute_with(write).await;
+    };
+    let tenant_id = match update.project_id {
+        Some(project_id) => Some(project_id.to_string()),
+        None => {
+            let now = service.columns_now(table, update.id, &[]).await;
+            now.and_then(|(_, tenant_id)| tenant_id)
+        }
+    };
+    let project = tenant_id.clone();
+    let awaited = service.awaited_own_update(table, update, project).await;
+    let is_changed = match &awaited {
+        None => pool.execute_with(write).await?,
+        Some(awaited) => {
+            let mut tx = pool.begin().await?;
+            let is_changed = tx.run(write).await?;
+            if is_changed {
+                // It says itself which columns it changes: each of them is told.
+                let queued = queue_awaited(&mut tx, table, awaited, &PgRow::new()).await;
+                queued.map_err(|error| sqlx::Error::AnyDriverError(Box::new(error)))?;
+            }
+            tx.commit().await?;
+            is_changed
+        }
+    };
+    if !is_changed {
+        return Ok(false);
+    }
+    if !update.is_bookkeeping {
+        let projects = Vec::from_iter(tenant_id.clone());
+        let columns = update.columns.to_vec();
+        boxed(|| service.tell_of_written_rows(table, &projects, columns)).await;
+    }
+    if let Some(change) = awaited.and_then(|awaited| awaited.take()) {
+        boxed(|| service.start_awaited_workflows(&change)).await;
+    }
+    if table.workflow_update && !update.is_bookkeeping {
+        let (op, record_id) = (DatabaseRequestType::Update, update.id.to_string());
+        boxed(|| service.emit_realtime(table, op, &record_id, tenant_id)).await;
+    }
+    Ok(true)
 }
 
 /// The columns in which a row, read as JSON (`to_jsonb`) before a write and after it, differs:
@@ -149,7 +239,7 @@ impl PgService {
     /// pages open on it read it again. `columns` are the ones the write changed, and `ids` the
     /// rows it changed them in: what was left as it was is no news to anyone (Node's
     /// `isRowChanged`). For bookkeeping that only the workflows watching it should hear, see
-    /// [`Self::start_workflows_watching`].
+    /// [`OwnUpdate::is_bookkeeping`].
     pub async fn announce_update(&self, table_name: &str, ids: &[Uuid], columns: &[&str]) {
         let Some(table) = announced_table(table_name) else {
             return;
@@ -175,26 +265,17 @@ impl PgService {
         if !is_told {
             return;
         }
+        let update = DatabaseRequestType::Update;
         for (id, data, tenant_id) in written {
             let record_id = id.to_string();
-            let meta = WorkflowUpdateMeta {
-                is_part_of_create: is_record_being_created(table.table_name, &record_id),
-                heard_only_where_watched: false,
-                updated_custom_fields: None,
-            };
-            let update = (DatabaseRequestType::Update, table.workflow_update);
-            boxed(|| {
-                self.emit_workflow_with_meta(
-                    table,
-                    update,
-                    &record_id,
-                    tenant_id.clone(),
-                    &data,
-                    meta,
-                )
-            })
-            .await;
-            boxed(|| self.emit_realtime(table, update.0, &record_id, tenant_id)).await;
+            if let Some(emitter) = self.workflow_emitter() {
+                let project = tenant_id.clone();
+                let mut event =
+                    WorkflowTriggerEvent::of_write(table, update, &record_id, project, data);
+                event.is_part_of_create = is_record_being_created(table.table_name, &record_id);
+                emitter.emit_workflow(event).await;
+            }
+            boxed(|| self.emit_realtime(table, update, &record_id, tenant_id)).await;
         }
     }
 
@@ -230,7 +311,7 @@ impl PgService {
             let projects = [project_id.to_string()];
             boxed(|| self.tell_of_written_rows(table, &projects, Vec::new())).await;
         }
-        let root = unhooked_root();
+        let delete = DatabaseRequestType::Delete;
         for id in ids {
             let record_id = id.to_string();
             let mut row = PgRow::new();
@@ -238,7 +319,11 @@ impl PgService {
             if let Some(column) = table.tenant_column {
                 row.insert(column.to_owned(), Value::String(project_id.to_string()));
             }
-            boxed(|| self.emit_delete_events(table, (&record_id, None), &row, &root)).await;
+            let tenant_id = Self::tenant_of_row(table, &row);
+            let workflows = (delete, table.workflow_delete);
+            boxed(|| self.emit_workflow(table, workflows, &record_id, tenant_id.clone(), &row))
+                .await;
+            boxed(|| self.emit_realtime(table, delete, &record_id, tenant_id)).await;
         }
     }
 
@@ -268,7 +353,7 @@ impl PgService {
     }
 
     /// What the row `id` of `table` holds in `columns` now, and the project it is in. None when
-    /// it is gone, or cannot be read (logged).
+    /// it is gone, or cannot be read (logged), also not a moment later.
     pub(super) async fn columns_now(
         &self,
         table: &'static PgTableDescriptor,
@@ -279,9 +364,13 @@ impl PgService {
             .chain(table.tenant_column)
             .map(str::to_owned)
             .collect();
-        let mut row = match self.executor.snapshot_row_for_diff(table, id, &read).await {
-            Ok(row) => row?,
-            Err(error) => {
+        let mut waits = READ_AGAIN_AFTER.into_iter();
+        let mut row = loop {
+            let error = match self.executor.snapshot_row_for_diff(table, id, &read).await {
+                Ok(row) => break row?,
+                Err(error) => error,
+            };
+            let Some(wait) = waits.next() else {
                 tracing::error!(
                     table = table.table_name,
                     record_id = %id,
@@ -289,7 +378,8 @@ impl PgService {
                     "The workflows that wait for a change of a record could not be started"
                 );
                 return None;
-            }
+            };
+            tokio::time::sleep(wait).await;
         };
         let tenant_id = Self::tenant_of_row(table, &row);
         row.retain(|column, _| columns.contains(&column.as_str()));
