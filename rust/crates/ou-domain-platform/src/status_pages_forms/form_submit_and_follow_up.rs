@@ -19,11 +19,10 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_crypto::encrypt;
 use ou_db_pg::{AuditEvent, WorkflowTriggerEvent};
-use ou_domain_core::message_limits::MessageKind;
 use ou_domain_core::MessageLimitError;
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
-use ou_security::{sanitize_key_segment, RateLimitDecision};
+use ou_security::RateLimitDecision;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -976,7 +975,6 @@ pub(super) async fn handle_public_follow_up_get(
     ))
 }
 
-pub(super) const FORM_FOLLOW_UP_NAME_MAX_LENGTH: usize = 100;
 pub(super) const FORM_FOLLOW_UP_OFF_MESSAGE: &str =
     "Follow-ups are turned off on this form, so new replies and followers cannot be added.";
 
@@ -1078,104 +1076,31 @@ pub(super) async fn handle_public_follow_up_add_person(
     payload: &Value,
     page: FormPage<'_>,
 ) -> Result<Json<Value>, PlatformError> {
-    let email = parse_follow_up_email(payload.get("email").and_then(Value::as_str))
-        .ok_or_else(|| PlatformError::BadData("Enter a valid email address.".to_string()))?;
-    let client = headers
-        .client_ip()
-        .map(|ip| sanitize_key_segment(ip, false))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".to_string());
-    let permit = state
-        .message_limits
-        .assert_may_send(&client, MessageKind::FormFollowUpInvite, &email)
-        .await
-        .map_err(platform_error_from_message_limit)?;
-
-    let add_result: Result<_, PlatformError> = async {
+    let person = PersonToAdd::read(payload)?;
+    let permit = person.count_email(state, headers).await?;
+    let added: Result<_, PlatformError> = async {
         let reader = find_follow_up_reader(state, form, headers, payload, page).await?;
-        if reader
-            .detail
-            .record
-            .followers
-            .values()
-            .any(|existing| existing.eq_ignore_ascii_case(&email))
-        {
-            return Err(PlatformError::BadData(
-                "That email address is already following this request.".to_string(),
-            ));
-        }
-        if reader.detail.record.followers.len() >= FORM_FOLLOW_UP_MAX_PEOPLE {
-            return Err(PlatformError::BadData(format!(
-                "At most {FORM_FOLLOW_UP_MAX_PEOPLE} people can follow one request."
-            )));
-        }
+        person.check_room(&reader.detail)?;
         reserve_per_form_hourly_submission(state, form).await?;
-        let name = payload
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .map(ToString::to_string);
-        let added = new_follower(state, email.clone(), name);
-        state
-            .store
-            .add_follow_up_follower(&reader.detail, &added)
-            .await?;
+        let added = person.add_to(state, &reader.detail).await?;
         Ok((reader, added))
     }
     .await;
-
-    let (mut reader, added) = match add_result {
+    let (mut reader, added) = match added {
         Ok(added) => added,
         Err(err) => {
             state.message_limits.give_back(permit).await;
             return Err(err);
         }
     };
+    let added_by = MessageAuthor::of(&reader);
+    tell_added_person(state, form, &reader.detail, &added, added_by.label()).await;
 
-    // Email the newly added person their own follow-up link (`FormFollowUpPersonAdded.hbs`).
-    let added_by = reader
-        .follower
-        .as_ref()
-        .and_then(|f| f.name.clone())
-        .filter(|n| !n.trim().is_empty())
-        .or_else(|| reader.follower.as_ref().map(|f| f.email.clone()))
-        .or_else(|| reader.signed_in_as.clone())
-        .unwrap_or_else(|| "Someone on the request".to_string());
-    let request_title = get_request_title(
-        form,
-        reader.detail.title.as_deref(),
-        &reader.detail.record.answers,
-    );
-    let (request_url, is_sign_in_required) = resolve_form_follow_up_link(
-        state,
-        form,
-        &reader.detail.submission_id,
-        &added.id,
-        added.access_token.as_deref().unwrap_or_default(),
-        reader.detail.status_page_id.as_deref(),
-    )
-    .await;
-    let mut vars = Map::new();
-    vars.insert("formName".to_string(), json!(form.title.trim()));
-    vars.insert("requestTitle".to_string(), json!(request_title));
-    vars.insert("addedBy".to_string(), json!(added_by));
-    vars.insert("requestUrl".to_string(), json!(request_url));
-    vars.insert(
-        "isSignInRequired".to_string(),
-        json!(if is_sign_in_required { "true" } else { "" }),
-    );
-    send_form_follow_up_email(
-        state,
-        &form.project_id,
-        &email,
-        format!("You were added to a request: {request_title}"),
-        "FormFollowUpPersonAdded.hbs",
-        vars,
-    )
-    .await;
-
-    reader.detail.followers.push(added);
+    // Whom the page shows is who is stored.
+    match find_detail(state, form, &reader.detail).await {
+        Ok(Some(detail)) => reader.detail = detail,
+        _ => reader.detail.followers.push(added),
+    }
     Ok(Json(
         build_public_follow_up_view(state, form, &reader).await,
     ))
