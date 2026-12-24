@@ -49,7 +49,8 @@ use crate::receivers::closed_ports::{ClosedPorts, Receiver, ReceiverPort};
 use crate::receivers::flow_address_namer::FlowAddressNamer;
 use crate::receivers::netflow::NetFlowReceiver;
 use crate::receivers::open_port::Transport;
-use crate::receivers::snmp_trap::{parse_v3_users_from_receiver_response, SnmpTrapReceiver};
+use crate::receivers::snmp_trap::SnmpTrapReceiver;
+use crate::receivers::snmp_v3::parse_v3_users_from_receiver_response;
 use crate::receivers::syslog::SyslogReceiver;
 use crate::receivers::{bind_tcp, bind_udp};
 use crate::recent_problems::{
@@ -408,10 +409,10 @@ impl ProbeDaemon {
             pending_work.clone(),
             server_busy.clone(),
         );
-        let snmp_trap_receiver = Arc::new(SnmpTrapReceiver::new(
-            client.clone(),
-            config.snmp_trap_rate_limit_per_minute,
-        ));
+        let snmp_trap_receiver =
+            SnmpTrapReceiver::new(client.clone(), config.snmp_trap_rate_limit_per_minute)
+                .with_engine_id(config.snmp_engine_id.clone());
+        let snmp_trap_receiver = Arc::new(snmp_trap_receiver);
         let started_at = Instant::now();
         let batcher_for_telemetry = batcher.clone();
         let self_telemetry = ProbeSelfTelemetry::new(
@@ -1436,12 +1437,17 @@ impl ProbeDaemon {
 
     /// Syncs `/probe/snmp-trap/receiver` once and loads the returned SNMPv3 users into the
     /// shared [`SnmpTrapReceiver`]. Keeps existing users unchanged if the server cannot be reached.
+    /// A OneUptime without the route has none to give: SNMPv3 traps then wait no longer for them.
     pub async fn sync_snmp_trap_receiver_users_once(&self) -> Result<usize, ProbeClientError> {
         let report = json!({
             "snmpTrapReceiver": self.receivers_report(),
             "probeInstanceId": self.instance_id,
         });
-        let body = self.client.sync_snmp_trap_receiver(report).await?;
+        let answer = self.client.sync_snmp_trap_receiver(report).await;
+        if self.config.snmp_trap_receiver_enabled && answer.as_ref().is_err_and(has_no_route) {
+            self.snmp_trap_receiver.set_v3_users(Vec::new());
+        }
+        let body = answer?;
         if self.config.snmp_trap_receiver_enabled {
             let users = parse_v3_users_from_receiver_response(&body);
             let count = users.len();
@@ -1454,16 +1460,11 @@ impl ProbeDaemon {
     /// What the probe's page shows of its trap receiver, and which ports of the other receivers
     /// are not open.
     fn receivers_report(&self) -> Value {
-        let mut report = json!({
-            "isEnabled": self.config.snmp_trap_receiver_enabled,
-            "refusals": [],
-        });
+        let mut report = json!({ "isEnabled": false, "refusals": [] });
         if self.config.snmp_trap_receiver_enabled {
+            report = Value::Object(self.snmp_trap_receiver.report());
+            report["isEnabled"] = json!(true);
             report["port"] = json!(self.config.snmp_trap_receiver_port);
-            report["userCount"] = json!(self.snmp_trap_receiver.v3_user_count());
-            if let Some(engine_id) = &self.config.snmp_engine_id {
-                report["engineId"] = json!(engine_id);
-            }
             if let Some(listen_error) = self.closed_ports.of_traps() {
                 report["listenError"] = json!(listen_error);
             }
@@ -1597,6 +1598,25 @@ fn record_device_poll(poll_mode: &str, outcome: &str, took: Duration) {
     ou_runtime::app_metrics::probe::NETWORK_DEVICE_POLL_COUNT.add(1.0, &attributes);
     ou_runtime::app_metrics::probe::NETWORK_DEVICE_POLL_DURATION
         .record(took.as_secs_f64() * 1000.0, &attributes);
+}
+
+/// Whether OneUptime answered that it has no such route: it is older than what the probe asked
+/// for.
+fn has_no_route(error: &ProbeClientError) -> bool {
+    matches!(error, ProbeClientError::HttpStatus { status, .. } if *status == StatusCode::NOT_FOUND)
+}
+
+/// What the log says when OneUptime did not take the trap receiver's report
+/// (`SyncSnmpTrapReceiver.ts`).
+fn trap_receiver_sync_problem(error: &ProbeClientError) -> String {
+    match error {
+        error if has_no_route(error) => "This OneUptime is older than SNMPv3 traps: the trap receiver takes v1 and v2c traps only until it is upgraded.".to_string(),
+        ProbeClientError::HttpStatus { status, stated, .. } => {
+            let stated = if stated.is_empty() { String::new() } else { format!(" - {stated}") };
+            format!("OneUptime did not take the SNMP trap receiver's report: HTTP {}{stated}. It keeps the SNMPv3 users it has and asks again in thirty seconds.", status.as_u16())
+        }
+        error => format!("Could not report the SNMP trap receiver to OneUptime, so its SNMPv3 users were not refreshed: {error}. It keeps the users it has and asks again in thirty seconds."),
+    }
 }
 
 #[cfg(test)]
@@ -4202,7 +4222,7 @@ mod tests {
                     async move {
                         let report = &body["snmpTrapReceiver"];
                         assert_eq!(report["isEnabled"], json!(true));
-                        assert_eq!(report["port"], json!(0));
+                        assert_eq!(report["port"], json!(10_162));
                         assert_eq!(report["engineId"], json!("80001F8801020304"));
                         assert_eq!(report["userCount"], json!(0));
                         assert_eq!(report["listenError"], Value::Null);
@@ -4244,7 +4264,7 @@ mod tests {
             &[
                 ("PROBE_ID", "probe-sync-v3"),
                 ("PROBE_SNMP_TRAP_RECEIVER_ENABLED", "true"),
-                ("PROBE_SNMP_TRAP_RECEIVER_PORT", "0"),
+                ("PROBE_SNMP_TRAP_RECEIVER_PORT", "10162"),
                 ("PROBE_SNMP_ENGINE_ID", "80001F8801020304"),
             ],
         )?;
@@ -4299,6 +4319,64 @@ mod tests {
         assert_eq!(got[0]["securityName"], json!("synced-v3-user"));
         assert_eq!(got[0]["securityLevel"], json!("authPriv"));
         assert_eq!(got[0]["signedBy"], json!({ "projectIds": ["proj-synced"] }));
+        Ok(())
+    }
+
+    /// Issue #17352: why OneUptime did not take the trap receiver's report is said once, each time
+    /// it changes. The receiver keeps its SNMPv3 users then, but a OneUptime without the route
+    /// has none to give.
+    #[tokio::test]
+    async fn a_receivers_report_that_is_not_taken_is_said_once() -> TestResult {
+        let taken = || {
+            let user = json!({ "username": "switch", "securityLevel": "noAuthNoPriv" });
+            (StatusCode::OK, json!({ "users": [user] }))
+        };
+        let refused = || {
+            let message = json!({ "message": "The database is down" });
+            (StatusCode::INTERNAL_SERVER_ERROR, message)
+        };
+        let answer = Arc::new(Mutex::new(taken()));
+        let answer_now = Arc::clone(&answer);
+        let app = Router::new().route(
+            "/probe-ingest/probe/snmp-trap/receiver",
+            post(move || {
+                let (status, body) = answer_now.lock().clone();
+                async move { (status, Json(body)) }
+            }),
+        );
+        let url = format!("http://{}", serve(app).await?);
+        let mut daemon = ProbeDaemon::new(daemon_config(
+            &url,
+            &[("PROBE_SNMP_TRAP_RECEIVER_ENABLED", "true")],
+        )?)?;
+        daemon.snmp_trap_sync_interval = Duration::from_millis(5);
+        let (logs, _guard) = capture_logs();
+        let shutdown = ShutdownController::new();
+        let (syncing, stop) = (daemon.clone(), shutdown.subscribe());
+        let sync = tokio::spawn(async move { syncing.keep_snmp_trap_receiver_in_sync(stop).await });
+
+        let users = || daemon.snmp_trap_receiver.v3_user_count();
+        let not_taken = "OneUptime did not take the SNMP trap receiver's report: HTTP 500 - The database is down. It keeps the SNMPv3 users it has and asks again in thirty seconds.";
+        let too_old = "This OneUptime is older than SNMPv3 traps: the trap receiver takes v1 and v2c traps only until it is upgraded.";
+        wait_until(&|| users() == 1).await?;
+        for times in 1..3 {
+            *answer.lock() = refused();
+            wait_until(&|| logs.count(not_taken) == times).await?;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!((logs.count(not_taken), users()), (times, 1));
+            *answer.lock() = (StatusCode::NOT_FOUND, json!({}));
+            wait_until(&|| users() == 0).await?;
+            *answer.lock() = taken();
+            wait_until(&|| users() == 1).await?;
+            assert_eq!(logs.count(too_old), times);
+        }
+        shutdown.trigger(&ou_runtime::StartupGate::new("OneUptime", "done"));
+        joined(sync).await?;
+
+        assert_eq!(
+            trap_receiver_sync_problem(&ProbeClientError::Transport("refused".to_string())),
+            "Could not report the SNMP trap receiver to OneUptime, so its SNMPv3 users were not refreshed: control-plane transport error: refused. It keeps the users it has and asks again in thirty seconds."
+        );
         Ok(())
     }
 

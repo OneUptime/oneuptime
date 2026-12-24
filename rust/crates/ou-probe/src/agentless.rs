@@ -70,7 +70,9 @@ use chrono::{SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
 use ou_runtime::faults;
 use parking_lot::Mutex;
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -646,7 +646,7 @@ const MAX_TRAP_VARBINDS_JSON_LENGTH: usize = 8192;
 
 /// An SNMPv3 user or context name as a log may show it: its first 32 characters, each control
 /// character a `?` (`SnmpTrapReceiverUtil.toDisplayableUserName`).
-fn displayable_user_name(value: &str) -> String {
+pub fn displayable_user_name(value: &str) -> String {
     js_prefix(value, MAX_SNMP_USER_NAME_LENGTH)
         .chars()
         .map(|c| {
@@ -661,7 +661,7 @@ fn displayable_user_name(value: &str) -> String {
 
 /// An engine ID as hex, upper case, with no separators or `0x`, when it is one: an even number
 /// of hex digits, 5 to 32 octets (`SnmpTrapReceiverUtil.normalizeEngineId`).
-fn displayable_engine_id(value: &str) -> Option<String> {
+pub fn displayable_engine_id(value: &str) -> Option<String> {
     let compact: String = js_trim(value)
         .chars()
         .filter(|c| !(is_js_whitespace(*c) || matches!(c, ':' | '.' | '-')))

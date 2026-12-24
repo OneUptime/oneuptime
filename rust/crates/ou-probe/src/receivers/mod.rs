@@ -1,12 +1,14 @@
 //! Passive network telemetry receivers for `ou-probe`:
-//! - `snmp_trap`: UDP SNMP v1/v2c/v3 Trap & Inform receiver
+//! - `snmp_trap`: UDP SNMP v1/v2c/v3 Trap & Inform receiver, with `snmp_v3` and `recent_informs`
 //! - `syslog`: UDP + TCP (RFC 6587) RFC 5424 & RFC 3164 Syslog receiver
 //! - `netflow`: UDP NetFlow v5, NetFlow v9, IPFIX, and sFlow v5 collector + aggregator
 //! - `flow_address_namer`: DNS names for the addresses in those flows
 //!
 //! What they share, as the Node probe's receivers did (`packages/Probe/Services/*Receiver.ts`):
 //! - one limit a minute each, the probe's as it is set, whoever sends and on whichever port
-//!   ([`MinuteLimiter`]);
+//!   ([`RateLimiter`]);
+//! - they forward beside their receiving, so that a slow OneUptime costs no datagram
+//!   ([`receive_and_forward`]);
 //! - a forward that fails fast is sent again, within the 30 seconds one forward gets
 //!   ([`forward_with_retries`]), and one that is lost is logged;
 //! - an IPv6 socket beside the IPv4 one on each port, where the host has IPv6 ([`bind_udp`],
@@ -18,7 +20,9 @@ pub mod closed_ports;
 pub mod flow_address_namer;
 pub mod netflow;
 pub mod open_port;
+mod recent_informs;
 pub mod snmp_trap;
+pub mod snmp_v3;
 pub mod syslog;
 
 use crate::batcher::is_retryable_client_error;
@@ -32,8 +36,8 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::time::Duration;
 use tokio::net::{TcpListener, UdpSocket};
-
-const RATE_WINDOW: Duration = Duration::from_secs(60);
+use tokio::sync::Notify;
+use tokio::time::MissedTickBehavior;
 
 /// How long one forward may take, every try and every wait included (Node's
 /// `FLUSH_REQUEST_TIMEOUT_MS` and `FORWARD_REQUEST_TIMEOUT_MS`).
@@ -56,57 +60,69 @@ pub fn normalize_source_ip(ip: IpAddr) -> String {
 /// A receiver's limit a minute (`PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE`,
 /// `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE`): the probe's, as
 /// it is set, for every sender and every port, as the Node probe's `consumeRateLimitSlot` kept
-/// it. A minute starts with the first slot asked for after the one before ended.
+/// it. A minute starts with the first slot asked for after the one before ended. The trap receiver
+/// has a limit a second beside it, for the SNMPv3 messages it judges.
 #[derive(Debug)]
-pub struct MinuteLimiter {
-    limit_per_minute: u32,
-    window: Mutex<MinuteWindow>,
+pub struct RateLimiter {
+    limit: u32,
+    window_lasts: Duration,
+    window: Mutex<RateWindow>,
 }
 
 #[derive(Debug, Default)]
-struct MinuteWindow {
+struct RateWindow {
     started_at: Option<std::time::Instant>,
     taken: u32,
     dropped: u64,
     dropped_total: u64,
-    /// Let past the limit this minute, on the allowance of the same size
+    /// Let past the limit in this window, on the allowance of the same size
     /// (`eventsKeptPastLimitThisMinute`).
     kept_past_limit: u32,
 }
 
-/// What a [`MinuteLimiter`] answered.
+/// What a [`RateLimiter`] answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Admission {
     /// Whether it may pass.
     pub allowed: bool,
-    /// When it began a new minute, how many the minute before dropped, else 0: what the
+    /// When it began a new window, how many the window before dropped, else 0: what the
     /// receiver says in its log, once a minute.
-    pub dropped_last_minute: u64,
-    /// When it began a new minute, how many the minute before let past its limit (the syslog
+    pub dropped_before: u64,
+    /// When it began a new window, how many the window before let past its limit (the syslog
     /// receiver's network events), else 0.
-    pub kept_past_limit_last_minute: u32,
+    pub kept_past_limit_before: u32,
 }
 
-impl MinuteLimiter {
-    /// A limiter that lets `limit_per_minute` pass a minute (at least one).
-    pub fn new(limit_per_minute: u32) -> Self {
+impl RateLimiter {
+    /// A limiter that lets `limit` pass a minute (at least one).
+    pub fn per_minute(limit: u32) -> Self {
+        Self::per(Duration::from_secs(60), limit)
+    }
+
+    /// A limiter that lets `limit` pass a second (at least one).
+    pub fn per_second(limit: u32) -> Self {
+        Self::per(Duration::from_secs(1), limit)
+    }
+
+    fn per(window_lasts: Duration, limit: u32) -> Self {
         Self {
-            limit_per_minute: limit_per_minute.max(1),
-            window: Mutex::new(MinuteWindow::default()),
+            limit: limit.max(1),
+            window_lasts,
+            window: Mutex::new(RateWindow::default()),
         }
     }
 
-    /// How many pass a minute.
-    pub fn limit_per_minute(&self) -> u32 {
-        self.limit_per_minute
+    /// How many pass in a window.
+    pub fn limit(&self) -> u32 {
+        self.limit
     }
 
-    /// Takes a slot of this minute's, if one is left.
+    /// Takes a slot of this window's, if one is left.
     pub fn take(&self) -> Admission {
         self.take_at(std::time::Instant::now(), || false)
     }
 
-    /// Takes a slot of this minute's; when none is left, one of an allowance of the same size
+    /// Takes a slot of this window's; when none is left, one of an allowance of the same size
     /// for a message `may_pass` lets through. `may_pass` is only asked once the limit is spent:
     /// under it nothing is inspected (Node's syslog receiver, `consumeRateLimitSlot`).
     pub fn take_or_past_limit(&self, may_pass: impl FnOnce() -> bool) -> Admission {
@@ -115,23 +131,23 @@ impl MinuteLimiter {
 
     fn take_at(&self, now: std::time::Instant, may_pass: impl FnOnce() -> bool) -> Admission {
         let mut window = self.window.lock();
-        let mut dropped_last_minute = 0;
-        let mut kept_past_limit_last_minute = 0;
-        let starts_a_minute = window
-            .started_at
-            .is_none_or(|started_at| now.saturating_duration_since(started_at) >= RATE_WINDOW);
-        if starts_a_minute {
-            dropped_last_minute = window.dropped;
-            kept_past_limit_last_minute = window.kept_past_limit;
+        let mut dropped_before = 0;
+        let mut kept_past_limit_before = 0;
+        let starts_a_window = window.started_at.is_none_or(|started_at| {
+            now.saturating_duration_since(started_at) >= self.window_lasts
+        });
+        if starts_a_window {
+            dropped_before = window.dropped;
+            kept_past_limit_before = window.kept_past_limit;
             window.started_at = Some(now);
             window.taken = 0;
             window.dropped = 0;
             window.kept_past_limit = 0;
         }
-        let mut allowed = window.taken < self.limit_per_minute;
+        let mut allowed = window.taken < self.limit;
         if allowed {
             window.taken += 1;
-        } else if window.kept_past_limit < self.limit_per_minute && may_pass() {
+        } else if window.kept_past_limit < self.limit && may_pass() {
             window.kept_past_limit += 1;
             allowed = true;
         } else {
@@ -140,8 +156,8 @@ impl MinuteLimiter {
         }
         Admission {
             allowed,
-            dropped_last_minute,
-            kept_past_limit_last_minute,
+            dropped_before,
+            kept_past_limit_before,
         }
     }
 
@@ -350,6 +366,40 @@ pub(crate) async fn recv_from_any(
     }
 }
 
+/// Runs `receive`, which ends when the receiver is to stop, and `forward` beside it: every
+/// `interval`, and at once when `batch_is_full` tells that a whole batch waits. A forward that
+/// OneUptime takes its time for keeps no datagram waiting on a socket, where the next ones would
+/// be lost. At the end the forward that runs is not cut off, and what is left is forwarded.
+pub(crate) async fn receive_and_forward<F>(
+    receive: impl Future<Output = ()>,
+    interval: Duration,
+    batch_is_full: &Notify,
+    forward: impl Fn() -> F,
+) where
+    F: Future<Output = ()>,
+{
+    let received_all = Notify::new();
+    let receiving = async {
+        receive.await;
+        received_all.notify_one();
+    };
+    let forwarding = async {
+        let first = tokio::time::Instant::now() + interval;
+        let mut tick = tokio::time::interval_at(first, interval);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                () = received_all.notified() => break,
+                _ = tick.tick() => {}
+                () = batch_is_full.notified() => {}
+            }
+            forward().await;
+        }
+        forward().await;
+    };
+    tokio::join!(receiving, forwarding);
+}
+
 /// Accepts a connection on whichever of `listeners` has one first.
 pub(crate) async fn accept_any(
     listeners: &[TcpListener],
@@ -372,6 +422,8 @@ mod tests {
     use axum::http::StatusCode;
     use std::net::Ipv4Addr;
 
+    const MINUTE: Duration = Duration::from_secs(60);
+
     #[test]
     fn unwraps_ipv4_mapped_addresses() {
         let mapped = Ipv4Addr::new(10, 0, 0, 5).to_ipv6_mapped();
@@ -381,7 +433,7 @@ mod tests {
 
     #[test]
     fn the_limit_is_the_probe_s_whoever_sends() {
-        let limiter = MinuteLimiter::new(3);
+        let limiter = RateLimiter::per_minute(3);
         let start = std::time::Instant::now();
         // The old limiter let one sender have half: here one sender may take all of it.
         for _ in 0..3 {
@@ -389,14 +441,14 @@ mod tests {
         }
         let past = limiter.take_at(start + Duration::from_secs(1), || false);
         assert!(!past.allowed);
-        assert_eq!(past.dropped_last_minute, 0);
+        assert_eq!(past.dropped_before, 0);
         assert_eq!(limiter.dropped_total(), 1);
-        assert_eq!(limiter.limit_per_minute(), 3);
+        assert_eq!(limiter.limit(), 3);
     }
 
     #[test]
     fn a_new_minute_says_what_the_minute_before_dropped_once() {
-        let limiter = MinuteLimiter::new(1);
+        let limiter = RateLimiter::per_minute(1);
         let start = std::time::Instant::now();
         assert!(limiter.take_at(start, || false).allowed);
         assert!(!limiter.take_at(start, || false).allowed);
@@ -406,25 +458,25 @@ mod tests {
                 .allowed
         );
 
-        let next = limiter.take_at(start + RATE_WINDOW, || false);
+        let next = limiter.take_at(start + MINUTE, || false);
         assert!(next.allowed);
-        assert_eq!(next.dropped_last_minute, 2);
+        assert_eq!(next.dropped_before, 2);
         // Said once: the rest of this minute says nothing of the last one.
-        let again = limiter.take_at(start + RATE_WINDOW, || false);
+        let again = limiter.take_at(start + MINUTE, || false);
         assert!(!again.allowed);
-        assert_eq!(again.dropped_last_minute, 0);
+        assert_eq!(again.dropped_before, 0);
 
         // A minute that dropped nothing has nothing to say.
-        let later = limiter.take_at(start + RATE_WINDOW * 3, || false);
-        assert_eq!(later.dropped_last_minute, 1);
-        let quiet = limiter.take_at(start + RATE_WINDOW * 5, || false);
-        assert_eq!(quiet.dropped_last_minute, 0);
+        let later = limiter.take_at(start + MINUTE * 3, || false);
+        assert_eq!(later.dropped_before, 1);
+        let quiet = limiter.take_at(start + MINUTE * 5, || false);
+        assert_eq!(quiet.dropped_before, 0);
         assert_eq!(limiter.dropped_total(), 3);
     }
 
     #[test]
     fn past_the_limit_what_may_pass_has_an_allowance_of_the_same_size() {
-        let limiter = MinuteLimiter::new(2);
+        let limiter = RateLimiter::per_minute(2);
         let start = std::time::Instant::now();
         let asked = std::cell::Cell::new(0u32);
         let event = || {
@@ -444,22 +496,52 @@ mod tests {
         assert_eq!(asked.get(), 2);
         assert_eq!(limiter.dropped_total(), 2);
         // The next minute says what the last one dropped and let past its limit, once.
-        let next = limiter.take_at(start + RATE_WINDOW, || false);
+        let next = limiter.take_at(start + MINUTE, || false);
         assert!(next.allowed);
-        assert_eq!(
-            (next.dropped_last_minute, next.kept_past_limit_last_minute),
-            (2, 2)
-        );
-        let again = limiter.take_at(start + RATE_WINDOW, || false);
-        assert_eq!(
-            (again.dropped_last_minute, again.kept_past_limit_last_minute),
-            (0, 0)
-        );
+        assert_eq!((next.dropped_before, next.kept_past_limit_before), (2, 2));
+        let again = limiter.take_at(start + MINUTE, || false);
+        assert_eq!((again.dropped_before, again.kept_past_limit_before), (0, 0));
+    }
+
+    #[test]
+    fn a_limit_a_second_begins_anew_each_second() {
+        let limiter = RateLimiter::per_second(2);
+        let start = std::time::Instant::now();
+        let allowed = |after: u64| {
+            let at = start + Duration::from_millis(after);
+            limiter.take_at(at, || false).allowed
+        };
+        let answers = [0, 10, 20, 999, 1000, 1010, 1020].map(allowed);
+        assert_eq!(answers, [true, true, false, false, true, true, false]);
+        assert_eq!(limiter.dropped_total(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_forward_that_takes_its_time_holds_up_no_receiving() {
+        let started = tokio::time::Instant::now();
+        let batch_is_full = Notify::new();
+        let received_until = Mutex::new(Duration::ZERO);
+        let receive = async {
+            tokio::time::sleep(Duration::from_secs(63)).await;
+            batch_is_full.notify_one();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            *received_until.lock() = started.elapsed();
+        };
+        let forwards = Mutex::new(Vec::new());
+        receive_and_forward(receive, Duration::from_secs(60), &batch_is_full, || async {
+            forwards.lock().push(started.elapsed().as_secs());
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        })
+        .await;
+        assert_eq!(*received_until.lock(), Duration::from_secs(64));
+        // After the interval, with the full batch, and what is left once that forward is through.
+        assert_eq!(*forwards.lock(), [60, 63, 65]);
+        assert_eq!(started.elapsed(), Duration::from_secs(67));
     }
 
     #[test]
     fn a_limit_below_one_lets_one_pass() {
-        let limiter = MinuteLimiter::new(0);
+        let limiter = RateLimiter::per_minute(0);
         assert!(limiter.take().allowed);
         assert!(!limiter.take().allowed);
     }

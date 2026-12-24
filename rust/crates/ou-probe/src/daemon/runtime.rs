@@ -293,6 +293,36 @@ impl ProbeDaemon {
         Ok(local_control_addr)
     }
 
+    /// Reports what the receivers have to say and loads the SNMPv3 users to take traps from, at
+    /// once and every 30 seconds (`SyncSnmpTrapReceiver.ts`). Why OneUptime did not answer is
+    /// said once.
+    pub(super) async fn keep_snmp_trap_receiver_in_sync(&self, shutdown: ShutdownSignal) {
+        let mut tick = tokio::time::interval(self.snmp_trap_sync_interval);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut stop = Box::pin(shutdown.wait());
+        let mut problem_before = None;
+        loop {
+            tokio::select! {
+                () = &mut stop => break,
+                _ = tick.tick() => {}
+            }
+            let synced = cron_runs::counted_carrying_on(
+                true,
+                cron_runs::SYNC_SNMP_TRAP_RECEIVER,
+                self.sync_snmp_trap_receiver_users_once(),
+            )
+            .await;
+            let problem = synced.err().map(|error| trap_receiver_sync_problem(&error));
+            if problem != problem_before {
+                if let Some(problem) = &problem {
+                    tracing::warn!("{problem}");
+                }
+                problem_before = problem;
+            }
+            self.snmp_trap_receiver.prepare_v3_keys().await;
+        }
+    }
+
     async fn spawn_post_register_support_tasks(
         &self,
         bg_tasks: &mut JoinSet<()>,
@@ -312,35 +342,11 @@ impl ProbeDaemon {
             self.spawn_passive_receivers(bg_tasks, shutdown).await;
         }
 
-        // What the receivers have to say, and the SNMPv3 users to take traps from, at once and
-        // every 30 seconds (`SyncSnmpTrapReceiver.ts`).
         let daemon = self.clone();
         let stop_sig = shutdown.clone();
         bg_tasks.spawn(
-            async move {
-                let mut tick = tokio::time::interval(daemon.snmp_trap_sync_interval);
-                tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-                let mut stop = Box::pin(stop_sig.wait());
-                loop {
-                    tokio::select! {
-                        () = &mut stop => break,
-                        _ = tick.tick() => {}
-                    }
-                    if let Err(err) = cron_runs::counted_carrying_on(
-                        true,
-                        cron_runs::SYNC_SNMP_TRAP_RECEIVER,
-                        daemon.sync_snmp_trap_receiver_users_once(),
-                    )
-                    .await
-                    {
-                        tracing::debug!(
-                            error = %err,
-                            "SNMP trap receiver sync failed; keeping existing SNMPv3 users"
-                        );
-                    }
-                }
-            }
-            .with_current_subscriber(),
+            async move { daemon.keep_snmp_trap_receiver_in_sync(stop_sig).await }
+                .with_current_subscriber(),
         );
 
         // Whether Ping and IP monitors are pinged or checked over TCP port 80: decided while
