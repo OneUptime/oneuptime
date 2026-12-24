@@ -13,7 +13,7 @@
 use crate::monitor_probe::{PROBEABLE_MONITOR_TYPES, PROBE_DISCONNECTED};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -109,7 +109,11 @@ pub async fn tell_owners_of_given_monitors(
     match projects {
         Ok(projects) => {
             for monitors in projects {
-                let data = json!({ "probeId": probe_id, "monitorIds": monitors });
+                // Who was told is noted under this id, so that a job that is tried again tells
+                // nobody twice.
+                let change = Uuid::new_v4();
+                let data =
+                    json!({ "probeId": probe_id, "monitorIds": monitors, "changeId": change });
                 queue(pool, TELL_OWNERS_OF_GIVEN_MONITORS_JOB, data).await;
             }
         }
@@ -147,6 +151,16 @@ pub async fn refresh_monitors_of_probe(
     probe_id: Uuid,
     is_billing_enabled: bool,
 ) -> Result<Vec<ChangedMonitor>, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    refresh_monitors_of_probe_on(&mut conn, probe_id, is_billing_enabled).await
+}
+
+/// [`refresh_monitors_of_probe`] on `conn`, in the transaction that writes the probe's row.
+pub async fn refresh_monitors_of_probe_on(
+    conn: &mut PgConnection,
+    probe_id: Uuid,
+    is_billing_enabled: bool,
+) -> Result<Vec<ChangedMonitor>, sqlx::Error> {
     let mut changed = Vec::new();
     let mut after: Option<Uuid> = None;
     loop {
@@ -164,7 +178,7 @@ pub async fn refresh_monitors_of_probe(
         .bind(probe_id)
         .bind(after)
         .bind(MONITORS_AT_ONCE)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
         let Some((last, _)) = monitors.last() else {
             return Ok(changed);
@@ -176,7 +190,7 @@ pub async fn refresh_monitors_of_probe(
             .map(|(id, _)| *id)
             .collect();
         let ids: Vec<Uuid> = monitors.into_iter().map(|(id, _)| id).collect();
-        let written = write_flags(pool, &ids, is_billing_enabled).await?;
+        let written = write_flags(conn, &ids, is_billing_enabled).await?;
         changed.extend(
             written
                 .into_iter()
@@ -195,6 +209,7 @@ pub async fn put_monitor_flags_right(
     pool: &PgPool,
     is_billing_enabled: bool,
 ) -> Result<u64, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
     let mut put_right = 0_u64;
     let mut after: Option<Uuid> = None;
     loop {
@@ -221,13 +236,13 @@ pub async fn put_monitor_flags_right(
         .bind(after)
         .bind(PROBE_DISCONNECTED)
         .bind(MONITORS_AT_ONCE)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
         let Some(last) = monitors.last() else {
             return Ok(put_right);
         };
         after = Some(*last);
-        let written = write_flags(pool, &monitors, is_billing_enabled).await?;
+        let written = write_flags(&mut conn, &monitors, is_billing_enabled).await?;
         put_right = put_right.saturating_add(u64::try_from(written.len()).unwrap_or(u64::MAX));
     }
 }
@@ -236,7 +251,7 @@ pub async fn put_monitor_flags_right(
 /// they say: each monitor written, and whether all its probes are disconnected now when that
 /// changed.
 async fn write_flags(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     monitor_ids: &[Uuid],
     is_billing_enabled: bool,
 ) -> Result<Vec<(Uuid, Option<bool>)>, sqlx::Error> {
@@ -311,6 +326,6 @@ async fn write_flags(
     .bind(PROBEABLE_MONITOR_TYPES)
     .bind(is_billing_enabled)
     .bind(PROBE_DISCONNECTED)
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await
 }

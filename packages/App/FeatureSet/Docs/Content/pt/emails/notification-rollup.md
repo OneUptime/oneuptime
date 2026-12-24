@@ -83,6 +83,8 @@ Só o e-mail é afetado. SMS, chamadas telefônicas, notificações push, WhatsA
 
 O teto por hora é imposto pelo banco de dados, não por um temporizador, então ele vale mesmo durante uma tempestade que dure horas.
 
+When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+
 ## Desativar o resumo para você
 
 Algumas pessoas querem o agrupamento. Outras arquivam cada notificação assim que chega, ou passam a caixa de entrada para algo que faz isso, e um e-mail de resumo atrapalha. Por isso o resumo pode ser desativado, por pessoa e por projeto.

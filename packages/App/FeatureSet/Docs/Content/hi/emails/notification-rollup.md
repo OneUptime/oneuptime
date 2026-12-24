@@ -83,6 +83,8 @@ flowchart TB
 
 प्रति घंटे की सीमा टाइमर नहीं, डेटाबेस लागू करता है, इसलिए घंटों चलने वाले तूफ़ान में भी यह बनी रहती है।
 
+When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+
 ## अपने लिए सारांश बंद करना
 
 कुछ लोगों को एक साथ पाना पसंद है। दूसरे हर सूचना को आते ही फ़ाइल करते हैं, या मेलबॉक्स को ऐसी चीज़ को सौंप देते हैं जो यह करती है, और सारांश ईमेल इसमें बाधा डालता है। इसलिए सारांश को हर व्यक्ति और हर प्रोजेक्ट के लिए बंद किया जा सकता है।

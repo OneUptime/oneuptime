@@ -325,10 +325,10 @@ export default class UserNotificationEmailRollupItem extends BaseModel {
   public viewLink?: string = undefined;
 
   /*
-   * NULL means pending. Set at insert time for an immediate send, and by the
-   * flush claim - before the send, never after - for a deferred one. Nullable
-   * with no default is correct for every row that will ever exist, which is
-   * why the table needs no data migration.
+   * NULL means pending. Set at insert time for an immediate send, and once the
+   * rollup email was taken, or given up, for a deferred one: until then the next
+   * rollup email has it. Nullable with no default is correct for every row that
+   * will ever exist, which is why the table needs no data migration.
    */
   @ColumnAccessControl({
     create: [],

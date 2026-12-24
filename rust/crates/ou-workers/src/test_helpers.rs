@@ -168,16 +168,25 @@ pub(crate) fn capture_mail_service(
     fail: bool,
 ) -> (Arc<MailService>, CapturedEmails) {
     let sent = Arc::new(TokioMutex::new(Vec::new()));
+    let transports = CaptureMailTransports {
+        sent: Arc::clone(&sent),
+        fail,
+    };
+    (mail_service_over(pool, Arc::new(transports)), sent)
+}
+
+/// A SendGrid-configured [`MailService`] that hands its emails to `transports`.
+pub(crate) fn mail_service_over(
+    pool: &PgPool,
+    transports: Arc<dyn MailTransports>,
+) -> Arc<MailService> {
     let pg = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
     ));
-    let mail = Arc::new(MailService::new(
+    Arc::new(MailService::new(
         Arc::new(PgEmailStore::new(pg)),
-        Arc::new(CaptureMailTransports {
-            sent: Arc::clone(&sent),
-            fail,
-        }),
+        transports,
         ServerEmailEnvironmentReading {
             is_set: true,
             server_type: Some(EmailServerType::Sendgrid),
@@ -193,8 +202,7 @@ pub(crate) fn capture_mail_service(
         },
         EmailRenderSettings::default(),
         "https://oneuptime.test".to_string(),
-    ));
-    (mail, sent)
+    ))
 }
 
 /// Returns a lazy unreachable PostgreSQL pool with a fast acquire timeout.
