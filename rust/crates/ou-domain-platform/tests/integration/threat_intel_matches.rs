@@ -3,7 +3,8 @@
 //! indicators - an exact value, an address inside a range (an IPv4-mapped one included), a
 //! withdrawn or expired indicator and a Detection Finding never - and each match recorded as the
 //! feed asks: an alert, an incident, a Detection Finding, a case through the case ingest with the
-//! events behind it, and risk for the addresses it names. A window is checked once.
+//! events behind it, and risk for the addresses it names. A window is checked once, and what its
+//! events name is looked up: the feed is not read for it.
 
 // An event row is one `json!` of every column.
 use chrono::{DateTime, Duration, Utc};
@@ -15,10 +16,16 @@ use ou_db_ch::{
 };
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
+use ou_domain_platform::threat_intel::indicator_matches::{
+    find_indicator_matches, find_indicator_matches_across_feed, IndicatorMatchGroup,
+    WINDOW_LOOKUP_VALUES,
+};
 use ou_domain_platform::threat_intel::indicator_rows::{
-    indicator_row, insert_indicator_rows, IndicatorRow,
+    indicator_row, insert_indicator_rows, IndicatorRow, INDICATOR_TABLE,
 };
 use ou_domain_platform::threat_intel::matcher::ThreatIntelMatches;
+use ou_domain_platform::threat_intel::range_lengths::{self, RangeLengths};
+use ou_telemetry::cache_generations::SHARED_READ_TTL;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -123,15 +130,14 @@ async fn seed_feed(
     Ok(feed_id)
 }
 
-/// One indicator of the feed: `(type, value, confidence, revoked, valid for)`.
-async fn seed_indicators(
-    ch: &ClickHouseClient,
+/// The feed's indicators as they are stored, each `(type, value, confidence, revoked, valid for)`.
+fn indicator_rows(
     project_id: Uuid,
     feed_id: Uuid,
     indicators: &[(&str, &str, i64, bool, Duration)],
-) -> TestResult {
+) -> Vec<Value> {
     let written_at = Utc::now() - Duration::hours(1);
-    let rows: Vec<Value> = indicators
+    indicators
         .iter()
         .map(|(indicator_type, value, confidence, revoked, valid_for)| {
             indicator_row(&IndicatorRow {
@@ -152,8 +158,17 @@ async fn seed_indicators(
                 now: written_at,
             })
         })
-        .collect();
-    insert_indicator_rows(ch, &rows).await?;
+        .collect()
+}
+
+/// The feed's indicators, stored as a poll stores them.
+async fn seed_indicators(
+    ch: &ClickHouseClient,
+    project_id: Uuid,
+    feed_id: Uuid,
+    indicators: &[(&str, &str, i64, bool, Duration)],
+) -> TestResult {
+    insert_indicator_rows(ch, &indicator_rows(project_id, feed_id, indicators)).await?;
     Ok(())
 }
 
@@ -191,15 +206,61 @@ fn event(project_id: Uuid, observables: &[&str], class_uid: i64, time: DateTime<
     })
 }
 
-async fn store_events(ch: &ClickHouseClient, rows: &[Value]) -> TestResult {
+async fn store(ch: &ClickHouseClient, table: &str, rows: &[Value]) -> TestResult {
     let mut body = String::new();
     for row in rows {
         body.push_str(&row.to_string());
         body.push('\n');
     }
-    ch.insert_json_each_row_bytes("SecurityEventItemV1", body.as_bytes())
+    ch.insert_json_each_row_bytes(table, body.as_bytes())
         .await?;
     Ok(())
+}
+
+async fn store_events(ch: &ClickHouseClient, rows: &[Value]) -> TestResult {
+    store(ch, "SecurityEventItemV1", rows).await
+}
+
+/// The reads of the indicators so far, in their order: the rows each read, and its text.
+async fn reads_of_indicators(ch: &ClickHouseClient) -> TestResult<Vec<(u64, String)>> {
+    ch.execute("SYSTEM FLUSH LOGS query_log").await?;
+    let read = ch
+        .execute(&format!(
+            "SELECT toString(read_rows) AS rows, query FROM system.query_log \
+             WHERE event_date >= yesterday() AND current_database = '{}' \
+             AND type = 'QueryFinish' AND is_initial_query AND query_kind = 'Select' \
+             AND query LIKE '%ThreatIntelIndicatorItemV1%' AND query NOT LIKE '%query_log%' \
+             ORDER BY event_time_microseconds FORMAT JSONEachRow",
+            ch.database()
+        ))
+        .await?;
+    read.lines()
+        .map(|line| {
+            let row: Value = serde_json::from_str(line)?;
+            let text = |key: &str| row.get(key).and_then(Value::as_str).unwrap_or_default();
+            Ok((text("rows").parse::<u64>()?, text("query").to_string()))
+        })
+        .collect()
+}
+
+/// Each match, by its value: the value, how sure the feed is, its events and, of a range, the
+/// addresses they named.
+fn by_value(groups: Vec<IndicatorMatchGroup>) -> Vec<(String, f64, u64, Vec<String>)> {
+    let mut matches: Vec<_> = groups
+        .into_iter()
+        .map(|group| {
+            let mut addresses = group.range_addresses.unwrap_or_default();
+            addresses.sort();
+            (
+                group.indicator_value,
+                group.confidence,
+                group.match_count,
+                addresses,
+            )
+        })
+        .collect();
+    matches.sort_by(|a, b| a.0.cmp(&b.0));
+    matches
 }
 
 async fn count(pool: &PgPool, sql: &str, project_id: Uuid) -> TestResult<i64> {
@@ -460,5 +521,231 @@ async fn a_feed_that_opens_nothing_still_adds_risk_and_records_its_check() -> Te
             .fetch_one(&pool)
             .await?;
     assert!(checked.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_check_looks_up_what_its_window_names_and_finds_what_the_whole_feed_holds() -> TestResult
+{
+    let Some((_ch_db, ch)) =
+        fresh_clickhouse_tables(&["SecurityEventItemV1", "ThreatIntelIndicatorItemV1"]).await?
+    else {
+        return Ok(());
+    };
+    let (project_id, feed_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let days = Duration::days(2);
+    // 300,000 domains, and what the events name of them and beside them.
+    ch.execute(&format!(
+        "INSERT INTO ThreatIntelIndicatorItemV1Local (_id, createdAt, projectId, feedId, feedName, \
+         stixId, indicatorType, indicatorValue, indicatorName, confidence, stixLabels, \
+         validFrom, validUntil, revoked, version, retentionDate) \
+         SELECT toString(generateUUIDv4()), now(), '{project_id}', '{feed_id}', 'Known bad', \
+         'list', 'domain-name', concat('host-', toString(number), '.example'), '', 80, [], \
+         now() - INTERVAL 1 HOUR, now() + INTERVAL 2 DAY, false, 1, now() + INTERVAL 3 DAY \
+         FROM numbers(300000)"
+    ))
+    .await?;
+    seed_indicators(
+        &ch,
+        project_id,
+        feed_id,
+        &[
+            ("ipv4-addr", "203.0.113.7", 95, false, days),
+            ("domain-name", "evil.example", 50, false, days),
+            ("ipv4-addr", "198.51.100.0/24", 75, false, days),
+            ("ipv4-addr", "198.51.100.16/28", 90, false, days),
+            ("ipv6-addr", "2001:db8::/32", 60, false, days),
+            ("ipv4-addr", "192.0.2.1", 90, true, days),
+            ("ipv4-addr", "192.0.2.2", 90, false, Duration::minutes(30)),
+        ],
+    )
+    .await?;
+    // Another feed's indicator is not this one's.
+    let other = [("ipv4-addr", "192.0.2.3", 99, false, days)];
+    seed_indicators(&ch, project_id, Uuid::new_v4(), &other).await?;
+    let now = Utc::now();
+    let recent = now - Duration::minutes(2);
+    let two_hours_ago = now - Duration::hours(2);
+    store_events(
+        &ch,
+        &[
+            event(project_id, &["203.0.113.7", "alice"], 3002, recent),
+            event(project_id, &["203.0.113.7", "host-7.example"], 3002, recent),
+            event(project_id, &["EVIL.example"], 3002, recent),
+            event(
+                project_id,
+                &["198.51.100.23", "198.51.100.24", "bob"],
+                3002,
+                recent,
+            ),
+            event(project_id, &["::ffff:198.51.100.200"], 3002, recent),
+            event(project_id, &["198.51.100.0/24"], 3002, recent),
+            event(project_id, &["2001:DB8:0:0::9"], 3002, recent),
+            event(
+                project_id,
+                &["192.0.2.1", "192.0.2.2", "192.0.2.3"],
+                3002,
+                recent,
+            ),
+            event(project_id, &["203.0.113.7"], 2004, recent),
+            event(project_id, &["203.0.113.7"], 3002, two_hours_ago),
+        ],
+    )
+    .await?;
+
+    let ids = (project_id, feed_id);
+    let window = (now - Duration::minutes(15), now);
+    let named = by_value(find_indicator_matches(&ch, ids, window, 100).await?);
+    let addresses =
+        |list: &[&str]| -> Vec<String> { list.iter().map(|text| (*text).to_string()).collect() };
+    assert_eq!(
+        named,
+        [
+            (
+                "198.51.100.0/24".to_string(),
+                75.0,
+                3,
+                addresses(&["198.51.100.200", "198.51.100.23", "198.51.100.24"])
+            ),
+            (
+                "198.51.100.16/28".to_string(),
+                90.0,
+                1,
+                addresses(&["198.51.100.23", "198.51.100.24"])
+            ),
+            (
+                "2001:db8::/32".to_string(),
+                60.0,
+                1,
+                addresses(&["2001:db8::9"])
+            ),
+            ("203.0.113.7".to_string(), 95.0, 2, Vec::new()),
+            ("evil.example".to_string(), 50.0, 1, Vec::new()),
+            ("host-7.example".to_string(), 80.0, 1, Vec::new()),
+        ]
+    );
+    let of_the_whole_feed = find_indicator_matches_across_feed(&ch, ids, window, 100).await?;
+    assert_eq!(named, by_value(of_the_whole_feed));
+
+    // The next check reads what the window names of the feed, and not the feed.
+    let earlier = reads_of_indicators(&ch).await?.len();
+    find_indicator_matches(&ch, ids, window, 100).await?;
+    let reads = reads_of_indicators(&ch).await?;
+    assert!(reads.len() > earlier);
+    for (rows, query) in reads.iter().skip(earlier) {
+        assert!(query.contains("indicatorValue IN"), "{query}");
+        assert!(*rows < 100_000, "{rows} rows: {query}");
+    }
+    // Where the window's events name nothing, nothing of it is read.
+    let quiet = (now - Duration::days(3), now - Duration::days(2));
+    let none = find_indicator_matches(&ch, ids, quiet, 100).await?;
+    assert!(none.is_empty(), "{none:?}");
+    assert_eq!(reads_of_indicators(&ch).await?.len(), reads.len());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_window_that_names_more_than_a_check_looks_up_is_matched_against_the_whole_feed(
+) -> TestResult {
+    let Some((_ch_db, ch)) =
+        fresh_clickhouse_tables(&["SecurityEventItemV1", "ThreatIntelIndicatorItemV1"]).await?
+    else {
+        return Ok(());
+    };
+    let (project_id, feed_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let days = Duration::days(2);
+    seed_indicators(
+        &ch,
+        project_id,
+        feed_id,
+        &[
+            ("domain-name", "evil.example", 50, false, days),
+            ("ipv4-addr", "198.51.100.0/24", 75, false, days),
+        ],
+    )
+    .await?;
+    let now = Utc::now();
+    let recent = now - Duration::minutes(2);
+    let mut events: Vec<Value> = (0..=WINDOW_LOOKUP_VALUES / 1000)
+        .map(|event_number| {
+            let names: Vec<String> = (0..1000)
+                .map(|name| format!("user-{event_number}-{name}"))
+                .collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            event(project_id, &names, 3002, recent)
+        })
+        .collect();
+    let named = ["evil.example", "198.51.100.23"];
+    events.push(event(project_id, &named, 3002, recent));
+    store_events(&ch, &events).await?;
+
+    let window = (now - Duration::minutes(15), now);
+    let matches = find_indicator_matches(&ch, (project_id, feed_id), window, 100).await?;
+    assert_eq!(
+        by_value(matches),
+        [
+            (
+                "198.51.100.0/24".to_string(),
+                75.0,
+                1,
+                vec!["198.51.100.23".to_string()]
+            ),
+            ("evil.example".to_string(), 50.0, 1, Vec::new()),
+        ]
+    );
+    let reads = reads_of_indicators(&ch).await?;
+    assert!(!reads
+        .iter()
+        .any(|(_, query)| query.contains("indicatorValue IN")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_range_of_a_new_length_is_matched_from_the_next_check_whichever_server_stored_it(
+) -> TestResult {
+    let Some((_ch_db, ch)) =
+        fresh_clickhouse_tables(&["SecurityEventItemV1", "ThreatIntelIndicatorItemV1"]).await?
+    else {
+        return Ok(());
+    };
+    let shared = Arc::new(LocalCacheBackend::new(1024));
+    range_lengths::install(shared.clone(), shared.clone());
+    let (project_id, feed_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let range = |value: &'static str| [("ipv4-addr", value, 75, false, Duration::days(2))];
+    seed_indicators(&ch, project_id, feed_id, &range("198.51.100.0/24")).await?;
+    let now = Utc::now();
+    let named = ["198.51.100.7", "203.0.113.9", "192.0.2.9"];
+    let recent = now - Duration::minutes(2);
+    store_events(&ch, &[event(project_id, &named, 3002, recent)]).await?;
+    let window = (now - Duration::minutes(15), now);
+    let check = || async {
+        let groups = find_indicator_matches(&ch, (project_id, feed_id), window, 100).await?;
+        let values = by_value(groups).into_iter().map(|found| found.0);
+        TestResult::Ok(values.collect::<Vec<String>>())
+    };
+    let reads_of_lengths = || async {
+        let reads = reads_of_indicators(&ch).await?;
+        let of_lengths = |(_, query): &&(u64, String)| query.starts_with("SELECT DISTINCT");
+        TestResult::Ok(reads.iter().filter(of_lengths).count())
+    };
+
+    // The lengths of the feed's ranges are read once, not by every check.
+    assert_eq!(check().await?, ["198.51.100.0/24"]);
+    assert_eq!(check().await?, ["198.51.100.0/24"]);
+    assert_eq!(reads_of_lengths().await?, 1);
+
+    seed_indicators(&ch, project_id, feed_id, &range("203.0.113.0/28")).await?;
+    assert_eq!(check().await?, ["198.51.100.0/24", "203.0.113.0/28"]);
+
+    // Another server stores one, and says so in the cache they share.
+    let stored = indicator_rows(project_id, feed_id, &range("192.0.2.0/26"));
+    store(&ch, INDICATOR_TABLE, &stored).await?;
+    RangeLengths::new(shared, None).stored(&stored).await;
+    tokio::time::sleep(SHARED_READ_TTL + StdDuration::from_millis(100)).await;
+    assert_eq!(
+        check().await?,
+        ["192.0.2.0/26", "198.51.100.0/24", "203.0.113.0/28"]
+    );
+    assert_eq!(reads_of_lengths().await?, 3);
     Ok(())
 }

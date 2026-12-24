@@ -4,12 +4,13 @@
 //! confidence, labels), its validity, and the version that makes it the latest claim about the
 //! value. Every read resolves an identity to its latest version.
 
+use super::range_lengths;
 use crate::security_event_rows::time_ordered_id;
 use chrono::{DateTime, Utc};
 use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, ChParamType, ClickHouseClient,
-    QuerySettings, Statement,
+    ClickHouseInsertSettings, QuerySettings, Statement,
 };
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -78,12 +79,19 @@ pub fn indicator_row(row: &IndicatorRow<'_>) -> Value {
     })
 }
 
-/// `insertJsonRows`: `rows` written, a batch of [`INDICATOR_INSERT_BATCH_SIZE`] at a time.
+/// `insertJsonRows`: `rows` written, a batch of [`INDICATOR_INSERT_BATCH_SIZE`] at a time, and
+/// every server told of the ranges among them ([`range_lengths`]).
 ///
 /// # Errors
 ///
 /// When ClickHouse refuses a batch: the batches before it are written.
 pub async fn insert_indicator_rows(ch: &ClickHouseClient, rows: &[Value]) -> Result<(), String> {
+    // Whatever `TELEMETRY_WAIT_FOR_ASYNC_INSERT` says: a server that is told of a range looks
+    // for it right away.
+    let once_stored = ClickHouseInsertSettings {
+        wait_for_async_insert: true,
+        ..ch.insert_settings().clone()
+    };
     for batch in rows.chunks(INDICATOR_INSERT_BATCH_SIZE) {
         let mut body = String::new();
         for row in batch {
@@ -91,10 +99,15 @@ pub async fn insert_indicator_rows(ch: &ClickHouseClient, rows: &[Value]) -> Res
             body.push('\n');
         }
         // The next poll reads the feed again from where the last one stored did.
-        let written = ch.insert_json_each_row_bytes(INDICATOR_TABLE, body.as_bytes());
+        let written = ch.insert_json_each_row_bytes_with_settings(
+            INDICATOR_TABLE,
+            body.as_bytes(),
+            &once_stored,
+        );
         of_kept_rows(written)
             .await
             .map_err(|error| format!("Threat intel indicators could not be written: {error}"))?;
+        range_lengths::installed().stored(batch).await;
     }
     Ok(())
 }
