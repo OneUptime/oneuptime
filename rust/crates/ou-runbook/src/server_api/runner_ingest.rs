@@ -23,7 +23,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use ou_crypto::timing_safe_equal;
 use ou_model_hooks::runner::reports_to_be_in;
 use ou_security::{ComponentKeyKind, WrongKeyRefusal};
@@ -858,22 +858,6 @@ pub(super) fn empty_claim_response(waited: bool) -> Response {
             .into_response()
     } else {
         (StatusCode::OK, Json(json!({ "job": null }))).into_response()
-    }
-}
-
-/// Returns `true` when an online agent has been silent for at least
-/// `AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS` (40s), allowing a restarted instance to take over
-/// seamlessly without `previousAgentKey`.
-pub(super) fn is_silent_takeover_allowed(
-    last_alive: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-) -> bool {
-    match last_alive {
-        None => true,
-        Some(ts) => {
-            now.signed_duration_since(ts)
-                >= ChronoDuration::seconds(AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS as i64)
-        }
     }
 }
 
