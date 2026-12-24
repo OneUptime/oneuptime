@@ -23,9 +23,10 @@ use ou_runbook::{
     InHouseCodeAgent, LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition,
     OpenPullRequestRequest, RecordPullRequestRequest, ReproductionPhaseState,
     ReproductionStateMachine, RunnerSandboxConfig, RunnerSandboxDriver, SandboxNetworkPolicy,
-    SandboxRuntimeMode, SecretRedactor, TaskHandlerRegistry, TestWeakeningGuard, WorkingCopy,
-    WorkspaceToolRuntime, ALL_CODE_FIX_TASK_TYPES, BACKEND_AI_AGENT_ENDPOINTS,
-    RUNNER_CODE_FIX_CAPABILITIES, UNSANDBOXED_GLOBAL_RUNNER_REFUSAL, WORKSPACE_TOOL_NAMES,
+    SandboxRuntimeMode, SecretRedactor, TaskHandlerRegistry, TelemetryService, TelemetryToolAnswer,
+    TelemetryToolsOffer, TestWeakeningGuard, WorkingCopy, WorkspaceToolRuntime,
+    ALL_CODE_FIX_TASK_TYPES, BACKEND_AI_AGENT_ENDPOINTS, RUNNER_CODE_FIX_CAPABILITIES,
+    UNSANDBOXED_GLOBAL_RUNNER_REFUSAL, WORKSPACE_TOOL_NAMES,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -238,7 +239,10 @@ async fn backend_api_all_thirteen_endpoints_and_same_server_redirect_guard(
         )
         .route(
             "/api/ai-agent-data/run-telemetry-tool",
-            handler("/api/ai-agent-data/run-telemetry-tool", json!({"rows": []})),
+            handler(
+                "/api/ai-agent-data/run-telemetry-tool",
+                json!({"output": "2 lines", "citationLabel": "Logs · api"}),
+            ),
         );
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -291,8 +295,11 @@ async fn backend_api_all_thirteen_endpoints_and_same_server_redirect_guard(
     client.post_github_review("t1", "LGTM", "APPROVE").await?;
     let comp = CodeAgentServer::llm_completion(&client, "t1", &[], &[]).await?;
     assert_eq!(comp.content, "done");
-    client.get_telemetry_tools("t1").await?;
-    let _ = CodeAgentServer::run_telemetry_tool(&client, "t1", "query_logs", json!({})).await?;
+    let offered = CodeAgentServer::telemetry_tools(&client, "t1").await?;
+    assert_eq!(offered, TelemetryToolsOffer::default());
+    let read = CodeAgentServer::run_telemetry_tool(&client, "t1", "search_logs", json!({})).await?;
+    assert_eq!(read.output, "2 lines");
+    assert_eq!(read.citation_label, "Logs · api");
 
     let called = seen_paths.lock().clone();
     for ep in BACKEND_AI_AGENT_ENDPOINTS {
@@ -828,13 +835,32 @@ impl CodeAgentServer for ScriptedCodeAgentServer {
             .ok_or_else(|| CodeAgentError::BackendError("no scripted reply left".to_string()))
     }
 
+    async fn telemetry_tools(&self, _task_id: &str) -> Result<TelemetryToolsOffer, CodeAgentError> {
+        Ok(TelemetryToolsOffer {
+            tools: vec![LlmToolDefinition {
+                name: "get_recent_logs".to_string(),
+                description: "Reads production's logs.".to_string(),
+                parameters: json!({ "type": "object", "properties": {} }),
+            }],
+            services: vec![TelemetryService {
+                id: "service-1".to_string(),
+                name: "api".to_string(),
+                path_in_repository: None,
+            }],
+            ..TelemetryToolsOffer::default()
+        })
+    }
+
     async fn run_telemetry_tool(
         &self,
         _task_id: &str,
         tool_name: &str,
         _arguments: Value,
-    ) -> Result<String, CodeAgentError> {
-        Ok(format!("telemetry({tool_name})=ok"))
+    ) -> Result<TelemetryToolAnswer, CodeAgentError> {
+        Ok(TelemetryToolAnswer {
+            output: format!("telemetry({tool_name})=ok"),
+            ..TelemetryToolAnswer::default()
+        })
     }
 
     async fn open_pull_request(
