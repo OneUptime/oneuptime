@@ -1217,35 +1217,59 @@ impl SlackClient {
         Ok(messages)
     }
 
-    /// Fetches raw messages in a Slack thread via `conversations.replies` (oldest-first).
+    /// The messages of a thread, the oldest first (`conversations.replies`). Slack gives them in
+    /// that order too, so all pages are read, of a long thread its first thousand messages. The
+    /// rest is not waited for long: Slack gives some apps one page a minute.
     pub async fn conversations_replies(
         &self,
         auth_token: &str,
         channel: &str,
         thread_ts: &str,
-        limit: usize,
     ) -> Result<Vec<Value>, SlackError> {
-        let url = format!(
-            "{}/conversations.replies",
-            self.api_base_url.trim_end_matches('/')
-        );
-        let form = vec![
+        const MOST_PAGES: usize = 5;
+        const WAITED_FOR_THE_REST: Duration = Duration::from_secs(20);
+        let first = self.thread_page(auth_token, channel, thread_ts, None);
+        let (mut messages, mut cursor) = first.await?;
+        let rest = async {
+            for _ in 1..MOST_PAGES {
+                let Some(next) = cursor.take() else {
+                    break;
+                };
+                let page = self.thread_page(auth_token, channel, thread_ts, Some(next));
+                let Ok((page, after)) = page.await else {
+                    break;
+                };
+                // It can start with the first message of the thread again.
+                let page = page.into_iter();
+                messages.extend(page.filter(|message| message["ts"] != thread_ts));
+                cursor = after;
+            }
+        };
+        let read = tokio::time::timeout(WAITED_FOR_THE_REST, rest).await;
+        if read.is_err() {
+            tracing::debug!("Slack gave only the first messages of a thread in time.");
+        }
+        Ok(messages)
+    }
+
+    /// A page of a thread's messages, and where the next one begins.
+    async fn thread_page(
+        &self,
+        auth_token: &str,
+        channel: &str,
+        thread_ts: &str,
+        cursor: Option<String>,
+    ) -> Result<(Vec<Value>, Option<String>), SlackError> {
+        let mut form = vec![
             ("channel", channel.to_owned()),
             ("ts", thread_ts.to_owned()),
-            ("limit", limit.clamp(1, 200).to_string()),
+            ("limit", "200".to_owned()),
         ];
-        let body = self
-            .post_form_api(&url, auth_token, &form)
-            .await
-            .map_err(|code| SlackError::Api {
-                code: code.clone(),
-                message: code,
-            })?;
-        Ok(body
-            .get("messages")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default())
+        form.extend(cursor.map(|cursor| ("cursor", cursor)));
+        let read = self.call_form(auth_token, "conversations.replies", &form);
+        let page = read.await?;
+        let messages = page.get("messages").and_then(Value::as_array).cloned();
+        Ok((messages.unwrap_or_default(), read_next_cursor(&page)))
     }
 
     /// Fetches raw recent messages in a Slack channel or DM via `conversations.history`,
@@ -1649,7 +1673,7 @@ mod slack_client_unit_tests {
             .await
             .is_err());
         assert!(client
-            .conversations_replies("xoxb", "C1", "1700.0", 5)
+            .conversations_replies("xoxb", "C1", "1700.0")
             .await
             .is_err());
         assert!(client

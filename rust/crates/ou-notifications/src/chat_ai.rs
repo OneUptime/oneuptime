@@ -346,7 +346,8 @@ pub fn is_transient_ack_message(text: &str) -> bool {
 }
 
 /// Builds oldest-first prior turns from raw Slack `conversations.replies` or
-/// `conversations.history` message JSON objects (`SlackAPI.buildHistoryFromSlackMessages`).
+/// `conversations.history` message JSON objects (`SlackAPI.buildHistoryFromSlackMessages`):
+/// `messages`, the oldest first, up to the one that is answered now.
 pub fn build_slack_history(
     messages: &[Value],
     bot_user_id: Option<&str>,
@@ -358,7 +359,7 @@ pub fn build_slack_history(
         let ts = message.get("ts").and_then(Value::as_str);
         if let (Some(current), Some(msg_ts)) = (current_message_ts, ts) {
             if !current.is_empty() && msg_ts == current {
-                continue;
+                break;
             }
         }
 
@@ -833,6 +834,9 @@ mod tests {
             "text": "<@U_BOT> current question",
             "ts": "18.000",
         }));
+
+        // Written while the question waits for its answer.
+        msgs.push(json!({ "user": "U_HUMAN", "text": "one more thing", "ts": "19.000" }));
 
         let turns = build_slack_history(&msgs, Some("U_BOT"), Some("18.000"));
         assert_eq!(turns.len(), 12);

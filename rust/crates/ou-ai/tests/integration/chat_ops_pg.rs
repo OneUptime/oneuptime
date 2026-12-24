@@ -805,6 +805,143 @@ async fn slack_slash_command_ask_runs_tools_passes_context_and_posts_in_channel(
 }
 
 #[tokio::test]
+async fn a_question_in_the_channel_of_a_record_is_about_that_record() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let service = pg_service_on(&pool);
+    let seeded = seed_chat_project(&pool, &service, "C_INCIDENT", "19:teams@thread.tacv2").await?;
+    let (state, severity) = (Uuid::new_v4(), Uuid::new_v4());
+    for (table, columns, values) in [
+        ("AlertState", "", ""),
+        ("AlertSeverity", r#", "slug""#, ", 'open'"),
+        ("ScheduledMaintenanceState", r#", "slug""#, ", 'open'"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{table}" ("_id", "version", "projectId", "name", "color", "order"{columns})
+               VALUES ($1, 1, $2, 'Open', '#ff0000', 1{values})"#
+        )))
+        .bind(if table == "AlertSeverity" { severity } else { state })
+        .bind(seeded.project_id)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "currentAlertStateId",
+               "alertSeverityId", "alertNumber", "postUpdatesToWorkspaceChannels")
+           VALUES ($1, 1, $2, 'CPU high', $3, $4, 7, $5)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(seeded.project_id)
+    .bind(state)
+    .bind(severity)
+    .bind(json!([{ "id": "C_ALERT" }]))
+    .execute(&pool)
+    .await?;
+    // Of two in one channel, the newest is meant.
+    for (number, title, hours_ago) in [(7, "Database upgrade", 1), (6, "Rack move", 2)] {
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenance" ("_id", "version", "projectId", "title", "slug",
+                   "currentScheduledMaintenanceStateId", "startsAt", "endsAt", "createdAt",
+                   "scheduledMaintenanceNumber", "scheduledMaintenanceNumberWithPrefix",
+                   "postUpdatesToWorkspaceChannels")
+               VALUES ($1, 1, $2, $3, $4, $5, NOW(), NOW() + INTERVAL '2 hours',
+                   NOW() - make_interval(hours => $6), $7, $8, $9)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(seeded.project_id)
+        .bind(title)
+        .bind(format!("maintenance-{number}"))
+        .bind(state)
+        .bind(hours_ago)
+        .bind(number)
+        .bind(format!("MW-{number}"))
+        .bind(json!([{ "id": "C_MAINTENANCE" }]))
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug",
+               "postUpdatesToWorkspaceChannels")
+           VALUES ($1, 1, $2, 'Payments', 'payments', $3)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(seeded.project_id)
+    .bind(json!([{ "id": "C_ON_CALL" }]))
+    .execute(&pool)
+    .await?;
+
+    let llm = Arc::new(ScriptedLlm::new(vec![text_response("All is well.")]));
+    let project_llm = ai_service_on(
+        &pool,
+        &service,
+        Arc::clone(&llm) as Arc<dyn LlmCompletionBackend>,
+        false,
+    );
+    let app = build_chat_ai_router(pool, service, project_llm, None, None, None, None);
+    let mut told = Vec::new();
+    for channel in [
+        "C_INCIDENT",
+        "C_ALERT",
+        "C_MAINTENANCE",
+        "C_ON_CALL",
+        "C_GENERAL",
+    ] {
+        let asked = encode_form(&[
+            ("command", "/oneuptime"),
+            ("text", "ask what is the latest on this?"),
+            ("team_id", &seeded.slack_team_id),
+            ("user_id", &seeded.owner_slack_id),
+            ("channel_id", channel),
+        ]);
+        let content_type = "application/x-www-form-urlencoded";
+        let asked = signed_slack_request("/api/slack/command", content_type, &asked)?;
+        let (status, _) = send_req(&app, asked).await?;
+        assert_eq!(status, StatusCode::OK, "{channel}");
+        let asked = llm.captured().pop().ok_or("the model was not asked")?;
+        let prompt = &asked.messages[0].content;
+        let named = prompt
+            .split_once("The user is asking in the Slack channel of ")
+            .and_then(|(_, rest)| rest.split_once('.'))
+            .map(|(named, _)| named.to_owned());
+        let meant = prompt
+            .split_once("assume they mean this channel's ")
+            .and_then(|(_, rest)| rest.split_once('.'))
+            .map(|(meant, _)| meant.to_owned());
+        assert!(!prompt.contains("Current page context"), "{channel}");
+        told.push((channel, named, meant));
+    }
+    let text = |text: &str| Some(text.to_owned());
+    assert_eq!(
+        told,
+        [
+            (
+                "C_INCIDENT",
+                text(r#"an incident titled "INC-42 Checkout API 500s""#),
+                text("incident")
+            ),
+            (
+                "C_ALERT",
+                text(r##"an alert titled "#7 CPU high""##),
+                text("alert")
+            ),
+            (
+                "C_MAINTENANCE",
+                text(r#"a maintenance event titled "MW-7 Database upgrade""#),
+                text("maintenance event")
+            ),
+            (
+                "C_ON_CALL",
+                text(r#"an on-call policy titled "Payments""#),
+                text("on-call policy")
+            ),
+            ("C_GENERAL", None, None),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn slack_mention_and_dm_gather_history_post_and_delete_placeholder() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
@@ -894,12 +1031,12 @@ async fn slack_mention_and_dm_gather_history_post_and_delete_placeholder() -> Te
     .await?;
     assert_eq!(status, StatusCode::OK);
 
-    // Expect: conversations.replies + placeholder post + answer post + chat.delete = 4 calls.
+    // Expect: placeholder post + conversations.replies + answer post + chat.delete = 4 calls.
     slack_mock.wait_for_calls(4).await?;
     let mention_calls = slack_mock.calls();
-    assert_eq!(mention_calls[0].path, "/conversations.replies");
-    assert_eq!(mention_calls[1].path, "/chat.postMessage");
-    let ph_body: Value = serde_json::from_str(&mention_calls[1].body)?;
+    assert_eq!(mention_calls[0].path, "/chat.postMessage");
+    assert_eq!(mention_calls[1].path, "/conversations.replies");
+    let ph_body: Value = serde_json::from_str(&mention_calls[0].body)?;
     assert_eq!(ph_body["text"], "Looking into it… :hourglass_flowing_sand:");
     assert_eq!(ph_body["thread_ts"], "100.000");
     assert_eq!(mention_calls[2].path, "/chat.postMessage");
@@ -945,12 +1082,14 @@ async fn slack_mention_and_dm_gather_history_post_and_delete_placeholder() -> Te
 
     slack_mock.wait_for_calls(8).await?;
     let all_calls = slack_mock.calls();
-    assert_eq!(all_calls[4].path, "/conversations.history");
+    assert_eq!(all_calls[5].path, "/conversations.history");
     assert_eq!(all_calls[7].path, "/chat.delete");
 
     let dm_llm = &llm.captured()[1];
     assert!(
-        !dm_llm.messages[0].content.contains("Current page context"),
+        !dm_llm.messages[0]
+            .content
+            .contains("Current channel context"),
         "DM has no channel record context"
     );
     assert_eq!(dm_llm.messages[1].content, "Earlier DM question");
@@ -1252,6 +1391,9 @@ async fn microsoft_teams_personal_channel_ai_store_compliance_and_feedback() -> 
     assert_eq!(ch_llm.messages[1].content, "Checkout alert fired");
     assert_eq!(ch_llm.messages[2].content, "Looking into Checkout now.");
     assert_eq!(ch_llm.messages[3].content, "why is checkout failing?");
+    let told = &ch_llm.messages[0].content;
+    let place = "in the Microsoft Teams channel of an incident titled \"INC-42 Checkout API 500s\"";
+    assert!(told.contains(place), "{told}");
 
     let graph_calls = graph_mock.calls();
     assert!(
