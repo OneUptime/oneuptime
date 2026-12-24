@@ -71,7 +71,8 @@ pub trait RecordOnCallPolicyStarter: Send + Sync {
 
     /// Whether the grouping rule that put an alert in its episode pages for the episode instead
     /// of each alert (`suppressAlertNotifications`): asked of an alert whose create ended before
-    /// it said so.
+    /// it said so. Starts what is left of an episode that was opened again for the alert, and one
+    /// whose policies cannot be started does not page for it.
     async fn is_paged_by_episode(&self, project_id: Uuid, alert_id: Uuid) -> Result<bool, String>;
 
     /// Starts none of the policies of such an alert, and sees that its feed says so.
