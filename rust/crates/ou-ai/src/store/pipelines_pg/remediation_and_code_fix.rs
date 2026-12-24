@@ -1342,6 +1342,7 @@ impl PgAiPipelinesStore {
         Ok(held)
     }
 
+    /// `markedOfflineAt` stays: only the job `Runner:UpdateLiveStatus` writes it.
     pub(super) async fn pg_heartbeat_runner(
         &self,
         runner_id: &str,
@@ -1352,7 +1353,6 @@ impl PgAiPipelinesStore {
             r#"UPDATE "Runner"
                SET "lastAlive" = $1,
                    "connectionStatus" = 'connected',
-                   "markedOfflineAt" = NULL,
                    "version" = "version" + 1,
                    "updatedAt" = CURRENT_TIMESTAMP
                WHERE "_id" = $2

@@ -1284,7 +1284,7 @@ pub(super) async fn handle_runner_disconnect(
         rec.connection_status = RunnerConnectionStatus::Disconnected;
     });
     if let Some(ref store) = state.pg_store {
-        if let Err(err) = store.mark_runner_disconnected(runner.id, now).await {
+        if let Err(err) = store.mark_runner_disconnected(runner.id).await {
             tracing::warn!(
                 runner_id = %runner.id,
                 error = %err,

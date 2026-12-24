@@ -395,7 +395,9 @@ impl PgRunbookStore {
         Ok(())
     }
 
-    /// Updates a `Runner`'s live heartbeat fields in PostgreSQL.
+    /// Updates a `Runner`'s live heartbeat fields in PostgreSQL. `markedOfflineAt` is not one of
+    /// them: only the job `Runner:UpdateLiveStatus` writes it, which reads from it that a Runner
+    /// is back and that its owners were told it was away.
     pub async fn record_runner_heartbeat(
         &self,
         runner_id: Uuid,
@@ -413,7 +415,6 @@ impl PgRunbookStore {
                 "agentVersion" = COALESCE($3, "agentVersion"),
                 "hostInfo" = COALESCE($4, "hostInfo"),
                 "takesCodeFixes" = $5,
-                "markedOfflineAt" = NULL,
                 "updatedAt" = NOW()
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,
@@ -428,23 +429,21 @@ impl PgRunbookStore {
         Ok(())
     }
 
-    /// Marks a `Runner` disconnected in PostgreSQL.
+    /// Marks a `Runner` that signed off as disconnected (`RunnerService.markDisconnected`): that
+    /// alone, so that `Runner:UpdateLiveStatus` tells its owners when it stays away.
     pub async fn mark_runner_disconnected(
         &self,
         runner_id: Uuid,
-        now: DateTime<Utc>,
     ) -> Result<(), PgRunbookStoreError> {
         sqlx::query(
             r#"
             UPDATE "Runner"
             SET "connectionStatus" = 'disconnected',
-                "markedOfflineAt" = $2,
                 "updatedAt" = NOW()
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,
         )
         .bind(runner_id)
-        .bind(now)
         .execute(&self.pool)
         .await?;
         Ok(())
