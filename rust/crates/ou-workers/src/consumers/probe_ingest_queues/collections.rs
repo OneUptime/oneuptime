@@ -4,6 +4,7 @@
 
 use super::readings::{decoded, Names};
 use super::*;
+use crate::executors::support::TelemetryImporter;
 use ou_telemetry::correlation::canonicalize_entity_value;
 use ou_telemetry::otlp_codec::{decode_logs_json, decode_metrics_json};
 
@@ -333,9 +334,6 @@ impl ProbeIngestQueueConsumer {
         report: &Value,
         (project_id, name, os_type): Collected,
     ) -> Result<(), HandlerError> {
-        if self.takes_no_telemetry() {
-            return Ok(());
-        }
         let (mut metrics, metrics_bytes) = decoded(report, "resourceMetrics", decode_metrics_json)?;
         let (mut logs, logs_bytes) = decoded(report, "resourceLogs", decode_logs_json)?;
         let names = match self.kind {
@@ -359,11 +357,9 @@ impl ProbeIngestQueueConsumer {
         if metrics.resource_metrics.is_empty() && logs.resource_logs.is_empty() {
             return Ok(());
         }
-        let importer = self.deps.telemetry_importer.as_deref().ok_or_else(|| {
-            HandlerError::Failed(
-                "What a probe read is not stored: telemetry importer is not configured".to_string(),
-            )
-        })?;
+        let Some(importer) = self.importer()? else {
+            return Ok(());
+        };
         let source = self.kind.queue_name().trim_end_matches("-collection");
         let source = format!("{source}:{id}");
         if !metrics.resource_metrics.is_empty() {
@@ -382,10 +378,18 @@ impl ProbeIngestQueueConsumer {
         Ok(())
     }
 
-    /// Whether this installation is set to take no telemetry.
-    fn takes_no_telemetry(&self) -> bool {
+    /// Where readings go. `None` in an installation that is set to take no telemetry.
+    pub(super) fn importer(&self) -> Result<Option<&dyn TelemetryImporter>, HandlerError> {
         let env = &self.deps.env;
-        env.parse_switch("DISABLE_TELEMETRY_INGESTION", false, false, &mut Vec::new())
+        if env.parse_switch("DISABLE_TELEMETRY_INGESTION", false, false, &mut Vec::new()) {
+            return Ok(None);
+        }
+        let importer = self.deps.telemetry_importer.as_deref();
+        importer.map(Some).ok_or_else(|| {
+            HandlerError::Failed(
+                "What a probe read is not stored: telemetry importer is not configured".to_string(),
+            )
+        })
     }
 }
 
