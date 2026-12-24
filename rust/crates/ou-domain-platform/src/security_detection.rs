@@ -43,9 +43,7 @@ use uuid::Uuid;
 // 1. Detection Rules Engine (#14474 Finding 1)
 // ============================================================================
 
-pub use crate::detection_rule_evaluator::real_time::{
-    evaluate_real_time, evaluate_real_time_with_ai,
-};
+pub use crate::detection_rule_evaluator::real_time::{evaluate_real_time, run_real_time_job};
 pub use crate::detection_rule_evaluator::{
     evaluate_due_detection_rules, evaluate_due_detection_rules_with_ai, DetectionEvalSummary,
 };
@@ -212,6 +210,11 @@ pub fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
     }
 }
 
+/// What the job is to do: the queue holds it beside the job's name.
+fn job_data(ctx: &WorkerJobContext) -> &Value {
+    ctx.payload.get("data").unwrap_or(&ctx.payload)
+}
+
 fn payload_uuid(ctx: &WorkerJobContext, key: &str) -> Option<Uuid> {
     ctx.payload
         .get(key)
@@ -297,26 +300,22 @@ impl SecurityDetectionAndOpsExecutor {
                 })
             }
             "DetectionRules:EvaluateRealTime" => {
-                let job = serde_json::from_value(ctx.payload.clone()).map_err(|error| {
-                    HandlerError::Failed(format!("The events to judge could not be read: {error}"))
-                })?;
-                let budget = ctx
+                let time_left = ctx
                     .deadline
                     .remaining_ms(now)
-                    .map_or(StdDuration::from_secs(4 * 60), StdDuration::from_millis);
-                let s = evaluate_real_time_with_ai(
+                    .map_or(StdDuration::from_secs(5 * 60), StdDuration::from_millis);
+                let (events, s) = run_real_time_job(
                     &self.deps,
                     self.project_llm.as_deref(),
-                    &job,
-                    budget,
+                    job_data(ctx),
+                    time_left,
                 )
                 .await
                 .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
                     records_processed: s.detections_created,
                     summary: format!(
-                        "Judged {} events with {} real-time rules ({} failed): {} groups matched, {} alerts, {} incidents, {} findings, {} cases",
-                        job.events.len(),
+                        "Judged {events} events with {} real-time rules ({} failed): {} groups matched, {} alerts, {} incidents, {} findings, {} cases",
                         s.rules_checked,
                         s.rules_failed,
                         s.detections_created,
