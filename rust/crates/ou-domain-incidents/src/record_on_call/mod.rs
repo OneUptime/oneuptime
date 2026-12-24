@@ -1085,18 +1085,18 @@ async fn unanswered_runs_of(
     .map_err(pg_err("record_on_call"))
 }
 
-/// Ends the runs about the record that its new state ends, and answers them: resolved it ends
-/// all of them, acknowledged those that do not go on until they are answered
-/// (`ExecutePendingExecutions`). A run that waited never paged. One that OneUptime AI holds is
-/// ended by whatever reviews the holds.
+/// Ends the runs about the record that its new state ends, and answers them, each with whether it
+/// only waited: resolved it ends all of them, acknowledged those that do not go on until they are
+/// answered (`ExecutePendingExecutions`). A run that waited never paged. One that OneUptime AI
+/// holds is ended by whatever reviews the holds.
 async fn end_runs(
     pool: &PgPool,
     spec: RecordOnCallSpec,
     change: &RecordStateChange,
     is_resolved: bool,
-) -> Result<Vec<Uuid>, DomainError> {
+) -> Result<Vec<(Uuid, bool)>, DomainError> {
     let noun = spec.pending_kind.noun();
-    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "OnCallDutyPolicyExecutionLog" AS run
            SET "status" = 'Execution Completed',
                "statusMessage" = CASE
@@ -1112,7 +1112,7 @@ async fn end_runs(
              AND COALESCE(run."userNotificationEventType", '') <> 'Test Page'
              AND COALESCE(run."aiHoldOutcome", '') <> 'Holding'
              AND run."deletedAt" IS NULL
-           RETURNING run."_id""#,
+           RETURNING run."_id", run."statusMessage" = $3"#,
         col = spec.triggered_by_col
     )))
     .bind(change.project_id)
@@ -1353,10 +1353,18 @@ pub async fn reevaluate_waiting_runs_on_record_change_with_feed(
     Ok(started)
 }
 
-/// Each of the runs `ended` tells its record's feed how it ended (`addRunStatusToFeed`).
-async fn tell_runs_ended(feed: Option<PagingFeedDeps<'_>>, ended: &[Uuid]) {
+/// Each of the runs `ended`, and whether it only waited, tells its record's feed how it ended
+/// (`addRunStatusToFeed`), and the workflows that wait for it: but for one that only waited,
+/// which ends unheard (`endWaitingRun`).
+async fn tell_runs_ended(feed: Option<PagingFeedDeps<'_>>, ended: &[(Uuid, bool)]) {
+    let paged: Vec<Uuid> = (ended.iter())
+        .filter(|(_, only_waited)| !only_waited)
+        .map(|(run_id, _)| *run_id)
+        .collect();
+    let written = ["status", "statusMessage"];
+    ou_db_pg::announce_update("OnCallDutyPolicyExecutionLog", &paged, &written).await;
     if let Some(feed) = feed {
-        for run_id in ended {
+        for (run_id, _) in ended {
             tell_run(feed, *run_id, RunFeedNews::StatusWritten).await;
         }
     }
