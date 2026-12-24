@@ -36,7 +36,7 @@ use ou_sip_gateway::sip_message::{
 use ou_sip_gateway::transport::SipEndpointConfig;
 use ou_sip_gateway::tts::{TtsBackendKind, TtsEngine, TtsEngineConfig, TtsPreference};
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use tokio::net::{TcpListener, UdpSocket};
 use uuid::Uuid;
 

@@ -11,7 +11,7 @@ use ou_notifications::{
     AlternativeProviderConfig, AlternativeTelephonyDispatcher, TelephonyError,
     TelephonyProviderKind, TwimlStep,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 use std::time::Duration;
 
 type Failure = Box<dyn std::error::Error>;
@@ -30,12 +30,18 @@ fn config(kind: TelephonyProviderKind, base: &str) -> AlternativeProviderConfig 
 
 fn telnyx() -> Result<AlternativeProviderConfig, Failure> {
     let settings = json!({ "fromNumber": "+15550000000" });
-    ready_for_message("Telnyx", settings, &json!({ "apiKey": "key-1" }), false)
+    let secrets = json!({ "apiKey": "key-1" });
+    Ok(ready_for_message("Telnyx", settings, &secrets, false)?)
 }
 
 fn template_at(url: &str, is_call: bool) -> Result<AlternativeProviderConfig, Failure> {
     let settings = json!({ "url": url, "fromNumber": "+15550000000" });
-    ready_for_message("HTTP Template", settings, &json!({}), is_call)
+    Ok(ready_for_message(
+        "HTTP Template",
+        settings,
+        &json!({}),
+        is_call,
+    )?)
 }
 
 /// Sends one SMS on `config` to a provider that answers `answer`: what it was asked, and what
