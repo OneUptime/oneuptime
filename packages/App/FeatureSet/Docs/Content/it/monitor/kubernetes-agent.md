@@ -490,16 +490,15 @@ Negli stessi pod c'è un agente APM che si carica tramite `LD_PRELOAD`: vedi [Ag
 :::
 
 :::details Un solo lettore di log non basta per il cluster (modalità api)
-Dividi i namespace tra più release, ognuna installata con le proprie regole sui namespace:
+Aumenta il numero di lettori di log. Si dividono i pod tra loro, quindi i log di ogni pod vengono letti, e inviati, da uno solo di loro:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-Aumentare `logs.api.replicas` aggiunge lettori, ma ognuno legge ogni namespace consentito, quindi devi comunque dividere i namespace per evitare duplicati.
+Un lettore di log legge qualche migliaio di container. Cambia il numero con questa impostazione, non con `kubectl scale`: ogni lettore è un Deployment a sé, e tutti i pod di uno stesso Deployment leggono le stesse cose.
 :::
 
 ## Passaggi successivi

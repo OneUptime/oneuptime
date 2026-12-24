@@ -490,16 +490,15 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 :::
 
 :::details 一個日誌追蹤器不足以應付叢集(api 模式)
-把命名空間分配到多個發行版本中，每個發行版本都用自己的命名空間規則安裝：
+增加日誌追蹤器的數量。它們之間會分攤 Pod，因此每個 Pod 的日誌只由其中一個讀取並傳送：
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-增加 `logs.api.replicas` 會增加追蹤器，但每個追蹤器都會讀取所有允許的命名空間，因此仍需要拆分命名空間以避免重複。
+一個日誌追蹤器可以讀取幾千個容器。請用此設定更改數量，而不要用 `kubectl scale`：每個追蹤器都是單獨的 Deployment，同一個 Deployment 的所有 Pod 讀取的內容相同。
 :::
 
 ## 後續步驟

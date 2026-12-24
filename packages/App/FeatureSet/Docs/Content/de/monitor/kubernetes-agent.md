@@ -490,16 +490,15 @@ In denselben Pods läuft ein APM-Agent, der über `LD_PRELOAD` geladen wird: sie
 :::
 
 :::details Ein Log-Tailer reicht für den Cluster nicht aus (Modus api)
-Teilen Sie die Namespaces auf mehrere Releases auf, jedes mit eigenen Namespace-Regeln installiert:
+Erhöhen Sie die Anzahl der Log-Tailer. Sie teilen die Pods unter sich auf, sodass die Logs jedes Pods von einem von ihnen gelesen und gesendet werden:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-Eine Erhöhung von `logs.api.replicas` fügt Tailer hinzu, aber jeder liest jeden erlaubten Namespace, sodass Sie die Namespaces trotzdem aufteilen müssen, um Duplikate zu vermeiden.
+Ein Log-Tailer liest einige Tausend Container. Ändern Sie die Anzahl mit dieser Einstellung, nicht mit `kubectl scale`: Jeder Tailer ist ein eigenes Deployment, und alle Pods eines Deployments lesen dasselbe.
 :::
 
 ## Nächste Schritte

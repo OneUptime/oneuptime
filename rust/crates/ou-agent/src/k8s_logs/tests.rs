@@ -763,6 +763,40 @@ fn settings_are_read_from_the_environment() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn every_pod_is_in_the_share_of_one_tailer() -> TestResult {
+    let share = |settings: &[(&str, &str)]| {
+        let required = [
+            ("ONEUPTIME_URL", "http://a"),
+            ("ONEUPTIME_INGESTION_KEY", "k"),
+            ("CLUSTER_NAME", "c"),
+        ];
+        let settings = required.iter().chain(settings).copied();
+        K8sLogsConfig::from_env(&EnvSource::from_pairs(settings)).map(|cfg| cfg.share)
+    };
+    // The same in every version: during an update tailers of two versions share the pods.
+    for (uid, reader) in [
+        ("0f3c7c1e-5f0b-4b1e-9a53-2f1f6f0d9a01", "2"),
+        ("7a1d2c44-8c3e-4a52-b0a7-6c1f4e2b9d02", "1"),
+        ("c2b9e6f0-1d7a-4f38-8e64-9b0a3d5c7e03", "2"),
+    ] {
+        for index in ["0", "1", "2"] {
+            let share = share(&[("SHARD_INDEX", index), ("SHARD_COUNT", "3")])?;
+            assert_eq!(share.has(uid), index == reader, "{uid}: {index}");
+        }
+        assert!(share(&[])?.has(uid), "one alone reads all");
+    }
+    for settings in [
+        [("SHARD_INDEX", "2"), ("SHARD_COUNT", "2")],
+        [("SHARD_INDEX", "0"), ("SHARD_COUNT", "0")],
+        [("SHARD_INDEX", "first"), ("SHARD_COUNT", "2")],
+    ] {
+        let error = share(&settings).err().ok_or("it started")?.to_string();
+        assert!(error.contains("SHARD_INDEX"), "{error}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn collector_needs_an_address_of_the_kubernetes_api() -> TestResult {
     let (stop, stopped) = watch::channel(true);
