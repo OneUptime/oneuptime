@@ -9,10 +9,10 @@
 //! Inbox. A request made on one replica, or before a restart, is decided and
 //! resumed on any other, Node's or this one.
 //!
-//! A run that resumes and finds no record of its request takes the Timed Out
-//! port, as Node's does. Node tells every step of a resumed run that it
-//! resumed, so a second Request Approval step reached after a resume also
-//! times out before anyone is asked. That is kept here as it is in Node.
+//! A run that comes back to the step it waited at and finds no record of its
+//! request takes the Timed Out port, as Node's does. Only that step: Node tells
+//! every step of a resumed run that it resumed, so one reached after a wait
+//! timed out there before anyone was asked.
 //!
 //! Not ported: Node builds the Slack, Microsoft Teams and Mattermost cards
 //! and the mail for the targets in Notify Channels itself, and sends them.
@@ -48,7 +48,7 @@ const MAX_PREVIEW_LENGTH: usize = 2_000;
 const MAX_REASON_LENGTH: usize = 2_000;
 const FINGERPRINT_LENGTH: usize = 16;
 const TIMED_OUT_REASON: &str = "Approval request timed out before enough approvals were received.";
-/// Why a resumed run whose request is no longer kept takes the Timed Out port.
+/// Why a run that waited for a request which is no longer kept takes the Timed Out port.
 const GONE_ON_RESUME_REASON: &str =
     "Approval request timed out and expired before a decision was recorded.";
 
