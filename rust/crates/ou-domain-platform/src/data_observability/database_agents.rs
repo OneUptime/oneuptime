@@ -1,6 +1,7 @@
 //! The server's half of a Database Agent reading databases for Data Observability (#11148)
 //! (Node's `DataObservabilityAgentCollect.ts`, `DataObservabilityDatabaseAgents.ts` and the
-//! snapshot readers of `DataObservabilityProbeCollect.ts`, at `9d77202ce4e`).
+//! snapshot readers of `DataObservabilityProbeCollect.ts`, at `9d77202ce4e`). A probe's report
+//! is read and recorded here too ([`super::probe_collections`]).
 //!
 //! Claiming moves `nextTableHealthCollectionAt` forward in the one statement that locks the
 //! stores `FOR NO KEY UPDATE SKIP LOCKED`, so no two polls get the same store and an agent that
@@ -17,7 +18,11 @@ use crate::data_observability::check_planner::{
     keep_change_times_not_read, plan_due_checks_for_agent,
 };
 use crate::data_observability::collection::TABLE_HEALTH_CLAIM_IN_MINUTES;
+use crate::data_observability::engines::{UnwatchedTable, MAX_UNWATCHED_TABLES_PER_COLLECTION};
+use crate::data_observability::failing_rows::read_failing_rows;
 use crate::data_observability::metric_rows::MetricRowsWriter;
+use crate::data_observability::skipped_tables::read_skipped_tables;
+use crate::data_observability::spend_ingest::{read_collected_job_spend, MAX_SPEND_JOBS};
 use crate::data_observability::table_health::{
     CollectedLineageEdge, CollectedTable, DataCheckRunResult, TableHealthSnapshot,
     TableHealthTarget, MAX_CHECK_ERROR_LENGTH, MAX_COLLECTION_WARNINGS,
@@ -60,7 +65,7 @@ const MAX_SEGMENTS_PER_CHECK: usize = 100;
 /// The longest note of a check that ran at its second try.
 const MAX_RESTARTED_AFTER_LENGTH: usize = 300;
 /// The subscription statuses of a served project (`getActiveSubscriptionStatuses`).
-const ACTIVE_SUBSCRIPTION_STATUSES: [&str; 3] = ["active", "trialing", "past_due"];
+pub(super) const ACTIVE_SUBSCRIPTION_STATUSES: [&str; 3] = ["active", "trialing", "past_due"];
 
 /// Why a result names no database.
 pub const NO_DATABASE_NAMED: &str = "The result names no database.";
@@ -213,7 +218,7 @@ pub async fn claim_due_stores_for_agent(
         .await
 }
 
-/// What a Database Agent's work and results need.
+/// What the work and the results of a Database Agent, or of a probe, need.
 #[derive(Clone, Copy)]
 pub struct AgentCollectContext<'a> {
     /// The primary database.
@@ -399,12 +404,7 @@ pub async fn accept_result(
     agent: &AuthenticatedDatabaseAgent,
     body: &Value,
 ) -> Result<AgentAnswer, String> {
-    let Some(data_store_id) = body
-        .get("dataStoreId")
-        .and_then(Value::as_str)
-        .filter(|id| is_js_uuid(id))
-        .and_then(|id| Uuid::parse_str(id).ok())
-    else {
+    let Some(data_store_id) = store_of_report(body) else {
         return Ok(Err(NO_DATABASE_NAMED.to_string()));
     };
     let Some(server_id) = agent.resource_id else {
@@ -426,60 +426,77 @@ pub async fn accept_result(
     };
     let kind: String = row.try_get("kind").map_err(|e| e.to_string())?;
     let name: Option<String> = row.try_get("name").map_err(|e| e.to_string())?;
-    if let Some(error) = body
-        .get("error")
-        .and_then(Value::as_str)
-        .filter(|e| !e.trim().is_empty())
-    {
-        record_failure(
-            ctx.pool,
-            data_store_id,
-            utf16_prefix(error, MAX_ERROR_LENGTH),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        return Ok(Ok(json!({ "accepted": true })));
-    }
-    let Some(mut snapshot) = body
-        .get("snapshot")
-        .and_then(|value| read_table_health_snapshot(value, Utc::now()))
-        .filter(|snapshot| {
-            database_agent_engine_of_kind(Some(&kind))
-                .is_some_and(|engine| engine.as_str() == snapshot.engine)
-        })
-    else {
-        return Ok(Err(NOT_A_SNAPSHOT.to_string()));
-    };
-    keep_change_times_not_read(ctx.pool, data_store_id, &mut snapshot.tables)
-        .await
-        .map_err(|e| e.to_string())?;
     let store = IngestStore {
         id: data_store_id,
         project_id: agent.project_id,
         name: name.unwrap_or_default(),
         kind,
     };
+    let engine = database_agent_engine_of_kind(Some(&store.kind)).map(DatabaseAgentEngine::as_str);
+    let sender = format!("the Database Agent {}", agent.id);
+    record_report(ctx, &store, body, &sender, |read| engine == Some(read)).await
+}
+
+/// The store a report names; none when it names none.
+pub(crate) fn store_of_report(report: &Value) -> Option<Uuid> {
+    report
+        .get("dataStoreId")
+        .and_then(Value::as_str)
+        .filter(|id| is_js_uuid(id))
+        .and_then(|id| Uuid::parse_str(id).ok())
+}
+
+/// Records what `sender` - an agent, or a probe - reports of a store it collected, as a worker's
+/// own collection is recorded: why it could not run, or what it read and what the store's checks
+/// found. Refused when it is neither, or was read with an engine `is_engine` does not know.
+pub(super) async fn record_report(
+    ctx: &AgentCollectContext<'_>,
+    store: &IngestStore,
+    report: &Value,
+    sender: &str,
+    is_engine: impl Fn(&str) -> bool,
+) -> Result<AgentAnswer, String> {
+    if let Some(error) = report
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|e| !e.trim().is_empty())
+    {
+        record_failure(ctx.pool, store.id, utf16_prefix(error, MAX_ERROR_LENGTH))
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok(Ok(json!({ "accepted": true })));
+    }
+    let Some(mut snapshot) = report
+        .get("snapshot")
+        .and_then(|value| read_table_health_snapshot(value, Utc::now()))
+        .filter(|snapshot| is_engine(&snapshot.engine))
+    else {
+        return Ok(Err(NOT_A_SNAPSHOT.to_string()));
+    };
+    keep_change_times_not_read(ctx.pool, store.id, &mut snapshot.tables)
+        .await
+        .map_err(|e| e.to_string())?;
     let ingest = IngestContext {
         pool: ctx.pool,
         service: ctx.service,
         writer: ctx.writer,
         watched_tables: ctx.watched_tables,
     };
-    let result = record_snapshot(&ingest, &store, &mut snapshot).await?;
+    let result = record_snapshot(&ingest, store, &mut snapshot).await?;
     // Only this store's checks are recorded, whatever the report names.
     let results = snapshot.check_results.take().unwrap_or_default();
     record_check_results(
         ctx.pool,
         ctx.service,
         ctx.writer,
-        &store,
+        store,
         &results,
         snapshot.collected_at,
     )
     .await?;
     tracing::debug!(
-        "Data Observability collection of store {data_store_id} by the Database Agent {}: {} table(s).",
-        agent.id,
+        "Data Observability collection of store {} by {sender}: {} table(s).",
+        store.id,
         snapshot.tables.len()
     );
     Ok(Ok(json!({
@@ -499,7 +516,7 @@ fn read_count(value: Option<&Value>) -> Option<u64> {
 }
 
 /// `readNumber` of a JSON value.
-fn read_number(value: Option<&Value>) -> Option<f64> {
+pub(super) fn read_number(value: Option<&Value>) -> Option<f64> {
     let number = match value {
         Some(Value::Number(_)) => js_number(value),
         Some(Value::String(text)) if !text.trim().is_empty() => js_number(value),
@@ -650,8 +667,12 @@ pub fn read_check_results(value: Option<&Value>) -> Vec<DataCheckRunResult> {
                 check_id: check_id.to_string(),
                 values,
                 error,
-                // A Database Agent reports a check's number, never a row.
-                failing_rows: None,
+                // A probe's, where the project keeps them; a Database Agent reports a check's
+                // number, never a row.
+                failing_rows: item
+                    .get("failingRows")
+                    .and_then(Value::as_array)
+                    .map(|rows| read_failing_rows(rows)),
                 restarted_after,
             })
         })
@@ -765,10 +786,37 @@ pub fn read_table_health_snapshot(
         is_view_lineage_complete: lineage.is_some()
             && item.get("isViewLineageComplete") == Some(&Value::Bool(true)),
         lineage,
-        spend: None,
-        skipped_tables: None,
-        unwatched_tables: None,
+        spend: item.get("spend").and_then(Value::as_array).map(|jobs| {
+            jobs.iter()
+                .take(MAX_SPEND_JOBS)
+                .filter_map(read_collected_job_spend)
+                .collect()
+        }),
+        // The tables the database refused: none when the report says so; one that says nothing
+        // of them, as an older probe's, leaves what the store had.
+        skipped_tables: item
+            .get("skippedTables")
+            .map(|skipped| read_skipped_tables(Some(skipped), now)),
+        // Without a list, as from an older probe, no table is forgotten.
+        unwatched_tables: item
+            .get("unwatchedTables")
+            .and_then(Value::as_array)
+            .map(|tables| read_unwatched_tables(tables)),
     })
+}
+
+/// The tables a report says the database has and its collector does not watch.
+fn read_unwatched_tables(tables: &[Value]) -> Vec<UnwatchedTable> {
+    tables
+        .iter()
+        .take(MAX_UNWATCHED_TABLES_PER_COLLECTION)
+        .filter_map(|table| {
+            Some(UnwatchedTable {
+                schema: read_name(table.get("schema"))?,
+                name: read_name(table.get("name")).filter(|name| !name.is_empty())?,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
