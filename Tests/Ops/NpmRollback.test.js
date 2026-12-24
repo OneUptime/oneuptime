@@ -406,6 +406,7 @@ describe("the schema migrations since an older release (RollbackCheck.js)", () =
           why: "it drops what OneUptime has not used since 18.0.0, and 17.3.0 is older",
         },
       ],
+      unread: [],
     });
     expect(git.calls).toContain(
       `ls-tree --name-only HEAD -- ${MIGRATIONS_FOLDER}/`,
@@ -429,7 +430,7 @@ describe("the schema migrations since an older release (RollbackCheck.js)", () =
     ).toEqual([DROPS_UNMARKED]);
   });
 
-  test("what git cannot list is not checked, and says why; a migration git cannot show is taken to break it", () => {
+  test("what git cannot list is not checked, and says why; a migration git cannot show is one nobody could read, not one that breaks it (#18703)", () => {
     expect(
       checkGoingBack({
         runGit: releaseGit({ cannotList: true }).runGit,
@@ -473,11 +474,14 @@ describe("the schema migrations since an older release (RollbackCheck.js)", () =
         cwd: "/x",
         from: { version: "18.3.0", ref: "HEAD" },
         to: { version: "17.3.0", ref: "17.3.0" },
-      }).breaking,
-    ).toEqual([
-      { file: ADDS, why: "git could not read it" },
-      { file: DROPS_UNUSED, why: "git could not read it" },
-    ]);
+      }),
+    ).toEqual({
+      checked: true,
+      reason: null,
+      since: 2,
+      breaking: [],
+      unread: [ADDS, DROPS_UNUSED],
+    });
   });
 
   test("lists a release's migrations from a real git checkout of this repository, as it names them", () => {
@@ -510,6 +514,7 @@ describe("the schema migrations since an older release (RollbackCheck.js)", () =
       reason: null,
       since: 0,
       breaking: [],
+      unread: [],
     });
   });
 });
@@ -635,6 +640,36 @@ describe("npm run update going back to an older release (#12887)", () => {
           `    Go back with ${BACKUP_OF_17}, the newest backup 17.3.0 made, instead. It takes the database's place, so what was written since that backup is lost:`,
           `       ONEUPTIME_ROLLBACK_RESTORE=${BACKUP_OF_17} npm run rollback`,
           `    Or stay on 18.4.0. How to roll back: ${ROLLING_BACK_URL}`,
+        ]);
+        expect(result.backups).toEqual([]);
+        expect(result.git.moves()).toEqual([]);
+        expect(appTagIn(directory)).toBe("release");
+      },
+    );
+  });
+
+  test("migrations since it that nobody can read stop the update too, and are said to be unread, not to break it (#18703)", () => {
+    return inInstall(
+      "18.3.0",
+      { backups: [BACKUP_OF_17] },
+      async (directory) => {
+        const result = await stubbed(runUpdate, directory, {
+          running: "18.3.0",
+          git: {
+            refuse: { [`show HEAD:${MIGRATIONS_FOLDER}/`]: failure(128) },
+          },
+          env: { ONEUPTIME_UPDATE_TO: "17.3.0", ONEUPTIME_RUN_BACKUP: "true" },
+        });
+
+        expect(result.code).toBe(1);
+        expect(result.out.lines.slice(-7)).toEqual([
+          "  ✗ Whether 17.3.0 can use the database as 18.3.0 left it is not known, so nothing was updated or restarted, and the checkout is where it was.",
+          "    These 2 schema migrations since 17.3.0, which the database has, could not be read, so whether 17.3.0 works on what they left is not known:",
+          `      ${ADDS}`,
+          `      ${DROPS_UNUSED}`,
+          `    Go back with ${BACKUP_OF_17}, the newest backup 17.3.0 made, instead. It takes the database's place, so what was written since that backup is lost:`,
+          `       ONEUPTIME_ROLLBACK_RESTORE=${BACKUP_OF_17} npm run rollback`,
+          `    Or stay on 18.3.0. How to roll back: ${ROLLING_BACK_URL}`,
         ]);
         expect(result.backups).toEqual([]);
         expect(result.git.moves()).toEqual([]);

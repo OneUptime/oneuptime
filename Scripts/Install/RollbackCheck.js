@@ -6,6 +6,12 @@
 
 const fs = require("fs");
 const path = require("path");
+const {
+  NODE_MIGRATIONS_FILES,
+  OWN_MIGRATIONS_FOLDER,
+  nodeMigrationsOf,
+  migrationsOf,
+} = require("./ReleaseMigrations");
 
 /*
  * WHY
@@ -20,11 +26,17 @@ const path = require("path");
  * uses it. One from before the rule that drops, renames or retypes something
  * is taken to break every release before it (whyItBreaks).
  *
- * The migrations since the older release are those the newer release's
- * commit has in packages/Common/Server/Infrastructure/Postgres/SchemaMigrations
- * and the older one's does not, by file name: git reads both, so nothing has
- * to run. Where it cannot, the caller is told why, and says it could not
- * check: it never takes that for a yes.
+ * The migrations since the older release are those the newer one has and the
+ * older one does not, by the name a database records them under: git reads
+ * the files of both, so nothing has to run. What the migrations of the
+ * releases before 18.8 take away stands in a record beside the list of them
+ * (#18703): their server ran on Node.js, and 18.8 and later do not have its
+ * files. The server's own migrations are SQL, read with git.
+ *
+ * Where git cannot say which migrations a release has, the caller is told
+ * why, and says it could not check. A migration that nobody can read stops
+ * going back too, and is said to be one: it is taken neither for a yes nor
+ * for one that breaks the older release.
  *
  * When one breaks the older release, it goes back on a backup it made
  * instead: backup.sh names each backup for the release that made it
@@ -36,14 +48,12 @@ const path = require("path");
  * migrations; it is loaded only to check, so npm run update runs without it.
  */
 
+// Where a release from before 18.8 has its migrations, a class each.
 const MIGRATIONS_FOLDER =
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrations";
-const RUST_MIGRATIONS_TSV =
-  "rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv";
-const RUST_MIGRATIONS_FOLDER = "rust/crates/ou-db-pg/migrations";
-const RUST_SQL_MIGRATION_FILE = /^(\d{13})-.+\.sql$/;
-const MIGRATION_TIMESTAMP = /^(\d{13})-/;
-const SYNTHETIC_TSV_ENTRY = /^(\d{13})-(.+)\.sql$/;
+// What the migrations of those releases take away, as this release has it.
+const TAKE_AWAY_FILE =
+  "rust/crates/ou-db-pg/baseline/typeorm_migrations_take_away.json";
 const SQL_CONTRACT_MARKER =
   /\bcontract:\s*unused since\s+v?(\d+\.\d+\.\d+)\b/gi;
 
@@ -79,13 +89,41 @@ const migrationContract = () => {
   }
 };
 
-// The 13-digit timestamp prefix of a migration file path, or null.
-const timestampOf = (file) => {
-  const match = MIGRATION_TIMESTAMP.exec(
-    path.posix.basename(String(file || "")),
-  );
+/*
+ * What the migrations of the releases before 18.8 take away, as this
+ * script's own release has it: { listed: the names of the finished list,
+ * filesNamedOtherwise, takeAway }. null in a folder without those files.
+ */
+const nodeMigrationsRecord = () => {
+  const read = (file) => {
+    return fs.readFileSync(path.join(__dirname, "..", "..", file), "utf8");
+  };
 
-  return match ? match[1] : null;
+  try {
+    const record = JSON.parse(read(TAKE_AWAY_FILE));
+
+    return {
+      listed: new Set(
+        nodeMigrationsOf(read(NODE_MIGRATIONS_FILES[0])).map((migration) => {
+          return migration.name;
+        }),
+      ),
+      filesNamedOtherwise: record.filesNamedOtherwise,
+      takeAway: record.takeAway,
+    };
+  } catch (_error) {
+    return null;
+  }
+};
+
+// The name a database records a migration's file under: `<timestamp>-<Name>.ts` is <Name><timestamp>.
+const recordedNameOf = (file, record) => {
+  const base = path.posix.basename(file);
+  const match = /^(\d{13})-(.+)\.ts$/.exec(base);
+
+  return (
+    (record && record.filesNamedOtherwise[base]) || `${match[2]}${match[1]}`
+  );
 };
 
 // Strips SQL line/block comments (collecting them for contract markers) while
@@ -191,106 +229,58 @@ const whySqlBreaks = (source, version, contract) => {
   return changes.length > 0 ? `it ${changes[0].says}` : null;
 };
 
-// The schema migrations a commit has, as paths (Node `.ts` files, or Rust
-// baseline TSV entries paired with `rust/crates/ou-db-pg/migrations/*.sql`),
-// or null when git cannot list them.
-const migrationsAt = (runGit, cwd, ref, contract) => {
-  const migrationFile = (contract || migrationContract()).MIGRATION_FILE;
+/*
+ * The schema migrations of the release at `ref`, each as { name, file }: the
+ * name a database records it under, and the file git has it in, or null
+ * where a release only lists it. null when git cannot list them.
+ */
+const migrationsAt = (runGit, cwd, ref, contract, record) => {
   const listed = runGit(
     ["ls-tree", "--name-only", ref, "--", `${MIGRATIONS_FOLDER}/`],
     { cwd: cwd },
   );
+  const files = String((succeeded(listed) && listed.stdout) || "")
+    .split("\n")
+    .map((line) => {
+      return line.trim();
+    })
+    .filter((line) => {
+      return contract.MIGRATION_FILE.test(path.posix.basename(line));
+    });
 
-  if (succeeded(listed)) {
-    const files = String(listed.stdout || "")
-      .split("\n")
-      .map((line) => {
-        return line.trim();
-      })
-      .filter((line) => {
-        return migrationFile.test(path.posix.basename(line));
-      });
-
-    if (files.length > 0) {
-      return files;
-    }
+  if (files.length > 0) {
+    return files.map((file) => {
+      return { name: recordedNameOf(file, record), file: file };
+    });
   }
 
-  const sqlByTimestamp = new Map();
-  const listedSql = runGit(
-    ["ls-tree", "--name-only", ref, "--", `${RUST_MIGRATIONS_FOLDER}/`],
-    { cwd: cwd },
+  const release = migrationsOf({ cwd: cwd, runGit: runGit, commit: ref });
+
+  return (
+    release &&
+    release.node
+      .map((migration) => {
+        return { name: migration.name, file: null };
+      })
+      .concat(
+        release.own.map((migration) => {
+          return {
+            name: `${migration.name}${migration.timestamp}`,
+            file: `${OWN_MIGRATIONS_FOLDER}/${migration.timestamp}-${migration.name}.sql`,
+          };
+        }),
+      )
   );
-  const rustSqlFiles = [];
-
-  if (succeeded(listedSql)) {
-    const lines = String(listedSql.stdout || "")
-      .split("\n")
-      .map((line) => {
-        return line.trim();
-      })
-      .filter((line) => {
-        return RUST_SQL_MIGRATION_FILE.test(path.posix.basename(line));
-      });
-
-    for (const file of lines) {
-      const ts = timestampOf(file);
-
-      rustSqlFiles.push(file);
-      if (ts) {
-        if (!sqlByTimestamp.has(ts)) {
-          sqlByTimestamp.set(ts, []);
-        }
-
-        sqlByTimestamp.get(ts).push(file);
-      }
-    }
-  }
-
-  const tsv = runGit(["show", `${ref}:${RUST_MIGRATIONS_TSV}`], { cwd: cwd });
-  const entries = [];
-  const usedSql = new Set();
-
-  if (succeeded(tsv)) {
-    for (const line of String(tsv.stdout || "").split(/\r?\n/)) {
-      const match = /^(\d{13})\t(\S+)/.exec(line.trim());
-
-      if (!match) {
-        continue;
-      }
-
-      const ts = match[1];
-      const name = match[2];
-      const candidates = sqlByTimestamp.get(ts) || [];
-      const realSql = candidates.find((candidate) => {
-        return !usedSql.has(candidate);
-      });
-
-      if (realSql) {
-        usedSql.add(realSql);
-        entries.push(realSql);
-      } else {
-        entries.push(`${ts}-${name}.sql`);
-      }
-    }
-  }
-
-  for (const file of rustSqlFiles) {
-    if (!usedSql.has(file)) {
-      entries.push(file);
-    }
-  }
-
-  return entries.length > 0 ? entries : null;
 };
 
 /*
  * Whether release `to.version`, at commit `to.ref`, runs on the schema the
  * migrations of release `from.version`, at commit `from.ref`, leave:
- * { checked, reason, since, breaking }. checked is false, with the reason,
- * when git could not read what it needs; since counts the migrations
- * from.ref has and to.ref does not; breaking lists those that break
- * to.version: { file, why }.
+ * { checked, reason, since, breaking, unread }. checked is false, with the
+ * reason, when git could not say which migrations a release has; since
+ * counts those from.ref has and to.ref does not. Of them, breaking lists
+ * those that break to.version, as { file, why }, and unread those that
+ * nobody could read.
  */
 const checkGoingBack = (options) => {
   const runGit = options.runGit;
@@ -315,7 +305,8 @@ const checkGoingBack = (options) => {
     };
   }
 
-  const newer = migrationsAt(runGit, cwd, from.ref, contract);
+  const record = nodeMigrationsRecord();
+  const newer = migrationsAt(runGit, cwd, from.ref, contract, record);
 
   if (!newer) {
     return {
@@ -324,7 +315,7 @@ const checkGoingBack = (options) => {
     };
   }
 
-  const older = migrationsAt(runGit, cwd, to.ref, contract);
+  const older = migrationsAt(runGit, cwd, to.ref, contract, record);
 
   if (!older) {
     return {
@@ -333,120 +324,56 @@ const checkGoingBack = (options) => {
     };
   }
 
-  const bothTypeScript =
-    newer.every((file) => {
-      return file.endsWith(".ts");
-    }) &&
-    older.every((file) => {
-      return file.endsWith(".ts");
-    });
-  const olderIsTypeScript = older.every((file) => {
-    return file.endsWith(".ts");
+  const known = new Set(
+    older.map((migration) => {
+      return migration.name;
+    }),
+  );
+  const since = newer.filter((migration) => {
+    return !known.has(migration.name);
   });
-
-  let since = [];
-
-  if (bothTypeScript) {
-    const known = new Set(
-      older.map((file) => {
-        return path.posix.basename(file);
-      }),
-    );
-
-    since = newer.filter((file) => {
-      return !known.has(path.posix.basename(file));
-    });
-  } else {
-    const knownBasenames = new Set(
-      older.map((file) => {
-        return path.posix.basename(file);
-      }),
-    );
-    const remainingByTimestamp = new Map();
-
-    for (const file of older) {
-      const ts = timestampOf(file);
-
-      if (ts) {
-        remainingByTimestamp.set(ts, (remainingByTimestamp.get(ts) || 0) + 1);
-      }
-    }
-
-    const unmatched = [];
-
-    for (const file of newer) {
-      const base = path.posix.basename(file);
-      const ts = timestampOf(file);
-
-      if (knownBasenames.has(base)) {
-        if (ts && remainingByTimestamp.get(ts) > 0) {
-          remainingByTimestamp.set(ts, remainingByTimestamp.get(ts) - 1);
-        }
-        continue;
-      }
-
-      unmatched.push(file);
-    }
-
-    for (const file of unmatched) {
-      const ts = timestampOf(file);
-
-      if (ts && remainingByTimestamp.get(ts) > 0) {
-        remainingByTimestamp.set(ts, remainingByTimestamp.get(ts) - 1);
-        continue;
-      }
-
-      // A historical TypeORM migration whose class-name timestamp differs from
-      // its `.ts` file timestamp (e.g. 1754671483948-MigrationName.ts recording
-      // RenameSubscriberNotificationFailedReasonToStatusMessage1754484441976):
-      // check whether `to.ref` already defines that migration class.
-      if (olderIsTypeScript && file.indexOf("/") === -1) {
-        const parsed = SYNTHETIC_TSV_ENTRY.exec(file);
-
-        if (parsed) {
-          const found = runGit(
-            [
-              "grep",
-              "-F",
-              "-l",
-              parsed[2],
-              to.ref,
-              "--",
-              `${MIGRATIONS_FOLDER}/`,
-            ],
-            { cwd: cwd },
-          );
-
-          if (succeeded(found) && String(found.stdout || "").trim()) {
-            continue;
-          }
-        }
-      }
-
-      since.push(file);
-    }
-  }
-
   const breaking = [];
+  const unread = [];
 
-  for (const file of since) {
-    const shown = runGit(["show", `${from.ref}:${file}`], { cwd: cwd });
-    let why;
+  for (const migration of since) {
+    const named = migration.file
+      ? path.posix.basename(migration.file)
+      : migration.name;
+    let why = null;
 
-    if (!succeeded(shown)) {
-      why = "git could not read it";
-    } else if (file.endsWith(".sql")) {
-      why = whySqlBreaks(String(shown.stdout || ""), to.version, contract);
+    if (record && record.listed.has(migration.name)) {
+      const takesAway = record.takeAway[migration.name];
+
+      why = takesAway ? `it ${takesAway}` : null;
     } else {
-      why = contract.whyItBreaks(String(shown.stdout || ""), to.version);
+      const shown =
+        migration.file &&
+        runGit(["show", `${from.ref}:${migration.file}`], { cwd: cwd });
+
+      if (!succeeded(shown)) {
+        unread.push(named);
+        continue;
+      }
+
+      const source = String(shown.stdout || "");
+
+      why = migration.file.endsWith(".sql")
+        ? whySqlBreaks(source, to.version, contract)
+        : contract.whyItBreaks(source, to.version);
     }
 
     if (why) {
-      breaking.push({ file: path.posix.basename(file), why: why });
+      breaking.push({ file: named, why: why });
     }
   }
 
-  return { checked: true, reason: null, since: since.length, breaking };
+  return {
+    checked: true,
+    reason: null,
+    since: since.length,
+    breaking: breaking,
+    unread: unread,
+  };
 };
 
 // The version a backup's name says made it, or null.
@@ -505,25 +432,46 @@ const backupsMadeBy = (folder, version, fileSystem) => {
 
 /*
  * The lines under the line that stops going back to `target`: the schema
- * migrations that break it, and how to go back on a backup instead. `backup`
- * is the newest one `target` made, as ONEUPTIME_ROLLBACK_RESTORE takes it,
- * or null when `folder` holds none.
+ * migrations that break it, and those that nobody could read, and how to go
+ * back on a backup instead. `backup` is the newest one `target` made, as
+ * ONEUPTIME_ROLLBACK_RESTORE takes it, or null when `folder` holds none.
  */
 const refusalLines = (options) => {
   const target = options.target;
   const breaking = options.check.breaking;
-  const lines = [
-    breaking.length === 1
-      ? `    This schema migration since ${target}, which the database has, breaks it:`
-      : `    These ${breaking.length} schema migrations since ${target}, which the database has, break it:`,
-  ];
+  const unread = options.check.unread;
+  const lines = [];
 
-  for (const migration of breaking.slice(0, NAMED_AT_MOST)) {
-    lines.push(`      ${migration.file}: ${migration.why}`);
+  const name = (migrations) => {
+    for (const migration of migrations.slice(0, NAMED_AT_MOST)) {
+      lines.push(`      ${migration}`);
+    }
+
+    if (migrations.length > NAMED_AT_MOST) {
+      lines.push(`      and ${migrations.length - NAMED_AT_MOST} more.`);
+    }
+  };
+
+  if (breaking.length > 0) {
+    lines.push(
+      breaking.length === 1
+        ? `    This schema migration since ${target}, which the database has, breaks it:`
+        : `    These ${breaking.length} schema migrations since ${target}, which the database has, break it:`,
+    );
+    name(
+      breaking.map((migration) => {
+        return `${migration.file}: ${migration.why}`;
+      }),
+    );
   }
 
-  if (breaking.length > NAMED_AT_MOST) {
-    lines.push(`      and ${breaking.length - NAMED_AT_MOST} more.`);
+  if (unread.length > 0) {
+    lines.push(
+      unread.length === 1
+        ? `    This schema migration since ${target}, which the database has, could not be read, so whether ${target} works on what it left is not known:`
+        : `    These ${unread.length} schema migrations since ${target}, which the database has, could not be read, so whether ${target} works on what they left is not known:`,
+    );
+    name(unread);
   }
 
   if (options.backup) {
@@ -551,7 +499,7 @@ const refusalLines = (options) => {
 
 module.exports = {
   MIGRATIONS_FOLDER,
-  RUST_MIGRATIONS_FOLDER,
+  TAKE_AWAY_FILE,
   ROLLING_BACK_URL,
   ROLLBACK_COMMAND,
   migrationsAt,
