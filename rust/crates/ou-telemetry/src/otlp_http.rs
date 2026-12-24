@@ -74,6 +74,7 @@ pub(super) use crate::pipelines::{
     ScrubRulesUnreadableError, ScrubSidecars, TraceDropFilterService, TracePipeline,
     TracePipelineService, TraceScrubRuleService,
 };
+use crate::project_rules::HeldRules;
 pub(super) use crate::resource_entities::{attribute_texts, extract_resource_entity_keys};
 pub(super) use crate::security_vault::{
     flush_security_vaults, vault_capture_flags, SecurityVaultSignal,
@@ -175,6 +176,8 @@ pub struct ProjectPipelineConfig {
     pub metric_rules: Vec<MetricPipelineRule>,
     /// Project custom LLM model price overrides.
     pub llm_price_overrides: Vec<LlmModelPrice>,
+    /// The memory for all of them.
+    pub memory: HeldRules,
     /// Retention days for ClickHouse TTL (defaults to 15 when `<= 0`).
     pub retention_days: i64,
     /// Project-level per-pillar / per-severity / per-status retention overrides

@@ -671,6 +671,36 @@ fn cache_of(
     ))
 }
 
+#[tokio::test]
+async fn the_configurations_of_all_projects_are_kept_up_to_a_size() -> TestResult {
+    let valkey = TestValkey::new();
+    let clock = ManualClock::new();
+    let versions = versions_on(&valkey, &clock);
+    let cache = PipelineCache::new(
+        "log scrub rules",
+        KIND,
+        versions.clone(),
+        10,
+        CONFIG_CACHE_TTL,
+        reads_only_its_kind,
+        clock.clone(),
+    );
+    let cache: Cache = Arc::new(cache.up_to(10, |rules: &Vec<String>| rules.concat().len()));
+    let loads = Loads::with("four");
+    for (project, reads) in [
+        ("p1", 1),
+        ("p2", 2),
+        ("p1", 2),
+        ("p3", 3),
+        ("p2", 3),
+        ("p1", 4),
+    ] {
+        assert_eq!(get(&cache, project, &loads).await?, "four");
+        assert_eq!(loads.loads(), reads, "{project}");
+    }
+    Ok(())
+}
+
 async fn get(cache: &Cache, key: &str, loads: &Arc<Loads>) -> Result<String, ConfigReadError> {
     Ok(cache.get_or_load(key, loads.load()).await?.join(","))
 }

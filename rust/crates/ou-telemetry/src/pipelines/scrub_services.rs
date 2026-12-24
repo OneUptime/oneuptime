@@ -1,6 +1,7 @@
 //! Replay scrubbing, LogScrubRuleService, TraceScrubRuleService, and secret hiding.
 
 use super::room_for_rules::{bytes_of_attributes, bytes_of_json};
+use super::scrub_rules::compile_for_a_batch;
 use super::*;
 use crate::otlp_codec::{SentAs, SentAttributes};
 use crate::scrub_json_keys::hide_every_text;
@@ -384,7 +385,7 @@ impl LogScrubRuleService {
         project_id: &str,
     ) -> Result<Vec<CompiledScrubRule>, ScrubRulesUnreadableError> {
         let rules = store.load_log_scrub_rules(project_id).await?;
-        Ok(compile_scrub_rules(rules))
+        compile_for_a_batch(rules, project_id, "logs")
     }
 
     /// Scrubs a `LogItemV3` in place and records value-count sidecars.
@@ -542,7 +543,7 @@ impl TraceScrubRuleService {
         project_id: &str,
     ) -> Result<Vec<CompiledScrubRule>, ScrubRulesUnreadableError> {
         let rules = store.load_trace_scrub_rules(project_id).await?;
-        Ok(compile_scrub_rules(rules))
+        compile_for_a_batch(rules, project_id, "traces")
     }
 
     /// Scrubs a `SpanItemV3` (name, attributes, event attributes, link attributes) in place.

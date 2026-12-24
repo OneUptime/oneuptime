@@ -7,6 +7,7 @@
 use crate::logged::Logged;
 use crate::pipelines::{make_log, make_span};
 use chrono::Utc;
+use ou_model_hooks::linear_pattern::linear_regexp;
 use ou_telemetry::pipelines::{
     compile_scrub_rules, scrub_replay_text, CompiledScrubRule, LogScrubRuleService,
     ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule, ScrubSidecars,
@@ -239,4 +240,18 @@ fn many_matches_are_hidden_in_a_time_in_line_with_their_number() {
 fn a_body_of_more_matches_than_are_hidden_one_by_one_is_hidden_whole() {
     let left = left_of_a_body(&"7".repeat(1_000_001), &rules("one", "7"));
     assert_eq!(left, SCRUB_REDACTED_TEXT);
+}
+
+/// The rule of a pattern that does not run hides what it reads whole.
+#[test]
+fn the_patterns_of_a_projects_rules_take_memory_up_to_a_size() -> Result<(), String> {
+    let pattern = |at: usize| format!("(?:[a-z]{{1,100}} {at:04}){{1,20}}");
+    let regex = linear_regexp(&pattern(0), "g").map_err(|refusal| format!("{refusal:?}"))?;
+    let fit = 64 * 1024 * 1024 / regex.compiled_bytes();
+    let rules = (0..fit + 5).map(|at| rule(&format!("rule-{at}"), &pattern(at)));
+    let compiled = compile_scrub_rules(rules.collect());
+    let runs = compiled.iter().filter(|rule| rule.own_pattern.is_some());
+    let runs = runs.count();
+    assert!((fit - 5..fit + 5).contains(&runs), "{runs} of {fit}");
+    Ok(())
 }
