@@ -118,107 +118,28 @@ pub(super) async fn caller_team_ids_for_schedule(
     teams
 }
 
-/// Whether the caller owns `schedule` directly (`owner_user_ids`) or through one of `teams`
-/// (`owner_team_ids`).
-pub(super) fn caller_owns_schedule(
-    schedule: &OnCallScheduleRecord,
-    props: &InteractionProps,
-    teams: &HashSet<String>,
-) -> bool {
-    let owns_by_user = props.user_id.as_deref().is_some_and(|uid| {
-        schedule
-            .owner_user_ids
-            .iter()
-            .any(|ou| ou.eq_ignore_ascii_case(uid))
-    });
-    let owns_by_team = schedule
-        .owner_team_ids
-        .iter()
-        .any(|ot| teams.contains(&ot.to_lowercase()));
-    owns_by_user || owns_by_team
-}
-
-/// Whether the caller's grants for `access` reach `schedule`, honouring project-wide grants,
-/// owner-scoped grants (`PermissionScope::Owned`), label-scoped grants (`label_ids`), and
-/// label-scoped or unlabelled block permissions (`#13928`).
-pub(super) fn schedule_reached_by_access(
-    props: &InteractionProps,
-    project_id: &str,
-    access: &TableAccess,
-    schedule: &OnCallScheduleRecord,
-    teams: &HashSet<String>,
-) -> bool {
-    if props.is_root || props.is_master_admin {
-        return true;
-    }
-    let permissions = access.names();
-    let Some((_, tenant)) = props
-        .user_tenant_access_permission
-        .iter()
-        .find(|(t, _)| t.eq_ignore_ascii_case(project_id))
-    else {
-        return false;
-    };
-    if tenant.is_sso_sign_in_awaited {
-        return false;
-    }
-    let sched_labels: HashSet<String> = schedule
-        .label_ids
-        .iter()
-        .map(|l| l.to_lowercase())
-        .collect();
-    // Any matching block permission (unlabelled, or naming a label attached to this schedule) wins.
-    let blocked = tenant.permissions.iter().any(|row| {
-        row.is_block_permission
-            && permissions.contains(&row.permission.as_str())
-            && (row.label_ids.is_empty()
-                || row
-                    .label_ids
-                    .iter()
-                    .any(|l| sched_labels.contains(&l.to_lowercase())))
-    });
-    if blocked {
-        return false;
-    }
-    let owns = caller_owns_schedule(schedule, props, teams);
-    tenant.permissions.iter().any(|row| {
-        if row.is_block_permission || !permissions.contains(&row.permission.as_str()) {
-            return false;
-        }
-        let is_owned_only = row.scope == Some(PermissionScope::Owned);
-        let has_labels = !row.label_ids.is_empty();
-        if !is_owned_only && !has_labels {
-            return true;
-        }
-        let label_matches = !has_labels
-            || row
-                .label_ids
-                .iter()
-                .any(|l| sched_labels.contains(&l.to_lowercase()));
-        let owner_matches = !is_owned_only || owns;
-        label_matches && owner_matches
-    })
-}
-
-/// The schedule `id` of the caller's project, narrowed by the caller's owner and label read
-/// grants (`ScheduleLayersSave`: one they may not read is answered as missing).
+/// The schedule `sched_id` of the caller's project, as the caller reads it
+/// (`ScheduleLayersSave`: one the list of schedules does not find for them is answered as
+/// missing), and what else they reach of it.
 pub(super) async fn read_schedule_of_project(
     state: &IncidentsDomainState,
     props: &InteractionProps,
     sched_id: &str,
     project_id: &str,
-    teams: &HashSet<String>,
-) -> Result<OnCallScheduleRecord, DomainError> {
-    let sched = state
+) -> Result<(OnCallScheduleRecord, CallerReach), DomainError> {
+    let found: Vec<OnCallScheduleRecord> = state
         .oncall_store
         .get_schedule(sched_id)
         .await?
+        .into_iter()
         .filter(|s| s.project_id.eq_ignore_ascii_case(project_id))
+        .collect();
+    let (reach, found) = CallerReach::of(state, props, project_id, found).await?;
+    let sched = found
+        .into_iter()
+        .next()
         .ok_or_else(|| DomainError::NotFound(SCHEDULE_NOT_FOUND.to_string()))?;
-    if !schedule_reached_by_access(props, project_id, &ONCALL_SCHEDULE_READ, &sched, teams) {
-        return Err(DomainError::NotFound(SCHEDULE_NOT_FOUND.to_string()));
-    }
-    Ok(sched)
+    Ok((sched, reach))
 }
 
 /// `GET /on-call-duty-policy-schedule/:id/layers` (`ScheduleLayersSave.read`): the layers as
@@ -232,12 +153,13 @@ pub(super) async fn get_schedule_layers(
     let props = resolve_auth(&state, &headers).await?;
     let project_id = assert_tenant_scoped(&props)?;
     let sched_id = validate_route_id(&id)?;
-    // `ScheduleLayersSave.read`: the schedule, then its layers and their people, read with
-    // the caller's props (including owner & label scoping).
+    // `ScheduleLayersSave.read`: the schedule, then its layers and their people, each read with
+    // the caller's own permissions.
     ONCALL_SCHEDULE_READ.assert_held(&props, &project_id, "read")?;
-    let teams = caller_team_ids_for_schedule(&state, &props, &project_id).await;
-    let sched = read_schedule_of_project(&state, &props, &sched_id, &project_id, &teams).await?;
+    let (mut sched, reach) =
+        read_schedule_of_project(&state, &props, &sched_id, &project_id).await?;
     ONCALL_SCHEDULE_LAYER_READ.assert_held(&props, &project_id, "read")?;
+    reach.keep_layers_read(&mut sched).await?;
     Ok(json_no_cache(&unchanged_request(
         &schedule_layers_state_of(&sched),
     )))
@@ -277,83 +199,6 @@ pub(super) fn check_schedule_layers_billing_plan(
     }
 }
 
-/// Builds Node's `CreateScopePermission` refusal sentence when a caller's `create` grant on
-/// `OnCallDutyPolicyScheduleLayerUser` does not reach `schedule` (honouring label-limited vs
-/// owner-limited vs combined grants).
-pub(super) async fn format_layer_user_create_scope_refusal(
-    state: &IncidentsDomainState,
-    props: &InteractionProps,
-    project_id: &str,
-) -> String {
-    let permissions = ONCALL_SCHEDULE_LAYER_USER_CREATE.names();
-    let mut granted_label_ids: Vec<String> = Vec::new();
-    let mut has_owned_grant = false;
-    if let Some((_, tenant)) = props
-        .user_tenant_access_permission
-        .iter()
-        .find(|(t, _)| t.eq_ignore_ascii_case(project_id))
-    {
-        for row in &tenant.permissions {
-            if row.is_block_permission || !permissions.contains(&row.permission.as_str()) {
-                continue;
-            }
-            if row.scope == Some(PermissionScope::Owned) {
-                has_owned_grant = true;
-            }
-            for lid in &row.label_ids {
-                let lower = lid.to_lowercase();
-                if !granted_label_ids.contains(&lower) {
-                    granted_label_ids.push(lower);
-                }
-            }
-        }
-    }
-    if !granted_label_ids.is_empty() {
-        let resolved = state
-            .oncall_store
-            .resolve_label_names(project_id, &granted_label_ids)
-            .await
-            .unwrap_or_default();
-        let mut names: Vec<String> = granted_label_ids
-            .iter()
-            .map(|id| resolved.get(id).cloned().unwrap_or_else(|| id.clone()))
-            .collect();
-        names.sort();
-        let labels = names.join(", ");
-        if has_owned_grant {
-            format!(
-                "Your access lets you create On-Call Schedule Layer Users only for records with one of these labels: {labels}, or for the On-Call Schedules you or your teams own."
-            )
-        } else {
-            format!(
-                "Your access lets you create On-Call Schedule Layer Users only for records with one of these labels: {labels}."
-            )
-        }
-    } else {
-        "Your access lets you create On-Call Schedule Layer Users only for the On-Call Schedules you or your teams own."
-            .to_string()
-    }
-}
-
-/// A change of a save, checked as it is when made on its own (`assertCallerReaches`): the
-/// caller holds a permission to make it (`access`, refused in its table's words) that reaches
-/// `schedule` under owner-scoped and label-scoped grants (`#13928`).
-pub(super) fn assert_change_reached(
-    props: &InteractionProps,
-    project_id: &str,
-    access: &TableAccess,
-    operation: &str,
-    schedule: &OnCallScheduleRecord,
-    teams: &HashSet<String>,
-    refusal: &str,
-) -> Result<(), DomainError> {
-    access.assert_held(props, project_id, operation)?;
-    if schedule_reached_by_access(props, project_id, access, schedule, teams) {
-        return Ok(());
-    }
-    Err(DomainError::NotAuthorized(refusal.to_string()))
-}
-
 /// The permission each change of a save takes, as `ScheduleLayersSave.checkPermissions`
 /// checks it - a caller refused any of them saves none of them - plus `CallerPlan` billing
 /// checks and project-membership validation (`ProjectReferenceCheck.validateCreate`).
@@ -362,72 +207,57 @@ pub(super) async fn check_layers_save(
     props: &InteractionProps,
     project_id: &str,
     schedule: &OnCallScheduleRecord,
-    teams: &HashSet<String>,
+    reach: &CallerReach,
     plan: &ScheduleLayersSavePlan,
 ) -> Result<(), DomainError> {
     assert_credential_can_write(props)?;
     check_schedule_layers_billing_plan(state, props, plan)?;
     if !plan.layer_deletes.is_empty() {
-        assert_change_reached(
-            props,
-            project_id,
-            &ONCALL_SCHEDULE_LAYER_DELETE,
-            "delete",
-            schedule,
-            teams,
-            "You do not have permission to delete the layers of this schedule.",
-        )?;
+        reach
+            .assert_changes(
+                &ONCALL_SCHEDULE_LAYER_DELETE,
+                plan.layer_deletes.iter().map(|layer| &layer.id),
+                "You do not have permission to delete the layers of this schedule.",
+            )
+            .await?;
     }
     if plan.layer_order_updates_are_moves && !plan.layer_order_updates.is_empty() {
-        assert_change_reached(
-            props,
-            project_id,
-            &ONCALL_SCHEDULE_LAYER_UPDATE,
-            "update",
-            schedule,
-            teams,
-            "You do not have permission to change the priority of this schedule's layers.",
-        )?;
+        reach
+            .assert_changes(
+                &ONCALL_SCHEDULE_LAYER_UPDATE,
+                plan.layer_order_updates.iter().map(|write| &write.layer.id),
+                "You do not have permission to change the priority of this schedule's layers.",
+            )
+            .await?;
     }
     if !plan.layer_user_deletes.is_empty() {
-        assert_change_reached(
-            props,
-            project_id,
-            &ONCALL_SCHEDULE_LAYER_USER_DELETE,
-            "delete",
-            schedule,
-            teams,
-            "You do not have permission to take people out of this schedule's layers.",
-        )?;
+        reach
+            .assert_changes(
+                &ONCALL_SCHEDULE_LAYER_USER_DELETE,
+                plan.layer_user_deletes.iter().map(|row| &row.id),
+                "You do not have permission to take people out of this schedule's layers.",
+            )
+            .await?;
     }
     if !plan.layer_user_moves.is_empty() {
-        assert_change_reached(
-            props,
-            project_id,
-            &ONCALL_SCHEDULE_LAYER_USER_UPDATE,
-            "update",
-            schedule,
-            teams,
-            "You do not have permission to change the turn order of this schedule's layers.",
-        )?;
+        reach
+            .assert_changes(
+                &ONCALL_SCHEDULE_LAYER_USER_UPDATE,
+                plan.layer_user_moves
+                    .iter()
+                    .map(|write| &write.layer_user.id),
+                "You do not have permission to change the turn order of this schedule's layers.",
+            )
+            .await?;
     }
-    // People added: as an addition of each - the caller may create the row, and the person
-    // is a member of the project. Someone added twice to one layer is asked about once.
-    let mut asked: HashSet<(&str, &str)> = HashSet::new();
+    if !plan.layer_user_creates.is_empty() {
+        reach.assert_adds_people(&schedule.id).await?;
+    }
+    // Each person added is a member of the project. Someone added twice is asked about once.
+    let mut asked: HashSet<&str> = HashSet::new();
     for create in &plan.layer_user_creates {
-        if !asked.insert((&create.layer_id, &create.user_id)) {
+        if !asked.insert(&create.user_id) {
             continue;
-        }
-        ONCALL_SCHEDULE_LAYER_USER_CREATE.assert_held(props, project_id, "create")?;
-        if !schedule_reached_by_access(
-            props,
-            project_id,
-            &ONCALL_SCHEDULE_LAYER_USER_CREATE,
-            schedule,
-            teams,
-        ) {
-            let msg = format_layer_user_create_scope_refusal(state, props, project_id).await;
-            return Err(DomainError::NotAuthorized(msg));
         }
         let members = state
             .oncall_store
@@ -700,10 +530,10 @@ pub(super) async fn save_schedule_layers(
     let body = body.map_or_else(|| Value::Object(serde_json::Map::new()), |Json(body)| body);
     let request = parse_save_layers_request(&body).map_err(DomainError::BadData)?;
 
-    // 1. The schedule, as the caller reads it (narrowed by owner & label grants).
+    // 1. The schedule, as the caller reads it.
     ONCALL_SCHEDULE_READ.assert_held(&props, &project_id, "read")?;
-    let teams = caller_team_ids_for_schedule(&state, &props, &project_id).await;
-    let existing = read_schedule_of_project(&state, &props, &sched_id, &project_id, &teams).await?;
+    let (existing, reach) =
+        read_schedule_of_project(&state, &props, &sched_id, &project_id).await?;
 
     // 2. The layers and their people as they are saved, at the version the save was made to:
     // a save made to layers that changed since is refused before what it changes is asked of
@@ -723,7 +553,7 @@ pub(super) async fn save_schedule_layers(
     }
 
     // 4. The permission and plan each change takes.
-    check_layers_save(&state, &props, &project_id, &existing, &teams, &plan).await?;
+    check_layers_save(&state, &props, &project_id, &existing, &reach, &plan).await?;
 
     // 5. Written at once, held to the version.
     let new_layers = layers_after_save(&existing, &plan);

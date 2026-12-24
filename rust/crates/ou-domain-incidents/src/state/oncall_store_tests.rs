@@ -122,11 +122,6 @@ async fn in_memory_oncall_store_exercises_all_crud_cas_and_query_methods() {
         )
         .await
         .is_ok());
-    store.set_label_name(&proj, &rule_id, "Critical");
-    assert!(store
-        .resolve_label_names(&proj, std::slice::from_ref(&rule_id))
-        .await
-        .is_ok_and(|m| m.get(&rule_id.to_lowercase()).map(String::as_str) == Some("Critical")));
 
     // Teams, members, overrides, time logs, calendars, fire drills
     assert!(store

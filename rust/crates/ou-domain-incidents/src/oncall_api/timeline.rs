@@ -433,28 +433,7 @@ pub(super) async fn get_schedule_timeline(
         )));
     }
 
-    let project_teams = state.oncall_store.list_teams(&project_id).await?;
-    let mut caller_teams: HashSet<String> = props
-        .user_team_ids
-        .iter()
-        .map(|t| t.to_lowercase())
-        .collect();
-    for team in &project_teams {
-        if team
-            .member_user_ids
-            .iter()
-            .any(|m| m.eq_ignore_ascii_case(&user_id))
-        {
-            caller_teams.insert(team.id.to_lowercase());
-        }
-    }
-
-    let readable: Vec<OnCallScheduleRecord> = candidates
-        .into_iter()
-        .filter(|s| {
-            schedule_reached_by_access(&props, &project_id, &ONCALL_SCHEDULE_READ, s, &caller_teams)
-        })
-        .collect();
+    let (_, readable) = CallerReach::of(&state, &props, &project_id, candidates).await?;
 
     if readable.is_empty() {
         return Ok(json_no_cache(&empty_timeline_response(
@@ -477,6 +456,7 @@ pub(super) async fn get_schedule_timeline(
     )
     .is_ok();
 
+    let project_teams = state.oncall_store.list_teams(&project_id).await?;
     let teams_by_id: HashMap<String, &TeamRecord> = if can_read_owner_teams {
         project_teams
             .iter()
