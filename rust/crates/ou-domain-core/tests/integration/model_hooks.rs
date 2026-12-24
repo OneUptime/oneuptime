@@ -2569,6 +2569,7 @@ struct RecordedSubscribe {
 
 #[derive(Debug)]
 struct RecordingLifecycleBilling {
+    refuses_to_subscribe: bool,
     valid_promo_codes: Vec<String>,
     trial_ends_at: Option<chrono::DateTime<Utc>>,
     fail_cancel_for: Mutex<Option<String>>,
@@ -2580,6 +2581,7 @@ struct RecordingLifecycleBilling {
 impl RecordingLifecycleBilling {
     fn new(valid_promo_codes: &[&str], trial_ends_at: Option<chrono::DateTime<Utc>>) -> Self {
         Self {
+            refuses_to_subscribe: false,
             valid_promo_codes: valid_promo_codes.iter().map(|s| (*s).to_string()).collect(),
             trial_ends_at,
             fail_cancel_for: Mutex::new(None),
@@ -2607,6 +2609,12 @@ impl BillingProvider for RecordingLifecycleBilling {
         &self,
         request: SubscribeToPlan<'_>,
     ) -> Result<PlanSubscription, BillingError> {
+        if self.refuses_to_subscribe {
+            return Err(BillingError::StripeApi {
+                status: 400,
+                message: "No such price.".to_string(),
+            });
+        }
         let mut guard = self.subscriptions.lock();
         let next = guard.len() + 1;
         let priced_count = request
@@ -2766,7 +2774,7 @@ impl BillingProvider for RecordingLifecycleBilling {
 }
 
 /// `ProjectHooks` enforces SaaS plan/promo validation on create, provisions Stripe
-/// customer & flat-fee/metered subscriptions in `on_create_success`, persists
+/// customer & flat-fee/metered subscriptions before the project is written, which has
 /// `planName` and subscription IDs without triggering 403 on `Project.planName`,
 /// skips Stripe for marketplace projects, and cancels both subscriptions on delete.
 #[tokio::test]
@@ -3019,6 +3027,120 @@ async fn project_hooks_run_saas_billing_lifecycle_on_create_and_delete() -> Test
         vec!["sub_flat_1".to_string(), "sub_metered_1".to_string()]
     );
 
+    Ok(())
+}
+
+/// How many projects there are, and how many of each kind of record that one starts with.
+async fn projects_and_their_records(
+    pool: &PgPool,
+) -> Result<Vec<(&'static str, i64)>, sqlx::Error> {
+    let mut counts = Vec::new();
+    for table in [
+        "Project",
+        "MonitorStatus",
+        "IncidentState",
+        "IncidentSeverity",
+        "AlertState",
+        "AlertSeverity",
+        "ScheduledMaintenanceState",
+        "IncidentPostmortemStatus",
+        "IncidentRole",
+        "SecurityCasePriority",
+        "SecurityCaseStatus",
+        "NetworkSiteType",
+        "NetworkDeviceRole",
+        "SecurityLogSource",
+        "SecurityTelemetrySource",
+        "Team",
+        "TeamPermission",
+        "TeamMember",
+    ] {
+        let count = sqlx::AssertSqlSafe(format!(r#"SELECT COUNT(*) FROM "{table}""#));
+        counts.push((table, sqlx::query_scalar(count).fetch_one(pool).await?));
+    }
+    Ok(counts)
+}
+
+/// The database takes a project and refuses one of the states it starts with: neither the project
+/// nor any of its records is left (#18868). Made again, it has all of them.
+#[tokio::test]
+async fn a_project_is_made_whole_or_not_at_all() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let svc = service(&pool)?;
+    let whole = json!({ "name": "Whole Co", "createdByUserId": ADA });
+    let root = InteractionProps::root();
+    let before = projects_and_their_records(&pool).await?;
+    let refuses =
+        r#"ALTER TABLE "IncidentState" ADD CONSTRAINT "refuses" CHECK ("name" <> 'Resolved')"#;
+    sqlx::query(refuses).execute(&pool).await?;
+    let failed = create(&svc, "Project", whole.clone(), &root).await?;
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(projects_and_their_records(&pool).await?, before);
+
+    let takes = r#"ALTER TABLE "IncidentState" DROP CONSTRAINT "refuses""#;
+    sqlx::query(takes).execute(&pool).await?;
+    assert_eq!(create(&svc, "Project", whole, &root).await?, Ok(()));
+    let after = projects_and_their_records(&pool).await?;
+    for ((table, before), (_, after)) in before.iter().zip(&after) {
+        assert!(after > before, "{table}");
+    }
+    // What its security sources are asked for begins with the project.
+    let without_a_start: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM (SELECT "cursor" FROM "SecurityLogSource"
+                                 UNION ALL SELECT "cursor" FROM "SecurityTelemetrySource") AS source
+           WHERE "cursor" IS NULL"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(without_a_start, 0);
+    Ok(())
+}
+
+/// The payment provider is asked before a project is written: one that it cannot subscribe is not
+/// made (#18868), and nobody becomes its customer for a name that no project can have.
+#[tokio::test]
+async fn a_project_that_cannot_be_subscribed_is_not_made() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let billing = Arc::new(RecordingLifecycleBilling {
+        refuses_to_subscribe: true,
+        ..RecordingLifecycleBilling::new(&[], None)
+    });
+    let config = ProjectBillingConfig {
+        billing_enabled: true,
+        billing_settings: BillingSettings::new(true, "sk_test_refusing", ""),
+        subscription_plans: SubscriptionPlans::from_env([(
+            "SUBSCRIPTION_PLAN_GROWTH",
+            "Growth,price_growth_m,price_growth_y,22,220,3,14",
+        )]),
+        billing_provider: Some(Arc::clone(&billing) as Arc<dyn BillingProvider>),
+        ..ProjectBillingConfig::default()
+    };
+    let mut hooks = PgHookRegistry::new();
+    let (permissions, access) = (PermissionRefreshRelay::new(), AccessChangeRelay::new());
+    register_model_hooks_with_billing(&mut hooks, permissions, access, config)?;
+    let mut cfg = PgServiceConfig {
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    cfg.rbac.is_billing_enabled = true;
+    let svc = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), cfg);
+    let mut ada = InteractionProps::for_user(ADA, None::<&str>);
+    ada.is_multi_tenant_request = true;
+    ada.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: Vec::new(),
+        global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+    });
+    let project = |name: &str| json!({ "name": name, "paymentProviderPlanId": "price_growth_m" });
+    let before = projects_and_their_records(&pool).await?;
+
+    let nameless = create(&svc, "Project", project(&"n".repeat(1_000)), &ada).await?;
+    assert!(matches!(nameless, Err(DbError::BadData(_))), "{nameless:?}");
+    assert!(billing.created_customers.lock().is_empty());
+
+    let refused = create(&svc, "Project", project("Refused Co"), &ada).await?;
+    assert_eq!(refused, Err(DbError::BadData("No such price.".to_string())));
+    assert_eq!(billing.created_customers.lock().len(), 1);
+    assert_eq!(projects_and_their_records(&pool).await?, before);
     Ok(())
 }
 
