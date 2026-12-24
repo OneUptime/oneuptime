@@ -250,7 +250,7 @@ Los hechos forman un grupo, nunca OneUptime AI. Los problemas de una misma compr
 | Quién los creó | La identidad que los creó según el registro de cambios de la nube, para los almacenes cuyas etiquetas no nombran nada de lo que los creó |
 | Un patrón de nombre | Una parte de sus nombres que pocos otros almacenes tienen, como `static-site-*` |
 
-Un grupo tiene al menos dos problemas, un problema está como mucho en un grupo, y un problema sigue en su grupo mientras su almacén de datos comparta el hecho del grupo. Mientras **Trabajar en los problemas nuevos** esté activado en **Seguridad de datos → IA**, OneUptime AI nombra cada grupo a partir de sus hechos, como «el módulo static-site desactiva los registros de acceso», y un nombre que dice algo que sus hechos no dicen no se conserva. Si no, un grupo lleva el nombre de su hecho.
+Un grupo tiene al menos dos problemas, un problema está como mucho en un grupo, y un problema sigue en su grupo mientras su almacén de datos comparta el hecho del grupo. A part of their names that many of your stores on the same cloud have, such as your company's name, makes no group. Mientras **Trabajar en los problemas nuevos** esté activado en **Seguridad de datos → IA**, OneUptime AI nombra cada grupo a partir de sus hechos, como «el módulo static-site desactiva los registros de acceso», y un nombre que dice algo que sus hechos no dicen no se conserva. Si no, un grupo lleva el nombre de su hecho.
 
 **Corregir la causa** en un grupo dice qué cambia, qué deja fuera y por qué, antes de que cambie nada:
 
