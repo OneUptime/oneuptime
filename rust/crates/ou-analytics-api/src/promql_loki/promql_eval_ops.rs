@@ -1,6 +1,7 @@
 //! PromQL range functions, aggregations, binary operations, and histogram quantiles.
 
 use super::*;
+use ou_config::{TextRoom, TextTooLong};
 use regex_automata::util::captures::Captures;
 use regex_automata::PatternID;
 use std::cmp::Ordering;
@@ -18,19 +19,22 @@ pub(super) fn absent_labels_from_selector(selector: &VectorSelector) -> LabelMap
 
 /// Applies PromQL `label_replace` regex matching and Go/Prometheus-compatible
 /// capture expansion (`$0`, `$1`, `${1}`, `$name`, `${name}`, `$$`) using the
-/// bounded `regex-automata` engine.
+/// bounded `regex-automata` engine. The new value takes its place in `room`.
 pub(super) fn apply_simple_label_replace(
     src_val: &str,
     pattern: &str,
     replacement: &str,
-) -> Option<String> {
-    let re = compile_anchored_prom_regex(pattern)?;
+    room: &TextRoom,
+) -> Result<Option<String>, TextTooLong> {
+    let Some(re) = compile_anchored_prom_regex(pattern) else {
+        return Ok(None);
+    };
     let mut caps = re.create_captures();
     re.captures(src_val, &mut caps);
     if !caps.is_match() {
-        return None;
+        return Ok(None);
     }
-    Some(expand_prom_replacement(replacement, src_val, &re, &caps))
+    expand_prom_replacement(replacement, src_val, &re, &caps, room).map(Some)
 }
 
 fn expand_prom_replacement(
@@ -38,7 +42,9 @@ fn expand_prom_replacement(
     src_val: &str,
     re: &regex_automata::meta::Regex,
     caps: &Captures,
-) -> String {
+    room: &TextRoom,
+) -> Result<String, TextTooLong> {
+    room.take(replacement.len())?;
     let mut out = String::with_capacity(replacement.len());
     let mut chars = replacement.char_indices().peekable();
     while let Some((_, ch)) = chars.next() {
@@ -66,8 +72,9 @@ fn expand_prom_replacement(
                 }
             }
             if let Some(end) = name_end {
-                let name = &replacement[name_start..end];
-                push_capture_group(&mut out, name, src_val, re, caps);
+                let group = capture_group(&replacement[name_start..end], src_val, re, caps);
+                room.take(group.len())?;
+                out.push_str(group);
             } else {
                 out.push_str(&replacement[next_idx - 1..]);
             }
@@ -84,30 +91,30 @@ fn expand_prom_replacement(
                     break;
                 }
             }
-            let name = &replacement[name_start..name_end];
-            push_capture_group(&mut out, name, src_val, re, caps);
+            let group = capture_group(&replacement[name_start..name_end], src_val, re, caps);
+            room.take(group.len())?;
+            out.push_str(group);
             continue;
         }
         out.push('$');
     }
-    out
+    Ok(out)
 }
 
-fn push_capture_group(
-    out: &mut String,
+/// What the group `name` of a match found, nothing if there is no such group.
+fn capture_group<'a>(
     name: &str,
-    src_val: &str,
+    src_val: &'a str,
     re: &regex_automata::meta::Regex,
     caps: &Captures,
-) {
+) -> &'a str {
     let idx = if let Ok(num) = name.parse::<usize>() {
         Some(num)
     } else {
         re.group_info().to_index(PatternID::ZERO, name)
     };
-    if let Some(span) = idx.and_then(|i| caps.get_group(i)) {
-        out.push_str(&src_val[span.start..span.end]);
-    }
+    let span = idx.and_then(|i| caps.get_group(i));
+    span.map_or("", |span| &src_val[span.start..span.end])
 }
 
 pub(super) fn sample_quantile(phi: f64, vals: &mut [f64]) -> Option<f64> {
@@ -313,16 +320,18 @@ pub(super) fn compare_values(a: f64, b: f64, is_descending: bool) -> Ordering {
     })
 }
 
+/// Aggregates `input`. The labels `count_values` makes take their place in `made_labels`.
 pub(super) fn eval_aggregation(
     op: PromAggOp,
     grouping: Option<&Grouping>,
     param: Option<&PromExpr>,
     input: Vec<EvalSeries>,
-) -> Vec<EvalSeries> {
+    made_labels: &TextRoom,
+) -> Result<Vec<EvalSeries>, PromEvalError> {
     if matches!(op, PromAggOp::Topk | PromAggOp::Bottomk) {
         let k = match param {
             Some(PromExpr::Number(n)) if *n > 0.0 && n.is_finite() => (*n as usize).min(10_000),
-            _ => return Vec::new(),
+            _ => return Ok(Vec::new()),
         };
         let is_top = op == PromAggOp::Topk;
         // Group series by `grouping` labels (or all together if None), pick top/bottom k at each ts.
@@ -356,7 +365,7 @@ pub(super) fn eval_aggregation(
                 out_series[idx].samples.push(SamplePoint { ts_ms, value });
             }
         }
-        return out_series;
+        return Ok(out_series);
     }
 
     if op == PromAggOp::CountValues {
@@ -370,8 +379,12 @@ pub(super) fn eval_aggregation(
             for pt in s.samples {
                 let mut labels = base.clone();
                 labels.insert(label_name.clone(), format_prom_value(pt.value));
+                let sig = labels_signature(&labels);
+                if !counts.contains_key(&sig) {
+                    made_labels.take(sig.len())?;
+                }
                 let (_, by_ts) = counts
-                    .entry(labels_signature(&labels))
+                    .entry(sig)
                     .or_insert_with(|| (labels, BTreeMap::new()));
                 *by_ts.entry(pt.ts_ms).or_default() += 1.0;
             }
@@ -383,7 +396,7 @@ pub(super) fn eval_aggregation(
                 .map(|(ts_ms, value)| SamplePoint { ts_ms, value })
                 .collect(),
         });
-        return counts.collect();
+        return Ok(counts.collect());
     }
 
     let mut groups: AggGroupMap = BTreeMap::new();
@@ -438,7 +451,7 @@ pub(super) fn eval_aggregation(
         }
         out.push(EvalSeries { labels, samples });
     }
-    out
+    Ok(out)
 }
 
 pub(super) fn project_group_labels(
@@ -569,6 +582,26 @@ fn eval_binary_set_op(
         }
     }
     out
+}
+
+/// How much text `group_left` or `group_right` copies at most: the labels it takes over from a
+/// series of one side, for each series of the other.
+pub(super) fn included_label_bytes(
+    matching: Option<&VectorMatching>,
+    left: &[EvalSeries],
+    right: &[EvalSeries],
+) -> usize {
+    let (included, from, to) = match matching.map(|m| &m.cardinality) {
+        Some(MatchCardinality::ManyToOne(included)) => (included, right, left),
+        Some(MatchCardinality::OneToMany(included)) => (included, left, right),
+        Some(MatchCardinality::OneToOne) | None => return 0,
+    };
+    let of_one = |s: &EvalSeries| -> usize {
+        let values = included.iter().filter_map(|name| s.labels.get(name));
+        values.map(String::len).sum()
+    };
+    let longest = from.iter().map(of_one).max().unwrap_or_default();
+    longest.saturating_mul(to.len())
 }
 
 fn eval_binary_vector_matching(
@@ -1135,6 +1168,17 @@ mod tests {
         }
     }
 
+    /// [`eval_aggregation`] with room for a few labels.
+    fn aggregated(
+        op: PromAggOp,
+        grouping: Option<&Grouping>,
+        param: Option<PromExpr>,
+        input: &[EvalSeries],
+    ) -> Result<Vec<EvalSeries>, PromEvalError> {
+        let room = TextRoom::of_megabytes(1);
+        eval_aggregation(op, grouping, param.as_ref(), input.to_vec(), &room)
+    }
+
     #[test]
     fn absent_label_replace_quantile_and_regression_cover_all_branches() {
         let sel = VectorSelector {
@@ -1164,19 +1208,22 @@ mod tests {
         assert!(!absent_lbls.contains_key("env"));
 
         // apply_simple_label_replace: $0, $1, ${1}, named group, $$, trailing $, unclosed ${, non-match
-        assert_eq!(
-            apply_simple_label_replace(
+        let room = TextRoom::of_megabytes(1);
+        for (value, pattern, replacement, replaced) in [
+            (
                 "prod-api-01",
                 r"(?P<env>[a-z]+)-([a-z]+)-(\d+)",
-                "${env}:$2:$$:$0:$!:${unclosed"
+                "${env}:$2:$$:$0:$!:${unclosed",
+                Some("prod:api:$:prod-api-01:$!:${unclosed"),
             ),
-            Some("prod:api:$:prod-api-01:$!:${unclosed".to_string())
-        );
-        assert_eq!(
-            apply_simple_label_replace("abc", r"(.*)", "$1$"),
-            Some("abc$".to_string())
-        );
-        assert_eq!(apply_simple_label_replace("nope", r"\d+", "$0"), None);
+            ("abc", r"(.*)", "$1$", Some("abc$")),
+            ("nope", r"\d+", "$0", None),
+        ] {
+            assert_eq!(
+                apply_simple_label_replace(value, pattern, replacement, &room),
+                Ok(replaced.map(str::to_string))
+            );
+        }
 
         // sample_quantile: empty, NaN, <0, >1, single, interpolated
         assert_eq!(sample_quantile(0.5, &mut []), None);
@@ -1213,6 +1260,7 @@ mod tests {
             (0..1_000).map(of_path).collect()
         };
         let by_path = Grouping::By(vec!["path".to_string()]);
+        let room = TextRoom::of_megabytes(8);
 
         let before = ou_testkit::most_memory_kb()?;
         for (op, found) in [
@@ -1231,7 +1279,7 @@ mod tests {
             (PromAggOp::CountValues, PromExpr::String("n".into()), 1_000),
         ] {
             let grouping = (op == PromAggOp::CountValues).then_some(&by_path);
-            let picked = eval_aggregation(op, grouping, Some(&param), thousand());
+            let picked = eval_aggregation(op, grouping, Some(&param), thousand(), &room)?;
             assert_eq!(picked.len(), found, "{op:?}");
             assert!(picked.iter().all(|s| s.samples.len() == 1_000), "{op:?}");
         }
@@ -1241,7 +1289,8 @@ mod tests {
     }
 
     #[test]
-    fn range_functions_aggregations_binary_ops_and_histogram_quantiles_cover_all_branches() {
+    fn range_functions_aggregations_binary_ops_and_histogram_quantiles_cover_all_branches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let p1 = pt(10_000, 10.0);
         let p2 = pt(20_000, 20.0);
         let p3 = pt(30_000, 5.0); // counter reset
@@ -1300,34 +1349,16 @@ mod tests {
         );
         let input = vec![s1.clone(), s2.clone(), s3.clone()];
 
-        assert_eq!(
-            eval_aggregation(
-                PromAggOp::Topk,
-                None,
-                Some(&PromExpr::Number(2.0)),
-                input.clone()
-            )
-            .len(),
-            2
-        );
-        assert_eq!(
-            eval_aggregation(
-                PromAggOp::Bottomk,
-                Some(&Grouping::By(vec!["job".into()])),
-                Some(&PromExpr::Number(1.0)),
-                input.clone()
-            )
-            .len(),
-            2
-        );
-        assert!(eval_aggregation(PromAggOp::Topk, None, None, input.clone()).is_empty());
-        assert!(!eval_aggregation(
-            PromAggOp::CountValues,
-            None,
-            Some(&PromExpr::String("val".into())),
-            input.clone()
-        )
-        .is_empty());
+        let by_job = Grouping::By(vec!["job".into()]);
+        let number = |n: f64| Some(PromExpr::Number(n));
+        let top = aggregated(PromAggOp::Topk, None, number(2.0), &input)?;
+        assert_eq!(top.len(), 2);
+        let bottom = aggregated(PromAggOp::Bottomk, Some(&by_job), number(1.0), &input)?;
+        assert_eq!(bottom.len(), 2);
+        assert!(aggregated(PromAggOp::Topk, None, None, &input)?.is_empty());
+        let named = Some(PromExpr::String("val".into()));
+        let counted = aggregated(PromAggOp::CountValues, None, named, &input)?;
+        assert!(!counted.is_empty());
         for op in [
             PromAggOp::Sum,
             PromAggOp::Avg,
@@ -1339,12 +1370,8 @@ mod tests {
             PromAggOp::Stddev,
             PromAggOp::Quantile,
         ] {
-            let res = eval_aggregation(
-                op,
-                Some(&Grouping::Without(vec!["inst".into()])),
-                Some(&PromExpr::Number(0.5)),
-                input.clone(),
-            );
+            let without_inst = Grouping::Without(vec!["inst".into()]);
+            let res = aggregated(op, Some(&without_inst), number(0.5), &input)?;
             assert_eq!(res.len(), 2, "agg {op:?}");
         }
 
@@ -1518,5 +1545,6 @@ mod tests {
             interpolate_buckets(0.9, &[(1.0, 2.0), (f64::INFINITY, 10.0)]),
             Some(1.0)
         );
+        Ok(())
     }
 }

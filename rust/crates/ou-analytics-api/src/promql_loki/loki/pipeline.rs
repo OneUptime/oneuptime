@@ -6,9 +6,26 @@
 
 use super::super::*;
 use super::labels::to_logql_label_name;
+use ou_config::{TextRoom, TextTooLong};
 
 pub(super) const LOGQL_ERROR_LABEL: &str = "__error__";
 pub(super) const LOGQL_ERROR_DETAILS_LABEL: &str = "__error_details__";
+/// How much text a query may make of all its log lines together, in MB: more than the lines it
+/// may read hold themselves.
+const MADE_OF_LINES_MB: usize = 256;
+
+/// The room for what one query makes of its log lines.
+pub(super) const fn room_for_lines() -> TextRoom {
+    TextRoom::of_megabytes(MADE_OF_LINES_MB)
+}
+
+/// What a query is told that makes more of its log lines than there is room for.
+pub(super) fn too_much_of_lines(too_long: TextTooLong) -> String {
+    format!(
+        "This query makes {too_long} out of its log lines. Shorten the time range, add label \
+         matchers or line filters, or let line_format write less."
+    )
+}
 
 /// LogQL line filter operator (`|=`, `!=`, `|~`, `!~`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,37 +273,50 @@ fn set_pipeline_error(labels: &mut LabelMap, err: &str, details: &str) {
     labels.insert(LOGQL_ERROR_DETAILS_LABEL.to_string(), details.to_string());
 }
 
-fn add_extracted_label(labels: &mut LabelMap, original: &LabelMap, raw_key: &str, value: String) {
-    let label = to_logql_label_name(raw_key);
-    if label.is_empty() {
-        return;
-    }
-    let target = if original.contains_key(&label) {
-        format!("{label}_extracted")
-    } else {
-        label
-    };
-    labels.insert(target, value);
+/// Adds what a parser read of a line. A name the line had a label for already gets `_extracted`.
+fn add_extracted_labels(labels: &mut LabelMap, fields: Vec<(String, String)>) {
+    let extracted = fields.into_iter().filter_map(|(raw_key, value)| {
+        let label = to_logql_label_name(&raw_key);
+        if label.is_empty() {
+            None
+        } else if labels.contains_key(&label) {
+            Some((format!("{label}_extracted"), value))
+        } else {
+            Some((label, value))
+        }
+    });
+    let extracted: Vec<(String, String)> = extracted.collect();
+    labels.extend(extracted);
 }
 
-fn flatten_json_into(val: &Value, prefix: &str, out: &mut Vec<(String, String)>) {
+fn flatten_json_into(
+    val: &Value,
+    prefix: &str,
+    room: &TextRoom,
+    out: &mut Vec<(String, String)>,
+) -> Result<(), TextTooLong> {
     match val {
         Value::Null | Value::Array(_) => {}
         Value::Object(map) => {
             for (k, v) in map {
+                room.take(prefix.len() + k.len())?;
                 let next = if prefix.is_empty() {
                     k.clone()
                 } else {
                     format!("{prefix}_{k}")
                 };
-                flatten_json_into(v, &next, out);
+                flatten_json_into(v, &next, room, out)?;
             }
         }
-        Value::String(s) if !prefix.is_empty() => out.push((prefix.to_string(), s.clone())),
+        Value::String(s) if !prefix.is_empty() => {
+            room.take(s.len())?;
+            out.push((prefix.to_string(), s.clone()));
+        }
         Value::Number(n) if !prefix.is_empty() => out.push((prefix.to_string(), n.to_string())),
         Value::Bool(b) if !prefix.is_empty() => out.push((prefix.to_string(), b.to_string())),
         _ => {}
     }
+    Ok(())
 }
 
 /// Parses a `key=value` logfmt line into `(key, value)` pairs (`LogQLPipeline.parseLogfmt`).
@@ -434,7 +464,13 @@ fn eval_label_filter_expr(expr: &LogQLLabelFilterExpr, labels: &mut LabelMap) ->
     }
 }
 
-fn format_line_template(tmpl: &str, body: &str, labels: &LabelMap) -> String {
+fn format_line_template(
+    tmpl: &str,
+    body: &str,
+    labels: &LabelMap,
+    room: &TextRoom,
+) -> Result<String, TextTooLong> {
+    room.take(tmpl.len())?;
     let mut formatted = String::with_capacity(tmpl.len());
     let mut rest = tmpl;
     while let Some(open) = rest.find("{{") {
@@ -443,11 +479,13 @@ fn format_line_template(tmpl: &str, body: &str, labels: &LabelMap) -> String {
         if let Some(close) = rest.find("}}") {
             let token = rest[..close].trim();
             let key = token.strip_prefix('.').unwrap_or(token);
-            if key == "__line__" {
-                formatted.push_str(body);
-            } else if let Some(val) = labels.get(key) {
-                formatted.push_str(val);
-            }
+            let val = if key == "__line__" {
+                body
+            } else {
+                labels.get(key).map_or("", String::as_str)
+            };
+            room.take(val.len())?;
+            formatted.push_str(val);
             rest = &rest[close + 2..];
         } else {
             formatted.push_str("{{");
@@ -455,58 +493,51 @@ fn format_line_template(tmpl: &str, body: &str, labels: &LabelMap) -> String {
         }
     }
     formatted.push_str(rest);
-    formatted
+    Ok(formatted)
 }
 
-/// Runs a full ordered `RichLogStage` pipeline over one log line & sanitized labels.
+/// Runs a full ordered `RichLogStage` pipeline over one log line & sanitized labels. What it makes
+/// takes its place in `room`, which is the same for all lines of a query.
 pub(super) fn run_rich_pipeline(
     stages: &[RichLogStage],
     mut body: String,
     mut labels: LabelMap,
-) -> Option<(String, LabelMap)> {
+    room: &TextRoom,
+) -> Result<Option<(String, LabelMap)>, TextTooLong> {
     for stage in stages {
         match stage {
             RichLogStage::LineFilter(lf) => {
                 if !eval_line_filter(lf, &body) {
-                    return None;
+                    return Ok(None);
                 }
             }
-            RichLogStage::Json => {
-                let original = labels.clone();
-                match serde_json::from_str::<Value>(&body) {
-                    Ok(Value::Object(map)) => {
-                        let mut fields = Vec::new();
-                        flatten_json_into(&Value::Object(map), "", &mut fields);
-                        for (k, v) in fields {
-                            add_extracted_label(&mut labels, &original, &k, v);
-                        }
-                    }
-                    Ok(_) => set_pipeline_error(
-                        &mut labels,
-                        "JSONParserErr",
-                        "the line is not a JSON object",
-                    ),
-                    Err(e) => set_pipeline_error(&mut labels, "JSONParserErr", &e.to_string()),
+            RichLogStage::Json => match serde_json::from_str::<Value>(&body) {
+                Ok(Value::Object(map)) => {
+                    let mut fields = Vec::new();
+                    flatten_json_into(&Value::Object(map), "", room, &mut fields)?;
+                    add_extracted_labels(&mut labels, fields);
                 }
-            }
+                Ok(_) => set_pipeline_error(
+                    &mut labels,
+                    "JSONParserErr",
+                    "the line is not a JSON object",
+                ),
+                Err(e) => set_pipeline_error(&mut labels, "JSONParserErr", &e.to_string()),
+            },
             RichLogStage::Logfmt => {
-                let original = labels.clone();
+                room.take(body.len())?;
                 match parse_logfmt_pairs(&body) {
-                    Ok(pairs) => {
-                        for (k, v) in pairs {
-                            add_extracted_label(&mut labels, &original, &k, v);
-                        }
-                    }
+                    Ok(pairs) => add_extracted_labels(&mut labels, pairs),
                     Err(e) => set_pipeline_error(&mut labels, "LogfmtParserErr", &e),
                 }
             }
             RichLogStage::LabelFilter(expr) => {
                 if !eval_label_filter_expr(expr, &mut labels) {
-                    return None;
+                    return Ok(None);
                 }
             }
             RichLogStage::LineFormat(tmpl) => {
-                body = format_line_template(tmpl, &body, &labels);
+                body = format_line_template(tmpl, &body, &labels, room)?;
             }
             RichLogStage::Drop(names) => {
                 for n in names {
@@ -521,7 +552,7 @@ pub(super) fn run_rich_pipeline(
             }
         }
     }
-    Some((body, labels))
+    Ok(Some((body, labels)))
 }
 
 /// Applies `| unwrap [duration|bytes](label)` and any post-unwrap label filters
@@ -555,50 +586,4 @@ pub(super) fn run_log_unwrap(
         }
     }
     Some((parsed.unwrap_or(0.0), labels))
-}
-
-/// Backwards-compatible public pipeline runner (`apply_log_pipeline_stages`).
-pub fn apply_log_pipeline_stages(
-    stages: &[LogPipelineStage],
-    mut body: String,
-    mut labels: LabelMap,
-) -> Option<(String, LabelMap, Option<f64>)> {
-    let mut unwrapped: Option<f64> = None;
-    for stage in stages {
-        match stage {
-            LogPipelineStage::Json => {
-                let original = labels.clone();
-                if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&body) {
-                    let mut fields = Vec::new();
-                    flatten_json_into(&Value::Object(map), "", &mut fields);
-                    for (k, v) in fields {
-                        add_extracted_label(&mut labels, &original, &k, v);
-                    }
-                }
-            }
-            LogPipelineStage::Logfmt => {
-                let original = labels.clone();
-                if let Ok(pairs) = parse_logfmt_pairs(&body) {
-                    for (k, v) in pairs {
-                        add_extracted_label(&mut labels, &original, &k, v);
-                    }
-                }
-            }
-            LogPipelineStage::LabelFilter(m) => {
-                if !eval_label_filter_expr(&LogQLLabelFilterExpr::Match(m.clone()), &mut labels) {
-                    return None;
-                }
-            }
-            LogPipelineStage::LineFormat(tmpl) => {
-                body = format_line_template(tmpl, &body, &labels);
-            }
-            LogPipelineStage::Unwrap(label) => {
-                unwrapped = labels
-                    .remove(label)
-                    .and_then(|s| s.trim().parse::<f64>().ok())
-                    .filter(|v| v.is_finite());
-            }
-        }
-    }
-    Some((body, labels, unwrapped))
 }

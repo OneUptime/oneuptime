@@ -674,6 +674,7 @@ pub(super) async fn prom_alerts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_config::TextRoom;
 
     #[test]
     fn parse_prom_time_ms_rejects_extreme_non_finite_and_out_of_range_values() {
@@ -739,22 +740,27 @@ mod tests {
         assert!(simple_regex_full_match("err[0-9]+", "err500"));
         assert!(!simple_regex_full_match("err[0-9]+", "errabc"));
 
-        assert_eq!(
-            apply_simple_label_replace("prod-api-42", "^([a-z]+)-([a-z]+)-([0-9]+)", "$2:$3:$1"),
-            Some("api:42:prod".to_string())
-        );
-        assert_eq!(
-            apply_simple_label_replace(
+        let room = TextRoom::of_megabytes(1);
+        for (value, pattern, replacement, replaced) in [
+            (
+                "prod-api-42",
+                "^([a-z]+)-([a-z]+)-([0-9]+)",
+                "$2:$3:$1",
+                Some("api:42:prod"),
+            ),
+            (
                 "prod-checkout",
                 "(?P<env>prod|dev)-(?P<svc>.+)",
-                "${svc}_${env}_$$"
+                "${svc}_${env}_$$",
+                Some("checkout_prod_$"),
             ),
-            Some("checkout_prod_$".to_string())
-        );
-        assert_eq!(
-            apply_simple_label_replace("nomatch", "^([0-9]+)$", "$1"),
-            None
-        );
+            ("nomatch", "^([0-9]+)$", "$1", None),
+        ] {
+            assert_eq!(
+                apply_simple_label_replace(value, pattern, replacement, &room),
+                Ok(replaced.map(str::to_string))
+            );
+        }
     }
 
     #[test]

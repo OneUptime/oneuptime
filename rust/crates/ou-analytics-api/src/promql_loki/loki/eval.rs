@@ -9,8 +9,8 @@ use super::labels::{
 };
 use super::parser::{LogMetricFn, LogPipeline, LogQLMetricAst, LogQLRangeAgg, RichLogSelector};
 use super::pipeline::{
-    run_log_unwrap, run_rich_pipeline, LineFilterOp, RichLineFilter, RichLogStage,
-    LOGQL_ERROR_LABEL,
+    room_for_lines, run_log_unwrap, run_rich_pipeline, too_much_of_lines, LineFilterOp,
+    RichLineFilter, RichLogStage, LOGQL_ERROR_LABEL,
 };
 
 fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
@@ -675,6 +675,7 @@ async fn eval_range_with_pipeline(
     type StreamSamples = (LabelMap, Vec<(i64, f64, f64)>);
     let mut per_stream: BTreeMap<String, StreamSamples> = BTreeMap::new();
     let mut all_sample_times: Vec<i64> = Vec::new();
+    let room = room_for_lines();
 
     for row in &rows {
         let base_labels = logql_labels_of(
@@ -690,9 +691,9 @@ async fn eval_range_with_pipeline(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let Some((final_body, after_stages)) =
-            run_rich_pipeline(&range.selector.stages, body, base_labels)
-        else {
+        let made = run_rich_pipeline(&range.selector.stages, body, base_labels, &room)
+            .map_err(|too_long| PromEvalError::Execution(too_much_of_lines(too_long)))?;
+        let Some((final_body, after_stages)) = made else {
             continue;
         };
         let (val, final_labels) = if let Some(ref unwrap) = range.unwrap {
