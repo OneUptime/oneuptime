@@ -2,6 +2,7 @@
 
 use super::message_senders::{self, NoSender};
 use super::*;
+use crate::installation_brand::installation_brand;
 use crate::project_messaging::{PaidMessagingChannel, SendHeld};
 use crate::secret_messages::MESSAGE_NOT_LOGGED;
 use crate::voice_sms::{
@@ -690,6 +691,8 @@ pub(super) async fn handle_sms_send(
 
     let explicit_callback = body_wire_str(&body, &["statusCallbackUrl", "status_callback_url"]);
     let project_id = send_checks::project_of(&body);
+    // As it is sent, so that its log and its price are of the same text.
+    let message = installation_brand().text(&message).into_owned();
     let logged_text = if is_sensitive(&body) {
         "This message is sensitive and is not logged.".to_owned()
     } else {
@@ -1404,7 +1407,7 @@ pub(super) async fn handle_call_make(
         );
     };
 
-    let steps = parse_call_steps(&body);
+    let steps = installation_brand().steps(&parse_call_steps(&body));
     if steps.is_empty() {
         return answers::exception_answer(
             ExceptionCode::BadDataException,
@@ -1494,7 +1497,7 @@ pub(super) async fn handle_call_twiml(headers: HeaderMap, raw: Bytes) -> Respons
         }
     };
     let xml = build_twiml_for_call(
-        &req.steps,
+        &installation_brand().steps(&req.steps),
         req.language.as_deref().unwrap_or("en"),
         req.voice.as_deref(),
     );

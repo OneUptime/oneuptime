@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 use crate::another_try::AnotherTry;
 use crate::email_log::clip_text;
+use crate::installation_brand::installation_brand;
 use crate::messaging_push::{
     is_expo_push_token, parse_unified_push_subscription, scrub_expo_push_tokens, send_unified_push,
     send_web_push, ExpoPlatform, ExpoPushClient, ExpoPushTarget, MessagingError, PushDeliveryLevel,
@@ -672,6 +673,13 @@ async fn send_through_its_service(
     enforce_web_push_allowlist: bool,
     unified_push_ssrf_policy: &SsrfPolicy,
 ) -> SinglePushDispatchResult {
+    let brand = installation_brand();
+    let msg = &DevicePushMessage {
+        title: &brand.text(msg.title),
+        body: &brand.text(msg.body),
+        icon: brand.push_icon(msg.icon),
+        ..msg.clone()
+    };
     match classify_push_device_type(msg.device_type, msg.device_token) {
         PushTransportKind::WebPush => {
             let Some(vapid) = vapid_keys else {
