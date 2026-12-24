@@ -45,7 +45,7 @@ export interface ScheduledMaintenanceTemplate {
   firstEventEndsAt?: Date | null;
   firstEventScheduledAt?: Date | null;
   firstEventStartsAt?: Date | null;
-  isRecurringEvent?: boolean | null;
+  isRecurringEvent?: boolean;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
@@ -54,9 +54,9 @@ export interface ScheduledMaintenanceTemplate {
   recurringInterval?: JSONValue | null;
   scheduleNextEventAt?: Date | null;
   sendSubscriberNotificationsOnBeforeTheEvent?: JSONValue | null;
-  shouldStatusPageSubscribersBeNotifiedOnEventCreated?: boolean | null;
-  shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded?: boolean | null;
-  shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing?: boolean | null;
+  shouldStatusPageSubscribersBeNotifiedOnEventCreated?: boolean;
+  shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded?: boolean;
+  shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing?: boolean;
   slug?: string;
   templateDescription?: string | null;
   templateName?: string;
@@ -194,7 +194,7 @@ export const ScheduledMaintenanceTemplateDescriptor: DatabaseModelDescriptor<
     firstEventEndsAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     firstEventScheduledAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     firstEventStartsAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isRecurringEvent: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isRecurringEvent: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
@@ -203,9 +203,9 @@ export const ScheduledMaintenanceTemplateDescriptor: DatabaseModelDescriptor<
     recurringInterval: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     scheduleNextEventAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     sendSubscriberNotificationsOnBeforeTheEvent: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    shouldStatusPageSubscribersBeNotifiedOnEventCreated: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    shouldStatusPageSubscribersBeNotifiedOnEventCreated: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
     templateDescription: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     templateName: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

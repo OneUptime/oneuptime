@@ -62,13 +62,13 @@ export interface ScheduledMaintenance {
   scheduledMaintenanceNumber?: number | null;
   scheduledMaintenanceNumberWithPrefix?: string | null;
   sendSubscriberNotificationsOnBeforeTheEvent?: JSONValue | null;
-  shouldStatusPageSubscribersBeNotifiedOnEventCreated?: boolean | null;
-  shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded?: boolean | null;
-  shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing?: boolean | null;
+  shouldStatusPageSubscribersBeNotifiedOnEventCreated?: boolean;
+  shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded?: boolean;
+  shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing?: boolean;
   slug?: string;
   startsAt?: Date;
   subscriberNotificationStatusMessage?: string | null;
-  subscriberNotificationStatusOnEventScheduled?: string | null;
+  subscriberNotificationStatusOnEventScheduled?: string;
   title?: string;
   updatedAt?: Date | null;
   version?: number | null;
@@ -227,13 +227,13 @@ export const ScheduledMaintenanceDescriptor: DatabaseModelDescriptor<
     scheduledMaintenanceNumber: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     scheduledMaintenanceNumberWithPrefix: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { read: TABLE_READ } },
     sendSubscriberNotificationsOnBeforeTheEvent: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    shouldStatusPageSubscribersBeNotifiedOnEventCreated: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
-    shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
-    shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    shouldStatusPageSubscribersBeNotifiedOnEventCreated: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ } },
     startsAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     subscriberNotificationStatusMessage: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
-    subscriberNotificationStatusOnEventScheduled: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
+    subscriberNotificationStatusOnEventScheduled: { type: "Text", sqlType: "varchar", tsType: "string", computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     title: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
