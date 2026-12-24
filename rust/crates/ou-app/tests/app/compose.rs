@@ -10,6 +10,7 @@ use axum::http::{Method, StatusCode};
 use ou_app::features::{runtime_info, MasterAdmins, Routes};
 use ou_app::frontend::page::{Slot, FORM_DOMAIN_PAGE_FILE};
 use ou_app::keys::token_signing_key;
+use ou_app::own_telemetry::OwnTelemetry;
 use ou_app::{AppError, AppFiles, BootPolicy, BootStep, ServerInputs};
 use ou_auth::crypto_tokens::{JsonWebToken, UserSessionClaims};
 use ou_auth::message_limits::MessageKind;
@@ -20,9 +21,10 @@ use ou_frontend_host::spa::NOT_A_MASTER_ADMIN_MESSAGE;
 use ou_frontend_host::testing::rows;
 use ou_http_kit::cluster_key::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 use ou_ingest::probe_ingest::MISSING_PROBE_ID_OR_KEY_MESSAGE;
-use ou_runtime::RuntimeState;
+use ou_runtime::{RuntimeState, ShutdownController};
 use ou_wire::HEADER_MULTI_TENANT;
 use serde_json::{json, Value};
+use tokio::sync::watch;
 
 use crate::support::{
     compose, config, get, identity_store, image, master_admin_cookie, mounted,
@@ -69,6 +71,37 @@ async fn fixes_found(router: &axum::Router, host: &str) -> TestResult<Vec<String
     found.sort();
     found.dedup();
     Ok(found)
+}
+
+/// What a Prometheus scrapes of the server with `routes`, on the port
+/// `OPENTELEMETRY_PROMETHEUS_PORT` names.
+async fn scraped(routes: &Routes) -> TestResult<String> {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port()
+        .to_string();
+    let env = EnvSource::from_pairs([("OPENTELEMETRY_PROMETHEUS_PORT", port.as_str())]);
+    let runtime = RuntimeState::new("app", "OneUptime", "1.0.0", "abc");
+    let (_routes, mounted) = watch::channel(Some(routes.clone()));
+    let shutdown = ShutdownController::new();
+    let serving = tokio::spawn(OwnTelemetry::from_env(&env, "127.0.0.1", "app").run(
+        runtime.clone(),
+        mounted,
+        shutdown.subscribe(),
+    ));
+    let url = format!("http://127.0.0.1:{port}/metrics");
+    let mut answer = reqwest::get(&url).await;
+    for _ in 0..200 {
+        if answer.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        answer = reqwest::get(&url).await;
+    }
+    let metrics = answer?.error_for_status()?.text().await?;
+    shutdown.trigger(runtime.gate());
+    serving.await?;
+    Ok(metrics)
 }
 
 /// What every new installation has to fix, as the Node release's had: the required steps of its
@@ -1116,6 +1149,39 @@ async fn what_lacks_a_store_or_a_file_is_not_mounted() -> TestResult {
     Ok(())
 }
 
+/// A server's own metrics tell a stranger whether an attack works (#17174): `/metrics` is Node's
+/// 404 on the port the internet reaches, on every domain.
+#[tokio::test]
+async fn no_role_shows_its_metrics_on_the_port_the_internet_reaches() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let files = image()?;
+    for role in [
+        "all",
+        "api",
+        "ingest",
+        "telemetry-writer",
+        "worker",
+        "critical-worker",
+        "status-page",
+    ] {
+        let env = services.env(&[("APP_ROLE", role), ("HOST", "oneuptime.example.com")]);
+        let server = compose(&env, files.path(), Vec::new()).await?;
+        mounted(&server).await?;
+        for host in ["oneuptime.example.com", "status.customer.example"] {
+            let answer = get(&server.router, "/metrics", &[("host", host)]).await?;
+            assert_eq!(answer.status, 404, "{role} at {host}: {}", answer.body);
+            assert_eq!(
+                answer.json()?,
+                json!({"message": "Page not found - /metrics"}),
+                "{role} at {host}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_routes_wait_for_the_installation_s_key() -> TestResult {
     let Some(services) = Services::start().await? else {
@@ -1339,17 +1405,10 @@ async fn billing_enabled_mounts_all_telemetry_ingest_routers_and_enforces_payg_a
         server.routes.mqtt_broker().is_some(),
         "expected MQTT broker to mount when FeatureSet::Telemetry is enabled"
     );
-    let metrics = get(
-        &server.router,
-        "/metrics",
-        &[("host", "ingest.example.com")],
-    )
-    .await?;
-    assert_eq!(metrics.status, 200, "{}", metrics.body);
+    let metrics = scraped(&server.routes).await?;
     assert!(
-        metrics.body.contains("oneuptime_telemetry_wal_"),
-        "expected WAL metrics on /metrics: {}",
-        metrics.body
+        metrics.contains("oneuptime_telemetry_wal_"),
+        "expected WAL metrics on /metrics: {metrics}"
     );
     let mounted_names: Vec<&str> = mounts.mounted.iter().map(|m| m.router).collect();
     for expected in [
@@ -1769,13 +1828,13 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
     .await?;
     assert_eq!(too_large.status, 413, "{}", too_large.body);
 
-    // `/metrics` exposes both runtime Prometheus metrics and telemetry WAL metrics (#14434).
-    let metrics = get(router, "/metrics", &own).await?;
-    assert_eq!(metrics.status, 200, "{}", metrics.body);
+    // `/metrics` exposes both runtime Prometheus metrics and telemetry WAL metrics (#14434),
+    // on the port for Prometheus alone.
+    let metrics = scraped(&server.routes).await?;
+    assert!(metrics.contains("oneuptime_up{app=\"app\"} 1"), "{metrics}");
     assert!(
-        metrics.body.contains("oneuptime_telemetry_wal_"),
-        "expected WAL metrics on /metrics: {}",
-        metrics.body
+        metrics.contains("oneuptime_telemetry_wal_"),
+        "expected WAL metrics on /metrics: {metrics}"
     );
 
     // Each request is counted once in the HTTP metrics of the Monitor OneUptime page, under
@@ -1795,13 +1854,12 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
     assert_eq!(counted(unmatched, "200", "2xx"), 0.0);
     assert_eq!(counted(unmatched, "413", "4xx"), 1.0);
     assert!(
-        metrics.body.contains(
+        metrics.contains(
             "http_server_request_count_total{http_request_method=\"POST\",\
              http_response_status_code=\"200\",http_route=\"/api/identity/forgot-password\",\
              status_class=\"2xx\"} 1\n"
         ),
-        "expected the HTTP metrics on /metrics: {}",
-        metrics.body
+        "expected the HTTP metrics on /metrics: {metrics}"
     );
 
     Ok(())

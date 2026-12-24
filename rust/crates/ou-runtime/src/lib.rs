@@ -1,10 +1,9 @@
 //! Core HTTP/process runtime primitives for OneUptime Rust services:
 //! - `StartupGate` (503 HTML/JSON gate until all routes and dependencies are mounted)
 //! - `/status`, `/status/live`, `/status/ready`, `/health`, `/ready`, `/app-name`, `/version`
-//! - Prometheus `/metrics` exposition
 //! - Tracing initialization and graceful shutdown drain coordination
-//! - OneUptime's metrics about itself ([`app_metrics`]), served at `/metrics` and sent over OTLP,
-//!   with the requests telemetry arrives by ([`ingest_metrics`])
+//! - OneUptime's metrics about itself ([`app_metrics`]), in Prometheus's text format and sent over
+//!   OTLP, with the requests telemetry arrives by ([`ingest_metrics`])
 //! - A log level raised for a while from the Admin Dashboard ([`log_level`])
 //! - What the process does when its own code panics ([`faults`])
 //! - How many files and connections it may have open at once ([`open_files`])
@@ -210,12 +209,12 @@ impl RuntimeState {
         self.http_requests_total.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Renders Prometheus text exposition metrics for `/metrics`.
+    /// Renders Prometheus text exposition metrics.
     pub fn render_prometheus_metrics(&self) -> String {
         self.format_prometheus_metrics(read_process_rss_bytes())
     }
 
-    /// Renders Prometheus text exposition metrics for `/metrics` without
+    /// Renders Prometheus text exposition metrics without
     /// blocking the Tokio runtime thread on `/proc/self/status` I/O (`#14409`).
     pub async fn render_prometheus_metrics_async(&self) -> String {
         let rss_bytes = read_process_rss_bytes_async().await;
@@ -392,16 +391,6 @@ async fn version_handler(State(state): State<RuntimeState>) -> Response {
         )
             .into_response(),
     )
-}
-
-async fn metrics_handler(State(state): State<RuntimeState>) -> Response {
-    let body = state.render_prometheus_metrics_async().await;
-    let mut resp = (StatusCode::OK, body).into_response();
-    resp.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
-    );
-    no_store_response(resp)
 }
 
 /// Axum middleware that blocks non-probe traffic with `503 Service Unavailable`
@@ -688,8 +677,9 @@ pub async fn http_metrics_middleware(mut request: Request, next: Next) -> Respon
 }
 
 /// Builds the system/probe router (`/status`, `/status/live`, `/status/ready`,
-/// `/health`, `/ready`, `/app-name`, `/version`, `/metrics` and `/api/...` aliases),
-/// merged with an application router guarded by `StartupGate`. Every request either answers
+/// `/health`, `/ready`, `/app-name`, `/version` and `/api/...` aliases), merged with an
+/// application router guarded by `StartupGate`. It serves no metrics: whoever reaches this port
+/// is on the internet (#17174). Every request either answers
 /// is recorded in the HTTP metrics ([`http_metrics_middleware`]); a router `app_routes` hands
 /// requests on to unrouted is layered with it too, so they are counted under the route that
 /// router matched. Each is worked on to its end, whatever its client does, and answered 500
@@ -708,7 +698,6 @@ pub fn build_runtime_router(state: RuntimeState, app_routes: Router) -> Router {
         .route("/api/status/ready", get(status_ready))
         .route("/api/app-name", get(app_name_handler))
         .route("/api/version", get(version_handler))
-        .route("/metrics", get(metrics_handler))
         .with_state(state.clone());
 
     let guarded_app = app_routes.layer(middleware::from_fn_with_state(
@@ -1479,7 +1468,7 @@ mod tests {
             .await
             .contains("<h1>OneUptime is starting</h1>"));
 
-        // Open gate -> /ready 200, /hello 200, /app-name, /version, /metrics
+        // Open gate -> /ready 200, /hello 200, /app-name, /version
         state.gate().open();
         // Calling set_waiting_for once open is a no-op
         state.gate().set_waiting_for("ignored");
@@ -1518,12 +1507,7 @@ mod tests {
         assert!(ver_body.contains("18.7.0") && ver_body.contains("abc1234"));
 
         app_metrics::probe::INGEST_DROPPED_COUNT.add(2.0, &[("reason", "queue_full")]);
-        let metrics = app
-            .clone()
-            .oneshot(Request::builder().uri("/metrics").body(Body::empty())?)
-            .await?;
-        assert_eq!(metrics.status(), StatusCode::OK);
-        let metrics_text = read_body(metrics).await;
+        let metrics_text = state.render_prometheus_metrics_async().await;
         assert!(metrics_text.contains("oneuptime_ready{app=\"api\"} 1"));
         assert!(metrics_text.contains("oneuptime_http_requests_total{app=\"api\"} 3"));
         // With them, OneUptime's own metrics this process recorded.
@@ -1531,6 +1515,12 @@ mod tests {
             metrics_text.contains("probe_ingest_dropped_count_total{reason=\"queue_full\"} 2\n"),
             "{metrics_text}"
         );
+        // Anybody can ask this port, so it does not serve them (#17174).
+        let metrics = app
+            .clone()
+            .oneshot(Request::builder().uri("/metrics").body(Body::empty())?)
+            .await?;
+        assert_eq!(metrics.status(), StatusCode::NOT_FOUND);
 
         // Shutdown flips the gate to ShuttingDown; a signal taken afterwards resolves at once
         let shutdown = ShutdownController::default();
