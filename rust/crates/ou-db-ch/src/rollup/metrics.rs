@@ -147,8 +147,7 @@ fn can_route_aggregate_to_mutable_metric_table(req: &AggregateRequest) -> bool {
         "value",
         "retentionDate",
     ];
-    req.group_by_attribute_keys.is_empty()
-        && ALLOWED.contains(&req.aggregate_column_name.as_str())
+    ALLOWED.contains(&req.aggregate_column_name.as_str())
         && ALLOWED.contains(&req.aggregation_timestamp_column_name.as_str())
         && req.query.keys().all(|k| ALLOWED.contains(&k.as_str()))
         && req.group_by.iter().all(|g| ALLOWED.contains(&g.as_str()))
@@ -235,7 +234,6 @@ impl MetricRollupRouter {
             .and_then(Value::as_str)
             .is_some_and(is_mutable_metric_name);
         if (hints.is_mutable_metric || name_is_mutable)
-            && req.group_by_attribute_keys.is_empty()
             && can_route_aggregate_to_mutable_metric_table(req)
         {
             return self.build_mutable_metric_plan(req, &gen);
@@ -337,44 +335,38 @@ impl MetricRollupRouter {
             req.end_timestamp,
             req.aggregation_interval,
         );
-        let bucket_by_time = !interval.is_total();
-        let agg_col = &req.aggregate_column_name;
-        let ts_col = &req.aggregation_timestamp_column_name;
-        let agg_expr = req.aggregation_type.to_sql_expression(agg_col);
-        let bucket_select = build_bucket_timestamp_select_statement(
+        let agg_col = req.aggregate_column_name.as_str();
+        let rows = self.newest_measurements(&req.query, gen)?;
+        let compiled = gen.to_grouped_statement(AggregateShape {
+            req,
             interval,
-            ts_col,
-            ts_col,
-            req.timezone.as_deref(),
-        )?;
+            value: &req.aggregation_type.to_sql_expression(agg_col),
+            source: &gen.source_of_rows(req, &[agg_col], &rows),
+            ranks_by_column: true,
+        })?;
+        Ok(MetricAggregatePlan {
+            target: MetricRouteTarget::MutableMetric,
+            compiled,
+        })
+    }
 
-        // Split predicates into inner (ORDER BY key columns for partition/PK pruning)
-        // vs outer (mutable columns evaluated after `argMax(..., version)` deduplication).
-        const INNER_KEY_COLS: &[&str] =
-            &["projectId", "name", "primaryEntityId", "primaryEntityType"];
-        let mut inner_query = Map::new();
-        let mut outer_query = Map::new();
-        for (k, v) in &req.query {
-            if INNER_KEY_COLS.contains(&k.as_str()) {
-                inner_query.insert(k.clone(), v.clone());
-            } else {
-                outer_query.insert(k.clone(), v.clone());
-            }
-        }
-        let inner_where = gen.to_where_statement(&inner_query, None)?;
-        let outer_where = gen.to_where_statement(&outer_query, Some("mutable_metric_latest"))?;
-        let settings = QuerySettings::for_aggregate();
+    /// The measurements that pass the filters of `query`, each as it was last written, without
+    /// those that were taken back.
+    fn newest_measurements(
+        &self,
+        query: &Map<String, Value>,
+        gen: &StatementGenerator<'_>,
+    ) -> Result<Statement, ClickHouseError> {
+        // The columns the table is sorted by never change, so a filter by one of them picks the
+        // rows that are read. Any other asks what the newest version of a measurement says.
+        const SORTED_BY: &[&str] = &["projectId", "name", "primaryEntityId", "primaryEntityType"];
+        let (of_rows, of_newest): (Map<String, Value>, Map<String, Value>) = query
+            .clone()
+            .into_iter()
+            .partition(|(column, _)| SORTED_BY.contains(&column.as_str()));
 
-        let mut stmt = Statement::from_sql(format!("SELECT {agg_expr} as "));
-        stmt.push_bare_identifier(agg_col)?;
-        stmt.push_sql(", ");
-        stmt.append(&bucket_select);
-        for g in &req.group_by {
-            stmt.push_sql(", ");
-            stmt.push_identifier(g);
-        }
-        stmt.push_sql(
-            " FROM (SELECT projectId, name, primaryEntityId, primaryEntityType, metricPointId, \
+        let mut rows = Statement::from_sql(
+            "(SELECT projectId, name, primaryEntityId, primaryEntityType, metricPointId, \
              argMax(metricPointType, version) AS metricPointType, \
              argMax(time, version) AS time, \
              argMax(timeUnixNano, version) AS timeUnixNano, \
@@ -384,47 +376,16 @@ impl MetricRollupRouter {
              argMax(retentionDate, version) AS retentionDate, \
              argMax(isDeleted, version) AS isDeleted FROM ",
         );
-        stmt.push_identifier(&self.database);
-        stmt.push_sql(".MutableMetricItem WHERE TRUE");
-        stmt.append(&inner_where);
-        stmt.push_sql(
+        rows.push_identifier(&self.database);
+        rows.push_sql(".MutableMetricItem WHERE TRUE");
+        rows.append(&gen.to_where_statement(&of_rows, None)?);
+        rows.push_sql(
             " GROUP BY projectId, name, primaryEntityType, primaryEntityId, metricPointId\
              ) AS mutable_metric_latest WHERE mutable_metric_latest.isDeleted = false",
         );
-        stmt.append(&outer_where);
-        stmt.push_sql(" AND mutable_metric_latest.retentionDate >= now()");
-
-        if bucket_by_time || !req.group_by.is_empty() {
-            stmt.push_sql(" GROUP BY ");
-            let mut first = true;
-            if bucket_by_time {
-                stmt.push_bare_identifier(ts_col)?;
-                first = false;
-            }
-            for g in &req.group_by {
-                if !first {
-                    stmt.push_sql(", ");
-                }
-                stmt.push_identifier(g);
-                first = false;
-            }
-        } else {
-            stmt.push_sql(" HAVING count() > 0");
-        }
-        push_aggregate_page(&mut stmt, req);
-        stmt.push_sql(&settings.to_sql_clause());
-
-        let mut columns = vec![agg_col.clone(), ts_col.clone()];
-        columns.extend(req.group_by.iter().cloned());
-
-        Ok(MetricAggregatePlan {
-            target: MetricRouteTarget::MutableMetric,
-            compiled: CompiledQuery {
-                statement: stmt,
-                columns,
-                settings,
-            },
-        })
+        rows.append(&gen.to_where_statement(&of_newest, Some("mutable_metric_latest"))?);
+        rows.push_sql(" AND mutable_metric_latest.retentionDate >= now()");
+        Ok(rows)
     }
 
     fn try_route_entity_mv(
