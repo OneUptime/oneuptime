@@ -570,10 +570,10 @@ async fn multi_probe_agreement_all_quorum_any_disconnected_and_valkey_verdicts()
         return Ok(());
     };
     let valkey_client = valkey.client().clone();
-    let lock: Arc<dyn DistributedLock> = Arc::new(valkey);
+    let lock: Arc<dyn DistributedLock> = Arc::new(valkey.clone());
     let seeded = seed_project_fixture(&pool).await?;
     let (base_eval, store) = build_evaluator_and_store(&pool, lock)?;
-    let evaluator = base_eval.with_valkey(valkey_client.clone());
+    let evaluator = base_eval.with_valkey(valkey);
     let now = Utc::now();
 
     let step_id = "step-mp";

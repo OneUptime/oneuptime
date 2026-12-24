@@ -860,13 +860,14 @@ impl PgMonitorEvaluator {
         if points.is_empty() {
             return points;
         }
-        if let Err(err) = reader.write_monitor_metrics(&points).await {
-            tracing::warn!(
+        match reader.write_monitor_metrics(&points).await {
+            Ok(_) => self.metric_list.enter(&points).await,
+            Err(err) => tracing::warn!(
                 monitor_id = %monitor_id,
                 point_count = points.len(),
                 error = %err,
                 "failed to persist monitor metrics to ClickHouse"
-            );
+            ),
         }
         points
     }
