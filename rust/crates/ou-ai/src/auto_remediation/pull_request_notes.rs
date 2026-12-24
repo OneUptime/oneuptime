@@ -33,6 +33,17 @@ pub trait PullRequestOpened: Send + Sync {
     async fn opened(&self, project_id: &str, run_id: &str, pull_request_url: &str, title: &str);
 }
 
+/// Each of several, told in their order.
+#[async_trait]
+impl PullRequestOpened for Vec<Arc<dyn PullRequestOpened>> {
+    async fn opened(&self, project_id: &str, run_id: &str, pull_request_url: &str, title: &str) {
+        for told in self {
+            told.opened(project_id, run_id, pull_request_url, title)
+                .await;
+        }
+    }
+}
+
 /// Says a lasting change's pull request on its fix's record (`onPullRequestOpened`).
 #[derive(Clone)]
 pub struct FixPullRequestNotes {
