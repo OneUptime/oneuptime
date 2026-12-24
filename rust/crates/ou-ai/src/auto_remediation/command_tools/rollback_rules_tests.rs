@@ -346,6 +346,7 @@ async fn whether_two_people_approve_a_riskier_change_is_read_before_each() -> Te
 async fn the_undo_of_a_cloud_change_is_the_value_it_replaced_not_what_the_model_wrote() -> TestResult
 {
     let round = ou_testkit::or_skip!(Round::new(Some(AiResourceType::AwsAccount)).await?);
+    round.list(SERVICE, json!({})).await?;
     let toolkit = round.toolkit();
     let guess = format!("cloud scale-in {SERVICE} --count 1");
     for count in [4, 6] {
