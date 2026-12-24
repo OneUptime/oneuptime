@@ -7,6 +7,7 @@ mod audit_coverage_pg;
 mod base_hooks;
 mod bridge_migrations_pg;
 mod bridge_migrations_pg_edge;
+mod copied_values;
 mod deeply_nested_json;
 mod explicit_nulls;
 mod file_references;

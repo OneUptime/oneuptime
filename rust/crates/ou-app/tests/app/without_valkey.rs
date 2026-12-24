@@ -4,20 +4,40 @@
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
-use ou_app::features::Composition;
-use ou_cache::AtomicCacheBackend;
+use chrono::Utc;
+use ou_admin::delivery_ledger::ON_CALL_PAGES_FAILING_MIN_COUNT;
+use ou_admin::process_registry::{
+    self, record_fatal_end_under, FatalEnd, ProcessIdentity, ProcessRegistryKeys,
+};
+use ou_admin::realtime_connections::{
+    self, RealtimeConnectionErrorKind, REALTIME_CONNECTION_ERRORS_WARN_COUNT,
+};
+use ou_admin::telemetry_refusals::{TelemetryIngestRefusalsFleet, TelemetryIngestRefusalsWrite};
+use ou_app::boot::{self, BootPolicy};
+use ou_app::features::{Composition, Routes};
+use ou_cache::{AtomicCacheBackend, CacheBackend, CacheStructures};
+use ou_db_ch::insert_refusals;
 use ou_db_ch::testing::fresh_clickhouse_tables;
+use ou_db_ch::ClickHouseError;
+use ou_db_pg::disk_full_writes;
+use ou_delivery_ledger::{
+    DeliveryChannel, DeliveryConfig, DeliveryLedger, DeliveryOutcome, LedgerKey, LedgerRecord,
+};
 use ou_domain_incidents::policy_runs::in_flight::{
     cache_key, LEVELS_IN_FLIGHT_NAMESPACE, MOVE_ONS_IN_FLIGHT_NAMESPACE, PAGES_AGAIN_IN_FLIGHT_KEY,
     PAGES_AGAIN_IN_FLIGHT_NAMESPACE, STARTED_FEEDS_PENDING_NAMESPACE,
 };
 use ou_notifications::rules::ON_CALL_RULE_CLAIM_CACHE_NAMESPACE;
 use ou_telemetry::openstack_log_defaults::ensure_for_project;
+use ou_telemetry::TelemetryInsertBackpressure;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::support::{composition, on_a_stack_of_its_own, post_json, Services, TestResult, LIMIT};
+use crate::support::{
+    composition, get, master_admin_cookie, on_a_stack_of_its_own, post_json, Services, TestResult,
+    LIMIT,
+};
 
 const ENCRYPTION_SECRET: &str = concat!("without-valkey-", "encryption-0123456789");
 const CLUSTER_KEY: &str = concat!("without-valkey-", "cluster-0123456789");
@@ -98,6 +118,19 @@ async fn server(services: &Services, clickhouse: &str, role: &str) -> TestResult
     let server = composition(services, &settings).await?;
     assert!(server.datastores.cache.is_none());
     Ok(server)
+}
+
+/// Starts `server` as its boot does: its routes answer then, and it says that it runs.
+async fn booted(server: &Composition) -> TestResult<Routes> {
+    let routes = Routes::default();
+    let steps = vec![routes.step(server.clone())];
+    let boot = boot::start(steps, BootPolicy::default(), "OneUptime".to_string());
+    let since = Instant::now();
+    while let Some(step) = boot.waiting_for() {
+        assert!(since.elapsed() < LIMIT, "it still waits for {step}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(routes)
 }
 
 /// Two alerts are answered with 200, the second while the server stops already. The next server
@@ -231,6 +264,161 @@ fn deleted_openstack_filters_do_not_come_back_with_a_restart() -> TestResult {
                 .execute(&pool)
                 .await?;
         }
+        Ok(())
+    })
+}
+
+/// An on-call page a provider refused.
+fn failed_page() -> LedgerRecord {
+    LedgerRecord {
+        key: LedgerKey {
+            channel: DeliveryChannel::Sms,
+            config: DeliveryConfig::Server,
+            is_on_call_page: true,
+            outcome: DeliveryOutcome::Failed,
+            reason: String::new(),
+        },
+        project_id: None,
+        at: None,
+    }
+}
+
+/// Everything goes wrong at once on `server`, each thing said by the part that meets it.
+async fn everything_fails(server: &Composition) -> TestResult {
+    for _ in 0..ON_CALL_PAGES_FAILING_MIN_COUNT {
+        ou_delivery_ledger::record(failed_page());
+    }
+    let no_space =
+        "DO $$ BEGIN RAISE EXCEPTION 'could not extend file' USING ERRCODE = '53100'; END $$";
+    if let Err(refused) = sqlx::raw_sql(no_space)
+        .execute(&server.datastores.postgres)
+        .await
+    {
+        disk_full_writes::record(&refused);
+    }
+    let no_space = "Code: 243. DB::Exception: Cannot reserve 1.00 MiB. (NOT_ENOUGH_SPACE)";
+    insert_refusals::record("LogItemV2", &ClickHouseError::Http(no_space.to_string()));
+    TelemetryInsertBackpressure::new(server.datastores.cache_backend())
+        .record()
+        .await;
+    TelemetryIngestRefusalsFleet::new(server.datastores.app_cache())
+        .publish(&TelemetryIngestRefusalsWrite {
+            read_at: Utc::now().timestamp_millis(),
+            wal_high_water_percent: 90,
+            wal_release_percent: 72,
+            is_refusing_all_for_wal: true,
+            wal_used_bytes: Some(95),
+            wal_max_bytes: Some(100),
+            ..Default::default()
+        })
+        .await;
+    let connections = realtime_connections::running().ok_or("no live updates")?;
+    for _ in 0..=REALTIME_CONNECTION_ERRORS_WARN_COUNT {
+        connections.record_refusal(RealtimeConnectionErrorKind::UpgradeNotForwarded);
+    }
+    connections.flush().await;
+    Ok(())
+}
+
+/// What goes wrong on a server without Valkey is in Health, and so is that the servers before it
+/// could not start (#17579).
+#[test]
+fn health_says_what_goes_wrong_on_a_server_without_valkey() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let server = server(&services, "default", "all").await?;
+        let (env, pool) = (&server.env, &server.datastores.postgres);
+        for minutes in [3, 2, 1] {
+            let started = Utc::now() - chrono::Duration::minutes(minutes);
+            record_fatal_end_under(
+                env,
+                pool,
+                &ProcessRegistryKeys::default(),
+                None,
+                ProcessIdentity::new("all", &env.app_version(), env, started),
+                FatalEnd::FailedToStart,
+                "The port 3002 is taken",
+            )
+            .await;
+        }
+
+        ou_app::record_this_process();
+        let running = booted(&server).await?;
+        let routes = running.router();
+        everything_fails(&server).await?;
+        let cookie = master_admin_cookie(pool, env).await?;
+        let started = Instant::now();
+        loop {
+            let health = get(&routes, "/api/admin/health", &[("cookie", &cookie)]).await?;
+            assert_eq!(health.status, StatusCode::OK, "{}", health.body);
+            let health = health.json()?;
+            let found: Vec<&str> = health["findings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|finding| finding["id"].as_str())
+                .collect();
+            let missing: Vec<&str> = [
+                "on-call-pages-failing",
+                "process-restarting-",
+                "postgres-disk",
+                "clickhouse-inserts-refused-243",
+                "clickhouse-insert-backpressure",
+                "telemetry-refused-buffer",
+                "realtime-connection-errors",
+            ]
+            .into_iter()
+            .filter(|id| !found.iter().any(|found| found.starts_with(id)))
+            .collect();
+            if missing.is_empty() {
+                break;
+            }
+            assert!(started.elapsed() < LIMIT, "{missing:?} not in {found:?}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        server.gate.begin_shutdown();
+        running.drain_background_tasks(Duration::from_secs(5)).await;
+        Ok(())
+    })
+}
+
+/// What a server without Valkey counted, and how its process ended, is known to the one that
+/// starts next (#17579).
+#[test]
+fn what_a_server_counted_and_how_it_ended_is_known_to_the_next_one() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let first = server(&services, "default", "all").await?;
+        ou_app::record_this_process();
+        let running = booted(&first).await?;
+        let ledger = DeliveryLedger::new(first.datastores.app_cache());
+        ledger.write(&failed_page()).await?;
+        let runs = process_registry::running().ok_or("it keeps no record of itself")?;
+        first.gate.begin_shutdown();
+        running.drain_background_tasks(Duration::from_secs(5)).await;
+        drop(first);
+
+        let next = server(&services, "default", "all").await?;
+        next.mount().await?;
+        let cache = next.datastores.app_cache();
+        let pages = DeliveryLedger::new(cache.clone())
+            .read_last_hour(Utc::now())
+            .await?;
+        assert_eq!(pages.iter().map(|minute| minute.count).sum::<u64>(), 1);
+        let keys = ProcessRegistryKeys::default();
+        let ends = cache.list_range(&keys.boots, 0, -1).await?;
+        let stopped = json!(runs.identity().boot_id);
+        let is_known = ends
+            .iter()
+            .filter_map(|end| serde_json::from_str::<serde_json::Value>(end).ok())
+            .any(|end| end["event"] == "stopped" && end["bootId"] == stopped);
+        assert!(is_known, "{ends:?}");
+        next.gate.begin_shutdown();
+        next.drain_background_tasks(Duration::from_secs(5)).await;
         Ok(())
     })
 }
