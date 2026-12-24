@@ -379,6 +379,10 @@ pub const CHANGES_NOT_SAVED_WARNING: &str =
 pub const AUDIT_RECORDS_NOT_SAVED_WARNING: &str =
     "The audit logs could not be kept as security events this time: they are read again on the next read.";
 
+/// What a read says that could not tell whether the project's Cloud audit logs are on.
+pub const AUDIT_LOGS_NOT_KNOWN_WARNING: &str =
+    "OneUptime could not read from its own database whether Cloud audit logs are on, so no audit logs were kept as security events this time: they are read on the next read.";
+
 /// What a read asks its audit sink to store (`CloudAuditSecurityEvents.store`).
 #[derive(Debug, Clone)]
 pub struct StoreAuditRecords {
@@ -412,8 +416,8 @@ pub struct CloudAuditStoreOutcome {
 #[async_trait]
 pub trait CloudAuditSink: Send + Sync + std::fmt::Debug {
     /// Returns the ID of the project's enabled `cloud-audit` `SecurityTelemetrySource`, or `None`
-    /// when turned off or unreadable.
-    async fn find_enabled_source(&self, project_id: Uuid) -> Option<Uuid>;
+    /// when turned off; an error when that could not be read.
+    async fn find_enabled_source(&self, project_id: Uuid) -> Result<Option<Uuid>, String>;
 
     /// Stores a read's audit records as security events and updates the source's scan status.
     async fn store(&self, request: StoreAuditRecords) -> Result<CloudAuditStoreOutcome, String>;
@@ -442,9 +446,10 @@ pub async fn run_changes(
 
 /// `runChanges` with optional Cloud Audit Logs sink (`CloudAuditSecurityEvents`): when the
 /// project's `cloud-audit` source is enabled, keeps raw audit records during the change read and
-/// stores them as security events after the change events. When storing fails, the change window
-/// cursors go back while written change IDs remain remembered so the next read reads the same
-/// stretch again without duplicating change events.
+/// stores them as security events after the change events. When storing fails, or whether the
+/// source is enabled could not be read, the change window cursors go back while written change IDs
+/// remain remembered so the next read reads the same stretch again without duplicating change
+/// events.
 pub async fn run_changes_with_audit(
     ask: &LaneAsk<'_>,
     sink: &ChangeSink<'_>,
@@ -458,9 +463,20 @@ pub async fn run_changes_with_audit(
     let budget = ReadBudget::new(CLOUD_CHANGES_MAX_REQUESTS, duration);
     let snapshot = snapshot_window(state);
     // Security Events' Cloud audit logs: whether this read keeps its records.
-    let audit_source = match audit {
-        Some(audit) => audit.find_enabled_source(ask.project_id).await,
-        None => None,
+    let (audit_source, is_audit_known) = match audit {
+        Some(audit) => match audit.find_enabled_source(ask.project_id).await {
+            Ok(source) => (source, true),
+            Err(error) => {
+                tracing::error!(
+                    project_id = %ask.project_id,
+                    connection_id = %ask.connection_id,
+                    error = %error,
+                    "Whether a project's Cloud audit logs are on could not be read; the stretch is read again on the next read"
+                );
+                (None, false)
+            }
+        },
+        None => (None, true),
     };
     let keep_audit_records = audit_source.is_some();
     let read = match ask.provider {
@@ -546,6 +562,11 @@ pub async fn run_changes_with_audit(
             }
         }
     }
+    if !is_audit_known {
+        // As when they could not be stored: the next read takes this stretch again.
+        restore_window(state, &snapshot, Some(&[]));
+        warnings.push(AUDIT_LOGS_NOT_KNOWN_WARNING.to_string());
+    }
     forget_stale_places(state, ask.now);
     Ok(ChangesLaneOutcome {
         ran: true,
@@ -567,14 +588,14 @@ mod changes_and_audit_lane_tests {
 
     #[derive(Debug)]
     struct StubAuditSink {
-        source: Option<Uuid>,
+        source: Result<Option<Uuid>, String>,
         store_result: Result<CloudAuditStoreOutcome, String>,
     }
 
     #[async_trait]
     impl CloudAuditSink for StubAuditSink {
-        async fn find_enabled_source(&self, _project_id: Uuid) -> Option<Uuid> {
-            self.source
+        async fn find_enabled_source(&self, _project_id: Uuid) -> Result<Option<Uuid>, String> {
+            self.source.clone()
         }
 
         async fn store(
@@ -716,7 +737,7 @@ mod changes_and_audit_lane_tests {
 
         // 4. AWS read succeeds, audit sink Ok stores security events, and unwritten changes warning triggers (no ClickHouse/closed PG)
         let ok_audit = StubAuditSink {
-            source: Some(Uuid::new_v4()),
+            source: Ok(Some(Uuid::new_v4())),
             store_result: Ok(CloudAuditStoreOutcome {
                 records_read: 1,
                 events_found: 3,
@@ -732,7 +753,7 @@ mod changes_and_audit_lane_tests {
 
         // 5. Audit sink Err restores window and appends AUDIT_RECORDS_NOT_SAVED_WARNING
         let err_audit = StubAuditSink {
-            source: Some(Uuid::new_v4()),
+            source: Ok(Some(Uuid::new_v4())),
             store_result: Err("sink down".into()),
         };
         let mut st2 = Map::new();
