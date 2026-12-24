@@ -14,7 +14,6 @@ use super::{
     slack_inputs, slack_workspace_not_added_for, teams_card, teams_of_bot, teams_thread_of,
     BotOfConnection, MattermostSigning, PostBlock, ServerError, WorkspaceBotPosts,
 };
-use crate::no_answer::not_reached;
 use crate::slack::{build_slack_blocks, SlackError};
 use crate::teams::TeamsError;
 use crate::tries::WayOut;
@@ -246,13 +245,11 @@ impl WorkspaceBotPosts {
         });
         let response = self
             .teams
-            .tries(WayOut::ChatPost)
-            .response(|| self.http.post(&url).bearer_auth(&token).json(&channel))
+            .ask(WayOut::ChatPost, "Microsoft Graph", || {
+                self.http.post(&url).bearer_auth(&token).json(&channel)
+            })
             .await
-            .map_err(|error| {
-                let error = TeamsError::Transport(not_reached("Microsoft Graph", error));
-                ChannelRefused::because(describe_teams_error(&error))
-            })?;
+            .map_err(|error| ChannelRefused::because(describe_teams_error(&error)))?;
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
         let answer: Value = serde_json::from_str(&body).unwrap_or(Value::Null);

@@ -5,6 +5,7 @@
 //! Adaptive Card v1.5 with `[40 KiB, 20 KiB, 0]` UTF-16 retry ladder, and
 //! allowlisted Incoming Webhook `MessageCard` sender (`24 KiB` budget).
 
+use ou_config::{record_invalid_setting, ConfigWarning, EnvSource};
 use ou_runtime::job_places::WaitsOutside;
 
 pub(super) use aws_lc_rs::signature::{RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256};
@@ -84,9 +85,10 @@ const TEAMS_INCOMING_WEBHOOK_DOMAINS: &[&str] = &[
 /// Errors returned by the Microsoft Teams subsystem.
 #[derive(Debug, Error)]
 pub enum TeamsError {
-    /// Invalid `MICROSOFT_TEAMS_CLOUD` name — never silently falls back to commercial.
+    /// `MICROSOFT_TEAMS_CLOUD` names no Microsoft cloud. Nothing is asked of Microsoft then, and
+    /// never of the commercial cloud instead.
     #[error(
-        "invalid MICROSOFT_TEAMS_CLOUD value '{0}': expected commercial, gcc, gcc-high, or dod"
+        "MICROSOFT_TEAMS_CLOUD is \"{0}\", which names no Microsoft cloud. Set it to gcc, gcc-high or dod, or leave it unset for the commercial cloud."
     )]
     InvalidCloud(String),
     /// Stored or presented Bot Framework `serviceUrl` is not a trusted Microsoft Teams host.
@@ -257,6 +259,18 @@ const DOD_HOSTS: MicrosoftTeamsCloudHosts = MicrosoftTeamsCloudHosts {
 pub const MICROSOFT_TEAMS_CLOUD_TABLE: [MicrosoftTeamsCloudHosts; 4] =
     [COMMERCIAL_HOSTS, GCC_HOSTS, GCC_HIGH_HOSTS, DOD_HOSTS];
 
+/// What is wrong with `MICROSOFT_TEAMS_CLOUD` when it names no cloud, which turns Microsoft Teams
+/// off: said once in the log as the server starts, and OneUptime Health names the setting.
+pub fn cloud_setting_warning(env: &EnvSource) -> Option<ConfigWarning> {
+    let key = "MICROSOFT_TEAMS_CLOUD";
+    let refused = MicrosoftTeamsCloud::parse(env.get(key)).err()?;
+    record_invalid_setting(key);
+    Some(ConfigWarning {
+        key: key.to_owned(),
+        message: refused.to_string(),
+    })
+}
+
 impl MicrosoftTeamsCloud {
     /// Parses `MICROSOFT_TEAMS_CLOUD`. Empty / `None` defaults to `Commercial`.
     /// Any unknown string returns `Err(TeamsError::InvalidCloud)` — NEVER falls back silently!
@@ -279,6 +293,19 @@ impl MicrosoftTeamsCloud {
             "gcchigh" | "gcch" => Ok(Self::GccHigh),
             "dod" | "gccdod" => Ok(Self::DoD),
             _ => Err(TeamsError::InvalidCloud(trimmed.to_owned())),
+        }
+    }
+
+    /// The cloud that `setting`, the value of `MICROSOFT_TEAMS_CLOUD`, names. A value that names
+    /// none comes back too: links to Teams open the commercial cloud then, and nothing is asked
+    /// of Microsoft.
+    pub fn of_setting(setting: Option<&str>) -> (Self, Option<String>) {
+        match Self::parse(setting) {
+            Ok(cloud) => (cloud, None),
+            Err(_) => (
+                Self::Commercial,
+                setting.map(|value| value.trim().to_owned()),
+            ),
         }
     }
 

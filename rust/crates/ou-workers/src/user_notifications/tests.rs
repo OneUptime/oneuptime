@@ -22,6 +22,7 @@ use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::messaging_push::{ExpoPushTarget, PushDeliveryLevel};
 use ou_notifications::smtp_egress::HostResolver;
+use ou_notifications::teams::MicrosoftTeamsCloud;
 use ou_notifications::voice_sms::TwimlStep;
 use ou_notifications::workspace_bot_posts::CheckedMattermostServer;
 use parking_lot::Mutex;
@@ -43,6 +44,7 @@ mod senders;
 mod services_away;
 mod spoken_calls;
 mod taken_messages;
+mod teams_cloud;
 mod workspace_dm_refusals;
 
 #[derive(Debug, Default)]

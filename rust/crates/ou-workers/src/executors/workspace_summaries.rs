@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ou_config::EnvSource;
 use ou_db_pg::PgService;
-use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::teams::MicrosoftTeamsClient;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use sqlx::PgPool;
@@ -25,10 +25,9 @@ pub fn workspace_bot_posts_with(
     service: Arc<PgService>,
     env: &EnvSource,
 ) -> WorkspaceBotPosts {
-    let cloud = MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
-        .unwrap_or(MicrosoftTeamsCloud::Commercial);
+    let teams = MicrosoftTeamsClient::of_setting(env.get("MICROSOFT_TEAMS_CLOUD"));
     WorkspaceBotPosts::new(pool, service)
-        .with_teams_client(MicrosoftTeamsClient::new(cloud, true))
+        .with_teams_client(teams)
         .with_teams_app(TeamsAppCredentials::from_settings(|setting| {
             env.get_non_empty(setting)
         }))

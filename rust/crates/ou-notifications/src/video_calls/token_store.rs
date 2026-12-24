@@ -208,7 +208,6 @@ pub struct UnifiedVideoCallTokenStore {
     previous_encryption_secret: Option<String>,
     locks: Option<Semaphore>,
     ssrf_policy: Option<SsrfPolicy>,
-    microsoft_cloud_error: Option<String>,
     write_retry_base_delay: Duration,
     lock_timeout: Duration,
     lock_acquire_timeout: Duration,
@@ -227,7 +226,6 @@ impl UnifiedVideoCallTokenStore {
             previous_encryption_secret: previous_encryption_secret.filter(|s| !s.is_empty()),
             locks: None,
             ssrf_policy: None,
-            microsoft_cloud_error: None,
             write_retry_base_delay: DEFAULT_VIDEO_CALL_WRITE_RETRY_BASE_DELAY,
             lock_timeout: DEFAULT_VIDEO_CALL_LOCK_TIMEOUT,
             lock_acquire_timeout: DEFAULT_VIDEO_CALL_LOCK_ACQUIRE_TIMEOUT,
@@ -248,7 +246,7 @@ impl UnifiedVideoCallTokenStore {
 
     /// Propagates a `MICROSOFT_TEAMS_CLOUD` configuration error so Teams refreshes fail cleanly.
     pub fn with_microsoft_cloud_error(mut self, err: Option<String>) -> Self {
-        self.microsoft_cloud_error = err;
+        self.endpoints.microsoft_cloud_error = err;
         self
     }
 
@@ -304,6 +302,10 @@ impl UnifiedVideoCallTokenStore {
         let conn = self
             .load_connection_row(pool, connection_id, project_id)
             .await?;
+        // Also a token that is still good is sent to no cloud that nobody named.
+        if conn.provider == "MicrosoftTeams" {
+            self.check_microsoft_cloud()?;
+        }
         let organizer_user_id = non_empty_str(&conn.config, "organizerUserId").map(str::to_owned);
 
         if !conn.auth_method.eq_ignore_ascii_case("OAuth") {
@@ -348,6 +350,14 @@ impl UnifiedVideoCallTokenStore {
             .await;
         lock.release().await;
         result
+    }
+
+    /// Refuses while `MICROSOFT_TEAMS_CLOUD` names no cloud.
+    fn check_microsoft_cloud(&self) -> Result<(), VideoCallTokenError> {
+        match &self.endpoints.microsoft_cloud_error {
+            Some(why) => Err(VideoCallTokenError::NotConfigured(why.clone())),
+            None => Ok(()),
+        }
     }
 
     /// Acquires an `AppCredentials` access token directly from unsaved or overlaid `config` and
@@ -996,9 +1006,7 @@ impl UnifiedVideoCallTokenStore {
                 .await?
             }
             "MicrosoftTeams" => {
-                if let Some(ref cloud_err) = self.microsoft_cloud_error {
-                    return Err(VideoCallTokenError::NotConfigured(cloud_err.clone()));
-                }
+                self.check_microsoft_cloud()?;
                 let (Some(cid), Some(csec)) = (
                     self.endpoints.microsoft_client_id.as_deref(),
                     self.endpoints.microsoft_client_secret.as_deref(),
@@ -1315,9 +1323,7 @@ impl UnifiedVideoCallTokenStore {
                 ))
             }
             "MicrosoftTeams" => {
-                if let Some(ref cloud_err) = self.microsoft_cloud_error {
-                    return Err(VideoCallTokenError::NotConfigured(cloud_err.clone()));
-                }
+                self.check_microsoft_cloud()?;
                 let tenant_id = trimmed_field("tenantId").ok_or_else(|| {
                     VideoCallTokenError::MissingCredential(
                         "Microsoft Teams app is missing tenantId.".to_owned(),
