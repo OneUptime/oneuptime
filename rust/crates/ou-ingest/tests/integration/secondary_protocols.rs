@@ -456,9 +456,10 @@ async fn mqtt_v311_broker_tcp_and_websocket_auth_revocation_will_and_device_scop
     .await?;
     let mut pa_drop = [0u8; 4];
     dev1.read_exact(&mut pa_drop).await?;
+    // The reading that was taken, and that its device is up.
     assert_eq!(
         buffer.rows_for_table("MetricItemV3").len(),
-        before_count + 1
+        before_count + 2
     );
 
     // Revoke device credential mid-session -> next PUBLISH closes connection cleanly
@@ -3609,9 +3610,17 @@ async fn an_mqtt_publish_the_writer_refuses_is_not_acknowledged_so_the_device_se
     client.write_all(&MqttPacket::Disconnect.encode()).await?;
     session.await??;
     let rows = taken.rows_for_table("MetricItemV3");
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["name"], "temp");
-    assert_eq!(rows[0]["value"], 21.0);
+    let kept: Vec<_> = rows
+        .iter()
+        .map(|row| (&row["name"], &row["value"]))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            (&json!("temp"), &json!(21.0)),
+            (&json!("iot_device_up"), &json!(1.0))
+        ]
+    );
     Ok(())
 }
 
@@ -4720,7 +4729,7 @@ async fn mqtt_hardening_slowloris_timeout_over_limit_ws_malformed_and_unavailabl
     session.await??;
     assert_eq!(broker.active_connections(), 0);
 
-    // 2. Authenticated session with keep_alive = 0 still disconnects on idle_timeout.
+    // 2. A session with keep_alive = 0 holds its slot, however long it is quiet (#18031).
     let (mut idle_client, server_side) = tokio::io::duplex(4096);
     let idle_session = tokio::spawn({
         let broker = Arc::clone(&broker);
@@ -4768,10 +4777,12 @@ async fn mqtt_hardening_slowloris_timeout_over_limit_ws_malformed_and_unavailabl
     assert_eq!(broker.active_connections(), 1);
     over_session.await??;
 
-    // The keep_alive = 0 client times out on idle_timeout and frees slot 1.
-    let idle_eof =
-        tokio::time::timeout(Duration::from_secs(2), idle_client.read(&mut eof)).await??;
-    assert_eq!(idle_eof, 0);
+    // Quiet for longer than a WebSocket may be, it is still answered, and frees slot 1 as it goes.
+    tokio::time::sleep(Duration::from_millis(240)).await;
+    idle_client.write_all(&MqttPacket::PingReq.encode()).await?;
+    idle_client.read_exact(&mut eof[..2]).await?;
+    assert_eq!(MqttPacket::decode(&eof[..2])?.0, MqttPacket::PingResp);
+    drop(idle_client);
     idle_session.await??;
     assert_eq!(broker.active_connections(), 0);
 
