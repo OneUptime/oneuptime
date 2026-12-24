@@ -5,16 +5,20 @@
 
 use crate::client::ProbeApiClient;
 use crate::receivers::flow_address_namer::FlowAddressNamer;
-use crate::receivers::{forward_with_retries, normalize_source_ip, recv_from_any, MinuteLimiter};
+use crate::receivers::{
+    forward_with_retries, normalize_source_ip, receive_and_forward, recv_from_any, RateLimiter,
+};
 use crate::wire::{NetworkFlowFormat, NetworkFlowRecord};
 use chrono::{DateTime, Utc};
 use ou_runtime::ShutdownSignal;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
+use tokio::sync::Notify;
 
 /// Maximum aggregated flow records per POST to `/probe/network-flow`.
 pub const FLOW_FLUSH_BATCH_SIZE: usize = 1500;
@@ -1080,11 +1084,12 @@ fn log_line(level: tracing::Level, line: &str) {
 #[derive(Debug, Clone)]
 pub struct NetFlowReceiver {
     client: ProbeApiClient,
-    limiter: Arc<MinuteLimiter>,
+    limiter: Arc<RateLimiter>,
     decoder: Arc<Mutex<FlowDatagramDecoder>>,
     aggregator: Arc<Mutex<FlowAggregator>>,
     exporters: Arc<Mutex<Exporters>>,
     namer: Arc<FlowAddressNamer>,
+    batch_is_full: Arc<Notify>,
     /// Held while a flush runs: a flush asked for meanwhile has nothing to add (`isFlushing`).
     flushing: Arc<tokio::sync::Mutex<()>>,
 }
@@ -1098,11 +1103,12 @@ impl NetFlowReceiver {
     ) -> Self {
         Self {
             client,
-            limiter: Arc::new(MinuteLimiter::new(rate_limit_per_minute)),
+            limiter: Arc::new(RateLimiter::per_minute(rate_limit_per_minute)),
             decoder: Arc::new(Mutex::new(FlowDatagramDecoder::new())),
             aggregator: Arc::new(Mutex::new(FlowAggregator::new(MAX_BUFFERED_FLOW_RECORDS))),
             exporters: Arc::new(Mutex::new(Exporters::default())),
             namer,
+            batch_is_full: Arc::default(),
             flushing: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -1149,11 +1155,11 @@ impl NetFlowReceiver {
         }
 
         let admission = self.limiter.take();
-        if admission.dropped_last_minute > 0 {
+        if admission.dropped_before > 0 {
             tracing::warn!(
                 "Flow collector dropped {} datagram(s) in the last minute (limit {} a minute): the Traffic pages are missing that traffic. Raise PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE if this probe has the room.",
-                admission.dropped_last_minute,
-                self.limiter.limit_per_minute()
+                admission.dropped_before,
+                self.limiter.limit()
             );
         }
         if !admission.allowed {
@@ -1164,13 +1170,16 @@ impl NetFlowReceiver {
         if let Some(statistics) = self.exporters.lock().by_address.get_mut(&src) {
             statistics.flows = statistics.flows.saturating_add(count as u64);
         }
-        let shed = {
+        let (shed, waiting) = {
             let mut aggregator = self.aggregator.lock();
             for rec in records {
                 aggregator.add(rec);
             }
-            aggregator.take_shed_count()
+            (aggregator.take_shed_count(), aggregator.len())
         };
+        if waiting >= FLOW_FLUSH_BATCH_SIZE {
+            self.batch_is_full.notify_one();
+        }
         if shed > 0 {
             tracing::warn!(
                 "Flow collector holds more than {MAX_BUFFERED_FLOW_RECORDS} conversations waiting to be forwarded; dropped the {shed} oldest (OneUptime may be unreachable)."
@@ -1239,44 +1248,36 @@ impl NetFlowReceiver {
             .await;
     }
 
-    /// Runs the collector on `sockets` (a port's IPv4 and IPv6 sockets) until `shutdown` fires:
-    /// a flush every `flush_interval`, and a report of what it could not read once a minute.
+    /// Runs the collector on `sockets` (a port's IPv4 and IPv6 sockets) until `shutdown` fires,
+    /// and beside it a flush every `flush_interval` and a report of what it could not read once a
+    /// minute.
     pub async fn run_on_sockets(
         self,
         sockets: Vec<UdpSocket>,
         flush_interval: Duration,
         shutdown: ShutdownSignal,
     ) {
-        let mut buf = [0u8; 65535];
-        let mut tick = tokio::time::interval(flush_interval);
-        let mut shutdown_fut = Box::pin(shutdown.wait());
-
-        loop {
-            tokio::select! {
-                _ = &mut shutdown_fut => {
-                    let _ = self.flush().await;
-                    return;
-                }
-                _ = tick.tick() => {
-                    if self.buffered_count() > 0 {
-                        let _ = self.flush().await;
+        let receive = async {
+            let mut datagram = vec![0u8; 65_535];
+            let mut shutdown = pin!(shutdown.wait());
+            loop {
+                tokio::select! {
+                    () = &mut shutdown => return,
+                    (_, received) = recv_from_any(&sockets, &mut datagram) => {
+                        // A failed receive is skipped.
+                        if let Ok((length, peer)) = received {
+                            self.ingest_datagram(&datagram[..length], peer);
+                        }
                     }
-                    self.report_problems();
                 }
-                (_, res) = recv_from_any(&sockets, &mut buf) => self.on_recv(res, &buf).await,
             }
-        }
-    }
-
-    /// Handles one `recv_from` result: ingests the datagram and flushes early once a
-    /// full batch is buffered. A failed receive is skipped.
-    async fn on_recv(&self, res: std::io::Result<(usize, SocketAddr)>, buf: &[u8]) {
-        if let Ok((len, peer)) = res {
-            self.ingest_datagram(&buf[..len], peer);
-            if self.buffered_count() >= FLOW_FLUSH_BATCH_SIZE {
-                let _ = self.flush().await;
-            }
-        }
+        };
+        receive_and_forward(receive, flush_interval, &self.batch_is_full, || async {
+            // What is lost is logged there.
+            let _ = self.flush().await;
+            self.report_problems();
+        })
+        .await;
     }
 }
 
@@ -1286,8 +1287,8 @@ mod tests {
     use crate::receivers::flow_address_namer::FlowNameSettings;
     use crate::receivers::{bind_udp, ListenAddresses};
     use crate::test_support::{
-        decode_json_body, dns_name, dns_question, dns_reply, joined, probe_client, serve,
-        spawn_ingest_collector, FakeDns,
+        decode_json_body, dns_name, dns_question, dns_reply, failing_socket, joined, probe_client,
+        serve, spawn_ingest_collector, wait_until, FakeDns,
     };
     use axum::http::StatusCode;
     use ou_runtime::ShutdownController;
@@ -2335,27 +2336,30 @@ mod tests {
         let (base_url, received) =
             spawn_ingest_collector(FLOW_ROUTE, "flowRecords", StatusCode::OK).await?;
         let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 100, nameless());
-        for i in 0..FLOW_FLUSH_BATCH_SIZE - 1 {
-            let ip = format!("10.1.{}.{}", i / 256, i % 256);
-            receiver
-                .aggregator
-                .lock()
-                .add(flow_record(&ip, 1_000, 2_000, None));
-        }
-        let peer: SocketAddr = "10.0.0.1:2055".parse()?;
-        // A failed receive is skipped without touching the buffer.
-        receiver
-            .on_recv(Err(std::io::Error::other("recv failed")), &[])
-            .await;
+        let buffer = |number: usize| {
+            let ip = format!("10.1.{}.{}", number / 256, number % 256);
+            let record = flow_record(&ip, 1_000, 2_000, None);
+            receiver.aggregator.lock().add(record);
+        };
+        // One is missing, and the first flush by the clock would be an hour later.
+        (1..FLOW_FLUSH_BATCH_SIZE).for_each(buffer);
         assert_eq!(receiver.buffered_count(), FLOW_FLUSH_BATCH_SIZE - 1);
-        assert!(received.lock().is_empty());
+        let (socket, address, refused_at) = failing_socket().await?;
+        let shutdown = ShutdownController::new();
+        let running = receiver.clone().run_on_socket(
+            socket,
+            Duration::from_secs(3_600),
+            shutdown.subscribe(),
+        );
+        let running = tokio::spawn(running);
 
+        let exporter = UdpSocket::bind(refused_at).await?;
         let datagram = build_netflow_v5_sample(50001, 10);
-        receiver
-            .on_recv(Ok((datagram.len(), peer)), &datagram)
-            .await;
+        exporter.send_to(&datagram, address).await?;
+        wait_until(&|| received.lock().len() == FLOW_FLUSH_BATCH_SIZE).await?;
         assert_eq!(receiver.buffered_count(), 0);
-        assert_eq!(received.lock().len(), FLOW_FLUSH_BATCH_SIZE);
+        shutdown.trigger(&ou_runtime::StartupGate::new("OneUptime", "done"));
+        joined(running).await?;
         Ok(())
     }
 

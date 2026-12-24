@@ -1,4 +1,5 @@
 use super::*;
+use crate::probe_work::{replica_id, TrapReceiverReport, INVALID_TRAP_RECEIVER_REPORT_MESSAGE};
 
 pub(super) async fn packet_capture_capability(
     State(state): State<ProbeIngestState>,
@@ -373,15 +374,31 @@ pub(super) async fn snmp_trap_receiver(
         )
             .into_response());
     };
+    let Some(report) = data
+        .get("snmpTrapReceiver")
+        .and_then(TrapReceiverReport::read)
+    else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            INVALID_TRAP_RECEIVER_REPORT_MESSAGE,
+        ));
+    };
+    // The users are for the replica that asks, whose own receiver may be off.
+    let takes_users = report.is_enabled;
+    let replica = data.get("probeInstanceId").and_then(replica_id);
+    let valkey = state.heartbeat_stores.valkey.as_ref();
+    let report = report
+        .with_other_replicas(valkey, &probe.id, replica, Utc::now())
+        .await;
     let (users, is_report_kept) = work
-        .sync_snmp_trap_receiver(&probe.id, data.get("snmpTrapReceiver"))
+        .sync_snmp_trap_receiver(&probe.id, &report)
         .await
         .map_err(|err| work_store_failure(&err))?;
     Ok((
         StatusCode::OK,
         Json(json!({
             "probeId": probe.id,
-            "users": users,
+            "users": if takes_users { users } else { Vec::new() },
             "isReportKept": is_report_kept,
         })),
     )
