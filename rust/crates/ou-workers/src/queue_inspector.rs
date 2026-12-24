@@ -50,7 +50,7 @@ pub(crate) fn register_inspector_raw_queue(name: &str) {
     }
 }
 
-/// Returns all canonical built-in raw queue names (17 probe ingest + probe offline + 7 monitor/email).
+/// Returns all canonical built-in raw queue names (16 probe ingest + probe offline + 7 monitor/email).
 pub fn known_raw_queues() -> Vec<&'static str> {
     let mut out = Vec::with_capacity(1 + PROBE_INGEST_RAW_QUEUES.len() + MONITOR_RAW_QUEUES.len());
     out.push(PROBE_OFFLINE_REPORT_QUEUE);

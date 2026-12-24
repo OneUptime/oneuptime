@@ -1023,13 +1023,19 @@ pub(super) async fn discovery_scan_result(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    enqueue_authenticated_probe(
-        &state,
-        &headers,
-        peer,
-        &body,
-        "probe-discovery-scan",
-        "payload",
-    )
-    .await
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let result = match &state.work_store {
+        Some(work) => work
+            .record_discovery_scan_report(&probe.id, &data)
+            .await
+            .map_err(|err| work_store_failure(&err))?,
+        None => Some("ok"),
+    };
+    let Some(result) = result else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "This discovery scan is not one this probe was asked to run. It may have been cancelled or deleted, so its result was not kept.",
+        ));
+    };
+    Ok((StatusCode::OK, Json(json!({ "result": result }))).into_response())
 }

@@ -162,7 +162,6 @@ async fn every_job_the_routes_queue_is_on_a_queue_the_backlog_counts() -> TestRe
             "/probe/network-device-diagnostic/response/ingest",
             json!({}),
         ),
-        ("/probe/discovery-scan/result", json!({})),
         (
             "/probe/packet-capture/capability",
             json!({ "packetCaptureCapability": { "isEnabled": false } }),
