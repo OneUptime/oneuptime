@@ -12,6 +12,7 @@ use super::TelemetryMonitorEvaluator;
 use crate::criteria::{
     standing_of_each_series, AsyncJudgeContext, JudgedMonitor, LeftOut, NotJudged, SeriesStanding,
 };
+use crate::criteria_types::{NotReturned, NOT_RETURNED};
 use crate::evaluator::EvaluationError;
 use crate::grouping::compute_series_fingerprint;
 use crate::infra_scoping::{non_empty_str, string_list};
@@ -81,7 +82,7 @@ impl TelemetryMonitorEvaluator {
             end,
             origins: &answer.origins,
         };
-        let mut series = named(&answer.series);
+        let mut series = named(&answer.series, &answer.not_returned);
         let left_out = if carried(&series) < series.len() {
             self.keep_what_matters(of, &answered, &mut series).await?
         } else {
@@ -302,6 +303,8 @@ struct NamedSeries<'a> {
     labels: LabelMap,
     fingerprint: String,
     samples: &'a [SamplePoint],
+    /// When the expression did not return it although its data was there, oldest first.
+    not_returned: &'a [i64],
 }
 
 impl NamedSeries<'_> {
@@ -311,10 +314,18 @@ impl NamedSeries<'_> {
 
     fn as_result(&self, points: &[Value], origins: &LabelOrigins) -> Value {
         let made_of = origins.attributes_of(&self.labels);
+        let mut result = json!({ "data": points });
+        let last_ms = self.not_returned.last().copied();
+        if let Some(last) = last_ms.and_then(DateTime::from_timestamp_millis) {
+            result[NOT_RETURNED] = json!(NotReturned {
+                last_at: last,
+                times: self.not_returned.len(),
+            });
+        }
         json!({
             "fingerprint": self.fingerprint,
             "labels": self.labels,
-            "aggregatedResults": [{ "data": points }],
+            "aggregatedResults": [result],
             "labelAttributes": {
                 "attributes": made_of.attributes,
                 "notCarried": made_of.not_carried,
@@ -324,8 +335,9 @@ impl NamedSeries<'_> {
 }
 
 /// The series of an answer, each named by its labels without the name of its metric, as
-/// Prometheus names an alert. Those that only the names tell apart keep them.
-fn named(series: &[EvalSeries]) -> Vec<NamedSeries<'_>> {
+/// Prometheus names an alert. Those that only the names tell apart keep them. `not_returned` says
+/// of each of them when the expression did not return it although its data was there.
+fn named<'a>(series: &'a [EvalSeries], not_returned: &'a [Vec<i64>]) -> Vec<NamedSeries<'a>> {
     let nameless: Vec<LabelMap> = series
         .iter()
         .map(|series| {
@@ -342,7 +354,8 @@ fn named(series: &[EvalSeries]) -> Vec<NamedSeries<'_>> {
     series
         .iter()
         .zip(&nameless)
-        .map(|(series, nameless)| {
+        .enumerate()
+        .map(|(place, (series, nameless))| {
             let labels = if is_alone(nameless) {
                 nameless
             } else {
@@ -356,6 +369,7 @@ fn named(series: &[EvalSeries]) -> Vec<NamedSeries<'_>> {
                 fingerprint: compute_series_fingerprint(&as_json),
                 labels: labels.clone(),
                 samples: &series.samples,
+                not_returned: not_returned.get(place).map_or(&[], Vec::as_slice),
             }
         })
         .collect()
@@ -435,7 +449,7 @@ mod tests {
             series(&[("__name__", "ready"), ("job", "web")], &[0.0]),
             series(&[], &[1.0]),
         ];
-        let names: Vec<String> = named(&answer)
+        let names: Vec<String> = named(&answer, &[])
             .iter()
             .map(|series| json!(series.labels).to_string())
             .collect();
@@ -448,7 +462,7 @@ mod tests {
                 "{}",
             ]
         );
-        let whole = &named(&answer)[3];
+        let whole = &named(&answer, &[])[3];
         assert_eq!(whole.fingerprint, "__all__");
     }
 
@@ -459,7 +473,7 @@ mod tests {
             &[1.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
         )];
         assert_eq!(
-            json!(named(&answer)[0].points()),
+            json!(named(&answer, &[])[0].points()),
             json!([
                 { "timestamp": "1970-01-01T00:00:00+00:00", "value": 1.5 },
                 { "timestamp": "1970-01-01T00:02:00+00:00", "value": "Infinity" },
