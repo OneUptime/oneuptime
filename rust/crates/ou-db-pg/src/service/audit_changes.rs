@@ -377,32 +377,22 @@ impl PgService {
     }
 
     /// The rows `ids` that `delete_by` is about to delete, by id, whole: what the audit log is
-    /// told of each once it is gone (Node's `addAuditSnapshotColumnsToDeleteSelect`). Nothing is
-    /// read where no audit log is kept of the table. Best effort: a row that cannot be read is
-    /// left out, and is told as deleted alone.
+    /// told of each once it is gone (Node's `addAuditSnapshotColumnsToDeleteSelect` and
+    /// `readRelatedIdsOfAuditSnapshot`). Nothing is read where no audit log is kept of the table.
+    /// A read that fails is the delete's own failure, as in Node: once the rows are gone, nothing
+    /// could say what they held.
     pub(super) async fn rows_told_of_delete(
         &self,
         table: &'static PgTableDescriptor,
         ids: &[Uuid],
         delete_by: &DeleteBy,
-    ) -> HashMap<Uuid, PgRow> {
+    ) -> Result<HashMap<Uuid, PgRow>, DbError> {
         if ids.is_empty() || !self.is_audited(table) {
-            return HashMap::new();
+            return Ok(HashMap::new());
         }
-        let rows = match self
+        let rows = self
             .rows_by_id(table, ids, None, delete_by.finds_deleted_rows)
-            .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::warn!(
-                    table = table.table_name,
-                    %error,
-                    "Could not read the rows a delete removes: the audit log keeps their ids"
-                );
-                return HashMap::new();
-            }
-        };
+            .await?;
         // Each project's log names a record as that project knows it.
         let mut by_project: HashMap<Option<Uuid>, Vec<PgRow>> = HashMap::new();
         for row in rows {
@@ -412,19 +402,13 @@ impl PgService {
         }
         let mut told = HashMap::with_capacity(ids.len());
         for (project, mut rows) in by_project {
-            if let Err(error) = boxed(|| self.add_records_named(table, project, &mut rows)).await {
-                tracing::warn!(
-                    table = table.table_name,
-                    %error,
-                    "Could not read the records the rows of a delete name: the audit log keeps the rows' own columns"
-                );
-            }
+            boxed(|| self.add_records_named(table, project, &mut rows)).await?;
             told.extend(
                 rows.into_iter()
                     .filter_map(|row| Some((id_in(&row, "_id")?, row))),
             );
         }
-        told
+        Ok(told)
     }
 
     /// Adds each relation of `table` to `rows`, rows of it in `project`, as the records it names
@@ -496,7 +480,7 @@ impl PgService {
 
     /// Tells the audit log of each of the rows `ids` a delete by `props` removed, as it was read
     /// before the `DELETE` (Node's `recordDeleteInAuditLog`): `told` holds the rows whole, and
-    /// `snapshots` what every delete keeps of them. A row that could not be read is told as
+    /// `snapshots` what every delete keeps of them. A row that read did not find is told as
     /// deleted alone, so that its delete is in the log all the same.
     pub(super) async fn record_deletes_in_audit_log(
         &self,
@@ -1356,32 +1340,50 @@ mod tests {
         Ok(())
     }
 
-    /// A delete is never lost from the log: a row that could not be read before it is recorded
-    /// without its columns, and one whose relations could not be, without those.
+    /// What a record held can be read only while it is there, so a delete that cannot read the
+    /// record, or what it names, fails and deletes nothing, as in Node.
     #[tokio::test]
-    async fn a_deleted_row_that_could_not_be_read_is_still_recorded() -> TestResult {
-        for finds in [Finds::AFailure, Finds::Nothing] {
+    async fn a_record_that_cannot_be_read_for_the_audit_log_is_not_deleted() -> TestResult {
+        for unread in ["Monitor", "MonitorStatus"] {
             let h = Harness::new();
             h.seed("Monitor", monitor())?;
-            *h.executor.finds.lock() = Some(finds);
-            *h.executor.fails_finds_of.lock() = Some("Monitor");
-            h.delete("Monitor", MONITOR).await?;
-            let events = h.audit.events();
-            assert_eq!(events.len(), 1, "{finds:?}: {events:?}");
-            assert_eq!(events[0].operation, "delete");
-            assert_eq!(events[0].record_id, MONITOR);
-            assert_eq!(events[0].tenant_id.as_deref(), Some(PROJECT));
-            assert_eq!(h.audit.deletes(), Vec::new());
-        }
+            *h.executor.fails_finds_of.lock() = Some(unread);
+            assert!(h.delete("Monitor", MONITOR).await.is_err(), "{unread}");
+            assert_eq!(h.executor.rows.all_rows("Monitor").len(), 1, "{unread}");
+            assert_eq!(h.audit.events(), Vec::new(), "{unread}");
+            assert_eq!(h.audit.deletes(), Vec::new(), "{unread}");
 
+            // Read again, it goes, and is recorded.
+            *h.executor.fails_finds_of.lock() = None;
+            h.delete("Monitor", MONITOR).await?;
+            assert!(h.executor.rows.all_rows("Monitor").is_empty(), "{unread}");
+            assert_eq!(h.audit.deletes().len(), 1, "{unread}");
+        }
+        Ok(())
+    }
+
+    /// Without an audit log too, nothing is deleted whose project could not be read: the workflows
+    /// and the open pages of that project would never hear of it.
+    #[tokio::test]
+    async fn a_record_whose_project_cannot_be_read_is_not_deleted() -> TestResult {
         let h = Harness::new();
+        let workflows = Arc::new(RecordingWorkflowEmitter::default());
+        let config = PgServiceConfig {
+            workflow_emitter: Some(workflows.clone()),
+            ..PgServiceConfig::default()
+        };
+        let service = PgService::new(h.executor.clone(), config);
         h.seed("Monitor", monitor())?;
-        *h.executor.fails_finds_of.lock() = Some("MonitorStatus");
-        h.delete("Monitor", MONITOR).await?;
-        assert_eq!(
-            h.held(&["name", "currentMonitorStatusId", "currentMonitorStatus"])?,
-            json!({ "name": "Web", "currentMonitorStatusId": UP })
-        );
+        let delete = || DeleteBy::new(Map::new(), InteractionProps::root());
+        *h.executor.finds.lock() = Some(Finds::AFailure);
+        let table = table_of("Monitor")?;
+        assert!(service.delete_by(table, delete()).await.is_err());
+        assert_eq!(h.executor.rows.all_rows("Monitor").len(), 1);
+        assert!(workflows.events().is_empty());
+
+        *h.executor.finds.lock() = None;
+        assert_eq!(service.delete_by(table, delete()).await?, 1);
+        assert_eq!(workflows.events().len(), 1);
         Ok(())
     }
 

@@ -2,14 +2,11 @@
 //! reader of the relation reads (Node's `OwnerOnlyColumnPermission`, `QueryPermission
 //! .checkRelationQueryPermission` and `RelatedRecordReach`).
 //!
-//! - **A relation is followed once**: a select reads a record's own columns and those of the
-//!   records it names, never of the records those name, whose own rules nothing would ask
-//!   ([`check_select_depth`]).
 //! - **A person's own contact details** (`is_owner_only_column`: the phone number, address or
-//!   device a notification method reaches them at) are read through a relation, filtered or
-//!   sorted by, only by a read whose own query is held to the caller's own rows
-//!   ([`check_owner_only_columns`]): the related rows are whichever ones that query drags in, so
-//!   it is the one that decides.
+//!   device a notification method reaches them at) are selected, filtered or sorted by - on their
+//!   own records or through a relation - only by a read whose own query is held to the caller's own
+//!   rows ([`is_held_to_caller`]): the related rows are whichever ones that query drags in, so it
+//!   is the one that decides. Any other read is refused, never answered without them.
 //! - **A column held to its own read** (`relation_readers: "column-readers"`: a data store's
 //!   sensitivity and risk score, through the data assets in it) is read on the related records
 //!   the caller may read it on themselves ([`related_reach`]): by their grants limited to labels
@@ -26,7 +23,7 @@ use crate::metadata::{
     target_table_of,
 };
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
-use crate::query::{extract_uuid, ScopePredicate};
+use crate::query::{extract_uuid, is_selected, ScopePredicate};
 use crate::rbac::{
     column_wildcard_for, effective_column_permissions, is_excluded_for_read_with_props,
     list_conditions, HeldPermissions, RbacEngine,
@@ -57,186 +54,98 @@ pub(crate) fn is_held_to_caller(
     caller.is_some() && caller == named
 }
 
-/// Why a person's own contact details are not read through a relation of somebody else's row
+/// Why a read is refused a person's own contact details when nothing holds it to their own rows
+/// (`OwnerOnlyColumnPermission.refusal`): selected, or filtered by.
+pub(crate) fn owner_only_refusal(column: &str, table: &PgTableDescriptor) -> DbError {
+    DbError::NotAuthorized(format!(
+        "You do not have permissions to read {column} on {}. This column belongs to the user it was created for, so it can only be read by a query restricted to your own records.",
+        table.singular_name
+    ))
+}
+
+/// Why they are not read through a relation of somebody else's row
 /// (`OwnerOnlyColumnPermission.checkRelationSelect`).
-fn owner_only_select_refusal(
+pub(crate) fn owner_only_relation_refusal(
     column: &str,
     related: &PgTableDescriptor,
     relation: &str,
     table: &PgTableDescriptor,
-) -> String {
-    format!(
+) -> DbError {
+    DbError::NotAuthorized(format!(
         "You do not have permissions to read {column} of {} through {relation} on {}. This column belongs to the user it was created for, so it can only be read by a query restricted to your own records.",
         related.singular_name, table.singular_name
-    )
+    ))
 }
 
-/// Why rows are not found by somebody's contact details through a relation
-/// (`OwnerOnlyColumnPermission.checkRelationFilter`).
-fn owner_only_filter_refusal(
+/// Why no list is put in order by them (`SortValidator.checkOwnerOnlySort`): by the records' own,
+/// or by the ones of the record `through` names, with the relations that reach it.
+pub(crate) fn owner_only_sort_refusal(
     column: &str,
-    related: &PgTableDescriptor,
-    relation: &str,
-    table: &PgTableDescriptor,
-) -> String {
-    format!(
-        "You do not have permissions to query on {column} of {} through {relation} on {}. This column belongs to the user it was created for, so it can only be queried by a request restricted to your own records.",
-        related.singular_name, table.singular_name
-    )
+    through: Option<(&PgTableDescriptor, &str)>,
+) -> DbError {
+    let of_the_related = through
+        .map(|(related, path)| format!(" of {} through {path}", related.singular_name))
+        .unwrap_or_default();
+    DbError::NotAuthorized(format!(
+        "You do not have permissions to sort on - {column}{of_the_related}. This column belongs to the user it was created for, so a list can be sorted by it only when the query is restricted to your own records."
+    ))
 }
 
-/// Refuses a select that reads a relation of a related record: what a caller may see of it is
-/// asked of nobody there (Node's `checkRelationQueryPermission`).
-pub(crate) fn check_select_depth(
+/// Refuses a read that names one of `table`'s contact details of a person when nothing holds it to
+/// the caller's own rows: `names` are what it selects, or what a filter names inside itself.
+pub(crate) fn check_owner_only_names<'a>(
     table: &PgTableDescriptor,
-    select: &Map<String, Value>,
+    names: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), DbError> {
-    let is_deep = select
-        .iter()
-        .filter(|(name, _)| find_relation(table, name).is_some())
-        .filter_map(|(_, related)| related.as_object())
-        .any(|related| {
-            related
-                .values()
-                .any(|column| column.is_object() || column.is_array())
-        });
-    if is_deep {
-        return Err(DbError::BadData(
-            "You cannot query deep relations. Querying deep relations is not supported."
-                .to_string(),
-        ));
+    match names
+        .into_iter()
+        .find(|name| is_owner_only_column(table.table_name, name))
+    {
+        Some(column) => Err(owner_only_refusal(column, table)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
-/// Refuses a read of `table` by `props` that shows a person's own contact details through a
-/// relation, or finds or sorts rows by them, unless `query` holds it to the caller's own rows
-/// (Node's `OwnerOnlyColumnPermission`, `SortValidator.checkOwnerOnlySort`): a match, or a place
-/// in an order, says what they are as a select does. The table's own are left out of the rows
-/// that are somebody else's (`ColumnWithholdingPlan`).
-pub(crate) fn check_owner_only_columns(
-    table: &PgTableDescriptor,
-    query: &Map<String, Value>,
-    select: Option<&Map<String, Value>>,
-    sort: Option<&Map<String, Value>>,
-    props: &InteractionProps,
-) -> Result<(), DbError> {
-    if props.is_root || props.is_master_admin || is_held_to_caller(table, query, props) {
-        return Ok(());
-    }
-    for (name, columns) in select.into_iter().flatten() {
-        let related = find_relation(table, name).and_then(target_table_of);
-        let (Some(related), Some(columns)) = (related, columns.as_object()) else {
-            continue;
-        };
-        for (column, selected) in columns {
-            let is_read = !selected.is_null() && *selected != Value::Bool(false);
-            if is_read && is_owner_only_column(related.table_name, column) {
-                let refusal = owner_only_select_refusal(column, related, name, table);
-                return Err(DbError::NotAuthorized(refusal));
-            }
-        }
-    }
-    for (name, order) in sort.into_iter().flatten() {
-        if is_owner_only_column(table.table_name, name) {
-            return Err(DbError::NotAuthorized(format!(
-                "You do not have permissions to sort on - {name}. This column belongs to the user it was created for, so a list can be sorted by it only when the query is restricted to your own records."
-            )));
-        }
-        check_owner_only_relation_sort(table, name, order, name)?;
-    }
-    check_owner_only_filter(table, query)
-}
-
-/// A sort through the relation `field` of `table`, by a column of the related record a person
-/// reads only of their own records, is held as one of the listed records' own is (Node's
-/// `SortValidator.checkOwnerOnlySort` with its relation path): only a read restricted to the
-/// caller's own records orders by it.
-fn check_owner_only_relation_sort(
-    table: &PgTableDescriptor,
-    field: &str,
-    order: &Value,
-    path: &str,
-) -> Result<(), DbError> {
-    let (Some(related), Some(fields)) = (
-        find_relation(table, field).and_then(target_table_of),
-        order.as_object(),
-    ) else {
-        return Ok(());
-    };
-    for (related_field, related_order) in fields {
-        if is_owner_only_column(related.table_name, related_field) {
-            return Err(DbError::NotAuthorized(format!(
-                "You do not have permissions to sort on - {related_field} of {} through {path}. This column belongs to the user it was created for, so a list can be sorted by it only when the query is restricted to your own records.",
-                related.singular_name
-            )));
-        }
-        let deeper = format!("{path}.{related_field}");
-        check_owner_only_relation_sort(related, related_field, related_order, &deeper)?;
-    }
-    Ok(())
-}
-
-/// Refuses a filter on `table` by a person's own contact details: by name, among the fields of a
-/// search, in a group of filters, or through a relation, at any depth.
-fn check_owner_only_filter(
+/// Refuses a filter on `table` by a person's own contact details, by name or through a relation at
+/// any depth (`OwnerOnlyColumnPermission.checkQueryPermission`): a match says what they are, one
+/// guess at a time. Asked of a query that is not held to the caller's own rows. The columns a
+/// search, a group of filters or a filter by linked records names inside itself are held as those
+/// are checked ([`RbacEngine`]'s query check).
+pub(crate) fn check_owner_only_filter(
     table: &PgTableDescriptor,
     filter: &Map<String, Value>,
 ) -> Result<(), DbError> {
-    let own = |column: &str| {
-        if !is_owner_only_column(table.table_name, column) {
-            return Ok(());
-        }
-        Err(DbError::NotAuthorized(format!(
-            "You do not have permissions to read {column} on {}. This column belongs to the user it was created for, so it can only be read by a query restricted to your own records.",
-            table.singular_name
-        )))
-    };
     for (name, value) in filter {
-        own(name)?;
-        match value.get("_type").and_then(Value::as_str) {
-            Some("MultiSearch") => {
-                let fields = value.get("fields").and_then(Value::as_array);
-                for field in fields.into_iter().flatten().filter_map(Value::as_str) {
-                    own(field)?;
-                }
-            }
-            Some("FilterGroups") => {
-                let groups = value.get("groups").and_then(Value::as_array);
-                for group in groups.into_iter().flatten().filter_map(Value::as_object) {
-                    check_owner_only_filter(table, group)?;
-                }
-            }
-            Some(_) => {}
-            None => {
-                if let Some(related) = find_relation(table, name).and_then(target_table_of) {
-                    check_owner_only_relation_filter((table, name), related, value)?;
-                }
-            }
+        if is_owner_only_column(table.table_name, name) {
+            return Err(owner_only_refusal(name, table));
         }
+        check_owner_only_relation_filter((table, name), value)?;
     }
     Ok(())
 }
 
+/// The part of [`check_owner_only_filter`] that follows `relation` of `table`: a filter by the
+/// related record, or a list of them.
 fn check_owner_only_relation_filter(
     (table, relation): (&PgTableDescriptor, &str),
-    related: &PgTableDescriptor,
     value: &Value,
 ) -> Result<(), DbError> {
-    let filters: Vec<&Map<String, Value>> = match value {
-        Value::Object(filter) => vec![filter],
-        Value::Array(filters) => filters.iter().filter_map(Value::as_object).collect(),
-        _ => Vec::new(),
+    let Some(related) = find_relation(table, relation).and_then(target_table_of) else {
+        return Ok(());
     };
-    for filter in filters {
+    let filters = match value {
+        Value::Array(filters) => filters.as_slice(),
+        one => std::slice::from_ref(one),
+    };
+    for filter in filters.iter().filter_map(Value::as_object) {
         for (column, value) in filter {
             if is_owner_only_column(related.table_name, column) {
-                let refusal = owner_only_filter_refusal(column, related, relation, table);
-                return Err(DbError::NotAuthorized(refusal));
+                return Err(DbError::NotAuthorized(format!(
+                    "You do not have permissions to query on {column} of {} through {relation} on {}. This column belongs to the user it was created for, so it can only be queried by a request restricted to your own records.",
+                    related.singular_name, table.singular_name
+                )));
             }
-            if let Some(deeper) = find_relation(related, column).and_then(target_table_of) {
-                check_owner_only_relation_filter((related, column), deeper, value)?;
-            }
+            check_owner_only_relation_filter((related, column), value)?;
         }
     }
     Ok(())
@@ -395,7 +304,7 @@ fn kept_columns(
         let mut kept: Vec<(Vec<ScopePredicate>, Vec<&'static str>)> = Vec::new();
         for (column, selected) in nested {
             let column = find_column(related, column)
-                .filter(|column| *selected == Value::Bool(true) && is_held_to_its_own_read(column));
+                .filter(|column| is_selected(selected) && is_held_to_its_own_read(column));
             let Some(column) = column else {
                 continue;
             };
@@ -581,121 +490,57 @@ mod tests {
         p
     }
 
+    /// A filter follows relations as far as it names them, and a match at the end says as much of
+    /// a person's phone number as one on their own record.
     #[test]
-    fn select_depth_and_owner_only_column_checks_refuse_leaks() -> Result<(), String> {
-        let notif_rule = find_table("UserNotificationRule").ok_or("UserNotificationRule")?;
-        let user_sms = find_table("UserSMS").ok_or("UserSMS")?;
-        let props = user_props(vec![UserPermission::allow("ProjectOwner")]);
+    fn a_filter_reaches_no_contact_details_however_many_relations_it_follows() -> Result<(), String>
+    {
+        let timeline = find_table("UserOnCallLogTimeline").ok_or("UserOnCallLogTimeline")?;
+        let deep = |filter: Value| {
+            obj(json!({ "userNotificationRule": { "userSms": filter }, "status": "Sent" }))
+        };
+        for filter in [
+            json!({ "phone": "+1555" }),
+            json!({ "_id": U2, "phone": { "_type": "Search", "value": "+1555" } }),
+            json!([{ "_id": U2 }, { "phone": "+1555" }]),
+        ] {
+            assert_eq!(
+                check_owner_only_filter(timeline, &deep(filter.clone())),
+                Err(DbError::NotAuthorized("You do not have permissions to query on phone of Phone Number for SMS Notifications through userSms on Notification Rule. This column belongs to the user it was created for, so it can only be queried by a request restricted to your own records.".to_string())),
+                "{filter}"
+            );
+        }
+        for filter in [
+            json!(U2),
+            json!({ "_id": U2 }),
+            json!({ "isVerified": true }),
+        ] {
+            assert_eq!(check_owner_only_filter(timeline, &deep(filter)), Ok(()));
+        }
+        Ok(())
+    }
 
-        // check_select_depth: shallow ok, nested object/array refused.
-        check_select_depth(notif_rule, &obj(json!({ "userSms": { "_id": true } })))
-            .map_err(|e| e.to_string())?;
-        assert!(check_select_depth(
-            notif_rule,
-            &obj(json!({ "userSms": { "user": { "name": true } } }))
-        )
-        .is_err());
-        assert!(check_select_depth(notif_rule, &obj(json!({ "userSms": { "x": [] } }))).is_err());
-
-        // Root / master / pinned-to-caller all pass owner-only checks.
-        check_owner_only_columns(
-            notif_rule,
-            &obj(json!({ "userId": U1 })),
-            Some(&obj(json!({ "userSms": { "phone": true } }))),
-            Some(&obj(json!({ "userSms": { "phone": "ASC" } }))),
-            &props,
-        )
-        .map_err(|e| e.to_string())?;
-        check_owner_only_columns(
-            notif_rule,
-            &Map::new(),
-            Some(&obj(json!({ "userSms": { "phone": true } }))),
-            None,
-            &InteractionProps::root(),
-        )
-        .map_err(|e| e.to_string())?;
-
-        // Unpinned select of owner-only relation column refused.
-        let sel_err = check_owner_only_columns(
-            notif_rule,
-            &obj(json!({ "userId": U2 })),
-            Some(&obj(json!({ "userSms": { "phone": true } }))),
-            None,
-            &props,
+    /// What reads a column holds it to its own read, however the select says it is read: the
+    /// compiler takes anything but `false` and `null` for selected.
+    #[tokio::test]
+    async fn a_column_held_to_its_own_read_is_left_out_however_it_is_selected() -> Result<(), String>
+    {
+        let budget = find_table("CloudBudget").ok_or("CloudBudget")?;
+        let service = PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
         );
-        assert!(
-            matches!(sel_err, Err(DbError::NotAuthorized(ref m)) if m.contains("read phone of Phone Number for SMS Notifications through userSms")),
-            "{sel_err:?}"
-        );
-
-        // Unpinned sort on base owner-only column and relation owner-only column refused.
-        let base_sort = check_owner_only_columns(
-            user_sms,
-            &Map::new(),
-            None,
-            Some(&obj(json!({ "phone": "ASC" }))),
-            &props,
-        );
-        assert!(
-            matches!(base_sort, Err(DbError::NotAuthorized(ref m)) if m.contains("sort on - phone")),
-            "{base_sort:?}"
-        );
-        let rel_sort = check_owner_only_columns(
-            notif_rule,
-            &Map::new(),
-            None,
-            Some(&obj(json!({ "userSms": { "phone": "DESC" } }))),
-            &props,
-        );
-        assert!(
-            matches!(rel_sort, Err(DbError::NotAuthorized(ref m)) if m.contains("phone of Phone Number for SMS Notifications through userSms")),
-            "{rel_sort:?}"
-        );
-
-        // Unpinned filter on direct column, MultiSearch, FilterGroups, relation object, relation array refused.
-        assert!(check_owner_only_columns(
-            user_sms,
-            &obj(json!({ "phone": "+1555" })),
-            None,
-            None,
-            &props
-        )
-        .is_err());
-        assert!(check_owner_only_columns(
-            user_sms,
-            &obj(json!({ "_m": { "_type": "MultiSearch", "fields": ["name", "phone"] } })),
-            None,
-            None,
-            &props
-        )
-        .is_err());
-        assert!(check_owner_only_columns(
-            user_sms,
-            &obj(json!({ "_g": { "_type": "FilterGroups", "groups": [{ "phone": "+1" }] } })),
-            None,
-            None,
-            &props
-        )
-        .is_err());
-        let rel_flt = check_owner_only_columns(
-            notif_rule,
-            &obj(json!({ "userSms": { "phone": "+1" } })),
-            None,
-            None,
-            &props,
-        );
-        assert!(
-            matches!(rel_flt, Err(DbError::NotAuthorized(ref m)) if m.contains("query on phone of Phone Number for SMS Notifications through userSms")),
-            "{rel_flt:?}"
-        );
-        assert!(check_owner_only_columns(
-            notif_rule,
-            &obj(json!({ "userSms": [{ "phone": "+1" }] })),
-            None,
-            None,
-            &props
-        )
-        .is_err());
+        for selected in [json!(true), json!(1), json!("true"), json!("")] {
+            let select = obj(json!({ "cloudAccount": { "_id": true, "accountId": selected } }));
+            let mut rows = vec![obj(
+                json!({ "cloudAccount": { "_id": U2, "accountId": "123456789012" } }),
+            )];
+            service
+                .withhold_related_columns(budget, Some(&select), &user_props(Vec::new()), &mut rows)
+                .await
+                .map_err(|e| e.to_string())?;
+            assert_eq!(rows[0]["cloudAccount"], json!({ "_id": U2 }), "{selected}");
+        }
         Ok(())
     }
 

@@ -96,8 +96,6 @@ fn query_compiler_negative_and_boundary_matrix() -> Result<(), Box<dyn std::erro
         json!({"title": {"_type": "OnWatchlist", "value": 123}}),
         json!({"title": {"_type": "NotOnWatchlist", "value": "not-uuid"}}),
         // JSONB operator bad payloads
-        json!({"customFields": {"k": {"_type": "InBetween", "startValue": 1}}}),
-        json!({"customFields": {"k": {"_type": "InBetween", "endValue": 2}}}),
         json!({"customFields": {"k": {"_type": "Includes", "value": "not-array"}}}),
         json!({"customFields": {"k": {"_type": "Wildcard", "value": 42}}}),
         // Nested relation non-object filter
@@ -365,20 +363,15 @@ fn rbac_security_matrix_covers_all_denial_and_scope_paths() -> Result<(), Box<dy
         422
     );
 
-    // ColumnWithholdingPlan: team-owner allows column & @OwnerOnlyColumn kept when caller owns row
-    let mut wh = ColumnWithholdingPlan {
-        caller_user_id: Some(U1.into()),
-        owner_only_columns: vec!["phone".into()],
-        ..ColumnWithholdingPlan::default()
-    };
+    // ColumnWithholdingPlan: team-owner allows column
+    let mut wh = ColumnWithholdingPlan::default();
     wh.columns_kept_to_owners
         .insert("secretNote".into(), (None, vec![Uuid::parse_str(T1)?]));
-    let mut row = json!({"_id": P1, "userId": U1, "phone": "+1555", "secretNote": "team-visible"})
+    let mut row = json!({"_id": P1, "secretNote": "team-visible"})
         .as_object()
         .cloned()
         .ok_or("obj")?;
     wh.apply_to_row(&mut row, &[], &[], &[Uuid::parse_str(T1)?]);
-    assert_eq!(row["phone"], json!("+1555"));
     assert_eq!(row["secretNote"], json!("team-visible"));
 
     // Plan gate satisfied (Enterprise >= Scale on ProjectSSO) & BillingPlanGate without plan passes
@@ -907,42 +900,46 @@ fn query_jsonb_plain_object_in_between_exclusive_and_unknown_type(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let incident = find_table("Incident").ok_or("Incident")?;
     let root = InteractionProps::root();
-    let mut binder = ParamBinder::new();
-    let sql = compile_branches_where(
-        incident,
-        "t0",
-        &[branch(json!({
-            "customFields": {
-                "env": "prod",
-                "score": { "_type": "InBetween", "startValue": 1, "endValue": 10, "includesEnd": false },
-                "tags": { "_type": "Includes", "value": [] },
-                "wildcardEmpty": { "_type": "Wildcard", "value": [] },
-                "notWildcardEmpty": { "_type": "NotWildcard", "value": [] },
-                "typedScalar": { "_type": "Name", "value": "x" }
-            }
-        }))],
-        &root,
-        false,
-        &mut binder,
-    )?;
-    assert!(sql.contains("CAST("));
-    assert!(sql.contains(" < "));
-    assert!(sql.contains("FALSE"));
-    assert!(sql.contains("TRUE"));
+    let asked = |filter: Value| -> Result<String, DbError> {
+        let filter = branch(json!({ "customFields": { "k": filter } }));
+        let mut binder = ParamBinder::new();
+        compile_branches_where(incident, "t0", &[filter], &root, true, &mut binder)
+    };
+    assert!(asked(json!("prod"))?.contains(" = $2 OR "));
+    let range = |rest: Value| {
+        let mut range = rest.as_object().cloned().unwrap_or_default();
+        range.insert("_type".to_string(), json!("InBetween"));
+        asked(Value::Object(range))
+    };
+    let exclusive = range(json!({ "startValue": 1, "endValue": 10, "includesEnd": false }))?;
+    assert!(exclusive.contains(" >= CAST("), "{exclusive}");
+    assert!(exclusive.contains(" < CAST("), "{exclusive}");
+    // A bound that is missing is an empty text, as in Node, and the range one of texts.
+    for missing in [json!({ "startValue": 1 }), json!({ "endValue": 2 })] {
+        let sql = range(missing)?;
+        assert!(sql.contains(" >= $2"), "{sql}");
+        assert!(sql.contains(" <= $3"), "{sql}");
+    }
 
-    // Unknown _type inside JSONB falls through to scalar equality and rejects non-scalar object
-    let mut b_err = ParamBinder::new();
-    let res_err = compile_branches_where(
-        incident,
-        "t0",
-        &[branch(json!({
-            "customFields": { "k": { "_type": "UnknownCustomType", "value": "x" } }
-        }))],
-        &root,
-        false,
-        &mut b_err,
+    // A list with nothing picked leaves out no record; no glob matches nothing but empty text.
+    assert_eq!(asked(json!({ "_type": "Includes", "value": [] }))?, "TRUE");
+    let glob = asked(json!({ "_type": "Wildcard", "value": [] }))?;
+    assert!(glob.contains(" ILIKE $2"), "{glob}");
+    let not_glob = asked(json!({ "_type": "NotWildcard", "value": [] }))?;
+    assert!(not_glob.contains(" IS NOT TRUE"), "{not_glob}");
+
+    // An object that is no operator, a typed value too, is looked for in what the key holds. An
+    // operator is given the text a typed value holds.
+    for tag in ["Name", "UnknownCustomType"] {
+        let object = asked(json!({ "_type": tag, "value": "x" }))?;
+        assert!(object.contains(" @> CAST($2 AS JSONB)"), "{object}");
+        assert!(!object.contains(" = $2"), "{object}");
+    }
+    let equal_to = |value: Value| asked(json!({ "_type": "EqualTo", "value": value }));
+    assert_eq!(
+        equal_to(json!({ "_type": "Name", "value": "x" }))?,
+        equal_to(json!("x"))?
     );
-    assert!(matches!(res_err, Err(DbError::BadData(_))));
     Ok(())
 }
 
@@ -990,7 +987,7 @@ fn query_linked_to_m2o_empty_and_filter_groups_empty() -> Result<(), Box<dyn std
                 "_type": "LinkedTo",
                 "match": "AnyOf",
                 "relations": {
-                    "incidentSeverity": [L1]
+                    "incidentSeverityId": [L1]
                 }
             }
         }))],
@@ -1255,7 +1252,7 @@ fn rbac_current_user_self_scope_missing_uid_and_mismatched_uid(
     let another = "You do not have permission to access another user's Email for Notifications.";
     assert_eq!(err.err(), Some(DbError::NotAuthorized(another.to_string())));
 
-    // Querying own email pins userId = U1 and populates default owner-only withholding
+    // Querying own email pins userId = U1, and nothing of it is withheld
     let ok_res = rbac.check_query_permissions(
         user_email,
         &Map::new(),
@@ -1266,10 +1263,7 @@ fn rbac_current_user_self_scope_missing_uid_and_mismatched_uid(
         None,
     )?;
     assert_eq!(ok_res.branches[0].query.get("userId"), Some(&json!(U1)));
-    assert!(ok_res
-        .withholding
-        .owner_only_columns
-        .contains(&"email".to_string()));
+    assert!(ok_res.withholding.is_empty());
 
     // Missing user_id with explicit CurrentUser global permission -> 422, as Node's
     // TenantPermission refuses it: such a grant can never be turned into an owner.
@@ -1327,12 +1321,14 @@ fn rbac_owner_only_column_create_and_update_denies_other_user_and_missing_uid(
     );
     assert!(matches!(err_no_uid, Err(DbError::NotAuthorized(_))));
 
-    // User U1 with explicit select on UserEmail populates owner_only_columns
+    // A select nothing holds to the caller's own rows is refused the address
     let sel = json!({ "email": true });
     let held = RbacEngine::held_permissions_for(&u1, Some(P1));
-    let plan =
-        rbac.check_select_permission(user_email, sel.as_object().ok_or("obj")?, &u1, &held)?;
-    assert!(plan.owner_only_columns.contains(&"email".to_string()));
+    assert_eq!(
+        rbac.check_select_permission(user_email, sel.as_object().ok_or("obj")?, &u1, &held)
+            .err(),
+        Some(DbError::NotAuthorized("You do not have permissions to read email on Email for Notifications. This column belongs to the user it was created for, so it can only be read by a query restricted to your own records.".to_string()))
+    );
     Ok(())
 }
 
@@ -1642,16 +1638,12 @@ fn rbac_query_columns_select_sort_and_without_unreadable_edge_cases(
     assert!(wplan.columns_blocked_on_labels.contains_key("title"));
 
     // apply_to_row: combined label + owner withholding where team owner matches even when label doesn't!
-    let mut row = json!({"_id": L1, "title": "secret", "email": "a@b.com"})
+    let mut row = json!({"_id": L1, "title": "secret"})
         .as_object()
         .cloned()
         .ok_or("o")?;
-    let mut custom_plan = wplan;
-    custom_plan.owner_only_columns.push("email".to_string());
-    custom_plan.caller_user_id = None;
-    custom_plan.apply_to_row(&mut row, &[], &[], &[Uuid::parse_str(T1)?]);
+    wplan.apply_to_row(&mut row, &[], &[], &[Uuid::parse_str(T1)?]);
     assert!(row.contains_key("title")); // kept because team T1 owns it!
-    assert!(!row.contains_key("email")); // stripped because caller_user_id is None
 
     // An Owned row on a table without labels or owners reaches every record (narrowsRecords)
     let label_tbl = find_table("Label").ok_or("Label")?;
@@ -2171,7 +2163,7 @@ async fn service_in_memory_filters_owned_by_linked_to_m2m_m2o_wildcards_and_sort
     assert_eq!(r_none_of.rows.len(), 1);
     assert_eq!(r_none_of.rows[0]["_id"], inc2_id);
 
-    // Team LinkedTo link table (Team.members -> TeamMember) + M2O LinkedTo on Incident
+    // Team LinkedTo link table (Team.members -> TeamMember) + the id of one on Incident
     let team = service
         .create(
             team_tbl,
@@ -2211,7 +2203,7 @@ async fn service_in_memory_filters_owned_by_linked_to_m2m_m2o_wildcards_and_sort
     let r_m2o_linked = service
         .find_by(
             incident,
-            json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"incidentSeverity": [sev1_id]}}})
+            json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"incidentSeverityId": [sev1_id]}}})
                 .as_object()
                 .cloned()
                 .ok_or("o")?,

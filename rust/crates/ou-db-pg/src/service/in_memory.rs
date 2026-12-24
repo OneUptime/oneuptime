@@ -35,6 +35,7 @@ pub(super) struct InMemoryState {
     pub(super) m2m: HashMap<String, Vec<(Uuid, Uuid)>>,
     pub(super) executed_sql: Vec<CompiledSql>,
     next_error: Option<PgDriverErrorInfo>,
+    next_write_error: Option<PgDriverErrorInfo>,
     unique_columns: HashMap<String, Vec<Vec<String>>>,
     enforce_required_fields: bool,
 }
@@ -86,6 +87,12 @@ impl InMemoryPgExecutor {
         self.state.lock().next_error = Some(err);
     }
 
+    /// Injects a one-shot simulated PostgreSQL driver error for the next write, whatever is read
+    /// before it.
+    pub fn inject_next_write_error(&self, err: PgDriverErrorInfo) {
+        self.state.lock().next_write_error = Some(err);
+    }
+
     /// Enables or disables required-field pre-insert validation (`check_required_fields`).
     pub fn set_enforce_required_fields(&self, enforce: bool) {
         self.state.lock().enforce_required_fields = enforce;
@@ -111,6 +118,15 @@ impl InMemoryPgExecutor {
             return Err(PostgresErrorTranslator::translate(&err, Some(table_name)));
         }
         Ok(())
+    }
+
+    fn take_injected_write_error(
+        state: &mut InMemoryState,
+        table_name: &str,
+    ) -> Result<(), DbError> {
+        let of_a_write = state.next_write_error.take();
+        state.next_error = state.next_error.take().or(of_a_write);
+        Self::take_injected_error(state, table_name)
     }
 
     fn check_unique(
@@ -801,23 +817,22 @@ pub(super) fn eval_field_cond(
                                 matched = true;
                             }
                         }
-                    } else if let Some(rel) = find_relation(table, rname) {
-                        if rel.relation_type == "many-to-many" {
-                            if let (Some(jt), Some(rid_u)) = (rel.join_table, rid) {
-                                if state.m2m.get(jt).is_some_and(|ps| {
-                                    ps.iter().any(|(s, d)| *s == rid_u && ids.contains(d))
-                                }) {
-                                    matched = true;
-                                }
+                    } else if let Some(rel) = find_relation(table, rname)
+                        .filter(|rel| rel.relation_type == "many-to-many")
+                    {
+                        if let (Some(jt), Some(rid_u)) = (rel.join_table, rid) {
+                            if state.m2m.get(jt).is_some_and(|ps| {
+                                ps.iter().any(|(s, d)| *s == rid_u && ids.contains(d))
+                            }) {
+                                matched = true;
                             }
-                        } else if rel
-                            .join_column
-                            .and_then(|fk| row.get(fk))
-                            .and_then(|v| extract_uuid(v).ok())
-                            .is_some_and(|u| ids.contains(&u))
-                        {
-                            matched = true;
                         }
+                    } else if row
+                        .get(rname)
+                        .and_then(|v| extract_uuid(v).ok())
+                        .is_some_and(|u| ids.contains(&u))
+                    {
+                        matched = true;
                     }
                 }
                 return if mode == "NoneOf" { !matched } else { matched };
@@ -1235,7 +1250,7 @@ impl LockedList for InMemoryLockedList<'_> {
         let compiled = compile_list_write(&self.req, changed)?;
         let mut state = self.executor.state.lock();
         state.executed_sql.push(compiled);
-        InMemoryPgExecutor::take_injected_error(&mut state, self.req.table.table_name)?;
+        InMemoryPgExecutor::take_injected_write_error(&mut state, self.req.table.table_name)?;
         if let Some(rows) = state.tables.get_mut(self.req.table.table_name) {
             for moved in changed {
                 let row = rows.iter_mut().find(|row| {
@@ -1378,7 +1393,7 @@ impl PgExecutor for InMemoryPgExecutor {
     async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError> {
         let mut state = self.state.lock();
         state.executed_sql.push(req.compiled.clone());
-        Self::take_injected_error(&mut state, req.table.table_name)?;
+        Self::take_injected_write_error(&mut state, req.table.table_name)?;
         Self::check_unique(&state, req.table.table_name, &req.row, None)?;
 
         state
@@ -1404,7 +1419,7 @@ impl PgExecutor for InMemoryPgExecutor {
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
         let mut state = self.state.lock();
         state.executed_sql.push(req.compiled.clone());
-        Self::take_injected_error(&mut state, req.table.table_name)?;
+        Self::take_injected_write_error(&mut state, req.table.table_name)?;
 
         let matching_indices: Vec<usize> = state
             .tables
@@ -1499,7 +1514,7 @@ impl PgExecutor for InMemoryPgExecutor {
     async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {
         let mut state = self.state.lock();
         state.executed_sql.push(req.compiled.clone());
-        Self::take_injected_error(&mut state, req.table.table_name)?;
+        Self::take_injected_write_error(&mut state, req.table.table_name)?;
 
         let matching_indices: Vec<usize> = state
             .tables

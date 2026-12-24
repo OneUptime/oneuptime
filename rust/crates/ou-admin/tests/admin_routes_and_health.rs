@@ -1366,6 +1366,49 @@ async fn admin_log_level_configuration_and_self_monitoring_end_to_end() -> TestR
     Ok(())
 }
 
+/// Monitor This OneUptime says that no telemetry is taken in where that is stopped
+/// (`DISABLE_TELEMETRY_INGESTION`), not where OneUptime's own services send none
+/// (`DISABLE_TELEMETRY`), which is how Docker Compose starts them.
+#[tokio::test]
+async fn monitor_this_oneuptime_says_when_no_telemetry_is_taken_in() -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let auth = Arc::new(InMemoryAuthResolver::new("self-monitoring-jwt-secret"));
+    let (_, bearer) = signed_in_master_admin(&pool, &auth).await?;
+    for (setting, value, stopped) in [
+        ("DISABLE_TELEMETRY", "true", false),
+        ("DISABLE_TELEMETRY_INGESTION", "true", true),
+        ("DISABLE_TELEMETRY_INGESTION", " True ", true),
+        ("DISABLE_TELEMETRY_INGESTION", "false", false),
+        ("DISABLE_TELEMETRY_INGESTION", "1", false),
+        ("DISABLE_TELEMETRY_INGESTION", "", false),
+    ] {
+        let env = EnvSource::from_pairs([(setting, value)]);
+        let router = build_admin_router(
+            base_admin_state(pool.clone())
+                .with_auth_resolver(auth.clone())
+                .with_config_snapshot(AdminConfigSnapshot::from_env(&env))
+                .with_health_settings(HealthSettings::from_env(&env, false)),
+        );
+        let (status, _, answer) = send(
+            &router,
+            Method::GET,
+            "/api/admin/self-monitoring",
+            &[("authorization", bearer.as_str())],
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            answer["isTelemetryIngestionDisabled"],
+            json!(stopped),
+            "{setting}={value:?}"
+        );
+    }
+    Ok(())
+}
+
 /// The rows of OneUptime Health > Instance Logs of `event_type`, as the Admin Dashboard
 /// reads them (`GET /api/admin/health/instance-health-logs`), newest first.
 async fn instance_logs_of(
