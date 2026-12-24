@@ -2,6 +2,7 @@ use super::*;
 use ou_db_pg::relation_id;
 use ou_model_hooks::monitor_template_change::{running_criteria_change, ResolvedRecords};
 use ou_model_hooks::network_device_status::follow_monitor_status;
+use std::collections::hash_map::Entry;
 
 /// Builds synced `monitorSteps` for a linked monitor matching `MonitorTemplateService.buildMonitorStepsUpdate`:
 /// 1. Preserves `doNotSyncFields` declared on template steps (or strips the policy key).
@@ -616,7 +617,43 @@ pub(super) struct MonitorLifecycleCarry {
 /// - When `monitorSteps` removes criteria or auto-resolve templates, auto-resolves open
 ///   incidents and alerts created by those removed criteria or templates through `PgService`.
 #[derive(Debug, Default)]
-pub struct MonitorLifecycleHooks;
+pub struct MonitorLifecycleHooks {
+    /// Where the page of whoever changed the monitor is.
+    dashboard_url: DashboardUrl,
+}
+
+/// Why nothing resolves what a monitor opened any more.
+#[derive(Clone, Copy)]
+enum Stranded {
+    /// The monitor is not checked.
+    Unchecked(Unchecked),
+    /// The criteria that opened it is gone or, kept, no longer has it.
+    ByCriteria { is_kept: bool },
+}
+
+impl MonitorLifecycleHooks {
+    /// The hooks of a server whose dashboard is at `dashboard_url`.
+    pub fn new(dashboard_url: DashboardUrl) -> Self {
+        Self { dashboard_url }
+    }
+
+    /// The person `user_id` as a feed names them, or nobody.
+    async fn named(
+        &self,
+        service: &PgService,
+        user_id: Option<&str>,
+        project_id: Uuid,
+    ) -> MarkdownText {
+        let project_id = project_id.to_string();
+        let user_id = user_id.unwrap_or_default();
+        feed::user_markdown(service, &self.dashboard_url, user_id, Some(&project_id))
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "Who changed a monitor could not be read, so what it opened is resolved without their name");
+                MarkdownText::default()
+            })
+    }
+}
 
 /// Registers [`MonitorLifecycleHooks`] on `"Monitor"`.
 ///
@@ -625,7 +662,7 @@ pub struct MonitorLifecycleHooks;
 pub fn register_monitor_lifecycle_hooks(
     registry: &mut PgHookRegistry,
 ) -> Result<(), HookRegistryError> {
-    registry.register("Monitor", Arc::new(MonitorLifecycleHooks))
+    registry.register("Monitor", Arc::new(MonitorLifecycleHooks::default()))
 }
 
 #[async_trait]
@@ -737,77 +774,85 @@ impl ModelHooks for MonitorLifecycleHooks {
             return Ok(());
         };
         let updated_set: HashSet<Uuid> = updated_ids.iter().copied().collect();
+        let person = on_update.update_by.props.user_id.as_deref();
+        // Who that is, as each project's feeds name them, read once.
+        let mut by: HashMap<Uuid, MarkdownText> = HashMap::new();
         let mut template_names = HashMap::new();
 
         for snap in carry.before {
             if !updated_set.contains(&snap.id) {
                 continue;
             }
-            let newly_archived = carry.sets_archived == Some(true) && !snap.is_archived;
-            let newly_disabled =
-                carry.sets_disabled == Some(true) && !snap.disable_active_monitoring;
-
-            if newly_archived || newly_disabled {
-                let templates = extract_auto_resolve_templates(snap.monitor_steps.as_ref());
-                if !templates.is_empty() {
-                    let cause = if newly_archived {
-                        "Monitor was archived."
-                    } else {
-                        "Monitor was disabled."
-                    };
-                    resolve_monitor_records_via_service(
-                        pool,
-                        ctx.service,
-                        snap.project_id,
-                        snap.id,
-                        &templates,
-                        cause,
-                    )
-                    .await;
-                }
-                continue;
+            let (before, after) = (snap.monitor_steps.as_ref(), carry.new_steps.as_ref());
+            // What the monitor can no longer resolve itself, and why.
+            let mut stranded = Vec::new();
+            if after.is_some() {
+                let removed = auto_resolve_templates_of_criteria_removed(before, after);
+                let kept = auto_resolve_templates_of_templates_removed(before, after);
+                stranded.push((removed, Stranded::ByCriteria { is_kept: false }));
+                stranded.push((kept, Stranded::ByCriteria { is_kept: true }));
             }
-
-            if let Some(after) = carry.new_steps.as_ref() {
-                let before = snap.monitor_steps.as_ref();
-                let of_criteria = auto_resolve_templates_of_criteria_removed(before, Some(after));
-                let of_templates = auto_resolve_templates_of_templates_removed(before, Some(after));
-                if of_criteria.is_empty() && of_templates.is_empty() {
+            // Last: what the criteria that are still there would have resolved.
+            let unchecked = if carry.sets_archived == Some(true) && !snap.is_archived {
+                Some(Unchecked::Archived)
+            } else if carry.sets_disabled == Some(true) && !snap.disable_active_monitoring {
+                Some(Unchecked::TurnedOff)
+            } else {
+                None
+            };
+            if let Some(unchecked) = unchecked {
+                let all = extract_auto_resolve_templates(after.or(before));
+                stranded.push((all, Stranded::Unchecked(unchecked)));
+            }
+            for (templates, why) in stranded {
+                if templates.is_empty() {
                     continue;
                 }
-                let (because, template_name) = reason_of_write(
+                let by = match by.entry(snap.project_id) {
+                    Entry::Occupied(named) => named.into_mut(),
+                    Entry::Vacant(unread) => {
+                        unread.insert(self.named(ctx.service, person, snap.project_id).await)
+                    }
+                };
+                let [incident_cause, alert_cause] = match why {
+                    Stranded::Unchecked(unchecked) => [true, false].map(|is_incident| {
+                        unchecked_root_cause(is_incident, unchecked, &snap.name, by)
+                    }),
+                    Stranded::ByCriteria { is_kept } => {
+                        let (because, template_name) = reason_of_write(
+                            pool,
+                            snap.monitor_template_id,
+                            carry.written_template,
+                            &mut template_names,
+                        )
+                        .await;
+                        [true, false].map(|is_incident| {
+                            criteria_replaced_root_cause(
+                                is_incident,
+                                because,
+                                &snap.name,
+                                &template_name,
+                                is_kept,
+                                by,
+                            )
+                        })
+                    }
+                };
+                let resolved = resolve_monitor_records_with_causes(
                     pool,
-                    snap.monitor_template_id,
-                    carry.written_template,
-                    &mut template_names,
+                    ctx.service,
+                    snap.project_id,
+                    snap.id,
+                    &templates,
+                    &incident_cause,
+                    &alert_cause,
                 )
                 .await;
-                for (templates, is_criteria_kept) in [(of_criteria, false), (of_templates, true)] {
-                    if templates.is_empty() {
-                        continue;
-                    }
-                    let cause = |is_incident| {
-                        criteria_replaced_root_cause(
-                            is_incident,
-                            because,
-                            &snap.name,
-                            &template_name,
-                            is_criteria_kept,
-                        )
-                    };
-                    let resolved = resolve_monitor_records_with_causes(
-                        pool,
-                        ctx.service,
-                        snap.project_id,
-                        snap.id,
-                        &templates,
-                        &cause(true),
-                        &cause(false),
-                    )
-                    .await;
-                    if let Some(change) = running_criteria_change() {
-                        change.count(resolved);
-                    }
+                // A change of the monitors' template counts what its own criteria left open.
+                if let (Stranded::ByCriteria { .. }, Some(change)) =
+                    (why, running_criteria_change())
+                {
+                    change.count(resolved);
                 }
             }
         }
@@ -853,20 +898,6 @@ async fn reason_of_write(
             (CriteriaReplacedBecause::CriteriaChanged, String::new())
         }
     }
-}
-
-pub(super) async fn resolve_monitor_records_via_service(
-    pool: &PgPool,
-    service: &PgService,
-    project_id: Uuid,
-    monitor_id: Uuid,
-    templates: &AutoResolveTemplateIds,
-    root_cause: &str,
-) {
-    resolve_monitor_records_with_causes(
-        pool, service, project_id, monitor_id, templates, root_cause, root_cause,
-    )
-    .await;
 }
 
 /// Resolves open auto-resolvable incidents and alerts for `monitor_id` matching
