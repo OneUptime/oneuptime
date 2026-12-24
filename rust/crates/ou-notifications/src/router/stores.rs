@@ -15,6 +15,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::delivery_health::ServerDeliveryReport;
 use crate::email_log::clip_text;
 use crate::email_settings::js_text;
 use crate::on_call_answers::OnCallKeypadAnswersRelay;
@@ -124,6 +125,9 @@ pub struct SmsLogCallbackRecord {
     pub status: Option<String>,
     pub status_callback_token: Option<String>,
     pub user_on_call_log_timeline_id: Option<String>,
+    /// The number it went out from, or the name in its place, and the number it was for.
+    pub from_number: Option<String>,
+    pub to_number: Option<String>,
     /// When the log was written, as its provider took the message: how long its final status
     /// took (`getMillisecondsSince(smsLog.createdAt)`).
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -165,6 +169,9 @@ pub struct CallLogCallbackRecord {
     pub status: Option<String>,
     pub status_callback_token: Option<String>,
     pub user_on_call_log_timeline_id: Option<String>,
+    /// The number it was made from, and the number it was made to.
+    pub from_number: Option<String>,
+    pub to_number: Option<String>,
     /// When the log was written, as the call was placed: how long its outcome took.
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -680,6 +687,12 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         &self,
         _outcome: &ServerSendingOutcome,
     ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Records on `GlobalConfig.serverSendingHealth` whether a message that the server's own
+    /// account sent arrived.
+    async fn record_server_delivery(&self, _report: &ServerDeliveryReport) -> Result<(), DbError> {
         Ok(())
     }
 

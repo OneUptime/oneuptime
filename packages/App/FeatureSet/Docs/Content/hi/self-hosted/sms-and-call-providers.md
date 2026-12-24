@@ -126,6 +126,8 @@ For sovereign or regulated REST SMS and voice gateways that require short-lived 
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP वॉइस गेटवे | लागू नहीं | `/notification/call/sip-status-callback/<id>/<token>` |
 
+Admin Dashboard सर्वर के अपने प्रदाता के लिए ये रिपोर्ट पढ़ता है। जब एक घंटे के भीतर तीन या ज़्यादा नंबरों पर भेजे गए पाँच SMS, प्रदाता के स्वीकार करने के बाद भी, डिलीवर नहीं होते, तो वह SMS को विफल बताता है, जब तक उसी नंबर से कोई SMS डिलीवर न हो जाए। जो कॉल कनेक्ट नहीं हो सकीं, वे भी इसी तरह गिनी जाती हैं। Twilio के लिए त्रुटि कोड भी गिना जाता है: [डिलीवरी और कॉलबैक का अलग-अलग परीक्षण करें](/docs/self-hosted/twilio-integration#4-डिलीवरी-और-कॉलबैक-का-अलग-अलग-परीक्षण-करें) देखें।
+
 ## अगले कदम
 
 :::cards

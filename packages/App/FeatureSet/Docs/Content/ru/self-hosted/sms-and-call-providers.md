@@ -126,6 +126,8 @@ For sovereign or regulated REST SMS and voice gateways that require short-lived 
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | Не применимо | `/notification/call/sip-status-callback/<id>/<token>` |
 
+Admin Dashboard читает эти отчёты для собственного провайдера сервера. Когда в течение часа пять SMS на три или больше номеров не доставлены, хотя провайдер их принял, Admin Dashboard сообщает, что SMS не работают, пока SMS с того же номера не будет доставлено. Звонки, которые не удалось соединить, считаются так же. Для Twilio учитывается и код ошибки: см. [Проверяйте доставку и обратные вызовы отдельно](/docs/self-hosted/twilio-integration#4-проверяйте-доставку-и-обратные-вызовы-отдельно).
+
 ## Следующие шаги
 
 :::cards

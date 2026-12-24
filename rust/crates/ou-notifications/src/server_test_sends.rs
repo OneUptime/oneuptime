@@ -7,12 +7,15 @@
 use std::time::Duration;
 
 use ou_db_pg::DbError;
+use ou_delivery_ledger::DeliveryProvider;
 use serde_json::{json, Map, Value};
 
 use crate::email_log::clip_text;
 use crate::email_service::{EmailSendError, EmailSendOptions, MailService, OutgoingEmail};
 use crate::email_templates::EmailEnvelope;
+use crate::router::NotificationDataStore;
 use crate::sending_health::ServerSendingChannel;
+use crate::server_delivery_reports::PhoneReport;
 use crate::voice_sms::{SmsStanding, TwilioClient};
 
 const TEST_EMAIL_TEMPLATE: &str = "SMTPTest.hbs";
@@ -177,12 +180,13 @@ impl Default for SmsDeliveryWait {
 
 /// `answer`, of the test SMS that Twilio took as `sid`, with how the SMS ended, when Twilio says
 /// so in time. An SMS from a number that is not registered for A2P 10DLC is taken, and the
-/// carriers refuse it a moment later.
+/// carriers refuse it a moment later. The server's SMS are told of it in `store`, as of any other.
 pub(crate) async fn with_how_the_sms_ended(
     answer: ServerTestSendAnswer,
     twilio: &TwilioClient,
     sid: &str,
     wait: SmsDeliveryWait,
+    store: Option<&dyn NotificationDataStore>,
 ) -> ServerTestSendAnswer {
     if sid.is_empty() {
         return answer;
@@ -196,19 +200,36 @@ pub(crate) async fn with_how_the_sms_ended(
             }
         }
     });
-    match ended.await {
-        Ok(Ok(SmsStanding::Delivered)) => ServerTestSendAnswer {
+    let (code, why) = match ended.await {
+        Ok(Ok(SmsStanding::Delivered)) => (None, None),
+        Ok(Ok(SmsStanding::NotDelivered { code, why })) => (code, Some(why)),
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "Twilio did not say how the server's test SMS ended");
+            return answer;
+        }
+        Ok(Ok(SmsStanding::OnItsWay)) | Err(_) => return answer,
+    };
+    if let Some(store) = store {
+        let report = PhoneReport {
+            provider: DeliveryProvider::Twilio,
+            from: Some(&twilio.from_number),
+            to: Some(&answer.to),
+            error_code: code.as_deref(),
+            said: None,
+        };
+        let report = report.of_sms(why.is_none());
+        if let Err(error) = store.record_server_delivery(&report).await {
+            tracing::warn!(%error, "How the server's test SMS ended could not be noted for the server.");
+        }
+    }
+    match why {
+        None => ServerTestSendAnswer {
             is_delivered: true,
             ..answer
         },
-        Ok(Ok(SmsStanding::NotDelivered(why))) => {
+        Some(why) => {
             tracing::warn!(%why, "Twilio took the server's test SMS and did not deliver it");
             answer.ended_as(ServerTestSendResult::Undelivered, &why)
         }
-        Ok(Err(error)) => {
-            tracing::warn!(%error, "Twilio did not say how the server's test SMS ended");
-            answer
-        }
-        Ok(Ok(SmsStanding::OnItsWay)) | Err(_) => answer,
     }
 }

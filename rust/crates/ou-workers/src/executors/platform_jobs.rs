@@ -21,7 +21,9 @@ use ou_notifications::email_service::MailService;
 use ou_notifications::email_settings::ServerEmailSettingsRead;
 use ou_notifications::push_receipts::{read_due_expo_push_receipts, ExpoPushReceiptQueue};
 use ou_notifications::router::stores::PgNotificationDataStore;
-use ou_notifications::sending_health::ServerSendingChannel as HealthChannel;
+use ou_notifications::sending_health::{
+    forget_what_other_settings_showed, ServerSendingChannel as HealthChannel,
+};
 use ou_notifications::telegram_polling::run_telegram_polling;
 use ou_notifications::telegram_updates::{
     CacheRateLimitStore, VerificationCodeRateLimit, VerificationCodeRateLimitConfig,
@@ -219,6 +221,7 @@ pub async fn check_due_server_credentials(
     mail: Option<&MailService>,
     now: DateTime<Utc>,
 ) -> Result<Vec<&'static str>, sqlx::Error> {
+    forget_what_other_settings_showed(pool, env).await?;
     let stored: Option<Option<Value>> = sqlx::query_scalar(
         r#"SELECT "serverSendingHealth" FROM "GlobalConfig"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -268,8 +271,8 @@ pub async fn check_due_server_credentials(
                         .any(|now| now.provider == plan.provider && now.ask == plan.ask)
                 })
         };
-        if record_credentials_check(pool, &plan.channels, &outcome, now, settings_unchanged).await?
-        {
+        let channels = &plan.channels;
+        if record_credentials_check(pool, env, channels, &outcome, now, settings_unchanged).await? {
             checked.push(plan.provider);
         }
     }
