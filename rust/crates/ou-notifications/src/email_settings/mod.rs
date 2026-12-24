@@ -19,9 +19,11 @@ pub use email_server::{
     SMTP_CONFIG_NOT_VALID_MESSAGE,
 };
 pub(crate) use email_server::{js_text, js_truthy};
+pub(crate) use environment::listed;
 pub use environment::{
     is_aws_region, is_mailgun_domain, is_valid_email, read_server_email_environment,
-    ServerEmailEnvironmentReading, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
+    server_email_environment_answer, ServerEmailEnvironmentReading,
+    SERVER_EMAIL_ENVIRONMENT_VARIABLES,
 };
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -35,6 +35,7 @@ use crate::not_served::NotServed;
 #[cfg(any(test, feature = "testkit"))]
 use crate::reauthentication::InMemoryReauthenticationStore;
 use crate::reauthentication::{CacheReauthenticationStore, ReauthenticationStore};
+use crate::server_config::SendingEnvironment;
 #[cfg(any(test, feature = "testkit"))]
 use crate::welcome_checklist::apply_welcome_checklist_mutation;
 use crate::DomainError;
@@ -148,6 +149,9 @@ pub struct CoreDomainConfig {
     /// `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` (#11462), by the
     /// variable's name: the setup checklist says each beside SMS and calls.
     pub call_voice_problems: Vec<String>,
+    /// What the Admin Dashboard is told of the email settings and the Twilio account that
+    /// environment variables set.
+    pub sending_environment: SendingEnvironment,
     /// Webhook URL invoked when a self-hosted OneUptime install registers
     /// (`OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL`, `#14695`).
     pub open_source_deployment_webhook_url: Option<String>,
@@ -243,6 +247,7 @@ impl std::fmt::Debug for CoreDomainConfig {
             .field("browser_push_keys", &self.browser_push_keys)
             .field("tls_certificates", &self.tls_certificates)
             .field("call_voice_problems", &self.call_voice_problems)
+            .field("sending_environment", &self.sending_environment)
             .field(
                 "open_source_deployment_webhook_url",
                 &self
@@ -283,6 +288,7 @@ impl Default for CoreDomainConfig {
             browser_push_keys: BrowserPushKeys::Neither,
             tls_certificates: ou_admin::tls_certificates::TlsCertificateSettings::default(),
             call_voice_problems: Vec::new(),
+            sending_environment: SendingEnvironment::from_env(&EnvSource::new(), true),
             open_source_deployment_webhook_url: None,
             operator_slack: ou_notifications::operator_slack::OperatorSlackWebhooks::default(),
         }

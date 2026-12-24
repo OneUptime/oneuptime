@@ -6,6 +6,7 @@ use crate::support::*;
 use axum::http::StatusCode;
 use chrono::Utc;
 use ou_base_api::ProjectAuthState;
+use ou_config::EnvSource;
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::files_settings::{
     CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE, DOMAIN_NOT_CHANGEABLE_MESSAGE,
@@ -15,6 +16,7 @@ use ou_domain_core::files_settings::{
     GITHUB_CONNECT_PERMISSION_MESSAGE, PLAN_UNKNOWN_MESSAGE, RECHARGE_CANNOT_BE_PAID_MESSAGE,
     SUBSCRIPTION_UNPAID_MESSAGE,
 };
+use ou_domain_core::server_config::SendingEnvironment;
 use ou_domain_core::{
     master_api_key_hash, AcmeChallengeRecord, CoreDomainConfig, CustomFieldCopier,
     CustomFieldDefinitionEntry, CustomFieldOptionCount, CustomFieldRecordEntry, DomainRecord,
@@ -1366,9 +1368,48 @@ async fn the_sending_status_counts_what_the_workers_latest_check_found() -> Test
     Ok(())
 }
 
+/// The email settings and the Twilio account that environment variables set are shown to master
+/// admins in place of the saved ones, so nobody edits what a save would refuse (#17302). What is
+/// said of each variable, `server_config` tests.
+#[tokio::test]
+async fn a_master_admin_is_told_which_settings_environment_variables_set() -> TestResult {
+    let env = EnvSource::from_pairs([
+        ("GLOBAL_EMAIL_SERVER_TYPE", "postmark"),
+        ("GLOBAL_TWILIO_ACCOUNT_SID", "AC0123456789"),
+    ]);
+    let set = SendingEnvironment::from_env(&env, false);
+    let config = CoreDomainConfig {
+        sending_environment: set.clone(),
+        ..CoreDomainConfig::default()
+    };
+    let variables = Fixture::build(config, |_| {})?;
+    let none = Fixture::new()?;
+    for (uri, told) in [
+        ("/api/global-config/email-environment", set.email),
+        ("/api/global-config/twilio-environment", set.twilio),
+    ] {
+        let reply = variables.get(uri).by_master().send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json["isSetByEnvironment"], json!(true));
+        assert_eq!(reply.json, told);
+
+        let reply = none.get(uri).by_master().send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json["isSetByEnvironment"], json!(false));
+        assert_eq!(reply.json["problems"], json!([]));
+
+        none.get(uri)
+            .by_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
+    }
+    Ok(())
+}
+
 /// Whether the server's email and Twilio are set up, as the sending
-/// status, the channel status and the environment pages tell a master
-/// admin, and the email log in Node's `ServerEmailLogAnswer` shape.
+/// status and the channel status tell a master admin, and the email
+/// log in Node's `ServerEmailLogAnswer` shape.
 #[tokio::test]
 async fn a_master_admin_reads_whether_email_and_twilio_are_set_up() -> TestResult {
     let fx = Fixture::new()?;
@@ -1392,22 +1433,6 @@ async fn a_master_admin_reads_whether_email_and_twilio_are_set_up() -> TestResul
     assert_eq!(msg.json["sms"], json!(true));
     assert_eq!(msg.json["call"], json!(true));
     assert_eq!(msg.json["channels"].as_array().map(Vec::len), Some(2));
-
-    let twilio_env = fx
-        .get("/api/global-config/twilio-environment")
-        .by_master()
-        .send()
-        .await?;
-    twilio_env.assert_ok();
-    assert_eq!(twilio_env.json, json!({ "configured": true }));
-
-    let email_env = fx
-        .get("/api/global-config/email-environment")
-        .by_master()
-        .send()
-        .await?;
-    email_env.assert_ok();
-    assert_eq!(email_env.json, json!({ "configured": true }));
 
     let empty_log = fx
         .get("/api/global-config/email-log")
