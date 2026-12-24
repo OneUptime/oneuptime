@@ -449,6 +449,34 @@ pub struct Posted {
     pub email: EmailMessage,
 }
 
+/// The mail service of a server at `base_url` that sends through SendGrid, `transports` being
+/// how it reaches that and the mail servers of its projects.
+pub fn mail_service_through(
+    transports: Arc<dyn MailTransports>,
+    service: &Arc<PgService>,
+    base_url: &str,
+) -> Arc<MailService> {
+    let settings = ServerEmailSettings {
+        email_server_type: Some(EmailServerType::Sendgrid.as_str().to_owned()),
+        sendgrid_api_key: Some("SG.key".to_owned()),
+        sendgrid_from_email: Some("noreply@oneuptime.example.com".to_owned()),
+        sendgrid_from_name: Some("OneUptime".to_owned()),
+        ..ServerEmailSettings::default()
+    };
+    Arc::new(MailService::new(
+        Arc::new(PgEmailStore::new(Arc::clone(service))),
+        transports,
+        ServerEmailEnvironmentReading {
+            is_set: true,
+            server_type: Some(EmailServerType::Sendgrid),
+            settings: Some(settings),
+            ..ServerEmailEnvironmentReading::default()
+        },
+        EmailRenderSettings::default(),
+        base_url.to_owned(),
+    ))
+}
+
 /// Every mail server there is. It takes each email, or refuses each while it has a refusal.
 #[derive(Debug, Clone, Default)]
 pub struct PostOffice {
@@ -463,25 +491,7 @@ impl PostOffice {
         service: &Arc<PgService>,
         base_url: &str,
     ) -> Arc<MailService> {
-        let settings = ServerEmailSettings {
-            email_server_type: Some(EmailServerType::Sendgrid.as_str().to_owned()),
-            sendgrid_api_key: Some("SG.key".to_owned()),
-            sendgrid_from_email: Some("noreply@oneuptime.example.com".to_owned()),
-            sendgrid_from_name: Some("OneUptime".to_owned()),
-            ..ServerEmailSettings::default()
-        };
-        Arc::new(MailService::new(
-            Arc::new(PgEmailStore::new(Arc::clone(service))),
-            Arc::clone(self) as _,
-            ServerEmailEnvironmentReading {
-                is_set: true,
-                server_type: Some(EmailServerType::Sendgrid),
-                settings: Some(settings),
-                ..ServerEmailEnvironmentReading::default()
-            },
-            EmailRenderSettings::default(),
-            base_url.to_owned(),
-        ))
+        mail_service_through(Arc::clone(self) as _, service, base_url)
     }
 
     /// The emails that left since this was last asked.

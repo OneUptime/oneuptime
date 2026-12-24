@@ -26,6 +26,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use chrono::Utc;
 use ou_cache::CacheBackend;
 use ou_db_pg::DbError;
 use ou_delivery_ledger::{
@@ -80,6 +81,7 @@ use crate::email_templates::{
     RenderedEmail,
 };
 use crate::handlebars::{escape_html, is_js_space};
+use crate::project_sending::{ProjectFailure, ProjectMessage, ProjectSendingOutcome};
 use crate::sending_health::ServerSendingChannel;
 use crate::smtp_egress::{allowed_addresses, EgressPolicy, HostResolver, SMTP_SERVER_LABEL};
 use crate::whose_failure::{went_out, FailedSend};
@@ -1058,9 +1060,9 @@ impl MailService {
         };
         let status_message = failure_status(&error);
         // Settings left blank are "not set up", and no failure of what they name.
-        if let Some(from) = asked_from {
-            let failed = FailedSend::of_email(&error, &from, &status_message);
-            self.record_sending_outcome(options, to, Some(failed)).await;
+        if let Some(from) = &asked_from {
+            self.record_sending_outcome(options, to, Some((&error, from)))
+                .await;
         }
         tracing::error!("An email was not sent: {status_message}");
         // A page's email that may go out another time stays on its way: who sent it tries again.
@@ -1484,30 +1486,41 @@ impl MailService {
 
     /// Records the real send outcome in `GlobalConfig.serverSendingHealth` (for server
     /// mail settings) or `ProjectSMTPConfig.sendingHealth` (for a project's custom SMTP,
-    /// `#14455` Finding 2): that the email went out `to` this address, or `failed`. Never
-    /// fails the email send on bookkeeping errors.
+    /// `#14455` Finding 2): that the email went out `to` this address, or `failed` with this
+    /// error, from this address. Never fails the email send on bookkeeping errors.
     async fn record_sending_outcome(
         &self,
         options: &EmailSendOptions,
         to: &str,
-        failed: Option<FailedSend>,
+        failed: Option<(&EmailSendError, &str)>,
     ) {
         let Some(server) = &options.email_server else {
             let channel = ServerSendingChannel::Email;
-            let outcome = match failed {
-                None => went_out(channel, to),
-                Some(failed) => failed.outcome(channel, to),
-            };
+            let outcome = failed.map_or_else(
+                || went_out(channel, to),
+                |(error, from)| {
+                    let failed = FailedSend::of_email(error, from, &failure_status(error));
+                    failed.outcome(channel, to)
+                },
+            );
             return self.store.record_server_email_outcome(&outcome).await;
         };
-        let (Some(project_id), Some(smtp_id)) =
-            (options.project_id.as_deref(), server.id.as_deref())
-        else {
+        // A mail server that is not saved has nothing kept on it.
+        let id = |id: Option<&str>| Uuid::try_parse(id?.trim()).ok();
+        let ids = id(options.project_id.as_deref()).zip(id(server.id.as_deref()));
+        let Some((project_id, sender_id)) = ids else {
             return;
         };
-        let why = failed.as_ref().map(|failed| failed.why.as_str());
+        let outcome = ProjectSendingOutcome {
+            project_id,
+            sender_id,
+            message: ProjectMessage::Email,
+            failed: failed
+                .map(|(error, from)| ProjectFailure::of_email(error, from, &failure_status(error))),
+            at: Utc::now(),
+        };
         self.store
-            .record_project_smtp_outcome(project_id, smtp_id, why.is_none(), why)
+            .record_project_email_outcome(&outcome, self)
             .await;
     }
 
