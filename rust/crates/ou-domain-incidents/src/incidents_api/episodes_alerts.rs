@@ -753,8 +753,7 @@ async fn finalize_episode_members_added(
                         is_incident,
                         proj_uuid,
                         ep_uuid,
-                        Some(rec_uuid),
-                        true,
+                        rec_uuid,
                     )
                     .await
                     {

@@ -427,17 +427,25 @@ impl MonitorStore for PgCoreStore {
         status_id: &str,
     ) -> Result<(), DomainError> {
         let status = required_id(status_id)?;
-        sqlx::query(
+        let changed: Option<(Uuid, Uuid)> = sqlx::query_as(
             r#"UPDATE "Monitor" SET "currentMonitorStatusId" = $2, "version" = "version" + 1,
                "updatedAt" = now()
                WHERE "_id" = $1 AND "deletedAt" IS NULL
-               AND "currentMonitorStatusId" IS DISTINCT FROM $2"#,
+               AND "currentMonitorStatusId" IS DISTINCT FROM $2
+               RETURNING "_id", "projectId""#,
         )
         .bind(id_of(monitor_id))
         .bind(status)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await
         .map_err(failed)?;
+        if let (Some((monitor, project)), Some(records), Some(monitors)) =
+            (changed, &self.records, find_table("Monitor"))
+        {
+            records
+                .tell_open_pages_of_update(monitors, monitor, project)
+                .await;
+        }
         Ok(())
     }
 

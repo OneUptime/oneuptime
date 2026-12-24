@@ -14,15 +14,15 @@ use ou_ai::auto_remediation::chat_actions::AiRemediationApprovalPresses;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::request_origin::RequestOriginReader;
 use ou_base_api::{
-    permission_snapshot_router, AuthResolver, BaseApiConfig, BaseApiRouter,
-    NotificationMethodAddLimit,
+    permission_snapshot_router, AuthResolver, BaseApiRouter, BaseApiState,
+    NotificationMethodAddLimit, PgMarkdownFilesResolver,
 };
 use ou_cache::CacheBackend;
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
 use ou_config::{EnvSource, FeatureSet};
 use ou_crypto::decrypt_with_rotation;
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
-use ou_db_pg::{PgService, SqlxPgExecutor};
+use ou_db_pg::PgService;
 use ou_domain_incidents::twilio::TwilioStatusCallbackSignatures;
 use ou_domain_platform::security_playbook_decision::PlatformPlaybookApprovalPresses;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
@@ -518,22 +518,6 @@ pub(super) fn base_api(context: &Context<'_>, builder: &mut Builder) {
     );
     let resolver: Arc<dyn AuthResolver> = context.auth.clone();
     let prefix = "/api";
-    let crud = BaseApiConfig {
-        // The API's counts, and the pages and records of the tables that only grow, from the
-        // read replica where they may be (#14692).
-        executor: Arc::new(SqlxPgExecutor::with_waiters(
-            context.datastores.postgres.clone(),
-            context.datastores.read_replica.clone(),
-            context.datastores.postgres_waiters.clone(),
-        )),
-        auth_resolver: Arc::clone(&resolver),
-        service_config: context.database.config(),
-        hooks: HashMap::new(),
-        markdown_files_resolver: Some(Arc::new(ou_base_api::PgMarkdownFilesResolver::new(
-            context.datastores.postgres.clone(),
-        ))),
-        mount_prefix: prefix.to_string(),
-    };
     // Each add of an email address or a number, which sends its first code at once, counted
     // in Valkey with the codes tried and asked for.
     let method_adds = NotificationMethodAddLimit::new(
@@ -543,14 +527,16 @@ pub(super) fn base_api(context: &Context<'_>, builder: &mut Builder) {
         )),
         ClientIpResolver::from_env(context.env),
     );
+    let state = BaseApiState::new(context.database.service(), Arc::clone(&resolver))
+        .with_markdown_files(Arc::new(PgMarkdownFilesResolver::new(
+            context.datastores.postgres.clone(),
+        )))
+        .with_create_gate(Arc::new(method_adds))
+        .with_request_origins(RequestOriginReader::from_env(context.env));
     builder.mount(
         feature_set,
         BASE_API_ROUTER,
-        BaseApiRouter::build_with_create_gate(
-            crud,
-            Arc::new(method_adds),
-            RequestOriginReader::from_env(context.env),
-        ),
+        BaseApiRouter::build_on(state, prefix),
     );
     builder.wired(
         BASE_API_ROUTER,
@@ -1125,6 +1111,7 @@ mod tests {
     use super::*;
     use ou_crypto::encrypt;
     use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceType};
+    use ou_db_pg::SqlxPgExecutor;
     use ou_db_pg::{InteractionProps, PgServiceConfig};
     use ou_frontend_host::spa::ProductBranding;
     use ou_notifications::chat_members::ChatMember;

@@ -1104,8 +1104,10 @@ pub(super) async fn announce(service: &PgService, table_name: &str, id: Uuid, cr
 /// added at once (`EpisodeMembersBatch`).
 pub const EPISODE_MEMBERS_ADDED_TOGETHER: &str = "episodeMembersAddedTogether";
 
-/// Announces the members the engine put in an episode as their creates would have, then queues
-/// the one entry that names them all (`addIncidentsGroupedByRule`, `EpisodeMembersAddedPost`).
+/// Announces the members the engine put in an episode as their creates would have, tells open
+/// pages of their records, which it pointed at the episode with a statement of its own, then
+/// queues the one entry that names them all (`addIncidentsGroupedByRule`,
+/// `EpisodeMembersAddedPost`).
 pub(super) async fn announce_members(
     service: &PgService,
     pool: &PgPool,
@@ -1146,6 +1148,13 @@ pub(super) async fn announce_members(
             return;
         }
     };
+    if let Some(records) = find_table(meta.rec_table) {
+        for &record_id in &record_ids {
+            service
+                .tell_open_pages_of_update(records, record_id, project_id)
+                .await;
+        }
+    }
     let record_ids: Vec<String> = record_ids.iter().map(Uuid::to_string).collect();
     let member_type = match meta.kind {
         EpisodeKind::Incident => "Incident",

@@ -1,7 +1,6 @@
 //! The app's database layer, as Node's services share one `DatabaseService`:
-//! one [`PgServiceConfig`] that every `PgService` the app builds is built
-//! from (`BaseApiConfig::service_config` included), and one shared
-//! [`PgService`] for the stores that take one. The config holds Node's
+//! one [`PgService`], which the API and every store that takes one share, and
+//! the [`PgServiceConfig`] it is built from. The config holds Node's
 //! encryption secrets, the RBAC engine with OneUptime's billing gates, the
 //! live updates' emitter on the realtime bus (`RealtimeModelEventEmitter`,
 //! the bus the `/realtime` socket listens to, through Valkey), and every
@@ -1359,12 +1358,12 @@ impl AppDatabase {
         Arc::clone(&self.trial_gate)
     }
 
-    /// The config every `PgService` the app builds is built from.
+    /// The config the app's `PgService` is built from.
     pub fn config(&self) -> PgServiceConfig {
         self.config.clone()
     }
 
-    /// The `PgService` the app's stores share, on the app's PostgreSQL pool.
+    /// The `PgService` the API and the app's stores share, on the app's PostgreSQL pool.
     pub fn service(&self) -> Arc<PgService> {
         Arc::clone(&self.service)
     }

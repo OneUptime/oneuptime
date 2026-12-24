@@ -68,7 +68,11 @@ fn test_secrets() -> (String, KeySecrets) {
 }
 
 fn domain_state(pool: &PgPool) -> (Arc<PgCoreStore>, Arc<CoreDomainState>) {
-    let store = Arc::new(PgCoreStore::new(pool.clone()));
+    domain_state_on(PgCoreStore::new(pool.clone()))
+}
+
+fn domain_state_on(store: PgCoreStore) -> (Arc<PgCoreStore>, Arc<CoreDomainState>) {
+    let store = Arc::new(store);
     let resolver = Arc::new(InMemoryAuthResolver::new(concat!(
         "wave3-", "turn2-", "test"
     )));
@@ -1062,6 +1066,80 @@ async fn issue_14215_first_measured_millisecond_precision_and_single_realtime_an
     assert_eq!(first_second, first_after);
     assert_eq!(emitter.events.lock().len(), 1);
 
+    Ok(())
+}
+
+/// Open pages hear once that a monitor changed when a missing heartbeat takes it down and when
+/// a check brings it back, and hear nothing of a check that leaves its status (#17123).
+#[tokio::test]
+async fn a_status_a_check_changes_is_told_to_open_pages_once() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&pool).await?;
+    let pages = Arc::new(RecordingRealtimeEmitter::default());
+    let records = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            realtime_emitter: Some(pages.clone()),
+            ..PgServiceConfig::default()
+        },
+    );
+    let (store, state) =
+        domain_state_on(PgCoreStore::new(pool.clone()).with_records(Arc::new(records)));
+    let evaluator = make_evaluator(&pool, &state);
+    let steps = heartbeat_steps(5);
+    let monitor =
+        seed_monitor(&pool, project, INCOMING_REQUEST, &steps, UP_STATUS_ID, true).await?;
+    let now = Utc::now();
+    sqlx::query(r#"UPDATE "Monitor" SET "createdAt" = $2 WHERE "_id" = $1"#)
+        .bind(monitor)
+        .bind(now - ChronoDuration::hours(1))
+        .execute(&pool)
+        .await?;
+    let status = async || {
+        let stored = store.get_monitor(&monitor.to_string()).await?;
+        Ok::<_, Box<dyn Error>>(stored.ok_or("no monitor")?.current_monitor_status_id)
+    };
+    let heard = || std::mem::take(&mut *pages.events.lock());
+    let update = RealtimeEvent {
+        table_name: "Monitor".to_string(),
+        event_type: "update".to_string(),
+        record_id: monitor.to_string(),
+        tenant_id: Some(project.to_string()),
+    };
+
+    let sweep = CheckHeartbeat::new(
+        pool.clone(),
+        evaluator.clone(),
+        Arc::new(LocalCacheBackend::new(1024)),
+        Arc::new(LocalCacheBackend::new(1024)),
+    );
+    sweep.sweep(&test_worker_ctx(), now).await?;
+    assert_eq!(status().await?, DOWN_STATUS_ID);
+    assert_eq!(heard(), std::slice::from_ref(&update));
+
+    let request = json!({
+        "projectId": object_id_json(project),
+        "monitorId": object_id_json(monitor),
+        "incomingRequestReceivedAt": iso_time(now),
+        "checkedAt": iso_time(now),
+        "onlyCheckForIncomingRequestReceivedAt": false,
+        "requestMethod": "POST",
+        "requestHeaders": {},
+        "requestBody": { "ok": true }
+    });
+    evaluator
+        .evaluate_incoming_request(&request, None, now)
+        .await?;
+    assert_eq!(status().await?, UP_STATUS_ID);
+    assert_eq!(heard(), [update]);
+
+    let later = now + ChronoDuration::seconds(30);
+    evaluator
+        .evaluate_incoming_request(&request, None, later)
+        .await?;
+    assert_eq!(heard(), []);
     Ok(())
 }
 

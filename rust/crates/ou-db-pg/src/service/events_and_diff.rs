@@ -641,6 +641,25 @@ impl PgService {
             .await;
     }
 
+    /// Tells open pages that the row `id` of `table` changed (Node's `onTriggerRealtime`), for a
+    /// write OneUptime made with a statement of its own: what shows the row reads it again. For
+    /// once the write is committed, and only when it changed the row; an update through this
+    /// service tells them itself.
+    pub async fn tell_open_pages_of_update(
+        &self,
+        table: &PgTableDescriptor,
+        id: Uuid,
+        project_id: Uuid,
+    ) {
+        self.emit_realtime(
+            table,
+            DatabaseRequestType::Update,
+            &id.to_string(),
+            Some(project_id.to_string()),
+        )
+        .await;
+    }
+
     /// `emit_realtime`, with what the realtime emitter decided before the write about who could
     /// read its rows then (`decide_before_update`, `decide_before_delete`), if it decided
     /// anything.
