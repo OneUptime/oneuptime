@@ -304,7 +304,7 @@ async fn js_expression_formula_per_series_and_valkey_incoming_stores() -> TestRe
         }
     }));
     assert!(matches!(
-        decide_for_matched_criteria(&json!({}), &no_body_grp, false),
+        decide_for_matched_criteria(&json!({}), &no_body_grp, false).decision,
         GroupingDecision::WholeMonitor {
             root_cause_note: Some(_)
         }

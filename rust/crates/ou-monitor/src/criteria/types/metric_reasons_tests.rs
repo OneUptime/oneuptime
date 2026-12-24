@@ -14,6 +14,7 @@ fn a_reason_has_the_name_and_the_unit_of_its_metric_as_node_gives_them(
         let filter = case["filter"].as_object().cloned().unwrap_or_default();
         let monitor_type = case["monitorType"].as_str().unwrap_or_default();
         let reason = judge_metric_filter(monitor_type, &case["check"], &filter, false).finding();
+        let reason = reason.map(|reason| reason.to_string());
         // The sentence about missing data is in words of its own.
         let of_node = case["reason"].as_str().map(|reason| {
             reason.replace(

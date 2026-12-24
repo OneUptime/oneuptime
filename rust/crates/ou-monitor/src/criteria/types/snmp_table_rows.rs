@@ -7,6 +7,7 @@ use super::{cmp_bool, cmp_num, extra_check_on, extra_filter_type, filter_type, p
 use crate::criteria::text_at;
 use ou_config::js;
 use ou_domain_core::hooks::snmp_oid_validation::{normalize_oid, normalize_table_key};
+use ou_monitor_text::evaluation_sentence::EvaluationText;
 use serde_json::{Map, Value};
 
 /// The rows a reason names before it counts the rest.
@@ -48,7 +49,7 @@ pub(super) fn judge_snmp_table_filter(
     check_on: &str,
     ft: &str,
     threshold: Option<&Value>,
-) -> Option<String> {
+) -> Option<EvaluationText> {
     let options = filter.get("snmpMonitorOptions")?;
     let option = |name: &str| text_of(options, name);
     if let Some(Value::Object(tables)) = snmp.and_then(|snmp| snmp.get("tables")) {
@@ -66,14 +67,11 @@ pub(super) fn judge_snmp_table_filter(
         extra_check_on::SNMP_TABLE_ROW_COUNT => {
             let count = rows.len();
             cmp_num(check_on, Some(count as f64), parse_float(threshold), ft)?;
-            Some(format!(
-                "SNMP table {} has {count} row(s), which is {}.",
-                text_of(table, "name"),
-                filter_in_words(ft, threshold)
-            ))
+            let (name, asked) = (text_of(table, "name"), filter_in_words(ft, threshold));
+            Some(format!("SNMP table {name} has {count} row(s), which is {asked}.").into())
         }
-        extra_check_on::SNMP_TABLE_ROW_UNHEALTHY => judge_health(table, &rows, ft),
-        _ => judge_column(table, &rows, option("tableColumnOid"), ft, threshold),
+        extra_check_on::SNMP_TABLE_ROW_UNHEALTHY => judge_health(table, &rows, ft).map(Into::into),
+        _ => judge_column(table, &rows, option("tableColumnOid"), ft, threshold).map(Into::into),
     }
 }
 
@@ -166,7 +164,7 @@ fn judge_bare_rows(
     check_on: &str,
     ft: &str,
     threshold: Option<&Value>,
-) -> Option<String> {
+) -> Option<EvaluationText> {
     match check_on {
         extra_check_on::SNMP_TABLE_ROW_COUNT => {
             let count = rows.len() as f64;
@@ -180,7 +178,7 @@ fn judge_bare_rows(
             let mut values = rows.iter().filter_map(|row| row.get(column));
             let is_met = values
                 .any(|value| SnmpValue::of_text(&js::value_to_string(value)).meets(ft, threshold));
-            is_met.then(|| format!("{check_on} is {}.", filter_in_words(ft, threshold)))
+            is_met.then(|| format!("{check_on} is {}.", filter_in_words(ft, threshold)).into())
         }
     }
 }

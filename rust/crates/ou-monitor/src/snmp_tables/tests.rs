@@ -130,11 +130,8 @@ fn a_filter_is_met_as_node_met_it_and_explained_in_its_words() -> TestResult {
             ("value".to_string(), case[4].clone()),
         ]);
         let reason = judge_extended_filter(monitor, &checks[walk], &filter);
-        assert_eq!(
-            reason.ok().map(|reason| json!(reason)),
-            Some(case[5].clone()),
-            "{case}"
-        );
+        let reason = reason.map(|reason| json!(reason.map(|reason| reason.to_string())));
+        assert_eq!(reason.ok(), Some(case[5].clone()), "{case}");
     }
     Ok(())
 }

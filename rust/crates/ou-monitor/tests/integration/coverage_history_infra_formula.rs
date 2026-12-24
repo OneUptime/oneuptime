@@ -19,7 +19,8 @@ use ou_monitor::infra_scoping::{
     metric_config_for_step, parse_rolling_time_seconds, resolve_infra_scope, string_list,
 };
 use ou_monitor::metric_eval::{
-    convert_metric_unit, evaluate_metric_forecast, unit_conversion_factor, MetricForecastInput,
+    convert_metric_unit, evaluate_metric_forecast, unit_conversion_factor, ForecastOutcome,
+    MetricForecastInput,
 };
 use ou_monitor::metric_formula::{evaluate_metric_formula, MetricPoint, NamedMetricSeries};
 use ou_monitor::metric_zero_fill::ZeroFill;
@@ -500,13 +501,19 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
         monitor_newest_data_point_ms: None,
         arrival: None,
     };
-    assert!(evaluate_metric_forecast(&forecast).is_some());
+    assert!(matches!(
+        evaluate_metric_forecast(&forecast),
+        ForecastOutcome::Met(_)
+    ));
     let forecast_below = MetricForecastInput {
         threshold: 20.0,
         filter_type: "Forecast Below",
         ..forecast
     };
-    assert!(evaluate_metric_forecast(&forecast_below).is_none());
+    assert!(matches!(
+        evaluate_metric_forecast(&forecast_below),
+        ForecastOutcome::NotMet(_)
+    ));
 
     // 4. monitor_metrics.rs: extract points for HTTP/Port/Ping/SSL/DNS/NTP/DB/SQL/CustomCode/Synthetic/SNMP/Server/ProbeStatus
     let rich_probe_resp = json!({

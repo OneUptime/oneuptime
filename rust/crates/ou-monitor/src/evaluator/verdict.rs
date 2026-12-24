@@ -1,10 +1,11 @@
 use super::opening::{
-    opens_for, record_kept_by_parents, record_values_left_out, series_by_criteria, OpeningPass,
-    SeriesClaims, SeriesOfCriteria, ToOpen,
+    criteria_name, opens_for, record_values_left_out, series_by_criteria, tell_of_maintenance,
+    OpeningPass, SeriesClaims, SeriesOfCriteria, ToOpen,
 };
 use super::status_of_steps::WorseStep;
 use super::*;
-use crate::records::{steps_of_row, SeriesToOpen};
+use crate::evaluation_events::{status_changed, RecordEvent, ResolvedBy, StatusChangedBy};
+use crate::records::{steps_of_row, OpenRecord, SeriesToOpen};
 use ou_telemetry::resource_attributes::resource_attributes;
 
 /// What a check does to its monitor's status.
@@ -27,6 +28,47 @@ impl StatusOfCheck {
     };
 }
 
+/// The criteria that a check judged as a whole met.
+struct MetByCheck<'a> {
+    criteria: &'a MetCriteria,
+    /// The one that sets the status, when one of them does.
+    status: Option<&'a MetCriteria>,
+    /// How the first takes a request that it groups.
+    grouping: Option<GroupingDecision>,
+}
+
+/// A status of the monitor's project.
+struct ProjectStatus {
+    id: Uuid,
+    is_operational: bool,
+    name: Option<String>,
+}
+
+/// Notes the records of `kind` that resolved, and tells why each did.
+fn note_resolved(
+    kind: RecordKind,
+    resolved: &[OpenRecord],
+    by: impl Fn(&OpenRecord) -> ResolvedBy,
+    (criteria_id, at): (Option<&str>, DateTime<Utc>),
+    summary: &mut MonitorEvaluationSummary,
+    evaluation: &mut Evaluation,
+) {
+    let ids = match kind {
+        RecordKind::Incident => &mut evaluation.incidents_resolved,
+        RecordKind::Alert => &mut evaluation.alerts_resolved,
+    };
+    for record in resolved {
+        ids.push(record.named.id);
+        let about = RecordEvent {
+            kind,
+            criteria_id,
+            series: record.series(),
+            at,
+        };
+        summary.push_event(about.resolved(&record.named, by(record)));
+    }
+}
+
 /// Whether what the check does not see has not recovered for that: it is a discrete event (an
 /// SNMP trap), silence on an infrastructure monitor, or an unmeasured or stale Network Device
 /// sweep (`#14425` Findings 5 & 6, `#14428` Finding 5). Open records and the status stay.
@@ -35,6 +77,32 @@ fn says_nothing_of_recovery(judged: &Judged<'_>) -> bool {
     judged.is_event
         || is_silent_infrastructure_window(monitor_type, judged.check)
         || is_unmeasured_network_device_check(monitor_type, judged.check)
+}
+
+/// The criteria that was met, as the monitor has it now.
+fn criteria_of<'a>(judged: &Judged<'a>, met: &'a MetCriteria) -> &'a Map<String, Value> {
+    let known = judged.criteria.get(met.criteria_id.as_str());
+    known.copied().unwrap_or(&met.criteria)
+}
+
+/// How the criteria that was met takes a request when it groups by a field of it, which the
+/// evaluation tells.
+fn take_request(
+    judged: &Judged<'_>,
+    met: &MetCriteria,
+    summary: &mut MonitorEvaluationSummary,
+) -> Option<GroupingDecision> {
+    let criteria = criteria_of(judged, met);
+    let is_grouped = judged.monitor.identity.monitor_type == INCOMING_REQUEST
+        && is_grouping_configured(criteria);
+    let taken = is_grouped.then(|| {
+        let matched_on_silence = criteria_has_silence_filter(criteria);
+        decide_for_matched_criteria(judged.check, criteria, matched_on_silence)
+    })?;
+    if let Some(note) = taken.note {
+        summary.push_event(note.into_event(&met.criteria_id, judged.now));
+    }
+    Some(taken.decision)
 }
 
 impl PgMonitorEvaluator {
@@ -122,7 +190,6 @@ impl PgMonitorEvaluator {
         judged
             .acted_on
             .extend(keeping.map(|series| series.fingerprint.as_str()));
-        let mut record_fingerprints: HashMap<Uuid, String> = HashMap::new();
 
         if sets_status_only {
             let status_met = verdict.status_met.as_ref();
@@ -132,14 +199,7 @@ impl PgMonitorEvaluator {
             evaluation.status_changed_to = status.changed_to;
         } else if verdict.per_series_mode {
             let is_back = self
-                .apply_per_series_verdict(
-                    &judged,
-                    &verdict,
-                    &mut summary,
-                    &mut evaluation,
-                    &mut record_fingerprints,
-                    guard,
-                )
+                .apply_per_series_verdict(&judged, &verdict, &mut summary, &mut evaluation, guard)
                 .await?;
             let behind = verdict.series_behind_status.as_deref();
             let resources = &verdict.resources_of_series;
@@ -154,6 +214,7 @@ impl PgMonitorEvaluator {
                 .first_met
                 .as_ref()
                 .filter(|met| !met.criteria_id.is_empty());
+            let grouping = first_met.and_then(|met| take_request(&judged, met, &mut summary));
 
             // For grouped Incoming Request monitors, resolve any explicitly recovered
             // grouping keys first before opening new records or changing status.
@@ -173,42 +234,49 @@ impl PgMonitorEvaluator {
                     let recovery_cause = first_met
                         .map(|m| m.root_cause.as_str())
                         .unwrap_or("Incoming request reported recovery.");
-                    let inc_rec = self
-                        .records
-                        .resolve_grouped_recoveries_with_log(
-                            RecordKind::Incident,
-                            Resolving {
-                                monitor_id: judged.monitor_id,
-                                project_id: judged.monitor.project_id,
-                                templates: &judged.templates,
-                                criteria_id: first_met.map(|m| m.criteria_id.as_str()),
-                                root_cause: recovery_cause,
-                                series_resolved_explicitly: true,
-                                status_is_decided,
-                            },
-                            &recoveries,
-                            Some(check_to_keep(&judged)),
-                        )
-                        .await?;
-                    let alert_rec = self
-                        .records
-                        .resolve_grouped_recoveries_with_log(
-                            RecordKind::Alert,
-                            Resolving {
-                                monitor_id: judged.monitor_id,
-                                project_id: judged.monitor.project_id,
-                                templates: &judged.templates,
-                                criteria_id: first_met.map(|m| m.criteria_id.as_str()),
-                                root_cause: recovery_cause,
-                                series_resolved_explicitly: true,
-                                status_is_decided,
-                            },
-                            &recoveries,
-                            Some(check_to_keep(&judged)),
-                        )
-                        .await?;
-                    evaluation.incidents_resolved.extend(inc_rec.resolved);
-                    evaluation.alerts_resolved.extend(alert_rec.resolved);
+                    for kind in [RecordKind::Incident, RecordKind::Alert] {
+                        let reported = self
+                            .records
+                            .resolve_grouped_recoveries_with_log(
+                                kind,
+                                Resolving {
+                                    monitor_id: judged.monitor_id,
+                                    project_id: judged.monitor.project_id,
+                                    templates: &judged.templates,
+                                    criteria_id: first_met.map(|m| m.criteria_id.as_str()),
+                                    root_cause: recovery_cause,
+                                    series_resolved_explicitly: true,
+                                    status_is_decided,
+                                },
+                                &recoveries,
+                                Some(check_to_keep(&judged, &summary)),
+                            )
+                            .await?;
+                        let by = |record: &OpenRecord| match record.series_fingerprint {
+                            Some(_) => ResolvedBy::ReportedValue,
+                            None => ResolvedBy::ReportedMonitor,
+                        };
+                        let of = (None, now);
+                        note_resolved(
+                            kind,
+                            &reported.resolved,
+                            by,
+                            of,
+                            &mut summary,
+                            &mut evaluation,
+                        );
+                        summary
+                            .events
+                            .extend(reported.left_open.iter().map(|record| {
+                                let about = RecordEvent {
+                                    kind,
+                                    criteria_id: record.created_criteria_id.as_deref(),
+                                    series: record.series(),
+                                    at: now,
+                                };
+                                about.left_open(&record.named)
+                            }));
+                    }
                     if !status_is_decided {
                         // The last incident on the monitor gives it back to operational.
                         judged.current = self.read_current_status(monitor, monitor_id).await?;
@@ -227,15 +295,13 @@ impl PgMonitorEvaluator {
                         .status_met
                         .as_ref()
                         .filter(|status| !status.criteria_id.is_empty());
-                    self.criteria_met(
-                        &judged,
-                        met,
-                        status_met,
-                        &mut summary,
-                        &mut evaluation,
-                        guard,
-                    )
-                    .await?;
+                    let met = MetByCheck {
+                        criteria: met,
+                        status: status_met,
+                        grouping,
+                    };
+                    self.criteria_met(&judged, met, &mut summary, &mut evaluation, guard)
+                        .await?;
                 }
                 None => {
                     self.no_criteria_met(&judged, &mut summary, &mut evaluation, guard)
@@ -256,15 +322,7 @@ impl PgMonitorEvaluator {
         if let Some(root_cause) = evaluation.root_cause.clone() {
             whole_reason = Some(judged.reasons.whole(root_cause).await);
         }
-        populate_summary_events_with_series(
-            &mut summary,
-            &evaluation,
-            agreement,
-            sets_status_only,
-            &record_fingerprints,
-            now,
-            started,
-        );
+        end_evaluation(&mut summary, judged.monitor, started);
         if monitor.identity.monitor_type == INCOMING_REQUEST && attach_incoming_summary {
             self.attach_incoming_evaluation_summary(monitor_id, &summary)
                 .await;
@@ -306,7 +364,6 @@ impl PgMonitorEvaluator {
         verdict: &StepVerdict,
         summary: &mut MonitorEvaluationSummary,
         evaluation: &mut Evaluation,
-        record_fingerprints: &mut HashMap<Uuid, String>,
         guard: &EvaluationLockGuard,
     ) -> Result<bool, EvaluationError> {
         let met = series_by_criteria(judged, &verdict.series_matches);
@@ -453,13 +510,24 @@ impl PgMonitorEvaluator {
                 &evaluated_set,
                 &breaching_by_criteria_id,
                 explicit_resolved_set.as_ref(),
-                Some(check_to_keep(judged)),
+                Some(check_to_keep(judged, summary)),
             )
         };
         let incidents = resolve(RecordKind::Incident).await?;
         let alerts = resolve(RecordKind::Alert).await?;
-        evaluation.incidents_resolved.extend(incidents.resolved);
-        evaluation.alerts_resolved.extend(alerts.resolved);
+        let is_explicit = explicit_resolved_set.is_some();
+        let by = |record: &OpenRecord| match record.series_fingerprint {
+            Some(_) if is_explicit => ResolvedBy::Log,
+            _ => ResolvedBy::Recovery,
+        };
+        let first_met = evaluation.criteria_met_id.clone();
+        for (kind, resolved) in [
+            (RecordKind::Incident, &incidents.resolved),
+            (RecordKind::Alert, &alerts.resolved),
+        ] {
+            let of = (first_met.as_deref(), judged.now);
+            note_resolved(kind, resolved, by, of, summary, evaluation);
+        }
 
         ensure_lock_held(guard)?;
         let pass = OpeningPass {
@@ -469,15 +537,8 @@ impl PgMonitorEvaluator {
             maintenance: &maintenance,
             guard,
         };
-        self.open_per_series_records(
-            judged,
-            &pass,
-            &met,
-            summary,
-            evaluation,
-            record_fingerprints,
-        )
-        .await?;
+        self.open_per_series_records(judged, &pass, &met, summary, evaluation)
+            .await?;
 
         if let Some(kept_for) = kept_for {
             kept_for.record(summary, false, judged.now);
@@ -485,8 +546,9 @@ impl PgMonitorEvaluator {
             ensure_lock_held(guard)?;
             let cause = default_status_root_causes::NO_CRITERIA_MET;
             let tells_owners = !evaluation.incidents_resolved.is_empty();
+            let because = (cause, StatusChangedBy::Nothing { is_met: false });
             let back = self
-                .move_to_default(judged, cause, tells_owners, summary)
+                .move_to_default(judged, because, tells_owners, summary)
                 .await?;
             evaluation.status_changed_to = back.changed_to;
             return Ok(back.is_back);
@@ -503,20 +565,17 @@ impl PgMonitorEvaluator {
         met: &[SeriesOfCriteria<'_>],
         summary: &mut MonitorEvaluationSummary,
         evaluation: &mut Evaluation,
-        record_fingerprints: &mut HashMap<Uuid, String>,
     ) -> Result<(), EvaluationError> {
         let maintenance = pass.maintenance;
         if maintenance.is_monitor_suppressed() {
             for of_criteria in met {
-                record_monitor_suppressed(summary, of_criteria.criteria, maintenance, judged.now);
+                let criteria = (of_criteria.criteria_id, of_criteria.criteria);
+                tell_of_maintenance(summary, criteria, maintenance, judged.now);
             }
             return Ok(());
         }
 
-        let suppressed = &maintenance.suppressed_series_fingerprints;
         let mut to_open = Vec::new();
-        let mut left_out = Vec::new();
-        let mut kept_by_parents = Vec::new();
         // An incident and an alert of one series may come from two criteria, when one of them
         // opens only the other kind: each kind has claims of its own, and a criteria that opens
         // none of a kind claims nothing of it.
@@ -527,79 +586,32 @@ impl PgMonitorEvaluator {
                 (RecordKind::Incident, &mut incident_claims),
                 (RecordKind::Alert, &mut alert_claims),
             ] {
-                if !of_criteria.opens(kind) {
-                    continue;
+                if of_criteria.opens(kind) {
+                    let now = judged.now;
+                    let of_series = ToOpen::of_series(kind, of_criteria, claims, maintenance, now);
+                    to_open.push(of_series);
                 }
-                let (under_maintenance, series): (Vec<_>, Vec<_>) = claims
-                    .claim(of_criteria)
-                    .into_iter()
-                    .partition(|one| suppressed.contains(&one.fingerprint));
-                left_out.extend(under_maintenance.into_iter().map(|one| (kind, one)));
-                if pass.suppression.is_of_every_series() {
-                    kept_by_parents.push((kind, None));
-                } else {
-                    let waiting = series.iter();
-                    let waiting =
-                        waiting.filter(|one| pass.suppression.speaks_for(Some(&one.labels)));
-                    kept_by_parents
-                        .extend(waiting.map(|one| (kind, Some(one.fingerprint.as_str()))));
-                }
-                to_open.push(ToOpen {
-                    kind,
-                    criteria: of_criteria.criteria,
-                    root_cause: of_criteria.root_cause(),
-                    series: series.into_iter().map(SeriesToOpen::of_match).collect(),
-                });
             }
         }
-        self.open_records(
-            judged,
-            pass,
-            &to_open,
-            summary,
-            evaluation,
-            record_fingerprints,
-        )
-        .await?;
-        for (kind, one) in left_out {
-            record_series_suppressed(summary, kind, &one.fingerprint, judged.now);
-        }
-        for (kind, series) in kept_by_parents {
-            record_kept_by_parents(summary, kind, pass.suppression, series, judged.now);
-        }
-        Ok(())
+        self.open_records(judged, pass, to_open, summary, evaluation)
+            .await
     }
 
     /// Node's path for a check that met a criteria: the status it sets (or
     /// the default one), then the records it resolves, then those it opens.
-    pub(super) async fn criteria_met(
+    async fn criteria_met(
         &self,
         judged: &Judged<'_>,
-        met: &MetCriteria,
-        status_met: Option<&MetCriteria>,
+        MetByCheck {
+            criteria: met,
+            status: status_met,
+            grouping: grouping_decision,
+        }: MetByCheck<'_>,
         summary: &mut MonitorEvaluationSummary,
         evaluation: &mut Evaluation,
         guard: &EvaluationLockGuard,
     ) -> Result<(), EvaluationError> {
-        let criteria = judged
-            .criteria
-            .get(met.criteria_id.as_str())
-            .copied()
-            .unwrap_or(&met.criteria);
-
-        let is_grouped_criteria = judged.monitor.identity.monitor_type == INCOMING_REQUEST
-            && is_grouping_configured(criteria);
-        let grouping_decision = if is_grouped_criteria {
-            let matched_on_silence = criteria_has_silence_filter(criteria);
-            Some(decide_for_matched_criteria(
-                judged.check,
-                criteria,
-                matched_on_silence,
-            ))
-        } else {
-            None
-        };
-
+        let criteria = criteria_of(judged, met);
         let opens = !matches!(grouping_decision, Some(GroupingDecision::NoNew))
             && (truthy(criteria.get("createIncidents")) || truthy(criteria.get("createAlerts")));
 
@@ -657,20 +669,28 @@ impl PgMonitorEvaluator {
                 Some(&met.criteria_id),
                 &met.root_cause,
                 status.is_decided,
+                summary,
             )
         };
         let incidents = resolve(RecordKind::Incident).await?;
         let alerts = resolve(RecordKind::Alert).await?;
-        evaluation.incidents_resolved.extend(incidents.resolved);
-        evaluation.alerts_resolved.extend(alerts.resolved);
+        for (kind, resolved) in [
+            (RecordKind::Incident, &incidents.resolved),
+            (RecordKind::Alert, &alerts.resolved),
+        ] {
+            let of = (Some(met.criteria_id.as_str()), judged.now);
+            let by = |_: &OpenRecord| ResolvedBy::Recovery;
+            note_resolved(kind, resolved, by, of, summary, evaluation);
+        }
 
         if is_recovery {
             if incidents.open.is_empty() && alerts.open.is_empty() {
                 ensure_lock_held(guard)?;
                 let cause = "All grouped incidents resolved. Change to default status.";
                 let tells_owners = !evaluation.incidents_resolved.is_empty();
+                let because = (cause, StatusChangedBy::Nothing { is_met: false });
                 let status = self
-                    .move_to_default(judged, cause, tells_owners, summary)
+                    .move_to_default(judged, because, tells_owners, summary)
                     .await?;
                 evaluation.status_changed_to = status.changed_to;
             }
@@ -679,17 +699,12 @@ impl PgMonitorEvaluator {
 
         ensure_lock_held(guard)?;
         if opens && maintenance.is_monitor_suppressed() {
-            record_monitor_suppressed(summary, criteria, &maintenance, judged.now);
+            let criteria = (met.criteria_id.as_str(), criteria);
+            tell_of_maintenance(summary, criteria, &maintenance, judged.now);
             return Ok(());
         }
-        if suppression.is_suppressed() {
-            for kind in [RecordKind::Incident, RecordKind::Alert] {
-                if truthy(criteria.get(kind.creates_key())) {
-                    record_kept_by_parents(summary, kind, &suppression, None, judged.now);
-                }
-            }
-        } else if let Some(GroupingDecision::PerKeys { left_out, .. }) = &grouping_decision {
-            if opens {
+        if let Some(GroupingDecision::PerKeys { left_out, .. }) = &grouping_decision {
+            if opens && !suppression.is_suppressed() {
                 record_values_left_out(summary, *left_out, judged.now);
             }
         }
@@ -697,19 +712,23 @@ impl PgMonitorEvaluator {
             == monitor_type::INCOMING_EMAIL
             && judged.check.get("onlyCheckForIncomingEmailReceivedAt") != Some(&Value::Bool(true))
             && truthy(criteria.get("openForEveryEmail"));
-
-        if is_open_for_every_email {
-            // Each email opens its own, whatever is open.
-            let pass = OpeningPass {
-                open_incidents: &[],
-                open_alerts: &[],
-                suppression: &suppression,
-                maintenance: &maintenance,
-                guard,
+        let (open_incidents, open_alerts): (&[OpenRecord], &[OpenRecord]) =
+            if is_open_for_every_email {
+                // Each email opens its own, whatever is open.
+                (&[], &[])
+            } else {
+                (&incidents.open, &alerts.open)
             };
-            let email = (criteria, met.root_cause.as_str());
+        let pass = OpeningPass {
+            open_incidents,
+            open_alerts,
+            suppression: &suppression,
+            maintenance: &maintenance,
+            guard,
+        };
+        if is_open_for_every_email {
             return self
-                .open_for_every_email(judged, email, &pass, summary, evaluation)
+                .open_for_every_email(judged, &pass, (met, criteria), summary, evaluation)
                 .await;
         }
 
@@ -722,30 +741,22 @@ impl PgMonitorEvaluator {
                 SeriesToOpen::new(fingerprint, labels, None, root_cause)
             })
             .collect();
-        let to_open = [RecordKind::Incident, RecordKind::Alert].map(|kind| ToOpen {
+        if series.is_empty() {
+            // The note of how the request was taken says why it gives nothing to open.
+            return Ok(());
+        }
+        let kinds = [RecordKind::Incident, RecordKind::Alert].into_iter();
+        let kinds = kinds.filter(|kind| truthy(criteria.get(kind.creates_key())));
+        let to_open = kinds.map(|kind| ToOpen {
             kind,
+            criteria_id: &met.criteria_id,
             criteria,
             root_cause: &met.root_cause,
             series: series.clone(),
+            events: Vec::new(),
         });
-        let pass = OpeningPass {
-            open_incidents: &incidents.open,
-            open_alerts: &alerts.open,
-            suppression: &suppression,
-            maintenance: &maintenance,
-            guard,
-        };
-        // The evaluation's events do not say which value of a request a record is about.
-        let mut series_of_records = HashMap::new();
-        self.open_records(
-            judged,
-            &pass,
-            &to_open,
-            summary,
-            evaluation,
-            &mut series_of_records,
-        )
-        .await
+        self.open_records(judged, &pass, to_open.collect(), summary, evaluation)
+            .await
     }
 
     /// Node's path for a check that met no criteria, with a default status:
@@ -774,12 +785,19 @@ impl PgMonitorEvaluator {
         };
         ensure_lock_held(guard)?;
         let status_is_decided = self.decides_status(judged).await?;
-        let resolve =
-            |kind: RecordKind| self.resolve(judged, kind, None, root_cause, status_is_decided);
+        let so_far = &*summary;
+        let resolve = |kind: RecordKind| {
+            self.resolve(judged, kind, None, root_cause, status_is_decided, so_far)
+        };
         let incidents = resolve(RecordKind::Incident).await?;
         let alerts = resolve(RecordKind::Alert).await?;
-        evaluation.incidents_resolved.extend(incidents.resolved);
-        evaluation.alerts_resolved.extend(alerts.resolved);
+        for (kind, resolved) in [
+            (RecordKind::Incident, &incidents.resolved),
+            (RecordKind::Alert, &alerts.resolved),
+        ] {
+            let by = |_: &OpenRecord| ResolvedBy::Recovery;
+            note_resolved(kind, resolved, by, (None, judged.now), summary, evaluation);
+        }
         if let Some(kept_for) = kept_for {
             kept_for.record(summary, false, judged.now);
             return Ok(());
@@ -797,8 +815,9 @@ impl PgMonitorEvaluator {
             ensure_lock_held(guard)?;
             let cause = default_status_root_causes::NO_CRITERIA_MET;
             let tells_owners = !evaluation.incidents_resolved.is_empty();
+            let because = (cause, StatusChangedBy::Nothing { is_met: false });
             let status = self
-                .move_to_default(judged, cause, tells_owners, summary)
+                .move_to_default(judged, because, tells_owners, summary)
                 .await?;
             evaluation.status_changed_to = status.changed_to;
         }
@@ -812,6 +831,7 @@ impl PgMonitorEvaluator {
         criteria_id: Option<&str>,
         root_cause: &str,
         status_is_decided: bool,
+        summary: &MonitorEvaluationSummary,
     ) -> Result<Resolution, EvaluationError> {
         // isSeriesResolvedExplicitly: an Incoming Request monitor's series
         // resolve when a request says so; no monitor a probe checks resolves
@@ -827,30 +847,34 @@ impl PgMonitorEvaluator {
         };
         let resolution = self
             .records
-            .resolve_open_with_log(kind, resolving, Some(check_to_keep(judged)))
+            .resolve_open_with_log(kind, resolving, Some(check_to_keep(judged, summary)))
             .await?;
         Ok(resolution)
     }
 
-    /// The status a criteria or the monitor's settings name by `status_id`, and whether it is
-    /// an operational one; `None` when `project_id` has no such status.
+    /// The status a criteria or the monitor's settings name by `status_id`; `None` when
+    /// `project_id` has no such status.
     async fn status_of_project(
         &self,
         status_id: &str,
         project_id: Uuid,
-    ) -> Result<Option<(Uuid, bool)>, EvaluationError> {
-        let Ok(status_id) = Uuid::parse_str(status_id) else {
+    ) -> Result<Option<ProjectStatus>, EvaluationError> {
+        let Ok(id) = Uuid::parse_str(status_id) else {
             return Ok(None);
         };
-        let operational: Option<Option<bool>> = sqlx::query_scalar(
-            r#"SELECT "isOperationalState" FROM "MonitorStatus"
+        let status: Option<(Option<bool>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "isOperationalState", "name" FROM "MonitorStatus"
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
-        .bind(status_id)
+        .bind(id)
         .bind(project_id)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(operational.map(|operational| (status_id, operational.unwrap_or(false))))
+        Ok(status.map(|(is_operational, name)| ProjectStatus {
+            id,
+            is_operational: is_operational.unwrap_or(false),
+            name: name.filter(|name| !name.is_empty()),
+        }))
     }
 
     /// Whether a check that no criteria sets the status of decides it all the same: the monitor
@@ -917,7 +941,8 @@ impl PgMonitorEvaluator {
             return Ok(StatusOfCheck::ALREADY_SET);
         }
         let cause = default_status_root_causes::NO_STATUS_CRITERIA_MET;
-        self.move_to_default(judged, cause, false, summary).await
+        let because = (cause, StatusChangedBy::Nothing { is_met: true });
+        self.move_to_default(judged, because, false, summary).await
     }
 
     /// Node's `MonitorStatusTimelineUtil.updateMonitorStatusTimeline`: the
@@ -944,10 +969,7 @@ impl PgMonitorEvaluator {
         let project_id = judged.monitor.project_id;
         let Some(status) = self.status_of_project(&wanted, project_id).await? else {
             let monitor_id = judged.monitor_id;
-            let name = criteria
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let name = criteria_name(criteria).unwrap_or_default();
             tracing::error!(
                 "{monitor_id} - Criteria \"{name}\" changes the monitor status to {wanted}, which does not exist in project {project_id}. Skipping the status change. Please pick a monitor status that exists in this project."
             );
@@ -961,7 +983,9 @@ impl PgMonitorEvaluator {
             Some(self.whole_reason(judged, criteria, root_cause).await)
         };
         let root_cause = whole.as_deref().unwrap_or(root_cause);
-        self.change_status(judged, status, root_cause, StatusMove::Criteria, true)
+        let id = stored_id(criteria.get("id"));
+        let by = StatusChangedBy::Criteria(id.as_deref(), criteria_name(criteria));
+        self.change_status(judged, status, (root_cause, by), true, summary)
             .await
     }
 
@@ -973,7 +997,7 @@ impl PgMonitorEvaluator {
     async fn move_to_default(
         &self,
         judged: &Judged<'_>,
-        root_cause: &str,
+        because: (&str, StatusChangedBy<'_>),
         tells_owners: bool,
         summary: &mut MonitorEvaluationSummary,
     ) -> Result<StatusOfCheck, EvaluationError> {
@@ -1003,9 +1027,8 @@ impl PgMonitorEvaluator {
             );
             return Ok(StatusOfCheck::default());
         };
-        let why = StatusMove::BackToDefault;
         let status = self
-            .change_status(judged, status, root_cause, why, tells_owners)
+            .change_status(judged, status, because, tells_owners, summary)
             .await?;
         Ok(StatusOfCheck {
             is_back: status.is_decided,
@@ -1030,7 +1053,8 @@ impl PgMonitorEvaluator {
             return Ok(StatusOfCheck::default());
         };
         let root_cause = worse.root_cause();
-        self.change_status(judged, status, &root_cause, StatusMove::Criteria, true)
+        let because = (root_cause.as_str(), StatusChangedBy::OtherSteps);
+        self.change_status(judged, status, because, true, summary)
             .await
     }
 
@@ -1046,23 +1070,24 @@ impl PgMonitorEvaluator {
         Ok(same_id(last.as_deref(), status))
     }
 
+    /// Writes the monitor's new status with its root cause, and tells what changed it.
     async fn change_status(
         &self,
         judged: &Judged<'_>,
-        (status, is_operational): (Uuid, bool),
-        root_cause: &str,
-        why: StatusMove,
+        status: ProjectStatus,
+        (root_cause, by): (&str, StatusChangedBy<'_>),
         tells_owners: bool,
+        summary: &mut MonitorEvaluationSummary,
     ) -> Result<StatusOfCheck, EvaluationError> {
         let monitor_id = judged.monitor_id;
-        let kept_check = check_to_keep(judged).copy_for(None, &judged.acted_on);
+        let kept_check = check_to_keep(judged, summary).copy_for(None, &judged.acted_on);
         let written = self
             .status
             .change_status(StatusChange {
                 project_id: judged.monitor.project_id.to_string(),
                 monitor_id: monitor_id.to_string(),
-                monitor_status_id: status.to_string(),
-                is_operational,
+                monitor_status_id: status.id.to_string(),
+                is_operational: status.is_operational,
                 starts_at: judged.now,
                 root_cause: root_cause.to_string(),
                 is_owner_notified: !tells_owners,
@@ -1070,13 +1095,21 @@ impl PgMonitorEvaluator {
             })
             .await?;
         match written {
-            StatusWrite::Written => Ok(StatusOfCheck {
-                changed_to: Some(status.to_string()),
-                ..StatusOfCheck::ALREADY_SET
-            }),
+            StatusWrite::Written => {
+                summary.push_event(status_changed(status.name.as_deref(), by, judged.now));
+                Ok(StatusOfCheck {
+                    changed_to: Some(status.id.to_string()),
+                    ..StatusOfCheck::ALREADY_SET
+                })
+            }
             StatusWrite::AlreadySet => Ok(StatusOfCheck::ALREADY_SET),
             StatusWrite::Locked => {
-                let skipped = why.skipped();
+                let skipped = match by {
+                    StatusChangedBy::Criteria(..) | StatusChangedBy::OtherSteps => {
+                        "this status change"
+                    }
+                    StatusChangedBy::Nothing { .. } => "revert to default status",
+                };
                 tracing::error!(
                     "{monitor_id} - Could not acquire the monitor status timeline lock; skipping {skipped}. It will be retried on the next probe result."
                 );

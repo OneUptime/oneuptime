@@ -281,6 +281,12 @@ pub(super) async fn judge_step_grouped_check(
     if check == GroupedCheck::Metric {
         hold_silent_series(input, &mut criteria).await?;
     }
+    if items.is_empty() {
+        let without_group = |judged: &&mut CriteriaOverSeries<'_>| judged.is_active;
+        for judged in criteria.iter_mut().filter(without_group) {
+            judged.result = Some(no_group_result(input, judged.criteria));
+        }
+    }
     let judged_on = |criteria: &Map<String, Value>| {
         check
             .judges_series(criteria)
@@ -291,6 +297,27 @@ pub(super) async fn judge_step_grouped_check(
     out.summary.events.extend(said);
     write_down_series(input, out, criteria, Some(rows), &judged_on, left_out);
     Ok(true)
+}
+
+/// What the monitor's log says of a criteria of a grouped search that found no group.
+fn no_group_result(
+    input: &PerSeriesStepInput<'_>,
+    criteria: &Map<String, Value>,
+) -> MonitorEvaluationCriteriaResult {
+    let filters = filters_of(criteria).map(|filter| MonitorEvaluationFilterResult {
+        check_on: text_of(filter, "checkOn").to_string(),
+        filter_type: text_of(filter, "filterType").to_string(),
+        value: filter.get("value").cloned(),
+        met: false,
+        message: String::new(),
+        message_sentence: None,
+    });
+    let mut result = MonitorEvaluationCriteriaResult {
+        filters: filters.collect(),
+        ..not_met_result(criteria, not_enough_met(criteria))
+    };
+    explain(input.ctx, input.response, criteria, &mut result);
+    result
 }
 
 /// What the Series card shows of each series of a metric query: the query or formula the first
@@ -367,7 +394,8 @@ async fn judge_series(
             stored_criteria: judged.criteria,
             fingerprint: &series.fingerprint,
         };
-        let on_series = judge_criteria_with_recovery(input, &judged_series).await?;
+        let mut on_series = judge_criteria_with_recovery(input, &judged_series).await?;
+        judged.explain(input.ctx, response, &PartName::Whole, &mut on_series);
         if on_series.has_recovered {
             judged.recovered.push(series.fingerprint.clone());
         }

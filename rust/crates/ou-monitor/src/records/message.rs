@@ -64,29 +64,32 @@ impl MonitorRecords {
     }
 
     /// Takes out of `records`, all of them `kind`s, those that the message has opened when it was
-    /// judged before, and those of them that wait to be written: the ids of the first. A record
+    /// judged before, and those of them that wait to be written: it returns the first. A record
     /// that somebody has resolved or deleted since then is not opened again either.
     pub(crate) async fn take_out_opened(
         &self,
         kind: RecordKind,
         monitor_id: Uuid,
         records: &mut Vec<RecordToOpen<'_>>,
-    ) -> Result<Vec<Uuid>, RecordsError> {
+    ) -> Result<Vec<NamedRecord>, RecordsError> {
         if self.message.is_none() || records.is_empty() {
             return Ok(Vec::new());
         }
         let ids: Vec<Uuid> = records.iter().map(RecordToOpen::id).collect();
-        let opened: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            r#"SELECT "_id" FROM "{}" WHERE "_id" = ANY($1)"#,
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT {} FROM "{}" r WHERE r."_id" = ANY($1)"#,
+            kind.name_columns(),
             kind.table()
         )))
         .bind(&ids)
         .fetch_all(&self.pool)
         .await?;
+        let opened: Result<Vec<_>, _> = rows.iter().map(NamedRecord::of_row).collect();
+        let opened = opened?;
         let waiting = self.waiting_records(monitor_id).await?;
         records.retain(|record| {
             let id = record.id();
-            !opened.contains(&id) && waiting.iter().all(|one| one.record.id != id)
+            opened.iter().all(|one| one.id != id) && waiting.iter().all(|one| one.record.id != id)
         });
         Ok(opened)
     }

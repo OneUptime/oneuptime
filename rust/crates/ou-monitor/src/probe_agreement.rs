@@ -15,13 +15,14 @@
 use crate::criteria::{
     date_at, judge_step_async_read_only, stored_id, AsyncJudgeContext, JudgedMonitor, StepVerdict,
 };
-use crate::evaluation_summary::MonitorEvaluationEvent;
+use crate::evaluation_summary::{MonitorEvaluationEvent, MonitorEvaluationEventType};
 use crate::json::truthy;
 use crate::schedule::resolve_next_ping_at;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fred::prelude::{Client, ClientLike, Expiration, KeysInterface};
 use ou_cache::CacheBackend;
+use ou_monitor_text::evaluation_sentence::EvaluationSentence;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -503,37 +504,32 @@ pub(crate) fn left_out_event(
     left_out: &[AssignedProbeRow],
     now: DateTime<Utc>,
 ) -> Option<MonitorEvaluationEvent> {
-    let (title, takes, has, again) = match left_out.len() {
+    let (title, message) = match left_out.len() {
         0 => return None,
         1 => (
             "Probe left out",
-            "takes",
-            "it has",
-            "It takes part again with its next result.",
+            "\"{{probes}}\" takes no part in what this monitor's probes agree on: it has not been \
+             able to check it for {{minutes}} minutes or longer. It takes part again with its next \
+             result.",
         ),
         _ => (
             "Probes left out",
-            "take",
-            "they have",
-            "They take part again with their next result.",
+            "\"{{probes}}\" take no part in what this monitor's probes agree on: they have not been \
+             able to check it for {{minutes}} minutes or longer. They take part again with their \
+             next result.",
         ),
     };
     let names = left_out.iter().map(|probe| probe.probe_name.as_str());
     let names = names.collect::<Vec<_>>().join("\", \"");
-    Some(MonitorEvaluationEvent {
-        event_type: "probe-agreement".to_string(),
-        title: title.to_string(),
-        message: Some(format!(
-            "\"{names}\" {takes} no part in what this monitor's probes agree on: {has} not been \
-             able to check it for {LEFT_OUT_AFTER_MINUTES} minutes or longer. {again}"
-        )),
-        at: Some(now),
-        related_status_id: None,
-        related_incident_id: None,
-        related_alert_id: None,
-        series_fingerprint: None,
-        not_evaluated_reason: None,
-    })
+    let message = EvaluationSentence::new(message)
+        .with("probes", names)
+        .with("minutes", LEFT_OUT_AFTER_MINUTES.to_string());
+    Some(MonitorEvaluationEvent::new(
+        MonitorEvaluationEventType::ProbeAgreement,
+        EvaluationSentence::new(title),
+        message,
+        now,
+    ))
 }
 
 /// Reads all `"MonitorProbe"` rows for `monitor_id` joined with `"Probe"`, the probe added last
@@ -596,6 +592,29 @@ pub struct ProbeAgreementResult {
     pub agreed_probe_names: Vec<String>,
     /// Independent status agreement when the first-met criteria does not set status.
     pub status_agreement: VerdictAgreement,
+}
+
+impl ProbeAgreementResult {
+    /// What there is to say of the agreement when no more than one probe is active: its check
+    /// counts as it is.
+    pub(crate) fn of_one_probe(active_probes: usize) -> Self {
+        Self {
+            has_agreement: true,
+            agreement_count: active_probes,
+            required_count: active_probes,
+            total_active_probes: active_probes,
+            agreed_criteria_id: None,
+            agreed_root_cause: None,
+            agreed_probe_names: Vec::new(),
+            status_agreement: VerdictAgreement {
+                has_agreement: true,
+                agreement_count: active_probes,
+                agreed_criteria_id: None,
+                agreed_root_cause: None,
+                agreed_probe_names: Vec::new(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

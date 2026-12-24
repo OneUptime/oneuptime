@@ -10,9 +10,6 @@ use crate::metric_eval::MetricForecast;
 use crate::metric_formula::formula_variables;
 use std::collections::HashMap;
 
-/// From when on the reason of an incident says how late the data arrives.
-const NOTABLE_LAG_MS: f64 = 120_000.0;
-
 /// The metrics a check read, or one series of them.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ReadMetrics<'a> {

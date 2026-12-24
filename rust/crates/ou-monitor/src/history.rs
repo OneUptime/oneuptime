@@ -319,11 +319,13 @@ pub trait MonitorSeriesReader: Send + Sync + fmt::Debug {
         condition: &CheckCondition,
     ) -> Result<CheckSummary, String> {
         let checks = self.read_checks(query).await?;
-        Ok(CheckSummary::of_checks(
+        let mut summary = CheckSummary::of_checks(
             checks
                 .iter()
                 .map(|check| (check.time, condition.is_met(check.value))),
-        ))
+        );
+        summary.read(checks.iter().map(|check| check.value), condition);
+        Ok(summary)
     }
 
     /// The newest check `query` asks for that was made before its end.
@@ -823,7 +825,7 @@ fn window_of(row: &Value) -> Option<WindowAggregate> {
 
 /// Those of [`summary_columns`] that are read.
 const SUMMARY_COLUMNS: &str =
-    "checkCount, matchCount, changeCount, firstMs, lastMs, lastState, widestGapMs";
+    "checkCount, matchCount, lowest, highest, changeCount, firstMs, lastMs, lastState, widestGapMs";
 
 /// The columns that say how many checks met a condition, and when they were made.
 fn summary_columns(condition: &CheckCondition) -> String {
@@ -831,6 +833,8 @@ fn summary_columns(condition: &CheckCondition) -> String {
     format!(
         "count() AS checkCount, \
          countIf({is_met}) AS matchCount, \
+         minIf(assumeNotNull(value), {is_met}) AS lowest, \
+         maxIf(assumeNotNull(value), {is_met}) AS highest, \
          toUnixTimestamp64Milli(min(time)) AS firstMs, \
          toUnixTimestamp64Milli(max(time)) AS lastMs, \
          arraySort(groupArray((toUnixTimestamp64Nano(time), toUInt8({is_met})))) AS checks, \
@@ -849,14 +853,18 @@ fn summary_of(row: &Value) -> Option<CheckSummary> {
     let count = |name: &str| json_u64(row.get(name)).unwrap_or_default();
     let time = |name: &str| json_i64(row.get(name)).and_then(DateTime::from_timestamp_millis);
     let check_count = Some(count("checkCount")).filter(|count| *count > 0)?;
+    let match_count = count("matchCount");
+    let matched = |name: &str| json_f64(row.get(name)).filter(|_| match_count > 0);
     Some(CheckSummary {
         check_count,
-        match_count: count("matchCount"),
+        match_count,
         change_count: count("changeCount"),
         first_at: time("firstMs"),
         last_at: time("lastMs"),
         last_matched: count("lastState") == 1,
         widest_gap_ms: json_i64(row.get("widestGapMs")).unwrap_or_default(),
+        lowest: matched("lowest"),
+        highest: matched("highest"),
     })
 }
 

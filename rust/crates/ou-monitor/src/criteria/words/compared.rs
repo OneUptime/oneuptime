@@ -1,8 +1,10 @@
 //! What a filter found that is met (`CompareCriteria.getCompareSentence`): "The average of cpu.usage
 //! was 96.00%, above the 90.00% threshold."
 
+use super::quoted::quoted;
 use crate::criteria::filter_type;
-use crate::criteria_types::{option_number, percentile_of, DEFAULT_PERCENTILE};
+use crate::criteria::is_judged_over_time;
+use crate::criteria_types::{extra_filter_type, option_number, percentile_of, DEFAULT_PERCENTILE};
 use crate::history::OverTimeType;
 use crate::metric_value::{metric_value_text, plain_number};
 use ou_monitor_text::evaluation_sentence::{EvaluationSentence, SentenceValue};
@@ -67,6 +69,37 @@ impl Readings {
     }
 }
 
+/// What a filter checks, as a sentence names it: with the disk it is judged on and the window it
+/// is judged over.
+pub(crate) fn label_of(filter: &Map<String, Value>, disk_path: Option<&str>) -> SentenceValue {
+    let check_on = filter.get("checkOn").and_then(Value::as_str);
+    let check = SentenceValue::term(check_on.unwrap_or_default());
+    let label = match disk_path {
+        Some(disk_path) => on_disk(check, disk_path),
+        None => check,
+    };
+    let options = filter.get("evaluateOverTimeOptions");
+    let minutes = option_number(options.and_then(|options| options.get("timeValueInMinutes")));
+    match minutes.filter(|minutes| *minutes != 0.0 && is_judged_over_time(filter)) {
+        Some(minutes) => EvaluationSentence::counted(
+            "{{label}} over the last {{count}} minute",
+            "{{label}} over the last {{count}} minutes",
+            minutes,
+        )
+        .with("label", label)
+        .into(),
+        None => label,
+    }
+}
+
+/// What is checked of one disk: "Disk Usage (in %) on disk /data".
+pub(crate) fn on_disk(label: SentenceValue, disk_path: &str) -> SentenceValue {
+    EvaluationSentence::new("{{label}} on disk {{diskPath}}")
+        .with("label", label)
+        .with("diskPath", disk_path)
+        .into()
+}
+
 /// The percentile a filter names, or the 95th.
 pub(crate) fn percentile_of_filter(filter: &Map<String, Value>) -> f64 {
     let options = filter.get("evaluateOverTimeOptions");
@@ -109,6 +142,11 @@ pub(crate) fn number_found(
     value: f64,
     condition: Condition<'_>,
 ) -> Option<EvaluationSentence> {
+    if !value.is_finite() {
+        let threshold = style.write(condition.threshold);
+        let value = style.write(value).into();
+        return which(subject, value, condition.filter_type, &threshold);
+    }
     let observation = EvaluationSentence::new("{{subject}} was {{value}}")
         .with("subject", subject)
         .with("value", style.write(value));
@@ -204,4 +242,101 @@ fn beside_threshold(
             .with("observation", observation)
             .with("comparison", comparison),
     )
+}
+
+/// "SQL Query Scalar Value is late, which contains late.": what was read, and what of it met the
+/// filter.
+fn which(
+    subject: SentenceValue,
+    value: SentenceValue,
+    filter_type: &str,
+    threshold: &str,
+) -> Option<EvaluationSentence> {
+    let template = match filter_type {
+        filter_type::GREATER_THAN => {
+            "{{subject}} is {{values}}, which is greater than {{threshold}}."
+        }
+        filter_type::GREATER_THAN_OR_EQUAL_TO => {
+            "{{subject}} is {{values}}, which is greater than or equal to {{threshold}}."
+        }
+        filter_type::LESS_THAN => "{{subject}} is {{values}}, which is less than {{threshold}}.",
+        filter_type::LESS_THAN_OR_EQUAL_TO => {
+            "{{subject}} is {{values}}, which is less than or equal to {{threshold}}."
+        }
+        filter_type::EQUAL_TO => "{{subject}} is {{values}}, which is equal to {{threshold}}.",
+        filter_type::NOT_EQUAL_TO => {
+            "{{subject}} is {{values}}, which is not equal to {{threshold}}."
+        }
+        filter_type::CONTAINS => "{{subject}} is {{values}}, which contains {{threshold}}.",
+        filter_type::NOT_CONTAINS => {
+            "{{subject}} is {{values}}, which does not contain {{threshold}}."
+        }
+        extra_filter_type::STARTS_WITH => {
+            "{{subject}} is {{values}}, which starts with {{threshold}}."
+        }
+        extra_filter_type::ENDS_WITH => "{{subject}} is {{values}}, which ends with {{threshold}}.",
+        _ => return None,
+    };
+    Some(
+        EvaluationSentence::new(template)
+            .with("subject", subject)
+            .with("values", value)
+            .with("threshold", threshold),
+    )
+}
+
+/// A text that is what the filter asks for beside `expected`, which the filter's owner wrote.
+pub(crate) fn text_found(
+    check_on: &str,
+    actual: &str,
+    filter_type: &str,
+    expected: &str,
+) -> Option<EvaluationSentence> {
+    let template = match filter_type {
+        filter_type::EQUAL_TO => "{{check}} is equal to {{threshold}}.",
+        filter_type::NOT_EQUAL_TO => "{{check}} is not equal to {{threshold}}.",
+        _ => {
+            let actual = quoted(&Value::String(actual.to_string()));
+            let subject = SentenceValue::term(check_on);
+            return which(subject, actual.into(), filter_type, expected);
+        }
+    };
+    Some(
+        EvaluationSentence::new(template)
+            .with("check", SentenceValue::term(check_on))
+            .with("threshold", expected),
+    )
+}
+
+/// `value` is what a filter for True or False found; with a window, on every check of it or on
+/// any.
+pub(crate) fn boolean_found(
+    label: SentenceValue,
+    window: Option<OverTimeType>,
+    value: bool,
+) -> EvaluationSentence {
+    let subject = match window {
+        Some(OverTimeType::AnyValue) => EvaluationSentence::new("Any value of {{label}}")
+            .with("label", label)
+            .into(),
+        Some(OverTimeType::AllValues) => EvaluationSentence::new("All values of {{label}}")
+            .with("label", label)
+            .into(),
+        _ => label,
+    };
+    let stated = if value { "true" } else { "false" };
+    EvaluationSentence::new("{{subject}} is {{value}}.")
+        .with("subject", subject)
+        .with("value", SentenceValue::term(stated))
+}
+
+/// Is Empty and Is Not Empty: `value` is what is there, if anything is.
+pub(crate) fn presence_found(check_on: &str, value: Option<&Value>) -> EvaluationSentence {
+    let check = SentenceValue::term(check_on);
+    match value {
+        None => EvaluationSentence::new("{{check}} is empty.").with("check", check),
+        Some(value) => EvaluationSentence::new("{{check}} is not empty. Value: {{value}}")
+            .with("check", check)
+            .with("value", quoted(value)),
+    }
 }

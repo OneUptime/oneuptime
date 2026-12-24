@@ -2076,7 +2076,8 @@ async fn live_pg_ch_evaluator_incoming_jobs_email_sweep_traps_syslog_and_probe_s
             &whole_recov,
         )
         .await?;
-    assert_eq!(grp_res.resolved, vec![whole_inc_id]);
+    let resolved: Vec<Uuid> = grp_res.resolved.iter().map(|one| one.named.id).collect();
+    assert_eq!(resolved, [whole_inc_id]);
 
     // --- 6. SNMP trap routing disambiguation (multiple devices same IP -> engineId, signedBy.deviceIds, non-conflicting engineId) ---
     let dev_a = Uuid::new_v4();
