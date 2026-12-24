@@ -327,7 +327,8 @@ struct CriteriaOverSeries<'a> {
     /// `false` outside the criteria's active hours: it is only said to have been left out.
     is_active: bool,
     /// What the monitor's log says of the criteria: what it made of the first series that met
-    /// it, or, when none did, of the first one it could not be judged on, or of the first.
+    /// it, or, when none did, of the first one it could not be judged on, of the first one that
+    /// it says why it is not met by, or of the first.
     result: Option<MonitorEvaluationCriteriaResult>,
     hits: Vec<SeriesHit>,
     /// The series it was in effect for until they met its recovery condition on this check.
@@ -373,11 +374,21 @@ impl CriteriaOverSeries<'_> {
     /// Takes down what the criteria made of one more series: `hit` when the series met it.
     fn add(&mut self, judged: JudgedCriteria, hit: Option<SeriesHit>) {
         let says_more = hit.is_some() || (judged.is_undecided && !self.is_undecided);
+        let says_more = says_more || self.is_first_reason(&judged.result);
         if self.result.is_none() || (says_more && self.hits.is_empty()) {
             self.result = Some(judged.result);
         }
         self.hits.extend(hit);
         self.is_undecided |= judged.is_undecided;
+    }
+
+    /// Whether `result` is the first that tells why a condition is not met.
+    fn is_first_reason(&self, result: &MonitorEvaluationCriteriaResult) -> bool {
+        let tells = |result: &MonitorEvaluationCriteriaResult| {
+            let mut filters = result.filters.iter();
+            filters.any(|filter| !filter.met && !filter.message.is_empty())
+        };
+        !self.is_undecided && tells(result) && !self.result.as_ref().is_some_and(tells)
     }
 
     /// Whether a series met it, or the check did that has none.
