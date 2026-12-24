@@ -726,10 +726,17 @@ async fn send_server_test_push(
     };
     let mut vapid_keys = None;
     if devices.iter().any(is_browser) {
-        vapid_keys = store.load_or_create_vapid_keys().await?;
+        let mut why = SERVER_TEST_PUSH_NO_VAPID_KEYS.to_owned();
+        vapid_keys = match store.load_or_create_vapid_keys().await {
+            Err(DbError::BadData(what)) => {
+                why = format!("Your browsers cannot get a push from this server: {what}");
+                None
+            }
+            keys => keys?,
+        };
         devices.retain(|device| vapid_keys.is_some() || !is_browser(device));
         if devices.is_empty() {
-            return Ok(answer.not_set_up(SERVER_TEST_PUSH_NO_VAPID_KEYS));
+            return Ok(answer.not_set_up(&why));
         }
     }
 
@@ -744,6 +751,9 @@ async fn send_server_test_push(
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_VAPID_SUBJECT.to_owned());
+    // As for a page: only to the push services of the browsers, unless private addresses may be
+    // reached.
+    let only_push_services = !state.webhook_ssrf_policy.allow_private_networks;
     let (expo_client, vapid_keys) = (&expo_client, vapid_keys.as_ref());
     let vapid_subject = vapid_subject.as_str();
     let sends = devices.iter().map(|device| async move {
@@ -769,7 +779,7 @@ async fn send_server_test_push(
             expo_client,
             vapid_keys,
             vapid_subject,
-            true,
+            only_push_services,
             &state.webhook_ssrf_policy,
         )
         .await;
