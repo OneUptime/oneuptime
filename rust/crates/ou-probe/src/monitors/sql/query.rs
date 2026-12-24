@@ -6,8 +6,8 @@ use crate::monitors::check_budget::cap_attempt_timeout;
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::sql::validator::rejection_reason;
 use crate::monitors::sql::{
-    is_timeout_message, js_number, js_template_string, js_truthy, mssql, mysql, postgres, DbError,
-    JsRow, SqlConnectionConfig, SqlDatabaseType, DEFAULT_STATEMENT_TIMEOUT_MS,
+    js_number, js_template_string, js_truthy, mssql, mysql, postgres, DbError, JsRow,
+    SqlConnectionConfig, SqlDatabaseType, DEFAULT_STATEMENT_TIMEOUT_MS,
 };
 use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
 use crate::unreadable;
@@ -126,8 +126,10 @@ pub(crate) async fn execute_sql_query(
                     attempts,
                 ));
             }
-            Err(error) => config.connection.sanitize(&error),
+            Err(error) => error,
         };
+        let is_timeout = error.is_timeout();
+        let error = config.connection.sanitize(&error);
         attempt.is_online = false;
         attempt.failure_cause = Some(error.clone());
         attempts.push(attempt);
@@ -153,7 +155,7 @@ pub(crate) async fn execute_sql_query(
             scalar_value: None,
             first_row: None,
             is_rows_capped: None,
-            is_timeout: Some(is_timeout_message(&error)),
+            is_timeout: Some(is_timeout),
             query_error: Some(error),
             probe_attempts: Some(attempts),
             total_attempts,
@@ -484,6 +486,19 @@ mod tests {
                 "Windows Integrated Authentication is only supported for Microsoft SQL Server."
             ))
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_query_of_a_table_named_after_timeouts_has_not_timed_out() -> TestResult {
+        let missing = "relation \"timeouts\" does not exist";
+        let answer = Answer::Error("42P01".to_string(), missing.to_string());
+        let server = fakes::postgres(script(vec![("DECLARE", answer)])).await?;
+        let config = config("PostgreSQL", server.addr, "select * from timeouts");
+        let res = execute_sql_query(&config, 0, &online(), "m").await;
+        let res = res.ok_or("no result")?;
+        assert_eq!(res.failure_cause, missing);
+        assert_eq!(res.is_timeout, Some(false));
         Ok(())
     }
 
