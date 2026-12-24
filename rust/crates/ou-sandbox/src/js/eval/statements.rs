@@ -809,12 +809,13 @@ impl Evaluator {
             .as_ref()
             .map(|c| self.make_function(c, &env, super_class.clone()));
 
-        let mut methods = HashMap::new();
-        let mut getters = HashMap::new();
-        let mut setters = HashMap::new();
+        let mut methods = Named::default();
+        let mut getters = Named::default();
+        let mut setters = Named::default();
         let static_obj = SharedCell::new_object(JsObjectData::new());
         let name = def.name.clone().unwrap_or_default();
-        let mut charged = Charged::new(size_of::<JsClass>().saturating_add(name.len()));
+        let mut charged = Charged::new(heap::block_of::<JsClass>());
+        charged.add(heap::allocated(name.capacity()));
 
         for member in &def.members {
             let member_key = if let Some(key_expr) = &member.computed_key {
@@ -837,16 +838,15 @@ impl Evaluator {
                 let accessor = AccessorPair { getter, setter };
                 static_obj.lock().define_accessor(member_key, accessor);
             } else {
-                charged.add(OBJECT_ENTRY_BYTES.saturating_add(member_key.len()));
                 match member.kind {
                     MemberKind::Method => {
-                        methods.insert(member_key, func);
+                        methods.insert(&member_key, func);
                     }
                     MemberKind::Getter => {
-                        getters.insert(member_key, func);
+                        getters.insert(&member_key, func);
                     }
                     MemberKind::Setter => {
-                        setters.insert(member_key, func);
+                        setters.insert(&member_key, func);
                     }
                 }
             }
@@ -871,7 +871,10 @@ impl Evaluator {
                 instance_fields.push(Arc::clone(field));
             }
         }
-        charged.add(size_of_val(instance_fields.as_slice()));
+        charged.add(heap::allocated(size_of_val(instance_fields.as_slice())));
+        for named in [&methods, &getters, &setters] {
+            charged.add(named.bytes());
+        }
 
         let class = Arc::new(JsClass {
             name,

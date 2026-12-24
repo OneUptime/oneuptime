@@ -7,8 +7,8 @@ pub(super) use crate::js::ast::{ClassField, FunctionCode};
 pub(super) use crate::js::clock;
 pub(super) use crate::js::date;
 pub(super) use crate::js::heap::{
-    self, ArrayBufferCell, Charged, JsArrayData, JsObjectData, MapCell, ObjectProto, SetCell,
-    Shared, SharedCell, Tracked, BINDING_BYTES, OBJECT_ENTRY_BYTES,
+    self, allocated, ArrayBufferCell, Charged, Counted, JsArrayData, JsObjectData, MapCell,
+    ObjectProto, SetCell, Shared, SharedCell, Tracked,
 };
 pub(super) use crate::js::json;
 pub(super) use crate::js::regexp::JsRegExp;
@@ -16,16 +16,18 @@ pub(super) use crate::js::source::SourceText;
 pub(super) use ou_config::js_json::{JsObject as JsonObject, JsValue as Json};
 pub(super) use parking_lot::Mutex;
 pub(super) use std::cell::RefCell;
-pub(super) use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+pub(super) use std::collections::{HashSet, VecDeque};
 pub(super) use std::mem::size_of;
 pub(super) use std::sync::{Arc, OnceLock, Weak};
 
 mod coroutines;
 mod js_value;
+mod named;
 mod table;
 
 pub use coroutines::*;
 pub use js_value::*;
+pub use named::*;
 pub use table::*;
 
 /// Internal prefix used to store Symbol-keyed properties inside `JsObjectData`
@@ -89,14 +91,14 @@ pub const WELL_KNOWN_SYMBOLS: [&str; 13] = [
 /// symbol, so each one is kept as long as the run lasts.
 struct Symbols {
     by_id: Vec<Arc<JsSymbol>>,
-    by_key: HashMap<String, Arc<JsSymbol>>,
+    by_key: Named<Arc<JsSymbol>>,
 }
 
 impl Default for Symbols {
     fn default() -> Self {
         let mut symbols = Self {
             by_id: Vec::new(),
-            by_key: HashMap::new(),
+            by_key: Named::default(),
         };
         for name in WELL_KNOWN_SYMBOLS {
             symbols.add(Some(format!("Symbol.{name}")), None);
@@ -125,7 +127,7 @@ thread_local! {
 impl JsSymbol {
     /// Creates a fresh unique symbol with optional description.
     pub fn new(description: Option<String>) -> Arc<Self> {
-        Self::charge(description.as_deref());
+        Self::charge(&[description.as_deref()]);
         SYMBOLS.with(|symbols| symbols.borrow_mut().add(description, None))
     }
 
@@ -136,17 +138,23 @@ impl JsSymbol {
             if let Some(known) = symbols.by_key.get(key) {
                 return Arc::clone(known);
             }
-            Self::charge(Some(key));
+            Self::charge(&[Some(key), Some(key)]);
             let symbol = symbols.add(Some(key.to_string()), Some(key.to_string()));
-            symbols.by_key.insert(key.to_string(), Arc::clone(&symbol));
+            let before = symbols.by_key.bytes();
+            symbols.by_key.insert(key, Arc::clone(&symbol));
+            heap::charge(symbols.by_key.bytes().saturating_sub(before));
             symbol
         })
     }
 
     /// Charges what the run keeps of a symbol.
-    fn charge(description: Option<&str>) {
-        let text = description.map_or(0, str::len).saturating_mul(2);
-        heap::charge(size_of::<Self>().saturating_mul(2).saturating_add(text));
+    fn charge(texts: &[Option<&str>]) {
+        let place = 2 * size_of::<Arc<Self>>();
+        let texts = texts
+            .iter()
+            .flatten()
+            .map(|text| heap::allocated(text.len()));
+        heap::charge(texts.fold(heap::block_of::<Self>() + place, usize::saturating_add));
     }
 
     /// Returns a well-known symbol (`Symbol.iterator`, `Symbol.toStringTag`, etc.),
@@ -274,12 +282,12 @@ impl TypedArrayKind {
             Self::BigInt64 => {
                 let mut arr = [0u8; 8];
                 arr.copy_from_slice(slice);
-                JsValue::BigInt(Arc::new(i128::from(i64::from_le_bytes(arr))))
+                JsValue::bigint(i128::from(i64::from_le_bytes(arr)))
             }
             Self::BigUint64 => {
                 let mut arr = [0u8; 8];
                 arr.copy_from_slice(slice);
-                JsValue::BigInt(Arc::new(i128::from(u64::from_le_bytes(arr))))
+                JsValue::bigint(i128::from(u64::from_le_bytes(arr)))
             }
         }
     }
@@ -320,14 +328,14 @@ impl TypedArrayKind {
             Self::Float64 => slice.copy_from_slice(&n.to_le_bytes()),
             Self::BigInt64 => {
                 let bi = match value {
-                    JsValue::BigInt(b) => **b as i64,
+                    JsValue::BigInt(b) => ***b as i64,
                     _ => int_val,
                 };
                 slice.copy_from_slice(&bi.to_le_bytes());
             }
             Self::BigUint64 => {
                 let bi = match value {
-                    JsValue::BigInt(b) => **b as u64,
+                    JsValue::BigInt(b) => ***b as u64,
                     _ => int_val as u64,
                 };
                 slice.copy_from_slice(&bi.to_le_bytes());
@@ -386,7 +394,7 @@ impl ProxyData {
             target,
             handler,
             levels,
-            _charged: Charged::new(size_of::<Self>()),
+            _charged: Charged::new(heap::block_of::<Self>()),
         }))
     }
 }
@@ -423,22 +431,24 @@ impl IntlObject {
     }
 }
 
-/// Bytes a Uint8Array's byte costs as an entry of the JSON object written
-/// for it: the entry, and its key of up to eight digits.
-const BYTE_ENTRY_BYTES: usize = OBJECT_ENTRY_BYTES + 8;
+/// The value of a name in a scope.
+#[derive(Debug, Clone)]
+pub struct Binding {
+    value: JsValue,
+    /// Declared with `const`: reassignment throws `TypeError`.
+    is_const: bool,
+}
 
 /// Shared mutable lexical environment frame used by closures and scopes.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct EnvFrame {
     /// Bindings declared in this lexical scope.
-    pub vars: BTreeMap<String, JsValue>,
-    /// Names declared with `const` in this frame (reassignment throws `TypeError`).
-    pub const_vars: HashSet<String>,
+    pub vars: Named<Binding>,
     /// Optional enclosing scope.
     pub parent: Option<Arc<Mutex<EnvFrame>>>,
     /// `true` for the top-level script scope and function body scopes (`var` target).
     pub is_function_scope: bool,
-    /// Bytes charged for the bindings themselves (their values' payloads are
+    /// Bytes charged for the frame and its bindings (their values' payloads are
     /// tracked by the values).
     charged: usize,
 }
@@ -446,44 +456,55 @@ pub struct EnvFrame {
 impl Drop for EnvFrame {
     fn drop(&mut self) {
         heap::release(self.charged);
-        if self.vars.values().any(JsValue::may_hold_a_cell) {
-            heap::let_go(heap::Held::Named(std::mem::take(&mut self.vars)));
-        }
+        self.let_go_of_bindings();
+    }
+}
+
+impl Default for EnvFrame {
+    fn default() -> Self {
+        Self::new(None, false)
     }
 }
 
 impl EnvFrame {
+    /// Bytes a frame takes without a binding.
+    const BYTES: usize = heap::block_of::<Mutex<Self>>() + heap::NOTED_BYTES;
+
+    fn new(parent: Option<Arc<Mutex<Self>>>, is_function_scope: bool) -> Self {
+        heap::charge(Self::BYTES);
+        Self {
+            vars: Named::default(),
+            parent,
+            is_function_scope,
+            charged: Self::BYTES,
+        }
+    }
+
     /// Creates a top-level root function scope frame.
     pub fn root() -> Arc<Mutex<Self>> {
-        Arc::new(Mutex::new(Self {
-            vars: BTreeMap::new(),
-            const_vars: HashSet::new(),
-            parent: None,
-            is_function_scope: true,
-            charged: 0,
-        }))
+        Arc::new(Mutex::new(Self::new(None, true)))
     }
 
     /// Creates a block-scoped child frame pointing to `parent`.
     pub fn child(parent: Arc<Mutex<Self>>) -> Arc<Mutex<Self>> {
-        Arc::new(Mutex::new(Self {
-            vars: BTreeMap::new(),
-            const_vars: HashSet::new(),
-            parent: Some(parent),
-            is_function_scope: false,
-            charged: 0,
-        }))
+        Arc::new(Mutex::new(Self::new(Some(parent), false)))
     }
 
     /// Creates a function-scoped child frame pointing to `parent`.
     pub fn function_child(parent: Arc<Mutex<Self>>) -> Arc<Mutex<Self>> {
-        Arc::new(Mutex::new(Self {
-            vars: BTreeMap::new(),
-            const_vars: HashSet::new(),
-            parent: Some(parent),
-            is_function_scope: true,
-            charged: 0,
-        }))
+        Arc::new(Mutex::new(Self::new(Some(parent), true)))
+    }
+
+    /// Lets go of the values of its bindings.
+    pub fn let_go_of_bindings(&mut self) {
+        let bindings = std::mem::take(&mut self.vars);
+        if bindings
+            .values()
+            .any(|binding| binding.value.may_hold_a_cell())
+        {
+            let values = bindings.into_values().map(|binding| binding.value);
+            heap::let_go_of_values(values.filter(JsValue::may_hold_a_cell).collect());
+        }
     }
 
     /// Finds the nearest enclosing function scope frame (or the root frame).
@@ -523,9 +544,7 @@ impl EnvFrame {
         value: JsValue,
     ) -> Result<(), SandboxError> {
         check_nesting(&value)?;
-        let mut guard = frame.lock();
-        guard.const_vars.remove(&name);
-        guard.bind(name, value);
+        frame.lock().bind(name, value, false);
         Ok(())
     }
 
@@ -536,9 +555,7 @@ impl EnvFrame {
         value: JsValue,
     ) -> Result<(), SandboxError> {
         check_nesting(&value)?;
-        let mut guard = frame.lock();
-        guard.const_vars.insert(name.clone());
-        guard.bind(name, value);
+        frame.lock().bind(name, value, true);
         Ok(())
     }
 
@@ -547,8 +564,8 @@ impl EnvFrame {
         let mut cursor = Some(Arc::clone(frame));
         while let Some(current) = cursor {
             let guard = current.lock();
-            if guard.vars.contains_key(name) {
-                return guard.const_vars.contains(name);
+            if let Some(binding) = guard.vars.get(name) {
+                return binding.is_const;
             }
             cursor = guard.parent.clone();
         }
@@ -566,36 +583,43 @@ impl EnvFrame {
         check_nesting(&value)?;
         let target = Self::nearest_function_scope(frame);
         let mut guard = target.lock();
-        if hoisting_only && guard.vars.contains_key(&name) {
+        if hoisting_only && guard.vars.contains(&name) {
             return Ok(());
         }
-        guard.const_vars.remove(&name);
-        guard.bind(name, value);
+        guard.bind(name, value, false);
         Ok(())
     }
 
     /// A frame with `frame`'s parent and a copy of its bindings.
     pub fn copy_of(frame: &Arc<Mutex<Self>>) -> Arc<Mutex<Self>> {
         let source = frame.lock();
-        let mut copy = Self {
-            vars: BTreeMap::new(),
-            const_vars: source.const_vars.clone(),
-            parent: source.parent.clone(),
-            is_function_scope: source.is_function_scope,
-            charged: 0,
-        };
-        for (name, value) in &source.vars {
-            copy.bind(name.clone(), value.clone());
+        let mut copy = Self::new(source.parent.clone(), source.is_function_scope);
+        copy.vars.make_room(source.vars.len());
+        for (name, binding) in source.vars.iter() {
+            copy.vars.add(name.clone(), binding.clone());
         }
+        copy.charge_bindings();
         Arc::new(Mutex::new(copy))
     }
 
-    fn bind(&mut self, name: String, value: JsValue) {
-        let bytes = BINDING_BYTES.saturating_add(name.len());
-        if self.vars.insert(name, value).is_none() {
-            heap::charge(bytes);
-            self.charged = self.charged.saturating_add(bytes);
+    fn bind(&mut self, name: String, value: JsValue, is_const: bool) {
+        let binding = Binding { value, is_const };
+        if self.vars.insert(&name, binding).is_none() {
+            self.charge_bindings();
         }
+    }
+
+    /// Makes room for so many `names`, which are bound next.
+    pub fn make_room(&mut self, names: usize) {
+        self.vars.make_room(names);
+        self.charge_bindings();
+    }
+
+    /// Charges what its bindings take more than when this was done last.
+    fn charge_bindings(&mut self) {
+        let bytes = Self::BYTES.saturating_add(self.vars.bytes());
+        heap::charge(bytes.saturating_sub(self.charged));
+        self.charged = self.charged.max(bytes);
     }
 
     /// Looks up a variable along the lexical scope chain.
@@ -603,8 +627,8 @@ impl EnvFrame {
         let mut cursor = Some(Arc::clone(frame));
         while let Some(current) = cursor {
             let guard = current.lock();
-            if let Some(val) = guard.vars.get(name) {
-                return Some(val.clone());
+            if let Some(binding) = guard.vars.get(name) {
+                return Some(binding.value.clone());
             }
             cursor = guard.parent.clone();
         }
@@ -632,8 +656,8 @@ impl EnvFrame {
         while let Some(current) = cursor {
             let next = {
                 let mut guard = current.lock();
-                if let Some(slot) = guard.vars.get_mut(name) {
-                    return change(Some(slot));
+                if let Some(binding) = guard.vars.get_mut(name) {
+                    return change(Some(&mut binding.value));
                 }
                 guard.parent.clone()
             };
@@ -649,15 +673,13 @@ impl EnvFrame {
         while let Some(current) = cursor {
             let next = {
                 let mut guard = current.lock();
-                if guard.vars.contains_key(name) {
-                    if guard.const_vars.contains(name) {
+                if let Some(binding) = guard.vars.get_mut(name) {
+                    if binding.is_const {
                         return Err(SandboxError::RuntimeError(
                             "TypeError: Assignment to constant variable.".to_string(),
                         ));
                     }
-                    if let Some(slot) = guard.vars.get_mut(name) {
-                        *slot = value;
-                    }
+                    binding.value = value;
                     return Ok(());
                 }
                 guard.parent.clone()
@@ -665,7 +687,7 @@ impl EnvFrame {
             cursor = next;
         }
         let root = Self::root_scope(frame);
-        root.lock().bind(name.to_string(), value);
+        root.lock().bind(name.to_string(), value, false);
         Ok(())
     }
 }
@@ -949,11 +971,11 @@ pub struct JsClass {
     /// Optional explicit constructor.
     pub constructor: Option<Arc<JsFunction>>,
     /// Instance methods.
-    pub methods: HashMap<String, Arc<JsFunction>>,
+    pub methods: Named<Arc<JsFunction>>,
     /// Instance getters.
-    pub getters: HashMap<String, Arc<JsFunction>>,
+    pub getters: Named<Arc<JsFunction>>,
     /// Instance setters.
-    pub setters: HashMap<String, Arc<JsFunction>>,
+    pub setters: Named<Arc<JsFunction>>,
     /// Static properties/methods/getters/setters stored on a shared object cell.
     pub static_obj: SharedCell<JsObjectData>,
     /// Instance fields evaluated on construction.
@@ -1051,7 +1073,7 @@ impl JsClass {
 }
 
 /// User-defined JavaScript function or closure.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct JsFunction {
     /// Optional function name (`fn.name`).
     pub name: Option<String>,
@@ -1078,7 +1100,7 @@ pub struct JsFunction {
     /// Optional constructor `.prototype` object (for ES5 `function Foo() {}` + `instanceof`).
     pub prototype_obj: Option<SharedCell<JsObjectData>>,
     /// Lazily allocated custom own properties set on this function (`fn.prop = x`).
-    pub props: Arc<OnceLock<SharedCell<JsObjectData>>>,
+    pub props: OnceLock<SharedCell<JsObjectData>>,
     /// What the function costs beside the scope it closes over.
     pub charged: Charged,
 }
@@ -1097,7 +1119,7 @@ impl JsFunction {
     /// Charges what a function costs that has `bytes` of its own (its name,
     /// the arguments it is bound to).
     pub fn charge(bytes: usize) -> Charged {
-        Charged::new(size_of::<Self>().saturating_add(bytes))
+        Charged::new(heap::block_of::<Self>().saturating_add(heap::allocated(bytes)))
     }
 
     /// A function of the engine's own, written in JavaScript.
@@ -1119,7 +1141,7 @@ impl JsFunction {
             bound_args: Vec::new(),
             super_class: None,
             prototype_obj: None,
-            props: Arc::new(OnceLock::new()),
+            props: OnceLock::new(),
             charged: Self::charge(name.len()),
         }
     }

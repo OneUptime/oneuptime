@@ -22,16 +22,16 @@ use crate::error::SandboxError;
 use crate::host::MemoryTracker;
 use crate::js::value::{
     AsyncGenerator, Code, EntryTable, Generator, JsClass, JsFunction, JsPromise, JsValue,
-    PromiseReaction,
+    LastNames, Name, Named, PromiseReaction,
 };
 use parking_lot::{Mutex, MutexGuard};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::mem::size_of;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 /// Monotonic epoch bumped whenever an existing container cell receives a
@@ -133,9 +133,66 @@ struct LettingGo {
     is_under_way: bool,
 }
 
+impl LettingGo {
+    /// What to drop next. Many values are dropped one by one, and what one of them held before the
+    /// next: so what waits is as much as they are deep, not as many as there are.
+    fn next(&mut self) -> Option<Held> {
+        let next = match self.waiting.last_mut()? {
+            Held::Values(values) => values.pop().map(Held::Value),
+            Held::Entries(entries) => entries.pop().map(Held::Entry),
+            Held::Object(object) => object.pop().map(Held::Value),
+            Held::Reactions(reactions) => reactions.pop().map(Held::Reaction),
+            Held::Value(_) | Held::Entry(_) | Held::Reaction(_) | Held::Code(_) => None,
+        };
+        next.or_else(|| self.waiting.pop())
+    }
+}
+
+/// Weak pointers to what a run made. What it let go of takes its block of memory until the pointer
+/// goes too, so they are looked through whenever there are a quarter more.
+#[derive(Debug)]
+pub struct Noted<T> {
+    noted: Vec<T>,
+    next_look: usize,
+}
+
+impl<T> Default for Noted<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> Noted<T> {
+    /// Nothing noted yet.
+    pub const fn new() -> Self {
+        Self {
+            noted: Vec::new(),
+            next_look: 0,
+        }
+    }
+
+    /// Notes `cell`, and forgets those now and then that `is_held` says are gone.
+    pub fn add(&mut self, cell: T, is_held: impl Fn(&T) -> bool) {
+        if self.noted.len() >= self.next_look {
+            self.noted.retain(is_held);
+            self.next_look = self.noted.len() + self.noted.len() / 4 + 32;
+        }
+        self.noted.push(cell);
+    }
+}
+
+impl<T> std::ops::Deref for Noted<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &Self::Target {
+        &self.noted
+    }
+}
+
 thread_local! {
     static TRACKER: RefCell<Option<Arc<MemoryTracker>>> = const { RefCell::new(None) };
-    static CELLS: RefCell<Vec<TrackedCell>> = const { RefCell::new(Vec::new()) };
+    static CELLS: RefCell<Noted<TrackedCell>> = const { RefCell::new(Noted::new()) };
+    static LAST_NAMES: RefCell<LastNames> = RefCell::default();
     static LETTING_GO: RefCell<LettingGo> =
         const { RefCell::new(LettingGo { waiting: Vec::new(), is_under_way: false }) };
 }
@@ -146,13 +203,7 @@ fn register_cell(cell: TrackedCell) {
     if !active {
         return;
     }
-    CELLS.with(|slot| {
-        let mut cells = slot.borrow_mut();
-        if cells.len() == cells.capacity() && cells.capacity() >= 64 {
-            cells.retain(TrackedCell::is_alive);
-        }
-        cells.push(cell);
-    });
+    CELLS.with(|slot| slot.borrow_mut().add(cell, TrackedCell::is_alive));
 }
 
 /// Tracked shared backing storage for a JavaScript `ArrayBuffer` (and `TypedArray` / `DataView`).
@@ -206,17 +257,20 @@ pub fn register_async_generator(generator: &Arc<AsyncGenerator>) {
 /// What a cell held when the script let go of it.
 #[derive(Debug)]
 pub enum Held {
-    /// The variables of a scope, or what an array has beside its items.
-    Named(BTreeMap<String, JsValue>),
     /// A value.
     Value(JsValue),
-    /// The items of an array or a set.
+    /// The items of an array or a set, the variables of a scope, or what an array has beside its
+    /// items.
     Values(Vec<JsValue>),
+    /// An entry of a map.
+    Entry((JsValue, JsValue)),
     /// The entries of a map.
     Entries(Vec<(JsValue, JsValue)>),
     /// The properties of an object, and its prototype.
     Object(JsObjectData),
     /// What waited for a promise.
+    Reactions(Vec<PromiseReaction>),
+    /// One of that.
     Reaction(PromiseReaction),
     /// Code that waited.
     Code(Code),
@@ -236,7 +290,7 @@ pub fn let_go(held: Held) {
     if !is_first {
         return;
     }
-    while let Some(next) = LETTING_GO.with(|slot| slot.borrow_mut().waiting.pop()) {
+    while let Some(next) = LETTING_GO.with(|slot| slot.borrow_mut().next()) {
         drop(next);
     }
     LETTING_GO.with(|slot| slot.borrow_mut().is_under_way = false);
@@ -294,15 +348,49 @@ impl Drop for Charged {
     }
 }
 
-/// Bytes an object entry costs besides its key's characters: the key's
-/// `String`, the value's slot and map overhead.
-pub const OBJECT_ENTRY_BYTES: usize = size_of::<String>() + size_of::<JsValue>() + 16;
+/// Bytes an object entry costs at least besides its key's characters.
+pub const OBJECT_ENTRY_BYTES: usize = size_of::<Option<(String, PropEntry)>>();
 
-/// Bytes a getter, a setter, or both of one name cost besides the name's characters.
-pub const ACCESSOR_BYTES: usize = size_of::<String>() + size_of::<AccessorPair>() + 16;
+/// Bytes that a cell costs which is noted, so that the run ends its cycles: the notes have room
+/// for up to twice as many as there are.
+pub const NOTED_BYTES: usize = 2 * size_of::<TrackedCell>();
 
-/// Bytes an environment binding costs besides its name's characters.
-pub const BINDING_BYTES: usize = OBJECT_ENTRY_BYTES;
+/// Bytes that an allocation of `bytes` takes, with what the allocator keeps beside it.
+pub const fn allocated(bytes: usize) -> usize {
+    match bytes {
+        0 => 0,
+        1..=24 => 32,
+        _ => bytes.saturating_add(23) / 16 * 16,
+    }
+}
+
+/// Bytes that a `T` takes in a block of memory that is shared.
+pub const fn block_of<T>() -> usize {
+    allocated(2 * size_of::<usize>() + size_of::<T>())
+}
+
+/// A shared value of one size, charged with its block of memory as long as that is there.
+#[derive(Debug)]
+pub struct Counted<T> {
+    value: T,
+    _charged: Charged,
+}
+
+impl<T> Counted<T> {
+    /// Shares `value`.
+    pub fn shared(value: T) -> Arc<Self> {
+        let _charged = Charged::new(block_of::<Self>());
+        Arc::new(Self { value, _charged })
+    }
+}
+
+impl<T> Deref for Counted<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
 
 /// Charges values made on this thread to a tracker while it is alive, and
 /// breaks reference cycles among heap cells when dropped.
@@ -310,7 +398,8 @@ pub const BINDING_BYTES: usize = OBJECT_ENTRY_BYTES;
 #[must_use = "values are only charged while the scope is alive"]
 pub struct TrackerScope {
     previous_tracker: Option<Arc<MemoryTracker>>,
-    previous_cells: Vec<TrackedCell>,
+    previous_cells: Noted<TrackedCell>,
+    previous_names: LastNames,
 }
 
 /// Charges every value made, copied or dropped on this thread to `tracker`
@@ -318,10 +407,18 @@ pub struct TrackerScope {
 pub fn track_on_this_thread(tracker: Arc<MemoryTracker>) -> TrackerScope {
     let previous_tracker = TRACKER.with(|slot| slot.borrow_mut().replace(tracker));
     let previous_cells = CELLS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
+    let previous_names = LAST_NAMES.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
     TrackerScope {
         previous_tracker,
         previous_cells,
+        previous_names,
     }
+}
+
+/// The name `text` that the script of this thread used of late, if one runs.
+pub fn last_name(text: &str) -> Option<Name> {
+    let runs = TRACKER.with(|slot| slot.borrow().is_some());
+    runs.then(|| LAST_NAMES.with(|slot| slot.borrow_mut().name(text)))
 }
 
 impl Drop for TrackerScope {
@@ -334,9 +431,11 @@ impl Drop for TrackerScope {
         });
         // Break reference cycles while TRACKER is still installed so dropped
         // payloads release their bytes accurately.
-        for cell in drained {
+        for cell in drained.noted {
             cell.clear_if_alive();
         }
+        let previous = std::mem::take(&mut self.previous_names);
+        drop(LAST_NAMES.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), previous)));
         let previous = self.previous_tracker.take();
         TRACKER.with(|slot| *slot.borrow_mut() = previous);
     }
@@ -419,23 +518,28 @@ pub trait Footprint {
 
     /// Hands the cells this payload holds to [`let_go`], when it is dropped.
     fn let_go_of_cells(&mut self) {}
+
+    /// Whether its holder is behind a lock: what changes for all that share it.
+    const IS_LOCKED: bool = true;
 }
 
 impl Footprint for String {
+    const IS_LOCKED: bool = false;
+
     fn footprint(&self) -> usize {
-        self.capacity()
+        allocated(self.capacity())
     }
 }
 
 impl Footprint for Vec<u8> {
     fn footprint(&self) -> usize {
-        self.capacity()
+        allocated(self.capacity())
     }
 }
 
 impl Footprint for Vec<JsValue> {
     fn footprint(&self) -> usize {
-        self.capacity().saturating_mul(size_of::<JsValue>())
+        allocated(self.capacity().saturating_mul(size_of::<JsValue>()))
     }
 
     fn let_go_of_cells(&mut self) {
@@ -445,7 +549,7 @@ impl Footprint for Vec<JsValue> {
 
 impl Footprint for EntryTable<JsValue> {
     fn footprint(&self) -> usize {
-        self.bytes()
+        NOTED_BYTES.saturating_add(self.bytes())
     }
 
     fn let_go_of_cells(&mut self) {
@@ -460,7 +564,7 @@ impl Footprint for EntryTable<JsValue> {
 
 impl Footprint for EntryTable<()> {
     fn footprint(&self) -> usize {
-        self.bytes()
+        NOTED_BYTES.saturating_add(self.bytes())
     }
 
     fn let_go_of_cells(&mut self) {
@@ -474,7 +578,7 @@ pub struct JsArrayData {
     /// Dense array elements.
     pub items: Vec<JsValue>,
     /// Optional non-index properties attached to RegExp match arrays (`index`, `input`, `groups`).
-    pub extra: Option<Box<BTreeMap<String, JsValue>>>,
+    pub extra: Option<Box<Named<JsValue>>>,
 }
 
 impl JsArrayData {
@@ -484,10 +588,18 @@ impl JsArrayData {
     }
 
     /// Creates a match array payload carrying extra properties (`index`, `input`, `groups`).
-    pub fn with_extra(items: Vec<JsValue>, extra: BTreeMap<String, JsValue>) -> Self {
+    pub fn with_extra<const N: usize>(
+        items: Vec<JsValue>,
+        extra: [(&'static str, JsValue); N],
+    ) -> Self {
+        let mut named = Named::default();
+        named.make_room(N);
+        for (name, value) in extra {
+            named.insert(name, value);
+        }
         Self {
             items,
-            extra: Some(Box::new(extra)),
+            extra: Some(Box::new(named)),
         }
     }
 
@@ -498,9 +610,7 @@ impl JsArrayData {
 
     /// Sets an extra non-index property on this array.
     pub fn set_extra(&mut self, key: String, value: JsValue) {
-        self.extra
-            .get_or_insert_with(|| Box::new(BTreeMap::new()))
-            .insert(key, value);
+        self.extra.get_or_insert_default().insert(&key, value);
     }
 
     /// Removes an extra non-index property from this array.
@@ -513,25 +623,25 @@ impl JsArrayData {
 
 impl Footprint for JsArrayData {
     fn footprint(&self) -> usize {
-        let mut total = self.items.capacity().saturating_mul(size_of::<JsValue>());
-        if let Some(extra) = &self.extra {
-            for key in extra.keys() {
-                total = total
-                    .saturating_add(OBJECT_ENTRY_BYTES)
-                    .saturating_add(key.capacity());
-            }
-        }
-        total
+        self.items
+            .footprint()
+            .saturating_add(NOTED_BYTES)
+            .saturating_add(bytes_of_box(self.extra.as_deref()))
     }
 
     fn let_go_of_cells(&mut self) {
         let_go_of_values(std::mem::take(&mut self.items));
         if let Some(extra) = self.extra.take() {
-            if extra.values().any(JsValue::may_hold_a_cell) {
-                let_go(Held::Named(*extra));
-            }
+            let_go_of_values(extra.into_values().collect());
         }
     }
+}
+
+/// Bytes that names in a box of their own take.
+fn bytes_of_box<V>(named: Option<&Named<V>>) -> usize {
+    named.map_or(0, |named| {
+        allocated(size_of::<Named<V>>()).saturating_add(named.bytes())
+    })
 }
 
 /// Prototype link of a JavaScript object.
@@ -582,12 +692,8 @@ pub fn parse_canonical_array_index(key: &str) -> Option<u32> {
 pub struct JsObjectData {
     /// Canonical array-index properties (`0..2^32 - 1`) in ascending numeric order.
     index_props: BTreeMap<u32, PropEntry>,
-    /// Non-index string properties in insertion order; removed slots become `None`.
-    string_props: Vec<Option<(String, PropEntry)>>,
-    /// Index of each live non-index property inside `string_props`.
-    string_lookup: HashMap<String, usize>,
-    /// Count of live non-index properties.
-    string_live: usize,
+    /// Non-index string properties in insertion order.
+    string_props: Named<PropEntry>,
     /// Prototype link.
     pub proto: ObjectProto,
     /// Whether `Object.freeze` was applied.
@@ -597,7 +703,7 @@ pub struct JsObjectData {
     /// Whether new own properties may be added (`Object.preventExtensions`).
     pub extensible: bool,
     /// Optional accessor properties (`get` / `set`).
-    pub accessors: Option<Box<HashMap<String, AccessorPair>>>,
+    pub accessors: Option<Box<Named<AccessorPair>>>,
 }
 
 impl Default for JsObjectData {
@@ -611,9 +717,7 @@ impl JsObjectData {
     pub fn new() -> Self {
         Self {
             index_props: BTreeMap::new(),
-            string_props: Vec::new(),
-            string_lookup: HashMap::new(),
-            string_live: 0,
+            string_props: Named::default(),
             proto: ObjectProto::Object,
             frozen: false,
             sealed: false,
@@ -655,11 +759,7 @@ impl JsObjectData {
         if let Some(idx) = parse_canonical_array_index(key) {
             return self.index_props.get(&idx).map(|e| e.enumerable);
         }
-        let &slot = self.string_lookup.get(key)?;
-        self.string_props
-            .get(slot)
-            .and_then(Option::as_ref)
-            .map(|(_, e)| e.enumerable)
+        self.string_props.get(key).map(|entry| entry.enumerable)
     }
 
     /// Creates an empty object with a specific prototype.
@@ -675,16 +775,31 @@ impl JsObjectData {
     where
         I: IntoIterator<Item = (String, JsValue)>,
     {
-        let mut obj = Self::new();
+        let entries = entries.into_iter();
+        let mut obj = Self::with_room_for(entries.size_hint().0);
         for (k, v) in entries {
             obj.insert(k, v);
         }
         obj
     }
 
+    /// Creates a plain object that takes `names` without growing.
+    pub fn with_room_for(names: usize) -> Self {
+        let mut obj = Self::new();
+        obj.string_props.make_room(names);
+        obj
+    }
+
+    /// Gives back the room that no property takes.
+    pub fn fit(&mut self) {
+        self.string_props.fit();
+    }
+
     /// Number of own properties (enumerable and non-enumerable).
     pub fn len(&self) -> usize {
-        self.index_props.len().saturating_add(self.string_live)
+        self.index_props
+            .len()
+            .saturating_add(self.string_props.len())
     }
 
     /// Whether the object has no own properties.
@@ -697,11 +812,7 @@ impl JsObjectData {
         if let Some(idx) = parse_canonical_array_index(key) {
             return self.index_props.get(&idx).map(|e| &e.value);
         }
-        let &slot = self.string_lookup.get(key)?;
-        self.string_props
-            .get(slot)
-            .and_then(Option::as_ref)
-            .map(|(_, e)| &e.value)
+        self.string_props.get(key).map(|entry| &entry.value)
     }
 
     /// Looks up a mutable reference to an own property value by name.
@@ -709,11 +820,7 @@ impl JsObjectData {
         if let Some(idx) = parse_canonical_array_index(key) {
             return self.index_props.get_mut(&idx).map(|e| &mut e.value);
         }
-        let &slot = self.string_lookup.get(key)?;
-        self.string_props
-            .get_mut(slot)
-            .and_then(Option::as_mut)
-            .map(|(_, e)| &mut e.value)
+        self.string_props.get_mut(key).map(|entry| &mut entry.value)
     }
 
     /// Whether the object owns property `key` (data or accessor).
@@ -722,12 +829,10 @@ impl JsObjectData {
             if self.index_props.contains_key(&idx) {
                 return true;
             }
-        } else if self.string_lookup.contains_key(key) {
+        } else if self.string_props.contains(key) {
             return true;
         }
-        self.accessors
-            .as_ref()
-            .is_some_and(|acc| acc.contains_key(key))
+        self.accessors.as_ref().is_some_and(|acc| acc.contains(key))
     }
 
     /// Inserts or updates an enumerable own property. Returns `(previous_value, added_bytes)`.
@@ -751,26 +856,25 @@ impl JsObjectData {
                     return (Some(prev), 0);
                 }
                 None => {
+                    let before = self.index_bytes();
                     self.index_props
                         .insert(idx, PropEntry { value, enumerable });
-                    return (None, OBJECT_ENTRY_BYTES.saturating_add(key.len()));
+                    return (None, self.index_bytes().saturating_sub(before));
                 }
             }
         }
-        if let Some(&slot) = self.string_lookup.get(&key) {
-            if let Some(Some((_, entry))) = self.string_props.get_mut(slot) {
-                entry.enumerable = enumerable;
-                let prev = std::mem::replace(&mut entry.value, value);
-                return (Some(prev), 0);
-            }
-        }
-        let added = OBJECT_ENTRY_BYTES.saturating_add(key.capacity());
-        let slot = self.string_props.len();
-        self.string_lookup.insert(key.clone(), slot);
-        self.string_props
-            .push(Some((key, PropEntry { value, enumerable })));
-        self.string_live += 1;
-        (None, added)
+        let before = self.string_props.bytes();
+        let entry = PropEntry { value, enumerable };
+        let replaced = self.string_props.insert(&key, entry);
+        let added = self.string_props.bytes().saturating_sub(before);
+        (replaced.map(|entry| entry.value), added)
+    }
+
+    /// Bytes the index properties take: they are held in blocks for eleven, which hold six and
+    /// more.
+    fn index_bytes(&self) -> usize {
+        const BLOCK: usize = allocated(12 * (size_of::<u32>() + size_of::<PropEntry>()));
+        self.index_props.len().div_ceil(6).saturating_mul(BLOCK)
     }
 
     /// Inserts or updates an enumerable own property.
@@ -785,35 +889,23 @@ impl JsObjectData {
 
     /// Removes an own property (`delete obj.k`). Returns `true` if a property existed.
     pub fn remove(&mut self, key: &str) -> bool {
-        let mut removed = false;
-        if let Some(idx) = parse_canonical_array_index(key) {
-            removed |= self.index_props.remove(&idx).is_some();
-        } else if let Some(slot) = self.string_lookup.remove(key) {
-            if let Some(cell) = self.string_props.get_mut(slot) {
-                if cell.take().is_some() {
-                    self.string_live = self.string_live.saturating_sub(1);
-                    removed = true;
-                }
-            }
-            if self.string_props.len() > 32 && self.string_live * 2 < self.string_props.len() {
-                self.compact_strings();
-            }
-        }
+        let mut removed = match parse_canonical_array_index(key) {
+            Some(idx) => self.index_props.remove(&idx).is_some(),
+            None => self.string_props.remove(key).is_some(),
+        };
         if let Some(acc) = self.accessors.as_mut() {
             removed |= acc.remove(key).is_some();
         }
         removed
     }
 
-    fn compact_strings(&mut self) {
-        let mut compacted = Vec::with_capacity(self.string_live);
-        self.string_lookup.clear();
-        for entry in self.string_props.drain(..).flatten() {
-            let slot = compacted.len();
-            self.string_lookup.insert(entry.0.clone(), slot);
-            compacted.push(Some(entry));
-        }
-        self.string_props = compacted;
+    /// Takes the last of its values out of an object that is let go.
+    fn pop(&mut self) -> Option<JsValue> {
+        let entry = match self.string_props.pop() {
+            Some(entry) => entry,
+            None => self.index_props.pop_last()?.1,
+        };
+        Some(entry.value)
     }
 
     /// Clears every property, prototype, and accessor to break reference cycles.
@@ -822,11 +914,8 @@ impl JsObjectData {
         for (_, entry) in std::mem::take(&mut self.index_props) {
             dropped.push(entry.value);
         }
-        for (_, entry) in std::mem::take(&mut self.string_props).into_iter().flatten() {
-            dropped.push(entry.value);
-        }
-        self.string_lookup.clear();
-        self.string_live = 0;
+        let named = std::mem::take(&mut self.string_props).into_values();
+        dropped.extend(named.map(|entry| entry.value));
         self.proto = ObjectProto::Null;
         self.accessors = None;
         dropped
@@ -838,8 +927,8 @@ impl JsObjectData {
             .index_props
             .iter()
             .map(|(index, entry)| (Cow::Owned(index.to_string()), entry));
-        let named = self.string_props.iter().flatten();
-        by_index.chain(named.map(|(key, entry)| (Cow::Borrowed(key.as_str()), entry)))
+        let named = self.string_props.iter();
+        by_index.chain(named.map(|(key, entry)| (Cow::Borrowed(&**key), entry)))
     }
 
     /// Enumerable own `(key, value)` pairs in ES2015 `[[OwnPropertyKeys]]` order.
@@ -850,9 +939,9 @@ impl JsObjectData {
                 out.push((idx.to_string(), entry.value.clone()));
             }
         }
-        for (k, entry) in self.string_props.iter().flatten() {
+        for (k, entry) in self.string_props.iter() {
             if entry.enumerable {
-                out.push((k.clone(), entry.value.clone()));
+                out.push((k.to_string(), entry.value.clone()));
             }
         }
         out
@@ -866,9 +955,9 @@ impl JsObjectData {
                 out.push(idx.to_string());
             }
         }
-        for (k, entry) in self.string_props.iter().flatten() {
+        for (k, entry) in self.string_props.iter() {
             if entry.enumerable {
-                out.push(k.clone());
+                out.push(k.to_string());
             }
         }
         out
@@ -880,13 +969,11 @@ impl JsObjectData {
         for idx in self.index_props.keys() {
             out.push(idx.to_string());
         }
-        for (k, _) in self.string_props.iter().flatten() {
-            out.push(k.clone());
-        }
+        out.extend(self.string_props.names().map(|name| name.to_string()));
         if let Some(acc) = &self.accessors {
-            for k in acc.keys() {
+            for k in acc.names() {
                 if self.get(k).is_none() {
-                    out.push(k.clone());
+                    out.push(k.to_string());
                 }
             }
         }
@@ -899,9 +986,7 @@ impl JsObjectData {
         for entry in self.index_props.values() {
             out.push(entry.value.clone());
         }
-        for (_, entry) in self.string_props.iter().flatten() {
-            out.push(entry.value.clone());
-        }
+        out.extend(self.string_props.values().map(|entry| entry.value.clone()));
         out
     }
 
@@ -917,16 +1002,18 @@ impl JsObjectData {
 
     /// Sets the getter or the setter of `key`, or both, and gives the bytes that adds.
     fn define_accessor(&mut self, key: String, accessor: AccessorPair) -> usize {
+        let before = bytes_of_box(self.accessors.as_deref());
         let accessors = self.accessors.get_or_insert_default();
-        let added = if accessors.contains_key(&key) {
-            0
-        } else {
-            ACCESSOR_BYTES.saturating_add(key.capacity())
-        };
-        let known = accessors.entry(key).or_default();
-        known.getter = accessor.getter.or(known.getter.take());
-        known.setter = accessor.setter.or(known.setter.take());
-        added
+        match accessors.get_mut(&key) {
+            Some(known) => {
+                known.getter = accessor.getter.or(known.getter.take());
+                known.setter = accessor.setter.or(known.setter.take());
+            }
+            None => {
+                accessors.insert(&key, accessor);
+            }
+        }
+        bytes_of_box(self.accessors.as_deref()).saturating_sub(before)
     }
 
     /// Returns an own getter for `key`, if defined.
@@ -948,25 +1035,10 @@ impl JsObjectData {
 
 impl Footprint for JsObjectData {
     fn footprint(&self) -> usize {
-        let idx_bytes = self
-            .index_props
-            .len()
-            .saturating_mul(OBJECT_ENTRY_BYTES.saturating_add(4));
-        let str_bytes = self
-            .string_props
-            .iter()
-            .flatten()
-            .map(|(key, _)| OBJECT_ENTRY_BYTES.saturating_add(key.capacity()))
-            .fold(0, usize::saturating_add);
-        let accessor_bytes = self
-            .accessors
-            .iter()
-            .flat_map(|accessors| accessors.keys())
-            .map(|key| ACCESSOR_BYTES.saturating_add(key.capacity()))
-            .fold(0, usize::saturating_add);
-        idx_bytes
-            .saturating_add(str_bytes)
-            .saturating_add(accessor_bytes)
+        NOTED_BYTES
+            .saturating_add(self.index_bytes())
+            .saturating_add(self.string_props.bytes())
+            .saturating_add(bytes_of_box(self.accessors.as_deref()))
     }
 
     fn let_go_of_cells(&mut self) {
@@ -974,34 +1046,31 @@ impl Footprint for JsObjectData {
         if self.accessors.is_some()
             || matches!(self.proto, ObjectProto::Class(_) | ObjectProto::Custom(_))
             || self.index_props.values().any(holds_a_cell)
-            || self
-                .string_props
-                .iter()
-                .flatten()
-                .any(|(_, entry)| holds_a_cell(entry))
+            || self.string_props.values().any(holds_a_cell)
         {
             let_go(Held::Object(std::mem::take(self)));
         }
     }
 }
 
-/// A nesting depth not known (see [`Tracked::known_nesting`]).
-const UNKNOWN_NESTING: usize = usize::MAX;
+/// The bits of [`Tracked::nesting`] that hold the depth. The ones above hold the epoch.
+const DEPTH_BITS: u32 = 16;
 
 /// A value's heap payload, charged to the run's memory while it is alive.
 pub struct Tracked<T: Footprint> {
     value: T,
     charged: usize,
-    /// Cached nesting depth (valid only when `nesting_epoch` matches the
-    /// current global [`nesting_epoch`]).
-    nesting: AtomicUsize,
-    nesting_epoch: AtomicU64,
+    /// Cached nesting depth, and the [`nesting_epoch`] it is valid in; 0 for none.
+    nesting: AtomicU64,
 }
 
 impl<T: Footprint> Tracked<T> {
     /// Bytes the payload's holder takes besides what the payload owns: the
     /// allocation a [`Shared`] / [`SharedCell`] payload lives in.
-    pub const HOLDER_BYTES: usize = 2 * size_of::<usize>() + size_of::<Self>();
+    pub const HOLDER_BYTES: usize = match T::IS_LOCKED {
+        true => block_of::<Mutex<Self>>(),
+        false => block_of::<Self>(),
+    };
 
     /// Takes `value` into account.
     pub fn new(value: T) -> Self {
@@ -1010,27 +1079,23 @@ impl<T: Footprint> Tracked<T> {
         Self {
             value,
             charged,
-            nesting: AtomicUsize::new(UNKNOWN_NESTING),
-            nesting_epoch: AtomicU64::new(0),
+            nesting: AtomicU64::new(0),
         }
     }
 
     /// Cached nesting depth if still valid in the current mutation epoch.
     pub fn known_nesting(&self) -> Option<usize> {
-        let current = nesting_epoch();
-        if self.nesting_epoch.load(Ordering::Relaxed) != current {
-            return None;
-        }
-        match self.nesting.load(Ordering::Relaxed) {
-            UNKNOWN_NESTING => None,
-            known => Some(known),
-        }
+        let epoch = nesting_epoch() << DEPTH_BITS;
+        let depth = self.nesting.load(Ordering::Relaxed) ^ epoch;
+        (depth >> DEPTH_BITS == 0).then_some(depth as usize)
     }
 
     /// Records the computed nesting depth for the current mutation epoch.
     pub fn note_nesting(&self, depth: usize) {
-        self.nesting.store(depth, Ordering::Relaxed);
-        self.nesting_epoch.store(nesting_epoch(), Ordering::Relaxed);
+        if depth >> DEPTH_BITS == 0 {
+            let epoch = nesting_epoch() << DEPTH_BITS;
+            self.nesting.store(epoch | depth as u64, Ordering::Relaxed);
+        }
     }
 
     /// Changes the payload in place and accounts for what that changed.
@@ -1049,8 +1114,7 @@ impl<T: Footprint> Tracked<T> {
 
     /// Clears this payload's cached nesting depth.
     pub fn forget_nesting(&mut self) {
-        *self.nesting.get_mut() = UNKNOWN_NESTING;
-        *self.nesting_epoch.get_mut() = 0;
+        *self.nesting.get_mut() = 0;
     }
 
     /// Takes the payload out of the account, to change it and track it again.
@@ -1074,10 +1138,6 @@ impl<T: Footprint + Clone> Clone for Tracked<T> {
         let copy = Self::new(self.value.clone());
         copy.nesting
             .store(self.nesting.load(Ordering::Relaxed), Ordering::Relaxed);
-        copy.nesting_epoch.store(
-            self.nesting_epoch.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
         copy
     }
 }
@@ -1126,8 +1186,7 @@ impl Tracked<JsObjectData> {
     pub fn entry_mut(&mut self, key: &str) -> Option<&mut JsValue> {
         let entry = self.value.get_mut(key);
         if entry.is_some() {
-            *self.nesting.get_mut() = UNKNOWN_NESTING;
-            *self.nesting_epoch.get_mut() = 0;
+            *self.nesting.get_mut() = 0;
         }
         entry
     }
