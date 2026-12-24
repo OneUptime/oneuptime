@@ -471,7 +471,7 @@ async fn tune_detectors(
     now: DateTime<Utc>,
 ) -> Result<u64, sqlx::Error> {
     let rows = sqlx::query(
-        r#"SELECT "insightType", "humanVerdict", "humanVerdictAt", "fingerprint"
+        r#"SELECT "insightType", "humanVerdict", "humanVerdictAt"
            FROM "AIInsight"
            WHERE "projectId" = $1 AND "humanVerdict" IN ('Confirmed', 'Dismissed')
              AND "humanVerdictAt" >= $2 AND "deletedAt" IS NULL
@@ -490,7 +490,6 @@ async fn tune_detectors(
             .push(Verdict {
                 is_dismissed: row.try_get::<String, _>("humanVerdict")? == "Dismissed",
                 at: row.try_get("humanVerdictAt")?,
-                fingerprint: row.try_get("fingerprint")?,
             });
     }
     let kept = Kept(services.cache.as_ref());

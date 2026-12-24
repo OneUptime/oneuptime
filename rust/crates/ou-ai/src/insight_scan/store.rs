@@ -19,7 +19,8 @@
 //! - open (`Detected`, `ActionRequired`, `FixOpened`): refreshed - last seen, occurrence
 //!   count, severity, title, detail and evidence - its status left alone;
 //! - dismissed within [`DISMISSED_COOLDOWN_DAYS`] or resolved within
-//!   [`RESOLVED_COOLDOWN_HOURS`] of the person closing it: nothing;
+//!   [`RESOLVED_COOLDOWN_HOURS`] of the person closing it: nothing, unless it was dismissed and
+//!   has got worse since, which is a new row;
 //! - closed longer ago: a new row (the problem came back).
 
 use std::collections::{HashMap, HashSet};
@@ -33,9 +34,9 @@ use uuid::Uuid;
 use super::about::{self, About};
 use super::connected_services::read_adjacent_service_ids_by_service_id;
 use super::correlator::{
-    attach_correlation_evidence, correlate, parse_correlation_evidence, CorrelatableInsightInput,
-    CorrelationEvidence, CorrelatorOptions, CorrelatorSource, InsightCorrelationResult,
-    InsightEpisode, DEFAULT_CORRELATION_WINDOW_MINUTES,
+    attach_correlation_evidence, correlate, parse_correlation_evidence, severity_rank,
+    CorrelatableInsightInput, CorrelationEvidence, CorrelatorOptions, CorrelatorSource,
+    InsightCorrelationResult, InsightEpisode, DEFAULT_CORRELATION_WINDOW_MINUTES,
 };
 use super::exception_text::slice_utf16;
 use super::turns::turn_of;
@@ -45,8 +46,8 @@ use super::{InsightCandidate, SetApart};
 /// while their signal lasts.
 pub const MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN: usize = 10;
 
-/// How long a finding a person dismissed stays quiet.
-pub const DISMISSED_COOLDOWN_DAYS: i64 = 7;
+/// How long a finding a person dismissed stays quiet, unless it gets worse.
+pub const DISMISSED_COOLDOWN_DAYS: i64 = 30;
 
 /// How long a finding a person resolved stays quiet.
 pub const RESOLVED_COOLDOWN_HOURS: i64 = 24;
@@ -777,7 +778,10 @@ async fn upsert_candidate(
         let within_cooldown = verdict_at
             .or(last_seen_at)
             .is_none_or(|closed_at| now - closed_at <= cooldown);
-        if within_cooldown {
+        let is_worse = within_cooldown
+            && status == STATUS_DISMISSED
+            && got_worse(pool, project_id, fingerprint, candidate.severity, now).await?;
+        if within_cooldown && !is_worse {
             result.suppressed += 1;
             return Ok(UpsertOutcome::Suppressed);
         }
@@ -834,6 +838,36 @@ async fn upsert_candidate(
     .await?;
     result.created.push(id);
     Ok(UpsertOutcome::Created)
+}
+
+/// Whether a finding of this `severity` is worse than when people dismissed it within the last
+/// [`DISMISSED_COOLDOWN_DAYS`]. One that was filed again after a dismissal had got worse then,
+/// whatever its severity was when it was closed: a finding whose severity goes up and down does
+/// not come back after every dismissal.
+async fn got_worse(
+    pool: &PgPool,
+    project_id: Uuid,
+    fingerprint: &str,
+    severity: &str,
+    now: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
+    let dismissed: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "severity" FROM "AIInsight"
+           WHERE "projectId" = $1 AND "fingerprint" = $2 AND "status" = $3
+             AND COALESCE("humanVerdictAt", "lastSeenAt") >= $4 AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC"#,
+    )
+    .bind(project_id)
+    .bind(fingerprint)
+    .bind(STATUS_DISMISSED)
+    .bind(now - ChronoDuration::days(DISMISSED_COOLDOWN_DAYS))
+    .fetch_all(pool)
+    .await?;
+    let worst = dismissed
+        .iter()
+        .map(|severity| severity_rank(severity))
+        .reduce(|worst, again| again.min(worst.saturating_sub(1)));
+    Ok(worst.is_some_and(|worst| severity_rank(severity) < worst))
 }
 
 /// Routes a new insight: it waits for a person, `ActionRequired` (Node's `routeNewInsight`).

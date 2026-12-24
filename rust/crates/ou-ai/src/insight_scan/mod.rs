@@ -26,8 +26,7 @@
 //! turns ([`turns`]).
 //! Each detector runs as people's verdicts on what it filed tuned it
 //! ([`crate::adaptive_autonomy::detectors`]): to a higher bar while they keep dismissing its
-//! findings, not at all while they dismiss nearly all, and never again for a finding they dismissed
-//! again and again. Before filing under the per-scan cap, candidate findings are ranked by
+//! findings, and not at all while they dismiss nearly all. Before filing under the per-scan cap, candidate findings are ranked by
 //! business & user impact priority ([`priority_ranker`], [`impact_priority`]) and clustered into
 //! unified episodes across the same service and 1-hop Service Map neighbors ([`correlator`],
 //! [`connected_services`]) so only one coordinated triage/fix runs per episode. What a finding
@@ -268,9 +267,6 @@ pub struct DetectorContext<'a> {
     /// detector whose findings people keep dismissing ([`crate::adaptive_autonomy::detectors`]),
     /// 1 for one nobody judged.
     pub sensitivity_multiplier: f64,
-    /// The findings people's verdicts silenced for the detector (`suppressedFingerprints`): the
-    /// scan files none of them.
-    pub suppressed_fingerprints: &'a [String],
     /// What an insight tells of only when it is about it.
     pub set_apart: &'a SetApart,
 }
@@ -283,10 +279,6 @@ impl std::fmt::Debug for DetectorContext<'_> {
             .field("now", &self.now)
             .field("reads_profiles", &self.telemetry.is_some())
             .field("sensitivity_multiplier", &self.sensitivity_multiplier)
-            .field(
-                "suppressed_fingerprints",
-                &self.suppressed_fingerprints.len(),
-            )
             .finish_non_exhaustive()
     }
 }

@@ -156,7 +156,7 @@ impl PgAiPipelinesStore {
                 // `AIInsightService.resolveInsight`: resolving implies the finding was
                 // real, so an insight with no verdict yet is stamped Confirmed (at, by);
                 // an existing verdict is left alone. A closed insight is never resolved
-                // again (a Dismissed one would trade its 7-day cooldown for 24 hours):
+                // again (a Dismissed one would trade its 30-day cooldown for 24 hours):
                 // the row is returned as it is.
                 let user_uuid = parse_opt_uuid("humanVerdictByUserId", user_id.as_deref())?;
                 let sql = format!(

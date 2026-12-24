@@ -192,3 +192,96 @@ async fn upsert_candidates_covers_correlation_primary_promotion_open_updates_and
 
     Ok(())
 }
+
+/// "No" holds for 30 days, or until the finding is worse than what people said no to.
+#[tokio::test]
+async fn a_dismissed_finding_is_filed_again_after_30_days_or_when_it_gets_worse(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Quiet', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("quiet-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let now = Utc::now();
+    // What people closed, the earliest first: how, how severe it was and how many days ago.
+    let closed: [(&[(&str, &str, i64)], &str, bool); 13] = [
+        (&[("Dismissed", "Medium", 29)], "Medium", false),
+        (&[("Dismissed", "Medium", 31)], "Medium", true),
+        (&[("Dismissed", "Medium", 1)], "High", true),
+        (&[("Dismissed", "Low", 1)], "Medium", true),
+        (&[("Dismissed", "High", 1)], "High", false),
+        (&[("Dismissed", "High", 1)], "Medium", false),
+        // Filed again as High, and Medium once more when it was closed: they said no to High.
+        (
+            &[("Dismissed", "Medium", 3), ("Dismissed", "Medium", 1)],
+            "High",
+            false,
+        ),
+        (
+            &[("Dismissed", "Low", 3), ("Dismissed", "Low", 1)],
+            "Medium",
+            false,
+        ),
+        // It got worse each time.
+        (
+            &[("Dismissed", "Low", 3), ("Dismissed", "Low", 1)],
+            "High",
+            true,
+        ),
+        (
+            &[("Dismissed", "Low", 3), ("Dismissed", "Medium", 1)],
+            "High",
+            true,
+        ),
+        // The first no is long past: the second was to a finding of its own.
+        (
+            &[("Dismissed", "Medium", 40), ("Dismissed", "Medium", 1)],
+            "High",
+            true,
+        ),
+        // Resolved: quiet for a day, whatever it is.
+        (&[("Resolved", "Medium", 0)], "High", false),
+        (&[("Resolved", "Medium", 2)], "Medium", true),
+    ];
+    for (index, (closed, severity, is_filed)) in closed.into_iter().enumerate() {
+        let fingerprint = format!("fp-{index}");
+        for (status, was, days_ago) in closed {
+            sqlx::query(
+                r#"INSERT INTO "AIInsight" (
+                       "_id", "createdAt", "updatedAt", "version", "projectId", "insightType",
+                       "status", "severity", "fingerprint", "title", "detailMarkdown",
+                       "occurrenceCount", "firstSeenAt", "lastSeenAt", "humanVerdictAt"
+                   ) VALUES ($1, $2, $2, 1, $3, 'ErrorLogSpike', $4, $5, $6, 'Error logs', 'Many',
+                             1, $2, $2, $2)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(now - Duration::days(*days_ago))
+            .bind(project_id)
+            .bind(*status)
+            .bind(*was)
+            .bind(&fingerprint)
+            .execute(&pool)
+            .await?;
+        }
+        let found = candidate(&fingerprint, "ErrorLogSpike", severity, None, None);
+        let filed = upsert_candidates_with_options(
+            &pool,
+            project_id,
+            &[found],
+            now,
+            UpsertOptions::default(),
+        )
+        .await;
+        assert_eq!(
+            (filed.created.len() == 1, filed.suppressed == 1),
+            (is_filed, !is_filed),
+            "{closed:?}, then {severity}"
+        );
+    }
+    Ok(())
+}

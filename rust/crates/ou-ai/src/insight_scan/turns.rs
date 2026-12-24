@@ -291,7 +291,7 @@ impl Turns {
 }
 
 /// The project's services, and their metrics, with a finding of the product that is open, or that
-/// a person closed a short time ago.
+/// a person closed no longer ago than a dismissed one stays quiet.
 async fn services_with_findings(
     pool: &PgPool,
     project_id: Uuid,
