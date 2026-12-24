@@ -357,7 +357,7 @@ pub(crate) async fn stores_of(
 }
 
 /// `readCloudTags`, as grouping reads them: each tag a string.
-fn read_cloud_tags(value: Option<&Value>) -> Tags {
+pub(crate) fn read_cloud_tags(value: Option<&Value>) -> Tags {
     value
         .and_then(Value::as_object)
         .into_iter()
