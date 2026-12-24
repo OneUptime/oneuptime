@@ -32,6 +32,7 @@ use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
 use ou_domain_incidents::on_call_duty::DomainOnCallDuty;
 use ou_domain_incidents::policy_runs::run_starter::RunTeller;
 use ou_domain_platform::data_security::actions::ask_ai::AskAiButtons;
+use ou_domain_platform::data_security::ask_ai_reads::DataSecurityReads;
 use ou_domain_platform::state::PlatformDomainState;
 use ou_domain_platform::status_page_subscribers::NewSubscriberMessages;
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
@@ -354,9 +355,10 @@ impl SharedWiring {
             issues_free_custom_domain_certificates(parts.env),
         );
         ou_ai::shared_tool_reads::install_shared_tool_reader(Arc::new(
-            SharedToolReads::of(products)
+            SharedToolReads::of(products.clone())
                 .with_telemetry(telemetry)
-                .with_status_pages(status_pages),
+                .with_status_pages(status_pages)
+                .with_reads_of(Arc::new(DataSecurityReads::of(products))),
         ));
         crate::mcp_docs::install_for_ask_ai(&parts.files.app());
         ou_ai::code_changes::install_code_changes(&self.code_tasks);

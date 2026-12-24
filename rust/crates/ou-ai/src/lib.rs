@@ -307,6 +307,7 @@ pub use pipelines::{
     RemediationHandoff, RemediationHandoffState, SecurityCaseAiRecord,
 };
 pub use project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
+pub use record_actions::playbook_steps_in_words;
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
 pub use remediation::{
     approve_and_execute_suggestion_pg, command_plan_is_risky, compute_approval_step,

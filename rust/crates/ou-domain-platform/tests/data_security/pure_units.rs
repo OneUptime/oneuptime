@@ -185,6 +185,32 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 #[test]
+fn a_data_type_is_found_by_what_somebody_calls_it() {
+    let namer = DataTypeNamer::new(HashMap::from([
+        ("custom:2".to_owned(), "Employee ID".to_owned()),
+        ("custom:1".to_owned(), " employee id ".to_owned()),
+        ("custom:3".to_owned(), "Badge number".to_owned()),
+    ]));
+    for (text, ids) in [
+        ("credit-card-number", vec!["credit-card-number"]),
+        (" CARD number ", vec!["credit-card-number"]),
+        // Two of the project's own that have one name are both meant.
+        ("Employee ID", vec!["custom:1", "custom:2"]),
+        ("custom:3", vec!["custom:3"]),
+        // One that was deleted since is still what a store may hold.
+        ("custom:gone", vec!["custom:gone"]),
+        ("Loyalty number", vec![]),
+        ("", vec![]),
+    ] {
+        assert_eq!(namer.find_ids(text), ids, "{text:?}");
+    }
+    // Who may not read the project's own types finds OneUptime's.
+    let own_unread = DataTypeNamer::without_custom_types();
+    assert_eq!(own_unread.find_ids("Email address"), ["email-address"]);
+    assert!(own_unread.find_ids("Employee ID").is_empty());
+}
+
+#[test]
 fn compliance_input_builds_record_impact_and_audit_evidence_facts_and_prompts() {
     let now = Utc::now();
     let namer = DataTypeNamer::new(HashMap::from([(

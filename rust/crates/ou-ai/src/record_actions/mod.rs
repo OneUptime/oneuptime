@@ -28,6 +28,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 pub(crate) use self::affected_resources::resource_declared_on;
+pub use self::cases::playbook_steps_in_words;
 use self::names::RecordNames;
 use self::states::Move;
 pub(crate) use self::subject::Subject;

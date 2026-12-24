@@ -9,6 +9,7 @@ use futures::stream::{self, StreamExt, TryStreamExt};
 use http::HeaderMap;
 use ou_ai::code_host_commits::CodeHostCommits;
 use ou_ai::code_task::RepositoryReaders;
+pub(crate) use ou_ai::tool_serialize::{saying_what_is_hidden, Page};
 use ou_analytics_api::AnalyticsApiState;
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_sandbox::js::value::string_to_number;
@@ -17,68 +18,13 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 
 use super::ai_only::StatusPageAddresses;
-use super::args::{iso, parse_date, Args};
+use super::args::{iso, parse_date};
 use super::error::ToolError;
 use crate::api_client::McpApiClient;
 use crate::caller::{header_map, ToolCaller};
 
 /// How many counts one tool asks the database for at a time.
 const COUNTS_AT_ONCE: usize = 4;
-
-/// A page of rows a tool asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Page {
-    pub(crate) skip: u32,
-    pub(crate) limit: u32,
-}
-
-impl Page {
-    /// The first `limit` rows.
-    pub(crate) const fn first(limit: u32) -> Self {
-        Self { skip: 0, limit }
-    }
-
-    /// The rows the arguments `limit` and `skip` ask for: `usual` of them when they do not say,
-    /// at most `most`, and after 500 others at most.
-    pub(crate) fn asked(args: &Args<'_>, usual: u32, most: u32) -> Self {
-        let number = |key: &str, usual: u32, least: u32, most: u32| {
-            u32::try_from(args.number(key, usual.into(), least.into(), most.into()))
-                .unwrap_or(usual)
-        };
-        Self {
-            skip: number("skip", 0, 0, 500),
-            limit: number("limit", usual, 1, most),
-        }
-    }
-
-    /// How a label counts the `shown` rows of this page of `total`: "3 found", or "10 of 34" of
-    /// more than the page holds.
-    pub(crate) fn count_words(shown: usize, total: u64) -> String {
-        match total > shown as u64 {
-            true => format!("{shown} of {total}"),
-            false => format!("{shown} found"),
-        }
-    }
-
-    /// `text`, the `shown` rows of a page of `total`, after a sentence that says which rows these
-    /// are and how the next are read; past the last of them, how many there are. A page that is
-    /// all there is needs none.
-    pub(crate) fn saying_which_rows(self, shown: usize, total: u64, text: &str) -> String {
-        let skip = u64::from(self.skip);
-        let shown = shown as u64;
-        match shown {
-            _ if total <= shown => text.to_owned(),
-            0 => format!(
-                "No rows at skip={skip}; there are {total} total. Lower skip to page back.\n{text}"
-            ),
-            _ => format!(
-                "Showing rows {}\u{2013}{} of {total} total. Pass skip to page further.\n{text}",
-                skip + 1,
-                skip + shown,
-            ),
-        }
-    }
-}
 
 /// What a tool reads through, and as whom.
 #[derive(Clone, Copy)]
@@ -348,18 +294,6 @@ pub(crate) fn part<T: Default>(
             Ok(T::default())
         }
         found => found,
-    }
-}
-
-/// `text` after a sentence naming what of it its reader may not read, which would be taken for
-/// missing otherwise.
-pub(crate) fn saying_what_is_hidden(hidden: &[&str], text: String) -> String {
-    match hidden.is_empty() {
-        true => text,
-        false => format!(
-            "Left out, because this reader has no permission to read them: {}.\n{text}",
-            hidden.join(", ")
-        ),
     }
 }
 

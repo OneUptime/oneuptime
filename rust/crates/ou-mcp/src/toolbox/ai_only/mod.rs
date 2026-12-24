@@ -5,13 +5,14 @@
 mod clouds;
 mod maintenance;
 mod probes;
+mod security_cases;
 mod status_pages;
 mod teams;
 
 use ou_db_pg::server_products::ProductKey;
 use serde_json::{Map, Value};
 
-use super::serialize::HIDE_ALL;
+use super::serialize::{HIDE_ALL, KEEP_OBSERVABLES};
 use super::{Gate, Tool};
 pub use status_pages::StatusPageAddresses;
 
@@ -120,6 +121,26 @@ static TOOLS: &[AiOnlyTool] = &[
             "limit",
             "skip",
         ],
+    },
+    AiOnlyTool {
+        tool: Tool {
+            name: "query_security_cases",
+            gate: Gate::ReadsTable("SecurityCase"),
+            products: &[ProductKey::SecurityEvents],
+            redaction: KEEP_OBSERVABLES,
+            run: |read, args| Box::pin(security_cases::query_security_cases(read, args)),
+        },
+        arguments: &["securityCaseId", "status", "entity", "limit", "skip"],
+    },
+    AiOnlyTool {
+        tool: Tool {
+            name: "query_security_playbooks",
+            gate: Gate::ReadsTable("SecurityPlaybook"),
+            products: &[ProductKey::SecurityEvents],
+            redaction: KEEP_OBSERVABLES,
+            run: |read, args| Box::pin(security_cases::query_security_playbooks(read, args)),
+        },
+        arguments: &["limit", "skip"],
     },
 ];
 

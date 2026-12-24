@@ -15,6 +15,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_ai::agentic::ObservabilityToolExecutor;
 use ou_ai::cloud_live_read::{CloudLiveReadOutcome, CloudLiveReadRequest, CloudLiveReader};
+use ou_ai::shared_tool_reads::NOT_READ_HERE;
 use ou_ai::telemetry_read_scope::TelemetryScope;
 use ou_ai::toolbox::{
     ClickHouseQueryClient, HttpClickHouseQueryClient, PgClickHouseToolExecutor,
@@ -480,21 +481,6 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
     .bind(project_id)
     .execute(&pool)
     .await?;
-    let ds_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "DataStore" (version, "projectId", name, "storeKey", kind, provider)
-           VALUES (1, $1, 'Analytics Bucket', 's3://analytics-tb', 'AWS S3 Bucket', 'AWS') RETURNING "_id""#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "DataStoreAccess" (version, "projectId", "dataStoreId", "accessKey", principal)
-           VALUES (1, $1, $2, 'ak-1', 'arn:aws:iam::123:role/reader')"#,
-    )
-    .bind(project_id)
-    .bind(ds_id)
-    .execute(&pool)
-    .await?;
     sqlx::query(
         r#"INSERT INTO "CodeRepository" (version, "projectId", name, slug, "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName")
            VALUES (1, $1, 'checkout', 'checkout-repo', 'GitHub', 'acme', 'checkout', 'main')"#,
@@ -612,9 +598,6 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
         ("query_teams", json!({})),
         ("query_security_cases", json!({})),
         ("query_security_playbooks", json!({})),
-        ("query_data_stores", json!({})),
-        ("query_data_security_issues", json!({})),
-        ("query_data_store_access", json!({})),
         ("list_code_repositories", json!({})),
         ("find_workflow_components", json!({ "query": "webhook" })),
         ("check_workflow_draft", json!({ "nodes": [], "edges": [] })),
@@ -664,6 +647,19 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
         .execute_observability_tool(&pstr, "get_setup_health", &args(json!({})))
         .await
         .is_err());
+    // Data Security is read by ou-domain-platform, which no server of these tests has.
+    for tool in [
+        "query_data_stores",
+        "query_data_security_issues",
+        "query_data_store_access",
+    ] {
+        let asked = unscoped.execute_observability_tool(&pstr, tool, &args(json!({})));
+        assert_eq!(
+            asked.await.map(|told| told.text),
+            Err(NOT_READ_HERE.to_string()),
+            "{tool}"
+        );
+    }
     assert!(unscoped
         .execute_observability_tool(&pstr, "search_code", &args(json!({ "query": "foo" })))
         .await
