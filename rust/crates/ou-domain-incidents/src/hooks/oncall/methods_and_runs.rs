@@ -1087,7 +1087,7 @@ impl RunHooks {
 /// When paging starts, in Node's words for a run that waits for no hours of its own
 /// (`getOnCallPolicyRunWaitingMessage` and `WorkingHours.describeMoment`, in UTC): the day
 /// of the week within the week, else the date, with the year when it is another.
-pub(super) fn waiting_message(paging_starts_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+pub(crate) fn waiting_message(paging_starts_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let days_ahead = (paging_starts_at.date_naive() - now.date_naive()).num_days();
     let day = if (0..7).contains(&days_ahead) {
         paging_starts_at.format("%a").to_string()

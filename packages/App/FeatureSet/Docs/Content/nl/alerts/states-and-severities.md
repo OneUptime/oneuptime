@@ -91,7 +91,7 @@ Elke statuswijziging van een waarschuwing wordt aan de lijst getoetst, wie haar 
 - **Een overgang naar de status waarin ze al staat, wordt geweigerd**: "Alert state cannot be same as previous state."
 - **Keuzelijsten bieden alleen de statussen na de huidige aan**, zodat niemand een overgang krijgt aangeboden die zou worden geweigerd.
 
-Voor waarschuwingsepisoden geldt dezelfde lijst, met hun eigen berichten ("Episode cannot transition to …"). De enige stap terug omhoog in de lijst is die van OneUptime zelf: een groeperingsregel die een onlangs opgeloste episode heropent. Om een per ongeluk gezette status te herstellen, verwijder je de rij ervan op de pagina **Statustijdlijn** van de waarschuwing; de waarschuwing gaat terug naar de status van haar nieuwste overgebleven rij.
+Voor waarschuwingsepisoden geldt dezelfde lijst, met hun eigen berichten ("Episode cannot transition to …"). De enige stap terug omhoog in de lijst is die van OneUptime zelf: een groeperingsregel die een onlangs opgeloste episode heropent. Om een per ongeluk gezette status te herstellen, verwijder je de rij ervan op de pagina **Statustijdlijn** van de waarschuwing; de waarschuwing gaat terug naar de status van haar nieuwste overgebleven rij. Is de waarschuwing dan niet meer bevestigd, dan gaat het oproepen verder waar het was gestopt: elk bereikbaarheidsbeleid roept zijn volgende niveau op, en mensen van wie de regels nog iets te versturen hebben, krijgen dat.
 
 ## De vooraf aangemaakte ernstniveaus
 
