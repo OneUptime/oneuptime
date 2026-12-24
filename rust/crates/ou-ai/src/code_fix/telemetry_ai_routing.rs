@@ -637,6 +637,7 @@ async fn fix_of_problem(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::external_mcp::toolkit::McpServerAllowance;
     use ou_code_host::allowance::{EVERY_CODE_REPOSITORY, NO_CODE_REPOSITORY};
 
     fn work(fix: RuleFix, wait_minutes: i32) -> TelemetryWork {
@@ -646,6 +647,7 @@ mod tests {
             wait_minutes,
             llm_provider_id: None,
             investigation_repositories: EVERY_CODE_REPOSITORY,
+            mcp_servers: McpServerAllowance::Every,
             repositories: if fix == RuleFix::DoNotFix {
                 NO_CODE_REPOSITORY
             } else {

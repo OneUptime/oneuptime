@@ -1,33 +1,43 @@
-//! The code repositories a triage may read, on PostgreSQL (#17975).
+//! The code repositories a triage may read (#17975) and the MCP servers it may use (#18772), on
+//! PostgreSQL.
 
-use ou_code_host::allowance::{CodeRepositoryAllowance, EVERY_CODE_REPOSITORY, NO_CODE_REPOSITORY};
+use ou_code_host::allowance::{CodeRepositoryAllowance, EVERY_CODE_REPOSITORY};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::code_repositories_of_triage;
+use super::allowance_of_triage;
+use crate::ai_rules::InvestigationAllowance;
+use crate::external_mcp::toolkit::McpServerAllowance;
 
 /// An AI rule about the project's `trigger` problems in the services that `services` matches,
-/// naming the repository `repository`: one that investigates them, or that only fixes them.
+/// naming a code repository and an MCP server: one that investigates them, or that only fixes
+/// them.
 async fn rule(
     pool: &PgPool,
     project_id: Uuid,
     (trigger, services): (&str, &str),
     investigates: bool,
-    repository: Uuid,
+    (repository, server): (Uuid, Uuid),
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"WITH rule AS (
                INSERT INTO "AutoRemediationRule" (version, "projectId", name, "triggerEntityType",
                       "serviceNamePattern", investigates, fixes)
-               VALUES (1, $1, 'A rule', $2, $3, $4, NOT $4) RETURNING "_id")
-           INSERT INTO "AutoRemediationRuleCodeRepository" ("autoRemediationRuleId", "codeRepositoryId")
-           SELECT "_id", $5 FROM rule"#,
+               VALUES (1, $1, 'A rule', $2, $3, $4, NOT $4) RETURNING "_id"),
+             repository AS (
+               INSERT INTO "AutoRemediationRuleCodeRepository"
+                      ("autoRemediationRuleId", "codeRepositoryId")
+               SELECT "_id", $5 FROM rule)
+           INSERT INTO "AutoRemediationRuleExternalMcpServer"
+                  ("autoRemediationRuleId", "externalMcpServerId")
+           SELECT "_id", $6 FROM rule"#,
     )
     .bind(project_id)
     .bind(trigger)
     .bind(services)
     .bind(investigates)
     .bind(repository)
+    .bind(server)
     .execute(pool)
     .await?;
     Ok(())
@@ -52,7 +62,7 @@ async fn switches(
 }
 
 #[tokio::test]
-async fn a_triage_may_read_the_code_repositories_its_products_rules_name(
+async fn a_triage_may_use_the_code_repositories_and_mcp_servers_its_products_rules_name(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id: Uuid = sqlx::query_scalar(
@@ -61,13 +71,21 @@ async fn a_triage_may_read_the_code_repositories_its_products_rules_name(
     .bind(format!("acme-{}", Uuid::new_v4().simple()))
     .fetch_one(&pool)
     .await?;
-    let repository = |name: &'static str| {
+    // A code repository, and the MCP server of the same name.
+    let connected = |name: &'static str| {
         let pool = pool.clone();
         async move {
-            sqlx::query_scalar::<_, Uuid>(
-                r#"INSERT INTO "CodeRepository" (version, "projectId", name, slug,
-                       "repositoryHostedAt", "organizationName", "repositoryName")
-                   VALUES (1, $1, $2, $2, 'GitHub', 'acme', $2) RETURNING "_id""#,
+            sqlx::query_as::<_, (Uuid, Uuid)>(
+                r#"WITH repository AS (
+                       INSERT INTO "CodeRepository" (version, "projectId", name, slug,
+                              "repositoryHostedAt", "organizationName", "repositoryName")
+                       VALUES (1, $1, $2, $2, 'GitHub', 'acme', $2) RETURNING "_id" AS id),
+                     server AS (
+                       INSERT INTO "ExternalMcpServer" (version, "projectId", name, url,
+                              "authType", "isEnabled")
+                       VALUES (1, $1, $2, 'https://mcp.example.com/mcp', 'None', TRUE)
+                       RETURNING "_id" AS id)
+                   SELECT repository.id, server.id FROM repository, server"#,
             )
             .bind(project_id)
             .bind(name)
@@ -75,12 +93,23 @@ async fn a_triage_may_read_the_code_repositories_its_products_rules_name(
             .await
         }
     };
-    let shop = repository("shop").await?;
-    let billing = repository("billing").await?;
-    let website = repository("website").await?;
-    let only_shop = CodeRepositoryAllowance {
-        is_every_repository: false,
-        repository_ids: vec![shop.to_string()],
+    let shop = connected("shop").await?;
+    let billing = connected("billing").await?;
+    let website = connected("website").await?;
+    let everything = InvestigationAllowance {
+        code_repositories: EVERY_CODE_REPOSITORY,
+        mcp_servers: McpServerAllowance::Every,
+    };
+    let only_shop = InvestigationAllowance {
+        code_repositories: CodeRepositoryAllowance {
+            is_every_repository: false,
+            repository_ids: vec![shop.0.to_string()],
+        },
+        mcp_servers: McpServerAllowance::Only([shop.1].into()),
+    };
+    let ai_insights = InvestigationAllowance {
+        code_repositories: EVERY_CODE_REPOSITORY,
+        ..InvestigationAllowance::nothing()
     };
     // A new exception of the service `checkout`.
     let insight: Uuid = sqlx::query_scalar(
@@ -98,14 +127,14 @@ async fn a_triage_may_read_the_code_repositories_its_products_rules_name(
     .bind(project_id)
     .fetch_one(&pool)
     .await?;
-    let allowed = || code_repositories_of_triage(&pool, project_id, insight);
+    let allowed = || allowance_of_triage(&pool, project_id, insight);
 
     // With no rule, everything connected.
     switches(&pool, project_id, true, true).await?;
-    assert_eq!(allowed().await, EVERY_CODE_REPOSITORY);
+    assert_eq!(allowed().await, everything);
     // Rules set up, and none about this service: it is not theirs to investigate.
     rule(&pool, project_id, ("Exception", "search"), true, website).await?;
-    assert_eq!(allowed().await, NO_CODE_REPOSITORY);
+    assert_eq!(allowed().await, InvestigationAllowance::nothing());
     // What the matching rules name that investigate it, and not where its fix may open.
     rule(&pool, project_id, ("Exception", "check"), true, shop).await?;
     rule(&pool, project_id, ("Exception", "checkout"), false, billing).await?;
@@ -114,24 +143,37 @@ async fn a_triage_may_read_the_code_repositories_its_products_rules_name(
 
     // AI Insights, which works on it while Exceptions' own AI is off, has no rules.
     switches(&pool, project_id, false, true).await?;
-    assert_eq!(allowed().await, EVERY_CODE_REPOSITORY);
+    assert_eq!(allowed().await, ai_insights);
     switches(&pool, project_id, false, false).await?;
-    assert_eq!(allowed().await, NO_CODE_REPOSITORY);
+    assert_eq!(allowed().await, InvestigationAllowance::nothing());
     switches(&pool, project_id, true, false).await?;
     assert_eq!(allowed().await, only_shop);
 
-    // What cannot be read might have kept a repository out.
+    // What was deleted since is not named any more, as the rule's form shows it.
+    sqlx::query(r#"UPDATE "ExternalMcpServer" SET "deletedAt" = now() WHERE "_id" = $1"#)
+        .bind(shop.1)
+        .execute(&pool)
+        .await?;
     assert_eq!(
-        code_repositories_of_triage(&pool, project_id, Uuid::new_v4()).await,
-        NO_CODE_REPOSITORY
+        allowed().await,
+        InvestigationAllowance {
+            mcp_servers: McpServerAllowance::Every,
+            ..only_shop
+        }
+    );
+
+    // What cannot be read might have kept something out.
+    assert_eq!(
+        allowance_of_triage(&pool, project_id, Uuid::new_v4()).await,
+        InvestigationAllowance::nothing()
     );
     assert_eq!(
-        code_repositories_of_triage(&pool, Uuid::new_v4(), insight).await,
-        NO_CODE_REPOSITORY
+        allowance_of_triage(&pool, Uuid::new_v4(), insight).await,
+        InvestigationAllowance::nothing()
     );
     sqlx::query(r#"ALTER TABLE "AutoRemediationRule" RENAME TO "RulesElsewhere""#)
         .execute(&pool)
         .await?;
-    assert_eq!(allowed().await, NO_CODE_REPOSITORY);
+    assert_eq!(allowed().await, InvestigationAllowance::nothing());
     Ok(())
 }
