@@ -28,6 +28,7 @@ mod enterprise;
 mod exact_numbers;
 mod feed_event_types;
 mod files;
+mod first_telemetry;
 mod form_files;
 mod frontend;
 mod global_runner_lines;

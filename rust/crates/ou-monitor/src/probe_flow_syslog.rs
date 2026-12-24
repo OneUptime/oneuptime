@@ -751,7 +751,7 @@ pub async fn insert_syslog_rows_clickhouse(
         .collect::<Vec<_>>()
         .join("\n");
     clickhouse
-        .insert_json_each_row_bytes("LogItemV3", ndjson.as_bytes())
+        .insert_received_telemetry("LogItemV3", ndjson.as_bytes())
         .await
         .map_err(|e| e.to_string())?;
     Ok(rows.len())
