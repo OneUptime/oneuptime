@@ -5,10 +5,12 @@ use ou_db_pg::{CancelOnTimeoutPool, SqlxPgExecutor};
 use ou_testkit::{SilentRelay, TestPgDatabase};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
-use std::future::{poll_fn, Future};
+use std::future::Future;
 use std::pin::pin;
-use std::task::Poll;
+use std::sync::Arc;
+use std::task::{Context, Wake, Waker};
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -276,37 +278,48 @@ async fn transaction_statement_timeout_cancels_rolls_back_and_refuses_further_st
     Ok(())
 }
 
+/// Whether what is polled by hand was woken.
+struct Woken(Notify);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.notify_one();
+    }
+}
+
 /// Goes away from `beginning` at the worst moment: PostgreSQL has begun the transaction in its
-/// process `pid`, and nobody has heard of it yet.
+/// process `pid`, and nobody has heard of it yet. `false` when its answer was read before anybody
+/// saw that it had begun.
 async fn go_away_once_begun<T>(
     beginning: impl Future<Output = T>,
     watch: &PgPool,
     pid: i32,
-) -> TestResult {
+) -> Result<bool, Box<dyn std::error::Error>> {
     let mut beginning = pin!(beginning);
-    let give_up_at = Instant::now() + SOON;
-    while Instant::now() < give_up_at {
-        let is_there =
-            poll_fn(|context| Poll::Ready(beginning.as_mut().poll(context).is_ready())).await;
-        if is_there {
-            return Err("the transaction was there before anybody could go away".into());
-        }
-        // PostgreSQL has a second for what was just sent, and nobody reads its answer.
-        for _ in 0..50 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            let is_begun = sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-                                 WHERE pid = $1 AND state = 'idle in transaction')",
-            )
-            .bind(pid)
-            .fetch_one(watch)
-            .await?;
-            if is_begun {
-                return Ok(());
-            }
+    let woken = Arc::new(Woken(Notify::new()));
+    let waker = Waker::from(Arc::clone(&woken));
+    while beginning
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending()
+    {
+        // An answer wakes it, and nobody has read that yet. PostgreSQL says what it does before
+        // it answers.
+        tokio::time::timeout(SOON, woken.0.notified())
+            .await
+            .map_err(|_| "no transaction was begun")?;
+        let is_begun = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                             WHERE pid = $1 AND state = 'idle in transaction')",
+        )
+        .bind(pid)
+        .fetch_one(watch)
+        .await?;
+        if is_begun {
+            return Ok(true);
         }
     }
-    Err("no transaction was begun".into())
+    Ok(false)
 }
 
 /// A request whose client goes away, or a job whose time is over, can end while its transaction
@@ -329,12 +342,22 @@ async fn a_transaction_whose_caller_goes_away_while_it_begins_is_handed_to_nobod
             .connect(db.url())
             .await?;
         let timed = CancelOnTimeoutPool::new(pool.clone(), limit);
-        let pid = backend_pid(&timed).await?;
-        if is_on_the_pool {
-            go_away_once_begun(pool.begin(), &watch, pid).await?;
-        } else {
-            go_away_once_begun(timed.begin(), &watch, pid).await?;
+        let mut has_gone_away = false;
+        for _ in 0..50 {
+            let pid = backend_pid(&timed).await?;
+            has_gone_away = if is_on_the_pool {
+                go_away_once_begun(pool.begin(), &watch, pid).await?
+            } else {
+                go_away_once_begun(timed.begin(), &watch, pid).await?
+            };
+            if has_gone_away {
+                break;
+            }
         }
+        assert!(
+            has_gone_away,
+            "every transaction was there before anybody could go away"
+        );
         timed
             .execute_with(|conn| {
                 Box::pin(async move {
