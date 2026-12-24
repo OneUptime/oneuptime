@@ -268,6 +268,7 @@ async fn monitors_d5_covers_status_page_provider_dispatch_refusals_and_fallbacks
     .ok_or("expected 401 response")?;
     assert!(!r401.is_online);
     assert_eq!(r401.failure_cause, ONEUPTIME_PRIVATE_MESSAGE);
+    assert_eq!(r401.provider.as_deref(), Some("OneUptime Status Page"));
     assert_eq!(r401.total_attempts, Some(1));
 
     // 2. Explicit OneUptime 403 -> ONEUPTIME_IP_NOT_ALLOWED_MESSAGE
@@ -284,6 +285,7 @@ async fn monitors_d5_covers_status_page_provider_dispatch_refusals_and_fallbacks
     .ok_or("expected 403 response")?;
     assert!(!r403.is_online);
     assert_eq!(r403.failure_cause, ONEUPTIME_IP_NOT_ALLOWED_MESSAGE);
+    assert_eq!(r403.provider.as_deref(), Some("OneUptime Status Page"));
 
     // 3. Auto mode falling through incident.io -> Atlassian -> OneUptime 200
     *mode.lock() = "oneuptime_ok".to_string();

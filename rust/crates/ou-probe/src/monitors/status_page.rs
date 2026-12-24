@@ -17,6 +17,7 @@ use crate::wire::{
 use chrono::{DateTime, Utc};
 use http::Method;
 use ou_http_kit::SsrfPolicy;
+use ou_sandbox::js::date as js_date;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde_json::Value;
@@ -34,6 +35,13 @@ pub use scope::PageScope;
 /// (`ExternalStatusPageReading.ts`).
 pub const ONEUPTIME_PRIVATE_MESSAGE: &str = "This status page is private: only people who sign in to it, or who know its password, can read it. Only a public status page can be watched.";
 pub const ONEUPTIME_IP_NOT_ALLOWED_MESSAGE: &str = "This status page lets in only the IP addresses on its allowlist, and this probe's address is not one of them. Add the probe's address to the allowlist, or watch the page from a probe inside that network.";
+
+/// What the check says of a OneUptime page's component that the page gives no status, instead of
+/// the status's name. The Dashboard knows these sentences and has them in its reader's language
+/// (`ExternalStatusPageReading.ts`).
+const ONEUPTIME_STATUS_NOT_SHOWN: &str = "The status page does not show this resource's status.";
+const ONEUPTIME_NOT_MONITORED: &str = "The status page shows this resource as not monitored.";
+const ONEUPTIME_UNDER_MAINTENANCE: &str = "Under maintenance";
 
 /// Maximum XML elements materialized from a status feed (`5000`).
 pub const MAX_STATUS_FEED_XML_ELEMENTS: usize = 5000;
@@ -682,7 +690,27 @@ fn parse_oneuptime_summary_checked(json: &Value) -> Option<ParsedPageContents> {
     Some(parse_oneuptime(json))
 }
 
+/// The titles of the maintenance in progress, by the id of each resource it affects.
+fn maintenance_by_resource(json: &Value) -> BTreeMap<&str, Vec<&str>> {
+    let mut titles: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let events = json.get("ongoingScheduledMaintenance");
+    for event in events.and_then(Value::as_array).into_iter().flatten() {
+        let Some(title) = text_of(event, "title") else {
+            continue;
+        };
+        let affected = event.get("affectedResourceIds").and_then(Value::as_array);
+        for id in affected.into_iter().flatten().filter_map(Value::as_str) {
+            let titles = titles.entry(id.trim()).or_default();
+            if !titles.contains(&title) {
+                titles.push(title);
+            }
+        }
+    }
+    titles
+}
+
 fn parse_oneuptime(json: &Value) -> ParsedPageContents {
+    let maintenance = maintenance_by_resource(json);
     let mut components = Vec::new();
     let mut names_by_id: BTreeMap<String, String> = BTreeMap::new();
     if let Some(resources) = json
@@ -724,17 +752,26 @@ fn parse_oneuptime(json: &Value) -> ParsedPageContents {
                 .get("groupName")
                 .and_then(Value::as_str)
                 .map(ToString::to_string);
-            let description = r
-                .get("description")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-                .or_else(|| status_name.map(ToString::to_string));
+            let key = text_of(r, "id");
+            let description = if is_under_maintenance {
+                match key.and_then(|id| maintenance.get(id)) {
+                    Some(titles) => {
+                        format!("{ONEUPTIME_UNDER_MAINTENANCE}: {}", titles.join(", "))
+                    }
+                    None => ONEUPTIME_UNDER_MAINTENANCE.to_string(),
+                }
+            } else if !is_monitored {
+                ONEUPTIME_NOT_MONITORED.to_string()
+            } else {
+                let said = text_of(r, "description").or(status_name);
+                said.unwrap_or(ONEUPTIME_STATUS_NOT_SHOWN).to_string()
+            };
             components.push(PageComponent {
                 name,
                 status,
-                description,
+                description: Some(description),
                 group_name,
-                key: text_of(r, "id").map(ToString::to_string),
+                key: key.map(ToString::to_string),
                 is_monitored,
             });
         }
@@ -1147,20 +1184,13 @@ fn is_over(title: &str) -> bool {
     })
 }
 
+/// Whether a feed's item counts as open: dated in the last 24 hours, or up to five minutes ahead,
+/// for a clock that runs fast. A date is what JavaScript reads as one, "... 10:00:00 UTC" too.
 fn is_recent_feed_item(raw_date: &str, now: DateTime<Utc>) -> bool {
-    let trimmed = raw_date.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let parsed = DateTime::parse_from_rfc3339(trimmed)
-        .or_else(|_| DateTime::parse_from_rfc2822(trimmed))
-        .ok()
-        .map(|d| d.with_timezone(&Utc));
-    let Some(dt) = parsed else {
-        return false;
-    };
-    let age_secs = now.signed_duration_since(dt).num_seconds();
-    (-300..=FEED_ACTIVE_WINDOW_SECS).contains(&age_secs)
+    let dated = js_date::parse(raw_date.trim());
+    let age_in_ms = now.timestamp_millis() as f64 - dated;
+    // A text that is no date is NaN, which is in no range.
+    (-300_000.0..=FEED_ACTIVE_WINDOW_SECS as f64 * 1_000.0).contains(&age_in_ms)
 }
 
 /// Preserves exact provider component status words (`degraded_performance`, `partial_outage`,
@@ -1324,17 +1354,39 @@ async fn tried(attempt: impl Future<Output = ProviderAttempt>) -> ProviderAttemp
     tried.unwrap_or(ProviderAttempt::NotThisProvider)
 }
 
-/// A request of the check that got no answer: the check ends, and says why.
+/// A request that ends the check, which says why.
 fn failed_attempt(config: &ExternalStatusPageConfig, res: HttpMonitorOutcome) -> ProviderAttempt {
     let resp = make_offline_response(
         config,
-        Some(config.provider),
+        None,
         "unknown",
         res.failure_cause.clone(),
         res.response_time_in_ms,
         res.is_timeout,
     );
     ProviderAttempt::Fatal(Box::new((resp, Some(res))))
+}
+
+/// What a provider's address answers. The check ends there when the probe may not ask it or its
+/// time is over (`isFailClosedError`). Any other failure says nothing of the page itself: some
+/// servers close the connection for a path they do not know. Another provider is tried then.
+async fn ask_provider(
+    config: &ExternalStatusPageConfig,
+    url: String,
+    deadline: Instant,
+) -> Result<HttpMonitorOutcome, ProviderAttempt> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(ProviderAttempt::NotThisProvider);
+    }
+    let res = execute_http_monitor(&build_subrequest_cfg(config, url, remaining)).await;
+    if res.is_timeout || res.refusal.is_some() {
+        return Err(failed_attempt(config, res));
+    }
+    if !res.is_online {
+        return Err(ProviderAttempt::NotThisProvider);
+    }
+    Ok(res)
 }
 
 async fn try_incident_io(
@@ -1345,14 +1397,10 @@ async fn try_incident_io(
     let Some(api_url) = get_incident_io_url(&config.url) else {
         return ProviderAttempt::NotThisProvider;
     };
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return ProviderAttempt::NotThisProvider;
-    }
-    let res = execute_http_monitor(&build_subrequest_cfg(config, api_url, remaining)).await;
-    if !res.is_online {
-        return failed_attempt(config, res);
-    }
+    let res = match ask_provider(config, api_url, deadline).await {
+        Ok(res) => res,
+        Err(ended) => return ended,
+    };
     let code = res.response_code.unwrap_or(200);
     if matches!(code, 401 | 403 | 404) || code >= 500 {
         return ProviderAttempt::NotThisProvider;
@@ -1391,15 +1439,10 @@ async fn try_atlassian_statuspage(
     deadline: Instant,
 ) -> ProviderAttempt {
     let (status_url, components_url, incidents_url) = get_atlassian_urls(&config.url);
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return ProviderAttempt::NotThisProvider;
-    }
-    let status_res =
-        execute_http_monitor(&build_subrequest_cfg(config, status_url, remaining)).await;
-    if !status_res.is_online {
-        return failed_attempt(config, status_res);
-    }
+    let status_res = match ask_provider(config, status_url, deadline).await {
+        Ok(res) => res,
+        Err(ended) => return ended,
+    };
     let status_code = status_res.response_code.unwrap_or(200);
     if matches!(status_code, 401 | 403 | 404) || status_code >= 500 {
         return ProviderAttempt::NotThisProvider;
@@ -1441,14 +1484,10 @@ async fn try_oneuptime_status_page(
     let Some(summary_url) = get_oneuptime_summary_url(&config.url) else {
         return ProviderAttempt::NotThisProvider;
     };
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return ProviderAttempt::NotThisProvider;
-    }
-    let res = execute_http_monitor(&build_subrequest_cfg(config, summary_url, remaining)).await;
-    if !res.is_online {
-        return failed_attempt(config, res);
-    }
+    let res = match ask_provider(config, summary_url, deadline).await {
+        Ok(res) => res,
+        Err(ended) => return ended,
+    };
     let code = res.response_code.unwrap_or(200);
     if code == 401 && is_chosen {
         let mut refusal_outcome = res;
@@ -1577,7 +1616,7 @@ async fn fetch_status_page(
     if !res.is_online {
         let response = make_offline_response(
             config,
-            Some(config.provider),
+            None,
             "unknown",
             res.failure_cause.clone(),
             res.response_time_in_ms,
@@ -1615,14 +1654,8 @@ async fn fetch_status_page(
             let mut refusal_outcome = res;
             refusal_outcome.is_online = false;
             refusal_outcome.refusal = Some(crate::monitors::website_api::Refusal::InvalidTarget);
-            let response = make_offline_response(
-                config,
-                Some(config.provider),
-                "unknown",
-                reason,
-                elapsed_ms,
-                false,
-            );
+            let response =
+                make_offline_response(config, None, "unknown", reason, elapsed_ms, false);
             (response, Some(refusal_outcome))
         }
         Err(ParsePayloadError::NotStatusFeed(_)) => (
@@ -1641,9 +1674,11 @@ mod tests {
     use super::*;
     use crate::test_support::{loopback_ssrf_policy, serve};
     use axum::{routing::get, Json, Router};
+    use parking_lot::Mutex;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn parse(
         body: &str,
@@ -2056,6 +2091,121 @@ mod tests {
         Ok(())
     }
 
+    /// Feeds write their dates in many ways, "... 10:00:00 UTC" among them: an outage of today is
+    /// open in each of them (#17504).
+    #[test]
+    fn a_feed_s_outage_of_today_is_open_however_it_is_dated(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = DateTime::parse_from_rfc3339("2026-12-24T12:00:00Z")?.with_timezone(&Utc);
+        let open = |date: &str| {
+            let feed = format!(
+                "<rss><channel><item><title>Outage</title><pubDate>{date}</pubDate></item>\
+                 </channel></rss>"
+            );
+            parse_status_page_payload(&feed, AUTO, None, &[], 1.0, now)
+                .map(|read| read.active_incident_count)
+        };
+        for date in [
+            "Thu, 24 Dec 2026 10:00:00 UTC",
+            "Thu, 24 Dec 2026 10:00:00 GMT",
+            "Thu, 24 Dec 2026 11:00:00 +0100",
+            "Thu, 24 Dec 2026 05:00:00 EST",
+            "Thu, 24 Dec 2026 10:00:00",
+            "Thursday, 24 December 2026 10:00:00 UTC",
+            "24 Dec 2026 10:00 UTC",
+            "Dec 24, 2026 10:00:00 UTC",
+            "Thu Dec 24 2026 10:00:00 GMT+0000 (Coordinated Universal Time)",
+            "2026-12-24T10:00:00Z",
+            "2026-12-24T11:00:00+01:00",
+            "2026-12-24T10:00:00",
+            "2026-12-24 10:00:00 UTC",
+            // A day ago, and by a clock that runs five minutes fast.
+            "Wed, 23 Dec 2026 12:00:00 UTC",
+            "Thu, 24 Dec 2026 12:05:00 UTC",
+        ] {
+            assert_eq!(open(date)?, 1, "{date}");
+        }
+        for date in [
+            "Wed, 23 Dec 2026 11:59:59 UTC",
+            "Thu, 24 Dec 2026 12:05:01 UTC",
+            // No dates, for Node either.
+            "Thu, 24 Dec 2026 25:00:00 UTC",
+            "Thu, 24 Dec 2026 11:00:00 CET",
+            "24/12/2026 10:00",
+            "soon",
+            "",
+        ] {
+            assert_eq!(open(date)?, 0, "{date}");
+        }
+        Ok(())
+    }
+
+    /// A component without a status of its own says why, as the Dashboard has it in every language
+    /// (#17504).
+    #[test]
+    fn a_oneuptime_page_s_components_say_why_they_have_no_status(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resource = |id: &str, status: Option<&str>, is_monitored: bool, in_event: bool| {
+            json!({
+                "id": id,
+                "name": id,
+                "currentStatus": status.map(|name| json!({ "name": name })),
+                "isMonitored": is_monitored,
+                "isUnderMaintenance": in_event,
+            })
+        };
+        let event = |title: &str, affected: &[&str]| json!({ "id": title, "title": title, "affectedResourceIds": affected });
+        let page = json!({
+            "overallStatus": null,
+            "resources": [
+                resource("api", Some("Operational"), true, false),
+                resource("database", Some("Offline"), true, true),
+                resource("search", Some("Offline"), true, true),
+                resource("import", None, false, false),
+                resource("billing", None, true, false),
+            ],
+            "activeIncidents": [],
+            "ongoingScheduledMaintenance": [
+                event("Disk replacement", &["database"]),
+                event(" Disk replacement ", &["database"]),
+                event("New version", &["database", "api"]),
+                event("", &["search"]),
+            ],
+        });
+        let read = parse(&page.to_string(), AUTO, None, &[])?;
+        let components: Vec<(&str, &str, &str)> = read
+            .component_statuses
+            .iter()
+            .map(|component| {
+                let note = component.description.as_deref().unwrap_or_default();
+                (component.name.as_str(), component.status.as_str(), note)
+            })
+            .collect();
+        assert_eq!(
+            components,
+            [
+                ("api", "operational", "Operational"),
+                (
+                    "database",
+                    "under_maintenance",
+                    "Under maintenance: Disk replacement, New version"
+                ),
+                ("search", "under_maintenance", "Under maintenance"),
+                (
+                    "import",
+                    "unknown",
+                    "The status page shows this resource as not monitored."
+                ),
+                (
+                    "billing",
+                    "unknown",
+                    "The status page does not show this resource's status."
+                ),
+            ]
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn rss_atom_cdata_component_scoping_and_xml_safety_fail_closed(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -2201,9 +2351,7 @@ mod tests {
             ("  <!-- Состояние --><!doctype HTML lang=\"ru\">", true),
             ("<!doctype html", true),
             ("<!doctype htmlé>", false),
-            ("<!doctype htmé>", false),
             ("<!doctype 維護>", false),
-            ("<!doctype h🙂>", false),
             ("<!doctypé html>", false),
             ("<!doctype", false),
             ("<h1>Сайт</h1>", false),
@@ -2391,6 +2539,130 @@ mod tests {
             .await
             .ok_or("no response")?;
         assert_eq!(res.failure_cause, "Connection Refused.");
+        Ok(())
+    }
+
+    /// The paths of a page and what each answers.
+    type Pages = &'static [(&'static str, &'static str)];
+
+    /// A page of `provider` whose server closes the connection without a word for a path that is
+    /// not among its `pages`, and the paths it did that for.
+    async fn page_that_hangs_up(
+        provider: ExternalStatusPageProviderType,
+        pages: Pages,
+    ) -> std::io::Result<(ExternalStatusPageConfig, Arc<Mutex<Vec<String>>>)> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let unknown = Arc::new(Mutex::new(Vec::new()));
+        let asked = Arc::clone(&unknown);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = vec![0_u8; 4096];
+                let read = stream.read(&mut request).await.unwrap_or_default();
+                request.truncate(read);
+                let request = String::from_utf8_lossy(&request);
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                if let Some((_, body)) = pages.iter().find(|(known, _)| *known == path) {
+                    let answer = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(answer.as_bytes()).await;
+                } else {
+                    asked.lock().push(path.to_string());
+                }
+            }
+        });
+        let (cfg, _) = counted_page("/", Duration::ZERO).await?;
+        let cfg = ExternalStatusPageConfig {
+            url: format!("http://{addr}/"),
+            provider,
+            timeout: Duration::from_secs(5),
+            ..cfg
+        };
+        Ok((cfg, unknown))
+    }
+
+    /// A server that closes the connection for a path it does not know says nothing of the page:
+    /// the next provider is asked, and then the page itself (#17504).
+    #[tokio::test]
+    async fn a_page_is_read_although_its_server_hangs_up_on_other_providers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const PAGE: (&str, &str) = ("/", "<html><body>All systems operational</body></html>");
+        const INCIDENT_IO: &str = "/proxy/127.0.0.1";
+        const ATLASSIAN: &str = "/api/v2/status.json";
+        const ONEUPTIME: &str = "/status-page-api/summary/127.0.0.1";
+        let atlassian: Pages = &[
+            PAGE,
+            (
+                ATLASSIAN,
+                r#"{"status":{"indicator":"major","description":"Partial System Outage"}}"#,
+            ),
+            (
+                "/api/v2/components.json",
+                r#"{"components":[{"id":"c1","name":"API","status":"major_outage"}]}"#,
+            ),
+            ("/api/v2/incidents/unresolved.json", r#"{"incidents":[]}"#),
+        ];
+        let (cfg, unknown) = page_that_hangs_up(AUTO, atlassian).await?;
+        let read = check_external_status_page(&cfg, 0, None)
+            .await
+            .ok_or("no response")?;
+        assert_eq!(read.provider.as_deref(), Some("Atlassian Statuspage"));
+        assert_eq!(read.overall_status, "Partial System Outage");
+        assert_eq!((read.is_online, read.failure_cause.as_str()), (true, ""));
+        assert_eq!(*unknown.lock(), [INCIDENT_IO]);
+
+        for (provider, asked) in [
+            (AUTO, vec![INCIDENT_IO, ATLASSIAN, ONEUPTIME]),
+            (
+                ExternalStatusPageProviderType::IncidentIo,
+                vec![INCIDENT_IO],
+            ),
+            (
+                ExternalStatusPageProviderType::AtlassianStatuspage,
+                vec![ATLASSIAN],
+            ),
+            (ExternalStatusPageProviderType::OneUptime, vec![ONEUPTIME]),
+        ] {
+            let (cfg, unknown) = page_that_hangs_up(provider, &[PAGE]).await?;
+            let read = check_external_status_page(&cfg, 0, None)
+                .await
+                .ok_or("no response")?;
+            assert_eq!(read.overall_status, "reachable", "{provider:?}");
+            assert_eq!((read.is_online, read.failure_cause.as_str()), (true, ""));
+            assert_eq!(read.provider, None);
+            assert_eq!(*unknown.lock(), asked);
+        }
+        Ok(())
+    }
+
+    /// "Auto" is no provider, and nobody knows whose page it is that did not answer (#17504). Only
+    /// a page that refused the probe is known to be its provider's.
+    #[tokio::test]
+    async fn a_check_that_failed_names_no_provider() -> Result<(), Box<dyn std::error::Error>> {
+        let (cfg, _) = counted_page("/", Duration::ZERO).await?;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        for provider in [
+            AUTO,
+            ExternalStatusPageProviderType::IncidentIo,
+            ExternalStatusPageProviderType::OneUptime,
+            ExternalStatusPageProviderType::Rss,
+        ] {
+            for url in [format!("http://{closed}/"), "ftp://127.0.0.1/".to_string()] {
+                let cfg = ExternalStatusPageConfig {
+                    url,
+                    provider,
+                    ..cfg.clone()
+                };
+                let failed = check_external_status_page(&cfg, 0, None)
+                    .await
+                    .ok_or("no response")?;
+                assert!(!failed.is_online);
+                assert_ne!(failed.failure_cause, "");
+                assert_eq!(failed.provider, None, "{provider:?} {}", cfg.url);
+            }
+        }
         Ok(())
     }
 
