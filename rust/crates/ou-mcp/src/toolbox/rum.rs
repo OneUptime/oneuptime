@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 
 use chrono::Duration;
+use ou_ai::read_widgets::{Column, ReadWidget};
+use ou_ai::setup_actions::words::Sentence;
 use serde_json::{json, Map, Value};
 
 use super::args::{Args, TimeRange};
@@ -14,6 +16,7 @@ use super::read::{
     between, contains, moment, moment_text, number, plain, round2, rows_of, text, Page, Reader,
 };
 use super::serialize::{serialize_rows, Row, HIDE_ALL};
+use super::shown::{cells_with, figure, named, window as window_of};
 use super::ToolOutput;
 use crate::caller::parse_node_uuid;
 
@@ -113,6 +116,20 @@ fn application_page(id: &str) -> CitationTarget {
     CitationTarget::page("RumApplicationView").with("rumApplicationId", id)
 }
 
+/// The clients an application runs in, and what the Dashboard calls its statuses and a vital's
+/// ratings.
+const CLIENTS: [(&str, &str); 2] = [("browser", "Browser"), ("mobile", "Mobile")];
+const STATUSES: [(&str, &str); 3] = [
+    ("Receiving data", "Receiving data"),
+    ("No recent traffic", "No recent traffic"),
+    ("Waiting for data", "Waiting for data"),
+];
+const RATINGS: [(&str, &str); 3] = [
+    ("Good", "Good"),
+    ("Needs improvement", "Needs improvement"),
+    ("Poor", "Poor"),
+];
+
 /// An application's status as its pill says it (`getRumApplicationStatus`): one nobody uses for a
 /// while is not disconnected.
 fn status_of(application: &Map<String, Value>) -> &'static str {
@@ -179,14 +196,31 @@ pub(super) async fn query_rum_applications(
         );
         result.is_truncated = true;
     }
+    let table = (!rows.is_empty()).then(|| {
+        let columns = [
+            Column::text("name", "Application"),
+            Column::text("clientType", "Client"),
+            Column::text("status", "Status"),
+        ];
+        let cells = cells_with(&rows, &columns, |key, value| match key {
+            "clientType" => named(value, &CLIENTS),
+            "status" => named(value, &STATUSES),
+            _ => value.into(),
+        });
+        ReadWidget::table(&Sentence::plain("RUM applications"), &columns, cells)
+    });
     Ok(ToolOutput::of(
         result,
-        format!("RUM applications ({} found)", rows.len()),
+        Sentence::of(
+            "RUM applications ({{count}} found)",
+            vec![("count", figure(rows.len()))],
+        ),
         match id {
             Some(id) => application_page(id),
             None => CitationTarget::page("RumApplications"),
         },
-    ))
+    )
+    .showing(table))
 }
 
 /// `names`' values over `window` for an application, by name.
@@ -330,11 +364,30 @@ pub(super) async fn query_rum_web_vitals(
         window_words(window.start, window.end),
         window_words(before.start, before.end),
     );
+    let values = window_of(window.start, window.end);
+    let table = (!rows.is_empty()).then(|| {
+        let columns = [
+            Column::text("vital", "Vital"),
+            Column::number("average", "Average"),
+            Column::text("unit", "Unit"),
+            Column::text("rating", "Rating"),
+            Column::number("previousAverage", "Previous average"),
+            Column::number("changePercent", "Change (%)"),
+        ];
+        let cells = cells_with(&rows, &columns, |key, value| match key {
+            "rating" => named(value, &RATINGS),
+            _ => value.into(),
+        });
+        ReadWidget::table(&Sentence::plain("RUM web vitals"), &columns, cells).saying(
+            &Sentence::of("Averages · {{start}} – {{end}}", values.clone()),
+        )
+    });
     Ok(ToolOutput::of(
         result,
-        format!("RUM web vitals, {}", window_words(window.start, window.end)),
+        Sentence::of("RUM web vitals, {{start}} – {{end}}", values),
         application_page(id),
-    ))
+    )
+    .showing(table))
 }
 
 #[cfg(test)]

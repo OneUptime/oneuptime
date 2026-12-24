@@ -33388,6 +33388,8 @@
   "On-call pages, last {{days}}d ({{count}} of {{total}})": "فراخوان‌های آنکال، {{days}} روز گذشته ({{count}} از {{total}})",
   "On-call pages, last {{hours}}h ({{count}} found)": "فراخوان‌های آنکال، {{hours}} ساعت گذشته ({{count}} مورد یافت شد)",
   "On-call pages, last {{hours}}h ({{count}} of {{total}})": "فراخوان‌های آنکال، {{hours}} ساعت گذشته ({{count}} از {{total}})",
+  "On-call pages, {{start}} – {{end}} ({{count}} found)": "فراخوان‌های آنکال، {{start}} – {{end}} ({{count}} مورد یافت شد)",
+  "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})": "فراخوان‌های آنکال، {{start}} – {{end}} ({{count}} از {{total}})",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this alert first.": "فراخوانی آنکال ساعت {{time}} شروع می‌شود، مگر اینکه OneUptime AI این هشدار را زودتر حل کند.",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this incident first.": "فراخوانی آنکال ساعت {{time}} شروع می‌شود، مگر اینکه OneUptime AI این حادثه را زودتر حل کند.",
   "On-call policies": "سیاست‌های آنکال",

@@ -9,7 +9,7 @@ use axum::http::{Method, Request, StatusCode};
 use chrono::{Duration, Utc};
 use hmac::{Hmac, Mac};
 use http_body_util::BodyExt;
-use ou_ai::incidents_tool_reads::{no_monitor_named, IncidentsToolReader};
+use ou_ai::incidents_tool_reads::{no_monitor_named, FoundMonitor, IncidentsToolReader};
 use ou_ai::{ObservabilityToolExecutor, PgClickHouseToolExecutor, ToolCallerContext};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_config::EnvSource;
@@ -1220,7 +1220,11 @@ async fn who_is_told_hides_monitors_the_caller_may_not_read() -> TestResult {
         "{}",
         shown.text
     );
-    assert_eq!(shown.found_monitor, Some(visible));
+    let named = |id, name: &str| {
+        let name = name.to_string();
+        Some(FoundMonitor { id, name })
+    };
+    assert_eq!(shown.found_monitor, named(visible, "Checkout API"));
 
     // OneUptime AI, when others read what it writes and the label keeps one of them from it.
     let readers = ReadAudience {
@@ -1240,6 +1244,6 @@ async fn who_is_told_hides_monitors_the_caller_may_not_read() -> TestResult {
     let told = reader
         .who_is_told(project.id, &InteractionProps::root(), "Billing API")
         .await?;
-    assert_eq!(told.found_monitor, Some(hidden));
+    assert_eq!(told.found_monitor, named(hidden, "Billing API"));
     Ok(())
 }

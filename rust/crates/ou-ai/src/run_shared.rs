@@ -16,7 +16,9 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::agentic::{ReadDetails, ToolExecutionOutcome};
-use crate::governance::{en_us_count, ToolOutputPager, READ_TOOL_OUTPUT_TOOL_NAME};
+use crate::governance::{ToolOutputPager, READ_TOOL_OUTPUT_TOOL_NAME};
+use crate::read_widgets::shown::figure;
+use crate::setup_actions::words::Sentence;
 use crate::tool_frame::answers_in_pages;
 
 /// How long an agent has to take a command (`KUBECTL_CLAIM_TIMEOUT_MS`).
@@ -104,23 +106,21 @@ impl RunShared {
     /// outputs, or that there is no such output (`ToolOutputPager.buildReadTool`).
     pub(crate) fn read_output(&self, arguments: &Map<String, Value>) -> ToolExecutionOutcome {
         match self.outputs.read_page(arguments) {
-            Ok((page, text)) => ToolExecutionOutcome {
-                success: true,
-                text,
-                row_count: Some(1),
-                error_message: None,
-                details: Some(ReadDetails {
-                    label: format!(
-                        "{} (characters {}\u{2013}{})",
-                        page.label,
-                        en_us_count(page.offset),
-                        en_us_count(page.end)
-                    ),
-                    target: None,
-                    redaction_count: 0,
-                    is_truncated: false,
-                }),
-            },
+            Ok((page, text)) => {
+                let characters = vec![
+                    ("label", page.label.as_value()),
+                    ("start", figure(page.offset)),
+                    ("end", figure(page.end)),
+                ];
+                let label = Sentence::of("{{label}} (characters {{start}}–{{end}})", characters);
+                ToolExecutionOutcome {
+                    success: true,
+                    text,
+                    row_count: Some(1),
+                    error_message: None,
+                    details: Some(ReadDetails::of(label, None)),
+                }
+            }
             Err(said) => ToolExecutionOutcome {
                 success: false,
                 text: said.clone(),

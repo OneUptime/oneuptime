@@ -11,7 +11,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt as _;
 use ou_ai::incidents_tool_reads::{
-    install_incidents_tool_reader, IncidentsToolRead, IncidentsToolReader,
+    install_incidents_tool_reader, FoundMonitor, IncidentsToolRead, IncidentsToolReader,
 };
 use ou_ai::store::{AiPipelineStore, PgAiPipelinesStore};
 use ou_ai::*;
@@ -527,7 +527,10 @@ impl IncidentsToolReader for StaticIncidentsReader {
                 "Website monitor \"{monitor}\" opens a Critical incident and pages Primary."
             ),
             row_count: 1,
-            found_monitor: Some(self.monitor_id),
+            found_monitor: Some(FoundMonitor {
+                id: self.monitor_id,
+                name: monitor.to_owned(),
+            }),
         })
     }
 

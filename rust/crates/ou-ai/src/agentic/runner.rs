@@ -12,11 +12,13 @@ use crate::llm::{
     LLMClient, LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMProviderConfig,
     LLMReplyReasoning, LLMToolCall, LLMToolDefinition, LLMUsage, LlmError, MessageRole, StopReason,
 };
+use crate::read_widgets::{ReadLabel, ReadWidget};
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::run_limits::AiRunLimitsSource;
 use crate::run_shared::RunShared;
 use crate::tool_answers::redact_tool_answer;
 use crate::tool_frame::{answers_in_pages, without_citation};
+use crate::tool_serialize::Serialized;
 use async_trait::async_trait;
 use ou_runtime::app_metrics::automation;
 use serde::{Deserialize, Serialize};
@@ -73,17 +75,50 @@ pub struct ToolExecutionOutcome {
 }
 
 /// What a read tells of its answer beside the text (Node's `ToolExecutionResult`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReadDetails {
     /// What was read, in the words its citation is called by: `Active incidents (3 total)`.
     pub label: String,
+    /// The same, as the dashboard says it in the reader's language (`AIActionSentence`).
+    pub words: Option<Value>,
     /// The dashboard's page that shows it, as the dashboard reads one
     /// (`{"type": "IncidentView", "params": {"incidentId": ...}}`).
     pub target: Option<Value>,
     /// How many secrets and personal details were hidden from the text already.
     pub redaction_count: usize,
-    /// Whether the text leaves out some of what was read, for its length.
+    /// Whether there is more than was read, or the text leaves out some of it for its length.
     pub is_truncated: bool,
+    /// What the answer shows of it: a table, a chart, a list or a card (`AIChatWidget`). A
+    /// person's, never the model's: it holds what was read as it is.
+    pub widget: Option<Value>,
+}
+
+impl ReadDetails {
+    /// The details of a read called `label`, which `target` opens.
+    pub fn of(label: impl Into<ReadLabel>, target: Option<Value>) -> Self {
+        let label = label.into();
+        Self {
+            label: label.text().to_owned(),
+            words: label.words(),
+            target,
+            ..Self::default()
+        }
+    }
+
+    /// The same, with what the answer shows of it.
+    #[must_use]
+    pub(crate) fn showing(mut self, widget: Option<ReadWidget>) -> Self {
+        self.widget = widget.as_ref().map(ReadWidget::to_json);
+        self
+    }
+
+    /// The same, with what its text hid and whether it was cut.
+    #[must_use]
+    pub(crate) fn told_as(mut self, text: &Serialized) -> Self {
+        self.redaction_count = text.redaction_count;
+        self.is_truncated = text.is_truncated;
+        self
+    }
 }
 
 /// Read-only observability toolbox backend scoped to a single `project_id`.

@@ -33388,6 +33388,8 @@
   "On-call pages, last {{days}}d ({{count}} of {{total}})": "待命呼叫，最近 {{days}} 天（{{total}} 個中的 {{count}} 個）",
   "On-call pages, last {{hours}}h ({{count}} found)": "待命呼叫，最近 {{hours}} 小時（找到 {{count}} 個）",
   "On-call pages, last {{hours}}h ({{count}} of {{total}})": "待命呼叫，最近 {{hours}} 小時（{{total}} 個中的 {{count}} 個）",
+  "On-call pages, {{start}} – {{end}} ({{count}} found)": "待命呼叫，{{start}} – {{end}}（找到 {{count}} 個）",
+  "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})": "待命呼叫，{{start}} – {{end}}（{{total}} 個中的 {{count}} 個）",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this alert first.": "待命呼叫將於 {{time}} 開始，除非 OneUptime AI 先解決此警示。",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this incident first.": "待命呼叫將於 {{time}} 開始，除非 OneUptime AI 先解決此事件。",
   "On-call policies": "待命策略",

@@ -51,18 +51,15 @@ use crate::investigation_start::{
     InvestigationToQueue,
 };
 use crate::pipelines::{authenticate_user, AiState};
-use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::report_text::summary_section;
 use crate::toolbox::ProjectScopedToolExecutor;
 use crate::AiError;
 
+pub mod evidence;
 mod start;
 
 pub(crate) use start::start_asked_for;
 use start::{refuse_what_would_not_run, start_waiting_now};
-
-/// Plain-text rows the evidence route answers are clipped to this (`MAX_EVIDENCE_TEXT_LENGTH`).
-const MAX_EVIDENCE_TEXT_LENGTH: usize = 20_000;
 
 /// The most messages of a thread the box is sent (`MAX_THREAD_VIEW_MESSAGES`).
 const MAX_THREAD_VIEW_MESSAGES: i64 = 100;
@@ -1544,60 +1541,9 @@ pub async fn investigation_evidence(
         )
         .await
     };
-    let outcome = match outcome {
-        Ok(outcome) if outcome.success => outcome,
-        Ok(outcome) => {
-            return Err(bad_data(
-                outcome
-                    .error_message
-                    .filter(|message| !message.is_empty())
-                    .unwrap_or_else(|| "This evidence could not be loaded.".to_string()),
-            ));
-        }
-        Err(message) if !message.is_empty() => return Err(bad_data(message)),
-        Err(_) => return Err(bad_data("This evidence could not be loaded.")),
-    };
-
-    // Credentials in what a tool read are held back, as they were from the model.
-    let mut text = ToolResultSerializer::redact_and_omit_embedded_data(
-        &outcome.text,
-        RedactionOptions::default(),
-    )
-    .text;
-    let mut is_truncated = false;
-    if text.encode_utf16().count() > MAX_EVIDENCE_TEXT_LENGTH {
-        let units: Vec<u16> = text.encode_utf16().take(MAX_EVIDENCE_TEXT_LENGTH).collect();
-        text = String::from_utf16_lossy(&units);
-        is_truncated = true;
-    }
-    let mut answer = Map::new();
-    answer.insert("citationId".to_string(), Value::String(citation_id));
-    answer.insert(
-        "toolName".to_string(),
-        Value::String(tool_call.tool_name.clone()),
-    );
-    answer.insert("label".to_string(), Value::String(tool_call.label.clone()));
-    answer.insert(
-        "rowCount".to_string(),
-        Value::from(u64::try_from(outcome.row_count.unwrap_or(0)).unwrap_or(u64::MAX)),
-    );
-    answer.insert("isTruncated".to_string(), Value::Bool(is_truncated));
-    answer.insert(
-        "executedAt".to_string(),
-        Value::String(iso_date(Utc::now())),
-    );
-    answer.insert(
-        "isPinnedToInvestigationTime".to_string(),
-        Value::Bool(is_pinned),
-    );
-    answer.insert("text".to_string(), Value::String(text));
-    if let Some(executed_at) = tool_call.executed_at {
-        answer.insert(
-            "investigatedAt".to_string(),
-            Value::String(iso_date(executed_at)),
-        );
-    }
-    Ok(Json(Value::Object(answer)))
+    evidence::evidence_rows(&tool_call, outcome, is_pinned, Utc::now())
+        .map(Json)
+        .map_err(bad_data)
 }
 
 /// The subject of Investigate now and Try again, once the viewer may read it and change it

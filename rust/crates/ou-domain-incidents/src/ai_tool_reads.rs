@@ -14,7 +14,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ou_ai::incidents_tool_reads::{no_monitor_named, IncidentsToolRead, IncidentsToolReader};
+use ou_ai::incidents_tool_reads::{
+    no_monitor_named, FoundMonitor, IncidentsToolRead, IncidentsToolReader,
+};
 use ou_ai::setup_actions::monitor_records::parse_website_address;
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::paging_methods::Reach;
@@ -218,7 +220,13 @@ impl IncidentsToolReader for IncidentsAiToolReader {
         Ok(IncidentsToolRead {
             text: describe_for_model(&result),
             row_count: criteria,
-            found_monitor: Some(monitor_id),
+            found_monitor: Some(FoundMonitor {
+                id: monitor_id,
+                name: result["monitorName"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            }),
         })
     }
 

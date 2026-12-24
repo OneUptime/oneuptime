@@ -33388,6 +33388,8 @@
   "On-call pages, last {{days}}d ({{count}} of {{total}})": "值班呼叫，最近 {{days}} 天（{{total}} 个中的 {{count}} 个）",
   "On-call pages, last {{hours}}h ({{count}} found)": "值班呼叫，最近 {{hours}} 小时（找到 {{count}} 个）",
   "On-call pages, last {{hours}}h ({{count}} of {{total}})": "值班呼叫，最近 {{hours}} 小时（{{total}} 个中的 {{count}} 个）",
+  "On-call pages, {{start}} – {{end}} ({{count}} found)": "值班呼叫，{{start}} – {{end}}（找到 {{count}} 个）",
+  "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})": "值班呼叫，{{start}} – {{end}}（{{total}} 个中的 {{count}} 个）",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this alert first.": "值班呼叫将于 {{time}} 开始，除非 OneUptime AI 先解决此警报。",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this incident first.": "值班呼叫将于 {{time}} 开始，除非 OneUptime AI 先解决此事件。",
   "On-call policies": "值班策略",

@@ -17,7 +17,7 @@ use ou_telemetry::source_maps::{max_bytes_per_resolve, ResolvedStackFrame};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use crate::agentic::ToolExecutionOutcome;
+use crate::agentic::{ReadDetails, ToolExecutionOutcome};
 use crate::ask_ai::records_seen::{LineRange, LinesShown, RecordSeen};
 use crate::change_code::{code_tool_repositories, CodeToolRepositories, CodeToolRepository};
 use crate::code_changes::lines::{
@@ -28,8 +28,9 @@ use crate::code_changes::seen::{normalize_branch_name, see_file, VersionFingerpr
 use crate::code_changes::values::{placeholders_written, shown_runs};
 use crate::code_task::readiness::resolve_repository_for_exception;
 use crate::code_task::{match_frame_to_repository_path, RepositoryReaders};
+use crate::read_widgets::ReadLabel;
 use crate::redaction::private_key_blocks;
-use crate::setup_actions::words::english_number;
+use crate::setup_actions::words::{text as said, Sentence, SentenceValue};
 use crate::stack_frame_enricher::{enrich, format_source_snippets, EnrichInput};
 use crate::suspect_commits::normalize_commit_sha;
 use crate::tool_serialize::{
@@ -85,10 +86,10 @@ pub fn is_code_read_tool(tool_name: &str) -> bool {
 }
 
 /// Output of one code read tool, usable by both `ou-ai` (`ToolExecutionOutcome`) and `ou-mcp`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CodeReadOutput {
     pub result: Serialized,
-    pub label: String,
+    pub label: ReadLabel,
     /// Dashboard citation page (`Some("Exceptions")` for `find_code_for_exception`).
     pub citation_page: Option<&'static str>,
     /// The file `read_code_file` showed: what a change of it is held to.
@@ -145,9 +146,21 @@ impl CodeReadOutput {
             text: self.result.text,
             row_count: Some(self.result.row_count),
             error_message: None,
-            details: None,
+            details: Some(ReadDetails {
+                redaction_count: self.result.redaction_count,
+                is_truncated: self.result.is_truncated,
+                ..ReadDetails::of(
+                    self.label,
+                    self.citation_page.map(|page| json!({ "type": page })),
+                )
+            }),
         }
     }
+}
+
+/// A count, as a source's words say it.
+fn figure(count: usize) -> SentenceValue {
+    SentenceValue::Figure(i64::try_from(count).unwrap_or(i64::MAX))
 }
 
 /// Failure of a code read tool, preserving `DbError` status codes for MCP callers.
@@ -460,7 +473,7 @@ pub async fn find_code_for_exception(
                 redaction_count: described.redaction_count,
                 is_truncated: false,
             },
-            label: "Code location for exception (no stack trace)".to_string(),
+            label: Sentence::plain("Code location for exception (no stack trace)").into(),
             citation_page: None,
             file: None,
         });
@@ -598,13 +611,20 @@ pub async fn find_code_for_exception(
         ),
     };
     let label = match &readable {
-        Some((resolution, _)) => format!(
-            "Code location: {}/{} ({} frames)",
-            resolution.organization_name,
-            resolution.repository_name,
-            english_number(i64::try_from(rows.len()).unwrap_or(i64::MAX))
-        ),
-        None => "Code location for exception (no repository matched)".to_string(),
+        Some((resolution, _)) => {
+            let repository = format!(
+                "{}/{}",
+                resolution.organization_name, resolution.repository_name
+            );
+            Sentence::of(
+                "Code location: {{repository}} ({{count}} frames)",
+                vec![
+                    ("repository", said(&repository)),
+                    ("count", figure(rows.len())),
+                ],
+            )
+        }
+        None => Sentence::plain("Code location for exception (no repository matched)"),
     };
     Ok(CodeReadOutput {
         result: Serialized {
@@ -620,7 +640,7 @@ pub async fn find_code_for_exception(
                     .as_ref()
                     .is_some_and(|snippets| snippets.is_truncated),
         },
-        label,
+        label: label.into(),
         citation_page: Some("Exceptions"),
         file: None,
     })
@@ -679,11 +699,16 @@ pub async fn search_code(
     };
     Ok(CodeReadOutput {
         result,
-        label: format!(
-            "Code search \"{query}\" in {full_name} ({} of {})",
-            english_number(i64::try_from(shown.len()).unwrap_or(i64::MAX)),
-            english_number(i64::try_from(matches.len()).unwrap_or(i64::MAX))
-        ),
+        label: Sentence::of(
+            r#"Code search "{{query}}" in {{repository}} ({{count}} of {{total}})"#,
+            vec![
+                ("query", said(query)),
+                ("repository", said(&full_name)),
+                ("count", figure(shown.len())),
+                ("total", figure(matches.len())),
+            ],
+        )
+        .into(),
         citation_page: None,
         file: None,
     })
@@ -853,7 +878,7 @@ pub async fn read_code_file(
                 redaction_count: 0,
                 is_truncated: false,
             },
-            label: format!("{file_path} (empty)"),
+            label: Sentence::of("{{file}} (empty)", vec![("file", said(file_path))]).into(),
             citation_page: None,
             file: Some(shown),
         });
@@ -943,7 +968,16 @@ pub async fn read_code_file(
             redaction_count: serialized.redaction_count,
             is_truncated: is_truncated || serialized.is_truncated,
         },
-        label: format!("{file_path}:{start_line}-{actual_end_line} ({full_name})"),
+        label: Sentence::of(
+            "{{file}}:{{start}}-{{end}} ({{repository}})",
+            vec![
+                ("file", said(file_path)),
+                ("start", SentenceValue::Number(start_line as f64)),
+                ("end", SentenceValue::Number(actual_end_line as f64)),
+                ("repository", said(&full_name)),
+            ],
+        )
+        .into(),
         citation_page: None,
         file: Some(shown),
     })

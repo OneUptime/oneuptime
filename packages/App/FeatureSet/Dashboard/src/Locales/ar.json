@@ -33388,6 +33388,8 @@
   "On-call pages, last {{days}}d ({{count}} of {{total}})": "استدعاءات المناوبة، آخر {{days}} يومًا ({{count}} من {{total}})",
   "On-call pages, last {{hours}}h ({{count}} found)": "استدعاءات المناوبة، آخر {{hours}} س (العدد: {{count}})",
   "On-call pages, last {{hours}}h ({{count}} of {{total}})": "استدعاءات المناوبة، آخر {{hours}} س ({{count}} من {{total}})",
+  "On-call pages, {{start}} – {{end}} ({{count}} found)": "استدعاءات المناوبة، {{start}} – {{end}} (العدد: {{count}})",
+  "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})": "استدعاءات المناوبة، {{start}} – {{end}} ({{count}} من {{total}})",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this alert first.": "يبدأ استدعاء المناوبة في {{time}} ما لم يحل OneUptime AI هذا التنبيه أولًا.",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this incident first.": "يبدأ استدعاء المناوبة في {{time}} ما لم يحل OneUptime AI هذه الحادثة أولًا.",
   "On-call policies": "سياسات المناوبة",

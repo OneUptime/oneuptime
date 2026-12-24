@@ -714,12 +714,13 @@ async fn r3_t5_02_investigation_evidence_enforces_clickhouse_telemetry_rbac() ->
     assert_ne!(status, StatusCode::OK, "{body}");
     assert!(refusal(&body).contains("Permission denied"), "{body}");
 
-    // 3. The owner reads all three.
-    for (citation, words) in [
-        ("C1", "metricName=web_vital.lcp | average=1850"),
-        ("C2", "Secret deploy"),
-        ("C3", "title=Secret deploy"),
-    ] {
+    // 3. The owner reads all three, the vitals as a table.
+    let (status, body) = call_evidence(owner_user_id, "C1").await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let vital = &body["widget"]["data"]["rows"][0];
+    assert_eq!(vital["vital"], json!("lcp"), "{body}");
+    assert_eq!(vital["average"].as_f64(), Some(1850.0), "{body}");
+    for (citation, words) in [("C2", "Secret deploy"), ("C3", "title=Secret deploy")] {
         let (status, body) = call_evidence(owner_user_id, citation).await?;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(text(&body).contains(words), "{words}: {body}");

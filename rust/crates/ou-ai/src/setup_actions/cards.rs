@@ -10,7 +10,7 @@ use serde_json::{json, Map, Value};
 use super::words::{PluralTemplate, Sentence};
 
 /// What separates the parts of a card's line ("Severity: High · Started resolved").
-const LINE_SEPARATOR: &str = " · ";
+pub(crate) const LINE_SEPARATOR: &str = " · ";
 
 /// A monitor's card: its title, its kind and its facts' names (`AI_ACTION_CARD_KINDS`,
 /// `AI_ACTION_CARD_FACTS`).
@@ -146,7 +146,7 @@ fn comparable_parts(line: &str) -> Vec<String> {
 
 /// Whether the heading or the line says a fact already (`getFactsNotInHeading`): its value is
 /// the heading or one of its parts, or the line's - alone, or after the fact's name.
-fn is_said_already(label: &str, value: &str, heading: &str, line: &str) -> bool {
+pub(crate) fn is_said_already(label: &str, value: &str, heading: &str, line: &str) -> bool {
     let shown_value = normalize(value);
     if shown_value.is_empty() {
         return false;

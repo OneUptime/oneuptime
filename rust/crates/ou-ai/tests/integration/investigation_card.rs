@@ -529,14 +529,14 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
         "{report}"
     );
     assert!(
-        report.contains("\n- **[C1]** Monitors query — "),
+        report.contains("\n- **[C1]** Monitors (0 found) — "),
         "{report}"
     );
     let evidence = card["evidence"].as_array().ok_or("evidence")?;
     assert_eq!(evidence.len(), 1, "{card}");
     assert_eq!(evidence[0]["citationId"], json!("C1"));
     assert_eq!(evidence[0]["toolName"], json!("query_monitors"));
-    assert_eq!(evidence[0]["label"], json!("Monitors query"));
+    assert_eq!(evidence[0]["label"], json!("Monitors (0 found)"));
     assert_eq!(evidence[0]["canLoadRows"], json!(true));
     assert!(evidence[0]["rowCount"].is_u64(), "{evidence:?}");
     assert!(evidence[0]["executedAt"].is_string(), "{evidence:?}");
@@ -727,7 +727,7 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
     assert_eq!(status, StatusCode::OK, "{rows}");
     assert_eq!(rows["citationId"], json!("C1"));
     assert_eq!(rows["toolName"], json!("query_monitors"));
-    assert_eq!(rows["label"], json!("Monitors query"));
+    assert_eq!(rows["label"], json!("Monitors (0 found)"));
     assert!(rows["rowCount"].is_u64(), "{rows}");
     assert_eq!(rows["isTruncated"], json!(false));
     assert_eq!(rows["isPinnedToInvestigationTime"], json!(false));
@@ -780,6 +780,86 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
     assert_eq!(
         answer["message"],
         json!("This investigation was not found for this incident.")
+    );
+    Ok(())
+}
+
+/// "Load rows" shows a source as Ask AI shows the same read under an answer, with what is there
+/// now: its table, chart, list or card, and no rows as text beside it.
+#[tokio::test]
+async fn evidence_is_drawn_as_its_read_draws_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    crate::shared_reads::install();
+    let f = fixture(pool.clone()).await?;
+    let app = f.app(Some(with_a_provider()), "");
+    let incident = seed_incident(&pool, f.project, "Payments timing out", false).await?;
+    let created = Utc::now() - ChronoDuration::minutes(30);
+    let run = seed_run(&pool, f.project, Some(incident), None, "Completed", created).await?;
+    let call = |tool: &str, arguments: Value, label: &str| {
+        let summary = json!({ "rowCount": 3, "durationInMs": 12, "citationLabel": label });
+        (tool.to_owned(), arguments, summary)
+    };
+    let calls = [
+        call(
+            "query_incidents",
+            json!({ "state": "active" }),
+            "Active incidents (3 total)",
+        ),
+        call("query_runbooks", json!({}), "Runbooks (3 found)"),
+    ];
+    for (index, (tool, arguments, summary)) in (1_i32..).zip(calls) {
+        sqlx::query(
+            r#"INSERT INTO "AIRunEvent" (version, "projectId", "aiRunId", sequence, "eventType", "toolName", "toolArguments", "resultSummary", "citationId")
+               VALUES (1, $1, $2, $3, 'ToolCallCompleted', $4, $5, $6, $7)"#,
+        )
+        .bind(f.project)
+        .bind(run)
+        .bind(index)
+        .bind(tool)
+        .bind(arguments)
+        .bind(summary)
+        .bind(format!("C{index}"))
+        .execute(&pool)
+        .await?;
+    }
+    let mut rows = Vec::new();
+    for citation in ["C1", "C2"] {
+        let (status, answer) = post(
+            &app,
+            "/api/ai-investigation/evidence",
+            Some(&f.member),
+            json!({
+                "subjectType": "incident",
+                "subjectId": incident.to_string(),
+                "investigationRunId": run.to_string(),
+                "citationId": citation,
+            }),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        rows.push(answer);
+    }
+    // One incident is active now, whatever was found then.
+    assert_eq!(rows[0]["label"], json!("Active incidents (1 total)"));
+    assert_eq!(rows[0]["rowCount"], json!(1));
+    assert_eq!(rows[0].get("text"), None, "{}", rows[0]);
+    let list = &rows[0]["widget"];
+    assert_eq!(
+        (&list["id"], &list["type"], &list["citationId"]),
+        (&json!("W1"), &json!("IncidentList"), &json!("C1"))
+    );
+    assert_eq!(list["title"], json!("Active incidents (1)"));
+    let shown = &list["data"]["items"][0];
+    assert_eq!(
+        (&shown["id"], &shown["title"]),
+        (&json!(incident), &json!("Payments timing out"))
+    );
+    // A read that found nothing draws nothing, and says so.
+    assert_eq!(rows[1].get("widget"), None, "{}", rows[1]);
+    assert_eq!(rows[1]["label"], json!("Runbooks (0 found)"));
+    assert_eq!(
+        rows[1]["text"],
+        json!("Runbooks (0 found)\n(no rows found)")
     );
     Ok(())
 }

@@ -324,6 +324,44 @@ fn an_agent_that_goes_quiet_is_named_by_what_it_left() {
     );
 }
 
+/// The source of a command says what it ran on in the words the Dashboard has for it.
+#[test]
+fn the_source_of_a_command_names_what_it_ran_on() {
+    let host = docker_host().citation("docker ps");
+    assert_eq!(host.english(), "`docker ps` on Docker host \"web-1\"");
+    assert_eq!(
+        host.to_json(),
+        json!({
+            "template": "{{command}} on {{resource}}",
+            "values": {
+                "command": "`docker ps`",
+                "resource": { "list": [{
+                    "template": "{{kind}} {{name}}",
+                    "values": {
+                        "kind": { "term": "Docker host", "inSentence": true },
+                        "name": "\"web-1\"",
+                    },
+                }] },
+            },
+        })
+    );
+    let pods = cluster().citation(GET_PODS);
+    assert_eq!(pods.english(), "kubectl get pods -A on cluster \"prod-us\"");
+    assert_eq!(
+        pods.to_json(),
+        json!({
+            "template": "{{command}} on cluster \"{{cluster}}\"",
+            "values": { "command": GET_PODS, "cluster": "prod-us" },
+        })
+    );
+    let name = Some("prod".to_string());
+    let account = Place::resource(AiResourceType::AwsAccount, Uuid::nil(), name);
+    assert_eq!(
+        account.citation("aws s3 ls").english(),
+        "`aws s3 ls` on AWS account \"prod\""
+    );
+}
+
 /// A cloud account is read live without an agent, whatever its agent does.
 #[test]
 fn a_cloud_accounts_live_reads_are_named_where_its_agent_cannot_help() {
