@@ -155,7 +155,7 @@ fn build_datadog_series_v2_proto() -> Vec<u8> {
     payload.into_bytes()
 }
 
-fn build_datadog_sketch_proto() -> Vec<u8> {
+pub(crate) fn build_datadog_sketch_proto() -> Vec<u8> {
     // SketchPayload { repeated Sketch sketches = 1; }
     let mut dog = Vec::new();
     let mut dog_hdr = ProtoWriter::new();
@@ -212,7 +212,7 @@ fn build_datadog_traces_msgpack_v04() -> Vec<u8> {
     buf
 }
 
-fn build_datadog_traces_agent_proto() -> Vec<u8> {
+pub(crate) fn build_datadog_traces_agent_proto() -> Vec<u8> {
     let now_ns = Utc::now()
         .timestamp_nanos_opt()
         .unwrap_or(1_700_000_000_000_000_000) as u64;

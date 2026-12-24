@@ -12,11 +12,10 @@ use crate::auth::{
     IngestSignal, TelemetryIngestSurface, TelemetryKeyPolicy, TelemetryState,
 };
 use crate::compatible_decoders::{
-    datadog_tags_to_key_values, decode_datadog_series_proto, decode_datadog_sketches_proto,
-    decode_datadog_traces_payload, decode_prometheus_remote_write, is_prometheus_v2_content_type,
-    normalize_hex_id, translate_sentry_check_in, translate_sentry_event_value,
-    translate_sentry_feedback, translate_sentry_log_item, translate_sentry_profile_item,
-    translate_sentry_span_item, DecodedSentryPayload,
+    decode_prometheus_remote_write, is_prometheus_v2_content_type, normalize_hex_id,
+    translate_sentry_check_in, translate_sentry_event_value, translate_sentry_feedback,
+    translate_sentry_log_item, translate_sentry_profile_item, translate_sentry_span_item,
+    DecodedSentryPayload,
 };
 use crate::otlp_bridge::{
     budget_gate, count_batch, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_metrics,
@@ -51,10 +50,10 @@ use ou_telemetry::exception_store::{
     resolve_exception_items_in_pg, save_or_update_telemetry_exceptions_batch,
 };
 use ou_telemetry::otlp_codec::{
-    canonical_severity_text_for_number, log_record_to_row, log_severity_number_from_text,
-    span_to_row, AnyValue, ExceptionItemV3, InstrumentationScope, KeyValue, NumberDataPoint,
-    NumberValue, OtlpLogRecord, OtlpLogsRequest, OtlpMetric, OtlpMetricData, OtlpMetricsRequest,
-    OtlpResource, ResourceLogs, ResourceMetrics, RowMaterializeContext, ScopeLogs, ScopeMetrics,
+    canonical_severity_text_for_number, log_record_to_row, span_to_row, AnyValue, ExceptionItemV3,
+    InstrumentationScope, KeyValue, NumberDataPoint, NumberValue, OtlpLogRecord, OtlpLogsRequest,
+    OtlpMetric, OtlpMetricData, OtlpMetricsRequest, OtlpResource, ResourceLogs,
+    RowMaterializeContext, ScopeLogs,
 };
 use ou_telemetry::resource_entities::{attribute_texts, extract_resource_entity_keys};
 use ou_telemetry::retention_edition::RetentionOverrides;
@@ -101,11 +100,11 @@ pub fn router(state: TelemetryState) -> Router {
         )
         .route(
             "/datadog/v0.4/traces",
-            post(datadog_tracer_traces).put(datadog_tracer_traces),
+            post(datadog_tracer_traces_v04).put(datadog_tracer_traces_v04),
         )
         .route(
             "/datadog/v0.5/traces",
-            post(datadog_tracer_traces).put(datadog_tracer_traces),
+            post(datadog_tracer_traces_v05).put(datadog_tracer_traces_v05),
         )
         .route(
             "/sentry/api/{sentryProjectId}/envelope",
