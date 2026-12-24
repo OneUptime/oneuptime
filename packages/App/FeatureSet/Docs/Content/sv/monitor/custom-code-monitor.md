@@ -234,7 +234,7 @@ Lägg till ett filter per fält som du vill kontrollera; varje filter kan ha sit
 ## Saker att tänka på
 
 - **Tidsgräns.** Ett skript som kör längre än 60 sekunder stoppas och kontrollen misslyckas med "Script execution timed out". På en självhostad sond ändrar `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` gränsen.
-- **Minne.** Varje körning får en egen sandlåda med en minnesgräns på 128 MB.
+- **Minne.** Varje körning får en egen sandlåda med en minnesgräns på 128 MB. En körning som behöver mer än 2 MB tar resten från det som sonden har för alla skript, 512 MB. När andra körningar använder det väntar den tills de är klara, och väntan räknas inte mot dess tidsgräns.
 - **Omdirigeringar.** `axios` följer dem inte, så en URL som omdirigerar får begäran att misslyckas. Använd den slutliga URL:en.
 
 ## Felsökning
