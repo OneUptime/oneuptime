@@ -1,3 +1,4 @@
+import EmailsToAllUsersCard from "./EmailsToAllUsersCard";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
@@ -22,6 +23,8 @@ const MoreEmail: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
   const [isSendingTest, setIsSendingTest] = useState<boolean>(false);
   const [isSendingAll, setIsSendingAll] = useState<boolean>(false);
+  // How many emails were sent to all users since the page was opened.
+  const [sentToAllCount, setSentToAllCount] = useState<number>(0);
   const [error, setError] = useState<string>("");
   const [success, setSuccess] = useState<string>("");
   const [showConfirmModal, setShowConfirmModal] = useState<boolean>(false);
@@ -96,6 +99,9 @@ const MoreEmail: FunctionComponent = (): ReactElement => {
       }
 
       setSuccess(t("pages.moreEmail.allSuccess"));
+      setSentToAllCount((count: number): number => {
+        return count + 1;
+      });
     } catch (err) {
       setError(API.getFriendlyMessage(err));
     } finally {
@@ -230,6 +236,8 @@ const MoreEmail: FunctionComponent = (): ReactElement => {
           }
         />
       </Card>
+
+      <EmailsToAllUsersCard sentToAllCount={sentToAllCount} />
 
       {showTestModal ? (
         <Modal

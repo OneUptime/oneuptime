@@ -74,6 +74,7 @@ pub mod executors {
     pub mod credentials_at_rest;
     pub mod data_migration_markers;
     pub mod domain_sweeps;
+    pub(crate) mod emails_to_all_users;
     pub mod finding_alerts;
     pub mod health_record;
     pub(crate) mod incident_custom_fields;
@@ -157,6 +158,7 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     executors::scheduled_maintenance::register(registry, deps);
     executors::user_on_call_log::register(registry, deps);
     executors::owed_emails::register(registry, deps);
+    executors::emails_to_all_users::register(registry, deps);
     owed_notices::register_notice::<owed_notices::ProjectOwnersEmail>(registry, deps);
 }
 

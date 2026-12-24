@@ -74,6 +74,9 @@ pub use transports_webhooks::*;
 pub const BROADCAST_EMAIL_BATCH_SIZE: usize = 100;
 /// Maximum provider detail length recorded in email logs.
 pub const MAX_PROVIDER_DETAIL_LENGTH: usize = 500;
+/// What a mail service's API that no connection came about with is said to be: it has not taken
+/// the email.
+pub(crate) const NOT_REACHED: &str = "could not be reached at";
 /// Maximum signed header/key text length accepted by webhook verifiers.
 const MAX_SIGNED_TEXT_LENGTH: usize = 4_096;
 
@@ -740,7 +743,7 @@ impl HttpMailApi {
             reason = cause.to_string();
             source = cause.source();
         }
-        format!("{provider} could not be reached at {host}: {reason}. {check}")
+        format!("{provider} {NOT_REACHED} {host}: {reason}. {check}")
     }
 
     /// Executes an HTTP mail API request with per-config concurrency gating,

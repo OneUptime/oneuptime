@@ -1,5 +1,6 @@
 use crate::email::MailTransport;
 use crate::email_service::MailService;
+use crate::emails_to_all_users::EmailsToAllUsers;
 use crate::messaging_push::{
     ExpoPushClient, TelegramClient, WhatsAppClient, WhatsAppSendsOnTheirWay, WEBHOOK_RETRY_DELAYS,
 };
@@ -72,9 +73,7 @@ mod whatsapp_admin;
 mod whatsapp_reports;
 mod workspace_common;
 
-pub use admin_email::{
-    AuthResolverSessions, PgUserEmails, RequestSession, RequestSessions, UserEmails,
-};
+pub use admin_email::{AuthResolverSessions, RequestSession, RequestSessions};
 pub use alt_callbacks::{
     alt_provider_status_callback_url, is_valid_aws_sns_subscribe_url, map_aws_sms_status,
     map_azure_sms_status, map_plivo_call_status, map_plivo_sms_status, map_sinch_dice_outcome,
@@ -162,8 +161,8 @@ pub struct NotificationRouterState {
     /// Full user/project authentication & RBAC resolver (`ou-base-api`), automatically
     /// populated by [`Self::with_auth_resolver`].
     pub auth_resolver: Option<Arc<dyn AuthResolver>>,
-    /// Every user's address, which a broadcast goes to.
-    pub user_emails: Option<Arc<dyn admin_email::UserEmails>>,
+    /// Where a master admin's emails to every user are written down.
+    pub emails_to_all_users: Option<EmailsToAllUsers>,
     pub mail_transport: Option<Arc<dyn MailTransport>>,
     pub smtp_test_transport: Option<Arc<dyn MailTransport>>,
     pub twilio_client: Option<Arc<TwilioClient>>,
@@ -336,7 +335,10 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("has_mail_service", &self.mail_service.is_some())
             .field("has_request_sessions", &self.request_sessions.is_some())
             .field("has_auth_resolver", &self.auth_resolver.is_some())
-            .field("has_user_emails", &self.user_emails.is_some())
+            .field(
+                "has_emails_to_all_users",
+                &self.emails_to_all_users.is_some(),
+            )
             .field("has_mail_transport", &self.mail_transport.is_some())
             .field("has_twilio_client", &self.twilio_client.is_some())
             .field(
@@ -401,7 +403,7 @@ impl NotificationRouterState {
             mail_service: None,
             request_sessions: None,
             auth_resolver: None,
-            user_emails: None,
+            emails_to_all_users: None,
             mail_transport: None,
             smtp_test_transport: None,
             twilio_client: None,
@@ -584,13 +586,11 @@ impl NotificationRouterState {
             }
             None => Arc::new(call_keypad::InMemoryKeypadReplayGuard::new()),
         };
+        self.emails_to_all_users = Some(EmailsToAllUsers::new(pool.clone()));
         let keypad: Arc<dyn call_keypad::CallKeypadHandler> = Arc::new(
             call_keypad::PgCallKeypadHandler::new(pool, Arc::clone(&data_store), replay_guard)
                 .with_keypad_answers(self.keypad_answers.clone()),
         );
-        if self.user_emails.is_none() {
-            self.user_emails = Some(Arc::new(PgUserEmails::new(Arc::clone(&service))));
-        }
         if self.server_products.is_none() {
             let env = EnvSource::from_process_env().unwrap_or_default();
             let mut warnings = Vec::new();
@@ -705,6 +705,10 @@ fn admin_email_routes() -> Router<Arc<NotificationRouterState>> {
         .route(
             "/api/admin/email/send-to-all-users",
             post(admin_email::handle_send_to_all_users),
+        )
+        .route(
+            "/api/admin/email/sent-to-all-users",
+            get(admin_email::handle_sent_to_all_users),
         )
 }
 
