@@ -359,21 +359,25 @@ pub fn infer_os_from_sys_descr(sys_descr: Option<&str>) -> (String, Option<Strin
 /// Classifies an SNMP error message into [`HostCollectionErrorCode`] (`classifySnmpError`).
 pub fn classify_snmp_error(msg: &str, is_timeout: bool) -> (HostCollectionErrorCode, String) {
     let lower = msg.to_ascii_lowercase();
-    if lower.contains("usm")
+    // Both quote the host's name, which may hold any of the words below.
+    let is_of_its_name =
+        lower.starts_with("could not resolve") || lower.starts_with("timed out resolving");
+    let says_credentials = lower.contains("usm")
         || lower.contains("authentication")
         || lower.contains("authorization")
         || lower.contains("unknown user")
         || lower.contains("wrong digest")
         || lower.contains("decryption")
         || lower.contains("requires a username")
-        || lower.contains("requires a community")
-    {
+        || lower.contains("requires a community");
+    if says_credentials && !is_of_its_name {
         return (
             HostCollectionErrorCode::AuthenticationFailed,
             format!("SNMPv3 authentication failed: {msg}"),
         );
     }
-    if is_timeout || lower.contains("timed out") || lower.contains("timeout") {
+    let says_timeout = lower.contains("timed out") || lower.contains("timeout");
+    if is_timeout || (says_timeout && !is_of_its_name) {
         return (
             HostCollectionErrorCode::Timeout,
             format!(
@@ -381,7 +385,7 @@ pub fn classify_snmp_error(msg: &str, is_timeout: bool) -> (HostCollectionErrorC
             ),
         );
     }
-    if lower.contains("could not resolve")
+    if is_of_its_name
         || lower.contains("enotfound")
         || lower.contains("unreachable")
         || lower.contains("refused")

@@ -8,7 +8,7 @@ use crate::monitors::dns_domain::{
 use crate::monitors::network::wildcard_bind_addr;
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY_PAUSE};
-use crate::unreadable;
+use crate::unreadable::{self, Unreadable};
 use crate::wire::{DnsMonitorResponse, DnsRecordResponse, DnsRecordType, ProbeAttempt};
 use chrono::Utc;
 use rand::Rng;
@@ -61,6 +61,22 @@ pub(crate) struct DnsCheck<'a> {
     pub(crate) dnssec_server: Option<SocketAddr>,
 }
 
+/// Why an attempt got no records.
+struct DnsFailure {
+    cause: String,
+    /// Whether no server answered in time. The cause quotes the name, which may hold any word.
+    is_timeout: bool,
+}
+
+impl From<Unreadable> for DnsFailure {
+    fn from(unreadable: Unreadable) -> Self {
+        Self {
+            cause: unreadable.to_string(),
+            is_timeout: false,
+        }
+    }
+}
+
 /// Asks as the TS probe's `DnsMonitorUtil.query` does. `None` when no attempt got the records
 /// and this probe cannot reach the reference sites either: the check says nothing.
 pub(crate) async fn query_dns(
@@ -79,7 +95,10 @@ pub(crate) async fn query_dns(
         let started = Instant::now();
         let answer = unreadable::attempt("The DNS server", async {
             let answer = resolve(question, check.servers, check.timeout).await;
-            answer.map_err(|error| error.message(question))
+            answer.map_err(|error| DnsFailure {
+                cause: error.message(question),
+                is_timeout: error == AresError::Timeout,
+            })
         })
         .await;
         let response_time_in_ms = whole_ms(started.elapsed());
@@ -122,7 +141,7 @@ pub(crate) async fn query_dns(
             response_time_in_ms: Some(response_time_in_ms),
             response_code: None,
             is_online: false,
-            failure_cause: Some(failure.clone()),
+            failure_cause: Some(failure.cause.clone()),
         });
         if can_retry(attempt_number, check.retries) {
             attempt_number += 1;
@@ -130,17 +149,15 @@ pub(crate) async fn query_dns(
             continue;
         }
         if !check.online_check.can_probe_website_monitors().await {
-            let message = format!("DnsMonitor - Probe is not online. Cannot query {monitor_id} {name} - ERROR: Error: {failure}");
+            let message = format!("DnsMonitor - Probe is not online. Cannot query {monitor_id} {name} - ERROR: Error: {}", failure.cause);
             tracing::error!("{message}");
             return None;
         }
-        // The TS probe reads a timeout off the error's words, the name's among them.
-        let lower = failure.to_lowercase();
-        let is_timeout = lower.contains("timeout") || lower.contains("timed out");
+        let DnsFailure { cause, is_timeout } = failure;
         let failure_cause = if is_timeout {
             probe_timeout_failure_cause(attempt_number)
         } else {
-            failure
+            cause
         };
         return Some(DnsMonitorResponse {
             is_online: false,
@@ -591,7 +608,7 @@ mod tests {
             ]),
             "formerr.test" => dns_reply(query, 1, &[]),
             "servfail.test" => dns_reply(query, 2, &[]),
-            "nx.test" => dns_reply(query, 3, &[]),
+            "nx.test" | "timeout.nx.test" => dns_reply(query, 3, &[]),
             "notimp.test" => dns_reply(query, 4, &[]),
             "refused.test" => dns_reply(query, 5, &[]),
             "yxdomain.test" => dns_reply(query, 6, &[(None, A, 60, ip([10, 0, 0, 6]))]),
@@ -956,7 +973,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_timeout_is_reported_as_the_ts_probe_reports_it() -> TestResult {
+    async fn a_timeout_is_reported_when_no_server_answers_in_time() -> TestResult {
         let silent = FakeDns::start(|_| None).await?;
         let answering = FakeDns::start(zone).await?;
         let online_check = self_hosted();
@@ -974,7 +991,7 @@ mod tests {
             res.failure_cause,
             "Request was tried 1 times and it timed out."
         );
-        // The TS probe takes any error naming a timeout for one, the name's words too.
+        // The name does not say it: this one does not exist.
         let servers = [answering.address];
         let res = query_dns(
             question("timeout.nx.test", DnsRecordType::A),
@@ -982,11 +999,8 @@ mod tests {
         )
         .await
         .ok_or("no result")?;
-        assert_eq!(res.is_timeout, Some(true));
-        assert_eq!(
-            res.failure_cause,
-            "Request was tried 1 times and it timed out."
-        );
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(res.failure_cause, "queryA ENOTFOUND timeout.nx.test");
         Ok(())
     }
 

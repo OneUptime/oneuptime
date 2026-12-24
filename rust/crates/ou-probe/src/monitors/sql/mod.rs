@@ -441,6 +441,14 @@ fn array_index(key: &str) -> Option<u32> {
     key.parse::<u32>().ok().filter(|index| *index < u32::MAX)
 }
 
+/// The codes of a time limit that ran out: the probe's own, as mysql2 and tedious name it, and
+/// PostgreSQL's for a statement, a transaction, and a session that waits for one.
+const TIMEOUT_CODES: [&str; 6] = ["ETIMEDOUT", "ETIMEOUT", "57014", "25P04", "25P03", "57P05"];
+
+/// MySQL's errors that say so: `ER_LOCK_WAIT_TIMEOUT`, `ER_QUERY_INTERRUPTED`, MariaDB's
+/// `ER_STATEMENT_TIMEOUT` and MySQL's `ER_QUERY_TIMEOUT`.
+const MYSQL_TIMEOUTS: [i64; 4] = [1205, 1317, 1969, 3024];
+
 /// A driver's error, with what the Database monitor tells failures apart by.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct DbError {
@@ -478,27 +486,57 @@ impl DbError {
             ..Self::default()
         }
     }
+
+    /// The error of a time limit of the probe's own, `message` saying which.
+    pub(crate) fn timed_out(message: impl Into<String>) -> Self {
+        Self::coded(message, "ETIMEDOUT")
+    }
+
+    /// Whether the check ran out of time (`isTimeout` in `SqlMonitor.execute`,
+    /// `DatabaseMonitor.isTimeoutMessage`): the probe's own, or what the server gives a statement.
+    /// Told by the error's code, as its message may name a host or a table "timeouts".
+    pub(crate) fn is_timeout(&self) -> bool {
+        // PostgreSQL's own words come first in its message: a statement that waited too long for a
+        // lock or held up a standby is cancelled with other codes than one that took too long.
+        self.message.starts_with("canceling statement")
+            || match (self.code.as_deref(), self.number) {
+                (Some(code), _) => TIMEOUT_CODES.contains(&code),
+                // Of the three engines only MySQL's errors have a number and no code.
+                (None, Some(number)) => MYSQL_TIMEOUTS.contains(&number),
+                (None, None) => false,
+            }
+    }
 }
 
 /// Connects to the server for a driver: to one of the addresses that were checked, or of those its
 /// name has when none were. A failure is what the most telling of them said, in the words of the TS
 /// probe's sockets.
-async fn connect_tcp(config: &SqlConnectionConfig, port: u16) -> Result<TcpStream, String> {
+async fn connect_tcp(config: &SqlConnectionConfig, port: u16) -> Result<TcpStream, DbError> {
     let host = config.tls_server_name();
     let checked = config.pinned_ips.as_deref().filter(|ips| !ips.is_empty());
     let addresses: Vec<SocketAddr> = match checked {
         Some(ips) => ips.iter().map(|&ip| SocketAddr::new(ip, port)).collect(),
         None => lookup_host((host, port))
             .await
-            .map_err(|error| socket_error_message(&error, host, port))?
+            .map_err(|error| socket_error(&error, host, port))?
             .collect(),
     };
     connect_in_turn(&addresses, None)
         .await
         .map_err(|unreached| match most_telling(unreached) {
-            Some(one) => socket_error_message(&one.error, &one.address.ip().to_string(), port),
-            None => format!("getaddrinfo ENOTFOUND {host}"),
+            Some(one) => socket_error(&one.error, &one.address.ip().to_string(), port),
+            None => DbError::new(format!("getaddrinfo ENOTFOUND {host}")),
         })
+}
+
+/// The error of a check whose connection failed with `error`, in the words of
+/// [`socket_error_message`].
+pub(crate) fn socket_error(error: &std::io::Error, host: &str, port: u16) -> DbError {
+    let message = socket_error_message(error, host, port);
+    match error.kind() {
+        std::io::ErrorKind::TimedOut => DbError::timed_out(message),
+        _ => DbError::new(message),
+    }
 }
 
 /// What the TS probe's sockets said of a connection that failed, by the I/O error: Node's
@@ -548,26 +586,6 @@ pub(crate) fn sanitize_error(message: &str, password: &str, other_secrets: &[&st
         }
     }
     redact_password_settings(&redact_dsns(&message, "[redacted-dsn]"))
-}
-
-/// Whether a sanitized error says the check ran out of time (`isTimeout` in
-/// `SqlMonitor.execute`, `DatabaseMonitor.isTimeoutMessage`).
-pub(crate) fn is_timeout_message(message: &str) -> bool {
-    let lower = message.to_lowercase();
-    [
-        "timeout",
-        "timed out",
-        "etimedout",
-        // Postgres statement_timeout.
-        "canceling statement",
-        // MySQL MAX_EXECUTION_TIME (ER_QUERY_TIMEOUT).
-        "maximum statement execution time",
-        "execution was interrupted",
-        // SQL Server request timeout.
-        "request timed out",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
 }
 
 /// JavaScript's `\s`: ECMAScript white space, line terminators and BOM.
@@ -1124,18 +1142,47 @@ mod tests {
     }
 
     #[test]
-    fn timeouts_are_told_by_their_words() {
-        for message in [
-            "Connection terminated due to connection timeout",
-            "SQL query timed out.",
-            "connect ETIMEDOUT 10.0.0.1:5432",
-            "canceling statement due to statement timeout",
-            "Query execution was interrupted, maximum statement execution time exceeded",
-            "Timeout: Request failed to complete in 15000ms",
+    fn a_timeout_is_told_by_what_the_error_is_and_not_by_the_names_in_it() {
+        use std::io::{Error, ErrorKind};
+        let coded = |code: &str, message: &str| DbError::coded(message, code);
+        let numbered = |number, message: &str| DbError {
+            number: Some(number),
+            ..DbError::new(message)
+        };
+        for error in [
+            DbError::timed_out("Connection terminated due to connection timeout"),
+            DbError::timed_out("SQL query timed out."),
+            socket_error(&Error::from(ErrorKind::TimedOut), "10.0.0.1", 5432),
+            coded("57014", "canceling statement due to statement timeout"),
+            coded(
+                "57014",
+                "storniere Anfrage wegen Zeitüberschreitung der Anfrage",
+            ),
+            coded("55P03", "canceling statement due to lock timeout"),
+            coded("40001", "canceling statement due to conflict with recovery"),
+            coded("25P04", "terminating connection due to transaction timeout"),
+            numbered(
+                3024,
+                "Query execution was interrupted, maximum statement execution time exceeded",
+            ),
+            numbered(
+                1205,
+                "Lock wait timeout exceeded; try restarting transaction",
+            ),
+            coded("ETIMEOUT", "Timeout: Request failed to complete in 15000ms"),
         ] {
-            assert!(is_timeout_message(message), "{message}");
+            assert!(error.is_timeout(), "{error:?}");
         }
-        assert!(!is_timeout_message("relation \"x\" does not exist"));
+        let refused = Error::from(ErrorKind::ConnectionRefused);
+        for error in [
+            coded("42P01", "relation \"timeouts\" does not exist"),
+            numbered(1054, "Unknown column 'timeout' in 'field list'"),
+            coded("EREQUEST", "Invalid object name 'timeouts'."),
+            socket_error(&refused, "timeout.example.com", 5432),
+            DbError::new("getaddrinfo ENOTFOUND timeout.example.com"),
+        ] {
+            assert!(!error.is_timeout(), "{error:?}");
+        }
     }
 
     #[test]
