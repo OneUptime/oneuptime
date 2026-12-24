@@ -224,7 +224,7 @@ pub async fn poll_snmp_get(
         }
     };
 
-    let msg = match exchange_snmp_request(target, &packet, request_id, timeout).await {
+    let msg = match exchange_snmp_request(target, &packet, request_id, (timeout, 0)).await {
         Ok(msg) => msg,
         Err((cause, is_timeout)) => return snmp_err_resp(start, cause, is_timeout),
     };
@@ -267,7 +267,9 @@ pub async fn poll_snmp_get(
     }
 }
 
-/// Sends `packet` to `target` and waits up to `timeout` for the reply to `request_id`.
+/// Sends `packet` to `target` and waits up to `timeout` for the reply to `request_id`. While none
+/// comes it sends the same again, up to `retries` times, and the reply to any of them counts: that
+/// of a slow device to the first may come after the second was sent.
 /// As in net-snmp's `Session.onMsg`, a datagram that does not decode and a reply to another
 /// request answer nothing, and are passed over; and the reply may come from any address: an
 /// agent polled on a virtual or multi-homed address can answer from another.
@@ -276,16 +278,17 @@ pub(super) async fn exchange_snmp_request(
     target: SocketAddr,
     packet: &[u8],
     request_id: i64,
-    timeout: Duration,
+    patience: (Duration, u32),
 ) -> Result<SnmpMessage, (String, bool)> {
-    exchange_snmp_request_with_security(target, packet, request_id, timeout, None, None, None).await
+    exchange_snmp_request_with_security(target, packet, request_id, patience, None, None, None)
+        .await
 }
 
 pub(super) async fn exchange_snmp_request_with_security(
     target: SocketAddr,
     packet: &[u8],
     request_id: i64,
-    timeout: Duration,
+    (timeout, mut retries): (Duration, u32),
     expected_v3_level: Option<SnmpSecurityLevel>,
     auth_ctx: Option<(SnmpV3AuthProtocol, &[u8])>,
     priv_ctx: Option<(SnmpV3PrivProtocol, &[u8])>,
@@ -297,13 +300,21 @@ pub(super) async fn exchange_snmp_request_with_security(
         .await
         .map_err(udp_failure("send"))?;
 
-    let deadline = tokio::time::Instant::now() + timeout;
+    let mut deadline = tokio::time::Instant::now() + timeout;
     let mut buf = vec![0u8; 65535];
     loop {
-        let len = tokio::time::timeout_at(deadline, sock.recv(&mut buf))
-            .await
-            .map_err(|_| (format!("SNMP poll to {target} timed out"), true))?
-            .map_err(udp_failure("recv"))?;
+        let Ok(received) = tokio::time::timeout_at(deadline, sock.recv(&mut buf)).await else {
+            if retries == 0 {
+                return Err((format!("SNMP poll to {target} timed out"), true));
+            }
+            retries -= 1;
+            sock.send_to(packet, target)
+                .await
+                .map_err(udp_failure("send"))?;
+            deadline = tokio::time::Instant::now() + timeout;
+            continue;
+        };
+        let len = received.map_err(udp_failure("recv"))?;
         let raw = &buf[..len];
         match peek_snmp_version(raw) {
             Ok(SnmpVersion::V3) => {
@@ -411,9 +422,9 @@ pub(super) fn snmp_err_resp(
 // ---------------------------------------------------------------------------
 
 /// An error-status (RFC 1157 4.1.1): the answer would not fit into one message.
-const TOO_BIG: i64 = 1;
+pub(super) const TOO_BIG: i64 = 1;
 /// An error-status: the device does not have the object that the error-index names.
-const NO_SUCH_NAME: i64 = 2;
+pub(super) const NO_SUCH_NAME: i64 = 2;
 
 /// SNMPv2 system group OIDs (`1.3.6.1.2.1.1.{1..6}.0`), read in their own best-effort GET.
 pub(super) const SYSTEM_GROUP_OIDS: [&str; 6] = [
@@ -944,6 +955,8 @@ pub(crate) struct SnmpSession {
     pub(super) v3_engine_id: Vec<u8>,
     v3_engine_boots: i64,
     v3_engine_time: i64,
+    /// How many times a question is sent again while no answer comes.
+    pub(super) retries: u32,
 }
 
 impl SnmpSession {
@@ -993,6 +1006,7 @@ impl SnmpSession {
             v3_engine_id: engine_id,
             v3_engine_boots: 0,
             v3_engine_time: 0,
+            retries: 0,
         })
     }
 
@@ -1143,7 +1157,8 @@ impl SnmpSession {
             },
         )
         .map_err(|e| (e.to_string(), false))?;
-        let report = exchange_snmp_request(self.target, &probe_pkt, req_id, timeout).await?;
+        let patience = (timeout, self.retries);
+        let report = exchange_snmp_request(self.target, &probe_pkt, req_id, patience).await?;
         if let Some(v3) = report.v3.filter(|v3| !v3.engine_id.is_empty()) {
             self.v3_engine_id = v3.engine_id;
             self.v3_engine_boots = v3.engine_boots;
@@ -1196,7 +1211,7 @@ impl SnmpSession {
                 self.target,
                 &packet,
                 request_id,
-                timeout,
+                (timeout, self.retries),
                 expected_v3_level,
                 auth_ref,
                 priv_ref,
@@ -1432,7 +1447,7 @@ impl SnmpSession {
 }
 
 /// The device's answer that it does not give what it was asked for.
-fn refusal(reply: &SnmpMessage) -> String {
+pub(super) fn refusal(reply: &SnmpMessage) -> String {
     format!(
         "SNMP agent returned error-status {} at index {}",
         reply.error_status, reply.error_index
