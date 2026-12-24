@@ -16,16 +16,15 @@
 //! (`ou_notifications::sending_health::forget_what_other_settings_showed`),
 //! so what it remembers is read as it is.
 
+use ou_auth::server_sending::ServerEmailConfig;
 pub use ou_auth::server_sending::ServerSendingState;
-use ou_auth::server_sending::{email_setup_problem, ServerEmailConfig};
+pub use ou_auth::set_up_problems::PUSH_TURNED_OFF;
 use ou_config::EnvSource;
+use ou_notifications::email_settings::email_set_up_problem;
 use ou_notifications::telephony_config::ServerTelephonyConfig;
 use serde_json::Value;
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
-
-/// What is missing for push (`SERVER_SET_UP_PROBLEMS.pushTurnedOff`).
-pub const PUSH_TURNED_OFF: &str = "Push notifications are turned off on this server.";
 
 /// The server's own channels (`ServerSendingChannel`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,7 +200,8 @@ pub async fn read_server_sending_states(
         r#"SELECT "emailServerType", "smtpTransportType", "smtpAuthType",
                   "smtpHost", "smtpPort", "smtpUsername", "smtpPassword",
                   "smtpFromEmail", "smtpFromName", "smtpClientId", "smtpClientSecret",
-                  "smtpTokenUrl", "sendgridApiKey", "sendgridFromEmail", "sendgridFromName",
+                  "smtpTokenUrl", "smtpScope",
+                  "sendgridApiKey", "sendgridFromEmail", "sendgridFromName",
                   "amazonSesAuthenticationType", "amazonSesAccessKeyId",
                   "amazonSesSecretAccessKey", "amazonSesRegion", "amazonSesFromEmail",
                   "mailgunApiKey", "mailgunDomain", "mailgunFromEmail",
@@ -220,7 +220,7 @@ pub async fn read_server_sending_states(
     };
     let Some(row) = row else {
         return Ok(ServerSendingStates {
-            email: state_of(email_setup_problem(None, env).as_deref(), None),
+            email: state_of(email_set_up_problem(None, env).as_deref(), None),
             sms: sms_or_call(false, None),
             call: sms_or_call(true, None),
             push: ServerChannelState::untested(),
@@ -240,6 +240,7 @@ pub async fn read_server_sending_states(
         smtp_client_id: row.try_get("smtpClientId")?,
         smtp_client_secret: row.try_get("smtpClientSecret")?,
         smtp_token_url: row.try_get("smtpTokenUrl")?,
+        smtp_scope: row.try_get("smtpScope")?,
         sendgrid_api_key: row.try_get("sendgridApiKey")?,
         sendgrid_from_email: row.try_get("sendgridFromEmail")?,
         sendgrid_from_name: row.try_get("sendgridFromName")?,
@@ -261,7 +262,7 @@ pub async fn read_server_sending_states(
     let entry = |channel: ServerSendingChannel| health.as_ref().and_then(|h| h.get(channel.key()));
     Ok(ServerSendingStates {
         email: state_of(
-            email_setup_problem(Some(&email), env).as_deref(),
+            email_set_up_problem(Some(&email), env).as_deref(),
             entry(ServerSendingChannel::Email),
         ),
         sms: sms_or_call(false, entry(ServerSendingChannel::Sms)),
