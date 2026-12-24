@@ -2138,17 +2138,12 @@ dependencies = [
 [[package]]
 name = "hyper-tls"
 version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70206fc6890eaca9fde8a0bf71caa2ddfc9fe045ac9e5c70df101a7dbde866e0"
 dependencies = [
- "bytes",
- "http-body-util",
  "hyper",
  "hyper-util",
- "native-tls",
- "tokio",
+ "ou-connect",
  "tokio-native-tls",
- "tower-service",
+ "tower",
 ]
 
 [[package]]
@@ -2928,11 +2923,14 @@ dependencies = [
  "md-5 0.11.0",
  "mongocrypt",
  "mongodb-internal-macros",
+ "openssl",
+ "openssl-probe 0.1.6",
  "pbkdf2 0.13.0",
+ "pem 3.0.6",
  "percent-encoding",
+ "pkcs8",
  "rand 0.9.5",
  "rustc_version_runtime",
- "rustls",
  "serde",
  "serde_bytes",
  "serde_with",
@@ -2944,11 +2942,10 @@ dependencies = [
  "take_mut",
  "thiserror",
  "tokio",
- "tokio-rustls",
+ "tokio-openssl",
  "tokio-util",
  "typed-builder",
  "uuid",
- "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -2983,6 +2980,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 name = "native-tls"
 version = "0.2.18"
 dependencies = [
+ "http",
  "ou-tls",
 ]
 
@@ -3211,6 +3209,12 @@ dependencies = [
 
 [[package]]
 name = "openssl-probe"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d05e27ee213611ffe7d6348b942e8f942b37114c00cc03cec254295a4a17852e"
+
+[[package]]
+name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
@@ -3298,12 +3302,12 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "regex-automata",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror",
  "tokio",
- "tokio-rustls",
  "tracing",
  "url",
  "uuid",
@@ -3664,6 +3668,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-connect"
+version = "18.8.0"
+dependencies = [
+ "futures",
+ "tokio",
+]
+
+[[package]]
 name = "ou-crypto"
 version = "18.8.0"
 dependencies = [
@@ -3706,6 +3718,7 @@ dependencies = [
  "http",
  "ou-config",
  "ou-database-agent",
+ "ou-http-kit",
  "ou-sandbox",
  "ou-security-connectors",
  "percent-encoding",
@@ -3881,7 +3894,6 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror",
  "tokio",
- "tokio-rustls",
  "tracing",
  "url",
  "uuid",
@@ -4102,7 +4114,6 @@ dependencies = [
  "regex-automata",
  "reqwest",
  "rustls",
- "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4214,9 +4225,12 @@ dependencies = [
  "hex",
  "http",
  "hyper",
+ "native-tls",
  "ou-config",
+ "ou-connect",
  "ou-crypto",
  "ou-runtime",
+ "ou-tls",
  "parking_lot",
  "rcgen",
  "reqwest",
@@ -4227,6 +4241,8 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
+ "tower",
  "tracing",
  "url",
  "webpki-roots 0.26.11",
@@ -4474,12 +4490,10 @@ version = "18.8.0"
 dependencies = [
  "axum",
  "mongodb",
- "ou-http-kit",
+ "ou-tls",
  "parking_lot",
- "rustls",
  "thiserror",
  "tokio",
- "tokio-rustls",
 ]
 
 [[package]]
@@ -4593,7 +4607,6 @@ dependencies = [
  "reqwest",
  "resvg",
  "rustix",
- "rustls",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -4655,9 +4668,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "tokio-rustls",
  "url",
- "webpki-roots 0.26.11",
  "x509-parser",
 ]
 
@@ -4677,6 +4688,7 @@ dependencies = [
 name = "ou-postgres-relay"
 version = "18.8.0"
 dependencies = [
+ "ou-http-kit",
  "ou-sqlx",
  "ou-tls",
  "rustls",
@@ -4949,8 +4961,8 @@ dependencies = [
  "ou-http-kit",
  "ou-log-redaction",
  "ou-security",
+ "ou-tls",
  "parking_lot",
- "rustls",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -5233,14 +5245,12 @@ dependencies = [
  "percent-encoding",
  "regex-automata",
  "regex-syntax",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "subtle",
  "thiserror",
  "tokio",
- "tokio-rustls",
  "tracing",
  "unicode-normalization",
  "url",
@@ -5375,6 +5385,16 @@ checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
 dependencies = [
  "digest 0.11.3",
  "hmac 0.13.0",
+]
+
+[[package]]
+name = "pem"
+version = "3.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d30c53c26bc5b31a98cd02d20f25a7c8567146caf63ed593a9d87b2775291be"
+dependencies = [
+ "base64 0.22.1",
+ "serde_core",
 ]
 
 [[package]]
@@ -5833,7 +5853,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "583c44c2a24fa99b42f798a62fb22a13ec819d1d381d58a424453ebfda8e724e"
 dependencies = [
  "aws-lc-rs",
- "pem",
+ "pem 4.0.0",
  "rustls-pki-types",
  "time",
  "x509-parser",
@@ -6188,7 +6208,7 @@ version = "0.8.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a073f5dc7469f984c52ad2752b63b0807745133b6de880b7b64c1ac4c48aec4"
 dependencies = [
- "openssl-probe",
+ "openssl-probe 0.2.2",
  "rustls-pki-types",
  "schannel",
  "security-framework",

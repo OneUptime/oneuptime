@@ -23,7 +23,7 @@ http-body-util.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
-ou-http-kit.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-network-events.workspace = true
 ou-runtime.workspace = true
 parking_lot.workspace = true

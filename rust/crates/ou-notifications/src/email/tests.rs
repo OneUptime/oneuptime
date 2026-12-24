@@ -1,9 +1,9 @@
 use super::*;
 use ou_http_kit::testing::{run_again, TestCa, TestError};
-use rustls::RootCertStore;
+use ou_http_kit::{node_tls_config_with, TrustRoots};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::ffi::OsString;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -14,15 +14,9 @@ const CERT_DER: &str = "MIIBtTCCAVqgAwIBAgIUaSpVTOANQ4JdryNx7KJkpEo2CqkwCgYIKoZI
 const KEY_DER: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgdNrNaljO47m56EaTH+VtsfLytwgOhDKaxNJCOFwdSAShRANCAATitSFfxjXk4ElNwxYLAeN9VX/sflGCwtnohDsl/BY8HNdvfnpI86vbvsHpLo7+vUCKlKX8qmyREX3LWje20ett";
 
 /// A TLS client trusting only the test certificate.
-fn client_trusting(cert: CertificateDer<'static>) -> Result<TlsConnector, rustls::Error> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let mut roots = RootCertStore::empty();
-    roots.add(cert)?;
-    let cfg = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(TlsConnector::from(Arc::new(cfg)))
+fn client_trusting(cert: CertificateDer<'static>) -> Result<ClientTls, String> {
+    let roots = TrustRoots::of_pem(b"").with_extra([cert]);
+    node_tls_config_with(CertificateCheck::Required, &roots)?.offering(&[])
 }
 
 #[tokio::test]
@@ -45,11 +39,10 @@ async fn smtp_replies_are_read_over_an_established_tls_connection() -> TestResul
     });
 
     let tcp: Box<dyn SmtpStream> = Box::new(TcpStream::connect(addr).await?);
-    let name = ServerName::try_from("127.0.0.1")?;
     let ten_seconds = Duration::from_secs(10);
     let deadline = Instant::now() + ten_seconds;
-    let connector = client_trusting(cert);
-    let mut conn = smtp_tls(connector, name, tcp, "TLS", deadline, ten_seconds).await?;
+    let tls = client_trusting(cert);
+    let mut conn = smtp_tls(tls, "127.0.0.1", tcp, "TLS", deadline, ten_seconds).await?;
     let reply = smtp_read_reply(&mut conn).await?;
     assert_eq!(reply, (220, "220 secure ESMTP".to_owned()));
     served.await??;
@@ -91,12 +84,11 @@ async fn smtp_trusts_the_certificates_node_extra_ca_certs_names_beside_the_web_p
     if let Some(port) = std::env::var_os(CHILD_SMTP_PORT) {
         let port: u16 = port.into_string().map_err(|_| "not text")?.parse()?;
         let tcp: Box<dyn SmtpStream> = Box::new(TcpStream::connect(("127.0.0.1", port)).await?);
-        let name = ServerName::try_from("127.0.0.1")?;
         let ten_seconds = Duration::from_secs(10);
         let deadline = Instant::now() + ten_seconds;
-        let connector = build_tls_connector(true);
         let greeted = async {
-            let mut conn = smtp_tls(connector, name, tcp, "TLS", deadline, ten_seconds).await?;
+            let tls = tls_of(true);
+            let mut conn = smtp_tls(tls, "127.0.0.1", tcp, "TLS", deadline, ten_seconds).await?;
             smtp_read_reply(&mut conn).await
         }
         .await
@@ -105,12 +97,13 @@ async fn smtp_trusts_the_certificates_node_extra_ca_certs_names_beside_the_web_p
             assert_eq!(greeted, Ok((220, "220 secure ESMTP".to_owned())));
         } else {
             let refusal = greeted.err().unwrap_or_default();
-            assert!(refusal.contains("UnknownIssuer"), "{refusal}");
+            let expected = "email transport error: TLS: unable to verify the first certificate";
+            assert_eq!(refusal, expected);
         }
         // The web PKI's roots are all still there.
         let extra = usize::from(std::env::var_os(CHILD_SMTP_TRUSTED).is_some());
         assert_eq!(
-            TrustRoots::of_process().store().len(),
+            TrustRoots::of_process().len(),
             webpki_roots::TLS_SERVER_ROOTS.len() + extra
         );
         return Ok(());

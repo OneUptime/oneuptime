@@ -105,7 +105,7 @@ pub use engine::{
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use engine::{InMemoryWorkflowQueue, InMemoryWorkflowStore, NoopOAuth2Refresher};
-pub use irc::{IrcAsyncStream, IrcTlsConnector, RustlsIrcTlsConnector};
+pub use irc::{IrcAsyncStream, IrcTlsConnector, KitIrcTlsConnector};
 pub use live_integration::{
     build_teams_workflow_adaptive_card, fit_text_to_length, LiveIntegrationBackend,
     PgWorkspaceAuthLoader, WorkspaceAuthLoader, WorkspaceAuthRecord, DISCORD_MAX_MESSAGE_CHARS,

@@ -1079,7 +1079,7 @@ async fn the_api_server_is_trusted_by_the_service_accounts_ca_alone() -> TestRes
     std::fs::write(folder.path().join("ca.crt"), &other_pem)?;
     let (code, said) = run_cnpg(&base).await?;
     assert_eq!(code, 1);
-    assert!(said.starts_with("Could not read the CloudNativePG backups in the namespace oneuptime (invalid peer certificate: UnknownIssuer), so OneUptime was not told about them."), "{said}");
+    assert!(said.starts_with("Could not read the CloudNativePG backups in the namespace oneuptime (UNABLE_TO_VERIFY_LEAF_SIGNATURE: unable to verify the first certificate), so OneUptime was not told about them."), "{said}");
     std::fs::write(
         folder.path().join("ca.crt"),
         "-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n",

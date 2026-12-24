@@ -46,7 +46,7 @@ ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-delivery-ledger.workspace = true
-ou-http-kit.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-i18n.workspace = true
 ou-jobs.workspace = true
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
@@ -104,6 +104,7 @@ ou-domain-platform = { path = ".", features = ["testing"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-mongodb-relay = { workspace = true, features = ["testing"] }
 ou-postgres-relay = { workspace = true, features = ["testing"] }
+ou-tls = { workspace = true, features = ["testing"] }
 ou-security-connectors = { workspace = true, features = ["testing"] }
 # What a request is answered with, and what the log says of it.
 ou-runtime = { workspace = true, features = ["testing"] }

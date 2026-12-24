@@ -17,13 +17,13 @@ use crate::custom_domains::normalize_dns_name;
 use crate::state::CustomDomainKind;
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_http_kit::connect_to_one_of;
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::net::TcpStream;
 
 /// How long an answer is kept (`CACHE_IN_MS`).
 pub const KEPT_FOR: Duration = Duration::from_secs(5 * 60);
@@ -142,8 +142,12 @@ pub struct LivePorts;
 #[async_trait]
 impl PortCheck for LivePorts {
     async fn can_connect(&self, host: &str, port: u16) -> bool {
+        let connecting = async {
+            let found = tokio::net::lookup_host((host, port)).await?;
+            connect_to_one_of(&found.collect::<Vec<_>>()).await
+        };
         matches!(
-            tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port))).await,
+            tokio::time::timeout(CONNECT_TIMEOUT, connecting).await,
             Ok(Ok(_))
         )
     }

@@ -225,7 +225,7 @@ async fn a_callers_own_client_dials_in_node_s_order_and_is_refused_in_node_s_wor
 
 /// Why a request of a client of the caller's own got no response, as the code
 /// Node gives it.
-async fn code_of(client: &reqwest::Client, url: &str) -> Result<Option<&'static str>, String> {
+async fn code_of(client: &reqwest::Client, url: &str) -> Result<Option<String>, String> {
     let sent = tokio::time::timeout(Duration::from_secs(20), client.get(url).send());
     match sent.await.map_err(|err| err.to_string())? {
         Ok(response) => Err(format!("{url} answered {}", response.status())),
@@ -249,10 +249,11 @@ async fn a_callers_own_client_s_failures_have_node_s_codes() -> TestResult {
     let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let silent_port = silent.local_addr()?.port();
 
-    let client = reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .no_proxy()
-        .use_preconfigured_tls(node_tls_config(CertificateCheck::Required)?)
-        .timeout(Duration::from_millis(1_500))
+        .timeout(Duration::from_millis(1_500));
+    let client = node_tls_config(CertificateCheck::Required)?
+        .onto(builder)
         .build()?;
     for (url, code) in [
         (format!("http://127.0.0.1:{closed}/"), "ECONNREFUSED"),
@@ -264,12 +265,19 @@ async fn a_callers_own_client_s_failures_have_node_s_codes() -> TestResult {
         ),
         (format!("http://127.0.0.1:{silent_port}/"), "ECONNABORTED"),
     ] {
-        assert_eq!(code_of(&client, &url).await?, Some(code), "{url}");
+        assert_eq!(
+            code_of(&client, &url).await?.as_deref(),
+            Some(code),
+            "{url}"
+        );
     }
     // A name that resolves nowhere: gone, or the resolver does not answer here.
     let unresolved = code_of(&client, "http://no-such-name.invalid/").await?;
     assert!(
-        matches!(unresolved, Some("ENOTFOUND" | "EAI_AGAIN" | "ECONNABORTED")),
+        matches!(
+            unresolved.as_deref(),
+            Some("ENOTFOUND" | "EAI_AGAIN" | "ECONNABORTED")
+        ),
         "{unresolved:?}"
     );
     Ok(())
@@ -677,10 +685,14 @@ async fn a_failure_never_names_the_address_it_was_sent_to() -> TestResult {
         request_timeout: Duration::from_secs(1),
         ..retry(1024)
     };
+    let no_tls = match cfg!(feature = "openssl") {
+        true => "does not speak TLS",
+        false => "InvalidContentType",
+    };
     for (scheme, port, why) in [
         ("http", closed, "ECONNREFUSED"),
         ("http", cutting, "aborted"),
-        ("https", plain_port, "InvalidContentType"),
+        ("https", plain_port, no_tls),
         ("http", silent.local_addr()?.port(), "operation timed out"),
     ] {
         let url = format!("{scheme}://{HOST}:{port}/catch/1234?token=s3cr3t");
@@ -892,9 +904,7 @@ async fn a_refused_certificate_is_worded_as_openssl_words_the_chain() -> TestRes
 }
 
 #[tokio::test]
-async fn a_refusal_openssl_would_word_otherwise_keeps_rustls_words() -> TestResult {
-    // A server whose certificate is not one: what Node would say is not
-    // ported, and the words are the chain of the request's causes.
+async fn a_certificate_that_is_none_is_refused_in_the_librarys_words() -> TestResult {
     let provider = rustls::crypto::aws_lc_rs::default_provider();
     let key = KeyPair::generate()?;
     let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.serialize_der()));
@@ -907,16 +917,21 @@ async fn a_refusal_openssl_would_word_otherwise_keeps_rustls_words() -> TestResu
         .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(presented)));
     let (port, _server) = serve_tls(config).await?;
     let url = format!("https://{HOST}:{port}/");
-    let Ok(Err(PinnedRequestError::Unanswered {
-        reason: Unanswered::Other(words),
-    })) = get(&url, vec![LOCALHOST], CertificateCheck::Required, 1024).await
-    else {
-        return Err("a certificate that is not one was not refused in rustls's words".into());
+    let got = get(&url, vec![LOCALHOST], CertificateCheck::Required, 1024).await?;
+    let Err(PinnedRequestError::Unanswered { reason }) = got else {
+        return Err("a certificate that is not one was not refused".into());
     };
-    assert_eq!(
-        words,
-        "error sending request: client error (Connect): invalid peer certificate: BadEncoding"
-    );
+    let (code, words) = match reason {
+        Unanswered::Tls { code, words } => (code, words),
+        Unanswered::Other(words) => (None, words),
+        reason => return Err(format!("it was refused otherwise: {reason:?}").into()),
+    };
+    if cfg!(feature = "openssl") {
+        assert_eq!(code.as_deref(), Some("ERR_SSL_ASN1_LIB"), "{words}");
+        assert!(words.starts_with("TLS failed: "), "{words}");
+    } else {
+        assert_eq!(words, "invalid peer certificate: BadEncoding");
+    }
     Ok(())
 }
 

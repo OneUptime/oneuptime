@@ -178,7 +178,7 @@ impl ProviderAnswer {
 fn client() -> Result<Client, String> {
     let tls = node_tls_config(CertificateCheck::Required)
         .map_err(|err| format!("The DNS provider's HTTP client could not be set up: {err}"))?;
-    through_the_outbound_proxy(Client::builder().use_preconfigured_tls(tls))
+    through_the_outbound_proxy(tls.onto(Client::builder()))
         .redirect(redirect::Policy::none())
         .timeout(REQUEST_TIMEOUT)
         .build()

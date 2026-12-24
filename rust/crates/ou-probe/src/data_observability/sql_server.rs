@@ -3,7 +3,8 @@
 use super::egress::resolve_and_pin_host;
 use super::*;
 use ou_data_source_reader::sql_server::tiberius_row;
-use ou_http_kit::SsrfPolicy;
+use ou_http_kit::{connect_to_one_of, SsrfPolicy};
+use std::net::SocketAddr;
 
 // ============================================================================
 // SQL Server (tiberius, read-only intent + LOCK_TIMEOUT + DEADLOCK_PRIORITY LOW)
@@ -281,10 +282,11 @@ pub(super) async fn collect_sql_server(
 ) -> Result<TableHealthSnapshot, String> {
     let parsed = parse_sql_server_connection_string(connection_string)?;
     let host_only = parsed.server.split('\\').next().unwrap_or(&parsed.server);
-    let pinned_ips = resolve_and_pin_host(host_only, parsed.port, policy).await?;
-    let pinned_ip = *pinned_ips
-        .first()
-        .ok_or_else(|| format!("SQL Server host {host_only} resolved to no IP addresses."))?;
+    let approved = resolve_and_pin_host(host_only, parsed.port, policy).await?;
+    let addresses: Vec<SocketAddr> = approved
+        .iter()
+        .map(|&address| SocketAddr::new(address, parsed.port))
+        .collect();
     let mut cfg = TdsConfig::new();
     cfg.host(host_only);
     cfg.port(parsed.port);
@@ -310,7 +312,7 @@ pub(super) async fn collect_sql_server(
     }
 
     let mut client = tokio::time::timeout(CONNECT_TIMEOUT, async {
-        let tcp = TcpStream::connect((pinned_ip, parsed.port))
+        let tcp = connect_to_one_of(&addresses)
             .await
             .map_err(|e| e.to_string())?;
         tcp.set_nodelay(true).ok();

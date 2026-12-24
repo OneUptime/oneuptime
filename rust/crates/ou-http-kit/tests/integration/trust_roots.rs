@@ -94,8 +94,8 @@ impl TestCa {
 /// what the request failed with, as a client of its own sends it.
 async fn get(roots: &TrustRoots, port: u16) -> Result<String, String> {
     let tls = node_tls_config_with(CertificateCheck::Required, roots)?;
-    let client = reqwest::Client::builder()
-        .use_preconfigured_tls(tls)
+    let client = tls
+        .onto(reqwest::Client::builder())
         .no_proxy()
         .timeout(Duration::from_secs(20))
         .build()

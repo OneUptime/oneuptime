@@ -168,6 +168,8 @@ outboundProxy:
 
 无论 `NO_PROXY` 怎么写，OneUptime 自己的服务始终直接访问，因此不必把它们列在那里。它们是 `SERVER_APP_HOSTNAME`、`SERVER_HOME_HOSTNAME`、`DATABASE_HOST`、`CLICKHOUSE_HOST`、`VALKEY_HOST` 和 `TELEMETRY_WRITER_URL` 指定的主机，以及每个 Kubernetes Service：以 `.svc` 或 `.svc.cluster.local` 结尾的名称（集群使用其他域名时，为 `.svc.` 加上该域名）。本机（`localhost`、`127.0.0.1` 和 `::1`）也会直接访问，除非代理就运行在本机上。请把你的其他内部主机列在 `NO_PROXY` 中，例如 Webhook 或 Runbook HTTP 步骤调用的 API。
 
+代理本身也可以通过 TLS 访问：这时它的 URL 以 `https://` 开头。OneUptime 始终检查这种代理的证书。**允许自签名证书** 和步骤的 **CA 证书** 针对的是请求所发往的服务器，绝不针对代理。如果代理的证书由你自己的证书颁发机构签发，请按下一节所述让 OneUptime 信任该机构。
+
 要查看服务器使用的设置，请在 Admin Dashboard 中打开支持包。其中的 `outboundProxy` 会按主机和端口指明代理，从不包含其用户名或密码，并列出无论 `NO_PROXY` 怎么写都会直接访问的主机。
 
 要查看哪些连接能够通过，请在 Admin Dashboard 中打开 **OneUptime 健康状况** 下的 **网络与域名**，然后选择 **重新运行**。它的 **出站** 卡片会像 OneUptime 自己的请求那样连接你的设置所使用的每个服务，并针对每个服务说明连接是直连还是经过代理，以及是什么阻止了它：无法解析的名称、拒绝或丢弃连接的防火墙、拒绝建立隧道的代理（未接受用户名和密码时为 `407`），或由服务器不信任的机构签发的证书。

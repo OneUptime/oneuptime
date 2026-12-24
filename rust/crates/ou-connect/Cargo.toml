@@ -1,0 +1,17 @@
+[package]
+name = "ou-connect"
+description = "Connecting to a server that has several addresses"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+futures.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+# Waits that take no time.
+tokio = { workspace = true, features = ["test-util"] }

@@ -1673,7 +1673,7 @@ mod tests {
                 "ok": 1.0,
             };
             let answer = ou_mongodb_relay::testing::nested_answer(&hello, levels)?;
-            let port = ou_mongodb_relay::testing::serve(answer, None).await?;
+            let port = ou_mongodb_relay::testing::serve(answer).await?;
             let mut approved = ApprovedHosts::default();
             approved.approve("127.0.0.1", vec![std::net::IpAddr::from([127, 0, 0, 1])]);
             let address = format!("mongodb://127.0.0.1:{port}/shop");

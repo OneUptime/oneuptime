@@ -10,8 +10,8 @@ use base64::Engine as _;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{
-    BodyBudget, BodyMemory, CertificateCheck, OutboundTarget, PinnedRequest, PinnedRequestError,
-    RetryConfig, SsrfPolicy, TlsOptions, TrustRoots,
+    given_up_after, BodyBudget, BodyMemory, CertificateCheck, OutboundTarget, PinnedRequest,
+    PinnedRequestError, RetryConfig, SsrfPolicy, TlsOptions, TrustRoots,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,7 @@ use std::fmt::Debug;
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use url::Url;
 
 /// Maximum cumulative HTTP request bytes per sandbox execution (`10 MiB`).
@@ -153,6 +153,9 @@ pub struct HttpBridgeRequest {
     /// `secureProtocol`, `honorCipherOrder`, `ALPNProtocols`, `servername`).
     #[serde(default)]
     pub tls_options: AgentTlsOptions,
+    /// How long the server's addresses may take in all, in milliseconds: as long as the script
+    /// waits for the request.
+    pub connect_within_ms: u64,
 }
 
 /// Bounded HTTP response returned to sandboxed code, as it came: the script's
@@ -393,6 +396,7 @@ impl HttpBridge for PinnedHttpBridge {
         request: HttpBridgeRequest,
         budget: &BodyBudget,
     ) -> Result<HttpBridgeAnswer, SandboxError> {
+        let began = Instant::now();
         // The URL in VMRunner's words, then its target, as VMHttpBridge
         // checks them before axios sends anything; then the method, as
         // Node's http module checks it.
@@ -460,9 +464,10 @@ impl HttpBridge for PinnedHttpBridge {
 
         // Never through a proxy, as VMHttpBridge's own agents never are: a proxy
         // would look the name up again, past the addresses checked above (#13957).
-        let sent = pinned
-            .send_direct_trusting(&self.policy, &retry, &self.trust_roots, Some(budget))
-            .await;
+        let sending =
+            pinned.send_direct_trusting(&self.policy, &retry, &self.trust_roots, Some(budget));
+        let left = Duration::from_millis(request.connect_within_ms).saturating_sub(began.elapsed());
+        let sent = given_up_after(left, sending).await;
         let (status, headers, body, failure) = match sent {
             Ok(response) => {
                 let body = Vec::from(response.body);

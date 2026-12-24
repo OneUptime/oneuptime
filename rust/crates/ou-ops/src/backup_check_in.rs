@@ -267,7 +267,9 @@ async fn error_text(no_answer: &NoAnswer, timeout: Duration) -> String {
         "ENOTFOUND" => format!("ENOTFOUND: getaddrinfo ENOTFOUND {host}"),
         "ECONNRESET" if was_reset(error) => "ECONNRESET: read ECONNRESET".to_string(),
         "ECONNRESET" => "ECONNRESET: socket hang up".to_string(),
-        _ => innermost(error),
+        "ERROR" => innermost(error),
+        // Of TLS: `CERT_HAS_EXPIRED: certificate has expired`.
+        _ => format!("{code}: {}", innermost(error)),
     }
 }
 
@@ -286,17 +288,11 @@ async fn address_of(host: &str, port: u16) -> String {
 
 /// Whether the connection was reset, rather than closed before an answer.
 fn was_reset(error: &reqwest::Error) -> bool {
-    let mut source = std::error::Error::source(error);
-    while let Some(cause) = source {
-        if cause
+    ou_http_kit::causes(error).any(|cause| {
+        cause
             .downcast_ref::<std::io::Error>()
             .is_some_and(|io| io.kind() == std::io::ErrorKind::ConnectionReset)
-        {
-            return true;
-        }
-        source = cause.source();
-    }
-    false
+    })
 }
 
 /// The words of the innermost cause of `error`.

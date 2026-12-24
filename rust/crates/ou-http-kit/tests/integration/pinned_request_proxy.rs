@@ -22,6 +22,8 @@ use axum::routing::get;
 use axum::Router;
 use http::{HeaderMap, Method, StatusCode};
 use ou_http_kit::testing::run_again;
+#[cfg(feature = "openssl")]
+use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy};
 use ou_http_kit::{
     send_pinned_request, send_pinned_request_direct, AllowlistEntry, CertificateCheck,
     PinnedRequest, RetryConfig, SsrfPolicy, StepCertificateCheck, StepRequest, TlsOptions,
@@ -246,6 +248,34 @@ async fn a_request_says_that_the_proxy_was_not_reached() -> TestResult {
         let test = "pinned_request_proxy::a_request_says_that_the_proxy_was_not_reached";
         run_again(test, &set, &["NO_PROXY", "no_proxy"]).await?;
     }
+    Ok(())
+}
+
+/// The name a request asks for in the handshake is said there alone. The proxy is asked for the
+/// host whose addresses were checked.
+#[cfg(feature = "openssl")]
+#[tokio::test]
+async fn a_server_name_of_the_request_s_own_is_not_whom_the_proxy_is_asked_for() -> TestResult {
+    if is_behind_a_proxy() {
+        let request = PinnedRequest {
+            method: Method::GET,
+            url: "https://pinned.test/",
+            resolved_ips: vec![IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7))],
+            headers: HeaderMap::new(),
+            body: None,
+            certificate_check: CertificateCheck::Required,
+            tls_options: TlsOptions {
+                servername: Some("other.test".to_string()),
+                ..TlsOptions::default()
+            },
+        };
+        let refused = request.send(&policy(), &retry()).await;
+        assert!(refused.is_err(), "the proxy opens no connection");
+        return Ok(());
+    }
+    let test = "pinned_request_proxy::a_server_name_of_the_request_s_own_is_not_whom_the_proxy_is_asked_for";
+    let asked = run_behind_a_proxy(test, "").await?;
+    assert_eq!(asked, ["CONNECT pinned.test:443"]);
     Ok(())
 }
 

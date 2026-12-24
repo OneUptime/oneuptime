@@ -2,8 +2,10 @@
 //! evaluation, and DNS-pinning `reqwest::dns::Resolve` implementation matching
 //! `SSRFProtection.ts` and `DataSourceEgressGuard.ts`.
 
+use crate::connect::resolved;
 use crate::proxy::{client_through, client_without_a_way_out, ProxyConfig};
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use ou_connect::Whose;
+use reqwest::dns::{Name, Resolve, Resolving};
 use reqwest::ClientBuilder;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -571,17 +573,14 @@ impl Resolve for PinnedDnsResolver {
         let requested = name.as_str().to_ascii_lowercase();
         let expected = self.expected_host.clone();
         let addrs = Arc::clone(&self.pinned_addrs);
-        Box::pin(async move {
+        resolved(Whose::Server, async move {
             if requested != expected {
-                return Err(Box::new(std::io::Error::new(
+                return Err(std::io::Error::new(
                     std::io::ErrorKind::NotFound,
                     "A request connects only to the address its URL check approved.",
-                ))
-                    as Box<dyn std::error::Error + Send + Sync>);
+                ));
             }
-            let list: Vec<SocketAddr> = addrs.as_ref().clone();
-            let iter: Addrs = Box::new(list.into_iter());
-            Ok(iter)
+            Ok(addrs.as_ref().clone())
         })
     }
 }

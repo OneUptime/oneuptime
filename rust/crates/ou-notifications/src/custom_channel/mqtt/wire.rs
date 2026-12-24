@@ -2,22 +2,15 @@
 //! carry the packets.
 
 use std::io;
-use std::net::{IpAddr, SocketAddr};
-use std::time::Duration;
 
-use futures::future::select_ok;
 use futures::{SinkExt as _, StreamExt as _};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
-use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::ClientRequestBuilder;
 use tokio_tungstenite::tungstenite::error::ProtocolError;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{client_async, WebSocketStream};
 
 use super::packets::{self, Packet, DISCONNECT_PACKET};
-
-/// How long one address of a broker is waited for before the next is tried beside it.
-const HEAD_START: Duration = Duration::from_millis(250);
 
 /// A socket, plain or TLS.
 pub(super) trait Socket: AsyncRead + AsyncWrite + Send + Unpin {}
@@ -33,19 +26,6 @@ pub(super) struct Wire {
     link: Link,
     /// What came and is no whole packet yet.
     read: Vec<u8>,
-}
-
-/// A connection to the first of the broker's addresses that takes one.
-pub(super) async fn dial(ips: &[IpAddr], port: u16) -> io::Result<TcpStream> {
-    let dials = ips.iter().zip(0..).map(|(ip, place)| {
-        let address = SocketAddr::new(*ip, port);
-        Box::pin(async move {
-            tokio::time::sleep(HEAD_START * place).await;
-            TcpStream::connect(address).await
-        })
-    });
-    let (socket, _) = select_ok(dials).await?;
-    Ok(socket)
 }
 
 impl Wire {

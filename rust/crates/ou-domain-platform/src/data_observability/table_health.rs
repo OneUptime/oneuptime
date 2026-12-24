@@ -649,26 +649,6 @@ fn approved_addresses_of<'a>(
         .ok_or_else(|| SessionError(format!("Database host {host} could not be reached.")))
 }
 
-/// The session `open` makes at the first of `addresses` that answers, each tried in turn; why
-/// the last did not, when none did.
-async fn open_at_each<F, Fut>(
-    addresses: &[IpAddr],
-    mut open: F,
-) -> Result<ReadOnlySession, SessionError>
-where
-    F: FnMut(IpAddr) -> Fut,
-    Fut: std::future::Future<Output = Result<ReadOnlySession, SessionError>>,
-{
-    let mut failed = None;
-    for &address in addresses {
-        match open(address).await {
-            Ok(session) => return Ok(session),
-            Err(error) => failed = Some(error),
-        }
-    }
-    Err(failed.unwrap_or_else(|| SessionError("No database address to connect to.".to_string())))
-}
-
 /// How the session of a store's connection string is opened: at an address the egress guard
 /// approved for the host it names (`approved`), never by the name again, so a name that resolves
 /// elsewhere a moment later is never reached. A certificate is checked for the host named all
@@ -690,20 +670,13 @@ pub(crate) async fn open_session(
                 approved,
             )
             .map_err(SessionError)?;
-            open_at_each(addresses, |address| {
-                ReadOnlySession::open_postgres(options.clone().hostaddr(address), postgres_error)
-            })
-            .await
+            ReadOnlySession::open_postgres(options, Some(addresses), postgres_error).await
         }
         "mysql" => {
             let options = mysql_options(connection_string).await?;
             let host = options.get_host().trim_matches(['[', ']']);
             let addresses = approved_addresses_of(approved, host)?;
-            open_at_each(addresses, |address| {
-                let options = options.clone().host(&address.to_string());
-                ReadOnlySession::open_mysql(options, mysql_error)
-            })
-            .await
+            ReadOnlySession::open_mysql(options, Some(addresses), mysql_error).await
         }
         other => Err(SessionError(format!(
             "Data Observability cannot collect {other} databases yet."
@@ -2062,11 +2035,6 @@ mod tests {
         assert!(open_session("unknown_eng", "x", &ApprovedHosts::default())
             .await
             .is_err());
-        assert!(
-            open_at_each(&[], |_| async { Err(SessionError("x".into())) })
-                .await
-                .is_err()
-        );
 
         // 4. assemble_raw_tables warnings (table limit & column limit) + exclusions.
         let (assembled, warns) = assemble_raw_tables(

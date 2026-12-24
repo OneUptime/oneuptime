@@ -171,28 +171,17 @@ impl RedshiftCatalog {
             resolve_postgres_approved_addresses("redshift", connection_string, &options, approved)
                 .map_err(EngineError::plain)?;
 
-        let mut last_error: Option<String> = None;
-        for &address in addresses {
-            let pinned = options.clone().hostaddr(address);
-            let connecting = ou_postgres_relay::connect(&pinned);
-            match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
-                Ok(Ok(mut conn)) => {
-                    let set_sql =
-                        format!("SET statement_timeout TO {}", STATEMENT_TIMEOUT.as_millis());
-                    if let Err(err) = conn.execute(sqlx::raw_sql(AssertSqlSafe(set_sql))).await {
-                        let _ = conn.close().await;
-                        return Err(EngineError::plain(err.to_string()));
-                    }
-                    return Ok(Self { conn: Some(conn) });
-                }
-                Ok(Err(err)) => last_error = Some(postgres_error(err).to_string()),
-                Err(_) => last_error = Some("Connecting timed out.".to_string()),
-            }
+        let connecting = ou_postgres_relay::connect_at(&options, addresses);
+        let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
+            .await
+            .map_err(|_| EngineError::plain("Connecting timed out."))?
+            .map_err(|err| EngineError::plain(postgres_error(err).to_string()))?;
+        let set_sql = format!("SET statement_timeout TO {}", STATEMENT_TIMEOUT.as_millis());
+        if let Err(err) = conn.execute(sqlx::raw_sql(AssertSqlSafe(set_sql))).await {
+            let _ = conn.close().await;
+            return Err(EngineError::plain(err.to_string()));
         }
-
-        Err(EngineError::plain(last_error.unwrap_or_else(|| {
-            "No database address to connect to.".to_string()
-        })))
+        Ok(Self { conn: Some(conn) })
     }
 
     async fn rows(&mut self, sql: &str, params: &[PgParam<'_>]) -> Result<Vec<Row>, EngineError> {

@@ -8,7 +8,7 @@ use super::*;
 use crate::smpp_snpp::{decode_smpp_pdu, SMPP_HEADER_LENGTH};
 use ou_http_kit::AllowlistEntry;
 use tokio::io::AsyncReadExt;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
@@ -800,10 +800,10 @@ async fn a_private_smsc_is_reached_where_the_instance_allows_private_targets() -
     );
     for allowing in [&private, &listed] {
         let reached = resolve_validated_tcp_target(allowing, "10.20.30.40", 2775, "SMPP").await?;
-        assert_eq!(reached.to_string(), "10.20.30.40:2775");
+        assert_eq!(reached, ["10.20.30.40:2775".parse()?]);
     }
     let unique_local = resolve_validated_tcp_target(&private, "[fd00::7]", 2775, "SMPP").await?;
-    assert_eq!(unique_local.to_string(), "[fd00::7]:2775");
+    assert_eq!(unique_local, ["[fd00::7]:2775".parse()?]);
     for forbidden in ["127.0.0.1", "169.254.169.254", "[::1]", "0.0.0.0"] {
         let refused = resolve_validated_tcp_target(&private, forbidden, 2775, "SMPP").await;
         assert!(refused.is_err(), "{forbidden} was reached");

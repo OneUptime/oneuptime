@@ -47,8 +47,8 @@ const ACCEPTED: &str = "accepted";
 /// trusts signed the server's certificate: the `unknown_ca` alert it sent, in
 /// rustls's words.
 const UNKNOWN_CA: &str = "received fatal alert: UnknownCA";
-/// The same, from a client of the kit's verifier, which keeps Node's words for
-/// the refusal: the `certificate_unknown` alert.
+/// The same over rustls, from a client of the kit's verifier, which keeps
+/// Node's words for the refusal: the `certificate_unknown` alert.
 const CERTIFICATE_UNKNOWN: &str = "received fatal alert: CertificateUnknown";
 /// How many clients [`every_default_client`] tries.
 const DEFAULT_CLIENTS: usize = 6;
@@ -186,7 +186,7 @@ async fn every_default_client(
     };
     let reqwest_builder = own(trusting_process_roots(reqwest::Client::builder())).await;
     let node_config = match node_tls_config(CertificateCheck::Required) {
-        Ok(config) => own(reqwest::Client::builder().use_preconfigured_tls(config)).await,
+        Ok(tls) => own(tls.onto(reqwest::Client::builder())).await,
         Err(error) => Err(error),
     };
     [
@@ -200,10 +200,13 @@ async fn every_default_client(
 }
 
 /// How the server's handshakes with [`every_default_client`] end, sorted, when
-/// each refuses its certificate: three verify it as the kit does, three as
-/// reqwest does.
+/// each refuses its certificate: with OpenSSL all alike; with rustls three
+/// verify it as the kit does, three as reqwest does.
 fn every_default_client_refused() -> Vec<&'static str> {
-    [[CERTIFICATE_UNKNOWN; 3], [UNKNOWN_CA; 3]].concat()
+    match cfg!(feature = "openssl") {
+        true => vec![UNKNOWN_CA; DEFAULT_CLIENTS],
+        false => [[CERTIFICATE_UNKNOWN; 3], [UNKNOWN_CA; 3]].concat(),
+    }
 }
 
 /// The child's settings: the server's port and the CA's PEM.
@@ -245,7 +248,7 @@ async fn every_default_client_trusts_the_certificates_node_extra_ca_certs_names(
             assert_eq!(got, Ok("tls ok".to_string()), "{client}");
         }
         // The web PKI's roots are all still there, beside the CA.
-        let roots = TrustRoots::of_process().store();
+        let roots = TrustRoots::of_process();
         assert_eq!(roots.len(), webpki_roots::TLS_SERVER_ROOTS.len() + 1);
         return Ok(());
     }
@@ -270,7 +273,7 @@ async fn without_node_extra_ca_certs_every_default_client_trusts_the_web_pki_alo
         for (client, got) in every_default_client(port).await {
             got.err().ok_or(client)?;
         }
-        let roots = TrustRoots::of_process().store();
+        let roots = TrustRoots::of_process();
         assert_eq!(roots.len(), webpki_roots::TLS_SERVER_ROOTS.len());
         return Ok(());
     }
@@ -360,7 +363,7 @@ async fn a_file_that_cannot_be_read_is_warned_of_once_and_the_web_pki_kept() -> 
         for (client, got) in every_default_client(port).await {
             assert!(got.is_err(), "{client}");
         }
-        let roots = TrustRoots::of_process().store();
+        let roots = TrustRoots::of_process();
         assert_eq!(roots.len(), webpki_roots::TLS_SERVER_ROOTS.len());
         return Ok(());
     }
@@ -412,10 +415,7 @@ async fn the_web_pki_and_a_file_of_extra_certificates_are_trusted_as_nodes_app_t
     let file = ca.pem_file()?;
     let (roots, warning) = TrustRoots::web_pki_and(Some(file.path()));
     assert_eq!(warning, None);
-    assert_eq!(
-        roots.store().len(),
-        webpki_roots::TLS_SERVER_ROOTS.len() + 1
-    );
+    assert_eq!(roots.len(), webpki_roots::TLS_SERVER_ROOTS.len() + 1);
     assert_eq!(get(roots).await, Ok("tls ok".to_string()));
 
     let (roots, warning) = TrustRoots::web_pki_and(None);
