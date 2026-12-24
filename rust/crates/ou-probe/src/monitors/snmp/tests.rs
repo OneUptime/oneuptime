@@ -1074,6 +1074,43 @@ async fn poll_times_out_on_silent_agents() -> TestResult {
     Ok(())
 }
 
+/// An SNMPv3 device that is off is a device that did not answer, whatever its login, and no
+/// second question is waited for after the first (issue #17361).
+#[tokio::test]
+async fn a_silent_device_times_out_at_every_snmpv3_level() -> TestResult {
+    for level in ["noAuthNoPriv", "authNoPriv", "authPriv"] {
+        let silent = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = silent.local_addr()?;
+        let config = SnmpPollConfig::from_json(&json!({
+            "snmpVersion": "3",
+            "hostname": "127.0.0.1",
+            "port": addr.port(),
+            "timeout": 100,
+            "retries": 1,
+            "snmpV3Auth": {
+                "securityLevel": level, "username": "netops",
+                "authProtocol": "SHA256", "authKey": "a-password",
+                "privProtocol": "AES", "privKey": "a-password"
+            },
+            "oids": [{ "oid": SYS_DESCR }]
+        }));
+
+        let polled = poll_snmp_monitor(&config).await;
+
+        assert!(!polled.is_online, "{level}");
+        assert_eq!(polled.is_timeout, Some(true), "{level}");
+        let cause = format!("SNMP poll to {addr} timed out");
+        assert_eq!(polled.failure_cause, cause, "{level}");
+        // One question for each of the two attempts.
+        let mut asked = 0;
+        while silent.try_recv_from(&mut [0u8; 2048]).is_ok() {
+            asked += 1;
+        }
+        assert_eq!(asked, 2, "{level}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn poll_reports_send_failures() {
     // Sending to the limited broadcast address without SO_BROADCAST is refused locally.
@@ -2032,10 +2069,12 @@ async fn snmp_v3_no_auth_no_priv_discovers_engine_and_report_pdu_fails_offline()
                         }
                         continue;
                     }
-                    let Ok(req) = decode_snmp_v3_scoped_pdu(&env, None) else { continue };
+                    // What is encrypted it cannot read, nor the number of the request in there.
+                    let request_id = decode_snmp_v3_scoped_pdu(&env, None)
+                        .map_or(0, |request| request.request_id);
                     if env.user_name == "good-noauth" {
                         if let Ok(resp) = encode_snmp_v3_pdu_message(
-                            req.request_id,
+                            env.msg_id,
                             SnmpV3SecurityContext {
                                 engine_id: &eng_c,
                                 engine_boots: 2,
@@ -2047,7 +2086,7 @@ async fn snmp_v3_no_auth_no_priv_discovers_engine_and_report_pdu_fails_offline()
                             },
                             SnmpV3Pdu {
                                 pdu_tag: PDU_GET_RESPONSE,
-                                request_id: req.request_id,
+                                request_id,
                                 error_status_or_non_rep: 0,
                                 error_index_or_max_rep: 0,
                                 varbinds: &[vb(
@@ -2059,14 +2098,16 @@ async fn snmp_v3_no_auth_no_priv_discovers_engine_and_report_pdu_fails_offline()
                             let _ = sock.send_to(&resp, peer).await;
                         }
                     } else {
-                        // Wrong user / wrong digest -> return Report PDU (0xA8) echoing request_id
-                        let oid = if env.user_name == "bad-digest" {
-                            "1.3.6.1.6.3.15.1.1.5.0"
-                        } else {
-                            "1.3.6.1.6.3.15.1.1.3.0"
+                        // Any other user is told what is wrong with the request, in a Report PDU
+                        // (0xA8) to that message.
+                        let oid = match env.user_name.as_str() {
+                            "too-low" => "1.3.6.1.6.3.15.1.1.1.0",
+                            "bad-digest" => "1.3.6.1.6.3.15.1.1.5.0",
+                            "bad-privacy" => "1.3.6.1.6.3.15.1.1.6.0",
+                            _ => "1.3.6.1.6.3.15.1.1.3.0",
                         };
                         if let Ok(rep) = encode_snmp_v3_pdu_message(
-                            req.request_id,
+                            env.msg_id,
                             SnmpV3SecurityContext {
                                 engine_id: &eng_c,
                                 engine_boots: 2,
@@ -2078,7 +2119,7 @@ async fn snmp_v3_no_auth_no_priv_discovers_engine_and_report_pdu_fails_offline()
                             },
                             SnmpV3Pdu {
                                 pdu_tag: PDU_REPORT,
-                                request_id: req.request_id,
+                                request_id,
                                 error_status_or_non_rep: 0,
                                 error_index_or_max_rep: 0,
                                 varbinds: &[vb(oid, SnmpValue::Counter32(1))],
@@ -2119,75 +2160,70 @@ async fn snmp_v3_no_auth_no_priv_discovers_engine_and_report_pdu_fails_offline()
         Some("80001F8801AA00BB")
     );
 
-    // 2. Unknown user Report PDU (0xA8) MUST return isOnline=false naming usmStatsUnknownUserNames!
-    let cfg_bad_user = SnmpPollConfig::from_json(&json!({
-        "snmpVersion": "3",
-        "hostname": "127.0.0.1",
-        "port": addr.port(),
-        "timeout": 2000,
-        "retries": 0,
-        "snmpV3Auth": {
-            "securityLevel": "noAuthNoPriv",
-            "username": "ghost-user"
-        },
-        "oids": [{ "oid": "1.3.6.1.2.1.1.1.0" }]
-    }));
-    let res_bad_user = poll_snmp_monitor(&cfg_bad_user).await;
-    assert!(!res_bad_user.is_online);
-    assert!(
-        res_bad_user
-            .failure_cause
-            .contains("usmStatsUnknownUserNames"),
-        "{}",
-        res_bad_user.failure_cause
-    );
+    // 2. What the device objects to is said in words, and a walk says what to correct.
+    for (level, user, words, reason) in [
+        (
+            "noAuthNoPriv",
+            "ghost-user",
+            "Unknown User Name",
+            "unknownUser",
+        ),
+        (
+            "noAuthNoPriv",
+            "too-low",
+            "Unsupported Security Level",
+            "unsupportedSecurityLevel",
+        ),
+        (
+            "authNoPriv",
+            "bad-digest",
+            "Wrong Digest (incorrect password, community or key)",
+            "wrongDigest",
+        ),
+        ("authPriv", "bad-privacy", "Decryption Error", "decryption"),
+    ] {
+        let config = SnmpPollConfig::from_json(&json!({
+            "snmpVersion": "3",
+            "hostname": "127.0.0.1",
+            "port": addr.port(),
+            "timeout": 2000,
+            "retries": 3,
+            "snmpV3Auth": {
+                "securityLevel": level,
+                "username": user,
+                "authProtocol": "SHA256",
+                "authKey": "wrong-pass",
+                "privProtocol": "AES",
+                "privKey": "wrong-pass"
+            },
+            "oids": [{ "oid": "1.3.6.1.2.1.1.1.0" }]
+        }));
+        let polled = poll_snmp_monitor(&config).await;
+        assert!(!polled.is_online);
+        assert_eq!(polled.failure_cause, words);
+        assert_eq!(polled.is_timeout, Some(false));
+        // Asking again would be answered the same.
+        assert_eq!(polled.total_attempts, Some(1));
 
-    // 3. Wrong digest Report PDU (0xA8) MUST return isOnline=false naming usmStatsWrongDigests!
-    let cfg_bad_digest = SnmpPollConfig::from_json(&json!({
-        "snmpVersion": "3",
-        "hostname": "127.0.0.1",
-        "port": addr.port(),
-        "timeout": 2000,
-        "retries": 0,
-        "snmpV3Auth": {
-            "securityLevel": "authNoPriv",
-            "username": "bad-digest",
-            "authProtocol": "SHA256",
-            "authKey": "wrong-pass"
-        },
-        "oids": [{ "oid": "1.3.6.1.2.1.1.1.0" }]
-    }));
-    let res_bad_digest = poll_snmp_monitor(&cfg_bad_digest).await;
-    assert!(!res_bad_digest.is_online);
-    assert!(
-        res_bad_digest
-            .failure_cause
-            .contains("usmStatsWrongDigests"),
-        "{}",
-        res_bad_digest.failure_cause
-    );
-
-    // 4. walk_oid_tree classifies Report PDU as kind="authentication", authentication_reason="wrongDigest".
-    let walk_res = walk_oid_tree(
-        &cfg_bad_digest,
-        &SnmpWalkRequest {
-            root_oid: "1.3.6.1.2.1.1".to_string(),
-            after_oid: None,
-            max_oids: 10,
-            time_budget_in_ms: 2000,
-            request_timeout_in_ms: 1000,
-            max_repetitions: 10,
-            pause_between_requests_in_ms: 0,
-        },
-    )
-    .await;
-    assert_eq!(walk_res.stop_reason, "failed");
-    let failure = walk_res.failure.ok_or("expected walk failure")?;
-    assert_eq!(failure.kind, "authentication");
-    assert_eq!(
-        failure.authentication_reason.as_deref(),
-        Some("wrongDigest")
-    );
+        let walked = walk_oid_tree(
+            &config,
+            &SnmpWalkRequest {
+                root_oid: "1.3.6.1.2.1.1".to_string(),
+                after_oid: None,
+                max_oids: 10,
+                time_budget_in_ms: 2000,
+                request_timeout_in_ms: 1000,
+                max_repetitions: 10,
+                pause_between_requests_in_ms: 0,
+            },
+        )
+        .await;
+        assert_eq!(walked.stop_reason, "failed");
+        let failure = walked.failure.ok_or("expected walk failure")?;
+        assert_eq!(failure.kind, "authentication");
+        assert_eq!(failure.message, words);
+        assert_eq!(failure.authentication_reason.as_deref(), Some(reason));
+    }
 
     let _ = stop_tx.send(());
     let _ = agent.await;
