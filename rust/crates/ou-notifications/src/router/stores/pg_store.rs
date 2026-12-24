@@ -1327,6 +1327,17 @@ impl NotificationDataStore for PgNotificationDataStore {
             .await
     }
 
+    async fn resolve_record_of_page(&self, timeline_id: &str) -> Result<Option<String>, DbError> {
+        let Ok(timeline_id) = parse_uuid(timeline_id) else {
+            return Ok(None);
+        };
+        let Some(answers) = self.keypad_answers.get() else {
+            let why = "On-call pages cannot be answered on this server.";
+            return Err(DbError::Database(why.to_owned()));
+        };
+        answers.resolve(timeline_id).await
+    }
+
     async fn record_email_delivery_event(
         &self,
         provider: &str,
