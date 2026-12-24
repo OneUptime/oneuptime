@@ -2153,5 +2153,31 @@ async fn a4_t3_17_mattermost_and_a4_t3_18_matrix_full_parity_pg() -> TestResult 
     .await?;
     assert_eq!(approval_status, "Approved");
     assert!(is_published);
+    // Both presses that did something are in Notification Logs (#17478).
+    let pressed: Vec<(String, String, Option<String>, Option<Uuid>, Option<Uuid>)> =
+        sqlx::query_as(
+            r#"SELECT "message", "workspaceType", "channelId", "userId",
+                      COALESCE("incidentId", "scheduledMaintenanceId")
+               FROM "WorkspaceNotificationLog" WHERE "actionType" = 'ButtonPressed'
+               ORDER BY "createdAt""#,
+        )
+        .fetch_all(&pool)
+        .await?;
+    let by = |button: &str, record: Uuid| {
+        (
+            format!("User pressed button: {button}"),
+            "Mattermost".to_owned(),
+            Some(mm_channel.to_owned()),
+            Some(user_id),
+            Some(record),
+        )
+    };
+    assert_eq!(
+        pressed,
+        [
+            by("mark_scheduled_maintenance_as_ongoing", sm_id),
+            by("approve_public_note", inc_id),
+        ]
+    );
     Ok(())
 }

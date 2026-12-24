@@ -1889,7 +1889,13 @@ mod tests {
             expires_at: (Utc::now() + chrono::Duration::minutes(10)).to_rfc3339(),
             pending_action,
             again,
-            slack: None,
+            slack: Some(WorkspaceConnectRequestSlackPlace {
+                team_id: None,
+                channel_id: Some("C1".to_string()),
+                thread_ts: None,
+                response_url: None,
+                direct_message_channel_id: None,
+            }),
             teams: None,
         };
 
@@ -2065,6 +2071,22 @@ mod tests {
         .await;
         assert_eq!(o8, ConnectRequestOutcome::Done, "{msg8}");
         assert!(msg8.contains("marked as Resolved"), "{msg8}");
+        // Notification Logs say who pressed it, and nothing of what was not done (#17478).
+        let pressed: Vec<(String, String, Option<String>, Option<Uuid>, Option<Uuid>)> =
+            sqlx::query_as(
+                r#"SELECT "message", "workspaceType", "channelId", "userId", "incidentId"
+                   FROM "WorkspaceNotificationLog" WHERE "actionType" = 'ButtonPressed'"#,
+            )
+            .fetch_all(&pool)
+            .await?;
+        let expected = (
+            "User pressed button: resolve_incident".to_string(),
+            "Slack".to_string(),
+            Some("C1".to_string()),
+            Some(user_id),
+            Some(open_inc),
+        );
+        assert_eq!(pressed, [expected]);
 
         // 9. Mattermost callback WITH live PG: missing state, invalid project/user UUIDs,
         // non-member refusal, invalid mm user id, project not connected, and valid connected save.

@@ -1420,6 +1420,24 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
     .await?;
     assert!(published);
     assert_eq!(app_status, "Approved");
+    // Pressed again it decides nothing, and Notification Logs name the press that did (#17478).
+    let r = signed_slack(
+        &app,
+        "/api/slack/actions",
+        "application/json",
+        &approve_payload,
+        113,
+    )
+    .await?;
+    assert!(r.text().contains("already approved"), "got {}", r.text());
+    let pressed: Vec<(String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "message", "userId", "incidentId" FROM "WorkspaceNotificationLog"
+           WHERE "actionType" = 'ButtonPressed'"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    let approved = "User pressed button: approve_public_note".to_owned();
+    assert_eq!(pressed, [(approved, Some(approver_id), Some(inc_id))]);
 
     // 4. `/oneuptime declare Checkout down` with trigger_id opens Declare Incident modal!
     let r = signed_slack(
