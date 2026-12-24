@@ -1,5 +1,5 @@
 //! Live PostgreSQL + Valkey + `ou-blob` integration tests for `ou-ingest`
-//! production stores (`PgSourceMapsStore`, `PgDsymStore`, `ValkeyDedupStore`,
+//! production stores (`PgSourceMapsStore`, `PgDsymStore`, `CacheDedupStore`,
 //! and `PgSecondaryFeedStore`).
 
 use axum::body::{to_bytes, Body, Bytes};
@@ -7,9 +7,10 @@ use axum::http::{header, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use fred::prelude::{Builder, ClientLike, Config, KeysInterface};
 use hmac::{Hmac, Mac};
 use ou_blob::{BlobBackendConfig, BlobStore};
+use ou_cache::testing::each_server_cache;
+use ou_cache::{LocalCacheBackend, ServerCache};
 use ou_ingest::auth::{
     BasicJwtOidcVerifier, CloudStreamConnection, InMemoryTelemetryKeyStore, MemoryIngestBuffer,
     OidcClaims, SheddingController, TelemetryKeyPolicy, TelemetryState,
@@ -17,7 +18,7 @@ use ou_ingest::auth::{
 use ou_ingest::dsym::{encode_apple_symbols, lookup_apple_symbol, DsymStoreBackend, PgDsymStore};
 use ou_ingest::secondary;
 use ou_ingest::secondary_decoders::resolve_kubernetes_cluster_id;
-use ou_ingest::secondary_stores::{DataPipelineFirstSeen, DedupNamespace, ValkeyDedupStore};
+use ou_ingest::secondary_stores::{DataPipelineFirstSeen, DedupNamespace};
 use ou_ingest::source_maps::{
     self, source_map_blob_key, source_map_content_blob_key, SourceMapState,
     DEFAULT_MAX_MAPS_PER_RELEASE,
@@ -53,15 +54,9 @@ async fn insert_project(pool: &PgPool, allow_replay: bool) -> Result<Uuid, sqlx:
     Ok(id)
 }
 
-async fn connect_valkey(
-) -> Result<Option<fred::prelude::Client>, Box<dyn std::error::Error + Send + Sync>> {
-    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
-        return Ok(None);
-    };
-    let config = Config::from_url(&url)?;
-    let client = Builder::from_config(config).build()?;
-    let _handle = client.init().await?;
-    Ok(Some(client))
+/// The cache of a server without Valkey.
+fn own_cache() -> Arc<dyn ServerCache> {
+    Arc::new(LocalCacheBackend::new(1_000))
 }
 
 fn build_multipart_source_map(
@@ -495,7 +490,7 @@ async fn pg_dsym_store_replaces_and_loads_symbol_tables_over_http() -> TestResul
         key_store,
         Arc::new(MemoryIngestBuffer::new()),
         pool.clone(),
-        None,
+        own_cache(),
         Arc::new(BasicJwtOidcVerifier::new()),
         Arc::new(SheddingController::new()),
     );
@@ -589,10 +584,16 @@ async fn pg_dsym_store_replaces_and_loads_symbol_tables_over_http() -> TestResul
 }
 
 #[tokio::test]
-async fn valkey_dedup_store_firehose_and_pubsub_end_to_end() -> TestResult {
+async fn a_delivery_that_arrives_twice_is_taken_once() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let valkey = ou_testkit::or_skip!(connect_valkey().await?);
-    let project_id = insert_project(&pool, false).await?;
+    for cache in each_server_cache().await? {
+        take_deliveries_twice(&pool, cache).await?;
+    }
+    Ok(())
+}
+
+async fn take_deliveries_twice(pool: &PgPool, cache: Arc<dyn ServerCache>) -> TestResult {
+    let project_id = insert_project(pool, false).await?;
     let project_str = project_id.to_string();
 
     let key_store = Arc::new(InMemoryTelemetryKeyStore::new());
@@ -623,8 +624,8 @@ async fn valkey_dedup_store_firehose_and_pubsub_end_to_end() -> TestResult {
     let state = TelemetryState::postgres(
         key_store,
         buffer.clone(),
-        pool,
-        Some(valkey.clone()),
+        pool.clone(),
+        cache.clone(),
         oidc,
         Arc::new(SheddingController::new()),
     );
@@ -637,7 +638,7 @@ async fn valkey_dedup_store_firehose_and_pubsub_end_to_end() -> TestResult {
         "records": [{"data": BASE64_STD.encode(r#"{"message":"hello from firehose"}"#)}]
     });
 
-    // Simulate CH backpressure on first attempt -> 503 AND releases Valkey dedup key!
+    // Simulate CH backpressure on first attempt -> 503 AND releases the dedup key!
     buffer.set_backpressure(Some(503));
     let r_fail = app
         .clone()
@@ -653,7 +654,7 @@ async fn valkey_dedup_store_firehose_and_pubsub_end_to_end() -> TestResult {
         .await?;
     assert_eq!(r_fail.status(), StatusCode::SERVICE_UNAVAILABLE);
 
-    // Clear backpressure -> retry succeeds, writes 1 row, and sets Valkey key!
+    // Clear backpressure -> retry succeeds, writes 1 row, and sets the key!
     buffer.set_backpressure(None);
     let r_ok = app
         .clone()
@@ -686,7 +687,7 @@ async fn valkey_dedup_store_firehose_and_pubsub_end_to_end() -> TestResult {
     assert_eq!(r_dup.status(), StatusCode::OK);
     assert_eq!(buffer.rows_for_table("LogItemV3").len(), 1);
 
-    // GCP Pub/Sub deduplication via Valkey.
+    // GCP Pub/Sub deduplication.
     let msg_id = format!("msg-{}", Uuid::new_v4().simple());
     let pubsub_body = json!({
         "message": {
@@ -723,14 +724,13 @@ async fn valkey_dedup_store_firehose_and_pubsub_end_to_end() -> TestResult {
     assert_eq!(r_ps2.status(), StatusCode::NO_CONTENT);
     assert_eq!(buffer.rows_for_table("LogItemV3").len(), 2);
 
-    // Cleanup Valkey dedup keys.
-    let store = ValkeyDedupStore::new(valkey.clone());
-    let _: i64 = valkey
-        .del(store.full_key(DedupNamespace::Firehose, &format!("{conn_aws}:{req_id}")))
-        .await?;
-    let _: i64 = valkey
-        .del(store.full_key(DedupNamespace::PubSub, &format!("{conn_gcp}:{msg_id}")))
-        .await?;
+    for key in [
+        DedupNamespace::Firehose.full_key(&format!("{conn_aws}:{req_id}")),
+        DedupNamespace::PubSub.full_key(&format!("{conn_gcp}:{msg_id}")),
+    ] {
+        assert!(cache.get(&key).await?.is_some(), "{key}");
+        cache.delete(&key).await?;
+    }
     Ok(())
 }
 
@@ -753,7 +753,7 @@ async fn pg_secondary_feed_store_persists_all_specialized_feeds() -> TestResult 
         key_store,
         Arc::new(MemoryIngestBuffer::new()),
         pool.clone(),
-        None,
+        own_cache(),
         Arc::new(BasicJwtOidcVerifier::new()),
         Arc::new(SheddingController::new()),
     );
@@ -1257,7 +1257,7 @@ async fn a_pipeline_seen_for_the_first_time_is_handed_to_its_project_s_owner_rul
         key_store,
         Arc::new(MemoryIngestBuffer::new()),
         pool.clone(),
-        None,
+        own_cache(),
         Arc::new(BasicJwtOidcVerifier::new()),
         Arc::new(SheddingController::new()),
     )
@@ -1383,7 +1383,7 @@ async fn dbt_and_openlineage_reach_the_watched_table_of_the_store_they_name() ->
         key_store,
         Arc::new(MemoryIngestBuffer::new()),
         pool.clone(),
-        None,
+        own_cache(),
         Arc::new(BasicJwtOidcVerifier::new()),
         Arc::new(SheddingController::new()),
     ));
@@ -1598,7 +1598,7 @@ async fn pipeline_feeds_learn_schedules_clear_circuit_breaker_and_emit_metrics()
         key_store,
         Arc::clone(&buffer) as Arc<dyn ou_db_ch::wal::IngestBuffer>,
         pool.clone(),
-        None,
+        own_cache(),
         Arc::new(BasicJwtOidcVerifier::new()),
         Arc::new(SheddingController::new()),
     ));
@@ -2085,7 +2085,7 @@ async fn sentry_envelope_live_pg_writes_traces_logs_and_telemetry_exceptions() -
         key_store,
         buffer.clone(),
         pool.clone(),
-        None,
+        own_cache(),
         Arc::new(BasicJwtOidcVerifier::new()),
         Arc::new(SheddingController::new()),
     );

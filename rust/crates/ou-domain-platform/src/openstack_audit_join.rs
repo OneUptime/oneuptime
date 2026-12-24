@@ -30,7 +30,8 @@ use uuid::Uuid;
 const MAX_IDS_PER_READ: usize = 500;
 const MAX_USERS_PER_BATCH: usize = 200;
 const MIN_USER_ID_LENGTH_IN_TEXT: usize = 16;
-const USER_NAMES_CACHE_NAMESPACE: &str = "openstack-audit-user-name";
+/// Where the names that stand behind the ids of users are remembered.
+pub const USER_NAMES_CACHE_NAMESPACE: &str = "openstack-audit-user-name";
 const USER_NAME_REMEMBERED_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 fn read_text<'a>(attributes: &'a Map<String, Value>, key: &str) -> &'a str {

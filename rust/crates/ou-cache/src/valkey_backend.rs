@@ -229,6 +229,17 @@ impl ValkeyCacheBackend {
         Ok(answer?)
     }
 
+    /// Runs `lua` on `key`.
+    pub(crate) async fn eval(
+        &self,
+        lua: &'static str,
+        key: &str,
+        args: Vec<String>,
+    ) -> Result<i64, CacheError> {
+        let asked = self.client.eval(lua, vec![key.to_string()], args);
+        self.answer("EVAL", key, asked).await
+    }
+
     /// `changed`, a change to `key`: remembers, when it did not reach Valkey, that what `key`
     /// holds there is out of date. With `only_if`, it is while it holds that value alone.
     fn or_delete_later<T>(

@@ -17,7 +17,6 @@ use crate::executors::owner_notifications::resolve_project_owner_user_ids;
 use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
 use chrono::Utc;
-use ou_cache::AtomicCacheBackend;
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
 use serde_json::{Map, Value};
@@ -209,39 +208,16 @@ impl ProbeOfflineReport {
     }
 
     /// Atomically claims today's offline email slot for `probe_id`.
-    ///
-    /// Uses `AtomicCacheBackend::set_if_absent` on Valkey when available (or
-    /// `CacheBackend` get/set in single-node mode). Fails open (`true`) on
-    /// cache errors so a broken cache never suppresses a real outage email.
+    /// Fails open (`true`) on cache errors so a broken cache never suppresses a real outage email.
     pub async fn claim_todays_email(deps: &ExecutorDeps, probe_id: Uuid) -> bool {
         let key = Self::daily_claim_key(probe_id);
         let ttl = Duration::from_secs(PROBE_OFFLINE_EMAIL_EVERY_SECONDS);
-        let now_str = Utc::now().to_rfc3339();
-
-        if let Some(valkey) = deps.valkey.as_ref() {
-            match valkey.set_if_absent(&key, now_str, ttl).await {
-                Ok(claimed) => return claimed,
-                Err(err) => {
-                    tracing::error!(
-                        probe_id = %probe_id,
-                        "Could not read whether the owners of probe {probe_id} were emailed about it today, so they are emailed now: {err}"
-                    );
-                    return true;
-                }
-            }
-        }
-
-        match deps.cache.get(&key).await {
-            Ok(Some(_)) => false,
-            Ok(None) => {
-                if let Err(err) = deps.cache.set(&key, now_str, ttl).await {
-                    tracing::warn!(
-                        probe_id = %probe_id,
-                        "Could not record daily offline email claim for probe {probe_id}: {err}"
-                    );
-                }
-                true
-            }
+        let claims = deps.effective_claims();
+        match claims
+            .set_if_absent(&key, Utc::now().to_rfc3339(), ttl)
+            .await
+        {
+            Ok(claimed) => claimed,
             Err(err) => {
                 tracing::error!(
                     probe_id = %probe_id,

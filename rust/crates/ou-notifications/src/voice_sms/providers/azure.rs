@@ -23,16 +23,16 @@ use super::{ask, filled, missing, object, refused, Message, Request};
 use crate::voice_sms::provider_words::{provider_name, scrubbed_provider_text, AZURE_DOMAINS};
 use crate::voice_sms::{
     build_azure_acs_recognize_payload, hmac_sha256, path_segment, AlternativeCallGather,
-    AlternativeProviderConfig, TelephonyError,
+    AlternativeProviderConfig, TelephonyError, ACS_CALL_STATE_NAMESPACE,
 };
 
 const SMS_PATH: &str = "/sms?api-version=2021-03-07";
 const CALLS_PATH: &str = "/calling/callConnections";
 const CALLS_VERSION: &str = "api-version=2024-04-15";
 
-/// The calls that ring (Node `ACS_CALL_STATE_NAMESPACE`).
+/// The calls that ring.
 const CALLS: KeptCalls = KeptCalls {
-    namespace: "azure-acs-call-state",
+    namespace: ACS_CALL_STATE_NAMESPACE,
     kept_for: Duration::from_secs(900),
 };
 

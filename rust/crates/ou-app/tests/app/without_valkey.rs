@@ -16,6 +16,7 @@ use ou_admin::realtime_connections::{
 use ou_admin::telemetry_refusals::{TelemetryIngestRefusalsFleet, TelemetryIngestRefusalsWrite};
 use ou_app::boot::{self, BootPolicy};
 use ou_app::features::{Composition, Routes};
+use ou_app::kept_keys::{copied_keys_start, KEPT_IN_POSTGRES};
 use ou_cache::{AtomicCacheBackend, CacheBackend, CacheStructures};
 use ou_db_ch::insert_refusals;
 use ou_db_ch::testing::fresh_clickhouse_tables;
@@ -35,6 +36,7 @@ use ou_telemetry::ingest_attribution::counter::{
 };
 use ou_telemetry::openstack_log_defaults::ensure_for_project;
 use ou_telemetry::TelemetryInsertBackpressure;
+use ou_telemetry_jobs::rum::tombstone::ERASED_SESSIONS_NAMESPACE;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -251,7 +253,10 @@ fn a_page_under_way_is_known_to_the_server_that_starts_next() -> TestResult {
         let Some(valkey) = with_valkey.datastores.cache.clone() else {
             return Err("this server has no Valkey".into());
         };
-        with_valkey.datastores.take_over_kept_values().await;
+        with_valkey
+            .datastores
+            .take_over_kept_values(&with_valkey.env)
+            .await;
         for key in &under_way {
             assert_eq!(valkey.take(key).await?.as_ref(), Some(&run), "{key}");
         }
@@ -696,7 +701,7 @@ fn what_a_server_counted_and_how_it_ended_is_known_to_the_next_one() -> TestResu
         drop(first);
 
         let next = server(&services, "default", "all").await?;
-        next.mount().await?;
+        let _routes = next.mount().await?;
         let cache = next.datastores.app_cache();
         let pages = DeliveryLedger::new(cache.clone())
             .read_last_hour(Utc::now())
@@ -712,6 +717,86 @@ fn what_a_server_counted_and_how_it_ended_is_known_to_the_next_one() -> TestResu
         assert!(is_known, "{ends:?}");
         next.gate.begin_shutdown();
         next.drain_background_tasks(Duration::from_secs(5)).await;
+        Ok(())
+    })
+}
+
+/// The text at `key`, or the only member of the set there, on `server`.
+async fn held(server: &Composition, key: &str) -> TestResult<Option<String>> {
+    let cache = server.datastores.app_cache();
+    if key.starts_with(ERASED_SESSIONS_NAMESPACE) {
+        return Ok(cache.set_members(key).await?.pop());
+    }
+    Ok(cache.get(key).await?)
+}
+
+/// Whatever a server without Valkey holds is there after an update or a restart. When it is killed,
+/// what is written rarely is there all the same, and what is copied every few seconds too, but for
+/// the last of them. The rest is lost then, and nothing that was written down earlier comes back
+/// (#17582).
+#[test]
+fn what_a_server_without_valkey_holds_is_known_to_the_next_one() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let hour = Duration::from_secs(60 * 60);
+        let kept = KEPT_IN_POSTGRES.iter().map(|start| format!("{start}-1"));
+        let kept: Vec<String> = kept.collect();
+        let copied: Vec<String> = copied_keys_start().map(|key| format!("{key}-1")).collect();
+        let rest = "a-list-of-something".to_string();
+        let write = async |server: &Composition, keys: &[String], value: &str| -> TestResult {
+            let cache = server.datastores.app_cache();
+            for key in keys {
+                if key.starts_with(ERASED_SESSIONS_NAMESPACE) {
+                    cache.set_add_with_expiry(key, value, hour).await?;
+                } else {
+                    cache.set(key, value.to_string(), hour).await?;
+                }
+            }
+            Ok(())
+        };
+        let start = async || -> TestResult<Composition> {
+            let server = server(&services, "default", "all").await?;
+            let copy = server.datastores.cache_copy(&server.env);
+            copy.ok_or("it keeps no copy")?.take_back().await;
+            Ok(server)
+        };
+
+        let killed = start().await?;
+        for keys in [&kept, &copied, &vec![rest.clone()]] {
+            write(&killed, keys, "1").await?;
+        }
+        let copy = killed.datastores.cache_copy(&killed.env);
+        copy.ok_or("it keeps no copy")?.write().await?;
+        write(&killed, &copied[..1], "2").await?;
+        drop(killed);
+
+        let next = start().await?;
+        for key in kept.iter().chain(&copied) {
+            assert_eq!(held(&next, key).await?.as_deref(), Some("1"), "{key}");
+        }
+        assert_eq!(held(&next, &rest).await?, None, "nobody wrote it down");
+        write(&next, std::slice::from_ref(&rest), "a secret").await?;
+        let copy = next.datastores.cache_copy(&next.env);
+        copy.ok_or("it keeps no copy")?.write_the_last().await;
+        let written: Vec<String> = sqlx::query_scalar(r#"SELECT "value" FROM "ou_copied_values""#)
+            .fetch_all(&next.datastores.postgres)
+            .await?;
+        assert_eq!(written.len(), copied.len() + 1, "one part for the rest");
+        assert!(!written.iter().any(|value| value.contains("a secret")));
+        drop(next);
+
+        let after_it = start().await?;
+        for key in kept.iter().chain(&copied) {
+            assert_eq!(held(&after_it, key).await?.as_deref(), Some("1"), "{key}");
+        }
+        let restarted = held(&after_it, &rest).await?;
+        assert_eq!(restarted.as_deref(), Some("a secret"));
+        after_it.datastores.app_cache().delete(&rest).await?;
+        drop(after_it);
+        let after_that = start().await?;
+        assert_eq!(held(&after_that, &rest).await?, None, "it was deleted");
         Ok(())
     })
 }

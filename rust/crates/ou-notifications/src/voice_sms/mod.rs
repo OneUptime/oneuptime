@@ -28,6 +28,10 @@ pub const CALL_AND_SMS_GATEWAY_PAYLOAD_VERSION: u32 = 1;
 pub const CALL_AND_SMS_GATEWAY_USER_AGENT: &str = "OneUptime-CallAndSmsGateway/1.0";
 /// Call & SMS Gateway maximum request body length (`200,000` chars).
 pub const MAX_SIGNED_WEBHOOK_BODY_LENGTH: usize = 200_000;
+/// Under what Node's servers, and these, keep what a call through Plivo is to say while it rings.
+pub const PLIVO_ANSWER_CACHE_NAMESPACE: &str = "plivo-answer-xml";
+/// The same for a call through Azure Communication Services.
+pub const ACS_CALL_STATE_NAMESPACE: &str = "azure-acs-call-state";
 /// Maximum TwiML iterative shrinking passes.
 pub(super) const MAX_TWIML_FIT_ATTEMPTS: usize = 4;
 /// The key that ends a call's prompt early: none (Node `CALL_KEYPAD_FINISH_ON_KEY`).

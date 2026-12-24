@@ -55,6 +55,8 @@ flowchart TB
 
 Uma nova instalação roda `postgres:17`: `npm start` define `POSTGRES_VERSION=17` no `config.env` antes da primeira inicialização do PostgreSQL. Uma instalação cujo `config.env` não tem `POSTGRES_VERSION` roda `postgres:15` até que `npm run upgrade-postgres` a mova para o PostgreSQL 17 e o volume `postgres-17`, como [Mudar o PostgreSQL para uma versão principal mais nova](#mudar-o-postgresql-para-uma-versão-principal-mais-nova) descreve. O início rápido independente roda `postgres:15`.
 
+Sem o Valkey, o `app` guarda na própria memória o que o Valkey guardaria. Ele grava isso no PostgreSQL quando para, então nada se perde ao reiniciar ou atualizar o OneUptime. Se ele for encerrado à força ou o servidor falhar, todos que ele ia acionar ainda são acionados: só se perdem os últimos segundos de algumas contagens, e quem estava entrando naquele momento começa de novo. Se depois você der um Valkey ao OneUptime, a próxima inicialização leva para lá o que ele guardava.
+
 > [!NOTE]
 > Para executar o serviço `valkey`, adicione `ha` a `COMPOSE_PROFILES` e defina `VALKEY_HOST=valkey` no `config.env`. Ele executa o [Valkey](https://valkey.io), o fork com licença BSD do Redis 7.2, configurado pelas configurações `VALKEY_*`. Qualquer servidor que fale o protocolo do Redis funciona: aponte `VALKEY_HOST` para um Redis gerenciado se preferir. Essas configurações se chamavam `REDIS_*` até a 13.0.0; os nomes antigos ainda são lidos, e o contêiner ainda responde ao nome de host `redis`. Um `config.env` antigo não precisa de alterações: quando o `VALKEY_HOST` ou o `REDIS_HOST` dele aponta para o serviço `valkey` e nada o inicia, o `npm start` esvazia essa configuração e avisa.
 
