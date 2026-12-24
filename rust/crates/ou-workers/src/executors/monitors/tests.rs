@@ -1,6 +1,7 @@
 use super::probe_status::*;
 use super::template_sync::*;
 use super::*;
+use crate::executors::support::AutoImportRuleMonitors;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::CacheBackend;
 use ou_db_pg::{DbError, HookContext, ModelHooks, OnUpdate, PgHookRegistry};
@@ -820,6 +821,17 @@ fn template_sync_remaining_paths_and_errors() {
     );
 }
 
+/// Rules whose devices have no monitor from their template.
+#[derive(Debug)]
+struct NoMonitorsLeft;
+
+#[async_trait]
+impl AutoImportRuleMonitors for NoMonitorsLeft {
+    async fn of_rule(&self, _project_id: Uuid, _rule_id: Uuid) -> Result<Vec<Uuid>, String> {
+        Ok(Vec::new())
+    }
+}
+
 #[tokio::test]
 async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_auto_import_rules(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1033,6 +1045,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     assert!(!try_delete_unlinked_template(&deps, &root_actor, pid, tpl_a).await);
 
     // 4. point_auto_import_rule: missing rule, already pointing, 0 monitors left -> repointed, cleared template.
+    let deps = deps.with_auto_import_rules(Arc::new(NoMonitorsLeft));
     let point = |rule, template| point_auto_import_rule(&deps, &root_actor, pid, rule, template);
     let refused = |reason: &str| RuleMove::Refused(reason.to_string());
     assert_eq!(
