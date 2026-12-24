@@ -151,6 +151,17 @@ pub enum ScopePredicate {
         /// Its column naming the row (`"metricTypeId"`).
         source_fk: String,
     },
+    /// The rows whose `column` is above another column of the same row times a factor (Node's
+    /// `QueryHelper.greaterThanOtherColumnTimes`): a host's load above twice its cores. A row
+    /// where either is empty is none of them.
+    AboveOtherColumnTimes {
+        /// The column compared (`"latestLoadAverage15m"`).
+        column: String,
+        /// The column it is compared with (`"cpuCores"`).
+        other: String,
+        /// The factor.
+        times: f64,
+    },
     /// Every row, when the project has a record of `table` that meets `predicates`, whichever row
     /// it is; none, when it has not. Asked once of the project, not of each row.
     ProjectHasRecord {
@@ -403,6 +414,17 @@ impl ScopePredicate {
                 let sub = binder.next_alias("ln");
                 Ok(format!(
                     "NOT EXISTS (SELECT 1 FROM {jt} {sub} WHERE {sub}.{sfk} = {alias}.\"_id\")"
+                ))
+            }
+            Self::AboveOtherColumnTimes {
+                column,
+                other,
+                times,
+            } => {
+                let (column, other) = (quote_ident(column)?, quote_ident(other)?);
+                let p = binder.push(SqlParam::F64(*times));
+                Ok(format!(
+                    "({alias}.{column} > {p}::float8 * {alias}.{other})"
                 ))
             }
             Self::ProjectHasRecord {

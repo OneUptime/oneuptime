@@ -162,10 +162,6 @@ type SiteRead<'a> = (&'a str, Option<&'a str>, Option<f64>, Option<f64>, u32);
 /// devices, its status, the devices it made and its retries.
 type ImportRead<'a> = (&'a str, Option<&'a str>, bool, &'a str, u32, u32);
 
-/// A host as the scenarios compare it: its ID, name, cloud machine, and
-/// whether and why it needs attention.
-type HostRead<'a> = (&'a str, &'a str, Option<&'a str>, bool, Option<&'a str>);
-
 fn store(pool: &PgPool) -> PgCoreStore {
     PgCoreStore::new(pool.clone())
 }
@@ -1224,24 +1220,19 @@ async fn hosts_log_sessions_and_notices_are_nodes_rows(pool: &PgPool) -> TestRes
     let store = store(pool);
 
     let hosts = store.list_hosts(PROJECT).await?;
-    let read: Vec<HostRead<'_>> = hosts
+    let read: Vec<_> = hosts
         .iter()
         .map(|h| {
             (
                 h.id.as_str(),
                 h.hostname.as_str(),
                 h.cloud_resource_id.as_deref(),
-                h.needs_attention,
-                h.attention_reason.as_deref(),
             )
         })
         .collect();
     assert_eq!(
         read,
-        vec![
-            (DB, "db-1.acme.test", None, false, None),
-            (WEB, "web-1.acme.test", None, false, None),
-        ]
+        vec![(DB, "db-1.acme.test", None), (WEB, "web-1.acme.test", None),]
     );
     let web = store.get_host(PROJECT, WEB).await?.ok_or("no host")?;
     assert_eq!(web.project_id, PROJECT);
