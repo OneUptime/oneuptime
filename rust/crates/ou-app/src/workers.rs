@@ -480,7 +480,6 @@ struct AiCodeExecutorsInput<'a> {
     cache: &'a Arc<dyn CacheBackend>,
     deps: &'a ExecutorDeps,
     server_products: &'a ServerProducts,
-    signing_key: &'a TokenSigningKey,
     shared: &'a SharedWiring,
     external_mcp: &'a ou_ai::external_mcp::toolkit::ExternalMcpAccess,
 }
@@ -496,7 +495,6 @@ async fn register_ai_and_code_executors(
         cache,
         deps,
         server_products,
-        signing_key,
         shared,
         external_mcp,
     } = input;
@@ -561,21 +559,9 @@ async fn register_ai_and_code_executors(
     for warning in &egress_warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
-    let chat_importer: Option<Arc<dyn ChatSpanImporter>> = match composition.otlp_service() {
-        Some(otlp) => Some(Arc::new(OtlpChatImporter::shared(otlp))),
-        None => match crate::ingest::build_chat_import_otlp_service(composition, signing_key) {
-            Ok(otlp) => Some(Arc::new(OtlpChatImporter::draining(
-                otlp,
-                composition.datastores.clickhouse.clone(),
-            ))),
-            Err(error) => {
-                tracing::warn!(
-                    "AI connections: company AI tools' conversations cannot be imported here: {error}"
-                );
-                None
-            }
-        },
-    };
+    let chat_importer = composition
+        .otlp_service()
+        .map(|otlp| Arc::new(OtlpChatImporter::new(otlp)) as Arc<dyn ChatSpanImporter>);
     let llm_reads: Arc<dyn DomainJobExecutor> = Arc::new(LlmConnectionReadsExecutor {
         pool: pool.clone(),
         service: composition.database.service(),
@@ -770,7 +756,6 @@ pub(crate) async fn start_with(
             cache: &cache,
             deps: &deps,
             server_products: &server_products,
-            signing_key,
             shared,
             external_mcp: &external_mcp,
         },
@@ -1060,7 +1045,7 @@ fn executor_deps_watching(
         ),
     ))
     // What a cloud connection's read reads of its cloud's metrics goes through the process's
-    // own ingest where it runs Telemetry (#14927).
+    // own ingest (#14927), as what a probe collects (#18216).
     .with_telemetry_importer(Arc::new(
         crate::telemetry_import::ServerTelemetryImporter::new(
             composition.otlp_service(),

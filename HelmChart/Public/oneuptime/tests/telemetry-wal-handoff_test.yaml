@@ -1,7 +1,8 @@
 # Where a pod hands the telemetry its write-ahead log still holds as it stops
 # while ClickHouse is away (TELEMETRY_WAL_HANDOFF_URL, #14872): the Service of
-# its own Deployment, whose other pods keep it in their logs. A Deployment's
-# pods keep no disk, so without it those rows went with the pod.
+# pods that take telemetry, which keep it in their logs - those of its own
+# Deployment, or for the workers the ingest's or the app's. A Deployment's pods
+# keep no disk, so without it those rows went with the pod.
 suite: telemetry WAL handoff
 release:
   name: oneuptime
@@ -27,6 +28,45 @@ tests:
       path: kind
       value: Deployment
     set:
+      ingest.enabled: true
+      ingest.ports.http: 3410
+      global.clusterDomain: cluster.example
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WAL_HANDOFF_URL
+            value: http://oneuptime-ingest.monitoring.svc.cluster.example:3410
+
+  - it: the worker pods hand what their jobs brought to the app Service
+    templates:
+      - templates/worker.yaml
+      - templates/critical-worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      worker.enabled: true
+      criticalWorker.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WAL_HANDOFF_URL
+            value: http://oneuptime-app.monitoring.svc.cluster.local:3002
+
+  - it: the worker pods hand it to the ingest Service where that tier runs
+    templates:
+      - templates/worker.yaml
+      - templates/critical-worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      worker.enabled: true
+      criticalWorker.enabled: true
       ingest.enabled: true
       ingest.ports.http: 3410
       global.clusterDomain: cluster.example

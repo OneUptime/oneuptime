@@ -229,8 +229,8 @@ fn telemetry_wal_dir(env: &EnvSource) -> PathBuf {
 /// Memory as a directory: Docker and Kubernetes give every container 64 MiB of it, also one
 /// whose file system is read-only.
 const MEMORY_DIR: &str = "/dev/shm";
-/// The most a log kept there holds. A server can have two logs, and each holds for a moment a
-/// segment it writes anew, and two files of the rows ClickHouse refused: 60 MiB in all.
+/// The most a log kept there holds. It also holds for a moment a segment it writes anew, and two
+/// files of the rows ClickHouse refused: 30 MiB in all.
 const MEMORY_WAL_MAX_BYTES: u64 = 24 * 1024 * 1024;
 const MEMORY_WAL_MAX_SEGMENT_BYTES: u64 = 4 * 1024 * 1024;
 const MEMORY_WAL_MAX_DEAD_LETTER_BYTES: u64 = 1024 * 1024;
@@ -303,8 +303,7 @@ fn queue_shedder_settings(env: &EnvSource) -> QueueShedderSettings {
     }
 }
 
-/// The production OTLP runtime, its WAL in `wal_dir` when one is given (else
-/// `TELEMETRY_WAL_DIR`).
+/// The production OTLP runtime, its WAL in `TELEMETRY_WAL_DIR`.
 fn build_otlp_runtime_parts(
     env: &EnvSource,
     env_names: &[String],
@@ -312,7 +311,6 @@ fn build_otlp_runtime_parts(
     database: &AppDatabase,
     edition: &Edition,
     enterprise: &EnterpriseContext<'_>,
-    wal_dir: Option<PathBuf>,
 ) -> Result<ProductionOtlpRuntime, String> {
     let db_config = database.config();
     let wal_config = WalBatcherConfig::new(WalConfig::new(telemetry_wal_dir(env)));
@@ -324,9 +322,6 @@ fn build_otlp_runtime_parts(
         db_config.previous_encryption_secret,
     );
     config.apply_env(env);
-    if let Some(dir) = wal_dir {
-        config.wal_config = WalBatcherConfig::from_env(dir, env);
-    }
     // The root can be a volume every container of the app mounts (Docker Compose's
     // `telemetry-wal`): this process keeps its log in a directory of its own there, and takes
     // over those a stopped one left (#14872).
@@ -401,31 +396,7 @@ pub fn build_otlp_runtime_for_composition(
         &composition.database,
         &composition.edition,
         &enterprise,
-        None,
     )
-}
-
-/// The trace ingest a process that runs no Telemetry keeps the company AI tools' conversations
-/// through (#14466): the production pipeline - drop filters, the project's fail-closed scrub
-/// rules, trace pipelines, retention - over a WAL of its own under `TELEMETRY_WAL_DIR`, which its
-/// importer delivers as it writes
-/// ([`ou_ai::llm_connections::chat_import::OtlpChatImporter::draining`]). Its background tasks
-/// are not started: nothing else writes to it.
-pub(crate) fn build_chat_import_otlp_service(
-    composition: &Composition,
-    signing_key: &TokenSigningKey,
-) -> Result<Arc<ou_telemetry::OtlpIngestService>, String> {
-    let enterprise = EnterpriseContext::of_composition(composition, signing_key);
-    build_otlp_runtime_parts(
-        &composition.env,
-        &composition.env_names,
-        &composition.datastores,
-        &composition.database,
-        &composition.edition,
-        &enterprise,
-        Some(telemetry_wal_dir(&composition.env).join("llm-conversations")),
-    )
-    .map(|runtime| runtime.service)
 }
 
 /// Builds the production OTLP HTTP router from `context`, reusing the started
@@ -442,7 +413,6 @@ pub fn otlp_router(context: &Context<'_>) -> Result<Router, &'static str> {
         context.database,
         context.edition,
         &enterprise,
-        None,
     ) {
         Ok(runtime) => Ok(runtime.router),
         Err(error) => {
