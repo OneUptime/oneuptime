@@ -24,6 +24,7 @@ use crate::status_pages_forms::{
     is_status_page_llms_txt_served, llms_txt_ok_response, status_page_llms_not_found_response,
     status_page_llms_txt_response,
 };
+use crate::topology::topology_routes;
 use crate::{limit_public_dashboard, PlatformError, RequestHeaders};
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -284,38 +285,7 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
             post(video_call_zoom_events),
         )
         // -- TopologyAPI & Telemetry Dependency/Status/Gaps/RuleRun --
-        .route(
-            "/telemetry/topology/service-map",
-            post(crate::topology::post_service_map),
-        )
-        .route(
-            "/telemetry/topology/infrastructure",
-            post(crate::topology::post_infrastructure),
-        )
-        .route(
-            "/telemetry/topology/infrastructure/collection",
-            post(crate::topology::post_infrastructure_collection),
-        )
-        .route(
-            "/telemetry/topology/infrastructure/collection-search",
-            post(crate::topology::post_infrastructure_collection_search),
-        )
-        .route(
-            "/telemetry/topology/entity",
-            post(crate::topology::post_entity),
-        )
-        .route(
-            "/telemetry/topology/entity/connections",
-            post(crate::topology::post_entity_connections),
-        )
-        .route(
-            "/telemetry/topology/entity/all-time",
-            post(crate::topology::post_entity_all_time),
-        )
-        .route(
-            "/telemetry/topology/entity/all-time/connections",
-            post(crate::topology::post_entity_all_time_connections),
-        )
+        .merge(topology_routes())
         .route(
             "/telemetry/message-queues/topology",
             post(crate::message_queue_topology::post_message_queue_topology),

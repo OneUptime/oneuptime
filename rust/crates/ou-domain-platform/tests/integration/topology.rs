@@ -1,14 +1,25 @@
 //! Integration & twin (in-memory + PostgreSQL) tests for all 8
 //! `POST /api/telemetry/topology/*` routes.
 use crate::common;
-use crate::common::{send_json, user_headers};
+use crate::common::{member_headers, send_json, user_headers, HttpResponse, TestResult};
 use axum::http::{Method, StatusCode};
+use axum::Router;
 use chrono::{DateTime, Duration, Utc};
-use ou_domain_platform::state::{TopologyInventoryItemRecord, TopologyInventoryRelationshipRecord};
+use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::state::{
+    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
+    PlatformDomainState, TopologyInventoryItemRecord, TopologyInventoryRelationshipRecord,
+};
 use ou_domain_platform::testing::TwinResult;
 use ou_domain_platform::topology::iso_ms;
+use ou_domain_platform::{build_router_without_probes, PlatformAuth};
+use ou_runtime::{build_runtime_router, RuntimeState};
 use serde_json::{json, Map, Value};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::{PgPool, Postgres, Transaction};
 use std::sync::Arc;
+use std::time::Duration as Span;
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 fn leak(value: String) -> &'static str {
@@ -896,7 +907,223 @@ async fn entity_and_all_time_endpoints_classify_paginate_and_include_archived() 
     Ok(())
 }
 
+const SERVICE_MAP: &str = "/api/telemetry/topology/service-map";
+
+/// The names of the services on the map `answer` holds, in the alphabet's order.
+fn services_of(answer: &HttpResponse) -> TestResult<Vec<String>> {
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text()?);
+    let map = answer.json()?;
+    let entities = map["entities"].as_array().ok_or("no entities")?;
+    let mut names: Vec<String> = entities
+        .iter()
+        .filter_map(|entity| entity["name"].as_str().map(str::to_string))
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+async fn a_map_is_kept_for_a_minute_for_all_who_may_see_it() -> TwinResult {
+    let (state, store) = common::twin_platform();
+    let now = fixed_now();
+    state.config.set_now(Some(now));
+    let router = common::router(state);
+    let project = leak(Uuid::new_v4().to_string());
+    let seen_at = now - Duration::minutes(10);
+    let service = |name: &str| {
+        item(
+            project,
+            name,
+            "service",
+            Some(name),
+            "discovered",
+            Some(seen_at),
+            seen_at,
+        )
+    };
+    let person = || user_headers(leak(Uuid::new_v4().to_string()), project);
+    let since = |hours: i64| json!({ "rangeStart": iso_ms(now - Duration::hours(hours)) });
+
+    store.seed_inventory_item(service("Checkout")).await?;
+    let first = send_json(&router, Method::POST, SERVICE_MAP, &person(), &since(1)).await?;
+    assert_eq!(services_of(&first)?, ["Checkout"]);
+    assert_eq!(first.header("content-type"), Some("application/json"));
+
+    // Somebody else gets the same answer; another range is another map.
+    store.seed_inventory_item(service("Orders")).await?;
+    let second = send_json(&router, Method::POST, SERVICE_MAP, &person(), &since(1)).await?;
+    assert_eq!(second.body, first.body);
+    let wider = send_json(&router, Method::POST, SERVICE_MAP, &person(), &since(2)).await?;
+    assert_eq!(services_of(&wider)?, ["Checkout", "Orders"]);
+
+    // Who may not read the inventory gets none, kept or not.
+    let another = leak(Uuid::new_v4().to_string());
+    let without = member_headers(another, project, "ReadAllOperationalResources");
+    let refused = send_json(&router, Method::POST, SERVICE_MAP, &without, &since(1)).await?;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Refreshed, it is read again, for everybody.
+    let mut refresh = since(1);
+    refresh["fresh"] = json!(true);
+    let refreshed = send_json(&router, Method::POST, SERVICE_MAP, &person(), &refresh).await?;
+    assert_eq!(services_of(&refreshed)?, ["Checkout", "Orders"]);
+    let after = send_json(&router, Method::POST, SERVICE_MAP, &person(), &since(1)).await?;
+    assert_eq!(after.body, refreshed.body);
+    Ok(())
+}
+
+/// A server over `pool`, as one that people reach: a request of theirs ends with its client only
+/// where it says so.
+fn server_over(pool: &PgPool) -> (Arc<PlatformDomainState>, Router) {
+    let config = PlatformConfig::default();
+    let store = PgPlatformStore::new(pool.clone(), &config);
+    let state = Arc::new(PlatformDomainState::with_components(
+        config,
+        Arc::new(store),
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+    ));
+    let runtime = RuntimeState::new("api", "OneUptime", "18.8.0", "sha");
+    runtime.gate().open();
+    let routes =
+        build_router_without_probes(Arc::clone(&state), PlatformAuth::new(common::resolver()));
+    (state, build_runtime_router(runtime, routes))
+}
+
+/// The inventory of a server's database, locked over a connection that is not the server's: until
+/// it is let go, every read of it waits, and holds its connection.
+struct LockedInventory {
+    aside: PgPool,
+    lock: Transaction<'static, Postgres>,
+}
+
+impl LockedInventory {
+    async fn of(pool: &PgPool) -> TestResult<Self> {
+        let aside = PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with((*pool.connect_options()).clone())
+            .await?;
+        let mut lock = aside.begin().await?;
+        sqlx::query(r#"LOCK TABLE "InventoryItem" IN ACCESS EXCLUSIVE MODE"#)
+            .execute(&mut *lock)
+            .await?;
+        Ok(Self { aside, lock })
+    }
+
+    /// Returns once a read waits for it, and what else was asked by then has its turn or waits.
+    async fn until_waited_for(&self) -> TestResult {
+        for _ in 0..200 {
+            let is_waited_for: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS (
+                       SELECT 1 FROM pg_locks
+                       WHERE NOT granted AND relation = '"InventoryItem"'::regclass
+                         AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                   )"#,
+            )
+            .fetch_one(&self.aside)
+            .await?;
+            tokio::time::sleep(Span::from_millis(100)).await;
+            if is_waited_for {
+                return Ok(());
+            }
+        }
+        Err("nobody reads the inventory".into())
+    }
+
+    async fn let_go(self) -> TestResult {
+        self.lock.rollback().await?;
+        self.aside.close().await;
+        Ok(())
+    }
+}
+
+/// Asks for `path` in a task of its own; its client leaves when that is aborted.
+fn ask(
+    router: &Router,
+    path: &'static str,
+    headers: &[(&'static str, &'static str)],
+    body: Value,
+) -> JoinHandle<TestResult<HttpResponse>> {
+    let (router, headers) = (router.clone(), headers.to_vec());
+    tokio::spawn(async move { send_json(&router, Method::POST, path, &headers, &body).await })
+}
+
+/// The session of the owner of a project of their own.
+fn somebody() -> Vec<(&'static str, &'static str)> {
+    let [person, project] = [(); 2].map(|()| leak(Uuid::new_v4().to_string()));
+    user_headers(person, project)
+}
+
+#[tokio::test]
+async fn another_request_reads_the_database_while_topology_reads_wait() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (state, router) = server_over(&pool);
+    let inventory = LockedInventory::of(&pool).await?;
+    // The maps of twice as many projects as the server has connections.
+    let range = json!({ "rangeStart": iso_ms(Utc::now() - Duration::hours(1)) });
+    let maps: Vec<_> = (0..2 * pool.options().get_max_connections())
+        .map(|_| ask(&router, SERVICE_MAP, &somebody(), range.clone()))
+        .collect();
+    inventory.until_waited_for().await?;
+
+    let other = state.store.find_short_link("a1b2c3d4");
+    let found = tokio::time::timeout(Span::from_secs(10), other).await??;
+    assert!(found.is_none());
+    assert!(maps.iter().all(|map| !map.is_finished()));
+
+    inventory.let_go().await?;
+    for map in maps {
+        assert_eq!(services_of(&map.await??)?, [""; 0]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_project_that_has_too_many_reads_waiting_is_told_to_try_again() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_state, router) = server_over(&pool);
+    let inventory = LockedInventory::of(&pool).await?;
+    let project = somebody();
+    let range_start = iso_ms(Utc::now() - Duration::hours(1));
+    let open_drawer = |number: usize| {
+        let entity = json!({ "rangeStart": range_start, "entityKey": format!("svc:{number}") });
+        ask(&router, "/api/telemetry/topology/entity", &project, entity)
+    };
+    // One is read, and as many wait as may of one project.
+    let mut drawers: Vec<_> = (0..17).map(open_drawer).collect();
+    inventory.until_waited_for().await?;
+    let refused = open_drawer(17).await??;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refused.header("retry-after"), Some("5"));
+    assert_eq!(
+        refused.json()?,
+        json!({ "error": "The topology service is busy. Try again in a moment." })
+    );
+
+    // Another project may wait all the same, and so may this one once somebody has left.
+    drawers.push(ask(
+        &router,
+        SERVICE_MAP,
+        &somebody(),
+        json!({ "rangeStart": range_start }),
+    ));
+    let gone = drawers.remove(16);
+    gone.abort();
+    assert!(gone.await.is_err());
+    tokio::time::sleep(Span::from_millis(100)).await;
+    drawers.push(open_drawer(18));
+    tokio::time::sleep(Span::from_millis(100)).await;
+    assert!(drawers.iter().all(|drawer| !drawer.is_finished()));
+
+    inventory.let_go().await?;
+    for drawer in drawers {
+        assert_eq!(drawer.await??.status, StatusCode::OK);
+    }
+    Ok(())
+}
+
 ou_domain_platform::twin_tests!(
+    a_map_is_kept_for_a_minute_for_all_who_may_see_it,
     empty_project_returns_exact_v1_empty_states_across_all_endpoints,
     service_map_computes_entities_filtered_attributes_dependencies_and_runs_on,
     infrastructure_computes_nesting_priority_active_parent_fallback_and_traffic,
