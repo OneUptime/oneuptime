@@ -121,9 +121,10 @@ impl<'a> Reader<'a> {
 
     fn source(&self) -> MetricSource<'_> {
         MetricSource {
-            state: self.state,
+            store: self.state.into(),
             project_id: &self.project_id,
             service_filter: &self.filter,
+            origins: None,
         }
     }
 
@@ -260,7 +261,7 @@ impl<'a> Reader<'a> {
         window: ReadWindow,
     ) -> Result<Vec<DescribedMetric>, PromEvalError> {
         let listed = listed_metrics(self.state, &self.caller, &self.project_id).await?;
-        let stored = stored_metrics(self.state, &self.project_id).await?;
+        let stored = stored_metrics(self.state.into(), &self.project_id).await?;
         let held = held_metrics(&self.source(), window, &[]).await;
         let held = found_in_time(held, !listed.is_empty())?;
 

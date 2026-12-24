@@ -12,10 +12,12 @@
 //!   `probe_agreement.rs`, `probe_behind.rs`, `syslog_device_matcher.rs`, `probe_flow_syslog.rs`,
 //!   `subscription_confirmation.rs`, `evidence_redaction.rs`, `grouping.rs`, `receiving_coverage.rs`
 
+use crate::promql_monitors::answer_of;
 use crate::snmp_traps::process_snmp_trap;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use fred::interfaces::KeysInterface as _;
+use ou_analytics_api::promql_loki::PromqlExpression;
 use ou_base_api::InMemoryAuthResolver;
 use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
@@ -46,9 +48,7 @@ use ou_monitor::incoming_request_stores::{
 use ou_monitor::incoming_secrets::SecretGate;
 use ou_monitor::infra_scoping::resolve_infra_scope;
 use ou_monitor::js_expression::evaluate_javascript_expression;
-use ou_monitor::metric_formula::{
-    evaluate_metric_formula, evaluate_promql_query, MetricPoint, NamedMetricSeries,
-};
+use ou_monitor::metric_formula::{evaluate_metric_formula, MetricPoint, NamedMetricSeries};
 use ou_monitor::metric_zero_fill::ZeroFill;
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::monitor_log::{
@@ -1105,32 +1105,16 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
         ("round(pql_fn_metric)", 17.0),
         ("sqrt(pql_fn_metric)", 16.6_f64.sqrt()),
     ] {
-        let r = evaluate_promql_query(
-            &ch.client,
-            project_id,
-            expr,
-            now - ChronoDuration::minutes(10),
-            now,
-            &[],
-        )
-        .await?;
-        assert!(!r.series.is_empty(), "{expr}");
-        let last_val = r.series[0].points.last().map(|p| p.value).unwrap_or(0.0);
+        let window = (now - ChronoDuration::minutes(10), now);
+        let series = answer_of((&pool, &ch.client), project_id, expr, window).await?;
+        assert!(!series.is_empty(), "{expr}");
+        let last_val = series[0].samples.last().map(|p| p.value).unwrap_or(0.0);
         assert!(
             (last_val - expected).abs() < 1e-6,
             "{expr}: got {last_val}, expected {expected}"
         );
     }
-    assert!(evaluate_promql_query(
-        &ch.client,
-        project_id,
-        "foo{bar",
-        now - ChronoDuration::minutes(5),
-        now,
-        &[]
-    )
-    .await
-    .is_err());
+    assert!("foo{bar".parse::<PromqlExpression>().is_err());
 
     // --- 5. PgProbeStore extras + ProbeBehindExecutor + syslog_device_matcher + relay syslog + IPv6 flows ---
     let probe_store = PgProbeStore::new(pool.clone(), service, "covm6-secret", None)

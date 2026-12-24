@@ -2,12 +2,16 @@
 //! `PromQLMetricSeriesSource.ts`).
 
 use chrono::{TimeZone, Utc};
-use ou_db_ch::{format_clickhouse_datetime, ChParamType, ParamOptions, Statement};
+use ou_db_ch::{
+    format_clickhouse_datetime, ChParamType, ClickHouseClient, ParamOptions, Statement,
+};
+use sqlx::PgPool;
 
 use super::label_matchers::SelectorTest;
+use super::label_origins::LabelOrigins;
 use super::matcher_sql::{append_label_matchers, keys_of_labels};
 use super::prom_http::{MAX_VALID_TIMESTAMP_MS, MIN_VALID_TIMESTAMP_MS};
-use super::{AnalyticsApiState, TelemetryServiceFilter, PROMQL_MAX_FETCH_ROWS};
+use super::{AnalyticsApiState, StoredMetricsCache, TelemetryServiceFilter, PROMQL_MAX_FETCH_ROWS};
 
 /// The most rows a list of label sets is made from, each with every label of its series.
 const LABEL_SET_ROWS: usize = 20_000;
@@ -15,12 +19,33 @@ const LABEL_SET_ROWS: usize = 20_000;
 /// The most rows a list of label names or of one label's values is made from.
 const LABEL_ROWS: usize = 100_000;
 
+/// Where metric points and the catalogues of the projects' metrics are kept.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::promql_loki) struct MetricStore<'a> {
+    pub(in crate::promql_loki) client: &'a ClickHouseClient,
+    /// None on an install without PostgreSQL.
+    pub(in crate::promql_loki) pool: Option<&'a PgPool>,
+    pub(in crate::promql_loki) catalogues: &'a StoredMetricsCache,
+}
+
+impl<'a> From<&'a AnalyticsApiState> for MetricStore<'a> {
+    fn from(state: &'a AnalyticsApiState) -> Self {
+        Self {
+            client: &state.client,
+            pool: state.pg_pool(),
+            catalogues: &state.stored_metrics,
+        }
+    }
+}
+
 /// Whose metric points are read: a project's, of the services the caller may read.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::promql_loki) struct MetricSource<'a> {
-    pub(in crate::promql_loki) state: &'a AnalyticsApiState,
+    pub(in crate::promql_loki) store: MetricStore<'a>,
     pub(in crate::promql_loki) project_id: &'a str,
     pub(in crate::promql_loki) service_filter: &'a TelemetryServiceFilter,
+    /// Told what the labels of the series are made of, when someone asks for that.
+    pub(in crate::promql_loki) origins: Option<&'a LabelOrigins>,
 }
 
 /// When the points read were taken, in milliseconds since 1970, both ends included.
@@ -125,7 +150,7 @@ const SERIES_COLUMNS: &str = "name, metricPointType, labelAttributes AS attribut
 impl MetricSource<'_> {
     /// Adds the table of metric points, and which are read: those of `window` the caller may read.
     pub(in crate::promql_loki) fn append_points(&self, stmt: &mut Statement, window: ReadWindow) {
-        stmt.push_identifier(self.state.client.database());
+        stmt.push_identifier(self.store.client.database());
         stmt.push_sql(".MetricItemV3 WHERE projectId = ");
         stmt.push_param(ChParamType::String, self.project_id);
         window.append_to(stmt, "time");
@@ -154,7 +179,7 @@ impl MetricSource<'_> {
              argMax(retentionDate, version) AS latestRetentionDate, \
              argMax(isDeleted, version) AS latestDeleted FROM ",
         );
-        stmt.push_identifier(self.state.client.database());
+        stmt.push_identifier(self.store.client.database());
         stmt.push_sql(".MutableMetricItem WHERE projectId = ");
         stmt.push_param(ChParamType::String, self.project_id);
         self.service_filter

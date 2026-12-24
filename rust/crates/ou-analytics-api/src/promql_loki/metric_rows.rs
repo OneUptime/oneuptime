@@ -279,11 +279,13 @@ impl<'a> SeriesGatherer<'a> {
     }
 
     /// Adds a row of an answer: a point, taken at `fallback_ms` if the row does not say when.
-    pub(in crate::promql_loki) fn add(&mut self, row: &Value, fallback_ms: i64) {
+    /// Whether it is of a series that the selector picks.
+    pub(in crate::promql_loki) fn add(&mut self, row: &Value, fallback_ms: i64) -> bool {
         let name = row.get("name").and_then(Value::as_str).unwrap_or("");
         let Some(requests) = self.requests.get(name) else {
-            return;
+            return false;
         };
+        let mut is_of_a_series = false;
         let nothing = Map::new();
         let attributes = row
             .get("attributes")
@@ -323,9 +325,11 @@ impl<'a> SeriesGatherer<'a> {
                         ts_ms: point.ts_ms,
                         value,
                     });
+                    is_of_a_series = true;
                 }
             }
         }
+        is_of_a_series
     }
 
     /// The series gathered that have a sample, by their labels, each oldest sample first.

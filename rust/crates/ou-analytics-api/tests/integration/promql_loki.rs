@@ -3089,12 +3089,12 @@ async fn prom_http_multi_params_label_values_and_error_branches(
     .await?;
     assert_eq!(st_j1, StatusCode::OK, "{body_j1}");
     let labels_val: Value = serde_json::from_str(&body_j1)?;
+    // No `instance`: the resource names its host, and no `service.instance.id`.
     assert_eq!(
         labels_val["data"],
         json!([
             "__name__",
             "http_status_code",
-            "instance",
             "job",
             "resource_host_name",
             "resource_service_name",
