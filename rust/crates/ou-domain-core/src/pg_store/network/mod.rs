@@ -48,6 +48,9 @@ pub(super) use crate::cloud_parity::{
 pub(super) use crate::cloud_reads::added_metric_readers::{readers_of_pg, CloudAddedMetricReaders};
 pub(super) use crate::cloud_reads::collection::{CollectionConnection, CollectionTarget};
 pub(super) use crate::cloud_reads::unreported::{UnreportedConnection, UnreportedTarget};
+pub(super) use crate::infra_jobs::connection_reads::{
+    configured_read_interval_minutes, CLOUD_DUE_READS,
+};
 pub(super) use crate::shown_image_access::{
     build_pg_service, enrich_props_for_project, extract_row_uuid, is_access_refusal,
 };
@@ -1085,16 +1088,11 @@ impl NetworkInventoryStore for PgCoreStore {
         let connection_uuid: Option<Uuid> = row.try_get("cloudConnectionId").map_err(failed)?;
         let added_json: Option<Value> = row.try_get("addedMetrics").map_err(failed)?;
         let conn_config: Option<Value> = row.try_get("connConfig").map_err(failed)?;
-        let read_interval = conn_config
-            .as_ref()
-            .and_then(|c| {
-                c.get("pollIntervalInMinutes")
-                    .or_else(|| c.get("readIntervalInMinutes"))
-            })
-            .and_then(Value::as_u64)
-            .and_then(|n| u32::try_from(n).ok())
-            .filter(|&n| n > 0)
-            .unwrap_or(5);
+        let read_interval = configured_read_interval_minutes(
+            &provider,
+            conn_config.as_ref(),
+            CLOUD_DUE_READS.default_interval_min,
+        );
         let added_metrics = read_cloud_added_metrics(added_json.as_ref());
 
         let sibling_resources: Vec<CloudResourceSibling> = if let Some(cid) = connection_uuid {
