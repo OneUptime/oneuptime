@@ -346,17 +346,67 @@ async fn concurrent_template_change_runs_claim_and_execute_only_once() -> TestRe
     Ok(())
 }
 
-/// `load_monitor_template_for_worker` propagates database errors when reading
-/// `"MonitorTemplateLabel"` instead of silently swallowing them to `Vec::new()`
-/// and wiping every monitor's labels (#16143).
+/// A monitor linked to a template with the template's settings takes its interval and keeps its own
+/// labels, one of which the template has too, and what was typed into its custom fields: a change
+/// of template never brings the template's (#17360).
 #[tokio::test]
-async fn template_change_propagates_monitor_template_label_db_error() -> TestResult {
+async fn a_linked_monitor_keeps_its_own_labels_and_custom_fields() -> TestResult {
     ou_testkit::trace_everything();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (deps, _) = deps(&pool, Vec::new());
     let project_id = project(&pool).await?;
     let owner_id = insert_owner_user(&pool, project_id).await?;
     let (template_id, monitor_id) = insert_template_and_monitor(&pool, project_id).await?;
+    let own_fields = json!({ "Vendor": "Acme", "Rack": "R4 / U12" });
+    for (sql, id, fields) in [
+        (
+            r#"UPDATE "MonitorTemplate" SET "customFields" = $2 WHERE "_id" = $1"#,
+            template_id,
+            json!({ "Vendor": "to be filled in", "Room": "unknown" }),
+        ),
+        (
+            r#"UPDATE "Monitor" SET "customFields" = $2 WHERE "_id" = $1"#,
+            monitor_id,
+            own_fields.clone(),
+        ),
+    ] {
+        sqlx::query(sql)
+            .bind(id)
+            .bind(fields)
+            .execute(&pool)
+            .await?;
+    }
+    for (name, is_monitors, is_templates) in [
+        ("Payments", true, true),
+        ("Shop Berlin", true, false),
+        ("Of the template", false, true),
+    ] {
+        let label: Uuid = sqlx::query_scalar(
+            r##"INSERT INTO "Label" (version, "projectId", name, slug, color)
+               VALUES (1, $1, $2, $3, '#ff0000') RETURNING _id"##,
+        )
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("label-{}", Uuid::new_v4().simple()))
+        .fetch_one(&pool)
+        .await?;
+        for (has_it, sql, id) in [
+            (
+                is_monitors,
+                r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ($1, $2)"#,
+                monitor_id,
+            ),
+            (
+                is_templates,
+                r#"INSERT INTO "MonitorTemplateLabel" ("monitorTemplateId", "labelId") VALUES ($1, $2)"#,
+                template_id,
+            ),
+        ] {
+            if has_it {
+                sqlx::query(sql).bind(id).bind(label).execute(&pool).await?;
+            }
+        }
+    }
 
     let change_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "MonitorTemplateChange"
@@ -373,19 +423,31 @@ async fn template_change_propagates_monitor_template_label_db_error() -> TestRes
     .bind(json!({ "total": 1, "processed": 0, "changed": 0, "notReached": 0 }))
     .fetch_one(&pool)
     .await?;
-
-    // Drop MonitorTemplateLabel in this disposable test DB to simulate a real query failure.
-    sqlx::query(r#"DROP TABLE "MonitorTemplateLabel""#)
-        .execute(&pool)
-        .await?;
-
-    let Err(err) = run_template_change_job(&deps, project_id, change_id).await else {
-        return Err("label table query error must fail the job rather than wiping labels".into());
-    };
-    assert!(
-        err.to_string().contains("MonitorTemplateLabel"),
-        "expected MonitorTemplateLabel DB error, got: {err}"
+    assert_eq!(
+        run_template_change_job(&deps, project_id, change_id).await?,
+        1
     );
+    assert_eq!(read(&pool, change_id).await?.progress["changed"], 1);
+
+    let (linked_to, interval, fields): (Option<Uuid>, Option<String>, Option<Value>) =
+        sqlx::query_as(
+            r#"SELECT "monitorTemplateId", "monitoringInterval", "customFields"
+               FROM "Monitor" WHERE "_id" = $1"#,
+        )
+        .bind(monitor_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(linked_to, Some(template_id));
+    assert_eq!(interval.as_deref(), Some("* * * * *"));
+    assert_eq!(fields, Some(own_fields));
+    let labels: Vec<String> = sqlx::query_scalar(
+        r#"SELECT l.name FROM "MonitorLabel" ml JOIN "Label" l ON l."_id" = ml."labelId"
+           WHERE ml."monitorId" = $1 ORDER BY l.name"#,
+    )
+    .bind(monitor_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(labels, ["Payments", "Shop Berlin"]);
     Ok(())
 }
 

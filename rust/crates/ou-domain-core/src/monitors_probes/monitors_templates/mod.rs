@@ -1,7 +1,6 @@
 //! MonitorAPI, MonitorTemplateAPI, and MonitorTemplateChangeAPI handlers split into
-//! `monitor_routes`, `auto_resolve`, `template_sync`, and `template_changes`.
+//! `monitor_routes`, `template_sync`, and `template_changes`.
 
-mod auto_resolve;
 mod monitor_routes;
 mod template_changes;
 mod template_sync;

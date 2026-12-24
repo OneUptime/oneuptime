@@ -19,6 +19,8 @@ use uuid::Uuid;
 
 use crate::support::{composition, on_a_stack_of_its_own, post_json, Services, TestResult, LIMIT};
 
+mod templates;
+
 /// `polls`: what the probe of release 18.8.0 reports of a device, recorded from its own code.
 const NODE_PROBE: &str =
     include_str!("../../../ou-monitor/tests/fixtures/node_probe_device_polls.json");

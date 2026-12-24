@@ -27,7 +27,7 @@ use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
     AccessChangeRelay, CreateBy, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks,
     OnCreate, PermissionRefreshRelay, PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType,
-    SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission, UserPermission,
+    RecordingAuditEmitter, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
 use ou_domain_core::hooks::{register_model_hooks_with_billing, ProjectBillingConfig};
@@ -42,6 +42,7 @@ use ou_domain_core::infra_jobs::xcp_ng_token_expiry::{
     run_warn_expiring_xcp_ng_tokens,
 };
 use ou_domain_core::kubernetes_views::part as k8s_view_part;
+use ou_domain_core::monitors_parity::register_monitor_lifecycle_hooks;
 use ou_domain_core::network_alert_policy_engine::{
     policies_to_sync, MonitorPlanCheck, PolicyEngine, PolicyRunContext,
 };
@@ -78,6 +79,7 @@ use ou_domain_core::{
     MonitorRecord, MonitorTemplateRecord, NetworkDeviceRecord, NetworkSiteRecord,
     OpenStackNoticeRecord, ProjectRecord,
 };
+use ou_domain_incidents::hooks::IncidentsHookDeps;
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::network_device_status::{follow_monitor_status, request_site_rollups};
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
@@ -2622,7 +2624,7 @@ async fn monitors_templates_and_criteria_replaced_cover_pg_sync_link_unlink_and_
 
     let (auth, tok) = setup_auth(user_id, project_id)?;
     let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENC_SECRET));
-    let state = CoreDomainState::with_in_memory_providers(
+    let mut state = CoreDomainState::with_in_memory_providers(
         CoreDomainConfig {
             encryption_secret: ENC_SECRET.to_string(),
             ..CoreDomainConfig::default()
@@ -2630,6 +2632,19 @@ async fn monitors_templates_and_criteria_replaced_cover_pg_sync_link_unlink_and_
         auth,
         store,
     );
+    // The monitor's own hooks resolve what its old criteria opened, through the hooks of the
+    // records.
+    let mut hooks = PgHookRegistry::new();
+    register_monitor_lifecycle_hooks(&mut hooks)?;
+    let incidents = IncidentsHookDeps::new(false).with_postgres(pool.clone());
+    ou_domain_incidents::hooks::register_model_hooks(&mut hooks, &incidents)?;
+    state.records = Some(Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    )));
     let app = build_router(Arc::new(state));
 
     // 1. Link monitor to template with syncNow=true -> auto-resolves open Incident and Alert!
@@ -2643,6 +2658,10 @@ async fn monitors_templates_and_criteria_replaced_cover_pg_sync_link_unlink_and_
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "link-monitor: {link_res}");
+    assert_eq!(
+        link_res,
+        json!({ "outcome": "changed", "resolvedIncidentCount": 1, "resolvedAlertCount": 1 })
+    );
 
     let inc_state_after: Uuid =
         sqlx::query_scalar(r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE "_id" = $1"#)
@@ -2834,7 +2853,18 @@ async fn a_monitor_synced_from_a_template_is_tied_to_the_cluster_that_names() ->
         encryption_secret: ENC_SECRET.to_string(),
         ..CoreDomainConfig::default()
     };
-    let state = CoreDomainState::with_in_memory_providers(config, auth, store);
+    let mut state = CoreDomainState::with_in_memory_providers(config, auth, store);
+    // The routes save a monitor as every other save does: the monitor's own hooks tie it.
+    let mut hooks = PgHookRegistry::new();
+    let deps = ModelHookDeps::default().with_postgres(pool.clone());
+    register_model_hooks(&mut hooks, &deps)?;
+    state.records = Some(Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    )));
     let app = build_router(Arc::new(state));
     let tenant = project.to_string();
     for (route, body) in [
@@ -3099,10 +3129,13 @@ async fn criteria_replaced_skips_custom_post_resolved_states_and_routes_through_
             created: Arc::clone(&al_hook_count),
         }),
     )?;
+    register_monitor_lifecycle_hooks(&mut hooks)?;
+    let audit = Arc::new(RecordingAuditEmitter::default());
     let pg_service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
             hooks,
+            audit_emitter: Some(audit.clone()),
             ..PgServiceConfig::default()
         },
     ));
@@ -3130,6 +3163,20 @@ async fn criteria_replaced_skips_custom_post_resolved_states_and_routes_through_
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "link-monitor: {link_res}");
+
+    // The audit log says who linked it (#17366).
+    let linked: Vec<_> = audit
+        .updates()
+        .into_iter()
+        .filter(|update| update.event.table_name == "Monitor")
+        .map(|update| {
+            (
+                update.event.user_id,
+                update.after["monitorTemplateId"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(linked, [(Some(user_id.to_string()), json!(tpl_id))]);
 
     // Hooks must have fired EXACTLY ONCE each (for the open incident & open alert ONLY).
     assert_eq!(inc_hook_count.load(Ordering::SeqCst), 1);
