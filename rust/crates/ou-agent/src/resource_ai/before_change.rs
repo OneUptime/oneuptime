@@ -32,10 +32,8 @@ pub(super) async fn refusal_before_change(
                 .await
         }
         // Which unit each process lives in.
-        AiResourceType::Host => HostProcess::system().protected_process_refusal(
-            guarded,
-            &executor_protected_targets(Some(resource_type), &config.protected_targets, env),
-        ),
+        AiResourceType::Host => HostProcess::system()
+            .protected_process_refusal(guarded, &executor_protected_targets(config, env)),
         // Their executors read the object as the first step of the change itself.
         AiResourceType::OpenStackCloud
         | AiResourceType::XcpNgPool

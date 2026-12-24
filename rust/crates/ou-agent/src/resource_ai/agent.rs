@@ -11,6 +11,7 @@ use crate::ai_agent::session::AgentIdentity;
 use crate::ai_agent::{stopped, AgentPace, AgentWords, AiAgent, AiAgentKind, RegistrationPace};
 use crate::docker_ai::{SWARM_ROLE_DETAIL, SWARM_WORKER};
 use crate::health::HealthState;
+use crate::host_ai::executor_protected_targets;
 use crate::posture::{PostureProber, DEFAULT_PROBE_REFRESH};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::task::JoinSet;
@@ -104,8 +105,6 @@ pub(super) struct ResourceAgent {
     env: Arc<EnvSource>,
     settings: NamedSettings,
     client: ResourceAiIngestClient,
-    /// What its settings and its executor protect from every change.
-    protected_targets: Vec<String>,
     prober: PostureProber,
     /// Its node was a swarm worker when its engine last said which part it has.
     is_on_worker: AtomicBool,
@@ -119,18 +118,9 @@ impl ResourceAgent {
         env: Arc<EnvSource>,
         client: ResourceAiIngestClient,
     ) -> Self {
-        let protected_targets = merge_targets(&[
-            &crate::host_ai::executor_protected_targets(
-                config.resource_type,
-                &config.protected_targets,
-                &env,
-            ),
-            &crate::cloud_ai::protected_targets(&config, &env),
-        ]);
         Self {
             settings: NamedSettings::of(&env, config.resource_type),
             client,
-            protected_targets,
             prober: PostureProber::new(&config, &env),
             is_on_worker: AtomicBool::new(false),
             binary: None,
@@ -165,8 +155,9 @@ impl ResourceAgent {
     /// name of its own container. Every check of a change asks with this list, and the reports
     /// show it.
     fn protected_targets(&self) -> Vec<String> {
+        let own = executor_protected_targets(&self.config, &self.env);
         let seen = self.prober.latest().map(|look| look.protected_targets);
-        merge_targets(&[&self.protected_targets, &seen.unwrap_or_default()])
+        merge_targets(&[&own, &seen.unwrap_or_default()])
     }
 
     /// Says once, as the agent starts, what it may do and whether it reaches its resource
