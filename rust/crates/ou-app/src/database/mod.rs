@@ -915,6 +915,9 @@ pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDep
     // Where the webhooks a project's team writes may be, as when a message is sent to one.
     let webhook_addresses = WebhookAddresses::new(webhook_ssrf_policy(env));
     let billing_enabled = crate::billing_enabled(env);
+    let server_products =
+        ou_db_pg::server_products::ServerProductsSource::from_env(env, &mut Vec::new());
+    server_products.clone().install();
     let deps = ModelHookDeps::new()
         .with_billing_enabled(billing_enabled)
         .with_postgres(datastores.postgres.clone())
@@ -925,10 +928,7 @@ pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDep
         .with_app_version(env.app_version())
         .with_webhook_addresses(webhook_addresses)
         .with_domain_txt_records(Arc::new(LiveDomainVerifier::new()))
-        .with_server_products(ou_db_pg::server_products::ServerProductsSource::from_env(
-            env,
-            &mut Vec::new(),
-        ))
+        .with_server_products(server_products)
         .with_workflow_changes(version_changes);
     if billing_enabled {
         return deps;

@@ -237,6 +237,11 @@ impl ModelHooks for RecordHooks {
         .await;
         self.emit_post_update_analytics(ctx, &on_update.update_by, &before, updated_ids)
             .await;
+        // An open record that OneUptime AI found linked to nothing gets its fix once it is linked.
+        if let Some(pool) = &self.postgres {
+            let entity = self.record.rule_entity();
+            ou_ai::decide_again_after_linking(pool, entity, data, updated_ids).await;
+        }
         Ok(())
     }
 

@@ -25,6 +25,7 @@ use crate::service::PgService;
 use ou_config::{ConfigWarning, EnvSource};
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
+use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -452,6 +453,9 @@ pub fn off_product_of_record_table(
         .then_some(first)
 }
 
+/// What this server was started with, for [`off_reason_in`].
+static STARTED_WITH: OnceLock<ServerProductsSource> = OnceLock::new();
+
 /// What switches products off on a server beside what an admin saved - `SERVER_PRODUCTS`'s
 /// starting value and `DISABLE_TELEMETRY_INGESTION` - for code that asks what is off through a
 /// `PgService` it is handed, such as a model hook, rather than through a [`ServerProducts`] of its
@@ -485,10 +489,24 @@ impl ServerProductsSource {
         )
     }
 
+    /// Installs it as what this server was started with (once, at boot), for [`off_reason_in`]:
+    /// `false` when one already was.
+    pub fn install(self) -> bool {
+        STARTED_WITH.set(self).is_ok()
+    }
+
     /// What is off on the server now, read through `service` (Node's `getOff`, with no copy
     /// kept). Everything is on when it cannot be read.
     pub async fn off_through(&self, service: &PgService) -> ServerProductsOff {
-        match saved_settings_through(service).await {
+        self.off_by(saved_settings_through(service).await)
+    }
+
+    /// What is off by what an admin `saved`, as it was read. Everything is on when it was not.
+    fn off_by<E: fmt::Display>(
+        &self,
+        saved: Result<Option<ServerProductsSettings>, E>,
+    ) -> ServerProductsOff {
+        match saved {
             Ok(settings) => server_products_off(
                 settings.as_ref(),
                 &parse_server_products_starting_value(&self.starting_value).off,
@@ -520,6 +538,21 @@ impl ServerProductsSource {
             })
         })
     }
+}
+
+/// Why `product` is off on the server whose database `pool` reads, for what the server does by
+/// itself ([`ServerProducts::off_reason_of_server_work`]). For code that is handed the pool and
+/// nothing else: it keeps no copy.
+pub async fn off_reason_in(pool: &PgPool, product: ProductKey) -> Option<ServerProductOffReason> {
+    let saved = sqlx::query_scalar::<_, Option<Value>>(
+        r#"SELECT "serverProducts" FROM "GlobalConfig" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(Uuid::nil())
+    .fetch_optional(pool)
+    .await
+    .map(|saved| parse_server_products_settings(saved.flatten().as_ref()));
+    let started_with = STARTED_WITH.get().cloned().unwrap_or_default();
+    started_with.off_by(saved).get(&product).copied()
 }
 
 /// What an admin saved, read through `service`, or none when nobody has (Node's

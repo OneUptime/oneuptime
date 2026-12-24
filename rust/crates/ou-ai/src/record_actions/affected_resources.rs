@@ -444,6 +444,17 @@ pub(super) async fn change_of(
     })
 }
 
+/// Whether `written`, what an update of an incident or an alert writes, links it to something a
+/// fix can act on (`doesWriteRemediationLinks`): what auto-remediation fixes, or a monitor, whose
+/// checks may say which cluster or resource it watches.
+pub(crate) fn writes_links_to_fix(written: &PgRow) -> bool {
+    let fixable = KINDS.iter().filter(|kind| kind.is_fixable);
+    fixable
+        .map(|kind| kind.relation)
+        .chain(["monitors", "monitor", "monitorId"])
+        .any(|column| written.contains_key(column))
+}
+
 /// Whether auto-remediation can fix one of them.
 pub(super) fn has_fixable(resources: &[Linked]) -> bool {
     resources.iter().any(|resource| resource.kind.is_fixable)
