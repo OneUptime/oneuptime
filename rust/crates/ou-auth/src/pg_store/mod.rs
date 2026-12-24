@@ -50,7 +50,7 @@ use crate::store::{
     ConfirmedEmailChange, CreateSessionInput, DiscoveredProtocol, DiscoveredProvider,
     EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InvitationRecord,
     OidcProviderConfig, PrivateResourceConfig, PrivateResourceDetails, PrivateResourceKind,
-    PrivateSessionRecord, PrivateSsoBinding, PrivateSsoMethod, PrivateUserRecord,
+    PrivateSessionRecord, PrivateSsoBinding, PrivateSsoMethod, PrivateUserLink, PrivateUserRecord,
     ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal,
     SignUpInvitationDetails, SignUpProfile, TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
     UserSsoProject,
@@ -97,6 +97,10 @@ const PASSWORD_RESET: &str = "Password reset";
 
 /// The same, a private page's reader who signed out (`STATUS_PAGE_SESSION_SIGNED_OUT_REASON`).
 const READER_SIGNED_OUT: &str = "User logged out";
+
+/// The same, a reader whose password was set anew
+/// (`STATUS_PAGE_SESSION_PASSWORD_CHANGED_REASON`).
+pub(crate) const READER_PASSWORD_CHANGED: &str = "Password changed";
 
 /// Who a row OneUptime writes on its own is created by (`RecordActorType.System`).
 const SYSTEM_ACTOR: &str = "System";
