@@ -2031,3 +2031,27 @@ async fn a4_t4_07_is_session_erased_falls_back_to_local_cache_on_zero_valkey_ins
     assert!(!product_analytics_and_rum::is_session_erased(&deps, "proj-a", "sess-3").await?);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_server_without_valkey_reads_the_notes_it_keeps_about_a_recording(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+    let deps = test_deps(pool);
+    assert!(deps.valkey.is_none());
+
+    // The ingest writes down here that it cut the recording off for a spent budget.
+    assert_eq!(seal_hint(&deps, "shop", "session-1").await, None);
+    let kept_for = std::time::Duration::from_secs(60);
+    deps.cache
+        .set("replay:seal:shop:session-1", "budget".to_string(), kept_for)
+        .await?;
+    let hint = seal_hint(&deps, "shop", "session-1").await;
+    assert_eq!(hint.as_deref(), Some("budget"));
+
+    // A recording that is no longer kept is put back to its own retention once, not every hour.
+    assert!(!was_session_recently_reverted(&deps, "shop", "session-1").await);
+    mark_session_reverted(&deps, "shop", "session-1").await;
+    assert!(was_session_recently_reverted(&deps, "shop", "session-1").await);
+    assert!(!was_session_recently_reverted(&deps, "shop", "session-2").await);
+    Ok(())
+}

@@ -17,7 +17,9 @@
 //!   deleted when their ClickHouse retention elapses and no active pin remains
 //!   (`#16364`).
 
-use super::product_analytics_and_rum::{clickhouse_ddl_client_and_settings, is_session_erased};
+use super::product_analytics_and_rum::{
+    clickhouse_ddl_client_and_settings, is_session_erased, replay_notes,
+};
 use super::*;
 use crate::cron::HandlerError;
 use crate::execution::{CronRunReport, JobDeadline};
@@ -29,6 +31,7 @@ use ou_blob::BlobError;
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::Duration;
 use uuid::Uuid;
 
 /// Maximum unmaterialized pins processed per `Rum:MaterializePinnedSessions` run
@@ -39,9 +42,9 @@ const MAX_PINS_PER_RUN: i64 = 100;
 /// (Node's `MAX_PINNED_SESSIONS_PER_RECONCILE`).
 const MAX_PINNED_SESSIONS_PER_RECONCILE: i64 = 500;
 
-/// TTL in seconds for `replay:pin:reverted:<projectId>:<sessionId>` (24 hours,
+/// How long `replay:pin:reverted:<projectId>:<sessionId>` is kept (24 hours,
 /// matching Node's `REVERTED_PIN_MARKER_TTL_SECONDS`).
-const REVERTED_PIN_MARKER_TTL_SECS: i64 = 24 * 60 * 60;
+const REVERTED_PIN_MARKER_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Batch size for ClickHouse/Postgres liveness lookups during blob retention sweep.
 const BLOB_RETENTION_BATCH_SIZE: usize = 500;
@@ -69,35 +72,19 @@ pub(super) const SESSION_COPY_COLS: &str =
     fullSnapshotChunkIndexes, schemaVersion, wireVersion, isLegalHold, isPinnedCopy, \
     attributes, entityKeys, retentionDate, _id, createdAt";
 
-/// Valkey key suppressing duplicate hourly reverts while an async ClickHouse
+/// Key suppressing duplicate hourly reverts while an async ClickHouse
 /// `ALTER DELETE` mutation is still in flight (`getRevertedPinMarkerKey`).
 pub(super) fn reverted_pin_marker_key(project_id: &str, session_id: &str) -> String {
     format!("replay:pin:reverted:{project_id}:{session_id}")
 }
 
 /// Best-effort set of the 24h revert marker (`markSessionReverted`).
-async fn mark_session_reverted(deps: &ExecutorDeps, project_id: &str, session_id: &str) {
-    let Some(client) = deps
-        .valkey
-        .as_ref()
-        .map(|valkey| valkey.client())
-        .filter(|client| fred::interfaces::ClientLike::is_connected(*client))
-    else {
-        return;
-    };
+pub(super) async fn mark_session_reverted(deps: &ExecutorDeps, project_id: &str, session_id: &str) {
     let key = reverted_pin_marker_key(project_id, session_id);
-    let res: Result<Option<String>, _> = fred::interfaces::ClientLike::custom(
-        client,
-        fred::types::CustomCommand::new_static("SET", fred::types::ClusterHash::FirstKey, false),
-        vec![
-            key,
-            "1".to_string(),
-            "EX".to_string(),
-            REVERTED_PIN_MARKER_TTL_SECS.to_string(),
-        ],
-    )
-    .await;
-    if let Err(err) = res {
+    let set = replay_notes(deps)
+        .set(&key, "1".to_string(), REVERTED_PIN_MARKER_TTL)
+        .await;
+    if let Err(err) = set {
         tracing::warn!(
             project_id,
             session_id,
@@ -107,27 +94,13 @@ async fn mark_session_reverted(deps: &ExecutorDeps, project_id: &str, session_id
 }
 
 /// Best-effort check of the 24h revert marker (`wasSessionRecentlyReverted`).
-async fn was_session_recently_reverted(
+pub(super) async fn was_session_recently_reverted(
     deps: &ExecutorDeps,
     project_id: &str,
     session_id: &str,
 ) -> bool {
-    let Some(client) = deps
-        .valkey
-        .as_ref()
-        .map(|valkey| valkey.client())
-        .filter(|client| fred::interfaces::ClientLike::is_connected(*client))
-    else {
-        return false;
-    };
     let key = reverted_pin_marker_key(project_id, session_id);
-    let exists: Result<i64, _> = fred::interfaces::ClientLike::custom(
-        client,
-        fred::types::CustomCommand::new_static("EXISTS", fred::types::ClusterHash::FirstKey, false),
-        vec![key],
-    )
-    .await;
-    matches!(exists, Ok(n) if n > 0)
+    matches!(replay_notes(deps).get(&key).await, Ok(Some(_)))
 }
 
 async fn delete_pin_row(pool: &sqlx::PgPool, pin_id: Uuid) -> Result<(), String> {
