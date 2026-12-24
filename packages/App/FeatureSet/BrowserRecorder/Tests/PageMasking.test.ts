@@ -2,14 +2,18 @@ import { SessionReplayConfigResponse } from "Common/Types/Rum/SessionReplay";
 import SessionReplayCaptureTrigger from "Common/Types/Rum/SessionReplayCaptureTrigger";
 import SessionReplayConsentMode from "Common/Types/Rum/SessionReplayConsentMode";
 import SessionReplayMaskingMode from "Common/Types/Rum/SessionReplayMaskingMode";
+import { SessionReplayPageRules } from "Common/Types/Rum/SessionReplayPageRules";
 import SessionReplayTriggerReason from "Common/Types/Rum/SessionReplayTriggerReason";
-import { RecorderInitOptions } from "../src/Config";
+import { LoaderConfig, RecorderInitOptions } from "../src/Config";
+import { DebugRecord, clearDebugRecords, getDebugRecords } from "../src/Debug";
+import { readExtendedConfig } from "../src/ExtendedConfig";
 import Masking, { UNMASK_CLASS_NAME } from "../src/Masking";
 import {
   MAX_PAGE_BLOCK_SELECTORS,
   MAX_PAGE_BLOCK_SELECTOR_LENGTH,
   PageMaskingOptions,
   applyPageMasking,
+  applyUsableSelectors,
   readPageMaskingOptions,
 } from "../src/PageMasking";
 import Recorder from "../src/Recorder";
@@ -21,7 +25,9 @@ declare const __dirname: string;
  * What a page may ask of masking on top of the application's policy
  * (issue #6834): MaskAllText whatever the policy says, more blocked
  * elements, and - the one way text gets through MaskAllText - the
- * `oneuptime-unmask` class on the page's own interface words.
+ * `oneuptime-unmask` class on the page's own interface words. And what
+ * becomes of a selector, the page's or the policy's, that the browser cannot
+ * read (issue #17862): all it could have meant is hidden.
  *
  * The last block runs the real recorder with the real rrweb over a page
  * shaped like OneUptime's Dashboard and reads the bytes it posts: the
@@ -96,7 +102,7 @@ describe("page masking options (#6834)", (): void => {
       expect(readPageMaskingOptions(window).maskAllText).toBe(true);
     });
 
-    it("keeps the block selectors a browser can parse, trimmed, and drops the rest", (): void => {
+    it("keeps the block selectors, trimmed, and drops what is none", (): void => {
       setInitGlobal({
         blockSelectors: [
           " img ",
@@ -111,9 +117,11 @@ describe("page masking options (#6834)", (): void => {
         ],
       });
 
+      // One no browser can parse was still meant to hide something (#17862).
       expect(readPageMaskingOptions(window).blockSelectors).toEqual([
         "img",
         "pre",
+        "div[",
         "[data-secret]",
       ]);
     });
@@ -183,6 +191,96 @@ describe("page masking options (#6834)", (): void => {
       expect(applied.blockSelectors).toEqual([".policy-block", "img", "pre"]);
       // The policy itself is left as it came.
       expect(config.blockSelectors).toEqual([".policy-block", "img"]);
+    });
+  });
+
+  describe("applyUsableSelectors (#17862)", (): void => {
+    const readable: Array<string> = [
+      ".customer-name",
+      "iframe.payment, .id-document",
+      "form > input:not([name='q'])",
+      '[data-id="5"]',
+      "*",
+    ];
+
+    const never: SessionReplayPageRules = {
+      recordOnly: [],
+      neverRecord: ["*"],
+    };
+
+    const warnings: () => Array<unknown> = (): Array<unknown> => {
+      return getDebugRecords().map((record: DebugRecord): unknown => {
+        return [record.level, record.code, record.detail];
+      });
+    };
+
+    beforeEach((): void => {
+      clearDebugRecords();
+    });
+
+    it("leaves a policy the browser can read as it is", (): void => {
+      const config: LoaderConfig = policy({
+        maskSelectors: readable,
+        blockSelectors: readable,
+      });
+
+      expect(applyUsableSelectors(config)).toEqual(config);
+      expect(warnings()).toEqual([]);
+    });
+
+    // Some are an error alone, and some take in the selectors after them.
+    it.each([
+      "div[",
+      'div[data-x="a"',
+      "[data-x='a]",
+      ":not(.a",
+      "div:is(.a",
+      ".a\\",
+      ".a /*",
+      "> .a",
+      ".a { color: red }",
+      "//div",
+      "p:contains('Total')",
+    ])("hides all that %s could have meant", (selector: string): void => {
+      const masked: LoaderConfig = applyUsableSelectors(
+        policy({ maskSelectors: [".customer-name", selector] }),
+      );
+
+      expect(masked.maskingMode).toBe(SessionReplayMaskingMode.MaskAllText);
+      expect(masked.maskSelectors).toEqual(["*"]);
+      expect(masked.pageRules).toBeUndefined();
+
+      const blocked: LoaderConfig = applyUsableSelectors(
+        policy({ blockSelectors: [selector, ".id-document"] }),
+      );
+
+      expect(blocked.blockSelectors).toEqual([".id-document"]);
+      expect(blocked.maskingMode).toBe(
+        SessionReplayMaskingMode.MaskSensitiveInputsOnly,
+      );
+      expect(readExtendedConfig(blocked).pageRules).toEqual(never);
+
+      expect(warnings()).toEqual([
+        ["warn", "mask-selector-unreadable", { selector: selector }],
+        ["warn", "block-selector-unreadable", { selector: selector }],
+      ]);
+    });
+
+    it("records no page whatever page rules came with the config", (): void => {
+      const pageRules: SessionReplayPageRules = {
+        recordOnly: ["/checkout"],
+        neverRecord: [],
+      };
+      const config: LoaderConfig = {
+        ...policy({ blockSelectors: ["div["], pageRules: pageRules }),
+        raw: { pageRules: pageRules, lcpBudgetMs: 4000 },
+      };
+      const applied: LoaderConfig = applyUsableSelectors(config);
+
+      expect(readExtendedConfig(applied).pageRules).toEqual(never);
+      expect(readExtendedConfig(applied).lcpBudgetMs).toBe(4000);
+      // The config itself is left as it came.
+      expect(readExtendedConfig(config).pageRules).toEqual(pageRules);
     });
   });
 
@@ -407,8 +505,12 @@ describe("page masking options (#6834)", (): void => {
       jest.restoreAllMocks();
     });
 
-    const record: (page: PageMaskingOptions | null) => Promise<string> = async (
+    const record: (
       page: PageMaskingOptions | null,
+      selectors?: Partial<SessionReplayConfigResponse>,
+    ) => Promise<string> = async (
+      page: PageMaskingOptions | null,
+      selectors?: Partial<SessionReplayConfigResponse>,
     ): Promise<string> => {
       if (page) {
         setInitGlobal({ ...INIT_OPTIONS, ...page });
@@ -417,7 +519,7 @@ describe("page masking options (#6834)", (): void => {
       const instance: Recorder = new Recorder({
         initOptions: INIT_OPTIONS,
         // A policy somebody left on its least masked mode.
-        config: policy(),
+        config: policy(selectors),
       });
 
       instance.start();
@@ -487,6 +589,59 @@ describe("page masking options (#6834)", (): void => {
 
       expect(posted).toContain(CUSTOMER_DATA["tableCell"]);
       expect(posted).toContain(CUSTOMER_DATA["logLine"]);
+    });
+
+    it("masks what the policy's selectors name, and only that", async (): Promise<void> => {
+      const posted: string = await record(null, {
+        maskSelectors: [".card", "p"],
+        blockSelectors: [".log-line"],
+      });
+
+      expect(posted).not.toContain(CUSTOMER_DATA["card"]);
+      expect(posted).not.toContain(CUSTOMER_DATA["logLine"]);
+      expect(posted).toContain(CUSTOMER_DATA["tableCell"]);
+    });
+
+    it("masks every text when the browser cannot read one of the mask selectors", async (): Promise<void> => {
+      const posted: string = await record(null, {
+        maskSelectors: [".card", "div[", "p"],
+      });
+
+      expect(posted.length).toBeGreaterThan(0);
+
+      // The page's own words too: the selector could have been inside them.
+      for (const words of [
+        ...PRODUCT_WORDS,
+        CUSTOMER_DATA["tableCell"],
+        CUSTOMER_DATA["card"],
+        CUSTOMER_DATA["code"],
+        CUSTOMER_DATA["logLine"],
+        CUSTOMER_DATA["typed"],
+        CUSTOMER_DATA["nameInHeading"],
+      ]) {
+        expect(posted).not.toContain(words);
+      }
+    });
+
+    it("records nothing of the page when the browser cannot read one of the block selectors", async (): Promise<void> => {
+      for (const [page, selectors] of [
+        [null, { blockSelectors: [".log-line", "div["] }],
+        [{ maskAllText: false, blockSelectors: ["div["] }, {}],
+      ] as Array<
+        [PageMaskingOptions | null, Partial<SessionReplayConfigResponse>]
+      >) {
+        const posted: string = await record(page, selectors);
+
+        for (const words of [
+          ...PRODUCT_WORDS,
+          ...Object.values(CUSTOMER_DATA),
+        ]) {
+          expect(posted).not.toContain(words);
+        }
+
+        recorder?.stop();
+        clearInitGlobal();
+      }
     });
   });
 
