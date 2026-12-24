@@ -726,6 +726,49 @@ async fn the_duplicate_check_asks_the_projects_model_about_the_similar_exception
     Ok(())
 }
 
+/// Python writes the frame that threw last, so its traceback is compared, and told to the model,
+/// by its end.
+#[tokio::test]
+async fn two_python_errors_of_one_function_are_similar_however_deep_it_was_called() -> TestResult {
+    let Some(h) = harness(&[DUPLICATE_ANSWER], false).await? else {
+        return Ok(());
+    };
+    for (id, message, caller) in [
+        (TARGET, "the card was declined", "checkout"),
+        (TWIN, "no rate for this currency", "renewal"),
+    ] {
+        let layers: String = (0..80)
+            .map(|layer| {
+                format!("  File \"/app/{caller}/layer_{layer}.py\", line {layer}, in call\n")
+            })
+            .collect();
+        let traceback = format!(
+            "Traceback (most recent call last):\n  File \"/app/main.py\", line 7, in <module>\n{layers}  File \"/app/orders/pay.py\", line 42, in charge\nPaymentError: {message}"
+        );
+        sqlx::query(
+            r#"UPDATE "TelemetryException" SET "message" = $2, "stackTrace" = $3
+               WHERE "_id" = $1::uuid"#,
+        )
+        .bind(id)
+        .bind(message)
+        .bind(traceback)
+        .execute(&h.pool)
+        .await?;
+    }
+    let path = format!("/telemetry-exception/similar-ai-check/{TARGET}");
+    let (status, answer) = h.json(Method::POST, &path).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let similar = answer["similar"].as_array().ok_or("similar")?;
+    assert_eq!(similar.len(), 1, "{answer}");
+    assert_eq!(similar[0]["telemetryExceptionId"], TWIN);
+    assert_eq!(similar[0]["reason"], "same-code-location");
+    let sent = h.model.sent();
+    let prompt = sent[0].messages[1].content.as_str();
+    let threw = "Top frames:\n- charge (/app/orders/pay.py:42)";
+    assert_eq!(prompt.matches(threw).count(), 2, "{prompt}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn with_no_similar_exception_no_model_is_asked() -> TestResult {
     let Some(h) = harness(&[DUPLICATE_ANSWER], false).await? else {
