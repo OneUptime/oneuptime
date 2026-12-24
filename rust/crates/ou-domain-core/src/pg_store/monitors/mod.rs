@@ -24,8 +24,8 @@ use crate::state::{
 use crate::DomainError;
 use async_trait::async_trait;
 use ou_db_pg::{
-    announce_update, announce_upsert, find_table, InteractionProps, PgService, PgServiceConfig,
-    SqlxPgExecutor,
+    announce_update, announce_upsert, find_table, make_update, InteractionProps, OwnUpdate,
+    PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use serde_json::{Map, Value};
 use sqlx::Row;
@@ -445,28 +445,33 @@ impl MonitorStore for PgCoreStore {
         status_id: &str,
     ) -> Result<(), DomainError> {
         let status = required_id(status_id)?;
-        let changed: Option<Uuid> = sqlx::query_scalar(
-            r#"UPDATE "Monitor" SET "currentMonitorStatusId" = $2, "version" = "version" + 1,
-               "updatedAt" = now()
-               WHERE "_id" = $1 AND "deletedAt" IS NULL
-               AND "currentMonitorStatusId" IS DISTINCT FROM $2
-               RETURNING "_id""#,
-        )
-        .bind(id_of(monitor_id))
-        .bind(status)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed)?;
-        if let Some(monitor) = changed {
-            let (monitors, columns) = ([monitor], ["currentMonitorStatusId"]);
-            match &self.records {
-                Some(records) => {
-                    (records.announce_update("Monitor", &monitors, &columns)).await;
-                }
-                None => announce_update("Monitor", &monitors, &columns).await,
-            }
-        }
-        Ok(())
+        let Some(monitor) = id_of(monitor_id) else {
+            return Ok(());
+        };
+        let change = OwnUpdate {
+            table_name: "Monitor",
+            id: monitor,
+            project_id: None,
+            columns: &["currentMonitorStatusId"],
+            is_bookkeeping: false,
+        };
+        let records = self.records.as_deref();
+        let changed = make_update(records, &self.pool, change, move |conn| {
+            Box::pin(async move {
+                let written = sqlx::query(
+                    r#"UPDATE "Monitor" SET "currentMonitorStatusId" = $2,
+                       "version" = "version" + 1, "updatedAt" = now()
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL
+                       AND "currentMonitorStatusId" IS DISTINCT FROM $2"#,
+                )
+                .bind(monitor)
+                .bind(status)
+                .execute(conn)
+                .await?;
+                Ok(written.rows_affected() > 0)
+            })
+        });
+        changed.await.map(|_| ()).map_err(failed)
     }
 
     async fn latest_monitor_timeline_row(

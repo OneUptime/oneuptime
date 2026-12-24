@@ -17,7 +17,7 @@ use ou_code_host::pull_request_state::PullRequestState;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_pg::{
     find_table, DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor,
-    WorkflowTriggerEmitter, WorkflowTriggerEvent,
+    WorkflowChange, WorkflowTriggerEmitter, WorkflowTriggerEvent,
 };
 use ou_testkit::or_skip;
 use ou_workers::cron::WorkerJobContext;
@@ -29,6 +29,8 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::support::{composition, logged, on_a_stack_of_its_own, Services, TestResult, LIMIT};
+
+mod changes;
 
 /// What the evaluation of an SLO over a monitor's uptime writes.
 const SLO_TABLES: [&str; 3] = ["MetricItemV3", "SloHistory", "SpanItemV3"];
@@ -245,7 +247,7 @@ async fn a_writer_with_only_a_pool_starts_workflows_through_the_servers_service(
     Ok(())
 }
 
-/// What goes wrong where the workflows of a new record start.
+/// What goes wrong where the workflows that wait for a write start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Trouble {
     None,
@@ -257,7 +259,15 @@ enum Trouble {
     Failure,
 }
 
-/// The server's emitter, with `trouble` where the workflows of a new record of `table` start.
+const TROUBLES: [Trouble; 4] = [
+    Trouble::None,
+    Trouble::StopBefore,
+    Trouble::StopAfter,
+    Trouble::Failure,
+];
+
+/// The server's emitter, with `trouble` where the workflows that wait for a write of `table`
+/// start: what makes up for it is what the server left.
 struct Troubled {
     real: Arc<dyn WorkflowTriggerEmitter>,
     table: &'static str,
@@ -268,28 +278,35 @@ struct Troubled {
 #[async_trait]
 impl WorkflowTriggerEmitter for Troubled {
     async fn emit_workflow(&self, event: WorkflowTriggerEvent) {
-        self.real.emit_workflow(event).await;
+        if event.table_name != self.table || self.trouble == Trouble::None {
+            self.real.emit_workflow(event).await;
+        }
     }
 
-    async fn emit_create(&self, event: WorkflowTriggerEvent) -> Result<(), DbError> {
-        if event.table_name != self.table || self.trouble == Trouble::None {
-            return self.real.emit_create(event).await;
+    async fn emit_change(&self, change: &WorkflowChange) -> Result<(), DbError> {
+        if change.event.table_name != self.table || self.trouble == Trouble::None {
+            return self.real.emit_change(change).await;
         }
         match self.trouble {
             Trouble::Failure => return Err(DbError::Database("no connection".to_string())),
-            Trouble::StopAfter => self.real.emit_create(event).await?,
+            Trouble::StopAfter => self.real.emit_change(change).await?,
             Trouble::StopBefore | Trouble::None => {}
         }
         self.stopped.notify_one();
         std::future::pending().await
     }
+
+    async fn is_awaited(&self, event: &WorkflowTriggerEvent) -> bool {
+        self.real.is_awaited(event).await
+    }
 }
 
-/// Creates a record of `table` on another server than the one of `comp`, which has `trouble`.
-async fn create_in_trouble(
+/// Has another server than the one of `comp`, which has `trouble` where the workflows that wait
+/// for a write of `table` start, do `work`.
+async fn in_trouble(
     comp: &Composition,
-    (table, record): (&'static str, Map<String, Value>),
-    trouble: Trouble,
+    (table, trouble): (&'static str, Trouble),
+    work: impl AsyncFnOnce(PgService) -> TestResult,
 ) -> TestResult {
     let emitter = Arc::new(Troubled {
         real: comp.database.emitters().workflow,
@@ -303,21 +320,27 @@ async fn create_in_trouble(
     };
     let executor = SqlxPgExecutor::new(comp.datastores.postgres.clone(), None);
     let service = PgService::new(Arc::new(executor), config);
-    let table = find_table(table).ok_or("the record's table")?;
-    let root = InteractionProps::root();
     let stops = matches!(trouble, Trouble::StopBefore | Trouble::StopAfter);
     tokio::select! {
-        created = service.create(table, record, &root, Vec::new()) => {
-            created?;
-            assert!(!stops, "{trouble:?}: the create came to its end");
+        done = work(service) => {
+            done?;
+            assert!(!stops, "{trouble:?}: the work came to its end");
         }
         () = emitter.stopped.notified() => assert!(stops, "{trouble:?}"),
     }
     Ok(())
 }
 
-/// Waits until the server has done what the follow-up jobs of new records ask for, which are due
-/// at once, and every run has ended.
+async fn create(service: &PgService, table: &str, record: Value) -> TestResult {
+    let table = find_table(table).ok_or("the record's table")?;
+    let record = record.as_object().cloned().unwrap_or_default();
+    let root = InteractionProps::root();
+    service.create(table, record, &root, Vec::new()).await?;
+    Ok(())
+}
+
+/// Waits until the server has done what the follow-up jobs of records ask for, which are due at
+/// once, and every run has ended.
 async fn follow_up(pool: &PgPool) -> TestResult {
     let done = tokio::time::timeout(LIMIT, async {
         loop {
@@ -346,7 +369,7 @@ async fn follow_up(pool: &PgPool) -> TestResult {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     });
-    (done.await).map_err(|_| "a new record's follow-up job or a run did not end")??;
+    (done.await).map_err(|_| "a record's follow-up job or a run did not end")??;
     Ok(())
 }
 
@@ -430,19 +453,14 @@ fn a_new_record_starts_its_workflow_once_whatever_its_create_meets() -> TestResu
             ),
         ] {
             let workflow = listen(&pool, project, trigger, &[]).await?;
-            for (created_before, trouble) in [
-                Trouble::None,
-                Trouble::StopBefore,
-                Trouble::StopAfter,
-                Trouble::Failure,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let mut record = more.as_object().cloned().unwrap_or_default();
-                record.insert("projectId".to_string(), json!(project));
-                record.insert("title".to_string(), json!(format!("Checkout {trouble:?}")));
-                create_in_trouble(&comp, (table, record), trouble).await?;
+            for (created_before, trouble) in TROUBLES.into_iter().enumerate() {
+                let mut record = more.clone();
+                record["projectId"] = json!(project);
+                record["title"] = json!(format!("Checkout {trouble:?}"));
+                in_trouble(&comp, (table, trouble), async |service| {
+                    create(&service, table, record).await
+                })
+                .await?;
                 follow_up(&pool).await?;
                 assert_eq!(
                     runs_of(&pool, workflow).await?,

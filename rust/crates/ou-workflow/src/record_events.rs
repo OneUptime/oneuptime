@@ -13,10 +13,12 @@
 //! only when it wrote one of them. Each run is handed what Node hands it: `{ data: { _id,
 //! miscData } }`, with `what-happened` for a create-or-update trigger, and an update's
 //! `miscData.updatedFields`. It is queued as [`PgRunQueue`] queues it, on the queue the
-//! runner reads. Nothing here fails the write: what fails is logged.
+//! runner reads. Nothing here fails the write.
 //!
-//! A new record's runs are known by the record: whoever goes on with its create, when its server
-//! stopped or could not start them for a moment, asks for the same ones again, and each starts once.
+//! A write's runs are known by the write ([`WorkflowChange`]): the job that was queued with it,
+//! or whoever goes on with a create, asks for the same ones again when its server stopped or
+//! could not start them for a moment, and each starts once. Where nobody asks again, for a write
+//! told of once it is done, such a job is queued as soon as the database takes one.
 //!
 //! Each update event reports only the columns whose stored values changed (including M2M
 //! list changes and `updatedCustomFields`), carries `isPartOfCreate` (so `-on-create-or-update`
@@ -27,25 +29,27 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use ou_base_api::wire_response::encode_row_for_wire;
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::{
-    find_table, DbError, WorkflowTriggerEmitter, WorkflowTriggerEvent, LAST_MODIFIED_COLUMNS,
+    find_table, DbError, WorkflowChange, WorkflowTriggerEmitter, WorkflowTriggerEvent,
+    LAST_MODIFIED_COLUMNS,
 };
+use ou_runtime::requests::spawn;
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use uuid::Uuid;
 
 use crate::components::pascal_case_to_dashes;
-use crate::private_records::is_about_private_record;
+use crate::private_records::{is_about_private_record, private_record_columns};
 use crate::run_queue::{run_id_of, PgRunQueue, QueuedRun, RunQueueError, RunRequest};
 
 /// The runs of on-call policies, a test page's among them.
 const ON_CALL_RUNS: &str = "OnCallDutyPolicyExecutionLog";
-
-/// The column a hashed column's salt is written to, beside it.
-const PASSWORD_SALT_COLUMN: &str = "passwordSalt";
 
 /// The records that a project can hold back until somebody approves them.
 const PUBLIC_NOTE_TABLES: [&str; 3] = [
@@ -56,6 +60,16 @@ const PUBLIC_NOTE_TABLES: [&str; 3] = [
 
 /// The most workflows one event starts (`LIMIT_MAX`).
 const MAX_LISTENING_WORKFLOWS: i64 = 10_000;
+
+/// How long it is waited, each time, before the job of a write that the database did not take is
+/// queued again.
+const QUEUED_AGAIN_AFTER: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+];
 
 /// A workflow listening for a record event.
 #[derive(Debug, Clone, PartialEq)]
@@ -84,25 +98,40 @@ impl fmt::Debug for PgWorkflowTriggerEmitter {
 #[async_trait]
 impl WorkflowTriggerEmitter for PgWorkflowTriggerEmitter {
     async fn emit_workflow(&self, event: WorkflowTriggerEvent) {
-        if let Err(error) = self.start_runs(&event).await {
-            tracing::error!(
-                table = %event.table_name,
-                record_id = %event.record_id,
-                trigger = %event.trigger,
+        let change = WorkflowChange::new(event);
+        if let Err(error) = self.emit_change(&change).await {
+            tracing::warn!(
+                table = %change.event.table_name,
+                record_id = %change.event.record_id,
+                trigger = %change.event.trigger,
                 %error,
-                "Could not start the workflows of a record's write; the write itself is done"
+                "Could not start the workflows of a record's write just now: they start later"
             );
+            self.start_later(change).await;
         }
     }
 
-    async fn emit_create(&self, event: WorkflowTriggerEvent) -> Result<(), DbError> {
-        let runs = self.start(&event, true).await;
+    async fn emit_change(&self, change: &WorkflowChange) -> Result<(), DbError> {
+        let runs = self.start(change).await;
         let runs = runs.map_err(|error| DbError::Database(error.to_string()))?;
         let mut failures = runs.into_iter().filter_map(Result::err);
         match failures.find(|error| !error.is_refusal()) {
             Some(error) => Err(DbError::Database(error.to_string())),
             None => Ok(()),
         }
+    }
+
+    async fn is_awaited(&self, event: &WorkflowTriggerEvent) -> bool {
+        self.awaits(event).await.unwrap_or_else(|error| {
+            tracing::warn!(
+                table = %event.table_name,
+                record_id = %event.record_id,
+                trigger = %event.trigger,
+                %error,
+                "Could not read whether a workflow waits for a write: it is written as if one did"
+            );
+            true
+        })
     }
 }
 
@@ -112,69 +141,39 @@ impl PgWorkflowTriggerEmitter {
         Self { pool, runs }
     }
 
-    /// Starts the workflows `event` reaches, and says what became of each run: a run that is
-    /// not queued is logged, and the rest are queued all the same.
+    /// Starts the workflows `event` reaches, as those of a write of its own, and says what became
+    /// of each run: a run that is not queued is logged, and the rest are queued all the same.
     pub async fn start_runs(
         &self,
         event: &WorkflowTriggerEvent,
     ) -> Result<Vec<Result<QueuedRun, RunQueueError>>, sqlx::Error> {
-        self.start(event, false).await
+        self.start(&WorkflowChange {
+            id: Uuid::new_v4().to_string(),
+            event: event.clone(),
+        })
+        .await
     }
 
-    /// [`Self::start_runs`], each workflow once for the event's record where `is_once`, however
-    /// often it is asked.
+    /// Starts the workflows `change` reaches, each once, however often it is asked to, and says
+    /// what became of each run.
     async fn start(
         &self,
-        event: &WorkflowTriggerEvent,
-        is_once: bool,
+        change: &WorkflowChange,
     ) -> Result<Vec<Result<QueuedRun, RunQueueError>>, sqlx::Error> {
+        let event = &change.event;
         let Some(table) = find_table(&event.table_name) else {
             return Ok(Vec::new());
         };
-        let Some(project_id) = self.project_of(table, event).await? else {
-            return Ok(Vec::new());
-        };
-        let trigger_ids = trigger_ids(table, &event.trigger);
-        let workflows = self.listening_workflows(&project_id, &trigger_ids).await?;
-        if workflows.is_empty() {
+        let workflows = self.listeners_of(table, event).await?;
+        if workflows.is_empty() || self.is_withheld(table, event).await? {
             return Ok(Vec::new());
         }
-        let is_private = match event.data.get("isPrivate").and_then(Value::as_bool) {
-            Some(v) => v,
-            None => is_about_private_record(&self.pool, table, &event.record_id).await?,
-        };
-        if is_private || self.is_test_page(event).await {
-            return Ok(Vec::new());
-        }
-        let is_public_note = PUBLIC_NOTE_TABLES.contains(&table.table_name);
-        if is_public_note
-            && event.trigger != "on-delete"
-            && !self.is_published(table, &event.record_id).await?
-        {
-            return Ok(Vec::new());
-        }
-        // A public note that waited is new to workflows once it is published, so the write that
-        // publishes it is part of its create.
-        let is_part_of_create = event.is_part_of_create
-            || (is_public_note && event.data.get("isPublished") == Some(&Value::Bool(true)));
-        let data = self.request_data(table, event).await?;
+        let data = request_data(table, event);
         let mut runs = Vec::with_capacity(workflows.len());
         for workflow in workflows {
-            let is_create_or_update = trigger_ids.get(1) == Some(&workflow.trigger_id);
-            // Node's OnTriggerBaseModel.initTrigger: an update the record's own create made
-            // (before its `on-create` event went out) is skipped by `-on-create-or-update`,
-            // while `-on-update` still hears it.
-            if event.trigger == "on-update" && is_part_of_create && is_create_or_update {
-                continue;
-            }
-            if event.trigger == "on-update"
-                && !is_update_watched(&workflow.trigger_arguments, Some(&data), table)
-            {
-                continue;
-            }
             let mut return_values = Map::new();
             return_values.insert("data".into(), data.clone());
-            if is_create_or_update {
+            if is_create_or_update(&workflow.trigger_id) {
                 let what_happened = match event.trigger.as_str() {
                     "on-create" => "created",
                     _ => "updated",
@@ -186,18 +185,118 @@ impl PgWorkflowTriggerEmitter {
                 return_values,
             };
             let workflow_id = run.workflow_id.clone();
-            let queued = if is_once {
-                let run_id = run_id_of(&[&event.trigger, &workflow_id, &event.record_id]);
-                self.runs.add_run_to_queue(&run_id, run).await
-            } else {
-                self.runs.add_workflow_to_queue(run).await
-            };
+            let run_id = run_id_of(&[&event.trigger, &workflow_id, &change.id]);
+            let queued = self.runs.add_run_to_queue(&run_id, run).await;
             if let Err(error) = &queued {
                 tracing::error!(%workflow_id, %error, "Could not start a workflow on a record's write");
             }
             runs.push(queued);
         }
         Ok(runs)
+    }
+
+    /// Has a job start the workflows of `change`, which nobody else asks for again.
+    async fn start_later(&self, change: WorkflowChange) {
+        let job = change.job();
+        let Err(error) = self.queue(&job).await else {
+            return;
+        };
+        let emitter = self.clone();
+        spawn(async move {
+            let mut last_error = error;
+            for wait in QUEUED_AGAIN_AFTER {
+                if matches!(last_error, sqlx::Error::PoolClosed) {
+                    break;
+                }
+                tokio::time::sleep(wait).await;
+                match emitter.queue(&job).await {
+                    Ok(()) => return,
+                    Err(error) => last_error = error,
+                }
+            }
+            tracing::error!(
+                table = %change.event.table_name,
+                record_id = %change.event.record_id,
+                trigger = %change.event.trigger,
+                error = %last_error,
+                "Could not start the workflows of a record's write; the write itself is done"
+            );
+        });
+    }
+
+    async fn queue(&self, job: &JobWithRecord) -> Result<(), sqlx::Error> {
+        let mut connection = self.pool.acquire().await?;
+        job.queue_on(&mut connection).await
+    }
+
+    /// Whether a workflow waits for `event`, which is still to be written. For a private record,
+    /// or a part of one, none does, unless the write says itself whether it is one.
+    async fn awaits(&self, event: &WorkflowTriggerEvent) -> Result<bool, sqlx::Error> {
+        let Some(table) = find_table(&event.table_name) else {
+            return Ok(false);
+        };
+        if self.listeners_of(table, event).await?.is_empty() {
+            return Ok(false);
+        }
+        if let Some(is_private) = event.data.get("isPrivate").and_then(Value::as_bool) {
+            return Ok(!is_private);
+        }
+        let is_said_by_write = private_record_columns(table).iter().any(|by| {
+            let column = if by.is_record { "isPrivate" } else { by.column };
+            event.data.contains_key(column)
+        });
+        if is_said_by_write {
+            return Ok(true);
+        }
+        let is_private = is_about_private_record(&self.pool, table, &event.record_id).await?;
+        Ok(!is_private)
+    }
+
+    /// The workflows of the record's project that `event` reaches.
+    async fn listeners_of(
+        &self,
+        table: &'static PgTableDescriptor,
+        event: &WorkflowTriggerEvent,
+    ) -> Result<Vec<ListeningWorkflow>, sqlx::Error> {
+        let Some(project_id) = self.project_of(table, event).await? else {
+            return Ok(Vec::new());
+        };
+        let trigger_ids = trigger_ids(table, &event.trigger);
+        let mut workflows = self.listening_workflows(&project_id, &trigger_ids).await?;
+        if event.trigger != "on-update" || workflows.is_empty() {
+            return Ok(workflows);
+        }
+        // A public note that waited is new to workflows once it is published, so the write that
+        // publishes it is part of its create.
+        let is_part_of_create = event.is_part_of_create
+            || (is_public_note(table) && event.data.get("isPublished") == Some(&Value::Bool(true)));
+        let data = request_data(table, event);
+        // Node's OnTriggerBaseModel.initTrigger: an update the record's own create made (before
+        // its `on-create` event went out) is skipped by `-on-create-or-update`, while
+        // `-on-update` still hears it.
+        workflows.retain(|workflow| {
+            !(is_part_of_create && is_create_or_update(&workflow.trigger_id))
+                && is_update_watched(&workflow.trigger_arguments, Some(&data), table)
+        });
+        Ok(workflows)
+    }
+
+    /// Whether the record starts no workflow, as it is: a private one or a part of one, a test
+    /// page, or a public note that waits for approval.
+    async fn is_withheld(
+        &self,
+        table: &PgTableDescriptor,
+        event: &WorkflowTriggerEvent,
+    ) -> Result<bool, sqlx::Error> {
+        let is_private = match event.data.get("isPrivate").and_then(Value::as_bool) {
+            Some(is_private) => is_private,
+            None => is_about_private_record(&self.pool, table, &event.record_id).await?,
+        };
+        if is_private || self.is_test_page(event).await {
+            return Ok(true);
+        }
+        let may_wait = is_public_note(table) && event.trigger != "on-delete";
+        Ok(may_wait && !self.is_published(table, &event.record_id).await?)
     }
 
     /// Whether the record is the run of a test page, whose create and updates start nothing
@@ -295,88 +394,42 @@ impl PgWorkflowTriggerEmitter {
             })
             .collect())
     }
+}
 
-    /// What the event hands each run as its `data` (`{ _id, miscData }`): an update's
-    /// `miscData` says what it wrote (`updatedFields`).
-    async fn request_data(
-        &self,
-        table: &'static PgTableDescriptor,
-        event: &WorkflowTriggerEvent,
-    ) -> Result<Value, sqlx::Error> {
-        let mut data = Map::new();
-        data.insert("_id".into(), Value::from(event.record_id.as_str()));
-        if event.trigger == "on-update" {
-            let updated_fields = self.updated_fields(table, event).await?;
-            let mut misc = Map::new();
-            // `JSONFunctions.serialize(changedColumns)`: as a step hands on a record's values.
-            let updated_fields = encode_row_for_wire(table, updated_fields);
-            misc.insert("updatedFields".into(), Value::Object(updated_fields));
-            if event.heard_only_where_watched {
-                misc.insert("heardOnlyWhereWatched".into(), Value::Bool(true));
-            }
-            if let Some(ref changed_custom_fields) = event.updated_custom_fields {
-                misc.insert("updatedCustomFields".into(), json!(changed_custom_fields));
-            }
-            data.insert("miscData".into(), Value::Object(misc));
+/// What the event hands each run as its `data` (`{ _id, miscData }`): an update's `miscData` says
+/// what it wrote (`updatedFields`), but for who changed the row and when. A column that is kept
+/// encrypted or hashed is told as the row stores it, as Node tells it.
+fn request_data(table: &'static PgTableDescriptor, event: &WorkflowTriggerEvent) -> Value {
+    let mut data = Map::new();
+    data.insert("_id".into(), Value::from(event.record_id.as_str()));
+    if event.trigger == "on-update" {
+        let mut updated_fields = event.data.clone();
+        updated_fields.retain(|column, _| {
+            column.as_str() != "_id" && !LAST_MODIFIED_COLUMNS.contains(&column.as_str())
+        });
+        let mut misc = Map::new();
+        // `JSONFunctions.serialize(changedColumns)`: as a step hands on a record's values.
+        let updated_fields = encode_row_for_wire(table, updated_fields);
+        misc.insert("updatedFields".into(), Value::Object(updated_fields));
+        if event.heard_only_where_watched {
+            misc.insert("heardOnlyWhereWatched".into(), Value::Bool(true));
         }
-        Ok(Value::Object(data))
+        if let Some(changed_custom_fields) = &event.updated_custom_fields {
+            misc.insert("updatedCustomFields".into(), json!(changed_custom_fields));
+        }
+        data.insert("miscData".into(), Value::Object(misc));
     }
+    Value::Object(data)
+}
 
-    /// The columns the update wrote, with the values it wrote: an encrypted or hashed
-    /// column's - and the salt written beside a hashed one - as the row stores them, as Node
-    /// tells them, never as they were given.
-    async fn updated_fields(
-        &self,
-        table: &PgTableDescriptor,
-        event: &WorkflowTriggerEvent,
-    ) -> Result<Map<String, Value>, sqlx::Error> {
-        let mut fields: Map<String, Value> = event
-            .data
-            .iter()
-            .filter(|(column, _)| {
-                column.as_str() != "_id" && !LAST_MODIFIED_COLUMNS.contains(&column.as_str())
-            })
-            .map(|(column, value)| (column.clone(), value.clone()))
-            .collect();
-        let mut stored: Vec<&str> = table
-            .columns()
-            .iter()
-            .filter(|column| {
-                (column.encrypted || column.hashed) && fields.contains_key(column.name)
-            })
-            .map(|column| column.name)
-            .collect();
-        let is_hashed_written = table
-            .columns()
-            .iter()
-            .any(|column| column.hashed && fields.contains_key(column.name));
-        if is_hashed_written && table.find_column(PASSWORD_SALT_COLUMN).is_some() {
-            stored.push(PASSWORD_SALT_COLUMN);
-        }
-        if stored.is_empty() {
-            return Ok(fields);
-        }
-        // Every name here is the schema's own, never the caller's.
-        let columns: Vec<String> = stored
-            .iter()
-            .map(|column| format!("\"{column}\""))
-            .collect();
-        let sql = format!(
-            "SELECT to_jsonb(stored) FROM (SELECT {} FROM \"{}\" WHERE \"_id\" = $1::uuid) AS stored",
-            columns.join(", "),
-            table.table_name
-        );
-        let row: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(&event.record_id)
-            .fetch_optional(&self.pool)
-            .await?;
-        let row = row.unwrap_or(Value::Null);
-        for column in stored {
-            let value = row.get(column).cloned().unwrap_or(Value::Null);
-            fields.insert(column.to_string(), value);
-        }
-        Ok(fields)
-    }
+/// Whether `table` holds public notes, which a project can hold back until somebody approves them.
+fn is_public_note(table: &PgTableDescriptor) -> bool {
+    PUBLIC_NOTE_TABLES.contains(&table.table_name)
+}
+
+/// Whether the trigger hears of a model's creates and its updates.
+fn is_create_or_update(trigger_id: &str) -> bool {
+    trigger_id.ends_with("-on-create-or-update")
 }
 
 /// The triggers a `trigger` event of `table` starts (`WorkflowListeners.triggerIdsOf`): its

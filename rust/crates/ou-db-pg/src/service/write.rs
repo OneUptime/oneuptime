@@ -41,12 +41,20 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
+/// A row an update wrote.
+struct WrittenRow {
+    id: Uuid,
+    /// What that changed of it, for the audit log and the open pages.
+    report: Option<RowUpdateChange>,
+    /// The same for the workflows, where one waits for it.
+    awaited: Option<WorkflowChange>,
+}
+
 struct UpdateRowEvents<'a> {
     table: &'static PgTableDescriptor,
     patch: &'a PgRow,
     props: &'a InteractionProps,
-    row_change_reports: Vec<(Uuid, Option<RowUpdateChange>)>,
-    track_workflow: bool,
+    written: Vec<WrittenRow>,
     track_realtime: bool,
     readers_before: Option<RealtimeWriteDecision>,
     audit_log_include_columns: Vec<String>,
@@ -87,14 +95,12 @@ pub(super) struct UpdateToWrite<'u> {
     record_tenants: Vec<String>,
     before_published: HashMap<Uuid, HashSet<String>>,
     readers_before: Option<RealtimeWriteDecision>,
-    track_workflow: bool,
     track_realtime: bool,
     track_audit: bool,
     /// The files its rows' custom fields let go of ([`CheckedUpdate::files_let_go`]).
     pub(super) files_let_go: FilesLetGo,
-    /// The rows it wrote, and what that changed of each.
-    updated_ids: Vec<Uuid>,
-    row_change_reports: Vec<(Uuid, Option<RowUpdateChange>)>,
+    /// The rows it wrote.
+    written: Vec<WrittenRow>,
 }
 
 impl UpdateToWrite<'_> {
@@ -144,6 +150,7 @@ impl UpdateToWrite<'_> {
             writes: (update_by.writes.iter())
                 .map(|writes| (row.id, Arc::clone(writes)))
                 .collect(),
+            awaited: row.awaited.clone(),
             props: update_by.props.clone(),
         })
     }
@@ -490,7 +497,7 @@ impl PgService {
                 Ok(affected) => affected,
                 Err(error) => {
                     // The rows written before this one stay written.
-                    if !update.updated_ids.is_empty() {
+                    if !update.written.is_empty() {
                         self.tell_of_written_rows(
                             table,
                             &update.record_tenants,
@@ -618,7 +625,7 @@ impl PgService {
             props,
         };
         let need_before_snapshot = compares_rows || !switch_stamps.is_empty();
-        let prepared_rows = self
+        let mut prepared_rows = self
             .prepare_update_rows(
                 table,
                 rows,
@@ -627,6 +634,15 @@ impl PgService {
                 need_before_snapshot,
             )
             .await;
+        if track_workflow {
+            let watched_only = update_by.heard_only_where_watched;
+            for row in &mut prepared_rows {
+                let changing: &PreparedRowUpdate = row;
+                let awaited =
+                    boxed(|| self.awaited_update(table, changing, &write_spec, watched_only)).await;
+                row.awaited = awaited;
+            }
+        }
 
         // Who could read the changing rows before the write, while they still read as they were:
         // an update may take one away from someone, whose open page is then told too. A row the
@@ -660,12 +676,10 @@ impl PgService {
             record_tenants,
             before_published,
             readers_before,
-            track_workflow,
             track_realtime,
             track_audit,
             files_let_go: FilesLetGo::new(),
-            updated_ids: Vec::with_capacity(prepared_rows.len()),
-            row_change_reports: Vec::with_capacity(prepared_rows.len()),
+            written: Vec::with_capacity(prepared_rows.len()),
             rows: prepared_rows,
             update_by,
         })
@@ -678,7 +692,7 @@ impl PgService {
         row: PreparedRowUpdate,
         stored_patch: &PgRow,
     ) {
-        let track_changes = update.track_workflow || update.track_realtime || update.track_audit;
+        let track_changes = update.track_realtime || update.track_audit;
         let spec = update.spec();
         let report = match row.before.as_ref().filter(|_| track_changes) {
             Some(before) => {
@@ -689,8 +703,6 @@ impl PgService {
                         before,
                         spec: &spec,
                         stored_patch,
-                        heard_only_where_watched: update.update_by.heard_only_where_watched,
-                        need_workflow_payload: update.track_workflow,
                         need_audited_change: update.track_audit,
                     })
                 })
@@ -698,8 +710,11 @@ impl PgService {
             }
             None => None,
         };
-        update.updated_ids.push(row.id);
-        update.row_change_reports.push((row.id, report));
+        update.written.push(WrittenRow {
+            id: row.id,
+            report,
+            awaited: row.awaited.and_then(|awaited| awaited.take()),
+        });
     }
 
     /// Tells whoever hears of a table's rows of those an update wrote. Returns their ids.
@@ -713,13 +728,12 @@ impl PgService {
             record_tenants,
             before_published,
             readers_before,
-            track_workflow,
             track_realtime,
             files_let_go,
-            updated_ids,
-            row_change_reports,
+            written,
             ..
         } = update;
+        let updated_ids: Vec<Uuid> = written.iter().map(|row| row.id).collect();
         let props = &update_by.props;
         self.config
             .replica_router
@@ -747,8 +761,7 @@ impl PgService {
             table,
             patch: &patch,
             props,
-            row_change_reports,
-            track_workflow,
+            written,
             track_realtime,
             readers_before,
             audit_log_include_columns: audit_log_include_columns(table, &update_by),
@@ -787,6 +800,7 @@ impl PgService {
                 branches,
                 before,
                 pre_write_changed,
+                awaited: None,
             });
         }
         prepared_rows
@@ -829,63 +843,41 @@ impl PgService {
             table,
             patch,
             props,
-            row_change_reports,
-            track_workflow,
+            written,
             track_realtime,
             readers_before,
             audit_log_include_columns,
         } = events;
-        for (id, report) in row_change_reports {
+        for WrittenRow {
+            id,
+            report,
+            awaited,
+        } in written
+        {
             let record_id = id.to_string();
-            let tenant_id = Self::event_tenant_id(table, patch, props);
+            let is_told = report.is_some();
             // No report: the write left the row as it was, which is no news to anyone (Node's
             // `isRowChanged`), or nobody is told of this table's rows.
+            let mut tenant_id = Self::event_tenant_id(table, patch, props);
             if let Some(change) = report {
-                let event_tenant = tenant_id.clone().or(change.snapshot_tenant).or_else(|| {
-                    change.workflow.as_ref().and_then(|(changed_data, _)| {
-                        table
-                            .tenant_column
-                            .and_then(|tc| changed_data.get(tc))
-                            .and_then(Value::as_str)
-                            .map(|s| s.to_ascii_lowercase())
-                    })
-                });
+                tenant_id = tenant_id.or(change.snapshot_tenant);
                 boxed(|| {
                     self.emit_audit_of_update(
                         table,
-                        (&record_id, event_tenant.clone()),
+                        (&record_id, tenant_id.clone()),
                         props,
                         change.audited,
                         audit_log_include_columns.clone(),
                     )
                 })
                 .await;
-                if track_workflow {
-                    if let Some((changed_data, meta)) = change.workflow {
-                        boxed(|| {
-                            self.emit_workflow_with_meta(
-                                table,
-                                (DatabaseRequestType::Update, table.workflow_update),
-                                &record_id,
-                                event_tenant.clone(),
-                                &changed_data,
-                                meta,
-                            )
-                        })
-                        .await;
-                    }
-                }
-                if track_realtime {
-                    boxed(|| {
-                        self.emit_realtime_with(
-                            table,
-                            (DatabaseRequestType::Update, readers_before.clone()),
-                            &record_id,
-                            event_tenant,
-                        )
-                    })
-                    .await;
-                }
+            }
+            if let Some(change) = &awaited {
+                boxed(|| self.start_awaited_workflows(change)).await;
+            }
+            if is_told && track_realtime {
+                let update = (DatabaseRequestType::Update, readers_before.clone());
+                boxed(|| self.emit_realtime_with(table, update, &record_id, tenant_id)).await;
             }
         }
     }
@@ -1131,6 +1123,17 @@ impl PgService {
             .mark_write(props, table.table_name, &[])
             .await;
         let record_tenants = self.tenants_of_ids(table, &ids).await;
+        // What starts the workflows that wait for these deletes goes with them.
+        let awaited = if hard_delete {
+            HashMap::new()
+        } else {
+            boxed(|| self.awaited_deletes(table, &snapshots, props)).await
+        };
+        let mut delete_by = Cow::Borrowed(delete_by);
+        if !awaited.is_empty() {
+            let jobs = awaited.values().map(WorkflowChange::job);
+            delete_by.to_mut().jobs.extend(jobs);
+        }
         *statement = FailedStatement::write(false);
         let deleted = self
             .executor
@@ -1189,14 +1192,14 @@ impl PgService {
 
         if !hard_delete {
             for id in &ids {
+                if let Some(change) = awaited.get(id) {
+                    boxed(|| self.start_awaited_workflows(change)).await;
+                }
                 let snapshot = snapshots.remove(id).unwrap_or_default();
-                self.emit_delete_events(
-                    table,
-                    (&id.to_string(), readers_before.clone()),
-                    &snapshot,
-                    props,
-                )
-                .await;
+                let tenant_id = Self::event_tenant_id(table, &snapshot, props);
+                let delete = (DatabaseRequestType::Delete, readers_before.clone());
+                self.emit_realtime_with(table, delete, &id.to_string(), tenant_id)
+                    .await;
             }
         }
         Ok((affected, ids))
@@ -1624,6 +1627,7 @@ impl PgService {
                 list_changes: None,
                 job: None,
                 writes: Vec::new(),
+                awaited: None,
                 props,
             })
             .await?;

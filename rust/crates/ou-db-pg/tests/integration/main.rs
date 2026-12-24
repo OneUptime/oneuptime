@@ -68,6 +68,7 @@ mod unique_names;
 mod updates_with_create_live;
 mod values_in_filters;
 mod who_made_it;
+mod workflow_changes;
 mod workspace_messaging;
 mod workspace_messaging_not_ported;
 mod written_rows;
