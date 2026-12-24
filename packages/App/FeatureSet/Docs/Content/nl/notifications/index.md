@@ -91,7 +91,7 @@ Als je in een bereikbaarheidsbeleid staat en je instellingen niet af zijn, toont
 
 ## Als geen regel past
 
-Een oproep kan je bereiken voor een soort en een ernst waarvoor je geen regel hebt: bijvoorbeeld een ernst die is toegevoegd nadat je lid werd. OneUptime roept je toch op, via wat je hebt geverifieerd:
+Een oproep kan je bereiken voor een soort en een ernst waarvoor je geen regel hebt: bijvoorbeeld een ernst die is toegevoegd nadat je lid werd. Of elk van je regels ervoor gaat via een kanaal dat uit staat, zoals sms in een project waarin sms uit staat. OneUptime roept je toch op, via wat je hebt geverifieerd:
 
 1. Elke gratis methode die je hebt: pushapparaten, e-mailadressen, Slack, Microsoft Teams en Mattermost. Slack en Microsoft Teams worden alleen gebruikt zolang de verbinding van het project ermee werkt.
 2. Heb je die niet, dan één betaalde methode, in deze volgorde: sms, een telefoongesprek, WhatsApp, Telegram. Het is de eerste die je hebt geverifieerd, op een kanaal dat het project heeft aangezet.

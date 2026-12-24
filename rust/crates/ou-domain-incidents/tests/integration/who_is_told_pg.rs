@@ -387,6 +387,7 @@ async fn a_policy_reaches_whom_its_levels_page_now_by_what_each_person_is_paged_
             has_own_twilio_for_calls: false,
             balance_in_usd_cents: Some(0),
             is_auto_recharge_on: Some(false),
+            is_push_off: false,
             server_can_send_email: None,
             server_can_send_sms: None,
             server_can_call: None,
@@ -445,6 +446,7 @@ async fn a_policy_reaches_whom_its_levels_page_now_by_what_each_person_is_paged_
                 is_fallback: false,
                 is_reachable: true,
                 problem: None,
+                channels_off: Vec::new(),
             },
             Person {
                 user_id: cid.to_string(),
@@ -455,6 +457,7 @@ async fn a_policy_reaches_whom_its_levels_page_now_by_what_each_person_is_paged_
                 is_fallback: true,
                 is_reachable: true,
                 problem: None,
+                channels_off: Vec::new(),
             },
             Person {
                 user_id: dee.to_string(),
@@ -465,6 +468,7 @@ async fn a_policy_reaches_whom_its_levels_page_now_by_what_each_person_is_paged_
                 is_fallback: false,
                 is_reachable: false,
                 problem: Some(PersonProblem::ChannelsOff),
+                channels_off: vec![Channel::Call],
             },
         ]
     );
@@ -514,6 +518,37 @@ async fn a_policy_reaches_whom_its_levels_page_now_by_what_each_person_is_paged_
             ),
             (BreakKind::NoBalance, None, None),
         ]
+    );
+
+    // Dee verifies an address too: with calls off, a page falls back to it.
+    add_method(&pool, project, dee, "UserEmail", "userEmailId", None).await?;
+    let resolved = Paging::new(&pool, &state, &server, &context, now)
+        .resolve_paging(
+            RecordKind::Incident,
+            severity,
+            &[policy.to_string()],
+            true,
+            &[],
+            false,
+        )
+        .await?;
+    let reached = resolved.policies[0]
+        .people
+        .iter()
+        .find(|person| person.name == "Dee");
+    assert_eq!(
+        reached,
+        Some(&Person {
+            user_id: dee.to_string(),
+            name: "Dee".to_string(),
+            reached_through: Some(ReachedThrough::Schedule("Primary".to_string())),
+            channels: vec![Channel::Email],
+            channels_at_once: vec![Channel::Email],
+            is_fallback: true,
+            is_reachable: true,
+            problem: None,
+            channels_off: vec![Channel::Call],
+        })
     );
     Ok(())
 }

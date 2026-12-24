@@ -604,7 +604,7 @@ describe("On-Call Readiness, read in the Dashboard", () => {
       "Bo has 1 rule gap. Those pages still reach them on SMS through the fallback, so nothing is dropped — but with default timing rather than the rules they would have chosen.",
     );
     expect(getSelfAddressedConsequence(bo, { isFallbackEnabled: true })).toBe(
-      "1 severity or rule type has no notification rule on your account. Those pages still reach you through the fallback, but with default timing rather than the rules you would have chosen.",
+      "1 severity or rule type has no working notification rule on your account. Those pages still reach you through the fallback, but with default timing rather than the rules you would have chosen.",
     );
   });
 

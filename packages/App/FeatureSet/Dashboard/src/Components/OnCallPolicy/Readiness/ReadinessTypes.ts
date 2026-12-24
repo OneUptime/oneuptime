@@ -321,6 +321,11 @@ const parseCoverageCell: (json: JSONObject) => ReadinessCoverageCellWire = (
 ): ReadinessCoverageCellWire => {
   const severityId: string = readIdString(json["severityId"]);
   const severityName: string = readString(json["severityName"]);
+  const channelsOff: Array<string> = readArray(json["channelsOff"])
+    .map((channel: JSONValue): string => {
+      return readString(channel);
+    })
+    .filter(Boolean);
 
   return {
     /*
@@ -334,6 +339,9 @@ const parseCoverageCell: (json: JSONObject) => ReadinessCoverageCellWire = (
     severityName: severityName || undefined,
     hasRule: Boolean(json["hasRule"]),
     isOptOut: Boolean(json["isOptOut"]),
+    // Rules of theirs, none of which can page them now (#18293).
+    ...(json["hasUnusableRule"] === true ? { hasUnusableRule: true } : {}),
+    ...(channelsOff.length > 0 ? { channelsOff: channelsOff } : {}),
   };
 };
 
@@ -1170,9 +1178,9 @@ export const getSelfAddressedConsequence: (
   if (!delivery.isFallbackEnabled) {
     return translatePlural(
       {
-        one: "{{count}} severity or rule type has no notification rule on your account, and this project has on-call notification fallback switched off. That page is dropped rather than arriving on another channel.",
+        one: "{{count}} severity or rule type has no working notification rule on your account, and this project has on-call notification fallback switched off. That page is dropped rather than arriving on another channel.",
         other:
-          "{{count}} severities and rule types have no notification rule on your account, and this project has on-call notification fallback switched off. Those pages are dropped rather than arriving on another channel.",
+          "{{count}} severities and rule types have no working notification rule on your account, and this project has on-call notification fallback switched off. Those pages are dropped rather than arriving on another channel.",
       },
       gapCount,
     );
@@ -1181,9 +1189,9 @@ export const getSelfAddressedConsequence: (
   if (!canFallbackDeliver(user, delivery)) {
     return translatePlural(
       {
-        one: "{{count}} severity or rule type has no notification rule on your account, and you have no verified notification method for the fallback to use, so that page is dropped.",
+        one: "{{count}} severity or rule type has no working notification rule on your account, and you have no verified notification method for the fallback to use, so that page is dropped.",
         other:
-          "{{count}} severities and rule types have no notification rule on your account, and you have no verified notification method for the fallback to use, so those pages are dropped.",
+          "{{count}} severities and rule types have no working notification rule on your account, and you have no verified notification method for the fallback to use, so those pages are dropped.",
       },
       gapCount,
     );
@@ -1191,9 +1199,9 @@ export const getSelfAddressedConsequence: (
 
   return translatePlural(
     {
-      one: "{{count}} severity or rule type has no notification rule on your account. Those pages still reach you through the fallback, but with default timing rather than the rules you would have chosen.",
+      one: "{{count}} severity or rule type has no working notification rule on your account. Those pages still reach you through the fallback, but with default timing rather than the rules you would have chosen.",
       other:
-        "{{count}} severities and rule types have no notification rule on your account. Those pages still reach you through the fallback, but with default timing rather than the rules you would have chosen.",
+        "{{count}} severities and rule types have no working notification rule on your account. Those pages still reach you through the fallback, but with default timing rather than the rules you would have chosen.",
     },
     gapCount,
   );

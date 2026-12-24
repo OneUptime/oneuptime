@@ -21,7 +21,7 @@ flowchart TB
     usable -->|"Ja"| delivered{"Levererades deras<br/>senaste larm?"}
     delivered -->|"Inte på någon metod"| unreachable
     delivered -->|"Inte på en metod"| setup
-    delivered -->|"Ja"| rules{"En regel för varje<br/>allvarlighetsgrad?"}
+    delivered -->|"Ja"| rules{"En fungerande regel för<br/>varje allvarlighetsgrad?"}
     rules -->|"Nej"| setup["Behöver konfigureras"]
     rules -->|"Ja"| ready["Klar"]
 ```
@@ -30,11 +30,11 @@ En mottagare är vem som helst som en jourpolicy kan larma: en person som nämns
 
 | Status | Vad den betyder |
 | --- | --- |
-| **Klar** | Personen har en verifierad metod på en kanal som projektet har slagit på, och en regel för varje allvarlighetsgrad, på varje flik i sina jourregler. |
-| **Behöver konfigureras** | Personen kan nås, men vissa allvarlighetsgrader saknar regel, eller de senaste larmen som skickades till en av personens metoder levererades inte. Raden räknar luckorna, eller säger **Inte levererat**. |
+| **Klar** | Personen har en verifierad metod på en kanal som projektet har slagit på, och en fungerande regel för varje allvarlighetsgrad, på varje flik i sina jourregler. |
+| **Behöver konfigureras** | Personen kan nås, men vissa allvarlighetsgrader saknar en regel som fungerar, eller de senaste larmen som skickades till en av personens metoder levererades inte. Raden räknar luckorna, eller säger **Inte levererat**. |
 | **Onåbar** | Inget når personen: ingen verifierad metod, varje verifierad metod finns på en kanal som projektet har stängt av eller dess senaste larm levererades inte, eller personen är inte medlem i projektet. |
 
-En lucka är en allvarlighetsgrad utan regel, på fliken för incidenter, incidentepisoder, larm eller larmepisoder. En regel som avsiktligt stänger av en allvarlighetsgrad är ingen lucka. En utlarmning som träffar en lucka når ändå personen på hens verifierade metoder, om inte projektet har stängt av den reservlösningen: se [När ingen regel matchar](/docs/notifications/index#när-ingen-regel-matchar).
+En lucka är en allvarlighetsgrad utan regel, på fliken för incidenter, incidentepisoder, larm eller larmepisoder. En allvarlighetsgrad är också en lucka så länge ingen av dess regler kan larma personen: varje regel går via en kanal som är avstängd, eller till en enhet som inte längre tar emot aviseringar. **Täckning** på personens rad nämner då kanalen och säger vem som kan slå på den. En sådan regel bredvid en som fungerar är ingen lucka. En regel som avsiktligt stänger av en allvarlighetsgrad är ingen lucka. En utlarmning som träffar en lucka når ändå personen på hens verifierade metoder, om inte projektet har stängt av den reservlösningen: se [När ingen regel matchar](/docs/notifications/index#när-ingen-regel-matchar).
 
 Beredskap tittar också på vad som hände med de senaste larmen som skickades till varje nummer för SMS och WhatsApp. När de 3 senaste under de senaste 30 dagarna alla misslyckades av en orsak som gäller numret, till exempel Twilio-fel 30003 (telefonen är avstängd eller utom räckhåll), 30005 (numret är okänt) eller 21610 (personen svarade STOP), räknas det numret inte längre som att det når personen. **Täckning** på personens rad markerar det **Inte levererat** och säger varför, med felkoden. Larm skickas fortfarande till det, och nästa som levereras gör att det räknas igen. Ett fel som inte gäller numret, till exempel ett som gäller ditt Twilio-konto, räknas inte. Samtal och push-aviseringar bedöms inte på det här sättet.
 

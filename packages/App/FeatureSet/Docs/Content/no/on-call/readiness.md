@@ -21,7 +21,7 @@ flowchart TB
     usable -->|"Ja"| delivered{"Ble de siste<br/>tilkallingene levert?"}
     delivered -->|"Ikke på noen metode"| unreachable
     delivered -->|"Ikke på én metode"| setup
-    delivered -->|"Ja"| rules{"En regel for hver<br/>alvorlighetsgrad?"}
+    delivered -->|"Ja"| rules{"En regel som virker for<br/>hver alvorlighetsgrad?"}
     rules -->|"Nei"| setup["Needs setup"]
     rules -->|"Ja"| ready["Klar"]
 ```
@@ -30,11 +30,11 @@ En mottaker er alle en vaktpolicy kan tilkalle: en person som er nevnt i en eska
 
 | Status | Hva den betyr |
 | --- | --- |
-| **Klar** | Personen har en verifisert metode på en kanal prosjektet har slått på, og en regel for hver alvorlighetsgrad, på hver fane i vaktreglene sine. |
-| **Må settes opp** | Personen kan nås, men noen alvorlighetsgrader har ingen regel, eller de siste tilkallingene som ble sendt til en av metodene, ble ikke levert. Raden teller hullene, eller sier **Ikke levert**. |
+| **Klar** | Personen har en verifisert metode på en kanal prosjektet har slått på, og en regel som virker for hver alvorlighetsgrad, på hver fane i vaktreglene sine. |
+| **Må settes opp** | Personen kan nås, men noen alvorlighetsgrader har ingen regel som virker, eller de siste tilkallingene som ble sendt til en av metodene, ble ikke levert. Raden teller hullene, eller sier **Ikke levert**. |
 | **Utilgjengelig** | Ingenting når personen: ingen verifisert metode, hver verifisert metode er på en kanal prosjektet har slått av eller de siste tilkallingene til den ble ikke levert, eller personen er ikke medlem av prosjektet. |
 
-Et hull er en alvorlighetsgrad uten regel, på fanen for hendelser, hendelsesepisoder, varsler eller varselepisoder. En regel som slår av en alvorlighetsgrad med vilje, er ikke et hull. En tilkalling som treffer et hull, når likevel personen på de verifiserte metodene, med mindre prosjektet har slått av den reserveløsningen: se [Når ingen regel passer](/docs/notifications/index#når-ingen-regel-passer).
+Et hull er en alvorlighetsgrad uten regel, på fanen for hendelser, hendelsesepisoder, varsler eller varselepisoder. En alvorlighetsgrad er også et hull så lenge ingen av reglene for den kan tilkalle personen: hver av dem går gjennom en kanal som er slått av, eller til en enhet som ikke lenger mottar varsler. **Dekning** på raden til personen nevner da kanalen og sier hvem som kan slå den på. En slik regel ved siden av en som virker, er ikke et hull. En regel som slår av en alvorlighetsgrad med vilje, er ikke et hull. En tilkalling som treffer et hull, når likevel personen på de verifiserte metodene, med mindre prosjektet har slått av den reserveløsningen: se [Når ingen regel passer](/docs/notifications/index#når-ingen-regel-passer).
 
 Beredskap ser også på hva som ble av de siste tilkallingene som ble sendt til hvert SMS- og WhatsApp-nummer. Når de 3 siste i løpet av de siste 30 dagene alle mislyktes av en årsak som ligger hos nummeret, for eksempel Twilio-feil 30003 (telefonen er av eller utenfor dekning), 30005 (nummeret er ukjent) eller 21610 (personen svarte STOP), regnes ikke det nummeret lenger som en vei til personen. **Dekning** på raden merker det **Ikke levert** og sier hvorfor, med feilkoden. Tilkallinger sendes fortsatt til det, og den neste som blir levert, gjør at det teller igjen. En feil som ikke ligger hos nummeret, for eksempel en hos Twilio-kontoen din, teller ikke. Anrop og push-varslinger vurderes ikke på denne måten.
 

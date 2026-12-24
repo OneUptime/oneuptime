@@ -257,6 +257,37 @@ function smsOffOnly(name: string): OnCallTestPagePreviewPerson {
   });
 }
 
+// Rules that name only SMS, which is off, and no other method the fallback may use (#18293).
+function smsOffNothingLeft(name: string): OnCallTestPagePreviewPerson {
+  const person: OnCallTestPagePreviewPerson = smsOffOnly(name);
+
+  return {
+    ...person,
+    warningCodes: [
+      {
+        code: OnCallTestPageWarningCode.ChannelsOffNothingToFallBackTo,
+        channels: [OnCallPageChannel.SMS],
+        message: "SMS is off, and nothing else can be used.",
+      },
+      ...person.warningCodes!,
+    ],
+  };
+}
+
+// The same with a verified email: the fallback picks it.
+function smsOffFallingBack(name: string): OnCallTestPagePreviewPerson {
+  return person(name, {
+    methods: [method(OnCallPageChannel.Email, { isFallback: true })],
+    warningCodes: [
+      {
+        code: OnCallTestPageWarningCode.ChannelsOffFallsBack,
+        channels: [OnCallPageChannel.SMS],
+        message: "SMS is off, so their email is used.",
+      },
+    ],
+  });
+}
+
 // No rule: the fallback picks the email they verified on joining (#7262).
 function fallingBackToEmail(name: string): OnCallTestPagePreviewPerson {
   return person(name, {
@@ -493,6 +524,14 @@ describe("why Send is off, and the one next step", () => {
       OnCallTestPageFix.OnCallRules,
     );
     expect(getNobodyReachedFix(undefined)).toBe(OnCallTestPageFix.OnCallRules);
+  });
+
+  test("somebody whose rules go through a channel that is off is reached by the fallback, or needs another method (#18293)", () => {
+    expect(isPersonReachedByTest(smsOffFallingBack("Ana"))).toBe(true);
+    expect(isPersonReachedByTest(smsOffNothingLeft("You"))).toBe(false);
+    expect(getNobodyReachedFix(smsOffNothingLeft("You"))).toBe(
+      OnCallTestPageFix.NotificationMethods,
+    );
   });
 
   test("each target's reason - and none while the test reaches somebody, or before its preview is read", () => {

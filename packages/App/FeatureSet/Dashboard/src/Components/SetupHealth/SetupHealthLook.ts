@@ -157,12 +157,13 @@ export const CHECK_ICONS: Readonly<Record<SetupHealthCheck, IconProp>> = {
   [SetupHealthCheck.DockerHostNotWatched]: IconProp.SquareStack,
 };
 
-// What the server cannot send: an email, an SMS, a call.
+// What the server cannot send: an email, an SMS, a call, a push notification.
 const SERVER_CHANNEL_ICONS: Readonly<Record<WhoIsToldServerChannel, IconProp>> =
   {
     [WhoIsToldServerChannel.Email]: IconProp.Email,
     [WhoIsToldServerChannel.SMS]: IconProp.SMS,
     [WhoIsToldServerChannel.Call]: IconProp.Phone,
+    [WhoIsToldServerChannel.Push]: IconProp.Bell,
   };
 
 // A chat workspace by its own logo, as the side menus draw it.

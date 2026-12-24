@@ -206,7 +206,7 @@ Ricostruisce la catena come fa un vero incidente o avviso: con le regole del pro
 | Qualcuno che una policy avvisa non è raggiungibile: si è disiscritto, non ha metodi verificati, riceve notifiche solo dove le sue ultime notifiche non sono state consegnate, o non ha regole per la gravità in un progetto senza ripiego. | **Apri prontezza** |
 | SMS, chiamate, WhatsApp o Telegram sono disattivati nel progetto. | **Apri canali di notifica** |
 | Il progetto non ha più credito per SMS e chiamate (OneUptime Cloud). | **Apri fatturazione** |
-| Il server non può ancora inviare email o SMS, né fare chiamate. | **Apri il Pannello amministratore**, per gli amministratori del server |
+| Il server non può ancora inviare email o SMS, né fare chiamate, oppure le notifiche push vi sono disattivate. | **Apri il Pannello amministratore**, per gli amministratori del server |
 
 Un avviso che una regola di incidente degli avvisi trasforma in un incidente che avvisa qualcuno non è un'interruzione: vengono controllate le policy dell'incidente. Né lo è un incidente o un avviso per cui avvisa solo l'episodio aperto dalla sua regola di raggruppamento: vengono controllate le policy dell'episodio.
 

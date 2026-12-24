@@ -223,15 +223,21 @@ impl Project {
         Ok(())
     }
 
-    /// Rules of `user` for every kind of page the severity brings.
+    /// Rules of `user` by an address of theirs for every kind of page the severity brings.
     async fn covered(&self, user: Uuid, email: Uuid) -> TestResult {
+        self.covered_by(user, "userEmailId", email).await
+    }
+
+    /// Rules of `user` for every kind of page the severity brings, by the method that `column`
+    /// names.
+    async fn covered_by(&self, user: Uuid, column: &str, method: Uuid) -> TestResult {
         for rule_type in [
             "When incident on-call policy is executed",
             "When incident episode on-call policy is executed",
         ] {
             let rule = json!({
                 "userId": user, "ruleType": rule_type, "incidentSeverityId": self.severity,
-                "userEmailId": email, "notifyAfterMinutes": 0,
+                column: method, "notifyAfterMinutes": 0,
             });
             self.row("UserNotificationRule", rule).await?;
         }
@@ -527,6 +533,136 @@ async fn owners_are_told_who_on_call_cannot_be_paged_and_why() -> TestResult {
     Ok(())
 }
 
+/// A rule covers a severity only while its method can be used: one by a channel that the project
+/// has off, or to a phone that receives no more, does not. What says so names the channel and who
+/// can turn it on. Beside a rule that works it changes nothing.
+#[tokio::test]
+async fn a_rule_covers_a_severity_only_while_its_method_can_be_used() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(&pool).await?;
+    let owners = project
+        .row("Team", json!({ "name": "Owners", "slug": "owners" }))
+        .await?;
+    let owns = json!({ "teamId": owners, "permission": "ProjectOwner", "scope": "All" });
+    project.row("TeamPermission", owns).await?;
+    let olga = project.account("Olga").await?;
+    let owner = json!({ "teamId": owners, "userId": olga, "hasAcceptedInvitation": true });
+    project.row("TeamMember", owner).await?;
+
+    // Ada's rules go to a number, while the project has SMS off, and Bo's to a phone that
+    // receives no more. Cy has both and an address. Each verified an address.
+    let ada = project.person("Ada", true).await?;
+    let bo = project.person("Bo", true).await?;
+    let cy = project.person("Cy", true).await?;
+    for user in [ada, bo, cy] {
+        let address = project.email(user, &format!("{user}@pager.test")).await?;
+        if user != bo {
+            let number = json!({
+                "userId": user, "phone": "+14155554821", "isVerified": true, "verificationCode": "0",
+            });
+            let number = project.row("UserSMS", number).await?;
+            project.covered_by(user, "userSmsId", number).await?;
+        }
+        if user != ada {
+            let phone = json!({
+                "userId": user, "deviceToken": format!("phone-{user}"), "deviceType": "iOS",
+                "deviceName": "Phone", "isVerified": false,
+            });
+            let phone = project.row("UserPush", phone).await?;
+            project.covered_by(user, "userPushId", phone).await?;
+        }
+        if user == cy {
+            project.covered(user, address).await?;
+        }
+        project.on_call(user).await?;
+    }
+
+    let store = PgOnCallStore::new(pool.clone(), String::new(), None);
+    let project_id = project.id.to_string();
+    let readiness = summary(&store, &project_id, None, Utc::now()).await?;
+    let who = "a Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels";
+    let sms_is_off = format!("This project has SMS switched off - {who}");
+    let of_ada = [
+        sms_is_off.as_str(),
+        "Every rule for Critical incidents goes to SMS, which is switched off - pages fall back to Email",
+        "Every rule for Critical incident episodes goes to SMS, which is switched off - pages fall back to Email",
+    ];
+    let of_bo = [
+        "Every rule for Critical incidents goes to a push device that no longer receives notifications - pages fall back to Email",
+        "Every rule for Critical incident episodes goes to a push device that no longer receives notifications - pages fall back to Email",
+        "A push device no longer receives notifications - register it again from the mobile app or browser it belongs to",
+    ];
+    let said: Vec<(&str, Status, Vec<&str>)> = readiness
+        .people
+        .iter()
+        .map(|person| {
+            let reasons = person.reasons.iter().map(String::as_str).collect();
+            (person.user_name.as_str(), person.status, reasons)
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("Ada", Status::PartiallyReady, of_ada.to_vec()),
+            ("Bo", Status::PartiallyReady, of_bo.to_vec()),
+            ("Cy", Status::Ready, Vec::new()),
+        ]
+    );
+    let cells: Vec<Value> = readiness
+        .people
+        .iter()
+        .filter_map(|person| person.coverage.first())
+        .map(|cell| json!(cell))
+        .collect();
+    let cell = |more: Value| {
+        let mut cell = json!({
+            "ruleType": "When incident on-call policy is executed",
+            "severityId": project.severity, "severityName": "Critical",
+            "hasRule": false, "isOptOut": false,
+        });
+        if let (Some(cell), Value::Object(more)) = (cell.as_object_mut(), more) {
+            cell.extend(more);
+        }
+        cell
+    };
+    assert_eq!(
+        cells,
+        [
+            cell(json!({ "hasUnusableRule": true, "channelsOff": ["SMS"] })),
+            cell(json!({ "hasUnusableRule": true })),
+            cell(json!({ "hasRule": true })),
+        ]
+    );
+
+    // The owner's weekly email says the same of them.
+    email_server(&pool).await?;
+    let mailbox = Mailbox::default();
+    run_digest(&deps(&pool, &mailbox)).await?;
+    let sent = std::mem::take(&mut *mailbox.0.lock());
+    let [email] = sent.as_slice() else {
+        return Err(format!("one email, to the owner: {sent:?}").into());
+    };
+    let html = email.html.replace("&gt;", ">");
+    for part in [
+        "<b>Reachable, but with gaps (2)</b>",
+        "These people have no notification rule that works for some of what could page them.",
+        of_ada[0],
+        of_ada[1],
+        of_bo[0],
+    ] {
+        assert!(html.contains(part), "{part} is not in {html}");
+    }
+    assert!(!html.contains("cy@acme.test"), "{html}");
+
+    // With SMS on, Ada's rules reach her.
+    sqlx::query(r#"UPDATE "Project" SET "enableSmsNotifications" = true"#)
+        .execute(&pool)
+        .await?;
+    let ada = of_member(&store, &project_id, &ada.to_string(), Utc::now()).await?;
+    assert_eq!(ada.map(|ada| ada.status), Some(Status::Ready));
+    Ok(())
+}
+
 /// Somebody on call whose only way to be reached is a custom channel: reachable while the license
 /// includes custom channels, and otherwise not - on the Readiness page and in the weekly digest,
 /// as no page reaches the channel then (Node's `OnCallReadinessService.loadCustomChannels`,
@@ -802,7 +938,7 @@ async fn a_setup_reminder_says_what_is_missing_and_goes_only_to_those_who_miss_s
             "gus@acme.test",
             "Finish your on-call notification setup in Acme",
             [
-                "You are a member of Acme and can be added to an on-call rotation at any time. Some pages would have no notification rule of yours to follow.",
+                "You are a member of Acme and can be added to an on-call rotation at any time. Some pages would have no notification rule of yours that works.",
                 "<li>No rules for Critical incidents - pages fall back to Email</li>",
                 &format!("<a href=\"{settings}/on-call-rules\""),
             ],

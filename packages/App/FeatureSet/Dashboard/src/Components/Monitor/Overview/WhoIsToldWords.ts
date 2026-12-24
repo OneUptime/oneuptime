@@ -319,7 +319,7 @@ export const BREAK_SENTENCES: Readonly<{
       "{{name}} has no verified notification method.",
     ),
     [WhoIsToldPersonProblem.ChannelsOff]: translationKey(
-      "{{name}} is reached only by channels that are off in this project.",
+      "{{name}} is reached only by channels that are switched off.",
     ),
     // As On-Call Readiness counts such a number or address: reaching nobody (#13085, #13086).
     [WhoIsToldPersonProblem.PagesNotDelivered]: translationKey(
@@ -342,16 +342,20 @@ export const BREAK_SENTENCES: Readonly<{
     [WhoIsToldServerChannel.Call]: translationKey(
       "This server can't make phone calls yet, so call pages are not sent.",
     ),
+    [WhoIsToldServerChannel.Push]: translationKey(
+      "Push notifications are turned off on this server, so push pages are not sent.",
+    ),
   },
 };
 
 /*
- * Said after the channels of somebody no rule of theirs covers the severity
- * for: those channels are what the project's fallback picks of their
- * methods, not every one they verified (#7528).
+ * Said after the channels of somebody no rule of theirs can page for the
+ * severity: those channels are what the project's fallback picks of their
+ * methods, not every one they verified (#7528). They have no rule for it, or
+ * each goes through a channel that is switched off (#18293).
  */
 export const FALLBACK_CHANNELS_NOTE: string = translationKey(
-  "Picked by the fallback: no on-call rule of theirs covers this severity",
+  "Picked by the fallback: no on-call rule of theirs can page them for this severity",
 );
 
 /*

@@ -206,7 +206,7 @@ Il établit la chaîne comme le fait un vrai incident ou une vraie alerte : avec
 | Une personne qu'une politique alerte est injoignable : elle s'est désinscrite, n'a aucune méthode vérifiée, n'est alertée que là où ses dernières alertes n'ont pas été livrées, ou n'a aucune règle pour la gravité dans un projet sans solution de repli. | **Ouvrir la disponibilité** |
 | Les SMS, les appels, WhatsApp ou Telegram sont désactivés dans le projet. | **Ouvrir les canaux de notification** |
 | Le projet n'a plus de solde pour les SMS et les appels (OneUptime Cloud). | **Ouvrir la facturation** |
-| Le serveur ne peut pas encore envoyer d'e-mails ni de SMS, ni passer d'appels. | **Ouvrir le tableau de bord admin**, pour les administrateurs du serveur |
+| Le serveur ne peut pas encore envoyer d'e-mails ni de SMS, ni passer d'appels, ou les notifications push y sont désactivées. | **Ouvrir le tableau de bord admin**, pour les administrateurs du serveur |
 
 Une alerte qu'une règle d'incident des alertes transforme en un incident qui alerte quelqu'un n'est pas une rupture : ce sont les politiques de l'incident qui sont vérifiées. Il en va de même d'un incident ou d'une alerte pour lequel seul l'épisode qu'ouvre sa règle de regroupement alerte quelqu'un : ce sont les politiques de l'épisode qui sont vérifiées.
 

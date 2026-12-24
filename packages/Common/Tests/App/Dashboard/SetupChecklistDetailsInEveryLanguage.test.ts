@@ -198,6 +198,37 @@ function noSeverities(): SetupChecklistInput {
   };
 }
 
+// Severities whose rules cannot page: through a channel that is off, and by a device that no longer receives (#18293).
+function rulesThatCannotPage(): SetupChecklistInput {
+  return {
+    ...everyDetail({ unverified: 1, emptyFields: 1 }),
+    readiness: readiness({
+      methods: [method("Email", true)],
+      coverage: [
+        {
+          ...cell(
+            NotificationRuleType.ON_CALL_EXECUTED_INCIDENT,
+            "Critical Incident",
+            false,
+            1,
+          ),
+          hasUnusableRule: true,
+          channelsOff: ["SMS", "Call"],
+        },
+        {
+          ...cell(
+            NotificationRuleType.ON_CALL_EXECUTED_ALERT,
+            "High",
+            false,
+            2,
+          ),
+          hasUnusableRule: true,
+        },
+      ],
+    }),
+  };
+}
+
 function stepsOf(checklist: SetupChecklist): Array<SetupStep> {
   return checklist.sections.flatMap(
     (section: SetupSection): Array<SetupStep> => {
@@ -228,6 +259,7 @@ const STEPS_WITH_DETAILS: Array<SetupStep> = [
   ),
   ...stepsOf(buildSetupChecklist(nothingAdded())),
   ...stepsOf(buildSetupChecklist(noSeverities())),
+  ...stepsOf(buildSetupChecklist(rulesThatCannotPage())),
 ].filter((step: SetupStep): boolean => {
   return step.detail.length > 0;
 });
@@ -251,6 +283,8 @@ const ENGLISH_PHRASES: ReadonlyArray<string> = [
   "severities yet",
   "has no rule",
   "have no rule",
+  "no rule works",
+  "Switched off",
   "is not linked yet",
   "is still empty",
   "are still empty",
@@ -269,6 +303,8 @@ describe("each step's detail is a sentence of the locales", () => {
       SetupStepDetailCopy.unnamedSeveritiesWithoutRule,
       SetupStepDetailCopy.severitiesWithoutRule,
       SetupStepDetailCopy.moreSeveritiesWithoutRule,
+      SetupStepDetailCopy.severitiesWithoutWorkingRule,
+      SetupStepDetailCopy.severitiesWithChannelsOff,
       SetupStepDetailCopy.undeliverableChannels,
       SetupStepDetailCopy.emptyFields,
     ]) {

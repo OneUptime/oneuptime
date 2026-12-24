@@ -53,6 +53,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime};
 #[cfg(test)]
 use delivery::paged_record;
 use delivery::NotificationToSend;
+use loading::PagingSwitches;
 use ou_cache::CacheBackend;
 use ou_config::escape::escape_html;
 use ou_config::EnvSource;
@@ -89,7 +90,7 @@ use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
 use waiting::FeedOfSendResults;
-use without_rule::Fallback;
+use without_rule::{Fallback, NoRuleSends};
 
 /// The kinds of rule that are for a page, whether its severity is an incident's or an alert's,
 /// and the severity.
@@ -191,12 +192,12 @@ enum PagePlan<'a> {
         due: Vec<DueRule<'a>>,
         has_rules_left: bool,
     },
-    /// None of their rules is for it: it goes to the methods they verified.
-    Fallback(DueRule<'a>),
-    /// None of their rules is for it, and the project does not fall back on people's methods.
-    FallbackOff,
-    /// None of their rules is for it, and they verified no method.
-    NoMethod,
+    /// None of their rules can send it: it goes to the methods they verified.
+    Fallback(NoRuleSends, DueRule<'a>),
+    /// None of their rules can send it, and the project does not fall back on people's methods.
+    FallbackOff(NoRuleSends),
+    /// None of their rules can send it, and they verified no method that can.
+    NoMethod(NoRuleSends),
     /// They chose not to be paged for records like this one.
     OptedOut,
 }
@@ -557,7 +558,7 @@ impl LiveNotificationDispatcher {
         (rule_types, is_incident_sev, severity_id): &RuleScope,
         available_methods: &'a [DispatchTargetMethod],
         eval_policy: UserRuleEvaluationPolicy,
-        disable_fallback: bool,
+        switches: &PagingSwitches,
     ) -> Result<PagePlan<'a>, sqlx::Error> {
         let method_lookup: HashMap<(DispatchChannel, Uuid), &DispatchTargetMethod> =
             available_methods
@@ -589,7 +590,8 @@ impl LiveNotificationDispatcher {
         .fetch_all(&self.pool)
         .await?;
 
-        let mut matched_any_live_rule = false;
+        let mut can_any_rule_send = false;
+        let mut channels_off: Vec<&'static str> = Vec::new();
         let mut has_opted_out = false;
         let mut has_delayed_or_repeating_rules = false;
         let mut due: Vec<DueRule<'a>> = Vec::new();
@@ -668,7 +670,13 @@ impl LiveNotificationDispatcher {
                 // or other live rules can still reach the responder (#14414 Finding 8).
                 continue;
             }
-            matched_any_live_rule = true;
+            // Beside a rule that can send the page, one whose channels are off runs too: the log
+            // says why nothing went out by it.
+            if live_methods.iter().all(|m| switches.is_off(m.channel)) {
+                channels_off.extend(live_methods.iter().map(|m| m.channel.name()));
+            } else {
+                can_any_rule_send = true;
+            }
             if repeat_every > 0 {
                 has_delayed_or_repeating_rules = true;
             }
@@ -690,31 +698,34 @@ impl LiveNotificationDispatcher {
         // Zero-rule fallback via Node's `choose_fallback_methods` (#14110).
         // Respects `Project.disableOnCallNotificationFallback` for both live and test pages
         // (`UserOnCallLogService.handleNoMatchingNotificationRule`). A rule of theirs counts for
-        // more than an opt-out beside it.
-        if !matched_any_live_rule {
-            if has_opted_out {
+        // more than an opt-out beside it, also one that cannot send the page.
+        if !can_any_rule_send {
+            let why = if channels_off.is_empty() {
+                NoRuleSends::NoRule
+            } else {
+                let mut named = HashSet::new();
+                channels_off.retain(|channel| named.insert(*channel));
+                NoRuleSends::ChannelsOff(channels_off)
+            };
+            if has_opted_out && why == NoRuleSends::NoRule {
                 return Ok(PagePlan::OptedOut);
             }
-            if disable_fallback {
-                return Ok(PagePlan::FallbackOff);
+            if switches.is_fallback_off {
+                return Ok(PagePlan::FallbackOff(why));
             }
             let fallback_targets = self
-                .select_zero_rule_fallback(
-                    page.project_id,
-                    page.user_id,
-                    available_methods,
-                    eval_policy,
-                )
+                .select_zero_rule_fallback(page, available_methods, eval_policy, switches)
                 .await?;
             if fallback_targets.is_empty() {
-                return Ok(PagePlan::NoMethod);
+                return Ok(PagePlan::NoMethod(why));
             }
-            return Ok(PagePlan::Fallback(DueRule {
+            let fallback = DueRule {
                 claim: FALLBACK_CLAIM_KEY.to_string(),
                 rule_id: None,
                 push_level: None,
                 methods: fallback_targets,
-            }));
+            };
+            return Ok(PagePlan::Fallback(why, fallback));
         }
 
         Ok(PagePlan::Rules {
@@ -754,45 +765,32 @@ impl LiveNotificationDispatcher {
         message: &str,
     ) -> Result<DispatchPageOutcome, sqlx::Error> {
         let eval_policy = self.rule_evaluation_policy().await?;
-        let disable_fallback: bool = sqlx::query_scalar(
-            r#"SELECT "disableOnCallNotificationFallback"
-               FROM "Project"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(page.project_id)
-        .fetch_optional(&self.pool)
-        .await?
-        .unwrap_or(false);
+        let switches = self.paging_switches(page.project_id).await?;
         let available_methods = self
             .load_user_methods(page.project_id, page.user_id, eval_policy)
             .await?;
         let scope = self.resolve_rule_scope(page).await?;
         let plan = self
-            .plan_page_rule_deliveries(
-                page,
-                &scope,
-                &available_methods,
-                eval_policy,
-                disable_fallback,
-            )
+            .plan_page_rule_deliveries(page, &scope, &available_methods, eval_policy, &switches)
             .await?;
         let (due, mut has_rules_left, fallback) = match plan {
             PagePlan::Rules {
                 due,
                 has_rules_left,
             } => (due, has_rules_left, None),
-            PagePlan::Fallback(rule) => {
+            PagePlan::Fallback(why, rule) => {
                 let mut channels: Vec<_> = rule.methods.iter().map(|m| m.channel.name()).collect();
                 channels.dedup();
-                (vec![rule], false, Some(Fallback::To(channels)))
+                (vec![rule], false, Some((why, Fallback::To(channels))))
             }
-            PagePlan::FallbackOff => {
-                self.note_fallback(page, &scope, Fallback::SwitchedOff)
+            PagePlan::FallbackOff(why) => {
+                self.note_fallback(page, &scope, why, Fallback::SwitchedOff)
                     .await?;
                 return Ok(DispatchPageOutcome::NotSent);
             }
-            PagePlan::NoMethod => {
-                self.note_fallback(page, &scope, Fallback::NoMethod).await?;
+            PagePlan::NoMethod(why) => {
+                self.note_fallback(page, &scope, why, Fallback::NoMethod)
+                    .await?;
                 return Ok(DispatchPageOutcome::NotSent);
             }
             PagePlan::OptedOut => {
@@ -849,8 +847,8 @@ impl LiveNotificationDispatcher {
         }
         self.send_behind(to_send, notifications).await;
 
-        let noted = if let Some(fallback) = fallback {
-            self.note_fallback(page, &scope, fallback).await
+        let noted = if let Some((why, fallback)) = fallback {
+            self.note_fallback(page, &scope, why, fallback).await
         } else {
             let (status, message) = if has_rules_left {
                 (

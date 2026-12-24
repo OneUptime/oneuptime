@@ -314,10 +314,22 @@ const COVERAGE_CELL_TITLES: Record<CoverageCellState, string> = {
   Unknown: translationKey("Not reported"),
 };
 
-const getCoverageCellVisual: (state: CoverageCellState) => ReactElement = (
-  state: CoverageCellState,
+// A gap with rules, none of which can page the person now (#18293).
+const UNUSABLE_RULE_TITLE: string = translationKey(
+  "No rule that works - pages here fall back to a verified method",
+);
+
+const getCoverageCellVisual: (
+  cell: ReadinessCoverageCellWire | undefined,
+) => ReactElement = (
+  cell: ReadinessCoverageCellWire | undefined,
 ): ReactElement => {
-  const title: string = translateTemplate(COVERAGE_CELL_TITLES[state]);
+  const state: CoverageCellState = getCoverageCellState(cell);
+  const title: string = translateTemplate(
+    state === "Gap" && cell?.hasUnusableRule
+      ? UNUSABLE_RULE_TITLE
+      : COVERAGE_CELL_TITLES[state],
+  );
 
   if (state === "Covered") {
     return (
@@ -464,18 +476,17 @@ const CoverageSectionView: FunctionComponent<CoverageSectionViewProps> = (
                   </td>
                   {section.ruleTypes.map(
                     (ruleType: NotificationRuleType): ReactElement => {
-                      const state: CoverageCellState = getCoverageCellState(
+                      const cell: ReadinessCoverageCellWire | undefined =
                         section.cellsByKey[
                           getCoverageCellKey(ruleType, severity.severityId)
-                        ],
-                      );
+                        ];
 
                       return (
                         <td
                           key={`cell-${section.kind}-${severity.severityId}-${ruleType}`}
                           className="border-t border-gray-200 px-3 py-2 text-center"
                         >
-                          {getCoverageCellVisual(state)}
+                          {getCoverageCellVisual(cell)}
                         </td>
                       );
                     },
@@ -536,11 +547,10 @@ const CoverageSectionView: FunctionComponent<CoverageSectionViewProps> = (
                 <ul className="pb-3">
                   {section.ruleTypes.map(
                     (ruleType: NotificationRuleType): ReactElement => {
-                      const state: CoverageCellState = getCoverageCellState(
+                      const cell: ReadinessCoverageCellWire | undefined =
                         section.cellsByKey[
                           getCoverageCellKey(ruleType, severity.severityId)
-                        ],
-                      );
+                        ];
 
                       return (
                         <li
@@ -550,7 +560,7 @@ const CoverageSectionView: FunctionComponent<CoverageSectionViewProps> = (
                           <span className="text-sm text-gray-600">
                             {getRuleTypeLabel(ruleType)}
                           </span>
-                          {getCoverageCellVisual(state)}
+                          {getCoverageCellVisual(cell)}
                         </li>
                       );
                     },
@@ -614,7 +624,7 @@ const CoverageMatrix: FunctionComponent<CoverageMatrixProps> = (
                     key={`lifecycle-${cell.ruleType}`}
                     className="flex items-center gap-2"
                   >
-                    {getCoverageCellVisual(getCoverageCellState(cell))}
+                    {getCoverageCellVisual(cell)}
                     <span className="text-sm text-gray-600">
                       {getRuleTypeLabel(cell.ruleType)}
                     </span>
