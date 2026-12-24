@@ -10,6 +10,7 @@ use super::http::cloud_transport;
 use super::posture::{look, signed_in_account};
 use super::run::CloudRuntime;
 use super::runtime_of;
+use crate::health::HealthState;
 use crate::resource_ai::{await_identity, ResourceAiConfig};
 use ou_config::EnvSource;
 use ou_resource_policy::cloud_catalog::{is_cloud_account_id, CloudProvider};
@@ -62,6 +63,7 @@ pub(crate) fn set_up_for(env: &EnvSource) -> Option<String> {
 pub(crate) async fn await_account(
     config: &ResourceAiConfig,
     env: &EnvSource,
+    health: &HealthState,
     shutdown: &mut watch::Receiver<bool>,
 ) -> Option<String> {
     let kind = config.resource_type?;
@@ -73,7 +75,7 @@ pub(crate) async fn await_account(
         ask_account(provider, env, runtime).await
     };
     let unknown = format!("{variables} is not set, and the agent could not ask its cloud which {noun} it is in. Set it (or ONEUPTIME_AI_AGENT_RESOURCE_NAME) to the {noun} the agent serves.");
-    let (account, _) = await_identity(&unknown, shutdown, ask).await?;
+    let (account, _) = await_identity(&unknown, health, shutdown, ask).await?;
     tracing::info!("{variables} is not set; serving the {noun} \"{account}\", the one its cloud says it is in.");
     Some(account)
 }

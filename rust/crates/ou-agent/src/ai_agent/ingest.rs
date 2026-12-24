@@ -268,9 +268,12 @@ impl IngestClient {
 }
 
 /// `url` as the log may show it.
-fn without_login(url: &str) -> String {
-    let Ok(mut parsed) = Url::parse(url) else {
-        return url.to_string();
+pub(crate) fn without_login(url: &str) -> String {
+    let Some(mut parsed) = Url::parse(url).ok().filter(Url::has_host) else {
+        return url
+            .rsplit_once('@')
+            .map_or(url, |(_, rest)| rest)
+            .to_string();
     };
     let has_login = !parsed.username().is_empty() || parsed.password().is_some();
     if !has_login || parsed.set_username("").is_err() || parsed.set_password(None).is_err() {

@@ -508,7 +508,10 @@ async fn xcp_ng_posture_write_token_roles_task_polling_and_await_pool_id() -> Te
         tokio::time::sleep(Duration::from_millis(30)).await;
         let _ = tx_clone.send(true);
     });
-    assert_eq!(await_pool_id(&cfg, &env_unreach, &mut rx).await, None);
+    let health = HealthState::new("test");
+    let pool = await_pool_id(&cfg, &env_unreach, &health, &mut rx).await;
+    assert_eq!(pool, None);
+    assert_eq!(health.snapshot().phase, "misconfigured");
 
     // 2. `probe_posture_with`: pool master version + write token roles (same-as-read, admin, read-only, 401, redirect invalid, missing user id, acl-privileges 404)
     let tmp = tempfile::tempdir()?;

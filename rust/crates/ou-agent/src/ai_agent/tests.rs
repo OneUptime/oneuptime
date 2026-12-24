@@ -191,6 +191,65 @@ fn count(text: &str, level: &str, words: &str) -> usize {
         .count()
 }
 
+/// What `/status` says of an agent: whether it is registered, when OneUptime last took it, and
+/// what went wrong last.
+#[tokio::test(start_paused = true)]
+async fn the_status_says_how_oneuptime_takes_the_agent() -> TestResult {
+    // After two minutes OneUptime no longer knows the agent, and does not take it back.
+    let registrations = Mutex::new(0);
+    let one_uptime = InMemory::with_job(json!({ "jobId": "job-1" }), move |seen| {
+        let refused = |why: &str| (Duration::ZERO, answered(401, &json!({ "message": why })));
+        if seen.path != "/register" {
+            return if seen.at < 2 * MINUTE {
+                usual(seen)
+            } else {
+                refused("This agent was reset.")
+            };
+        }
+        let mut registrations = registrations.lock();
+        *registrations += 1;
+        if *registrations > 1 {
+            return refused("This key was revoked.");
+        }
+        let identity = json!({
+            "agentId": "agent-1",
+            "agentKey": "key-1",
+            "resourceId": "resource-1",
+            "resourceName": "Docker 1",
+        });
+        (Duration::ZERO, answered(200, &identity))
+    });
+    let agent = start(one_uptime, usual_pace(), Duration::ZERO);
+    let status = || {
+        let now = agent.health.snapshot();
+        (now.phase, now.ai_agent.unwrap_or_default())
+    };
+    sleep(secs(100)).await;
+    let (phase, connected) = status();
+    assert_eq!(phase, "connected");
+    assert!(connected.registered);
+    assert_eq!(connected.resource_id.as_deref(), Some("resource-1"));
+    assert_eq!(connected.resource_name.as_deref(), Some("Docker 1"));
+    assert_eq!(connected.agent_version.as_deref(), Some("18.8.0"));
+    assert!(connected.last_registered_at.is_some());
+    assert!(connected.last_heartbeat_at.is_some());
+    assert!(connected.last_job_at.is_some());
+    assert_eq!(
+        (connected.last_error, connected.last_error_at),
+        (None, None)
+    );
+
+    sleep(5 * MINUTE).await;
+    let (phase, refused) = status();
+    assert_eq!(phase, "registering");
+    assert!(!refused.registered);
+    assert_eq!(refused.last_heartbeat_at, connected.last_heartbeat_at);
+    let last_error = refused.last_error.unwrap_or_default();
+    assert!(last_error.contains("This key was revoked."), "{last_error}");
+    assert!(refused.last_error_at.is_some());
+    agent.stop().await
+}
+
 /// OneUptime holds the requests of an idle agent for a day, then restarts and turns each away
 /// at once for ten minutes.
 #[tokio::test(start_paused = true)]
@@ -448,8 +507,17 @@ async fn an_agent_that_is_held_back_registers_as_soon_as_it_may() -> TestResult 
     *agent.kind.looks_held_back.lock() = 3;
     sleep(secs(170)).await;
     assert!(one_uptime.seen().is_empty(), "{:?}", one_uptime.seen());
-    let said = agent.health.snapshot().last_export_error;
-    assert_eq!(said.as_deref(), Some("This node is a swarm worker."));
+    let last_error = || {
+        agent
+            .health
+            .snapshot()
+            .ai_agent
+            .and_then(|now| now.last_error)
+    };
+    assert_eq!(
+        last_error().as_deref(),
+        Some("This node is a swarm worker.")
+    );
     assert!(!agent.health.is_ready());
 
     sleep(secs(20)).await;
@@ -457,7 +525,7 @@ async fn an_agent_that_is_held_back_registers_as_soon_as_it_may() -> TestResult 
     assert_eq!(registered.len(), 1);
     assert!(is_about(registered[0], 3 * MINUTE), "{registered:?}");
     assert!(agent.health.is_ready());
-    assert_eq!(agent.health.snapshot().last_export_error, None);
+    assert_eq!(last_error(), None);
     agent.stop().await?;
     let text = logs.text()?;
     assert_eq!(count(&text, "INFO", "This node is a swarm worker."), 1);

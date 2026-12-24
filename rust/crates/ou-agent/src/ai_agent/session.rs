@@ -27,6 +27,8 @@ pub(crate) struct AgentIdentity {
     pub(crate) agent_key: String,
     /// The resource in OneUptime it is tied to, once OneUptime knows that one.
     pub(crate) resource_id: Option<String>,
+    /// What that one is called there.
+    pub(crate) resource_name: Option<String>,
 }
 
 impl std::fmt::Debug for AgentIdentity {
@@ -35,6 +37,7 @@ impl std::fmt::Debug for AgentIdentity {
             .field("agent_id", &self.agent_id)
             .field("agent_key", &"[REDACTED]")
             .field("resource_id", &self.resource_id)
+            .field("resource_name", &self.resource_name)
             .finish()
     }
 }
@@ -50,6 +53,7 @@ impl AgentIdentity {
             agent_id: text("agentId")?,
             agent_key: text("agentKey")?,
             resource_id: text("resourceId").or_else(|| text("clusterId")),
+            resource_name: text("resourceName").or_else(|| text("clusterName")),
         })
     }
 }
@@ -268,6 +272,9 @@ pub(super) async fn keep_registered(agent: Arc<AiAgent>, mut stop: watch::Receiv
         }
         agent.health.set_agent_id(None);
         agent.health.set_phase("registering");
+        agent
+            .health
+            .note_ai_agent(|status| status.registered = false);
         agent.kind.identity_changed(None);
         let mut attempts = Attempts::default();
         loop {
@@ -303,7 +310,8 @@ impl AiAgent {
             message,
         };
         attempts.note(&retry, "", Instant::now());
-        self.health.set_last_export_error(Some(retry.message));
+        self.note_report(&self.kind.heartbeat());
+        self.note_error(&retry.message);
         retry.after
     }
 
@@ -315,9 +323,10 @@ impl AiAgent {
                 let identity = self.session.adopt(identity);
                 self.kind.identity_changed(Some(&identity));
                 self.health.set_agent_id(Some(identity.agent_id.clone()));
-                self.health.set_phase("running");
+                self.health.set_phase("connected");
                 self.health.set_api_missing(false);
-                self.health.set_last_export_error(None);
+                self.health
+                    .note_ai_agent(|status| status.note_registered(&identity));
                 self.health.set_ready(true);
                 info!(agent_id = %identity.agent_id, "{}", self.words.connected);
                 return None;
@@ -335,7 +344,7 @@ impl AiAgent {
         attempts.note(&retry, &answer.message, now);
         self.health
             .set_api_missing(retry.cause == Cause::ApiMissing);
-        self.health.set_last_export_error(Some(retry.message));
+        self.note_error(&retry.message);
         Some(retry.after)
     }
 }
