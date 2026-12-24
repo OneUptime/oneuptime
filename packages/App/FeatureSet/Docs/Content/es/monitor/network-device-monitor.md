@@ -952,7 +952,7 @@ Después de añadir el paquete, elige las gravedades y las políticas de guardia
 
 ## Traps SNMP
 
-El sondeo detecta un problema en el siguiente sondeo; los traps lo detectan en segundos. Cada sonda ejecuta un receptor de traps SNMP que acepta traps e informs v1, v2c y v3 y los reenvía a OneUptime. Confirma cada inform, para que el dispositivo deje de reenviarlo.
+El sondeo detecta un problema en el siguiente sondeo; los traps lo detectan en segundos. Cada sonda ejecuta un receptor de traps SNMP que acepta traps e informs v1, v2c y v3 y los reenvía a OneUptime. Confirma cada inform que acepta, para que el dispositivo deje de reenviarlo.
 
 ```mermaid title="De un trap a un incidente"
 flowchart TB
@@ -977,6 +977,8 @@ El receptor está activado por defecto y escucha en UDP 162. Configúralo en la 
 | `PROBE_SNMP_TRAP_RECEIVER_PORT` | El puerto UDP en el que escucha el receptor. | `162` |
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Cuántos traps reenvía por minuto antes de descartar el resto. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | El ID de motor SNMPv3 de la sonda, en hexadecimal (de 5 a 32 octetos). Defínelo solo para conservar el ID de motor de un receptor al que esta sonda sustituye. | Derivado del ID de la sonda |
+
+El límite es para todos los dispositivos juntos. Cuando se agota, los traps de un dispositivo que ha enviado menos de una décima parte siguen pasando, hasta otros tantos entre todos esos dispositivos, así que un dispositivo ruidoso no silencia a los demás. La sonda descarta el resto y anota en su registro cuántos, y qué dirección envió más. No confirma un inform que descarta, así que el dispositivo lo envía de nuevo.
 
 Con la red del host, que usan todas las configuraciones de la página [Sondas personalizadas](/docs/probe/custom-probe), la sonda recibe los traps en la propia dirección del host. Sin ella, publica el puerto UDP para que los traps puedan llegar a la sonda:
 

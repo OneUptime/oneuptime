@@ -647,7 +647,7 @@ Eine Sonde baut nur ausgehende Verbindungen auf, es sei denn, Sie schalten einen
 
 In einem Container ist ein Port von anderen Maschinen aus nur mit Host-Networking erreichbar oder wenn Sie ihn veröffentlichen.
 
-Der Syslog-Empfänger leitet höchstens `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` Nachrichten pro Minute weiter, standardmäßig `600`. Darüber hinaus leitet er weiterhin die Nachrichten weiter, die er als Netzwerkereignisse liest, noch einmal so viele, verwirft den Rest und schreibt ins Log, wie viele er verworfen hat.
+Der Syslog-Empfänger leitet höchstens `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` Nachrichten pro Minute weiter, standardmäßig `600`. Darüber hinaus leitet er weiterhin die Nachrichten eines Geräts weiter, das weniger als ein Zehntel davon gesendet hat, noch einmal so viele, und die Nachrichten, die er als Netzwerkereignisse liest, noch einmal so viele. Den Rest verwirft er und schreibt ins Log, wie viele er verworfen hat und welche Adresse am meisten gesendet hat.
 
 Solange OneUptime nicht erreichbar ist, auch wenn die Sonde vor OneUptime startet, behält die Sonde die SNMP-Traps, Syslog-Nachrichten und Flow-Datensätze, die hereinkommen, und sendet sie, sobald OneUptime antwortet, die ältesten zuerst. Sie behält bis zu 2.000 Traps, 5.000 Nachrichten und 15.000 Flow-Datensätze, weniger, wenn sie groß sind; darüber hinaus verwirft sie die ältesten und schreibt ins Log, wie viele es waren. Sie liegen nur im Speicher der Sonde, gehen also verloren, wenn die Sonde neu gestartet wird.
 

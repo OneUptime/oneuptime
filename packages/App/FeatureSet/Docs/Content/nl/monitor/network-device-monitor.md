@@ -952,7 +952,7 @@ Kies na het toevoegen van het pakket zoals gewoonlijk ernstniveaus en dienstroos
 
 ## SNMP-traps
 
-Pollen vangt een probleem bij de volgende poll; traps vangen het binnen seconden. Elke sonde draait een SNMP-trapontvanger die v1-, v2c- en v3-traps en -informs aanneemt en ze doorstuurt naar OneUptime. Hij bevestigt elke inform, zodat het apparaat hem niet opnieuw stuurt.
+Pollen vangt een probleem bij de volgende poll; traps vangen het binnen seconden. Elke sonde draait een SNMP-trapontvanger die v1-, v2c- en v3-traps en -informs aanneemt en ze doorstuurt naar OneUptime. Hij bevestigt elke inform die hij aanneemt, zodat het apparaat hem niet opnieuw stuurt.
 
 ```mermaid title="Van een trap naar een incident"
 flowchart TB
@@ -977,6 +977,8 @@ De ontvanger staat standaard aan en luistert op UDP 162. Configureer hem op de s
 | `PROBE_SNMP_TRAP_RECEIVER_PORT` | De UDP-poort waarop de ontvanger luistert. | `162` |
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Hoeveel traps hij per minuut doorstuurt voordat hij de rest laat vallen. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | De SNMPv3-engine-ID van de sonde, in hex (5 tot 32 octetten). Stel hem alleen in om de engine-ID te houden van een ontvanger die deze sonde vervangt. | Afgeleid van de ID van de sonde |
+
+De limiet geldt voor alle apparaten samen. Is hij opgebruikt, dan komen de traps van een apparaat dat er minder dan een tiende van stuurde nog steeds door, tot nog eens zoveel voor al die apparaten samen, zodat één luidruchtig apparaat de andere niet het zwijgen oplegt. De sonde laat de rest vallen en logt hoeveel, en welk adres de meeste stuurde. Een inform die hij laat vallen, bevestigt hij niet, zodat het apparaat hem opnieuw stuurt.
 
 Met hostnetwerk, dat elke opzet op de pagina [Aangepaste sondes](/docs/probe/custom-probe) gebruikt, ontvangt de sonde traps op het eigen adres van de host. Zonder hostnetwerk publiceer je de UDP-poort, zodat traps de sonde kunnen bereiken:
 

@@ -952,7 +952,7 @@ Når du har tilføjet pakken, vælger du alvorsgrader og vagtpolitikker for hver
 
 ## SNMP-traps
 
-Polling fanger et problem ved næste polling; traps fanger det på sekunder. Hver sonde kører en SNMP-trapmodtager, der tager imod v1-, v2c- og v3-traps og -informs og videresender dem til OneUptime. Den kvitterer for hver inform, så enheden holder op med at sende den igen.
+Polling fanger et problem ved næste polling; traps fanger det på sekunder. Hver sonde kører en SNMP-trapmodtager, der tager imod v1-, v2c- og v3-traps og -informs og videresender dem til OneUptime. Den kvitterer for hver inform, den tager imod, så enheden holder op med at sende den igen.
 
 ```mermaid title="Fra en trap til en hændelse"
 flowchart TB
@@ -977,6 +977,8 @@ Modtageren er slået til som standard og lytter på UDP 162. Konfigurér den på
 | `PROBE_SNMP_TRAP_RECEIVER_PORT` | Den UDP-port, modtageren lytter på. | `162` |
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Hvor mange traps den videresender pr. minut, før den smider resten væk. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | Sondens SNMPv3-engine-ID i hex (5 til 32 oktetter). Sæt den kun for at beholde engine-ID'et for en modtager, som denne sonde erstatter. | Afledt af sondens ID |
+
+Grænsen gælder for alle enheder tilsammen. Når den er brugt op, kommer traps fra en enhed, der har sendt mindre end en tiendedel af den, stadig igennem, op til lige så mange igen for alle sådanne enheder, så én støjende enhed ikke lukker munden på de andre. Sonden smider resten væk og logger hvor mange, og hvilken adresse der sendte flest. Den kvitterer ikke for en inform, den smider væk, så enheden sender den igen.
 
 Med værtsnetværk, som alle opsætninger på siden [Brugerdefinerede sonder](/docs/probe/custom-probe) bruger, modtager sonden traps på værtens egen adresse. Uden det skal du publicere UDP-porten, så traps kan nå den:
 

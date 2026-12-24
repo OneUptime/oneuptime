@@ -952,7 +952,7 @@ After adding the pack, pick severities and on-call policies for each criteria as
 
 ## SNMP Traps
 
-Polling catches a problem on the next poll; traps catch it in seconds. Every probe runs an SNMP trap receiver that takes v1, v2c and v3 traps and informs and forwards them to OneUptime. It acknowledges every inform, so the device stops sending it again.
+Polling catches a problem on the next poll; traps catch it in seconds. Every probe runs an SNMP trap receiver that takes v1, v2c and v3 traps and informs and forwards them to OneUptime. It acknowledges each inform it takes, so the device stops sending it again.
 
 ```mermaid title="From a trap to an incident"
 flowchart TB
@@ -977,6 +977,8 @@ The receiver is on by default and listens on UDP 162. Configure it on the probe 
 | `PROBE_SNMP_TRAP_RECEIVER_PORT` | The UDP port the receiver listens on. | `162` |
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | How many traps it forwards per minute before dropping the rest. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | The probe's SNMPv3 engine ID, in hex (5 to 32 octets). Set it only to keep the engine ID of a receiver this probe replaces. | Derived from the probe's ID |
+
+The limit is for all devices together. Once it is spent, a device that sent less than a tenth of it still gets its traps through, up to as many again for all such devices, so one noisy device does not silence the others. The probe drops the rest and logs how many, and which address sent the most. It does not acknowledge an inform that it drops, so the device sends it again.
 
 With host networking, which every setup on the [Custom Probes](/docs/probe/custom-probe) page uses, the probe takes traps at the host's own address. Without it, publish the UDP port so traps can reach it:
 

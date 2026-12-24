@@ -647,7 +647,7 @@ Uma sonda só abre conexões de saída, a menos que você ative um listener, ou 
 
 Dentro de um contêiner, uma porta só é alcançável de outras máquinas com a rede do host ou quando você a publica.
 
-O receptor de syslog encaminha no máximo `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` mensagens por minuto, `600` por padrão. Passado esse limite, ele ainda encaminha as mensagens que lê como eventos de rede, até outro tanto, descarta o resto e registra quantas descartou.
+O receptor de syslog encaminha no máximo `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` mensagens por minuto, `600` por padrão. Passado esse limite, ele ainda encaminha as mensagens de um dispositivo que enviou menos de um décimo dele, até outro tanto, e as que lê como eventos de rede, até outro tanto. Ele descarta o resto e registra quantas descartou e qual endereço enviou mais.
 
 Enquanto não for possível alcançar o OneUptime, também quando a sonda inicia antes do OneUptime, a sonda guarda os traps SNMP, as mensagens de syslog e os registros de fluxo que chegam, e os envia assim que o OneUptime responde, os mais antigos primeiro. Ela guarda até 2.000 traps, 5.000 mensagens e 15.000 registros de fluxo, menos se forem grandes; passado esse limite, descarta os mais antigos e registra quantos. Eles ficam apenas na memória da sonda, então se perdem quando a sonda é reiniciada.
 

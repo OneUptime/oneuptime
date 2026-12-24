@@ -647,7 +647,7 @@ For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL
 
 在容器中，只有使用主機網路或發佈連接埠時，其他機器才能連到該連接埠。
 
-Syslog 接收器每分鐘最多轉送 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 則訊息，預設 `600` 則。超過後，它仍會轉送它讀取為網路事件的訊息，最多再轉送同樣多的數量，捨棄其餘的訊息，並記錄捨棄了多少則。
+Syslog 接收器每分鐘最多轉送 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 則訊息，預設 `600` 則。超過後，對於傳送量不到其十分之一的裝置，它仍會轉送其訊息，最多再轉送同樣多的數量；對於它讀取為網路事件的訊息也是如此，最多再轉送同樣多的數量。它會捨棄其餘的訊息，並記錄捨棄了多少則，以及哪個位址傳送得最多。
 
 無法連線到 OneUptime 時（包括探測器先於 OneUptime 啟動時），探測器會保留收到的 SNMP Trap、Syslog 訊息和流記錄，並在 OneUptime 回應後從最早的開始傳送。最多保留 2,000 則 Trap、5,000 則訊息和 15,000 筆流記錄，內容較大時會更少；超過後會捨棄最早的，並記錄捨棄了多少則。它們只保存在探測器的記憶體中，因此重新啟動探測器會遺失它們。
 

@@ -647,7 +647,7 @@ En sond gör bara utgående anslutningar, om du inte slår på en lyssnare eller
 
 I en container kan en port bara nås från andra maskiner med värdnätverk eller när du publicerar den.
 
-Syslog-mottagaren vidarebefordrar högst `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` meddelanden per minut, `600` som standard. Därutöver vidarebefordrar den fortfarande de meddelanden den läser som nätverkshändelser, upp till lika många till, kastar resten och loggar hur många den kastade.
+Syslog-mottagaren vidarebefordrar högst `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` meddelanden per minut, `600` som standard. Därutöver vidarebefordrar den fortfarande meddelandena från en enhet som skickat mindre än en tiondel av det, upp till lika många till, och de som den läser som nätverkshändelser, upp till lika många till. Den kastar resten och loggar hur många den kastade, och vilken adress som skickade flest.
 
 Så länge OneUptime inte kan nås, även när sonden startar före OneUptime, behåller sonden de SNMP-traps, syslog-meddelanden och flödesposter som kommer in, och skickar dem när OneUptime svarar, de äldsta först. Den behåller upp till 2 000 traps, 5 000 meddelanden och 15 000 flödesposter, färre när de är stora; därutöver kastar den de äldsta och loggar hur många. De finns bara i sondens minne, så de går förlorade när sonden startas om.
 

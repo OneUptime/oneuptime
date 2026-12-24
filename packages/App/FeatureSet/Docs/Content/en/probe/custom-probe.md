@@ -647,7 +647,7 @@ A probe makes outbound connections only, unless you turn on a listener, or keep 
 
 Inside a container, a port is reachable from other machines only with host networking or when you publish it.
 
-The syslog receiver forwards at most `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` messages a minute, `600` by default. Past that it still forwards the messages it reads as network events, up to as many again, drops the rest, and logs how many it dropped.
+The syslog receiver forwards at most `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` messages a minute, `600` by default. Past that it still forwards the messages of a device that sent less than a tenth of that, up to as many again, and those it reads as network events, up to as many again. It drops the rest, and logs how many it dropped and which address sent the most.
 
 While OneUptime cannot be reached, also when the probe starts before OneUptime does, the probe keeps the SNMP traps, syslog messages and flow records that come in, and sends them once OneUptime answers, the oldest first. It keeps up to 2,000 traps, 5,000 messages and 15,000 flow records, fewer when they are large; past that it drops the oldest and logs how many. They are only in the probe's memory, so restarting the probe loses them.
 
