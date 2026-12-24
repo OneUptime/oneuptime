@@ -280,13 +280,20 @@ fn note_kind_of_name(value: &str) -> Option<NoteKind> {
 
 /// A channel OneUptime opened for a record (`MicrosoftTeamsWatchedChannel`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct WatchedChannel {
+pub struct WatchedChannel {
     project_id: Uuid,
     kind: RecordKind,
     record_id: Uuid,
     channel_id: String,
     /// The team's Microsoft Graph id.
     team_id: String,
+}
+
+impl WatchedChannel {
+    /// By which a job that takes the channels in turn keeps its place.
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.project_id, self.channel_id)
+    }
 }
 
 /// A note reaction somebody put on a message (`MicrosoftTeamsNoteReaction`).
@@ -451,15 +458,12 @@ impl MicrosoftTeamsReactionNotes {
         }
     }
 
-    /// The job (`syncAllProjects`): every project connected to Microsoft Teams, while there is
-    /// time left. How many notes were saved. A channel that cannot be read - deleted, or the
-    /// app removed from its team - does not stop the rest.
-    pub async fn sync_all_projects(
-        &self,
-        has_time_left: impl Fn() -> bool,
-    ) -> Result<u64, sqlx::Error> {
+    /// The channels to read, of every project connected to Microsoft Teams: about one request
+    /// to Microsoft each, so a job reads as many as it has time for, and the others the next
+    /// time.
+    pub async fn watched_channels(&self) -> Result<Vec<WatchedChannel>, sqlx::Error> {
         if !self.posts.has_teams_app() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
         // A blocked project sends and saves nothing until it is unblocked.
         let projects: Vec<Uuid> = sqlx::query_scalar(
@@ -470,49 +474,46 @@ impl MicrosoftTeamsReactionNotes {
         )
         .fetch_all(&self.pool)
         .await?;
-        let mut saved = 0;
+        let mut channels = Vec::new();
         for project_id in projects {
-            if !has_time_left() {
-                break;
-            }
-            let channels = match self.watched_channels(project_id, Utc::now()).await {
-                Ok(channels) if channels.is_empty() => continue,
-                Ok(channels) => channels,
+            match self.channels_of(project_id, Utc::now()).await {
+                Ok(watched) => channels.extend(watched),
                 Err(err) => {
                     tracing::error!(%project_id, error = %err, "Could not read which Microsoft Teams channels to look for reactions in.");
-                    continue;
-                }
-            };
-            let auth = match self
-                .posts
-                .project_auth(project_id, WorkspaceType::MicrosoftTeams)
-                .await
-            {
-                Ok(Some(auth)) => auth,
-                Ok(None) => continue,
-                Err(err) => {
-                    tracing::error!(%project_id, error = %err, "Could not read a project's Microsoft Teams connection.");
-                    continue;
-                }
-            };
-            for channel in &channels {
-                if !has_time_left() {
-                    break;
-                }
-                match self.sync_channel(&auth, channel, Utc::now()).await {
-                    Ok(notes) => saved += notes,
-                    Err(err) => {
-                        tracing::warn!(%project_id, channel_id = %channel.channel_id, error = %err, "Could not save the notes of a Microsoft Teams channel's reactions.");
-                    }
                 }
             }
         }
-        Ok(saved)
+        Ok(channels)
+    }
+
+    /// Saves the notes a channel's reactions ask for, and says how many. One that cannot be
+    /// read - deleted, or the app removed from its team - has none.
+    pub async fn save_notes_of(&self, channel: &WatchedChannel) -> u64 {
+        let project_id = channel.project_id;
+        let auth = match self
+            .posts
+            .project_auth(project_id, WorkspaceType::MicrosoftTeams)
+            .await
+        {
+            Ok(Some(auth)) => auth,
+            Ok(None) => return 0,
+            Err(err) => {
+                tracing::error!(%project_id, error = %err, "Could not read a project's Microsoft Teams connection.");
+                return 0;
+            }
+        };
+        match self.sync_channel(&auth, channel, Utc::now()).await {
+            Ok(notes) => notes,
+            Err(err) => {
+                tracing::warn!(%project_id, channel_id = %channel.channel_id, error = %err, "Could not save the notes of a Microsoft Teams channel's reactions.");
+                0
+            }
+        }
     }
 
     /// The Microsoft Teams channels of a project's open records, and of those changed in the
     /// last day (`getWatchedChannels`): a channel two records share is the newer one's.
-    async fn watched_channels(
+    async fn channels_of(
         &self,
         project_id: Uuid,
         now: DateTime<Utc>,
@@ -587,12 +588,10 @@ impl MicrosoftTeamsReactionNotes {
                 }
             }
         }
-        let mut channels: Vec<(DateTime<Utc>, WatchedChannel)> = by_channel.into_values().collect();
-        channels.sort_by(|(a, left), (b, right)| {
-            b.cmp(a)
-                .then_with(|| left.channel_id.cmp(&right.channel_id))
-        });
-        Ok(channels.into_iter().map(|(_, channel)| channel).collect())
+        Ok(by_channel
+            .into_values()
+            .map(|(_, channel)| channel)
+            .collect())
     }
 
     /// Reads a channel's latest threads with their replies and handles each note reaction of
