@@ -3,8 +3,12 @@
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ou_app::data_migration_domain::AppDomainDataMigrationRunner;
+use ou_app::workers;
+use ou_auth::default_notification_settings::seed_default_notification_settings_for_user;
+use ou_auth::member_set_up::SET_UP_JOB;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, ClickHouseClient};
+use ou_jobs::PgJobQueue;
 use ou_setup::data_migrations::{
     run_data_migrations, DataMigrationStep, GlobalConfigUpdate, DATA_MIGRATION_LOCK_WAIT, REPAIRS,
 };
@@ -12,12 +16,15 @@ use ou_setup::global_config::CapacitySeed;
 use ou_setup::migrations_17x::DomainDataMigrationRunner;
 use ou_setup::run_record::RunRecorder;
 use ou_telemetry::correlation::{entity_key, EntityType};
+use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-use crate::support::{rows_once, Services, TestResult};
+use crate::support::{composition, rows_once, Services, TestResult};
 
 const ENCRYPTION_SECRET: &str = concat!("data-repairs-", "encryption-0123456789");
 
@@ -387,6 +394,114 @@ async fn a_start_without_clickhouse_runs_the_repairs_that_do_not_read_it() -> Te
     }
     assert!(ran > 0 && left > 0, "{ran} ran, {left} left");
     assert_eq!(ran + left, REPAIRS.len());
+    pool.close().await;
+    Ok(())
+}
+
+/// A member of a project whom an earlier build left without a way to be paged is given what a
+/// member starts with, by a job. Whoever has had it keeps what they made of it, and nobody gets it
+/// who is only invited, or whose address is not verified (#18856).
+#[tokio::test]
+async fn members_whom_no_page_could_reach_get_a_way_to_be_paged() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let composition = composition(&services, &[]).await?;
+    let pool = composition.datastores.postgres.clone();
+    workers::ensure_queue(&pool).await?;
+    let [project, team, left_without, set_up, invited, unverified] =
+        [(); 6].map(|()| Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ('{project}', 1, 'Acme', 'acme-{project}');
+           INSERT INTO "IncidentSeverity" ("version", "projectId", "name", "slug", "color", "order")
+           VALUES (1, '{project}', 'Critical', 'critical', '#dc2626', 1);
+           INSERT INTO "AlertSeverity" ("version", "projectId", "name", "slug", "color", "order")
+           VALUES (1, '{project}', 'High', 'high', '#dc2626', 1);
+           INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ('{team}', 1, '{project}', 'SRE', 'sre-{team}');"#
+    )))
+    .execute(&pool)
+    .await?;
+    for (person, is_verified, is_member) in [
+        (left_without, true, true),
+        (set_up, true, true),
+        (invited, true, false),
+        (unverified, false, true),
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "isEmailVerified")
+               VALUES ('{person}', 1, 'Somebody', '{person}@example.com', '{person}', {is_verified});
+               INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               VALUES (1, '{project}', '{team}', '{person}', {is_member});"#
+        )))
+        .execute(&pool)
+        .await?;
+    }
+    // One of them took their email method and its rules away again.
+    seed_default_notification_settings_for_user(&pool, project, set_up).await?;
+    sqlx::raw_sql(r#"DELETE FROM "UserNotificationRule"; DELETE FROM "UserEmail";"#)
+        .execute(&pool)
+        .await?;
+
+    let runner = AppDomainDataMigrationRunner::new(
+        pool.clone(),
+        None,
+        None,
+        &services.env(&[]),
+        ENCRYPTION_SECRET.to_string(),
+        None,
+    );
+    let mut executors = DomainExecutorRegistry::ported_only();
+    ou_domain_incidents::register_executors(
+        &mut executors,
+        &workers::executor_deps(&composition, false),
+    );
+    let queue = PgJobQueue::new(pool.clone());
+    // Twice, as an interrupted upgrade does.
+    for left in [vec![json!(left_without)], Vec::new()] {
+        let name = "Repair:MembersWhomNoPageCouldReach";
+        runner.run_domain_migration(name).await?;
+        let mut people = Vec::new();
+        while let Some(job) = queue
+            .claim_next("Worker", "a-worker", std::time::Duration::from_secs(60))
+            .await?
+        {
+            let name = job.payload["jobName"].as_str().ok_or("a job has a name")?;
+            assert_eq!(name, SET_UP_JOB);
+            people.push(job.payload["data"]["userId"].clone());
+            let mut registered = executors.extra_jobs().iter().copied();
+            let spec = registered
+                .find(|spec| spec.name == name)
+                .ok_or("no such job")?;
+            let deadline = JobDeadline::new(Some(Utc::now() + Duration::minutes(5)));
+            let context = WorkerJobContext::new(name, spec.queue, job.payload.clone(), deadline);
+            executors.resolve(spec).execute(spec, &context).await?;
+        }
+        assert_eq!(people, left);
+
+        let has: Vec<(Uuid, i64, i64, i64, i64)> = sqlx::query_as(
+            r#"SELECT "userId",
+                      (SELECT count(*) FROM "UserEmail" w WHERE w."userId" = m."userId"),
+                      (SELECT count(*) FROM "UserNotificationRule" r WHERE r."userId" = m."userId"),
+                      (SELECT count(*) FROM "UserOnCallShiftReminder" s WHERE s."userId" = m."userId"),
+                      (SELECT count(*) FROM "UserNotificationSetting" s WHERE s."userId" = m."userId")
+               FROM "TeamMember" m ORDER BY "createdAt", "_id""#,
+        )
+        .fetch_all(&pool)
+        .await?;
+        for (person, expected) in [
+            // A rule for incidents, for alerts and for the episodes of each, and two of shifts.
+            (left_without, (1, 6, 1, 55)),
+            (set_up, (0, 0, 1, 55)),
+            (invited, (0, 0, 0, 0)),
+            (unverified, (0, 0, 0, 0)),
+        ] {
+            let of_person = has.iter().find(|row| row.0 == person).ok_or("no row")?;
+            let found = (of_person.1, of_person.2, of_person.3, of_person.4);
+            assert_eq!(found, expected, "{person}");
+        }
+    }
     pool.close().await;
     Ok(())
 }
