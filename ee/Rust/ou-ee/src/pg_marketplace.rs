@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 mod routes;
 mod seed;
+mod usage_summary;
 pub use routes::*;
 use seed::seed_marketplace_project_defaults;
 
@@ -721,53 +722,6 @@ impl PgMarketplaceStore {
         .await
         .map_err(mp_err_str)?;
         Ok(())
-    }
-
-    /// Lists filed marketplace usage reports for `project_id`.
-    pub async fn list_project_usage(&self, project_id: Uuid) -> Result<serde_json::Value, String> {
-        let rows = sqlx::query(
-            r#"SELECT "_id", "marketplace", "periodStart", "periodEnd", "quantity",
-                      "status", "reportedAt", "externalReportId", "breakdown"
-               FROM "MarketplaceUsageReport"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "periodEnd" DESC
-               LIMIT 100"#,
-        )
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-
-        let items: Vec<serde_json::Value> = rows
-            .into_iter()
-            .map(|row| {
-                let id: Uuid = row.get("_id");
-                let marketplace: String = row.get("marketplace");
-                let period_start: DateTime<Utc> = row.get("periodStart");
-                let period_end: DateTime<Utc> = row.get("periodEnd");
-                let quantity: i32 = row.get("quantity");
-                let status: String = row.get("status");
-                let reported_at: Option<DateTime<Utc>> = row.get("reportedAt");
-                let external_report_id: Option<String> = row.get("externalReportId");
-                let breakdown: Option<serde_json::Value> = row.get("breakdown");
-                serde_json::json!({
-                    "id": id.to_string(),
-                    "marketplace": marketplace,
-                    "periodStart": period_start,
-                    "periodEnd": period_end,
-                    "quantity": quantity,
-                    "status": status,
-                    "reportedAt": reported_at,
-                    "externalReportId": external_report_id,
-                    "breakdown": breakdown,
-                })
-            })
-            .collect();
-
-        Ok(serde_json::json!({
-            "projectId": project_id.to_string(),
-            "items": items
-        }))
     }
 
     /// Records a `MarketplaceCharge` linked to a subscription and project.
