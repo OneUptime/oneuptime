@@ -767,6 +767,7 @@ pub async fn scan_project_telemetry_job(
                 project_id,
                 data_store_id,
                 started_at,
+                probe_id: None,
             },
             &setup,
             &item.result,

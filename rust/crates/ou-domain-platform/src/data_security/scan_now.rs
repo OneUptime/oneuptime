@@ -1,17 +1,11 @@
 //! Whether a store's content is scanned, and why not (Node's `DataStoreContentScanSchedule.ts`, at
 //! `9d77202ce4e`): what Scan Now is refused with, in the words the store's page says it in.
 
-use super::kinds::{kind_info, provider, TELEMETRY_KINDS, WORKER_CLAIMED_KINDS};
+use super::kinds::{
+    kind_info, provider, PROBE_SCANNABLE_KINDS, TELEMETRY_KINDS, WORKER_CLAIMED_KINDS,
+};
 use uuid::Uuid;
 
-/// The kinds a probe samples (`PROBE_SCANNABLE_DATA_STORE_KINDS`).
-const PROBE_SCANNABLE_KINDS: [&str; 5] = [
-    "PostgreSQL",
-    "MySQL",
-    "SQL Server",
-    "Elasticsearch",
-    "OpenSearch",
-];
 const STORE_SCAN_OFF: &str = "Content scanning is off for this store. Turn it on in its Settings.";
 const ARCHIVED: &str =
     "A store that is no longer found is not scanned. It is scanned again once it is found.";
