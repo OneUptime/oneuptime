@@ -312,14 +312,14 @@ fn a_line_no_parser_knows_is_stored_as_it_came() -> Result<(), Box<dyn std::erro
 fn mqtt_auth_secrets_are_redacted_in_debug() {
     let pkt = MqttPacket::Connect {
         client_id: "device-1".to_string(),
-        username: Some("user".to_string()),
+        username: Some("mqtt-secret-user".to_string()),
         password: Some(b"mqtt-secret-pass".to_vec()),
         will: None,
         keep_alive: 60,
     };
     let pkt_dbg = format!("{pkt:?}");
     assert!(pkt_dbg.contains("[REDACTED]"));
-    assert!(!pkt_dbg.contains("mqtt-secret-pass"));
+    assert!(!pkt_dbg.contains("mqtt-secret"));
     assert!(!pkt_dbg.contains(&format!("{:?}", b"mqtt-secret-pass")));
 
     let auth = MqttSessionAuth::ServerKey {

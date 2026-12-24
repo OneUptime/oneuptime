@@ -89,6 +89,9 @@ impl MqttBroker {
                 return;
             }
         }
-        let _ = self.ingest_publish(auth, topic, payload, true).await;
+        let client = &session.name;
+        let _ = self
+            .ingest_publish(auth, client, topic, payload, true)
+            .await;
     }
 }

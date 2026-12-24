@@ -12,7 +12,7 @@ use ou_telemetry::otlp_codec::{
 };
 use serde_json::{Map, Value};
 
-const MAX_PAYLOAD_BYTES: usize = 128 * 1024;
+pub(super) const MAX_PAYLOAD_BYTES: usize = 128 * 1024;
 const MAX_METRICS: usize = 100;
 const MAX_METRIC_NAME_LENGTH: usize = 255;
 const MAX_ATTRIBUTES: usize = 20;

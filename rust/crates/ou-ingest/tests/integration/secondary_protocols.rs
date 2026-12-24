@@ -3406,8 +3406,8 @@ async fn mqtt_sessions_end_and_publish_as_pinned() -> TestResult {
     assert_eq!(rest, refused.encode());
     session.await??;
 
-    // A packet still unread past the size limit ends the session too: one
-    // byte past it here, a PUBLISH that says it holds the limit.
+    // A packet that says it is larger than the limit ends the session too:
+    // the head of a PUBLISH here, that says it is one byte larger.
     let tcp_listener = TcpListener::bind("127.0.0.1:0").await?;
     let tcp_addr = tcp_listener.local_addr()?;
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
@@ -3415,10 +3415,8 @@ async fn mqtt_sessions_end_and_publish_as_pinned() -> TestResult {
         let broker = Arc::clone(&broker);
         async move { broker.serve_tcp(tcp_listener, stop_rx).await }
     });
-    let mut oversized = vec![0x30, 0x80, 0xc0, 0x10];
-    oversized.resize(secondary::MQTT_MAX_PACKET_BYTES + 1, 0);
     let mut tcp = TcpStream::connect(tcp_addr).await?;
-    tcp.write_all(&oversized).await?;
+    tcp.write_all(&[0x30, 0x81, 0xc0, 0x08]).await?;
     let mut rest = Vec::new();
     tokio::time::timeout(Duration::from_secs(10), tcp.read_to_end(&mut rest)).await??;
     assert!(rest.is_empty());
@@ -4828,8 +4826,8 @@ async fn mqtt_hardening_slowloris_timeout_over_limit_ws_malformed_and_unavailabl
     let n = ws_stream.read(&mut hdr_buf).await?;
     assert!(std::str::from_utf8(&hdr_buf[..n])?.contains("101 Switching Protocols"));
 
-    // Send a masked binary WebSocket frame carrying a malformed MQTT packet (invalid 5-byte
-    // varint remaining length -> fatal decode error, not "incomplete"/"truncated").
+    // Send a masked binary WebSocket frame carrying a malformed MQTT packet (its length has
+    // five bytes, and none follows that would make it a whole one).
     let malformed_mqtt: [u8; 6] = [0x10, 0xFF, 0xFF, 0xFF, 0xFF, 0x01];
     let mask: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
     let mut frame = vec![0x82, 0x80 | (malformed_mqtt.len() as u8)];
