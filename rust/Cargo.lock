@@ -4009,6 +4009,7 @@ dependencies = [
  "async-trait",
  "axum",
  "chrono",
+ "ou-ai",
  "ou-base-api",
  "ou-cache",
  "ou-config",
