@@ -224,6 +224,10 @@ Uma variável de ambiente ou uma flag substitui o valor do contexto. `env | grep
 `Error: Request failed to https://...` significa que a CLI não conseguiu alcançar o OneUptime nesse endereço. Verifique a URL com `oneuptime whoami`: é o endereço em que você abre o OneUptime, com `https://`, como `https://oneuptime.com`.
 :::
 
+:::details The address answered, but not as OneUptime does
+`Error: https://... answered with a web page, not as OneUptime does.` means that something else answered the command: another web site, or a proxy in front of OneUptime that asks for a sign-in first. OneUptime never saw the command, so nothing was saved, changed or deleted, and the exit code is `1`. Check the URL with `oneuptime whoami`. If a proxy asks for a sign-in, let the CLI's requests through without one: the key in them says who sent them.
+:::
+
 :::details O certificado do servidor não foi aceito
 `Error: Request failed to https://... The server's certificate was not accepted` significa que a CLI não confia no certificado que o servidor mostrou: muitas vezes um assinado pela autoridade certificadora da sua própria empresa, ou um mostrado por um proxy que inspeciona TLS. Coloque o certificado da autoridade em um arquivo PEM e defina `NODE_EXTRA_CA_CERTS` com o caminho dele: a CLI confia nele junto com os certificados do sistema. `NODE_TLS_REJECT_UNAUTHORIZED=0` desliga a verificação, o que você só deve fazer para testar algo.
 :::
