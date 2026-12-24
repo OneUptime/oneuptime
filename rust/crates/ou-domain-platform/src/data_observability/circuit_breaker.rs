@@ -7,6 +7,10 @@
 //! pipeline keeps its answer on the pipeline, as the pipeline's own report. While Data
 //! Observability is switched off it answers go and keeps nothing: switching a product off never
 //! stops what runs elsewhere.
+//!
+//! A go is said of every table the pipeline reads and of every check of them, however many there
+//! are: the tables are judged page after page, and the database names the checks that may be
+//! failing, so those that pass never stand in front of one that fails.
 
 use crate::data_observability::attention::{
     check_health, columns, find, late_by_seconds, CHECK_HEALTH_COLUMNS,
@@ -17,16 +21,17 @@ use crate::data_observability::pipeline_schedule_check::{
     pipeline_metric_row, DataPipelineRow, PipelineScheduleValue, CIRCUIT_BREAKER_STOPPED_METRIC,
     DATA_PIPELINE_METRICS,
 };
-use crate::data_observability::read_scope::{any_of, db, iso, query, row, ReadScope};
+use crate::data_observability::read_scope::{any_of, db, iso, query, row, table, ReadScope};
 use crate::data_observability::stores::compare_names;
+use crate::security_event_alerting::{unresolved_state_ids, SecurityRecordKind};
 use chrono::{DateTime, Utc};
 use ou_database_agent::js::{is_js_uuid, js_number, utf16_len};
-use ou_db_pg::data_check_health::DataCheckHealth;
+use ou_db_pg::data_check_health::{DataCheckHealth, DBT_TEST_CHECK_TYPE, DBT_TEST_FAILED_STATUS};
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
-use ou_db_pg::{DbError, PgService};
+use ou_db_pg::{relation_id, DbError, PgRow, PgService, COUNT_BY_GROUP_MAX_GROUPS};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
 /// The most tables one request names.
@@ -35,16 +40,13 @@ const MAX_TABLES: usize = 50;
 const MAX_REASONS: usize = 20;
 /// The longest name of a table or pipeline a request may give.
 const MAX_REFERENCE_LENGTH: usize = 500;
-/// The most tables of a pipeline's lineage judged.
-const MAX_INPUTS: usize = 200;
-/// The most records one name is matched to.
+/// How many tables, or checks that may be failing, are read at once: as many as one grouped count
+/// tells apart. Page follows page until all are read, so this limits no answer.
+const PAGE: usize = COUNT_BY_GROUP_MAX_GROUPS;
+/// The most pipelines of one name an answer tells apart.
 const MAX_BY_NAME: usize = 5;
-/// The most records a name is looked for among.
+/// The most pipelines a name is looked for among.
 const MAX_SAME_NAME: i64 = 1_000;
-/// The most checks of the judged tables read.
-const MAX_CHECKS_READ: u32 = 2_000;
-/// The most rows of a pipeline's lineage read.
-const MAX_EDGE_ROWS: i64 = 5_000;
 /// The no-break space between a number and its unit.
 const NO_BREAK_SPACE: char = '\u{00A0}';
 
@@ -255,7 +257,7 @@ struct Input {
     database: Option<String>,
     freshness: &'static str,
     late_by_seconds: i64,
-    check_count: usize,
+    check_count: u64,
     failing_checks: Vec<(String, Uuid)>,
 }
 
@@ -476,25 +478,7 @@ impl CircuitBreaker<'_> {
         .to_json())
     }
 
-    /// Of these records, in this order, the first few the caller may read.
-    async fn readable_first(
-        &self,
-        table_name: &str,
-        ids: Vec<Uuid>,
-        limit: usize,
-    ) -> Result<Vec<Uuid>, DbError> {
-        let readable: HashSet<Uuid> = if table_name == "DataPipeline" {
-            self.scope.readable_pipelines(self.service, &ids).await?
-        } else {
-            self.scope.readable_tables(self.service, &ids).await?
-        };
-        Ok(ids
-            .into_iter()
-            .filter(|id| readable.contains(id))
-            .take(limit)
-            .collect())
-    }
-
+    /// The pipelines of a name that the caller may read, the last run first.
     async fn pipelines_named(&self, column: &str, value: &str) -> Result<Vec<Uuid>, DbError> {
         let condition = if column == "_id" {
             r#""_id"::text = lower($2)"#.to_string()
@@ -513,7 +497,12 @@ impl CircuitBreaker<'_> {
             .fetch_all(self.pool)
             .await
             .map_err(db)?;
-        self.readable_first("DataPipeline", ids, MAX_BY_NAME).await
+        let readable = self.scope.readable_pipelines(self.service, &ids).await?;
+        Ok(ids
+            .into_iter()
+            .filter(|id| readable.contains(id))
+            .take(MAX_BY_NAME)
+            .collect())
     }
 
     /// The pipeline a reference names, of those the caller may read (`findPipeline`): by its ID,
@@ -576,34 +565,27 @@ impl CircuitBreaker<'_> {
         }
     }
 
-    /// The tables a pipeline reads, from its lineage, that the caller may read: what it reads and
-    /// does not write, so a table it reads and writes is judged as its output, never as an input
+    /// Every table a pipeline reads, from its lineage: what it reads and does not write, so a
+    /// table it reads and writes is judged as its output, never as an input
     /// (`readPipelineInputs`).
     async fn inputs_of(&self, pipeline_id: Uuid) -> Result<Vec<Uuid>, DbError> {
-        let edges: Vec<(Option<Uuid>, Uuid)> = sqlx::query_as(
-            r#"SELECT "upstreamDataAssetId", "downstreamDataAssetId" FROM "DataAssetLineage"
+        sqlx::query_scalar(
+            r#"SELECT "upstreamDataAssetId" FROM "DataAssetLineage"
                WHERE "projectId" = $1 AND "dataPipelineId" = $2 AND "deletedAt" IS NULL
-                 AND "downstreamDataAssetId" IS NOT NULL
-               ORDER BY "lastSeenAt" DESC NULLS LAST, "_id" ASC LIMIT $3"#,
+                 AND "upstreamDataAssetId" IS NOT NULL
+               EXCEPT
+               SELECT "downstreamDataAssetId" FROM "DataAssetLineage"
+               WHERE "projectId" = $1 AND "dataPipelineId" = $2 AND "deletedAt" IS NULL"#,
         )
         .bind(self.scope.project_id)
         .bind(pipeline_id)
-        .bind(MAX_EDGE_ROWS)
         .fetch_all(self.pool)
         .await
-        .map_err(db)?;
-        let written: HashSet<Uuid> = edges.iter().map(|(_, written)| *written).collect();
-        let mut seen = HashSet::new();
-        let read: Vec<Uuid> = edges
-            .iter()
-            .filter_map(|(read, _)| *read)
-            .filter(|read| !written.contains(read) && seen.insert(*read))
-            .collect();
-        self.readable_first("DataAsset", read, MAX_INPUTS).await
+        .map_err(db)
     }
 
     /// The tables a name names, of those the caller may read and that are still in their
-    /// databases (`findTables`): by ID, by `schema.table` key, or by name alone, where a name
+    /// databases (`findTables`): by ID, by `schema.table` key, or by name alone. A key or a name
     /// several databases share judges every table of it.
     async fn find_tables(&self, reference: &str) -> Result<Vec<Uuid>, DbError> {
         let columns: &[&str] = if is_js_uuid(reference) {
@@ -615,17 +597,18 @@ impl CircuitBreaker<'_> {
             let sql = format!(
                 r#"SELECT "_id" FROM "DataAsset"
                    WHERE "projectId" = $1 AND "isDropped" = false AND "deletedAt" IS NULL
-                     AND {column} = lower($2)
-                   ORDER BY "_id" ASC LIMIT $3"#
+                     AND {column} = lower($2)"#
             );
             let ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
                 .bind(self.scope.project_id)
                 .bind(reference)
-                .bind(MAX_SAME_NAME)
                 .fetch_all(self.pool)
                 .await
                 .map_err(db)?;
-            let found = self.readable_first("DataAsset", ids, MAX_BY_NAME).await?;
+            let mut found = Vec::new();
+            for page in ids.chunks(PAGE) {
+                found.extend(self.scope.readable_tables(self.service, page).await?);
+            }
             if !found.is_empty() {
                 return Ok(found);
             }
@@ -633,17 +616,24 @@ impl CircuitBreaker<'_> {
         Ok(Vec::new())
     }
 
-    /// Each table as the rule reads it: its freshness, and its failing checks (`readInputs`).
+    /// Each of these tables as the rule reads it (`readInputs`), page after page. One the caller
+    /// may not read, or that is no longer in its database, is left out.
     async fn read_inputs(&self, ids: &[Uuid]) -> Result<Vec<Input>, DbError> {
-        if ids.is_empty() {
-            return Ok(Vec::new());
+        let mut inputs = Vec::new();
+        for page in ids.chunks(PAGE) {
+            inputs.extend(self.read_page(page).await?);
         }
-        let project = json!(self.scope.project_id.to_string());
+        Ok(inputs)
+    }
+
+    /// A page of [`Self::read_inputs`]: each table's freshness, how many checks it has, and which
+    /// of them are failing.
+    async fn read_page(&self, ids: &[Uuid]) -> Result<Vec<Input>, DbError> {
         let assets = find(
             self.service,
             "DataAsset",
             query([
-                ("projectId", project.clone()),
+                ("projectId", json!(self.scope.project_id.to_string())),
                 ("_id", any_of(ids.iter().copied())),
                 ("isDropped", json!(false)),
             ]),
@@ -660,47 +650,12 @@ impl CircuitBreaker<'_> {
             self.scope.table_props(),
         )
         .await?;
-        let mut select = columns(&CHECK_HEALTH_COLUMNS);
-        select.extend(columns(&["name", "dataAssetId"]));
-        // A reconciliation's two checks are told of as the reconciliation.
-        let checks = find(
-            self.service,
-            "DataCheck",
-            query([
-                ("projectId", project),
-                (
-                    "dataAssetId",
-                    any_of(assets.iter().filter_map(|asset| row::id(asset, "_id"))),
-                ),
-                ("dataReconciliationId", json!({ "_type": "IsNull" })),
-            ]),
-            &select,
-            None,
-            MAX_CHECKS_READ,
-            self.scope.check_props(),
-        )
-        .await?;
-        // Never "go" because the alerts could not be read.
-        let health = check_health(
-            self.service,
-            self.scope.project_id,
-            &checks,
-            self.scope.reader(),
-        )
-        .await?;
-        let mut of_table: HashMap<Uuid, (usize, Vec<(String, Uuid)>)> = HashMap::new();
-        for check in &checks {
-            let (Some(id), Some(asset)) = (row::id(check, "_id"), row::id(check, "dataAssetId"))
-            else {
-                continue;
-            };
-            let entry = of_table.entry(asset).or_default();
-            entry.0 += 1;
-            if health.get(&id).map(|answer| answer.health) == Some(DataCheckHealth::Failing) {
-                let name = row::text(check, "name").unwrap_or_default().to_string();
-                entry.1.push((name, id));
-            }
-        }
+        let tables: Vec<Uuid> = assets
+            .iter()
+            .filter_map(|asset| row::id(asset, "_id"))
+            .collect();
+        let (check_counts, mut failing_checks) =
+            tokio::try_join!(self.check_counts(&tables), self.failing_checks(&tables))?;
         Ok(assets
             .iter()
             .filter_map(|asset| {
@@ -717,18 +672,139 @@ impl CircuitBreaker<'_> {
                     }
                     None => "Unknown",
                 };
-                let (check_count, failing_checks) = of_table.remove(&id).unwrap_or_default();
                 Some(Input {
                     data_asset_id: id,
                     table: row::text(asset, "assetKey").unwrap_or_default().to_string(),
                     database: row::text(asset, "dataStoreName").map(str::to_string),
                     freshness,
                     late_by_seconds: late.unwrap_or(0),
-                    check_count,
-                    failing_checks,
+                    check_count: check_counts.get(&id).copied().unwrap_or(0),
+                    failing_checks: failing_checks.remove(&id).unwrap_or_default(),
                 })
             })
             .collect())
+    }
+
+    /// How many checks each of these tables, a page of them at most, has that the caller may read.
+    /// A reconciliation's two checks are told of as the reconciliation.
+    async fn check_counts(&self, tables: &[Uuid]) -> Result<HashMap<Uuid, u64>, DbError> {
+        let counted = self
+            .service
+            .count_by_group(
+                table("DataCheck")?,
+                query([
+                    ("projectId", json!(self.scope.project_id.to_string())),
+                    ("dataAssetId", any_of(tables.iter().copied())),
+                    ("dataReconciliationId", json!({ "_type": "IsNull" })),
+                ]),
+                &["dataAssetId".to_string()],
+                self.scope.check_props(),
+                false,
+            )
+            .await?;
+        Ok(counted
+            .groups
+            .iter()
+            .filter_map(|group| {
+                let id = group
+                    .values
+                    .get("dataAssetId")
+                    .and_then(relation_id::read)?;
+                Some((Uuid::parse_str(&id).ok()?, group.count))
+            })
+            .collect())
+    }
+
+    /// The failing checks of these tables, by table, that the caller may read. The database names
+    /// those that may be failing - a dbt test that failed last, or a check with an alert open - so
+    /// no number of others hides one. Each of them is then judged as the caller sees it, who may
+    /// not see every alert.
+    async fn failing_checks(
+        &self,
+        tables: &[Uuid],
+    ) -> Result<HashMap<Uuid, Vec<(String, Uuid)>>, DbError> {
+        let project_id = self.scope.project_id;
+        let open_states: Vec<Uuid> =
+            unresolved_state_ids(self.service, SecurityRecordKind::Alert, project_id)
+                .await
+                .map_err(DbError::Database)?
+                .iter()
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .collect();
+        let may_be_failing: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT data_check."_id" FROM "DataCheck" data_check
+               WHERE data_check."projectId" = $1 AND data_check."dataAssetId" = ANY($2)
+                 AND data_check."deletedAt" IS NULL AND data_check."isEnabled"
+                 AND data_check."dataReconciliationId" IS NULL
+                 AND ((data_check."checkType" = $3 AND data_check."lastRunStatus" = $4)
+                      OR EXISTS (SELECT 1 FROM "Alert" alert_row
+                                 WHERE alert_row."monitorId" = data_check."monitorId"
+                                   AND alert_row."projectId" = $1 AND alert_row."deletedAt" IS NULL
+                                   AND alert_row."currentAlertStateId" = ANY($5)))"#,
+        )
+        .bind(project_id)
+        .bind(tables)
+        .bind(DBT_TEST_CHECK_TYPE)
+        .bind(DBT_TEST_FAILED_STATUS)
+        .bind(&open_states)
+        .fetch_all(self.pool)
+        .await
+        .map_err(db)?;
+        let mut select = columns(&CHECK_HEALTH_COLUMNS);
+        select.extend(columns(&["name", "dataAssetId"]));
+        let mut failing: HashMap<Uuid, Vec<(String, Uuid)>> = HashMap::new();
+        for page in may_be_failing.chunks(PAGE) {
+            let checks = find(
+                self.service,
+                "DataCheck",
+                query([
+                    ("projectId", json!(project_id.to_string())),
+                    ("_id", any_of(page.iter().copied())),
+                ]),
+                &select,
+                None,
+                u32::try_from(page.len()).unwrap_or(u32::MAX),
+                self.scope.check_props(),
+            )
+            .await?;
+            for check in self.failing_of(checks).await? {
+                if let (Some(id), Some(asset)) =
+                    (row::id(&check, "_id"), row::id(&check, "dataAssetId"))
+                {
+                    let name = row::text(&check, "name").unwrap_or_default().to_string();
+                    failing.entry(asset).or_default().push((name, id));
+                }
+            }
+        }
+        Ok(failing)
+    }
+
+    /// Of these checks, the ones failing as the caller sees them. One read of open alerts takes a
+    /// limited number of them, so the checks it found none for are asked about again for as long as
+    /// it finds any for others.
+    async fn failing_of(&self, mut checks: Vec<PgRow>) -> Result<Vec<PgRow>, DbError> {
+        let mut failing = Vec::new();
+        while !checks.is_empty() {
+            // Never "go" because the alerts could not be read.
+            let health = check_health(
+                self.service,
+                self.scope.project_id,
+                &checks,
+                self.scope.reader(),
+            )
+            .await?;
+            let (found, rest): (Vec<PgRow>, Vec<PgRow>) = checks.into_iter().partition(|check| {
+                row::id(check, "_id")
+                    .and_then(|id| health.get(&id))
+                    .is_some_and(|answer| answer.health == DataCheckHealth::Failing)
+            });
+            if found.is_empty() {
+                break;
+            }
+            failing.extend(found);
+            checks = rest;
+        }
+        Ok(failing)
     }
 
     /// The answer kept on the pipeline (`record`): when it was asked, and while it says stop, since
@@ -806,11 +882,8 @@ impl CircuitBreaker<'_> {
     /// was last asked, and since when it has stopped the pipeline and why - the reasons about
     /// tables its reader may read, the rest left out. None for a pipeline its reader may not read.
     pub async fn state(&self, id: Uuid) -> Result<Option<Value>, DbError> {
-        if self
-            .readable_first("DataPipeline", vec![id], 1)
-            .await?
-            .is_empty()
-        {
+        let readable = self.scope.readable_pipelines(self.service, &[id]).await?;
+        if !readable.contains(&id) {
             return Ok(None);
         }
         let found = sqlx::query(
@@ -866,7 +939,7 @@ mod tests {
             database: Some("Shop".to_string()),
             freshness,
             late_by_seconds: late,
-            check_count: failing.len() + 1,
+            check_count: 3,
             failing_checks: failing
                 .iter()
                 .map(|name| ((*name).to_string(), Uuid::nil()))
