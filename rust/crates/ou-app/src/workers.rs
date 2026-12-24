@@ -594,6 +594,7 @@ async fn register_ai_and_code_executors(
             llm: Arc::clone(ai_service) as Arc<dyn ProjectLlm>,
             profiles: Arc::clone(telemetry_reads),
             server_products: server_products.clone(),
+            gate: composition.gate.clone(),
             dashboard_url: format!("{}/dashboard", composition.config.base_url()),
             product_name: deps
                 .branding

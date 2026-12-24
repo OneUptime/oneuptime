@@ -5,7 +5,7 @@
 
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::production_review::queue::{
-    FinishOutcome, ProductionReviewQueue, ProductionReviewRequest, ReviewedHost,
+    FinishOutcome, ProductionReviewQueue, ProductionReviewRequest, ReviewRun, ReviewedHost,
     NO_PULL_REQUEST_TO_REVIEW_MESSAGE,
 };
 use ou_ai::production_review::report::{ProductionReviewPosting, ProductionReviewTrigger};
@@ -91,6 +91,11 @@ impl Harness {
         .await
     }
 
+    /// The next review that is due at `now`, claimed.
+    async fn claim(&self, now: DateTime<Utc>) -> Result<ReviewRun, Box<dyn std::error::Error>> {
+        Ok(self.queue.claim_due(now).await?.ok_or("no review is due")?)
+    }
+
     async fn status(&self, id: Uuid) -> Result<String, sqlx::Error> {
         self.row(id).await?.try_get("status")
     }
@@ -162,11 +167,13 @@ async fn a_pull_requests_asks_are_one_task_reviewed_a_minute_after_the_latest() 
     let other = h.queue.request(&h.github_ask(8, "ccc", false)).await?;
     assert_ne!(other.id, first.id);
 
-    // Not due before the wait after the latest ask; due after it, claimed once.
-    assert!(h.queue.claim_due(Utc::now()).await?.is_empty());
-    let claimed = h.queue.claim_due(later(2)).await?;
-    assert_eq!(claimed.len(), 2);
-    assert!(h.queue.claim_due(later(2)).await?.is_empty());
+    // Not due before the wait after the latest ask; due after it, each claimed once, as its turn
+    // comes.
+    assert!(h.queue.claim_due(Utc::now()).await?.is_none());
+    assert_eq!(h.claim(later(2)).await?.id, first.id);
+    assert_eq!(h.status(other.id).await?, "Queued");
+    assert_eq!(h.claim(later(2)).await?.id, other.id);
+    assert!(h.queue.claim_due(later(2)).await?.is_none());
     let row = h.row(first.id).await?;
     assert_eq!(row.try_get::<String, _>("status")?, "Running");
     assert_eq!(row.try_get::<i32, _>("attemptCount")?, 1);
@@ -182,9 +189,7 @@ async fn a_person_who_asks_is_reviewed_at_once_and_a_newer_ask_queues_it_again()
     ask.trigger = ProductionReviewTrigger::OneUptime;
     ask.requested_by_login = None;
     let task = h.queue.request(&ask).await?;
-    let claimed = h.queue.claim_due(Utc::now()).await?;
-    assert_eq!(claimed.len(), 1);
-    let run = &claimed[0];
+    let run = h.claim(Utc::now()).await?;
     assert_eq!(run.id, task.id);
 
     // Asked again while it runs: the review it was doing ends queued for the newer ask.
@@ -199,7 +204,7 @@ async fn a_person_who_asks_is_reviewed_at_once_and_a_newer_ask_queues_it_again()
         json!({ "summary": "Nothing in production runs through this pull request's changes." });
     let finished = h
         .queue
-        .finish(run, 1, Some(&outcome), &update, None)
+        .finish(&run, 1, Some(&outcome), &update, None)
         .await?;
     assert_eq!(finished, FinishOutcome::QueuedAgain);
     let row = h.row(task.id).await?;
@@ -218,12 +223,11 @@ async fn a_person_who_asks_is_reviewed_at_once_and_a_newer_ask_queues_it_again()
     assert_eq!(review["failedAttempts"], json!(0));
 
     // The newer ask's review completes, keeping the comment for the next.
-    let claimed = h.queue.claim_due(later(2)).await?;
-    assert_eq!(claimed.len(), 1);
+    let claimed = h.claim(later(2)).await?;
     let finished = h
         .queue
         .finish(
-            &claimed[0],
+            &claimed,
             2,
             None,
             &ProductionReviewContextUpdate {
@@ -254,7 +258,7 @@ async fn a_person_who_asks_is_reviewed_at_once_and_a_newer_ask_queues_it_again()
     assert_eq!(
         h.queue
             .finish(
-                &claimed[0],
+                &claimed,
                 2,
                 None,
                 &ProductionReviewContextUpdate::default(),
@@ -279,23 +283,22 @@ async fn a_failed_review_is_tried_again_a_little_later_then_ends_with_why() -> T
         return Ok(());
     };
     let task = h.queue.request(&h.github_ask(11, "aaa", true)).await?;
-    let claimed = h.queue.claim_due(Utc::now()).await?;
-    assert_eq!(claimed.len(), 1);
+    let in_two_minutes = Some(Duration::minutes(2));
+    let claimed = h.claim(Utc::now()).await?;
     h.queue
-        .fail(&claimed[0], 1, "GitHub could not be reached.", true)
+        .fail(&claimed, 1, "GitHub could not be reached.", in_two_minutes)
         .await?;
     assert_eq!(h.status(task.id).await?, "Queued");
     assert_eq!(h.review(task.id).await?["failedAttempts"], json!(1));
     // Due two minutes after the failure, not before.
-    assert!(h.queue.claim_due(Utc::now()).await?.is_empty());
-    let claimed = h.queue.claim_due(later(3)).await?;
-    assert_eq!(claimed.len(), 1);
+    assert!(h.queue.claim_due(Utc::now()).await?.is_none());
+    let claimed = h.claim(later(3)).await?;
     h.queue
         .fail(
-            &claimed[0],
+            &claimed,
             1,
             &"GitHub could not be reached. ".repeat(40),
-            true,
+            in_two_minutes,
         )
         .await?;
     let row = h.row(task.id).await?;
@@ -310,20 +313,26 @@ async fn a_failed_review_is_tried_again_a_little_later_then_ends_with_why() -> T
 
     // One that cannot be tried again ends at once.
     let other = h.queue.request(&h.github_ask(12, "aaa", true)).await?;
-    let claimed = h.queue.claim_due(Utc::now()).await?;
-    assert_eq!(claimed.len(), 1);
+    let claimed = h.claim(Utc::now()).await?;
     h.queue
-        .fail(&claimed[0], 1, "This review cannot be done.", false)
+        .fail(&claimed, 1, "This review cannot be done.", None)
         .await?;
     assert_eq!(h.status(other.id).await?, "Error");
 
-    // A review that died mid-way is queued again.
+    // One whose server went away is due again at once, and is the next server's then: the first
+    // one says nothing of it any more.
     let third = h.queue.request(&h.github_ask(13, "aaa", true)).await?;
-    let claimed = h.queue.claim_due(Utc::now()).await?;
-    assert_eq!(claimed.len(), 1);
-    assert!(h.queue.requeue_stale(third.id).await?);
+    let left = h.claim(Utc::now()).await?;
+    let at_once = Some(Duration::zero());
+    h.queue.fail(&left, 1, "It went away.", at_once).await?;
     assert_eq!(h.status(third.id).await?, "Queued");
-    assert!(!h.queue.requeue_stale(third.id).await?);
+    let again = h.claim(Utc::now()).await?;
+    assert_eq!((again.id, again.attempt_count), (third.id, 2));
+    h.queue.fail(&left, 1, "It went away.", at_once).await?;
+    let nothing = ProductionReviewContextUpdate::default();
+    let finished = h.queue.finish(&left, 1, None, &nothing, None).await?;
+    assert_eq!(finished, FinishOutcome::Gone);
+    assert_eq!(h.status(third.id).await?, "Running");
     Ok(())
 }
 
@@ -399,7 +408,7 @@ async fn a_queued_review_that_names_no_pull_request_ends_in_error() -> TestResul
     .bind(h.repository_id)
     .execute(&h.pool)
     .await?;
-    assert!(h.queue.claim_due(later(2)).await?.is_empty());
+    assert!(h.queue.claim_due(later(2)).await?.is_none());
     let row = h.row(id).await?;
     assert_eq!(row.try_get::<String, _>("status")?, "Error");
     assert_eq!(
