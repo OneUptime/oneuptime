@@ -28,7 +28,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_resource_policy::cloud_catalog::{
     get_cloud_undo_command, is_cloud_change_operation, is_same_cloud_resource_id,
-    parse_cloud_command, read_cloud_replaced_value, CloudProvider, CloudUndoResult,
+    parse_cloud_command, read_cloud_replaced_value, CloudUndoResult,
 };
 use ou_resource_policy::openstack::describe_openstack_change_reach_counts;
 use ou_resource_policy::{render_resource_display_command, tokenize_resource_command};
@@ -903,12 +903,7 @@ fn detect_cloud_command_managed_as_code(
     command: &str,
     linked: &[LinkedCloudResourceInfo],
 ) -> Option<String> {
-    let provider = match resource_type {
-        AiResourceType::AwsAccount => CloudProvider::Aws,
-        AiResourceType::AzureSubscription => CloudProvider::Azure,
-        AiResourceType::GoogleCloudProject => CloudProvider::Gcp,
-        _ => return None,
-    };
+    let provider = resource_type.cloud()?;
     let argv = tokenize_resource_command(command).ok()?;
     let parsed = parse_cloud_command(provider, &argv).ok()?;
     if !is_cloud_change_operation(parsed.operation) {
@@ -937,12 +932,7 @@ fn derive_cloud_undo_command(
     command: &str,
     output: &str,
 ) -> Option<String> {
-    let provider = match resource_type? {
-        AiResourceType::AwsAccount => CloudProvider::Aws,
-        AiResourceType::AzureSubscription => CloudProvider::Azure,
-        AiResourceType::GoogleCloudProject => CloudProvider::Gcp,
-        _ => return None,
-    };
+    let provider = resource_type?.cloud()?;
     let argv = tokenize_resource_command(command).ok()?;
     let parsed = parse_cloud_command(provider, &argv).ok()?;
     let replaced = read_cloud_replaced_value(output);
