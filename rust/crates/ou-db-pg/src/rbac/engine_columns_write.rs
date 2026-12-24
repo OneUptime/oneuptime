@@ -624,7 +624,6 @@ impl RbacEngine {
         is_read_pinned_to_caller: bool,
     ) -> Result<ColumnWithholdingPlan, DbError> {
         let mut plan = ColumnWithholdingPlan::default();
-        let reach = ColumnReach::of(table, held);
         let selected: Vec<(&String, &Value)> = select
             .iter()
             .filter(|(key, val)| is_selected(val) && !is_retired_column(table, key))
@@ -648,7 +647,7 @@ impl RbacEngine {
             if !held.reads_column(table, &perms) {
                 return Err(self.deny(props, column_select_refusal(col.name, &perms)));
             }
-            plan.hold_to_readers((table, col), &perms, props, held, &reach);
+            plan.hold_to_readers(table, col, props, held);
         }
 
         if !is_read_pinned_to_caller {

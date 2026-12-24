@@ -40,9 +40,9 @@ use uuid::Uuid;
 /// or none is limited to labels - and otherwise the labels they are limited to, with the teams of
 /// the grants scoped to Owned beside them, whose records they reach as well.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct LabelGrant {
-    label_ids: BTreeSet<Uuid>,
-    owned_team_ids: Option<BTreeSet<Uuid>>,
+pub(crate) struct LabelGrant {
+    pub(crate) label_ids: BTreeSet<Uuid>,
+    pub(crate) owned_team_ids: Option<BTreeSet<Uuid>>,
 }
 
 impl LabelGrant {
@@ -135,7 +135,7 @@ fn granting_permissions(
 /// Node's `AccessControlPermission.getColumnsKeptToLabels`, of one column: what the caller's grants
 /// that read `column` reach, when they are limited to labels that leave out some of the records
 /// their read of `table` reaches. None of a table without labels, or of a caller in no project.
-fn kept_to_labels(
+pub(crate) fn kept_to_labels(
     table: &PgTableDescriptor,
     column: &PgColumnDescriptor,
     props: &InteractionProps,
@@ -149,64 +149,99 @@ fn kept_to_labels(
     if readers.is_empty() {
         return None;
     }
+    let column_readers =
+        granting_permissions(&readers, column_wildcard_for(table, read, &readers), held);
+    let column_grant = LabelGrant::of(table, read, &column_readers, held);
+    if column_grant.label_ids.is_empty() {
+        return None;
+    }
     let table_readers = granting_permissions(
         RbacEngine::table_permissions(table, read),
         operational_wildcard_for(table, read),
         held,
     );
     let read_grant = LabelGrant::of(table, read, &table_readers, held);
-    let column_readers =
-        granting_permissions(&readers, column_wildcard_for(table, read, &readers), held);
-    let column_grant = LabelGrant::of(table, read, &column_readers, held);
-    // Read wherever the table is, or on every record the read keeps to already.
-    let is_kept = !column_grant.label_ids.is_empty()
-        && (read_grant.label_ids.is_empty() || !read_grant.is_within(&column_grant));
+    // Not on every record the read keeps to already.
+    let is_kept = read_grant.label_ids.is_empty() || !read_grant.is_within(&column_grant);
     is_kept.then_some(column_grant)
+}
+
+/// The teams of the caller's rows that grant one of `permissions`, when there are such rows and
+/// each is scoped to Owned.
+fn owned_only_teams(permissions: &[&str], held: &HeldPermissions) -> Option<BTreeSet<Uuid>> {
+    let is_project_wide = |permission: &&str| held.allowed_project_wide.contains(*permission);
+    if permissions.iter().any(is_project_wide) {
+        return None;
+    }
+    let granting: Vec<&UserPermission> = held
+        .rows
+        .iter()
+        .filter(|row| row.is_allow_row() && permissions.contains(&row.permission.as_str()))
+        .collect();
+    let is_owned_only = !granting.is_empty() && granting.iter().all(|row| row.is_owned_scoped());
+    is_owned_only.then(|| team_ids_of(&granting))
+}
+
+/// Whether the caller's read of `table` reaches a record neither they nor one of `teams` own.
+fn reads_past_owners(
+    table: &PgTableDescriptor,
+    teams: &BTreeSet<Uuid>,
+    props: &InteractionProps,
+) -> bool {
+    match owned_only_team_ids(table, props, DatabaseRequestType::Read) {
+        // The read reaches records nobody owning them gave the caller.
+        None => true,
+        // A read held to what the caller owns, by rows of no team: kept to nobody's.
+        Some(read_teams) if read_teams.is_empty() => false,
+        // The read reaches no record but the ones the column is read on.
+        Some(read_teams) => !read_teams.iter().all(|team| teams.contains(team)),
+    }
+}
+
+/// Whether only those who may change `table`'s records are `readers` of a column: a Runner's key,
+/// the address a monitor takes email at.
+fn only_changers_read(table: &PgTableDescriptor, readers: &[&str]) -> bool {
+    let changers = RbacEngine::table_permissions(table, DatabaseRequestType::Update);
+    !readers.is_empty() && readers.iter().all(|reader| changers.contains(reader))
 }
 
 /// Node's `OwnedScopePermission.getColumnsKeptToOwnersWithTeams`, of one column: the teams whose
 /// records the caller reads `column` on, beside their own, when it is one only those who may change
-/// `table`'s records read (a Runner's key, the address a monitor takes email at), they read it only
-/// by grants scoped to Owned, and their read of the table reaches records those grants' teams do
-/// not own. None of a table without owners, and none for a caller with a grant over the whole
-/// project, or limited to labels, that reads it.
+/// `table`'s records read, they read it only by grants scoped to Owned, and their read of the table
+/// reaches records those grants' teams do not own. None of a table without owners, and none for a
+/// caller with a grant over the whole project, or limited to labels, that reads it.
 fn kept_to_owners_for_permissions(
     table: &PgTableDescriptor,
     readers: &[&str],
     props: &InteractionProps,
     held: &HeldPermissions,
 ) -> Option<BTreeSet<Uuid>> {
-    if !has_owners(table) {
+    if !has_owners(table) || !only_changers_read(table, readers) {
         return None;
     }
-    let changers = RbacEngine::table_permissions(table, DatabaseRequestType::Update);
-    if readers.is_empty() || !readers.iter().all(|reader| changers.contains(reader)) {
-        return None;
-    }
-    if readers
-        .iter()
-        .any(|reader| held.allowed_project_wide.contains(*reader))
+    let teams = owned_only_teams(readers, held)?;
+    reads_past_owners(table, &teams, props).then_some(teams)
+}
+
+/// The teams whose records, beside their own, a row handed to the caller holds `column` on, when
+/// they read it only by grants scoped to Owned: [`kept_to_owners`], and any column of a kind such
+/// a grant reads only the owned records of. Somebody who sees every network device, and reads the
+/// SNMP credentials of what their team owns, is handed no other device's.
+pub(crate) fn read_where_owned(
+    table: &PgTableDescriptor,
+    column: &PgColumnDescriptor,
+    props: &InteractionProps,
+    held: &HeldPermissions,
+) -> Option<BTreeSet<Uuid>> {
+    let read = DatabaseRequestType::Read;
+    let readers = effective_column_permissions(table, column, read);
+    if !has_owners(table) || !(narrows_records(table, read) || only_changers_read(table, &readers))
     {
         return None;
     }
-    let granting: Vec<&UserPermission> = held
-        .rows
-        .iter()
-        .filter(|row| row.is_allow_row() && readers.contains(&row.permission.as_str()))
-        .collect();
-    if granting.is_empty() || !granting.iter().all(|row| row.is_owned_scoped()) {
-        return None;
-    }
-    let column_teams = team_ids_of(&granting);
-    let is_kept = match owned_only_team_ids(table, props, DatabaseRequestType::Read) {
-        // The read reaches records nobody owning them gave the caller.
-        None => true,
-        // A read held to what the caller owns, by rows of no team: kept to nobody's.
-        Some(read_teams) if read_teams.is_empty() => false,
-        // The read reaches no record but the ones the column is read on.
-        Some(read_teams) => !read_teams.iter().all(|team| column_teams.contains(team)),
-    };
-    is_kept.then_some(column_teams)
+    let wildcard = column_wildcard_for(table, read, &readers);
+    let teams = owned_only_teams(&granting_permissions(&readers, wildcard, held), held)?;
+    reads_past_owners(table, &teams, props).then_some(teams)
 }
 
 fn kept_to_owners(

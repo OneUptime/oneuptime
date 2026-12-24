@@ -10,6 +10,7 @@
 //! the records that link to some others, found by who reads the link (`QueryPermission
 //! .checkQueryPermission` of a `LinkedTo`).
 
+use ou_db_pg::testing::store_record;
 use ou_db_pg::{
     DbError, InteractionProps, PermissionScope, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
@@ -179,6 +180,106 @@ async fn a_permission_limited_to_labels_reads_the_columns_of_what_carries_none()
             texts(&[seen]),
             "{name}.{column}"
         );
+    }
+    Ok(())
+}
+
+/// A project's own settings and its sign-on providers carry no labels: somebody whose role is
+/// limited to one reads what the role reads, however little `Project User`, which every member
+/// holds, reads of them (#17053).
+#[tokio::test]
+async fn a_role_limited_to_a_label_reads_the_settings_of_the_project() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = project(&pool).await?;
+    run(&pool, vec![
+        format!("UPDATE \"Project\" SET \"aiContext\" = 'We sell shoes', \"defaultTelemetryRetentionInDays\" = 30 WHERE _id = '{PROJECT}'"),
+        format!("INSERT INTO \"ProjectSSO\" (_id, version, \"projectId\", name, description, \"signOnURL\", \"issuerURL\", \"publicCertificate\", \"signatureMethod\", \"digestMethod\", \"isTested\") VALUES (gen_random_uuid(), 1, '{PROJECT}', 'Okta', 'Staff', 'https://okta.example.com/sso', 'https://okta.example.com', 'certificate', 'RSA-SHA256', 'SHA256', true)"),
+    ])
+    .await?;
+    let member = caller(vec![
+        UserPermission::allow("ProjectUser"),
+        UserPermission::allow("ProjectMember").with_labels([PAYMENTS]),
+    ]);
+    let read = |name, select| rows(&service, name, (json!({}), select), &member);
+    let settings = json!({
+        "aiContext": true, "defaultTelemetryRetentionInDays": true,
+        "defaultMetricCardinalityBudget": true
+    });
+    assert_eq!(
+        read("Project", settings).await?,
+        json!([{
+            "_id": PROJECT, "aiContext": "We sell shoes",
+            "defaultTelemetryRetentionInDays": 30, "defaultMetricCardinalityBudget": 10000
+        }])
+    );
+    let providers = read(
+        "ProjectSSO",
+        json!({ "name": true, "isTested": true, "signOutOfIdentityProvider": true }),
+    )
+    .await?;
+    assert_eq!(providers[0]["isTested"], json!(true));
+    assert_eq!(providers[0]["signOutOfIdentityProvider"], json!(false));
+    Ok(())
+}
+
+/// A block limited to a label takes the records it names away from the reads its permission grants,
+/// and no column from the others: who may not edit the monitors carrying the label still reads the
+/// address and the keys to send them data with (#17053).
+#[tokio::test]
+async fn a_block_of_editing_on_a_label_leaves_the_keys_to_be_read() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = project(&pool).await?;
+    let (keys, workflow_keys) = (
+        json!({
+            "incomingEmailCustomLocalPart": "checkout", "incomingEmailSecretKey": STATE,
+            "incomingRequestSecretKey": SEVERITY, "serverMonitorSecretKey": OWN_RUNNER
+        }),
+        json!({ "webhookSecretKey": "key-of-checkout", "incomingEmailSecretKey": STATE }),
+    );
+    let mut monitor = object(keys.clone());
+    monitor.extend(object(json!({
+        "_id": INCIDENT_OF_PAYMENTS, "version": 1, "projectId": PROJECT, "name": "Checkout",
+        "slug": "checkout", "monitorType": "Manual", "currentMonitorStatusId": STATE
+    })));
+    let mut workflow = object(workflow_keys.clone());
+    workflow.extend(object(json!({
+        "_id": INCIDENT_OF_SECRET, "version": 1, "projectId": PROJECT, "name": "Tell the shop",
+        "slug": "tell-the-shop"
+    })));
+    store_record(&pool, "Monitor", &monitor).await?;
+    store_record(&pool, "Workflow", &workflow).await?;
+    run(&pool, vec![
+        format!("INSERT INTO \"MonitorLabel\" (\"monitorId\", \"labelId\") VALUES ('{INCIDENT_OF_PAYMENTS}', '{PAYMENTS}')"),
+        format!("INSERT INTO \"WorkflowLabel\" (\"workflowId\", \"labelId\") VALUES ('{INCIDENT_OF_SECRET}', '{PAYMENTS}')"),
+    ])
+    .await?;
+    for (kind, role, block, id, keys) in [
+        (
+            "Monitor",
+            "ProjectMember",
+            "EditProjectMonitor",
+            INCIDENT_OF_PAYMENTS,
+            keys,
+        ),
+        (
+            "Workflow",
+            "ProjectAdmin",
+            "EditWorkflow",
+            INCIDENT_OF_SECRET,
+            workflow_keys,
+        ),
+    ] {
+        let blocked = caller(vec![
+            UserPermission::allow("ProjectUser"),
+            UserPermission::allow(role),
+            UserPermission::block(block).with_labels([PAYMENTS]),
+        ]);
+        let mut select = object(keys.clone());
+        select.values_mut().for_each(|key| *key = json!(true));
+        let mut expected = object(keys);
+        expected.insert("_id".to_string(), json!(id));
+        let read = rows(&service, kind, (json!({}), Value::Object(select)), &blocked).await?;
+        assert_eq!(read, json!([expected]), "{kind}");
     }
     Ok(())
 }
