@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{DbError, InteractionProps};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -72,14 +72,14 @@ impl IncidentsToolReader for TestPages {
         project_id: Uuid,
         props: &InteractionProps,
         execution_log_id: Uuid,
-    ) -> Result<Map<String, Value>, String> {
+    ) -> Result<Map<String, Value>, DbError> {
         self.asked
             .lock()
             .push((project_id, props.user_id.clone(), execution_log_id));
         self.results
             .get(&execution_log_id)
             .cloned()
-            .ok_or_else(|| "You are not authorized to access this project's data.".to_string())
+            .ok_or_else(|| DbError::BadData("Test page not found.".to_string()))
     }
 }
 
