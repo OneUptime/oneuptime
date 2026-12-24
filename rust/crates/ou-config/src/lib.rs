@@ -616,6 +616,13 @@ impl EnvSource {
         default
     }
 
+    /// How people reach this server (`HTTP_PROTOCOL`): `https` where the setting says exactly
+    /// that, else `http`, for every address of this server that anything here builds. The server
+    /// warns of any other spelling as it starts.
+    pub fn http_protocol(&self) -> &'static str {
+        self.parse_exact_choice("HTTP_PROTOCOL", &["http", "https"], &mut Vec::new())
+    }
+
     /// Parses an enum string against a list of allowed lowercase values.
     pub fn parse_enum<'a>(
         &self,
@@ -1166,7 +1173,7 @@ impl AppConfig {
             .get_non_empty("HOST")
             .unwrap_or_else(|| "localhost".to_string());
         let http_protocol = env
-            .parse_enum("HTTP_PROTOCOL", &["http", "https"], "http", &mut warnings)
+            .parse_exact_choice("HTTP_PROTOCOL", &["http", "https"], &mut warnings)
             .to_string();
         let product_name = env
             .get_non_empty("PRODUCT_NAME")
@@ -1290,6 +1297,35 @@ fn lossy(text: &OsStr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// People reach a server over https where `HTTP_PROTOCOL` says exactly `https`, else over
+    /// http, for every address of the server. Another spelling is said as the server starts.
+    #[test]
+    fn a_server_is_reached_over_https_only_where_its_settings_say_exactly_that(
+    ) -> Result<(), ConfigError> {
+        for (setting, protocol, is_said) in [
+            (None, "http", false),
+            (Some(""), "http", false),
+            (Some("http"), "http", false),
+            (Some("https"), "https", false),
+            (Some("HTTPS"), "http", true),
+            (Some("https://"), "http", true),
+        ] {
+            let mut env = EnvSource::from_pairs([("HOST", "oneuptime.example.com")]);
+            if let Some(setting) = setting {
+                env.set("HTTP_PROTOCOL", setting);
+            }
+            assert_eq!(env.http_protocol(), protocol, "{setting:?}");
+            let config = AppConfig::from_env(&env, None, None)?;
+            assert_eq!(config.http_protocol, protocol, "{setting:?}");
+            let said = config
+                .warnings
+                .iter()
+                .any(|said| said.key == "HTTP_PROTOCOL");
+            assert_eq!(said, is_said, "{setting:?}");
+        }
+        Ok(())
+    }
 
     /// A number setting is read as Node's `parseNumberEnvVar` reads it: a number from its
     /// minimum, else its default with Node's warning; unset or blank, its default quietly.

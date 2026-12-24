@@ -33,6 +33,7 @@ mod tests;
 mod token_store;
 
 pub use hooks::*;
+use ou_config::EnvSource;
 use ou_runtime::job_places::WaitsOutside;
 use providers::*;
 pub use token_store::*;
@@ -141,8 +142,6 @@ impl VideoCallProviderEndpoints {
         let cloud = MicrosoftTeamsCloud::parse(trimmed("MICROSOFT_TEAMS_CLOUD").as_deref())
             .unwrap_or(MicrosoftTeamsCloud::Commercial);
         let hosts = cloud.hosts();
-        let https = trimmed("HTTP_PROTOCOL").as_deref() == Some("https");
-        let host = std::env::var("HOST").unwrap_or_default();
         Self {
             zoom_client_id: trimmed("ZOOM_APP_CLIENT_ID"),
             zoom_client_secret: raw("ZOOM_APP_CLIENT_SECRET"),
@@ -158,7 +157,9 @@ impl VideoCallProviderEndpoints {
             microsoft_sign_in_origin: hosts.sign_in_origin.to_owned(),
             microsoft_graph_origin: hosts.graph_origin.to_owned(),
             microsoft_teams_lookup_delay: DEFAULT_MICROSOFT_TEAMS_LOOKUP_DELAY,
-            dashboard_url: DashboardUrl::new(https, &host),
+            dashboard_url: DashboardUrl::from_env(
+                &EnvSource::from_process_env().unwrap_or_default(),
+            ),
         }
     }
 }
