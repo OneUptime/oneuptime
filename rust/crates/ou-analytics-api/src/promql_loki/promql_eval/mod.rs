@@ -5,6 +5,7 @@
 mod functions;
 mod limits;
 mod load;
+mod operators;
 mod ranges;
 mod selector;
 
@@ -17,6 +18,7 @@ use std::collections::HashMap;
 
 use super::*;
 use functions::Call;
+use operators::Operator;
 use ranges::{count_passed, SubqueryAnswer};
 
 /// Default Prometheus staleness lookback delta (5 minutes).
@@ -70,13 +72,13 @@ impl From<AnalyticsApiError> for PromEvalError {
     }
 }
 
-/// Typed PromQL evaluation value preserving Prometheus `resultType` (`scalar` / `vector` / `matrix`).
+/// What an expression is: one of the types of Prometheus (`resultType`).
 #[derive(Debug, Clone)]
 pub(in crate::promql_loki) enum EvalValue {
     Scalar(Vec<SamplePoint>),
     Vector(Vec<EvalSeries>),
     Matrix(Vec<EvalSeries>),
-    String,
+    String(String),
 }
 
 impl EvalValue {
@@ -86,7 +88,7 @@ impl EvalValue {
             Self::Vector(series) | Self::Matrix(series) => {
                 series.iter().map(|series| series.samples.len()).sum()
             }
-            Self::String => 0,
+            Self::String(_) => 0,
         }
     }
 }
@@ -117,6 +119,20 @@ fn time_of(step_ms: i64, at: Option<AtModifier>, offset_ms: i64, query_ms: (i64,
     time_ms.saturating_sub(offset_ms)
 }
 
+/// The labels of two series that have a sample at the same step: nothing tells them apart.
+#[derive(Debug)]
+struct SameLabels(LabelMap);
+
+impl From<SameLabels> for PromEvalError {
+    fn from(SameLabels(labels): SameLabels) -> Self {
+        let labels: Vec<String> = labels.iter().map(|(k, v)| format!("{k}={v:?}")).collect();
+        Self::Execution(format!(
+            "two series in the result have the same labels ({{{}}})",
+            labels.join(", ")
+        ))
+    }
+}
+
 /// Series that are worked out a few steps at a time, by their labels.
 #[derive(Debug, Default)]
 struct JoinedSeries {
@@ -127,7 +143,7 @@ struct JoinedSeries {
 impl JoinedSeries {
     /// Adds series to those that have the same labels: they are one, unless both have a sample at
     /// the same step.
-    fn add(&mut self, series: Vec<EvalSeries>) -> Result<(), PromEvalError> {
+    fn add(&mut self, series: Vec<EvalSeries>) -> Result<(), SameLabels> {
         for mut more in series {
             let Some(first) = more.samples.first() else {
                 continue;
@@ -148,7 +164,7 @@ impl JoinedSeries {
                 .windows(2)
                 .any(|pair| pair[0].ts_ms == pair[1].ts_ms)
             {
-                return Err(same_labels(&more.labels));
+                return Err(SameLabels(more.labels));
             }
         }
         Ok(())
@@ -228,7 +244,7 @@ impl<'e> Evaluation<'e> {
                     labels: LabelMap::new(),
                     samples,
                 }],
-                EvalValue::String => Vec::new(),
+                EvalValue::String(_) => Vec::new(),
             })?;
         }
         let mut series = joined.all;
@@ -241,7 +257,7 @@ impl<'e> Evaluation<'e> {
     fn value(&mut self, expr: &RichPromExpr, steps: &[i64]) -> Result<EvalValue, PromEvalError> {
         let value = match expr {
             RichPromExpr::Number(number) => at_each(steps, |_| *number),
-            RichPromExpr::String(_) => EvalValue::String,
+            RichPromExpr::String(text) => EvalValue::String(text.clone()),
             RichPromExpr::VectorSelector(selector) => self.latest_samples(selector, steps)?,
             RichPromExpr::MatrixSelector { .. } | RichPromExpr::Subquery { .. } => {
                 self.range_vector(expr, steps, "matrix")?.into_matrix()
@@ -256,7 +272,12 @@ impl<'e> Evaluation<'e> {
             } => {
                 let left = self.value(lhs, steps)?;
                 let right = self.value(rhs, steps)?;
-                binary(*op, *return_bool, matching.as_deref(), left, right)?
+                let operator = Operator {
+                    op: *op,
+                    return_bool: *return_bool,
+                    matching: matching.as_deref(),
+                };
+                operator.answer(left, right, steps)?
             }
             RichPromExpr::Aggregation {
                 op,
@@ -366,57 +387,10 @@ fn negated(value: EvalValue) -> Result<EvalValue, PromEvalError> {
             Ok(EvalValue::Scalar(samples))
         }
         EvalValue::Vector(series) => Ok(functions::map_values(series, |sample| -sample.value)),
-        EvalValue::Matrix(_) | EvalValue::String => Err(PromEvalError::BadData(
+        EvalValue::Matrix(_) | EvalValue::String(_) => Err(PromEvalError::BadData(
             "unary '-' works on a number or an instant vector".to_string(),
         )),
     }
-}
-
-/// What `op` makes of two values at the same steps.
-fn binary(
-    op: BinaryOp,
-    return_bool: bool,
-    matching: Option<&VectorMatching>,
-    left: EvalValue,
-    right: EvalValue,
-) -> Result<EvalValue, PromEvalError> {
-    // A number is a series without labels here.
-    let operand = |value: EvalValue| match value {
-        EvalValue::Scalar(samples) => Ok((
-            vec![EvalSeries {
-                labels: LabelMap::new(),
-                samples,
-            }],
-            true,
-        )),
-        EvalValue::Vector(series) => Ok((series, false)),
-        EvalValue::Matrix(_) | EvalValue::String => Err(PromEvalError::BadData(
-            "binary operator operands must be numbers or instant vectors".to_string(),
-        )),
-    };
-    let (left, lhs_is_scalar) = operand(left)?;
-    let (right, rhs_is_scalar) = operand(right)?;
-    if matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Unless)
-        && (lhs_is_scalar || rhs_is_scalar)
-    {
-        return Err(PromEvalError::BadData(
-            "set operators (and, or, unless) require two instant vectors".to_string(),
-        ));
-    }
-    let result = eval_binary_op_checked(
-        op,
-        return_bool,
-        matching,
-        left,
-        lhs_is_scalar,
-        right,
-        rhs_is_scalar,
-    )?;
-    if lhs_is_scalar && rhs_is_scalar {
-        let samples = result.into_iter().next().map(|series| series.samples);
-        return Ok(EvalValue::Scalar(samples.unwrap_or_default()));
-    }
-    Ok(EvalValue::Vector(result))
 }
 
 #[cfg(test)]
