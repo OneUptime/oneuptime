@@ -14,9 +14,9 @@ pub use crate::probe_scheduling::{
 };
 use crate::probe_syslog_budgets::HeldBatch;
 use crate::probe_work::{
-    is_canonical_uuid, parse_uuid_list, PgProbeWorkStore, DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT,
-    GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE, MAX_EXCLUDED_SCAN_IDS,
-    MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM, MAX_RUNNING_PACKET_CAPTURE_IDS,
+    is_canonical_uuid, parse_uuid_list, DevicePollCapabilities, DiagnosticCapabilities,
+    PgProbeWorkStore, DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT, GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE,
+    MAX_EXCLUDED_SCAN_IDS, MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM, MAX_RUNNING_PACKET_CAPTURE_IDS,
     PACKET_CAPTURE_PROBE_CONCURRENCY,
 };
 use crate::secondary::LARGE_BODY_LIMIT;

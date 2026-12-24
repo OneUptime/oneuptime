@@ -5,9 +5,10 @@
 //! Each comes with the addresses its devices send from, which the probe tries it for first, and
 //! with the records that hold it, which the probe sends back with every trap it signed.
 
-use super::data_and_snmp::usable_snmp_carriers;
 use super::{active_statuses, PgProbeWorkStore};
-use ou_monitor::network_device_hydration::{SnmpCredentialCarrier, SnmpV3Login};
+use ou_monitor::network_device_hydration::{
+    InheritedSnmpCredentials, SnmpCredentialCarrier, SnmpDevice, SnmpV3Login,
+};
 use ou_monitor::snmp_trap_routing::{
     canonicalize_ip_or_host, parse_other_addresses, resolve_hostnames,
 };
@@ -177,30 +178,19 @@ impl PgProbeWorkStore {
         probe_id: Uuid,
     ) -> Result<Vec<Value>, sqlx::Error> {
         let device_rows = sqlx::query(
-            r#"WITH RECURSIVE "V3Site" AS (
-                 -- The sites that hand an SNMPv3 login down, and every site below them.
-                 SELECT s."_id"
-                 FROM "NetworkSite" s
-                 INNER JOIN "NetworkSnmpCredentialProfile" cp
-                   ON cp."_id" = s."snmpCredentialProfileId"
-                 WHERE lower(btrim(coalesce(cp."snmpVersion", ''))) IN ('3', 'v3')
-                   AND s."projectId" IN
-                     (SELECT "projectId" FROM "NetworkDevice" WHERE "probeId" = $1)
-                 UNION
-                 SELECT s."_id"
-                 FROM "NetworkSite" s
-                 INNER JOIN "V3Site" ON s."parentSiteId" = "V3Site"."_id"
-               )
-               SELECT nd."_id", nd."projectId", nd."hostname", nd."otherAddresses", nd."siteId",
+            r#"SELECT nd."_id", nd."projectId", nd."hostname", nd."otherAddresses", nd."siteId",
                       nd."snmpCredentialProfileId", nd."snmpVersion", nd."snmpCommunityString",
                       nd."snmpPort", nd."snmpV3SecurityLevel", nd."snmpV3Username",
                       nd."snmpV3AuthProtocol", nd."snmpV3AuthKey", nd."snmpV3PrivProtocol",
-                      nd."snmpV3PrivKey", nd."snmpV3Auth"
+                      nd."snmpV3PrivKey", nd."snmpV3Auth", nd."snmpV3ContextName"
                FROM "NetworkDevice" nd
                INNER JOIN "Project" p ON nd."projectId" = p."_id"
                INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
                LEFT JOIN "NetworkSnmpCredentialProfile" cp
                  ON cp."_id" = nd."snmpCredentialProfileId"
+               LEFT JOIN "NetworkSite" s ON s."_id" = nd."siteId"
+               LEFT JOIN "NetworkSnmpCredentialProfile" sp
+                 ON sp."_id" = s."snmpCredentialProfileId"
                WHERE nd."probeId" = $1
                  AND nd."deletedAt" IS NULL
                  AND p."deletedAt" IS NULL
@@ -210,7 +200,7 @@ impl PgProbeWorkStore {
                  AND (pr."isGlobalProbe" = true OR pr."projectId" = nd."projectId")
                  AND (lower(btrim(coalesce(nd."snmpVersion", ''))) IN ('3', 'v3')
                       OR lower(btrim(coalesce(cp."snmpVersion", ''))) IN ('3', 'v3')
-                      OR nd."siteId" IN (SELECT "_id" FROM "V3Site"))
+                      OR lower(btrim(coalesce(sp."snmpVersion", ''))) IN ('3', 'v3'))
                ORDER BY nd."_id"
                LIMIT $3"#,
         )
@@ -243,37 +233,33 @@ impl PgProbeWorkStore {
         .fetch_all(&self.pool)
         .await?;
 
-        let mut profile_ids: HashSet<Uuid> = HashSet::new();
-        let mut site_ids: HashSet<Uuid> = HashSet::new();
-        let mut own_logins: Vec<SnmpCredentialCarrier> = Vec::with_capacity(device_rows.len());
-        for row in &device_rows {
-            profile_ids.extend(row.try_get::<Option<Uuid>, _>("snmpCredentialProfileId")?);
-            site_ids.extend(row.try_get::<Option<Uuid>, _>("siteId")?);
-            own_logins.push(self.device_snmp_carrier(row)?);
-        }
+        let mut default_profile_ids: HashSet<Uuid> = HashSet::new();
         for row in &default_rows {
-            profile_ids.extend(row.try_get::<Option<Uuid>, _>("snmpCredentialProfileId")?);
+            default_profile_ids.insert(row.try_get("snmpCredentialProfileId")?);
         }
-        let (sites, profiles_of_sites) = self.load_site_chain(&site_ids).await?;
-        profile_ids.extend(profiles_of_sites);
-        let profiles = self.load_snmp_profiles(&profile_ids).await?;
+        let rows_as_devices = device_rows
+            .iter()
+            .map(|row| SnmpDevice::from_row(row, &self.secrets))
+            .collect::<Result<Vec<_>, _>>()?;
+        let inherited = InheritedSnmpCredentials::load_all(
+            &self.pool,
+            &self.secrets,
+            &rows_as_devices,
+            default_profile_ids,
+        )
+        .await?;
 
-        let mut devices: Vec<TrapDevice<'_>> = Vec::with_capacity(device_rows.len());
-        for (row, own) in device_rows.iter().zip(&own_logins) {
-            let project_id: Uuid = row.try_get("projectId")?;
-            let profile_id: Option<Uuid> = row.try_get("snmpCredentialProfileId")?;
-            let site_id: Option<Uuid> = row.try_get("siteId")?;
-            let carriers =
-                usable_snmp_carriers(project_id, profile_id, own, site_id, &sites, &profiles);
-            let logins: Vec<_> = carriers.into_iter().filter(|c| c.is_v3()).collect();
+        let mut devices: Vec<TrapDevice<'_>> = Vec::with_capacity(rows_as_devices.len());
+        for (row, device) in device_rows.iter().zip(&rows_as_devices) {
+            let mut logins = inherited.all_credentials_of(device);
+            logins.retain(|credentials| credentials.is_v3());
             if logins.is_empty() {
                 continue;
             }
-            let hostname: Option<String> = row.try_get("hostname")?;
             devices.push(TrapDevice {
-                id: row.try_get("_id")?,
-                project_id,
-                hostname: canonicalize_ip_or_host(hostname.as_deref().unwrap_or_default()),
+                id: device.id,
+                project_id: device.project_id,
+                hostname: canonicalize_ip_or_host(&device.hostname),
                 other_addresses: row.try_get("otherAddresses")?,
                 logins,
             });
@@ -288,10 +274,8 @@ impl PgProbeWorkStore {
         for row in &default_rows {
             let project_id: Uuid = row.try_get("projectId")?;
             let profile_id: Uuid = row.try_get("snmpCredentialProfileId")?;
-            if let Some((of_project, login)) = profiles.get(&profile_id) {
-                if *of_project == project_id {
-                    users.add_site(row.try_get("_id")?, project_id, login);
-                }
+            if let Some(login) = inherited.credentials_of_profile(project_id, profile_id) {
+                users.add_site(row.try_get("_id")?, project_id, login);
             }
         }
         if users.is_full {

@@ -272,11 +272,11 @@ async fn every_login_of_a_device_is_given_once_with_all_that_hold_it() -> TestRe
             json!({ "name": "Floor", "parentSiteId": campus }),
         )
         .await?;
-    // Polled over v2c with its own community, and on the login of the campus above its floor.
+    // Polled over v2c with its own community, and on a campus that has a login.
     let polled_over_v2c = fleet
         .device(
             "10.2.0.1",
-            json!({ "snmpVersion": "V2c", "snmpCommunityString": "readers", "siteId": floor }),
+            json!({ "snmpVersion": "V2c", "snmpCommunityString": "readers", "siteId": campus }),
         )
         .await?;
     let named = fleet
@@ -285,6 +285,9 @@ async fn every_login_of_a_device_is_given_once_with_all_that_hold_it() -> TestRe
             json!({ "snmpCredentialProfileId": of_device, "siteId": campus }),
         )
         .await?;
+
+    // A site's default is for its own devices, not for those of the sites below it.
+    fleet.device("10.2.0.3", json!({ "siteId": floor })).await?;
 
     let mut on_campus = vec![polled_over_v2c, named.clone()];
     on_campus.sort();

@@ -694,6 +694,7 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
     let parent_site_id = Uuid::new_v4();
     let child_site_id = Uuid::new_v4();
     let cred_profile_id = Uuid::new_v4();
+    let parents_profile_id = Uuid::new_v4();
     let device_id = Uuid::new_v4();
 
     sqlx::query(
@@ -710,6 +711,16 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
     .bind("priv-secret-plain")
     .execute(&pool)
     .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkSnmpCredentialProfile" (
+               "_id", "version", "projectId", "name", "snmpVersion", "snmpPort", "snmpCommunityString"
+           )
+           VALUES ($1, 1, $2, 'HQ SNMPv2c', 'V2c', 2161, 'hq-community')"#,
+    )
+    .bind(parents_profile_id)
+    .bind(seeded.project_id)
+    .execute(&pool)
+    .await?;
 
     sqlx::query(
         r#"INSERT INTO "NetworkSite" ("_id", "version", "projectId", "name", "slug", "healthRollupPolicy", "nextRollupDueAt", "offlineThresholdPercent", "snmpCredentialProfileId")
@@ -718,18 +729,19 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
     .bind(parent_site_id)
     .bind(seeded.project_id)
     .bind(format!("hq-{parent_site_id}"))
-    .bind(cred_profile_id)
+    .bind(parents_profile_id)
     .execute(&pool)
     .await?;
 
     sqlx::query(
-        r#"INSERT INTO "NetworkSite" ("_id", "version", "projectId", "name", "slug", "healthRollupPolicy", "nextRollupDueAt", "offlineThresholdPercent", "parentSiteId")
-           VALUES ($1, 1, $2, 'Floor-2', $3, 'AnyOffline', NOW(), 50, $4)"#,
+        r#"INSERT INTO "NetworkSite" ("_id", "version", "projectId", "name", "slug", "healthRollupPolicy", "nextRollupDueAt", "offlineThresholdPercent", "parentSiteId", "snmpCredentialProfileId")
+           VALUES ($1, 1, $2, 'Floor-2', $3, 'AnyOffline', NOW(), 50, $4, $5)"#,
     )
     .bind(child_site_id)
     .bind(seeded.project_id)
     .bind(format!("fl2-{child_site_id}"))
     .bind(parent_site_id)
+    .bind(cred_profile_id)
     .execute(&pool)
     .await?;
 
@@ -813,10 +825,10 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
         .ok_or("network device monitor should be claimed")?;
     let snmp_cfg = hydrated_net
         .pointer("/monitorSteps/value/monitorStepsInstanceArray/0/value/snmpMonitor")
-        .ok_or("snmpMonitor must be hydrated from parent site profile")?;
+        .ok_or("snmpMonitor must be hydrated from the profile of the device's own site")?;
     assert_eq!(snmp_cfg["hostname"], "10.10.0.1");
     assert_eq!(snmp_cfg["port"], 1161);
-    assert_eq!(snmp_cfg["snmpVersion"], "V3");
+    assert_eq!(snmp_cfg["snmpVersion"], "3");
     assert_eq!(snmp_cfg["snmpV3Auth"]["username"], "netops");
     assert_eq!(snmp_cfg["snmpV3Auth"]["authKey"], "auth-secret-plain");
     assert_eq!(snmp_cfg["snmpV3Auth"]["privKey"], "priv-secret-plain");

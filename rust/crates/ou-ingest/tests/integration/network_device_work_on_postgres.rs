@@ -1,0 +1,291 @@
+//! What a probe is handed for network devices, held against what the server of release 18.8.0 on
+//! Node answered for the same rows: the devices to poll, the diagnostics to run and the steps of
+//! Network Device monitors. A server is upgraded before its probes, so a probe of release 18 has
+//! to find in these answers what it found before.
+
+use crate::probe_work_claims_on_postgres::{
+    insert_probe, post_json, setup_pg, test_secret, TestResult,
+};
+use axum::http::StatusCode;
+use axum::Router;
+use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_monitor::monitor_keys::KeySecrets;
+use ou_monitor::network_device_hydration::hydrate_network_device_monitors;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Made-up rows and what Node's own handlers answered for them, to three probes: one of 18.8.0,
+/// one from before SNMPv3 contexts and one from before a probe could ping a device or walk one.
+const NODE_WORK: &str = include_str!("../fixtures/node_network_device_work.json");
+
+/// What a device and a diagnostic name of their project.
+const NAMED_BY_A_DEVICE: [&str; 2] = ["snmpCredentialProfileId", "oidTemplateId"];
+const NAMED_BY_A_DIAGNOSTIC: &str = "networkDeviceId";
+
+/// The recorded rows in a database, all assigned to one probe.
+struct NetworkOfDevices {
+    _database: ou_testkit::TestPgDatabase,
+    pool: PgPool,
+    router: Router,
+    probe_id: Uuid,
+    probe_key: String,
+    node: Value,
+}
+
+impl NetworkOfDevices {
+    async fn open() -> Result<Option<Self>, Box<dyn Error + Send + Sync>> {
+        let Some((database, pool, _state, _jobs, router)) = setup_pg().await? else {
+            return Ok(None);
+        };
+        let node: Value = serde_json::from_str(NODE_WORK)?;
+        let probe_key = format!("pk-{}", Uuid::new_v4());
+        let probe_id = insert_probe(&pool, None, &probe_key, true).await?;
+        // Saved as the API saves them, so that their secrets are encrypted.
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                encryption_secret: test_secret(),
+                ..PgServiceConfig::default()
+            },
+        );
+        for (table, rows) in [
+            ("Project", "projects"),
+            ("NetworkSnmpCredentialProfile", "profiles"),
+            ("NetworkSite", "sites"),
+            ("NetworkDeviceOidTemplate", "templates"),
+            ("NetworkDevice", "devices"),
+            ("NetworkDeviceDiagnostic", "diagnostics"),
+        ] {
+            let table = find_table(table).ok_or(table)?;
+            for row in node[rows].as_array().ok_or(rows)? {
+                let mut row = row.as_object().cloned().ok_or(rows)?;
+                if matches!(rows, "devices" | "diagnostics") {
+                    row.insert("probeId".to_string(), json!(probe_id.to_string()));
+                }
+                if rows == "devices" {
+                    row.retain(|column, _| !NAMED_BY_A_DEVICE.contains(&column.as_str()));
+                }
+                if rows == "diagnostics" {
+                    let of_the_project = node["devices"][0]["_id"].clone();
+                    row.insert(NAMED_BY_A_DIAGNOSTIC.to_string(), of_the_project);
+                }
+                service
+                    .create(table, row, &InteractionProps::root(), Vec::new())
+                    .await?;
+            }
+        }
+        // What names a record of another project is refused today. These are from before it was.
+        for device in node["devices"].as_array().ok_or("devices")? {
+            let [profile, template] = NAMED_BY_A_DEVICE.map(|column| device[column].as_str());
+            sqlx::query(
+                r#"UPDATE "NetworkDevice"
+                   SET "snmpCredentialProfileId" = $2::uuid, "oidTemplateId" = $3::uuid
+                   WHERE "_id" = $1::uuid"#,
+            )
+            .bind(device["_id"].as_str())
+            .bind(profile)
+            .bind(template)
+            .execute(&pool)
+            .await?;
+        }
+        for diagnostic in node["diagnostics"].as_array().ok_or("diagnostics")? {
+            sqlx::query(
+                r#"UPDATE "NetworkDeviceDiagnostic" SET "networkDeviceId" = $2::uuid
+                   WHERE "_id" = $1::uuid"#,
+            )
+            .bind(diagnostic["_id"].as_str())
+            .bind(diagnostic[NAMED_BY_A_DIAGNOSTIC].as_str())
+            .execute(&pool)
+            .await?;
+        }
+        Ok(Some(Self {
+            _database: database,
+            pool,
+            router,
+            probe_id,
+            probe_key,
+            node,
+        }))
+    }
+
+    /// Makes every device due and every diagnostic wait for its probe again.
+    async fn all_due(&self) -> TestResult {
+        sqlx::query(r#"UPDATE "NetworkDevice" SET "nextPollAt" = now() - interval '1 minute'"#)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query(
+            r#"UPDATE "NetworkDeviceDiagnostic" SET "status" = 'Pending', "statusMessage" = NULL"#,
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// What a probe that declares `capabilities` is answered.
+    async fn asked_for(
+        &self,
+        path: &str,
+        capabilities: &Value,
+    ) -> Result<Value, Box<dyn Error + Send + Sync>> {
+        let body = json!({
+            "probeId": self.probe_id.to_string(),
+            "probeKey": self.probe_key,
+            "limit": 250,
+            "probeCapabilities": capabilities,
+        });
+        let (status, answer) = post_json(&self.router, path, body).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        Ok(answer)
+    }
+
+    /// Why each diagnostic that was not handed out failed, by its id.
+    async fn failed_diagnostics(&self) -> Result<BTreeMap<String, Value>, sqlx::Error> {
+        let failed: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+            r#"SELECT "_id", "statusMessage" FROM "NetworkDeviceDiagnostic" WHERE "status" = 'Failed'"#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(failed
+            .into_iter()
+            .map(|(id, reason)| (id.to_string(), json!(reason)))
+            .collect())
+    }
+
+    /// The device of an answer, with the words that say what it is a case of.
+    fn case_of(&self, id: &str) -> String {
+        format!("{id}: {}", self.node["cases"][id])
+    }
+}
+
+/// The entries of a list by their id.
+fn by_id(list: &Value, id: &str) -> Result<BTreeMap<String, Value>, Box<dyn Error + Send + Sync>> {
+    list.as_array()
+        .ok_or("a list")?
+        .iter()
+        .map(|entry| {
+            let id = entry[id].as_str().ok_or("an id")?.to_string();
+            Ok((id, entry.clone()))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_probe_of_any_release_is_handed_what_nodes_server_handed_it() -> TestResult {
+    let Some(network) = NetworkOfDevices::open().await? else {
+        return Ok(());
+    };
+    for node in network.node["answers"].as_array().ok_or("answers")? {
+        let (probe, capabilities) = (&node["probe"], &node["probeCapabilities"]);
+        network.all_due().await?;
+
+        let answer = network
+            .asked_for("/probe/network-device/list", capabilities)
+            .await?;
+        let handed = by_id(&answer["devices"], "networkDeviceId")?;
+        let expected = by_id(&node["devices"], "networkDeviceId")?;
+        for id in handed.keys().chain(expected.keys()) {
+            let case = network.case_of(id);
+            assert_eq!(handed.get(id), expected.get(id), "probe {probe}, {case}");
+        }
+
+        let answer = network
+            .asked_for("/probe/network-device-diagnostic/list", capabilities)
+            .await?;
+        let handed = by_id(&answer["diagnostics"], "id")?;
+        let expected = by_id(&node["diagnostics"], "id")?;
+        assert_eq!(handed, expected, "probe {probe}");
+        // The others are settled at once, with the reason the person who asked is shown.
+        let failed: Map<String, Value> = network.failed_diagnostics().await?.into_iter().collect();
+        assert_eq!(
+            Value::Object(failed),
+            node["failedDiagnostics"],
+            "probe {probe}"
+        );
+    }
+
+    // The steps of a Network Device monitor, which `/monitor/list` hands out: as Node's server
+    // made them, before it lost a device's SNMPv3 context writing them as JSON.
+    let mut monitors = [json!({
+        "monitorType": network.node["monitor"]["monitorType"],
+        "projectId": network.node["monitor"]["projectId"],
+        "monitorSteps": {
+            "_type": "MonitorSteps",
+            "value": { "monitorStepsInstanceArray": network.node["monitor"]["steps"] },
+        },
+    })];
+    let secrets = KeySecrets::new(test_secret(), None);
+    hydrate_network_device_monitors(&network.pool, &secrets, &mut monitors).await?;
+    let steps = &monitors[0]["monitorSteps"]["value"]["monitorStepsInstanceArray"];
+    for step in steps.as_array().ok_or("steps")? {
+        let id = step["value"]["id"].as_str().ok_or("an id")?;
+        assert_eq!(
+            step["value"]["snmpMonitor"], network.node["snmpMonitorsOfSteps"][id],
+            "step {id}"
+        );
+    }
+    Ok(())
+}
+
+/// Reading what a device inherits its credentials from can fail. A walk of such a device says so
+/// to the person who asked for it, and it is not polled without them, which would report it as
+/// failing. Whatever has its own credentials goes on.
+#[tokio::test]
+async fn credentials_that_cannot_be_read_hold_back_only_what_needs_them() -> TestResult {
+    let Some(network) = NetworkOfDevices::open().await? else {
+        return Ok(());
+    };
+    let node = &network.node["answers"][0];
+    let capabilities = &node["probeCapabilities"];
+    network.all_due().await?;
+    sqlx::query(r#"ALTER TABLE "NetworkSnmpCredentialProfile" RENAME TO "Unreadable""#)
+        .execute(&network.pool)
+        .await?;
+
+    let row_of = |id: &str| {
+        let rows = network.node["devices"].as_array()?;
+        rows.iter().find(|row| row["_id"] == id)
+    };
+    // Whether a profile, the device's or its site's, is needed to read the device.
+    let inherits = |id: &str| {
+        row_of(id).is_some_and(|row| {
+            let has_none = row["snmpCommunityString"].is_null()
+                && row["snmpV3Username"].is_null()
+                && row["snmpV3Auth"].is_null();
+            has_none && !(row["snmpCredentialProfileId"].is_null() && row["siteId"].is_null())
+        })
+    };
+
+    let answer = network
+        .asked_for("/probe/network-device/list", capabilities)
+        .await?;
+    let handed = by_id(&answer["devices"], "networkDeviceId")?;
+    let expected: BTreeMap<String, Value> = by_id(&node["devices"], "networkDeviceId")?
+        .into_iter()
+        .filter(|(id, _)| !inherits(id))
+        .collect();
+    assert_eq!(handed, expected);
+    assert!(handed.len() < node["devices"].as_array().map_or(0, Vec::len));
+
+    let answer = network
+        .asked_for("/probe/network-device-diagnostic/list", capabilities)
+        .await?;
+    let handed = by_id(&answer["diagnostics"], "id")?;
+    let (unreadable, expected): (BTreeMap<_, _>, BTreeMap<_, _>) =
+        by_id(&node["diagnostics"], "id")?
+            .into_iter()
+            .partition(|(_, job)| job["networkDeviceId"].as_str().is_some_and(inherits));
+    assert_eq!(handed, expected);
+    assert_eq!(unreadable.len(), 2, "{unreadable:?}");
+    let failed = network.failed_diagnostics().await?;
+    for id in unreadable.keys() {
+        assert_eq!(
+            failed[id],
+            "This device's SNMP credential profile could not be read just now. Try the walk again in a moment."
+        );
+    }
+    Ok(())
+}

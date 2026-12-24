@@ -51,6 +51,10 @@ pub const SNMP_WALK_CREDENTIALS_UNREADABLE_MESSAGE: &str = "This device's SNMP c
 /// `SNMP_WALK_ALREADY_RUNNING_MESSAGE`.
 pub const SNMP_WALK_ALREADY_RUNNING_MESSAGE: &str =
     "This device is already being walked. Wait for that walk to finish, then walk it again.";
+/// `SNMP_WALK_PROBE_UPGRADE_MESSAGE`.
+pub const SNMP_WALK_PROBE_UPGRADE_MESSAGE: &str = "This device's probe runs a version that cannot walk SNMP. Update the probe to the latest version, then walk again.";
+/// `SNMP_WALK_CONTEXT_PROBE_UPGRADE_MESSAGE`.
+pub const SNMP_WALK_CONTEXT_PROBE_UPGRADE_MESSAGE: &str = "This device is polled in an SNMPv3 context, which its probe's version does not support: it would walk the agent's default context instead. Update the probe to the latest version, then walk again.";
 
 /// `ProbeService.isProbeAttachableToProject`'s refusal.
 pub const PROBE_NOT_ATTACHABLE_MESSAGE: &str =
