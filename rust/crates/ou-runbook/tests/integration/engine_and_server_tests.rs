@@ -2157,7 +2157,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
     assert_eq!(st_rot, StatusCode::OK);
     assert_ne!(reg_b["runnerKey"].as_str(), Some(first_key.as_str()));
 
-    // Kubernetes AI agent & Resource AI agent error branches (duplicate live 403, missing fields 400, getters)
+    // Kubernetes AI agent & Resource AI agent error branches (duplicate live 403, no name of what it serves 403, getters)
     let (_, _, kai_a) = send_req(
         &app,
         Method::POST,
@@ -2186,21 +2186,19 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         .0,
         StatusCode::FORBIDDEN
     );
-    assert_eq!(
-        send_req(
-            &app,
-            Method::POST,
-            "/resource-ai-agent-ingest/register",
-            &[
-                ("content-type", "application/json"),
-                ("x-oneuptime-ingestion-key", "tk-edge"),
-            ],
-            serde_json::to_vec(&json!({ "resourceType": "Host" }))?,
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
+    let (status, _, refusal) = send_req(
+        &app,
+        Method::POST,
+        "/resource-ai-agent-ingest/register",
+        &[
+            ("content-type", "application/json"),
+            ("x-oneuptime-ingestion-key", "tk-edge"),
+        ],
+        serde_json::to_vec(&json!({ "resourceType": "Host" }))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refusal}");
+    assert_eq!(refusal["reason"], "resource_identifier_invalid");
     let (_, _, rai_a) = send_req(
         &app,
         Method::POST,
