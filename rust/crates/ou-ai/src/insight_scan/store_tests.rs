@@ -182,7 +182,7 @@ async fn upsert_candidates_covers_correlation_primary_promotion_open_updates_and
         now,
         UpsertOptions {
             skip_correlation: true,
-            window_minutes: None,
+            ..UpsertOptions::default()
         },
     )
     .await;

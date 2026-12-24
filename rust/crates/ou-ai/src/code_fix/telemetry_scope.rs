@@ -106,7 +106,7 @@ pub struct CodeAgentScope {
 /// why not (`CodeAgentTelemetryOffer`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodeAgentTelemetryOffer {
-    Scoped(CodeAgentScope),
+    Scoped(Box<CodeAgentScope>),
     Refused(String),
 }
 
@@ -631,7 +631,7 @@ impl TelemetryScope {
             "Production telemetry scope resolved"
         );
 
-        Ok(CodeAgentTelemetryOffer::Scoped(CodeAgentScope {
+        Ok(CodeAgentTelemetryOffer::Scoped(Box::new(CodeAgentScope {
             project_id,
             ai_run_id: telemetry_run.run_id,
             task_type,
@@ -642,7 +642,7 @@ impl TelemetryScope {
             ),
             services,
             read_audience: Some(read_audience),
-        }))
+        })))
     }
 
     /// Who reads what a fix writes (`readAudienceOfRun`, #9576): whoever reads the repository,
@@ -659,8 +659,7 @@ impl TelemetryScope {
             project_id,
             owned_only_permissions: narrowing.owned_only_permissions,
             labelled_permissions: narrowing.labelled_permissions,
-            named: BTreeMap::new(),
-            telemetry_blocked_ids: Vec::new(),
+            ..ReadAudience::default()
         };
         if audience.narrows_nobody() {
             return Ok(audience);

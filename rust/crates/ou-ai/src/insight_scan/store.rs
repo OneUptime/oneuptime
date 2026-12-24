@@ -36,7 +36,7 @@ use super::correlator::{
     InsightEpisode, DEFAULT_CORRELATION_WINDOW_MINUTES,
 };
 use super::exception_text::slice_utf16;
-use super::InsightCandidate;
+use super::{InsightCandidate, SetApart};
 
 /// The most new insights one scan files for a project; the rest come back on a later scan
 /// while their signal lasts.
@@ -90,9 +90,11 @@ pub struct UpsertCandidatesResult {
 
 /// Optional parameters for [`upsert_candidates_with_options`].
 #[derive(Debug, Clone, Copy, Default)]
-pub struct UpsertOptions {
+pub struct UpsertOptions<'a> {
     pub skip_correlation: bool,
     pub window_minutes: Option<i64>,
+    /// What an insight tells of its episode's other findings leaves out those of these resources.
+    pub set_apart: Option<&'a SetApart>,
 }
 
 struct OpenInsightRow {
@@ -248,7 +250,7 @@ async fn correlate_candidates(
     project_id: Uuid,
     candidates: &[InsightCandidate],
     now: DateTime<Utc>,
-    window_minutes: Option<i64>,
+    options: UpsertOptions<'_>,
 ) -> CorrelateCandidatesResult {
     if candidates.is_empty() || !candidates.iter().any(candidate_has_correlatable_metadata) {
         return CorrelateCandidatesResult {
@@ -259,7 +261,8 @@ async fn correlate_candidates(
         };
     }
 
-    let window_mins = window_minutes
+    let window_mins = options
+        .window_minutes
         .filter(|&m| m >= 0)
         .unwrap_or(DEFAULT_CORRELATION_WINDOW_MINUTES);
     let open_lookback_minutes = (window_mins.saturating_mul(2)).max(120);
@@ -428,6 +431,7 @@ async fn correlate_candidates(
             connected_services,
             window_minutes: Some(window_mins),
             now: Some(now),
+            set_apart: options.set_apart.cloned().unwrap_or_default(),
             ..Default::default()
         },
     );
@@ -493,15 +497,20 @@ async fn correlate_candidates(
 }
 
 /// Files a project's findings, in their order (Node's `InsightStore.upsertCandidates`).
-/// One finding that cannot be written does not stop the others.
+/// One finding that cannot be written does not stop the others. An insight tells of the others in
+/// its episode, those of `set_apart` left out.
 pub async fn upsert_candidates(
     pool: &PgPool,
     project_id: Uuid,
     candidates: &[InsightCandidate],
     now: DateTime<Utc>,
+    set_apart: &SetApart,
 ) -> UpsertCandidatesResult {
-    upsert_candidates_with_options(pool, project_id, candidates, now, UpsertOptions::default())
-        .await
+    let options = UpsertOptions {
+        set_apart: Some(set_apart),
+        ..UpsertOptions::default()
+    };
+    upsert_candidates_with_options(pool, project_id, candidates, now, options).await
 }
 
 /// Files a project's findings with explicit correlation options.
@@ -510,16 +519,14 @@ pub async fn upsert_candidates_with_options(
     project_id: Uuid,
     candidates: &[InsightCandidate],
     now: DateTime<Utc>,
-    options: UpsertOptions,
+    options: UpsertOptions<'_>,
 ) -> UpsertCandidatesResult {
     let mut result = UpsertCandidatesResult::default();
     let mut dropped = Vec::new();
 
     let (candidates_to_upsert, open_insight_updates, open_insight_fingerprints) =
         if !options.skip_correlation && !candidates.is_empty() {
-            let correlated =
-                correlate_candidates(pool, project_id, candidates, now, options.window_minutes)
-                    .await;
+            let correlated = correlate_candidates(pool, project_id, candidates, now, options).await;
             result.correlated_episodes = correlated.correlation.correlated_episodes;
             (
                 correlated.candidates,
@@ -550,7 +557,10 @@ pub async fn upsert_candidates_with_options(
                 let mut updated_corr: CorrelationEvidence = corr.clone();
                 if let Some(promoted_fp) = promoted_primary_by_episode.get(&corr.episode_key) {
                     updated_corr.is_primary = false;
-                    updated_corr.primary_fingerprint = promoted_fp.clone();
+                    let is_all_told = options.set_apart.is_none_or(SetApart::is_empty);
+                    if is_all_told || corr.tells_of(promoted_fp) {
+                        updated_corr.primary_fingerprint = promoted_fp.clone();
+                    }
                     updated_corr.suppress_duplicate_fix_dispatch = true;
                 } else {
                     updated_corr.is_primary = true;

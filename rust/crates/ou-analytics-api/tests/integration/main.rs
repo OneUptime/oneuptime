@@ -12,6 +12,7 @@ mod callers;
 mod change_event_retention;
 mod chart_distributions;
 mod charts;
+mod cloud_account_changes;
 mod cloud_cost;
 mod created_row_values;
 mod created_rows;

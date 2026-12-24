@@ -16,6 +16,7 @@
 //! - `promql_loki`: Recursive-descent PromQL (`/prometheus/api/v1/*`) and LogQL
 //!   (`/loki/loki/api/v1/*`) query engines and Axum routers.
 
+mod audience_scope;
 pub mod audit_log_access;
 pub mod base_api;
 pub mod caller;

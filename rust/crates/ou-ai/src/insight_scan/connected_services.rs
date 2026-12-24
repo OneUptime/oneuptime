@@ -27,49 +27,44 @@ pub struct ServiceBlastRadius {
     pub dependent_service_count: usize,
 }
 
-struct ServiceGraph {
+/// The services next to each requested one on the Service Map.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ServiceGraph {
     connected_by_service: HashMap<String, HashSet<String>>,
     dependents_by_service: HashMap<String, HashSet<String>>,
     has_any_service_edge: bool,
 }
 
-fn normalize_service_key(raw: &str) -> String {
-    raw.trim().to_ascii_lowercase()
+impl ServiceGraph {
+    /// Each service's blast radius, of the services that `counts` says to count. Empty when none
+    /// of them has a Service Map relationship, so projects without topology data are not
+    /// penalized as isolated.
+    pub(crate) fn blast_radius(
+        &self,
+        counts: &impl Fn(&str) -> bool,
+    ) -> HashMap<String, ServiceBlastRadius> {
+        let size = |services: &HashSet<String>| services.iter().filter(|id| counts(id)).count();
+        let radius: HashMap<String, ServiceBlastRadius> = self
+            .connected_by_service
+            .iter()
+            .map(|(service_id, connected)| {
+                let dependents = self.dependents_by_service.get(service_id);
+                let radius = ServiceBlastRadius {
+                    connected_service_count: size(connected),
+                    dependent_service_count: dependents.map_or(0, size),
+                };
+                (service_id.clone(), radius)
+            })
+            .collect();
+        if radius.values().all(|it| it.connected_service_count == 0) {
+            return HashMap::new();
+        }
+        radius
+    }
 }
 
-/// Per-service blast radius on the Service Map in a single bounded batch.
-/// Returns an empty map when none of the requested services have Service Map
-/// relationships, so projects without topology data are not penalized as isolated.
-pub(crate) async fn read_blast_radius_by_service_id<I, S>(
-    pool: &PgPool,
-    project_id: Uuid,
-    service_ids: I,
-) -> Result<HashMap<String, ServiceBlastRadius>, sqlx::Error>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    let graph = read_service_graph(pool, project_id, service_ids).await?;
-    if !graph.has_any_service_edge {
-        return Ok(HashMap::new());
-    }
-
-    let mut result = HashMap::with_capacity(graph.connected_by_service.len());
-    for (service_id, connected_set) in graph.connected_by_service {
-        let dependent_service_count = graph
-            .dependents_by_service
-            .get(&service_id)
-            .map_or(0, HashSet::len);
-        result.insert(
-            service_id,
-            ServiceBlastRadius {
-                connected_service_count: connected_set.len(),
-                dependent_service_count,
-            },
-        );
-    }
-
-    Ok(result)
+fn normalize_service_key(raw: &str) -> String {
+    raw.trim().to_ascii_lowercase()
 }
 
 /// Per-service 1-hop Service Map adjacency in a single bounded batch: for each
@@ -100,7 +95,8 @@ where
     Ok(result)
 }
 
-async fn read_service_graph<I, S>(
+/// What is next to the services on the Service Map, in a single bounded batch.
+pub(crate) async fn read_service_graph<I, S>(
     pool: &PgPool,
     project_id: Uuid,
     service_ids: I,
