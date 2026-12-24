@@ -5614,6 +5614,20 @@
     },
     {
       "method": "POST",
+      "path": "/api/security-playbook/{}/renew-webhook-secret",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/SecurityPlaybook/SecurityPlaybookWebhookSecret.tsx"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/security-playbook/{}/webhook-secret",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/SecurityPlaybook/SecurityPlaybookWebhookSecret.tsx"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/security-protected-entity/automatic",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/SecurityEvents/Blocklist/BlocklistApi.ts"
