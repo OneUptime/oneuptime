@@ -65,6 +65,9 @@ pub fn parse_js_date(text: &str) -> Option<DateTime<Utc>> {
     if let Ok(at) = DateTime::parse_from_rfc3339(text) {
         return Some(js_date(at.with_timezone(&Utc)));
     }
+    // `%z` reads an offset in digits.
+    let zulu = text.strip_suffix('Z').map(|at| format!("{at}+0000"));
+    let text = zulu.as_deref().unwrap_or(text);
     for format in [
         "%Y-%m-%dT%H:%M:%S%.f%z",
         "%Y-%m-%d %H:%M:%S%.f%z",

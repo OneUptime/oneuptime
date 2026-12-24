@@ -6,10 +6,10 @@
 //! without it unless `OU_TEST_REQUIRE_SERVICES=1`).
 
 use ou_blob::{BlobBackendConfig, BlobStore};
-use ou_ingest::replay_policy::{PgSessionReplayPolicySource, SessionReplayPolicySource};
-use ou_ingest::secondary_decoders::{
-    kubernetes_cost_retention, resolve_kubernetes_cluster_id, KubernetesCostRetention,
+use ou_ingest::kubernetes_cost::{
+    find_or_create_cluster, kubernetes_cost_retention, KubernetesCostRetention,
 };
+use ou_ingest::replay_policy::{PgSessionReplayPolicySource, SessionReplayPolicySource};
 use ou_ingest::source_maps::{PgSourceMapsStore, SourceMapsStore};
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, seed, took};
 use ou_telemetry::otlp_http::ProjectPipelineConfig;
@@ -36,15 +36,17 @@ async fn a_cluster_kubernetes_costs_add_takes_its_projects_rules() -> TestResult
     };
     project(&pool).await?;
     let rules = rules_for_every_new(&pool, PROJECT, "KubernetesCluster").await?;
-    let cluster = resolve_kubernetes_cluster_id(Some(&pool), PROJECT, "prod-eu").await;
+    let cluster = find_or_create_cluster(Some(&pool), PROJECT, "prod-eu")
+        .await?
+        .id;
     assert_eq!(
         ruled(&pool, "KubernetesCluster", &cluster).await?,
         took(&rules)
     );
     // Written later, a rule does not reach the cluster when its costs name it again.
     let later = rules_for_every_new(&pool, PROJECT, "KubernetesCluster").await?;
-    let again = resolve_kubernetes_cluster_id(Some(&pool), PROJECT, "PROD-EU").await;
-    assert_eq!(again, cluster);
+    let again = find_or_create_cluster(Some(&pool), PROJECT, "PROD-EU").await?;
+    assert_eq!(again.id, cluster);
     let (labels, owners) = ruled(&pool, "KubernetesCluster", &cluster).await?;
     assert!(!labels
         .iter()
@@ -158,7 +160,9 @@ async fn a_clusters_costs_are_kept_as_long_as_the_cluster_keeps_telemetry() -> T
         return Ok(());
     };
     project(&pool).await?;
-    let own = resolve_kubernetes_cluster_id(Some(&pool), PROJECT, "prod-eu").await;
+    let own = find_or_create_cluster(Some(&pool), PROJECT, "prod-eu")
+        .await?
+        .id;
     sqlx::query(
         r#"UPDATE "KubernetesCluster" SET "retainTelemetryDataForDays" = 9,
                   "telemetryRetentionConfig" = '{"metrics": {"default": 4}}'
@@ -167,7 +171,9 @@ async fn a_clusters_costs_are_kept_as_long_as_the_cluster_keeps_telemetry() -> T
     .bind(&own)
     .execute(&pool)
     .await?;
-    let plain = resolve_kubernetes_cluster_id(Some(&pool), PROJECT, "staging").await;
+    let plain = find_or_create_cluster(Some(&pool), PROJECT, "staging")
+        .await?
+        .id;
     let project_config = ProjectPipelineConfig {
         retention_days: 20,
         project_retention_config: Some(json!({ "metrics": { "default": 30 } })),
