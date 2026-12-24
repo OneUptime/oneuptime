@@ -9,6 +9,7 @@ mod calendar;
 mod delivery;
 mod loading;
 mod on_its_way;
+mod page_facts;
 mod waiting;
 
 pub use calendar::{
@@ -1454,7 +1455,6 @@ struct PageContent {
     severity_color: String,
     state_name: String,
     state_color: String,
-    resources_affected: String,
     page_again_number: Option<i32>,
     page_message: Option<String>,
     is_observer_page: bool,
