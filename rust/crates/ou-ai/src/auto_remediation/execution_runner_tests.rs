@@ -169,7 +169,7 @@ async fn prepare_resource_round_fails_closed_when_iac_cloud_resource_lookup_erro
     .await?;
     sqlx::query(
         r#"INSERT INTO "ResourceAiAgent" ("_id", version, "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt", posture)
-           VALUES ($1, 1, $2, 'AwsAccount', $3, '123456789012', 'connected', $4, '{"allowWrites":true}'::jsonb)"#,
+           VALUES ($1, 1, $2, 'AwsAccount', $3, '123456789012', 'connected', $4, '{"resourceType":"AwsAccount","resourceIdentifier":"123456789012","allowWrites":true}'::jsonb)"#,
     )
     .bind(agent_id)
     .bind(project_id)
@@ -839,7 +839,7 @@ async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
     let host_agent_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "ResourceAiAgent" ("_id", version, "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt", posture)
-           VALUES ($1, 1, $2, 'Host', $3, 'h-ready', 'connected', $4, '{"reachable":true,"allowWrites":true}'::jsonb),
+           VALUES ($1, 1, $2, 'Host', $3, 'h-ready', 'connected', $4, '{"resourceType":"Host","resourceIdentifier":"h-ready","reachable":true,"allowWrites":true}'::jsonb),
                   (gen_random_uuid(), 1, $2, 'Host', $5, 'h-off', 'disconnected', $4, '{"reachable":false,"allowWrites":false}'::jsonb)"#,
     )
     .bind(host_agent_id).bind(project_id).bind(host_ready).bind(now).bind(host_not_ready).execute(&pool).await?;
@@ -851,7 +851,7 @@ async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
     .bind(aws_acct).bind(project_id).execute(&pool).await?;
     sqlx::query(
         r#"INSERT INTO "ResourceAiAgent" ("_id", version, "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt", posture)
-           VALUES (gen_random_uuid(), 1, $1, 'AwsAccount', $2, '123456789012', 'connected', $3, '{"reachable":true,"allowWrites":true}'::jsonb)"#,
+           VALUES (gen_random_uuid(), 1, $1, 'AwsAccount', $2, '123456789012', 'connected', $3, '{"resourceType":"AwsAccount","resourceIdentifier":"123456789012","reachable":true,"allowWrites":true}'::jsonb)"#,
     )
     .bind(project_id).bind(aws_acct).bind(now).execute(&pool).await?;
     sqlx::query(

@@ -48,7 +48,7 @@ use crate::investigation_recording::{
 use crate::investigation_report::{
     build_branded_report, with_lead, InfrastructureCalls, ReportCitation,
 };
-use crate::llm::{LLMMessage, LLMProviderConfig, LlmType};
+use crate::llm::{LLMMessage, LLMProviderConfig, LLMToolDefinition, LlmType};
 use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 use crate::prompt_text::PromptOmissions;
 use crate::report_text::{extract_ruled_out_causes, report_summary, with_ai_context};
@@ -474,6 +474,8 @@ struct Briefing {
     additional_instructions: Option<String>,
     offered_tools: Vec<String>,
     extra_tools: Vec<InvestigationRecordedToolDefinition>,
+    /// Its command tools, in words of the infrastructure they reach.
+    command_tools: Vec<LLMToolDefinition>,
     reach: CommandReach,
     /// Why its incident is checked again, of a second investigation.
     again: Option<WhyAgain>,
@@ -572,12 +574,17 @@ async fn brief(
     offer_reader(&mut offered_tools);
     let standard_names: HashSet<&str> = all_tools().map(|tool| tool.name).collect();
     let offered_set: HashSet<&str> = offered_tools.iter().map(String::as_str).collect();
+    let command_tools = reach.definitions();
     let extra_tools: Vec<InvestigationRecordedToolDefinition> =
         build_full_toolbox_definitions(false, true)
             .into_iter()
             .filter(|def| {
                 offered_set.contains(def.name.as_str())
                     && !standard_names.contains(def.name.as_str())
+            })
+            .map(|def| {
+                let own = command_tools.iter().find(|own| own.name == def.name);
+                own.cloned().unwrap_or(def)
             })
             .map(|def| InvestigationRecordedToolDefinition {
                 name: def.name,
@@ -606,6 +613,7 @@ async fn brief(
         additional_instructions,
         offered_tools,
         extra_tools,
+        command_tools,
         reach,
         again,
         code_owners,
@@ -798,6 +806,7 @@ pub async fn run_agentic_investigation(
     step.max_tokens = 4_096;
     step.enable_observability_toolbox = true;
     step.allowed_toolbox_tool_names = Some(briefing.offered_tools);
+    step.toolbox_definitions = briefing.command_tools;
     step.inject_observability_instructions = false;
     step.redact_tool_outputs = true;
     step.redact_output_secrets = true;

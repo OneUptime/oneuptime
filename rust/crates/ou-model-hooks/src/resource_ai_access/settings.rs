@@ -183,6 +183,31 @@ impl SettingsSource {
     pub const fn is_agent(self) -> bool {
         !matches!(self, Self::OneUptime)
     }
+
+    /// Where the settings of a `place` are set whose agent last reported `posture`
+    /// (`getAgentAiSettingsSource`), when somebody chose them here (`is_configured`) or nobody did.
+    pub fn reported(place: Place, posture: Option<&Value>, is_configured: bool) -> Self {
+        Self::of(reported_settings(place, posture), is_configured)
+    }
+
+    /// The same, of an agent that was told its settings, was told none, or says nothing of them.
+    const fn of(was_told: Option<bool>, is_configured: bool) -> Self {
+        match was_told {
+            None => Self::OneUptime,
+            Some(true) => Self::AgentConfiguration,
+            Some(false) if is_configured => Self::OneUptime,
+            Some(false) => Self::AgentDefaults,
+        }
+    }
+
+    /// How the API names it (`aiSettingsSource`).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::OneUptime => "oneuptime",
+            Self::AgentConfiguration => "agent_configuration",
+            Self::AgentDefaults => "agent_defaults",
+        }
+    }
 }
 
 /// A resource's AI access before a person's write (`ResourceAiAccessSettingsSnapshot`), as
@@ -556,12 +581,10 @@ async fn read_sources(
             };
             settings.source = match &agents {
                 None => SettingsSource::AgentConfiguration,
-                Some(agents) => match agents.get(&id).copied().flatten() {
-                    None => SettingsSource::OneUptime,
-                    Some(true) => SettingsSource::AgentConfiguration,
-                    Some(false) if settings.is_configured => SettingsSource::OneUptime,
-                    Some(false) => SettingsSource::AgentDefaults,
-                },
+                Some(agents) => {
+                    let was_told = agents.get(&id).copied().flatten();
+                    SettingsSource::of(was_told, settings.is_configured)
+                }
             };
         }
     }

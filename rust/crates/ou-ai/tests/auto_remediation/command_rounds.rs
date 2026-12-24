@@ -230,8 +230,12 @@ pub(crate) async fn seed_docker_host(
     world: &World,
     name: &str,
     mode: &str,
-    posture: Value,
+    mut posture: Value,
 ) -> TestResult<(Uuid, Uuid)> {
+    if let Some(report) = posture.as_object_mut() {
+        report.insert("resourceType".to_string(), json!("DockerHost"));
+        report.insert("resourceIdentifier".to_string(), json!(name));
+    }
     let host_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "DockerHost" (version, "projectId", name, slug, "hostIdentifier",
                "aiRemediationMode", "isAiInvestigationEnabled")

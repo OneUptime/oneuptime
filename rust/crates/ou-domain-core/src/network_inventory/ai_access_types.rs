@@ -7,6 +7,7 @@ use crate::state::CoreDomainState;
 use crate::DomainError;
 use ou_config::each_once;
 use ou_db_pg::server_products::ProductKey;
+use ou_resource_policy::AiResourceType as PolicyKind;
 use serde_json::{json, Map, Value};
 
 /// Admin permissions allowed to reset an AI agent or mint Cloud AI agent keys (Node's
@@ -28,9 +29,6 @@ pub(super) const K8S_AI_AGENT_AUTH_CACHE_PREFIX: &str = "k8s-ai-agent:auth:";
 
 /// Auth cache key prefix for `ResourceAiAgent` (Node's `ResourceAiAgentService.getAuthCacheKey`).
 pub(super) const RESOURCE_AI_AGENT_AUTH_CACHE_PREFIX: &str = "resource-ai-agent:auth:";
-
-/// Alive window (minutes) for AI agents and Runners.
-pub(super) const AI_AGENT_ONLINE_WINDOW_MINUTES: i64 = 5;
 
 /// Maximum accounts listed or keyed per AWS Organization call.
 pub(super) const CLOUD_ORGANIZATION_MAX_ACCOUNTS: usize = 500;
@@ -226,60 +224,32 @@ impl AiResourceKind {
         }
     }
 
-    /// Troubleshooting hint shown when the agent is online but cannot reach the resource.
-    pub(super) const fn reach_hint(self) -> &'static str {
+    /// What the changes of a cloud account's agent run as, and what that cloud calls the account.
+    const fn cloud_write_path(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self::DockerHost => {
-                "that the Docker socket (/var/run/docker.sock) is mounted into the agent's container"
-            }
-            Self::PodmanHost => {
-                "that the Podman socket (/run/podman/podman.sock) is mounted into the agent's container"
-            }
-            Self::DockerSwarmCluster => {
-                "that the agent runs on a swarm MANAGER node with the Docker socket mounted"
-            }
-            Self::ProxmoxCluster => "PVE_HOST and the agent's Proxmox API token",
-            Self::VMwareVCenter => "the vCenter URL and the credentials in the agent's environment",
-            Self::CephCluster => {
-                "the Ceph config and keyring mounted into the agent's container"
-            }
-            Self::DatabaseServer => {
-                "the database address and the read-only credentials in the agent's environment"
-            }
-            Self::Host => {
-                "that the agent runs privileged with the host's PID namespace (pid: host)"
-            }
-            Self::AwsAccount => {
-                "that the agent's ECS task role can be used and the agent can reach the AWS APIs"
-            }
-            Self::AzureSubscription => {
-                "that the agent's managed identity has its role on this subscription and the agent can reach Azure Resource Manager"
-            }
-            Self::GoogleCloudProject => {
-                "that the agent's service account has its role on this project and the agent can reach the Google Cloud APIs"
-            }
-            Self::OpenStackCloud => {
-                "the clouds.yaml mounted into the agent's container and its route to Keystone and the services' endpoints"
-            }
-            Self::XcpNgPool => {
-                "Xen Orchestra's address (XO_ADDRESS), the xo-ca.pem the agent trusts for it, and the agent's read-only Xen Orchestra token (ONEUPTIME_AI_XO_READ_TOKEN)"
-            }
+            Self::AwsAccount => Some(("write role", "account")),
+            Self::AzureSubscription => Some(("write identity", "subscription")),
+            Self::GoogleCloudProject => Some(("write service account", "project")),
+            _ => None,
         }
     }
 
-    /// Cloud write-path name + posture detail key (`awsWriteRoleArn`, etc.).
-    pub(super) const fn cloud_write_path_meta(
-        self,
-    ) -> Option<(&'static str, &'static str, &'static str)> {
+    /// The kind as the command policy has it.
+    pub(super) const fn policy_kind(self) -> PolicyKind {
         match self {
-            Self::AwsAccount => Some(("write role", "awsWriteRoleArn", "account")),
-            Self::AzureSubscription => {
-                Some(("write identity", "azureWriteIdentity", "subscription"))
-            }
-            Self::GoogleCloudProject => {
-                Some(("write service account", "gcpWriteServiceAccount", "project"))
-            }
-            _ => None,
+            Self::DockerHost => PolicyKind::DockerHost,
+            Self::PodmanHost => PolicyKind::PodmanHost,
+            Self::DockerSwarmCluster => PolicyKind::DockerSwarmCluster,
+            Self::ProxmoxCluster => PolicyKind::ProxmoxCluster,
+            Self::VMwareVCenter => PolicyKind::VMwareVCenter,
+            Self::CephCluster => PolicyKind::CephCluster,
+            Self::DatabaseServer => PolicyKind::DatabaseServer,
+            Self::Host => PolicyKind::Host,
+            Self::AwsAccount => PolicyKind::AwsAccount,
+            Self::AzureSubscription => PolicyKind::AzureSubscription,
+            Self::GoogleCloudProject => PolicyKind::GoogleCloudProject,
+            Self::OpenStackCloud => PolicyKind::OpenStackCloud,
+            Self::XcpNgPool => PolicyKind::XcpNgPool,
         }
     }
 }
@@ -345,42 +315,6 @@ pub(super) fn normalize_allowlist(raw: Option<&Value>) -> Vec<String> {
     let texts = items.iter().filter_map(Value::as_str).map(str::trim);
     let texts = each_once(texts.filter(|text| !text.is_empty()));
     texts.into_iter().map(str::to_string).collect()
-}
-
-/// Computes `aiSettingsSource` (`"agent_configuration"` | `"agent_defaults"` | `"oneuptime"`),
-/// matching `AgentAiSettings.getAiSettingsSource`.
-pub(super) fn compute_ai_settings_source(
-    posture: Option<&Value>,
-    has_configured_at: bool,
-) -> &'static str {
-    let Some(ai_settings) = posture
-        .and_then(Value::as_object)
-        .and_then(|p| p.get("aiSettings"))
-        .and_then(Value::as_object)
-    else {
-        return "oneuptime";
-    };
-    let source = ai_settings
-        .get("source")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    match source {
-        "configuration" | "agent_configuration" => "agent_configuration",
-        "defaults" | "agent_defaults" => {
-            if has_configured_at {
-                "oneuptime"
-            } else {
-                "agent_defaults"
-            }
-        }
-        _ => {
-            if ai_settings.contains_key("investigation") || ai_settings.contains_key("fixes") {
-                "agent_configuration"
-            } else {
-                "oneuptime"
-            }
-        }
-    }
 }
 
 /// Whether `name` is a legacy `kubernetes-agent/<cluster>` Runner name.
@@ -652,9 +586,7 @@ pub(super) fn cloud_write_path_message(
     problem: &str,
     agent_name: &str,
 ) -> String {
-    let (write_path, _, account) =
-        kind.cloud_write_path_meta()
-            .unwrap_or(("write role", "", "account"));
+    let (write_path, account) = kind.cloud_write_path().unwrap_or(("write role", "account"));
     let rerun = "Run its setup command again from Change on this page";
     match problem {
         "unreadable-setting" => format!(
