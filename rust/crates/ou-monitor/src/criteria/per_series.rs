@@ -124,7 +124,6 @@ struct CheckedPart {
     name: String,
     fingerprint: String,
     labels: Map<String, Value>,
-    context: Option<Map<String, Value>>,
     /// The criteria as it reads for this part alone.
     criteria: Map<String, Value>,
     /// The part's row of the Series card.
@@ -164,7 +163,6 @@ impl CheckedPart {
             }),
             fingerprint,
             labels,
-            context: None,
             criteria,
         }
     }
@@ -176,7 +174,6 @@ impl CheckedPart {
             name: String::new(),
             fingerprint: WHOLE_MONITOR_FINGERPRINT.to_string(),
             labels: Map::new(),
-            context: None,
             criteria: criteria.clone(),
             row: None,
         }
@@ -545,7 +542,7 @@ async fn judge_step_part_by_part(
             let hit = root_cause.map(|root_cause| SeriesHit {
                 fingerprint: part.fingerprint,
                 labels: part.labels,
-                context: part.context,
+                context: None,
                 root_cause,
             });
             judged.add(on_series, hit);

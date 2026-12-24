@@ -17,7 +17,6 @@ use crate::criteria::stored_id;
 use crate::criteria_filter_values::read_criteria_values;
 use crate::criteria_types::monitor_type;
 use crate::evaluation_summary::OnCallPageTiming;
-use crate::evidence_redaction::to_stored_check;
 use crate::grouping::{IncomingRequestRecoveries, WHOLE_MONITOR_FINGERPRINT};
 use crate::incoming_request::{to_storable_json, INCOMING_REQUEST};
 use crate::json::{is_uuid, items, truthy};
@@ -866,7 +865,6 @@ fn open_record(row: &sqlx::postgres::PgRow) -> Result<OpenRecord, sqlx::Error> {
     })
 }
 
-mod check_of_series;
 mod cloud_parents;
 mod formatting;
 mod series_pass;

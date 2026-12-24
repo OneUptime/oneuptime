@@ -1,6 +1,7 @@
 //! ClickHouse and PostgreSQL queries for logs, traces, and exceptions monitors.
 
 use super::count_baselines::CountedWindow;
+use super::span_groups::GroupedSpans;
 use super::*;
 use crate::anomaly::count_history::CountedTelemetry;
 use crate::anomaly::exception_reads::CountedExceptions;
@@ -48,7 +49,7 @@ impl TelemetryMonitorEvaluator {
     ) -> Result<Value, EvaluationError> {
         match mtype {
             monitor_type::LOGS => self.query_logs(project_id, step, now).await,
-            monitor_type::TRACES => self.query_traces(project_id, step, now).await,
+            monitor_type::TRACES => self.query_traces((project_id, monitor_id), step, now).await,
             monitor_type::EXCEPTIONS => self.query_exceptions(project_id, step, now).await,
             monitor_type::PROFILES => self.query_profiles(project_id, step, now).await,
             monitor_type::SECURITY_EVENTS => {
@@ -203,7 +204,7 @@ impl TelemetryMonitorEvaluator {
                 })
             } else {
                 let sql = format!(
-                    "SELECT count() AS groupCount, {} \
+                    "SELECT count() AS groupCount, sum(count()) OVER () AS totalCount, {} \
                      FROM LogItemV3 WHERE {} \
                      GROUP BY {} \
                      ORDER BY groupCount DESC, {} \
@@ -215,12 +216,13 @@ impl TelemetryMonitorEvaluator {
                 );
                 let rows = self.query_rows(&sql).await?;
                 let mut group_breakdown = Vec::new();
-                let mut total_count = 0u64;
+                // The logs of all groups, also of those that are not among the busiest.
+                let total_count = rows.first().and_then(|row| json_u64(row.get("totalCount")));
+                let total_count = total_count.unwrap_or(0);
                 for row in rows {
                     let labels = extract_group_row_labels(&row, &group_by_attrs);
                     let fp = compute_series_fingerprint(&labels);
                     let cnt = json_u64(row.get("groupCount")).unwrap_or(0);
-                    total_count = total_count.saturating_add(cnt);
                     group_breakdown.push(json!({
                         "fingerprint": fp,
                         "labels": labels,
@@ -272,7 +274,7 @@ impl TelemetryMonitorEvaluator {
 
     async fn query_traces(
         &self,
-        project_id: Uuid,
+        (project_id, monitor_id): (Uuid, Uuid),
         step: &Map<String, Value>,
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
@@ -332,153 +334,30 @@ impl TelemetryMonitorEvaluator {
                 .take(MAX_GROUP_BY_ATTRS)
                 .collect();
         }
-        let mut clauses = whose.clone();
-        clauses.push(format!("startTime >= {}", ch_ts(start)));
-        clauses.push(format!("startTime < {}", ch_ts(now)));
-        clauses.extend(of_statuses.clone());
-        clauses.extend(other_clauses.iter().cloned());
+        let of_monitor: Vec<String> = whose
+            .iter()
+            .chain(&of_statuses)
+            .chain(&other_clauses)
+            .cloned()
+            .collect();
+        let of_monitor = of_monitor.join(" AND ");
 
         let payload = if !group_by_attrs.is_empty() {
-            let group_exprs: Vec<String> = group_by_attrs
-                .iter()
-                .enumerate()
-                .map(|(i, k)| {
-                    format!(
-                        "substringUTF8(attributes[{}], 1, 256) AS __group_{i}",
-                        ch_quote(k)
-                    )
-                })
-                .collect();
-            let group_aliases: Vec<String> = (0..group_by_attrs.len())
-                .map(|i| format!("__group_{i}"))
-                .collect();
-
-            let sql = format!(
-                "SELECT count() AS groupCount, \
-                        argMax(attributes['resource.device.name'], startTime) AS __ctx_dev_name, \
-                        argMax(attributes['resource.device.model.name'], startTime) AS __ctx_dev_model, \
-                        {} \
-                 FROM SpanItemV3 WHERE {} \
-                 GROUP BY {} \
-                 ORDER BY groupCount DESC, {} \
-                 LIMIT {MAX_TELEMETRY_GROUPS}",
-                group_exprs.join(", "),
-                clauses.join(" AND "),
-                group_aliases.join(", "),
-                group_aliases.join(", "),
-            );
-            let rows = self.query_rows(&sql).await?;
-            let mut group_breakdown = Vec::new();
-            let mut seen_fps: HashSet<String> = HashSet::new();
-            let mut total_count = 0u64;
-
-            for row in rows {
-                let labels = extract_group_row_labels(&row, &group_by_attrs);
-                let fp = compute_series_fingerprint(&labels);
-                let cnt = json_u64(row.get("groupCount")).unwrap_or(0);
-                total_count = total_count.saturating_add(cnt);
-                seen_fps.insert(fp.clone());
-
-                let mut ctx = Map::new();
-                if let Some(dn) = non_empty_str(row.get("__ctx_dev_name")) {
-                    ctx.insert("device.name".to_string(), Value::String(dn.to_string()));
-                }
-                if let Some(dm) = non_empty_str(row.get("__ctx_dev_model")) {
-                    ctx.insert(
-                        "device.model.name".to_string(),
-                        Value::String(dm.to_string()),
-                    );
-                }
-                let mut entry = json!({
-                    "fingerprint": fp,
-                    "labels": labels,
-                    "count": cnt,
-                    "spanCount": cnt,
-                });
-                if !ctx.is_empty() {
-                    if let Some(obj) = entry.as_object_mut() {
-                        obj.insert("context".to_string(), Value::Object(ctx));
-                    }
-                }
-                group_breakdown.push(entry);
-            }
-
-            // Quiet-group absence (`TraceGroupAbsence.ts`): when grouped and any criteria
-            // can match 0, inject expected groups seen in the prior 7 days with count = 0.
-            let mut is_quiet_window = false;
-            if step_criteria_can_match_zero(step) {
-                let history_start = start - ChronoDuration::days(7);
-                let mut hist_clauses = clauses.clone();
-                hist_clauses
-                    .retain(|c| !c.starts_with("startTime >=") && !c.starts_with("startTime < "));
-                hist_clauses.push(format!("startTime >= {}", ch_ts(history_start)));
-                hist_clauses.push(format!("startTime < {}", ch_ts(start)));
-                let non_empty_having: Vec<String> =
-                    group_aliases.iter().map(|a| format!("{a} != ''")).collect();
-                let hist_sql = format!(
-                    "SELECT {}, \
-                            argMax(attributes['resource.device.name'], startTime) AS __ctx_dev_name, \
-                            argMax(attributes['resource.device.model.name'], startTime) AS __ctx_dev_model \
-                     FROM SpanItemV3 WHERE {} \
-                     GROUP BY {} \
-                     HAVING ({}) \
-                     ORDER BY max(startTime) DESC \
-                     LIMIT 1000",
-                    group_exprs.join(", "),
-                    hist_clauses.join(" AND "),
-                    group_aliases.join(", "),
-                    non_empty_having.join(" OR "),
-                );
-                if let Ok(hist_rows) = self.query_rows(&hist_sql).await {
-                    for hrow in hist_rows {
-                        if group_breakdown.len() >= MAX_TELEMETRY_GROUPS {
-                            break;
-                        }
-                        let labels = extract_group_row_labels(&hrow, &group_by_attrs);
-                        let fp = compute_series_fingerprint(&labels);
-                        if !seen_fps.insert(fp.clone()) {
-                            continue;
-                        }
-                        let mut ctx = Map::new();
-                        if let Some(dn) = non_empty_str(hrow.get("__ctx_dev_name")) {
-                            ctx.insert("device.name".to_string(), Value::String(dn.to_string()));
-                        }
-                        if let Some(dm) = non_empty_str(hrow.get("__ctx_dev_model")) {
-                            ctx.insert(
-                                "device.model.name".to_string(),
-                                Value::String(dm.to_string()),
-                            );
-                        }
-                        let mut entry = json!({
-                            "fingerprint": fp,
-                            "labels": labels,
-                            "count": 0,
-                            "spanCount": 0,
-                            "isQuiet": true,
-                        });
-                        if !ctx.is_empty() {
-                            if let Some(obj) = entry.as_object_mut() {
-                                obj.insert("context".to_string(), Value::Object(ctx));
-                            }
-                        }
-                        group_breakdown.push(entry);
-                    }
-                    if total_count == 0 && !group_breakdown.is_empty() {
-                        is_quiet_window = true;
-                    }
-                }
-            }
-
-            json!({
-                "spanCount": total_count,
-                "groupBreakdown": group_breakdown,
-                "isQuietWindow": is_quiet_window,
-                "evaluatedAt": now.to_rfc3339(),
-            })
+            let grouped = GroupedSpans {
+                monitor_id,
+                step,
+                group_by: &group_by_attrs,
+                spans: of_monitor,
+                start,
+                end: now,
+            };
+            self.count_span_groups(&grouped).await?
         } else {
             let sql = format!(
-                "SELECT count() AS cnt FROM SpanItemV3 WHERE {}",
-                clauses.join(" AND ")
+                "SELECT count() AS cnt FROM SpanItemV3 \
+                 WHERE {of_monitor} AND startTime >= {} AND startTime < {}",
+                ch_ts(start),
+                ch_ts(now)
             );
             let count = self.query_single_u64(&sql, "cnt").await?;
             let mut payload = json!({

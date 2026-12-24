@@ -1,7 +1,7 @@
-use super::check_of_series::check_of_series;
-use super::series_pass::{after_recoveries, About, AfterRecoveries};
+use super::series_pass::{after_recoveries, fingerprint_of_a_series, About, AfterRecoveries};
 use super::series_rollup::{new_rollup_fingerprint, resolved_root_cause};
 use super::*;
+use crate::stored_check::CheckToKeep;
 
 /// The monitor types whose records each describe the one check that opened them, even when the
 /// criteria opens one for each value it groups by (`ONE_CHECK_PER_RECORD_MONITOR_TYPES`).
@@ -35,7 +35,8 @@ struct ResolvingPass<'a> {
     kind: RecordKind,
     resolving: Resolving<'a>,
     resolved_state: Option<String>,
-    state_change_log: Option<&'a Value>,
+    /// The check that resolves them, of which each keeps a copy.
+    check: Option<CheckToKeep<'a>>,
     resolution: Resolution,
 }
 
@@ -249,17 +250,15 @@ impl MonitorRecords {
         self.resolve_open_with_log(kind, resolving, None).await
     }
 
-    /// Resolves open records of `kind`, writing `state_change_log` onto each
+    /// Resolves open records of `kind`, and keeps a copy of the check on each
     /// created `IncidentStateTimeline` / `AlertStateTimeline` row when supplied.
-    pub async fn resolve_open_with_log(
+    pub(crate) async fn resolve_open_with_log(
         &self,
         kind: RecordKind,
         resolving: Resolving<'_>,
-        state_change_log: Option<&Value>,
+        check: Option<CheckToKeep<'_>>,
     ) -> Result<Resolution, RecordsError> {
-        let (mut pass, open) = self
-            .start_resolving(kind, resolving, state_change_log)
-            .await?;
+        let (mut pass, open) = self.start_resolving(kind, resolving, check).await?;
         for record in open {
             if should_close(
                 kind,
@@ -282,7 +281,7 @@ impl MonitorRecords {
         &self,
         kind: RecordKind,
         resolving: Resolving<'a>,
-        state_change_log: Option<&'a Value>,
+        check: Option<CheckToKeep<'a>>,
     ) -> Result<(ResolvingPass<'a>, Vec<OpenRecord>), RecordsError> {
         let states = self.project_states(kind, resolving.project_id).await?;
         let open = self
@@ -292,7 +291,7 @@ impl MonitorRecords {
             kind,
             resolving,
             resolved_state: states.resolved,
-            state_change_log,
+            check,
             resolution: Resolution::default(),
         };
         Ok((pass, open))
@@ -345,17 +344,15 @@ impl MonitorRecords {
             .await
     }
 
-    /// Resolves open records matching recovered grouping keys, attaching `state_change_log`.
-    pub async fn resolve_grouped_recoveries_with_log(
+    /// Resolves open records matching recovered grouping keys, each with a copy of the check.
+    pub(crate) async fn resolve_grouped_recoveries_with_log(
         &self,
         kind: RecordKind,
         resolving: Resolving<'_>,
         recoveries: &IncomingRequestRecoveries,
-        state_change_log: Option<&Value>,
+        check: Option<CheckToKeep<'_>>,
     ) -> Result<Resolution, RecordsError> {
-        let (mut pass, open) = self
-            .start_resolving(kind, resolving, state_change_log)
-            .await?;
+        let (mut pass, open) = self.start_resolving(kind, resolving, check).await?;
         for record in open {
             // Each criteria reads its own recoveries.
             let criteria_id = record.created_criteria_id.as_deref().unwrap_or_default();
@@ -417,19 +414,17 @@ impl MonitorRecords {
         .await
     }
 
-    /// Per-series auto-resolution attaching `state_change_log` to each timeline entry.
-    pub async fn resolve_open_per_series_with_log(
+    /// Per-series auto-resolution that keeps a copy of the check on each timeline entry.
+    pub(crate) async fn resolve_open_per_series_with_log(
         &self,
         kind: RecordKind,
         resolving: Resolving<'_>,
         evaluated_criteria_ids: &HashSet<String>,
         breaching_by_criteria_id: &HashMap<String, HashSet<String>>,
         explicit_resolved_only: Option<&HashSet<String>>,
-        state_change_log: Option<&Value>,
+        check: Option<CheckToKeep<'_>>,
     ) -> Result<Resolution, RecordsError> {
-        let (mut pass, open) = self
-            .start_resolving(kind, resolving, state_change_log)
-            .await?;
+        let (mut pass, open) = self.start_resolving(kind, resolving, check).await?;
         for record in open {
             if let Some(resolved) = explicit_resolved_only {
                 let left = after_recoveries(&record, |series| resolved.contains(series));
@@ -484,13 +479,12 @@ impl MonitorRecords {
                 json!(format!("{}{root_cause}", kind.resolved_prefix())),
             );
         }
-        if let Some(log) = pass.state_change_log.filter(|log| log.is_object()) {
-            let of_series = record
-                .series_fingerprint
-                .as_deref()
-                .filter(|_| record.rolled_up_fingerprints.is_empty())
-                .and_then(|series| check_of_series(log, series));
-            let log = strip_screenshots_from_state_log(of_series.unwrap_or_else(|| log.clone()));
+        if let Some(check) = pass.check.filter(|log| log.check.is_object()) {
+            let of_many = &record.rolled_up_fingerprints;
+            let series = fingerprint_of_a_series(record.series_fingerprint.as_deref())
+                .filter(|_| of_many.is_empty());
+            let first = of_many.iter().map(String::as_str).collect();
+            let log = strip_screenshots_from_state_log(check.copy_for(series, &first));
             data.insert("stateChangeLog".to_string(), to_storable_json(&log));
         }
         match self.create(kind.timeline_table(), data, Map::new()).await {
@@ -684,15 +678,18 @@ impl MonitorRecords {
         // (`open_for_criteria_with_evidence`); left absent for legacy fixture calls to
         // `open_for_criteria(..., None)`.
         if let Some(ev) = evidence {
-            let of_series =
-                series_fingerprint.and_then(|series| check_of_series(opening.check, series));
-            let stored_check = strip_screenshots_from_state_log(to_stored_check(
-                of_series.as_ref().unwrap_or(opening.check),
-                Some(&opening.monitor.monitor_type),
-                ev.configured_destination,
-                ev.keep_response_content,
-                false,
-            ));
+            let check = CheckToKeep {
+                check: opening.check,
+                monitor_type: &opening.monitor.monitor_type,
+                configured_destination: ev.configured_destination,
+                keeps_response_content: ev.keep_response_content,
+            };
+            let first = match about {
+                About::One(_) => HashSet::new(),
+                About::Rest(rest) => rest.iter().filter_map(|one| one.fingerprint).collect(),
+            };
+            let stored_check =
+                strip_screenshots_from_state_log(check.copy_for(series_fingerprint, &first));
             if stored_check.is_object() {
                 data.insert(
                     "createdStateLog".to_string(),

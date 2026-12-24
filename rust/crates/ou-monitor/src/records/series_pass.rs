@@ -34,7 +34,7 @@ impl<'a> SeriesToOpen<'a> {
 }
 
 /// A fingerprint that names one series: not an empty one, nor the one of the whole monitor.
-fn fingerprint_of_a_series(fingerprint: Option<&str>) -> Option<&str> {
+pub(super) fn fingerprint_of_a_series(fingerprint: Option<&str>) -> Option<&str> {
     fingerprint
         .map(str::trim)
         .filter(|fingerprint| !fingerprint.is_empty() && *fingerprint != WHOLE_MONITOR_FINGERPRINT)

@@ -128,13 +128,24 @@ impl Project {
         Ok(self.telemetry.evaluate_monitor(monitor, at).await?)
     }
 
-    /// What the log of the monitor says of its check at a time. It is written beside the check, so
-    /// it may be a moment behind.
+    /// What the log of the monitor says of its check at a time.
     pub(super) async fn events_of_check(
         &self,
         monitor: Uuid,
         at: DateTime<Utc>,
     ) -> Result<Vec<Value>, TestError> {
+        let mut log = self.log_of_check(monitor, at).await?;
+        let events = log["evaluationSummary"]["events"].take();
+        Ok(serde_json::from_value(events)?)
+    }
+
+    /// The check of a monitor at a time, as its log has it. It is written beside the check, so it
+    /// may be a moment behind.
+    pub(super) async fn log_of_check(
+        &self,
+        monitor: Uuid,
+        at: DateTime<Utc>,
+    ) -> Result<Value, TestError> {
         // A check is made at a whole millisecond.
         let at = at.format("%Y-%m-%d %H:%M:%S%.3f");
         let query = format!(
@@ -144,9 +155,7 @@ impl Project {
         for _ in 0..100 {
             let checks: Vec<Value> = self.clickhouse.query_json_rows(&query).await?;
             if let Some(log) = checks.first().and_then(|check| check["logBody"].as_str()) {
-                let mut log: Value = serde_json::from_str(log)?;
-                let events = log["evaluationSummary"]["events"].take();
-                return Ok(serde_json::from_value(events)?);
+                return Ok(serde_json::from_str(log)?);
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -450,6 +459,142 @@ async fn a_count_of_logs_or_spans_is_judged_by_the_windows_of_the_weeks_before()
             .incidents_of(monitor_type::TRACES, step, condition)
             .await?;
         assert_eq!(opened, incidents, "spans, {filter_type}: {case}");
+    }
+    Ok(())
+}
+
+/// Issue #17251: what is usual is what is usual at this time of the week. Twenty in five minutes
+/// is what the night shift does all day, and five times too much in this hour; one is next to
+/// nothing in the evening rush, and usual before it; and a report that runs every week at this
+/// time is no news.
+#[tokio::test]
+async fn the_other_hours_of_a_day_say_nothing_of_this_one() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let names = ["night shift", "evening rush", "weekly report"];
+    let services = names.map(|name| (name, Uuid::new_v4()));
+    let service_of = |name: &str| services.iter().find(|(own, _)| *own == name);
+    for (name, service) in services {
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "createdAt")
+               VALUES ($1, 1, $2, $3, $4, $5)"#,
+        )
+        .bind(service)
+        .bind(project.seeded.project_id)
+        .bind(name)
+        .bind(service.to_string())
+        .bind(project.now - ChronoDuration::days(60))
+        .execute(&project.pool)
+        .await?;
+    }
+    // The same of each kind of telemetry: a log, a span and an exception.
+    let rows = |service: Uuid, end: DateTime<Utc>, count: i32| {
+        let at_a_time = over_five_minutes(end, count).map(|at| {
+            let log = json!({ "severityText": "Information", "severityNumber": 9, "body": "." });
+            let span = json!({
+                "endTime": at.format("%Y-%m-%d %H:%M:%S%.9f").to_string(),
+                "traceId": "t", "spanId": "s", "name": "GET /", "statusCode": 1,
+                "durationUnixNano": 1_000_000,
+            });
+            let exception = json!({
+                "fingerprint": "null", "exceptionType": "TypeError", "message": "it is null",
+            });
+            [
+                project.row(service, "time", at, log),
+                project.row(service, "startTime", at, span),
+                project.row(service, "time", at, exception),
+            ]
+        });
+        at_a_time.collect::<Vec<_>>()
+    };
+    let mut sent: Vec<[Value; 3]> = Vec::new();
+    let minutes = |minutes: i64| ChronoDuration::minutes(minutes);
+    for (name, in_other_hours, in_this_hour, now) in [
+        ("night shift", 20, 4, 20),
+        ("evening rush", 4, 20, 1),
+        ("weekly report", 4, 40, 40),
+    ] {
+        let service = service_of(name).ok_or("the service")?.1;
+        sent.extend(rows(service, project.now, now));
+        for week in [1, 2].map(|weeks| project.now - ChronoDuration::weeks(weeks)) {
+            for window in 0..36 {
+                sent.extend(rows(service, week + minutes(90 - 5 * window), in_this_hour));
+            }
+            for window in 0..50 {
+                let from_here = minutes(180 + 10 * window);
+                sent.extend(rows(service, week - from_here, in_other_hours));
+                sent.extend(rows(service, week + from_here, in_other_hours));
+            }
+        }
+    }
+    let tables = ["LogItemV3", "SpanItemV3", "ExceptionItemV3"];
+    let by_table = |sent: Vec<[Value; 3]>| {
+        let mut of_each: [Vec<Value>; 3] = Default::default();
+        for one in sent {
+            for (rows, row) in of_each.iter_mut().zip(one) {
+                rows.push(row);
+            }
+        }
+        of_each
+    };
+    for (table, rows) in tables.into_iter().zip(by_table(sent)) {
+        project.insert(table, &rows).await?;
+    }
+
+    let kinds = [
+        (
+            monitor_type::LOGS,
+            "logMonitor",
+            "lastXSecondsOfLogs",
+            "Log Count",
+        ),
+        (
+            monitor_type::TRACES,
+            "traceMonitor",
+            "lastXSecondsOfSpans",
+            "Span Count",
+        ),
+        (
+            monitor_type::EXCEPTIONS,
+            "exceptionMonitor",
+            "lastXSecondsOfExceptions",
+            "Exception Count",
+        ),
+    ];
+    let opened = async |kind: (&str, &str, &str, &str), name: &str, filter_type: &str| {
+        let (monitor_type, config, seconds, check_on) = kind;
+        let service = service_of(name).ok_or("the service")?.1;
+        let step = json!({ "telemetryServiceIds": [service.to_string()], seconds: 300 });
+        let condition = unusual(check_on, filter_type);
+        project
+            .incidents_of(monitor_type, (config, step), condition)
+            .await
+    };
+    for kind in kinds {
+        for (name, filter_type, incidents) in [
+            ("night shift", "Anomalously High", 1),
+            ("evening rush", "Anomalously Low", 1),
+            ("weekly report", "Anomalous", 0),
+        ] {
+            let opened = opened(kind, name, filter_type).await?;
+            assert_eq!(opened, incidents, "{}, {name}: {filter_type}", kind.3);
+        }
+    }
+
+    // The weeks before are read once in an hour, whichever monitor asks: what arrives of them
+    // late would make twenty in five minutes usual.
+    let night_shift = service_of("night shift").ok_or("the service")?.1;
+    let late = [1, 2].into_iter().flat_map(|weeks| {
+        let week = project.now - ChronoDuration::weeks(weeks);
+        (0..36).flat_map(move |window| rows(night_shift, week + minutes(90 - 5 * window), 40))
+    });
+    for (table, rows) in tables.into_iter().zip(by_table(late.collect())) {
+        project.insert(table, &rows).await?;
+    }
+    for kind in kinds {
+        let opened = opened(kind, "night shift", "Anomalously High").await?;
+        assert_eq!(opened, 1, "{}: the weeks before were read again", kind.3);
     }
     Ok(())
 }

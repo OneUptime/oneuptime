@@ -34,7 +34,7 @@ struct Row {
     /// The checks there are: `"a0..4=900 b1=100"` is 900 to probe A on this check and on each of
     /// the four minutes before it, and 100 to probe B a minute ago. `s` is another step of the
     /// monitor, checked by probe A; `r` and `d` are a server's disks, `/` and `/data`.
-    checks: &'static str,
+    checks: String,
     is_met: bool,
     /// What Node's code said, up to where the finding of the check alone follows. Empty where
     /// the two are worded apart.
@@ -47,14 +47,14 @@ struct Row {
 fn row(
     name: &'static str,
     filter: Value,
-    checks: &'static str,
+    checks: &str,
     is_met: bool,
     finding: &'static str,
 ) -> Row {
     Row {
         name,
         filter: filter.as_object().cloned().unwrap_or_default(),
-        checks,
+        checks: checks.to_string(),
         is_met,
         finding,
         minutes_ago: 0,
@@ -247,7 +247,7 @@ async fn keep_checks(
     for (monitor_id, row) in rows {
         let filter_key = match_history_filter_key(STEP, &row.filter);
         let mut matches: BTreeMap<Uuid, Vec<(String, bool, DateTime<Utc>)>> = BTreeMap::new();
-        for check in read_checks(row.checks)? {
+        for check in read_checks(&row.checks)? {
             let probe_id = if check.of == "b" { PROBE_B } else { PROBE_A };
             let step_id = if check.of == "s" { OTHER_STEP } else { STEP };
             let at = now - ChronoDuration::minutes(check.minutes_ago);
@@ -285,7 +285,7 @@ async fn judge_row(
     row: &Row,
     now: DateTime<Utc>,
 ) -> Result<(bool, String), Box<dyn Error + Send + Sync>> {
-    let checks = read_checks(row.checks)?;
+    let checks = read_checks(&row.checks)?;
     let own: Vec<&Check> = checks
         .iter()
         .filter(|check| {
@@ -376,8 +376,8 @@ async fn judge_table(reader: &dyn MonitorSeriesReader, table: Vec<Row>) -> TestR
         };
         if is_met != row.is_met || !is_worded_alike {
             wrong.push(format!(
-                "{}: {}, not {}\n  {finding}\n  {}",
-                row.name, is_met, row.is_met, row.finding
+                "{} ({}): {}, not {}\n  {finding}\n  {}",
+                row.name, row.checks, is_met, row.is_met, row.finding
             ));
         }
     }
@@ -1341,6 +1341,124 @@ async fn a_page_is_judged_over_every_check_of_its_window() -> TestResult {
 #[tokio::test]
 async fn measured_values_are_judged_over_their_window() -> TestResult {
     judge_table(&InMemoryMonitorSeriesReader::new(), measured_values()).await
+}
+
+/// Issue #17025: for how many minutes a new monitor that is checked every minute has to fail
+/// before its criteria is met. A window counted in checks was met by the first or second one.
+#[tokio::test]
+async fn a_short_window_is_met_once_the_checks_of_a_new_monitor_cover_it() -> TestResult {
+    let mut table = Vec::new();
+    for minutes in 2..=5 {
+        let window = |options: Value| with(options, "timeValueInMinutes", minutes);
+        for (name, filter, value, met_after) in [
+            (
+                "an error on the page",
+                says_error(window(over("All Values"))),
+                1,
+                minutes,
+            ),
+            ("down", offline(window(over("All Values"))), 0, minutes - 1),
+            ("slow", slow(window(over("All Values"))), 900, minutes - 1),
+            (
+                "mostly slow",
+                slow(window(share(MORE_THAN, 50))),
+                900,
+                minutes - 1,
+            ),
+        ] {
+            table.extend((0..=minutes).map(|passed| {
+                let checks = format!("a0..{passed}={value}");
+                row(name, filter.clone(), &checks, passed >= met_after, "")
+            }));
+        }
+    }
+    judge_table(&InMemoryMonitorSeriesReader::new(), table).await
+}
+
+/// Issue #17025: a filter on what a page says is judged over a period like one on a number, on
+/// what the checks before this one made of it. Five checks, a minute apart, of which the second,
+/// the fourth and the fifth match.
+#[tokio::test]
+async fn a_filter_on_what_a_page_says_is_judged_on_the_checks_before_this_one() -> TestResult {
+    let page = |is_broken: bool, checked_at: DateTime<Utc>| {
+        let (code, body, header) = if is_broken {
+            (500, "an error", ("x-state", "broken"))
+        } else {
+            (200, "fine", ("x-health", "good"))
+        };
+        json!({
+            "isOnline": true, "isTimeout": is_broken, "responseCode": code, "responseBody": body,
+            "responseHeaders": { (header.0): header.1 }, "monitoredAt": checked_at.to_rfc3339(),
+        })
+    };
+    // Whether each of the checks met the criteria, and what Node said of the last one.
+    let windows = [
+        (
+            count(MORE_THAN, 1),
+            [NOT_MET, NOT_MET, NOT_MET, MET, MET],
+            "matched on 3 of the 5 checks over the last 10 minutes. That is more than 1.",
+        ),
+        (
+            changes(MORE_THAN, 1),
+            [NOT_MET, NOT_MET, MET, MET, MET],
+            "changed between matching and not matching 3 times over the last 10 minutes (5 checks). \
+             That is more than 1.",
+        ),
+        (
+            share(MORE_THAN, 50),
+            [NOT_MET; 5],
+            "matched on 60% of the checks over the last 10 minutes (3 of 5 checks). The checks \
+             reach back 4 minutes so far, so Percentage waits until they cover the last 10 minutes.",
+        ),
+        (
+            over("Previous Check"),
+            [NOT_MET, MET, NOT_MET, MET, NOT_MET],
+            "matched on this check, as it did on the previous check, 1 minute ago: it did not \
+             start matching on this one.",
+        ),
+    ];
+    let last_check = Utc::now().trunc_subsecs(0);
+    for (check_on, filter_type, value) in [
+        (check_on::RESPONSE_BODY, "Contains", "error"),
+        (check_on::RESPONSE_HEADER, "Contains", "x-state"),
+        (check_on::RESPONSE_HEADER_VALUE, "Contains", "broken"),
+        (
+            check_on::JAVASCRIPT_EXPRESSION,
+            "Evaluates To True",
+            "{{responseStatusCode}} === 500",
+        ),
+        (check_on::IS_REQUEST_TIMEOUT, "True", ""),
+    ] {
+        let mut name = format!("{check_on} {filter_type}");
+        let mut filter = json!({ "checkOn": check_on, "filterType": filter_type });
+        if !value.is_empty() {
+            name = format!("{name} \"{value}\"");
+            filter["value"] = value.into();
+        }
+        for (window, met, finding) in &windows {
+            let filters = json!([judged_over(window.clone(), filter.clone())]);
+            let step = step_with(json!([criteria_with("criteria", filters)]));
+            let monitor_steps =
+                json!({ "value": { "monitorStepsInstanceArray": [{ "value": step }] } });
+            let step = step.as_object().ok_or("a step")?;
+            let reader = InMemoryMonitorSeriesReader::new();
+            let monitor_id = Uuid::new_v4();
+            let (mut answers, mut said) = (Vec::new(), String::new());
+            for (minutes_ago, is_broken) in (0..5).rev().zip([false, true, false, true, true]) {
+                let now = last_check - ChronoDuration::minutes(minutes_ago);
+                let ctx = context_of(&reader, monitor_id, &monitor_steps, now);
+                let (verdict, summary) =
+                    judge_step_async(&ctx, step, &page(is_broken, now)).await?;
+                answers.push(verdict.first_met.is_some());
+                let criteria = summary.criteria_results.first();
+                let filter = criteria.and_then(|criteria| criteria.filters.first());
+                said = filter.map_or_else(String::new, |filter| filter.message.clone());
+            }
+            assert_eq!(answers, met, "{name}: {finding}");
+            assert_eq!(said, format!("{name} {finding}"));
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
