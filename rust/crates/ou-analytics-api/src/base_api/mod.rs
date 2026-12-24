@@ -2,17 +2,20 @@
 //! CRUD analytics models from `ou-schema-ir`, plus `AuditLog` and `CloudCost`
 //! subclass extensions (`BaseAnalyticsAPI.ts`, `AuditLogAPI.ts`, `CloudCostAPI.ts`).
 
+mod aggregate;
 mod handlers;
 mod helpers;
 #[cfg(test)]
 mod tests;
 
+pub use aggregate::answer_aggregate;
 pub(crate) use handlers::compile_count;
 use handlers::*;
 use helpers::*;
 pub(crate) use helpers::{bind_post_auth_read_query, find_as_caller, schema_table};
 pub use helpers::{
-    escape_csv_field, format_aggregate_timestamp, rows_to_csv, serialize_analytics_row_for_wire,
+    escape_csv_field, format_aggregate_timestamp, parse_sort_terms, rows_to_csv,
+    serialize_analytics_row_for_wire,
 };
 
 pub(super) use crate::audit_log_access::{
@@ -38,12 +41,14 @@ pub(super) use axum::response::{IntoResponse, Response};
 pub(super) use axum::routing::{get, post, put};
 pub(super) use axum::{Json, Router};
 pub(super) use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
+pub(super) use ou_cache::CacheBackend;
 pub(super) use ou_db_ch::{
     count_in_answer, format_clickhouse_datetime, is_distribution_point_type,
     is_mutable_metric_name, parse_datetime_value, to_array_text, AggregateRequest,
-    AggregationInterval, AggregationType, ChParamType, ClickHouseError, CompiledQuery,
-    CountRequest, FindRequest, LogProjectionRouter, MetricRollupRouter, MetricRoutingHints,
-    QuerySettings, SortOrder, SpanProjectionRouter, Statement, StatementGenerator, TopKConfig,
+    AggregationInterval, AggregationType, ChParamType, ClickHouseClient, ClickHouseError,
+    CompiledQuery, CountRequest, FindRequest, LogProjectionRouter, MetricRollupRouter,
+    MetricRoutingHints, QuerySettings, SortOrder, SpanProjectionRouter, Statement,
+    StatementGenerator, TopKConfig,
 };
 pub(super) use ou_db_pg::InteractionProps;
 pub(super) use ou_schema_ir::{ch_tables, find_ch_table, ChTableDescriptor};
