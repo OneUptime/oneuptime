@@ -63,7 +63,7 @@ use ou_notifications::telephony_config::{
     load_server_telephony_config_with_pool, ServerTelephonyConfig,
 };
 use ou_notifications::voice_sms::{
-    telephony_failure_reason, AlternativeTelephonyDispatcher, TelephonyError,
+    telephony_failure_reason, AlternativeTelephonyDispatcher, GatewayActionLinks, TelephonyError,
 };
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -309,6 +309,9 @@ pub struct NotificationAbout {
     /// Custom notification channel identity (`notification.custom_channel.id` and `.name`) for
     /// custom-channel pages and notifications.
     pub custom_channel: Option<CustomChannelIdentity>,
+    /// The pages that acknowledge, escalate and resolve what a page is about, for a gateway that
+    /// sends them on.
+    pub page_links: Option<GatewayActionLinks>,
 }
 
 impl NotificationAbout {
@@ -959,9 +962,12 @@ impl ChannelDispatcher {
         Ok(before.is_some())
     }
 
-    /// Attaches a cache backend (used for Expo push receipt queueing in Valkey).
+    /// Attaches a cache backend: the push receipts to ask for, and what a call says once it is
+    /// answered, are kept there.
     #[must_use]
     pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.alternative_dispatcher =
+            std::mem::take(&mut self.alternative_dispatcher).with_cache(Arc::clone(&cache));
         self.cache = Some(cache);
         self
     }
@@ -1417,22 +1423,6 @@ impl ChannelDispatcher {
         }
         Some(format!(
             "{}/notification/call/amd-callback/{lid}/{token}",
-            self.public_base_url
-        ))
-    }
-
-    fn gateway_status_callback_url(
-        &self,
-        channel: &str,
-        log_id: Option<Uuid>,
-        token: &str,
-    ) -> Option<String> {
-        let lid = log_id.filter(|id| !id.is_nil())?;
-        if self.public_base_url.is_empty() || token.is_empty() {
-            return None;
-        }
-        Some(format!(
-            "{}/notification/call-and-sms-gateway/status-callback/{channel}/{lid}/{token}",
             self.public_base_url
         ))
     }

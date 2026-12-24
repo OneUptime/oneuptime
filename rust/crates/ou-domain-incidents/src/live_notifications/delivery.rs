@@ -39,7 +39,7 @@ use ou_notifications::push_support::{
 };
 use ou_notifications::rules::UserRuleEvaluationPolicy;
 use ou_notifications::sending_health::record_server_sending_outcome;
-use ou_notifications::voice_sms::TwimlStep;
+use ou_notifications::voice_sms::{GatewayActionLinks, TwimlStep};
 use ou_notifications::whatsapp_templates::{build_on_call_whatsapp_page, WhatsAppTemplateId};
 use ou_runtime::app_metrics::notification::{PageStartKind, SendSchedule};
 use ou_workers::user_notifications::{
@@ -462,15 +462,15 @@ impl LiveNotificationDispatcher {
         };
         let gather_action =
             call_gather_input_url(ctx.base_url, &ctx.timeline_id_str, &keypad_token);
-        let spoken = if page.is_test_page {
+        let said = if page.is_test_page {
             format!(
-                "This is a test on-call page from One Uptime for project {}. {}. {}",
-                content.project_name, ctx.clean_title, prompt_text
+                "This is a test on-call page from One Uptime for project {}. {}.",
+                content.project_name, ctx.clean_title
             )
         } else {
             format!(
-                "This is an on-call page from One Uptime for project {}. {}. {}",
-                content.project_name, ctx.clean_title, prompt_text
+                "This is an on-call page from One Uptime for project {}. {}.",
+                content.project_name, ctx.clean_title
             )
         };
         let steps = [
@@ -478,7 +478,7 @@ impl LiveNotificationDispatcher {
                 action_url: gather_action,
                 num_digits: 1,
                 timeout_seconds: 10,
-                intro_message: spoken.clone(),
+                intro_message: format!("{said} {prompt_text}"),
                 no_input_message: Some(no_input_text),
             },
             TwimlStep::Hangup,
@@ -487,7 +487,8 @@ impl LiveNotificationDispatcher {
             .channel_dispatcher
             .make_call(
                 &target.destination,
-                &spoken,
+                // Without the question, which a gateway asks in its own way.
+                &said,
                 &steps,
                 &content.user_language,
                 content.call_voice.as_deref(),
@@ -1104,22 +1105,12 @@ impl LiveNotificationDispatcher {
                     name: tname.unwrap_or_default(),
                 });
 
-            let action_token =
-                sign_custom_channel_action_token(&ctx.signing_key, &ctx.timeline_id_str, ctx.now);
-            let build_action_url = |action: &str| {
-                let mut url = format!(
-                    "{}/api/custom-notification-channel/page/{}/{}",
-                    ctx.base_url, ctx.timeline_id_str, action
-                );
-                if let Some(ref tok) = action_token {
-                    url.push('?');
-                    url.push_str(CUSTOM_CHANNEL_ACTION_TOKEN_PARAM);
-                    url.push('=');
-                    url.push_str(tok);
-                }
-                url
-            };
-
+            let links = page_action_links(
+                &ctx.signing_key,
+                ctx.base_url,
+                &ctx.timeline_id_str,
+                ctx.now,
+            );
             let payload = build_custom_channel_page_payload(&CustomChannelPageInput {
                 event: event.to_string(),
                 notification_id: ctx.timeline_id_str.clone(),
@@ -1148,9 +1139,9 @@ impl LiveNotificationDispatcher {
                 is_page_again: content.page_again_number.unwrap_or(0) > 0,
                 is_observer_page: content.is_observer_page,
                 actions: CustomChannelActionLinks {
-                    acknowledge: build_action_url("acknowledge"),
-                    escalate: build_action_url("escalate"),
-                    resolve: build_action_url("resolve"),
+                    acknowledge: links.acknowledge,
+                    escalate: links.escalate,
+                    resolve: links.resolve,
                 },
             });
             (event, payload)
@@ -1256,6 +1247,12 @@ impl LiveNotificationDispatcher {
             on_call_duty_policy_escalation_rule_id: page.escalation_rule_id,
             user_on_call_log_timeline_id: Some(timeline_id),
             custom_channel: target.custom_channel_identity(),
+            page_links: Some(page_action_links(
+                &signing_key,
+                base_url,
+                &timeline_id_str,
+                now,
+            )),
             ..NotificationAbout::default()
         };
 
@@ -1741,6 +1738,27 @@ pub(super) fn paged_record(page: &LoadedPageRow) -> Option<WorkspaceRecord> {
         event_type,
         id.to_string(),
     ))
+}
+
+/// The pages that acknowledge, escalate and resolve what the notification `timeline_id` is about,
+/// for a custom channel or a gateway to call (`CustomChannelActionToken.getActionLinks`).
+fn page_action_links(
+    signing_key: &str,
+    base_url: &str,
+    timeline_id: &str,
+    now: DateTime<Utc>,
+) -> GatewayActionLinks {
+    let token = sign_custom_channel_action_token(signing_key, timeline_id, now)
+        .map(|token| format!("?{CUSTOM_CHANNEL_ACTION_TOKEN_PARAM}={token}"))
+        .unwrap_or_default();
+    let link = |action: &str| {
+        format!("{base_url}/api/custom-notification-channel/page/{timeline_id}/{action}{token}")
+    };
+    GatewayActionLinks {
+        acknowledge: link("acknowledge"),
+        escalate: link("escalate"),
+        resolve: link("resolve"),
+    }
 }
 
 /// Signs a 7-day `custom-channel-action` HS256 JWT naming `timeline_id` for the
