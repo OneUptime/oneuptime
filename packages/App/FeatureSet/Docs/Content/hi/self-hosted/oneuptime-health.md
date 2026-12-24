@@ -817,19 +817,21 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
 
 प्रोब नेटिव ICMP पिंग नहीं भेज सकता, इसलिए पिंग मॉनिटर दूसरे तरीके पर लौट जाते हैं या विफल होते हैं। प्रोब को `NET_RAW` क्षमता चाहिए, या ऐसा `net.ipv4.ping_group_range` जिसमें उसका उपयोगकर्ता शामिल हो।
 
+See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 :::tabs
 @tab Docker Compose
 ```bash
 npm run logs -- probe-1
 ```
 
-OneUptime के प्रोब `probe-1` और `probe-2` को `NET_RAW` दी जाती है। आपका खुद चलाया प्रोब: उसके `docker run` में `--cap-add NET_RAW` जोड़ें, या उसकी Compose सेवा में `cap_add: [NET_RAW]` जोड़ें।
+OneUptime के प्रोब `probe-1` और `probe-2` को `NET_RAW` दी जाती है। अगर निष्कर्ष में `no-new-privileges` का नाम है, तो आपकी Compose फ़ाइलें प्रोब की इमेज से पुरानी हैं: `npm run update` चलाएँ, जो दोनों को एक ही रिलीज़ पर लाता है। आपका खुद चलाया प्रोब: उसके `docker run` में `--cap-add NET_RAW` जोड़ें, या उसकी Compose सेवा में `cap_add: [NET_RAW]` जोड़ें।
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-चार्ट अपने प्रोब को `NET_RAW` देता है। कोई Pod Security admission स्तर या नीति जो इसे हटा देती है, पिंग को काम करने से रोकती है: प्रोब के पॉड के लिए इसकी अनुमति दें, या उनके पॉड security context में sysctl `net.ipv4.ping_group_range` को `0 2147483647` पर सेट करें।
+चार्ट अपने प्रोब को `NET_RAW` देता है और उनके पॉड के लिए sysctl `net.ipv4.ping_group_range` को `0 2147483647` पर सेट करता है, ताकि वे वहाँ भी पिंग करें जहाँ कोई नीति यह क्षमता हटा देती है। अगर कोई प्रोब फिर भी पिंग नहीं कर पाता, तो अपनी Helm values में यह sysctl `probes.<name>.podSecurityContext.sysctls` में जोड़ें: वहाँ सेट की गई सूची चार्ट की सूची की जगह लेती है।
 :::
 
 ### प्रोब सिंथेटिक ब्राउज़र

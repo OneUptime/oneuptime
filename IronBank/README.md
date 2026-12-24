@@ -78,15 +78,15 @@ sets, those suites say what to change here.
   the libraries Node.js links (`libatomic1`, `libstdc++6`).
 - **Probe.** It copies the probe's one binary, `/usr/local/bin/oneuptime`,
   its health check `/usr/local/bin/oneuptime-healthcheck`,
-  `/usr/local/bin/oneuptime-open-port`, and the release's CA certificates. It
-  installs the Debian packages the release keeps: the
-  network tools (`dnsutils`, `fping`, `iputils-ping`, `traceroute`) and
+  `/usr/local/bin/oneuptime-network-rights`, which starts the probe, and the
+  release's CA certificates. It installs the Debian packages the release keeps:
+  the network tools (`dnsutils`, `fping`, `iputils-ping`, `traceroute`) and
   Kerberos (`krb5-user`, `libgssapi-krb5-2`) for SQL Server monitors that sign
   in with Windows Integrated Authentication. It has no browser and no ODBC
   driver: synthetic browser checks run in `oneuptime/browser-runner` (see
-  below), and the probe reads SQL Server without one. `ping` keeps
-  `cap_net_raw` and `oneuptime-open-port` keeps `cap_net_bind_service`, so the
-  probe runs as 65532 as its release does.
+  below), and the probe reads SQL Server without one. `oneuptime-network-rights`
+  keeps `cap_net_raw` and `cap_net_bind_service` and hands them on to the
+  probe, which runs as 65532 as its release does.
 
 ### Running as root
 
