@@ -1387,13 +1387,12 @@ fn rbac_column_level_create_and_update_blocks_and_missing_permissions(
         Err(DbError::NotAuthorized(_))
     ));
 
-    // Create cross-tenant projectId mismatch -> denied!
+    // A create that names another project is saved in the request's
     let p2 = "22222222-2222-4222-8222-222222222222";
     let cross_create = json!({ "name": "repo", "projectId": p2 });
-    assert!(matches!(
-        rbac.check_create_permission(repo, cross_create.as_object().ok_or("o")?, &member, vec![]),
-        Err(DbError::NotAuthorized(_))
-    ));
+    let created =
+        rbac.check_create_permission(repo, cross_create.as_object().ok_or("o")?, &member, vec![])?;
+    assert_eq!(created.data["projectId"], json!(P1));
 
     // Create on tenant-scoped table without tenant -> denied!
     let mut no_tenant = InteractionProps::for_user(U1, None::<&str>);
@@ -3528,11 +3527,9 @@ fn rbac_cross_tenant_query_cannot_read_other_project() -> Result<(), Box<dyn std
         DatabaseRequestType::Read,
         None,
     )?;
-    // Cross-tenant query yields ScopePredicate::False (matches 0 rows, never leaks existence!)
-    assert_eq!(
-        res.branches[0].scope_predicates,
-        vec![ScopePredicate::False]
-    );
+    // The request's own project is read, whatever project the query names: never P2's records.
+    assert_eq!(res.branches[0].query, object(json!({"projectId": P1})));
+    assert!(res.branches[0].scope_predicates.is_empty());
     Ok(())
 }
 

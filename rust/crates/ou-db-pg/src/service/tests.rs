@@ -2884,7 +2884,8 @@ fn a_tenant_relation_names_the_request_project_or_is_refused(
             "The project relation does not belong to this project.".to_string()
         ))
     );
-    for sent in [json!({ "_id": P1 }), json!(P1), Value::Null] {
+    let in_words = json!("Example project");
+    for sent in [json!({ "_id": P1 }), json!(P1), Value::Null, in_words] {
         let mut data = Map::from_iter([("project".to_string(), sent)]);
         enforce_tenant_relation_matches_scalar(products, &mut data, &person)?;
         assert!(data.is_empty());
