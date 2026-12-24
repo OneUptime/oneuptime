@@ -11,9 +11,10 @@ use crate::monitors::snmp::{
     decode_hex_engine_id, decode_snmp_message, decode_snmp_v3_envelope, decode_snmp_v3_scoped_pdu,
     encode_snmp_v1_v2c_message, encode_snmp_v3_priv_pdu_message, localize_snmp_v3_key,
     localize_snmp_v3_priv_key, parse_snmp_v3_auth_protocol, parse_snmp_v3_priv_protocol,
-    parse_snmp_v3_security_level, peek_snmp_version, verify_snmp_v3_hmac, SnmpMessage,
-    SnmpV3AuthProtocol, SnmpV3Envelope, SnmpV3Pdu, SnmpV3PrivProtocol, SnmpV3SecurityContext,
-    SnmpVersion, PDU_GET_RESPONSE, PDU_INFORM_REQUEST, PDU_TRAP_V1, PDU_TRAP_V2,
+    parse_snmp_v3_security_level, peek_snmp_version, trap_value_text, verify_snmp_v3_hmac,
+    SnmpMessage, SnmpV3AuthProtocol, SnmpV3Envelope, SnmpV3Pdu, SnmpV3PrivProtocol,
+    SnmpV3SecurityContext, SnmpVersion, PDU_GET_RESPONSE, PDU_INFORM_REQUEST, PDU_TRAP_V1,
+    PDU_TRAP_V2,
 };
 use crate::receivers::{
     bind_udp, forward_with_retries, normalize_source_ip, recv_from_any, ListenAddresses,
@@ -343,7 +344,7 @@ pub fn parse_trap_datagram(
             .iter()
             .map(|vb| SnmpTrapVarbind {
                 oid: vb.oid.clone(),
-                value: vb.value.to_display_string(),
+                value: trap_value_text(&vb.value),
             })
             .collect();
         (oid, vbs)
@@ -359,7 +360,7 @@ pub fn parse_trap_datagram(
             .iter()
             .map(|vb| SnmpTrapVarbind {
                 oid: vb.oid.clone(),
-                value: vb.value.to_display_string(),
+                value: trap_value_text(&vb.value),
             })
             .collect();
         (oid, vbs)
@@ -706,6 +707,27 @@ mod tests {
                 value: SnmpValue::ObjectIdentifier("1.3.6.1.6.3.1.1.5.3".to_string()),
             }],
         )?)
+    }
+
+    /// Datagrams that net-snmp sent, and what the receiver of the Node probe made of them.
+    const NET_SNMP_TRAPS: &str = include_str!("../../tests/fixtures/net_snmp_traps.json");
+
+    /// Issue #17354: a text that ended in a null, or had a letter outside ASCII, came as hex.
+    #[test]
+    fn a_trap_carries_the_texts_and_the_numbers_the_device_sent(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let sent: Vec<Value> = serde_json::from_str(NET_SNMP_TRAPS)?;
+        assert!(!sent.is_empty());
+        for expected in sent {
+            let datagram = hex::decode(expected["datagram"].as_str().unwrap_or_default())?;
+            let trap = parse_trap_datagram(&datagram, "192.0.2.10", &HashMap::new())?.trap;
+            let name = &expected["name"];
+            let value = trap.varbinds.last().map(|varbind| varbind.value.as_str());
+            assert_eq!(json!(value), expected["value"], "{name}");
+            assert_eq!(trap.trap_oid, expected["trapOid"], "{name}");
+            assert_eq!(trap.snmp_version, expected["version"], "{name}");
+        }
+        Ok(())
     }
 
     #[tokio::test]

@@ -19,11 +19,13 @@ mod session;
 #[cfg(test)]
 mod tests;
 mod topology;
+mod value_text;
 
 pub use codec::*;
 pub use inventory_and_walk::*;
 pub use session::*;
 pub use topology::*;
+pub use value_text::trap_value_text;
 
 use crate::monitors::network::wildcard_bind_addr;
 use crate::monitors::snmp_des::{snmp_des_cbc_decrypt, snmp_des_cbc_encrypt, SNMP_DES_KEY_LEN};
