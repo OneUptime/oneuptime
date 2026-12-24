@@ -9,6 +9,9 @@ use ou_admin::health_findings::{
 };
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_config::setup::InstallKind;
+use ou_db_ch::schema::{SchemaIssue, SchemaIssueKind};
+use ou_db_ch::ClickHouseSchemaReport;
+use ou_setup::clickhouse_sync::record_clickhouse_schema_sync;
 use sqlx::PgPool;
 
 use crate::support::TestResult;
@@ -158,15 +161,23 @@ async fn a_newer_releases_upgrade_and_its_schema_sync_are_said() -> TestResult {
 
     // The sync of 19.0.0 left a column of another type, and nothing is left
     // that would change it.
-    sqlx::query(
-        r#"INSERT INTO "ClickhouseSchemaSync" ("_id", "createdAt", "updatedAt", "version", "appVersion", "hostName",
-               "status", "errorMessage", "issues", "syncedAt")
-           VALUES (gen_random_uuid(), NOW(), NOW(), 1, '19.0.0', 'oneuptime-migrate-7c9d', 'Done', NULL,
-               '[{"kind":"ColumnType","table":"LogItemV2","column":"body","expectedType":"String","actualType":"LowCardinality(String)"}]'::jsonb,
-               NOW() - INTERVAL '15 minutes')"#,
-    )
-    .execute(&pool)
-    .await?;
+    let synced = ClickHouseSchemaReport {
+        issues: vec![SchemaIssue {
+            kind: SchemaIssueKind::ColumnType,
+            table: "LogItemV2".to_string(),
+            column: Some("body".to_string()),
+            view: None,
+            expected_type: Some("String".to_string()),
+            actual_type: Some("LowCardinality(String)".to_string()),
+            is_aggregate: false,
+            reason: None,
+        }],
+        ..Default::default()
+    };
+    assert!(record_clickhouse_schema_sync(&pool, "19.0.0", Ok(&synced)).await);
+    sqlx::query(r#"UPDATE "ClickhouseSchemaSync" SET "syncedAt" = NOW() - INTERVAL '15 minutes'"#)
+        .execute(&pool)
+        .await?;
     let drifted = evaluator(&pool).evaluate_detailed().await;
     let drift = drifted
         .findings
