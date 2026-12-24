@@ -60,6 +60,7 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
     ou_domain_platform::network_address_names::register_network_address_name_hooks(
         &mut each_crates,
     )?;
+    ou_domain_platform::public_form::register_form_template_hooks(&mut each_crates)?;
     each_crates.register_additional(
         "Monitor",
         Arc::new(ou_domain_core::monitors_parity::MonitorLifecycleHooks),
