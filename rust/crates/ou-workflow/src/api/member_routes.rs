@@ -39,7 +39,7 @@ pub(super) async fn refresh_oauth_token(
     raw_body: &[u8],
 ) -> Result<Response, Response> {
     // `UserMiddleware.getUserMiddleware`, then `refuseWhileOff(ProductKey.Workflows)`.
-    let body = parse_request_body(headers, raw_body, false)?;
+    let body = parse_request_body(headers, raw_body)?;
     let Some(resolver) = &state.auth_resolver else {
         return Err(next_err(&DbError::NotAuthenticated(
             AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
