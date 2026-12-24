@@ -45,6 +45,7 @@ impl ProbeDaemon {
                 tracing::warn!("{}: {}", warning.key, warning.message);
             }
         }
+        self.config.private_network.log();
         if let Some(warning) = self.config.inverted_monitor_batching_warning() {
             tracing::warn!("{warning}");
         }
