@@ -22,7 +22,7 @@ flowchart TB
 - **OneUptime 只读取，而且只从你提供的地址读取。** 它只调用你粘贴的 OnCall API 地址，每秒最多一次，这在 Grafana OnCall 每个令牌五分钟 300 个请求的限制之内。当 Grafana OnCall 要求放慢速度时，它会等待后重试。
 - **每次请求前都会检查地址。** OneUptime 绝不会调用它所运行的机器或云元数据服务，也绝不会跟随重定向。在 OneUptime Cloud 上，地址还必须是公网地址，并以 `https://` 开头。自托管的 OneUptime 也可以读取你自己网络中的 Grafana OnCall，除非其管理员关闭了这项功能，见 [Private Network Access](/docs/self-hosted/private-network-access)。
 - **在你开始导入之前，不会创建任何内容。** 预览会为每一项显示：它是新的、已在 OneUptime 中（并按原样使用）、已由之前的导入带入，或者无法导入的原因。
-- **再次运行绝不会重复创建。** OneUptime 会按 Grafana OnCall ID 记住每次导入带入的内容。在 Grafana OnCall 中添加人员或计划后再次运行，只会创建新的内容。
+- **再次运行绝不会重复创建。** OneUptime 会按 Grafana OnCall ID 记住每次导入带入的内容。在 Grafana OnCall 中添加人员或计划后再次运行，只会创建新的内容。之前的导入未能完成的内容会再次提供，导入会补上缺少的部分。
 
 ## 开始之前
 

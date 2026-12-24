@@ -21,7 +21,7 @@ flowchart TB
 - **Nøkkelen brukes én gang.** Den lagres kryptert sammen med API-ID-en mens OneUptime leser kontoen din, og slettes så snart lesingen er ferdig, enten den lyktes eller ikke. Den vises aldri igjen og skrives aldri til en logg.
 - **OneUptime bare leser.** Det kaller bare Splunk On-Calls eget API, `api.victorops.com`. Splunk On-Call svarer på hver type forespørsel høyst to ganger i sekundet, så OneUptime holder det tempoet, og når Splunk On-Call ber det senke tempoet, venter det og prøver igjen.
 - **Ingenting opprettes før du starter importen.** Forhåndsvisningen viser for hvert element om det er nytt, allerede finnes i OneUptime (og brukes som det er), ble overført av en tidligere import, eller hvorfor det ikke kan overføres.
-- **Å kjøre den på nytt oppretter aldri noe to ganger.** OneUptime husker hva hver import overførte, etter Splunk On-Call-ID-en. Kjør den på nytt etter at du har lagt til personer eller rotasjoner i Splunk On-Call, så opprettes bare de nye.
+- **Å kjøre den på nytt oppretter aldri noe to ganger.** OneUptime husker hva hver import overførte, etter Splunk On-Call-ID-en. Kjør den på nytt etter at du har lagt til personer eller rotasjoner i Splunk On-Call, så opprettes bare de nye. Det en tidligere import ikke kunne fullføre, tilbys på nytt, og importen legger til det som mangler.
 
 ## Før du begynner
 

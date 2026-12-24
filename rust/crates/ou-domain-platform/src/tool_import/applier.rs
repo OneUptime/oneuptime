@@ -4,25 +4,30 @@
 //! names (people for a team, teams and schedules for a policy) is made
 //! first. Each record made is remembered in `ToolImportRecord`, first as
 //! unfinished, so an import that stops part way is not done twice nor
-//! claimed as done. Nothing is reported "Created" that was not made.
+//! claimed as done: the next import adds what is missing. Nothing is
+//! reported "Created" that was not made.
 
 mod resources;
+mod unfinished;
 
 use ou_db_pg::typed_values::refused_value;
 use ou_notifications::email_address::is_valid_email_address;
 
 use super::monitors::{build_monitor, MonitorDefaults};
 use super::planner::normalize_import_name;
-use super::policy_waits::{note_first_wait, noted_first_wait, StepWaits};
+use super::policy_waits::{
+    is_wait_of_an_import, note_first_wait, noted_first_wait, whole_minutes, StepWaits,
+};
 use super::schedule_rules::{
     existing_part, group_index, group_rotations_into_schedules, group_schedule_name,
-    group_source_id, group_source_id_key, is_group_source_id_of, layer_columns,
+    group_source_id, group_source_id_key, is_group_source_id_of, layer_columns, made_for_groups,
     parts_with_rotations, planned_parts, resolve_imported_timezone, SchedulePart,
 };
 use super::types::{
-    note, note_with, ImportedPolicy, ImportedPolicyLevel, NoteCode, NoteValue, ToolImportAction,
-    ToolImportNote, ToolImportOutcome, ToolImportPlan, ToolImportPlanItem, ToolImportReport,
-    ToolImportReportItem, ToolImportResourceKind as Kind, ToolImportSnapshot, ToolImportSource,
+    item_key, note, note_with, ImportedPolicy, ImportedPolicyLevel, ImportedRotation,
+    ImportedSchedule, NoteCode, NoteValue, ToolImportAction, ToolImportNote, ToolImportOutcome,
+    ToolImportPlan, ToolImportPlanItem, ToolImportReport, ToolImportReportItem,
+    ToolImportResourceKind as Kind, ToolImportSnapshot, ToolImportSource,
     TOOL_IMPORT_MAX_LEVELS_PER_POLICY, TOOL_IMPORT_MAX_NAME_LENGTH,
 };
 use async_trait::async_trait;
@@ -35,6 +40,7 @@ use ou_model_hooks::record_follow_up;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
+use unfinished::{ids_there, is_of, rules_of_levels, ExistingRule, ListInOrder, ListRow};
 use uuid::Uuid;
 
 /// What the TeamMember create says of someone invited already
@@ -236,6 +242,12 @@ fn serialize_dropdown_options(options: &[String]) -> String {
         .join("\n")
 }
 
+/// Whether an earlier import left an item unfinished that is there.
+fn is_left_unfinished(item: &ToolImportPlanItem) -> bool {
+    let stays = |reason: &ToolImportNote| reason.code == NoteCode::UnfinishedStays;
+    item.action == ToolImportAction::Create || item.reason.as_ref().is_some_and(stays)
+}
+
 /// The first of what was read with the item's tool id (`find`), or the item's failure.
 fn source_of<T: Clone>(
     list: &[T],
@@ -273,20 +285,20 @@ pub async fn apply(input: ApplyInput<'_>) -> Result<ToolImportReport, ApplyStop>
         input,
         report_items: HashMap::new(),
         resolved: HashMap::new(),
+        failed: HashSet::new(),
+        unfinished_schedules: HashSet::new(),
+        schedule_parts: HashMap::new(),
         monitor_defaults: None,
         status_page_resource_ids: HashMap::new(),
         done: 0,
         total: 0,
     };
     for item in &run.input.plan.items {
-        if matches!(
-            item.action,
-            ToolImportAction::Match | ToolImportAction::AlreadyImported
-        ) {
-            if let Some(existing) = &item.existing_record_id {
-                let mut ids = vec![existing.clone()];
-                ids.extend(item.additional_record_ids.clone().unwrap_or_default());
-                run.resolve(item.kind, &item.source_id, &ids);
+        let there: Vec<String> = ids_there(item).cloned().collect();
+        if !there.is_empty() {
+            run.resolve(item.kind, &item.source_id, &there);
+            if item.kind == Kind::OnCallSchedule && is_left_unfinished(item) {
+                run.unfinished_schedules.insert(item.source_id.clone());
             }
         }
         if run.is_to_do(item) {
@@ -355,6 +367,13 @@ struct ApplyRun<'a> {
     records: Vec<RecordRow>,
     report_items: HashMap<String, ToolImportReportItem>,
     resolved: HashMap<Kind, HashMap<String, Vec<String>>>,
+    /// The keys of the items this import was to bring over and of which there
+    /// is nothing: what names one of them lacks it.
+    failed: HashSet<String>,
+    /// The tool ids of the schedules that lack a layer or somebody on one.
+    unfinished_schedules: HashSet<String>,
+    /// The rotations on the schedules that this import has worked on.
+    schedule_parts: HashMap<String, SchedulePart>,
     /// The project's statuses and severities monitors use, read for the first one.
     monitor_defaults: Option<MonitorDefaults>,
     /// The parts each status page this import made shows, by the page's tool
@@ -449,18 +468,31 @@ impl ApplyRun<'_> {
             return Ok(());
         }
         self.report_progress(Some(item.kind)).await?;
-        let outcome = match self.resume_if_recorded(item).await {
-            Ok(true) => Ok(()),
-            Ok(false) => self.create(item).await,
-            Err(error) => Err(error),
+        let is_gone_on_with = ids_there(item).next().is_some();
+        let outcome = if is_gone_on_with {
+            self.create(item).await
+        } else {
+            match self.resume_if_recorded(item).await {
+                Ok(true) => Ok(()),
+                Ok(false) => self.create(item).await,
+                Err(error) => Err(error),
+            }
         };
         match outcome {
             Ok(()) => {}
             Err(ItemError::Failed(message)) => {
+                let there = self.there_is_of(item);
+                if there.is_empty() {
+                    self.failed.insert(item.key.clone());
+                } else if item.kind == Kind::OnCallSchedule {
+                    // Policies page whoever is on call in what there is of it, and say so.
+                    self.resolve(item.kind, &item.source_id, &there);
+                    self.unfinished_schedules.insert(item.source_id.clone());
+                }
                 self.report(
                     item,
                     ToolImportOutcome::Failed,
-                    Vec::new(),
+                    there,
                     None,
                     Some(message),
                     Vec::new(),
@@ -476,15 +508,7 @@ impl ApplyRun<'_> {
         let matching: Vec<RecordRow> = self
             .records
             .iter()
-            .filter(|record| {
-                record.kind == item.kind
-                    && if item.kind == Kind::OnCallSchedule {
-                        group_source_id_key(&record.source_id) == item.source_id
-                            && is_group_source_id_of(&record.source_id, &item.source_id)
-                    } else {
-                        record.source_id == item.source_id
-                    }
-            })
+            .filter(|record| is_of(record, item))
             .cloned()
             .collect();
         if matching.is_empty() {
@@ -949,6 +973,12 @@ impl ApplyRun<'_> {
         for source_id in &level.schedule_source_ids {
             let source = std::slice::from_ref(source_id);
             let mut resolved = self.resolve_targets(Kind::OnCallSchedule, source, notes);
+            if self.unfinished_schedules.contains(source_id) {
+                notes.push(note_with(
+                    NoteCode::ScheduleUnfinished,
+                    [("name", NoteValue::from(self.schedule_name(source_id)))],
+                ));
+            }
             let keys = level.rotation_keys_by_schedule.get(source_id);
             if let (Some(keys), Some(parts)) = (keys, parts.get(source_id)) {
                 resolved = parts_with_rotations(parts, keys)
@@ -1007,7 +1037,10 @@ impl ApplyRun<'_> {
 
     /// The planned part that this import made the schedule `id` as. Its layers
     /// do not say it: a rotation has none when nobody on it came over.
-    fn made_as<'p>(&self, id: &str, planned: &'p [SchedulePart]) -> Option<&'p SchedulePart> {
+    fn made_as<'p>(&'p self, id: &str, planned: &'p [SchedulePart]) -> Option<&'p SchedulePart> {
+        if let Some(part) = self.schedule_parts.get(id) {
+            return Some(part);
+        }
         let record = self.records.iter().find(|record| {
             record.kind == Kind::OnCallSchedule
                 && record.record_id == id
@@ -1179,21 +1212,36 @@ impl ApplyRun<'_> {
         if let Some(description) = &source.description {
             data.insert("description".into(), json!(description));
         }
-        let (team_id, _) = self
-            .create_named("Team", &source.name, data, &mut notes)
+        let (team_id, record) = match self.unfinished_record(item) {
+            Some(record) => (record.record_id, record.id),
+            None => {
+                let (team_id, _) = self
+                    .create_named("Team", &source.name, data, &mut notes)
+                    .await?;
+                let record = self.remember(item, &team_id, false, None, None).await?;
+                (team_id, record)
+            }
+        };
+        let members = self
+            .read_ids("TeamMember", ("teamId", &team_id), "userId")
             .await?;
-        let record = self.remember(item, &team_id, false, None, None).await?;
+        let mut is_whole = true;
         for person_id in &source.member_source_ids {
             let user_ids = self.resolved_ids(Kind::Person, person_id);
             if user_ids.is_empty() {
+                is_whole &= !self.has_failed(Kind::Person, person_id);
                 notes.push(self.person_left_out(person_id));
                 continue;
             }
             for user_id in user_ids {
+                if members.contains(&user_id) {
+                    continue;
+                }
                 let mut member = self.base();
                 member.insert("teamId".into(), json!(team_id));
                 member.insert("userId".into(), json!(user_id));
                 if let Err(error) = self.create_member(member, Map::new()).await {
+                    is_whole = false;
                     notes.push(note_with(
                         NoteCode::PartNotAdded,
                         [
@@ -1207,7 +1255,9 @@ impl ApplyRun<'_> {
                 }
             }
         }
-        self.complete(&record).await?;
+        if is_whole {
+            self.complete(&record).await?;
+        }
         self.resolve(item.kind, &item.source_id, std::slice::from_ref(&team_id));
         self.report(
             item,

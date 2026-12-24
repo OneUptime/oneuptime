@@ -21,7 +21,7 @@ flowchart TB
 - **金鑰只使用一次。** OneUptime 讀取你的帳戶期間，金鑰會與 API ID 一起加密保存；讀取一結束，無論成功與否，金鑰都會立即刪除。它不會再次顯示，也不會寫入任何記錄檔。
 - **OneUptime 只讀取。** 它只呼叫 Splunk On-Call 自己的 API：`api.victorops.com`。Splunk On-Call 對每類請求每秒最多回應兩次，因此 OneUptime 會維持這個節奏；當 Splunk On-Call 要求放慢速度時，它會等待後再試。
 - **在你開始匯入之前，不會建立任何內容。** 預覽會為每一項顯示：它是新的、已在 OneUptime 中（並按原樣使用）、已由先前的匯入帶入，或者無法匯入的原因。
-- **再次執行絕不會重複建立。** OneUptime 會依 Splunk On-Call ID 記住每次匯入帶入的內容。在 Splunk On-Call 中新增人員或輪換後再次執行，只會建立新的內容。
+- **再次執行絕不會重複建立。** OneUptime 會依 Splunk On-Call ID 記住每次匯入帶入的內容。在 Splunk On-Call 中新增人員或輪換後再次執行，只會建立新的內容。先前的匯入未能完成的內容會再次提供，匯入會補上缺少的部分。
 
 ## 開始之前
 

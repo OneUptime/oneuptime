@@ -26,19 +26,26 @@ impl ApplyRun<'_> {
         if let Some(description) = &source.description {
             data.insert("description".into(), json!(description));
         }
-        let (service_id, _) = self.create_record("Service", data, Map::new()).await?;
-        let record = self.remember(item, &service_id, false, None, None).await?;
-        for (team_id, team_name) in
-            self.resolve_owner_teams(&source.owner_team_source_ids, &mut notes)
-        {
-            let mut owner = self.base();
-            owner.insert("serviceId".into(), json!(service_id));
-            owner.insert("teamId".into(), json!(team_id));
-            owner.insert("isOwnerNotified".into(), json!(true));
-            self.add_part(&mut notes, &team_name, "ServiceOwnerTeam", owner)
-                .await;
+        let (service_id, record) = match self.unfinished_record(item) {
+            Some(record) => (record.record_id, record.id),
+            None => {
+                let (service_id, _) = self.create_record("Service", data, Map::new()).await?;
+                let record = self.remember(item, &service_id, false, None, None).await?;
+                (service_id, record)
+            }
+        };
+        let owners = ("ServiceOwnerTeam", "serviceId");
+        let is_whole = self
+            .add_owner_teams(
+                owners,
+                &service_id,
+                &source.owner_team_source_ids,
+                &mut notes,
+            )
+            .await?;
+        if is_whole {
+            self.complete(&record).await?;
         }
-        self.complete(&record).await?;
         self.resolve(
             item.kind,
             &item.source_id,
@@ -514,23 +521,16 @@ impl ApplyRun<'_> {
         self.finish_simple(item, &subscriber_id, notes).await
     }
 
+    /// A schedule, as the schedules its rotations are split into. What an
+    /// earlier import could not finish gets what it lacks: layers, people on
+    /// them, owners, and the schedules that were not made.
     pub(super) async fn create_schedule(
         &mut self,
         item: &ToolImportPlanItem,
     ) -> Result<(), ItemError> {
-        let Some(source) = self
-            .input
-            .snapshot
-            .schedules
-            .iter()
-            .find(|schedule| schedule.source_id == item.source_id)
-            .cloned()
-        else {
-            return Err(ItemError::Failed(format!(
-                "{} is no longer in what was read.",
-                item.name
-            )));
-        };
+        let source = source_of(&self.input.snapshot.schedules, item, |schedule| {
+            &schedule.source_id
+        })?;
         let mut notes = Vec::new();
         let timezone =
             resolve_imported_timezone(&source.timezone).unwrap_or_else(|| "UTC".to_string());
@@ -539,97 +539,95 @@ impl ApplyRun<'_> {
         } else {
             group_rotations_into_schedules(&source.rotations)
         };
-        let mut schedule_ids: Vec<String> = Vec::new();
+        let made = self.schedules_made_before(item, &source).await?;
+        let numbered: Vec<(usize, SchedulePart)> = made
+            .iter()
+            .map(|made| (group_index(&made.record.source_id), made.part.clone()))
+            .collect();
+        let of_groups = made_for_groups(&groups, &numbered);
+        let mut is_first = true;
         let mut left_out_people: Vec<String> = Vec::new();
-        for (group_index, group) in groups.iter().enumerate() {
-            let name = group_schedule_name(
-                &source.name,
-                group_index,
-                group,
-                &groups,
-                TOOL_IMPORT_MAX_NAME_LENGTH,
-            );
-            let mut data = self.base();
-            data.insert("timezone".into(), json!(timezone));
-            if let Some(description) = &source.description {
-                data.insert("description".into(), json!(description));
+        for (index, group) in groups.iter().enumerate() {
+            let before = of_groups.get(index).copied().flatten();
+            let before = before.and_then(|index| made.get(index));
+            // One that is whole stays as it is, and so does the choice of whoever
+            // deleted one, unless the preview says that it is created again.
+            if before.is_some_and(|before| {
+                if before.still_exists {
+                    before.record.is_complete
+                } else {
+                    item.existing_record_id.is_some()
+                }
+            }) {
+                continue;
             }
-            let (schedule_id, made_name) = self
-                .create_named("OnCallDutyPolicySchedule", &name, data, &mut notes)
-                .await?;
-            schedule_ids.push(schedule_id.clone());
-            let record = self
-                .remember(
-                    item,
-                    &schedule_id,
-                    false,
-                    Some(group_source_id(&source.source_id, group_index)),
-                    Some(&made_name),
-                )
-                .await?;
-            let mut order = 1;
-            for rotation in group {
-                let mut user_ids: Vec<String> = Vec::new();
-                for person_id in &rotation.participant_source_ids {
-                    match self.resolved_ids(Kind::Person, person_id).first() {
-                        Some(user_id) => user_ids.push(user_id.clone()),
-                        None => {
-                            if !left_out_people.contains(person_id) {
-                                left_out_people.push(person_id.clone());
-                            }
-                        }
+            let (schedule_id, record, layers) = match before {
+                Some(before) if before.still_exists => (
+                    before.record.record_id.clone(),
+                    before.record.id.clone(),
+                    before.layers.clone(),
+                ),
+                _ => {
+                    if let Some(deleted) = before {
+                        self.forget(&deleted.record).await?;
                     }
-                }
-                if user_ids.is_empty() {
-                    notes.push(note_with(
-                        NoteCode::RotationNobody,
-                        [("rotation", NoteValue::from(&rotation.name))],
-                    ));
-                    continue;
-                }
-                let mut layer =
-                    layer_columns(rotation, &rotation.name, order, &timezone, self.input.now);
-                layer.insert("projectId".into(), json!(self.input.project_id));
-                layer.insert("onCallDutyPolicyScheduleId".into(), json!(schedule_id));
-                let (layer_id, _) = self
-                    .create_record("OnCallDutyPolicyScheduleLayer", layer, Map::new())
-                    .await?;
-                order += 1;
-                for (index, user_id) in user_ids.iter().enumerate() {
-                    let mut layer_user = self.base();
-                    layer_user.insert("onCallDutyPolicyScheduleId".into(), json!(schedule_id));
-                    layer_user.insert("onCallDutyPolicyScheduleLayerId".into(), json!(layer_id));
-                    layer_user.insert("userId".into(), json!(user_id));
-                    layer_user.insert("order".into(), json!(index + 1));
-                    self.create_record("OnCallDutyPolicyScheduleLayerUser", layer_user, Map::new())
+                    let name = group_schedule_name(
+                        &source.name,
+                        index,
+                        group,
+                        &groups,
+                        TOOL_IMPORT_MAX_NAME_LENGTH,
+                    );
+                    let (schedule_id, record) = self
+                        .create_empty_schedule(item, &source, &name, &timezone, &mut notes)
                         .await?;
+                    (schedule_id, record, Vec::new())
                 }
-            }
-            let mut owner_notes = Vec::new();
-            for (team_id, team_name) in
-                self.resolve_owner_teams(&source.owner_team_source_ids, &mut owner_notes)
-            {
-                let mut owner = self.base();
-                owner.insert("onCallDutyPolicyScheduleId".into(), json!(schedule_id));
-                owner.insert("teamId".into(), json!(team_id));
-                owner.insert("isOwnerNotified".into(), json!(true));
-                self.add_part(
-                    &mut owner_notes,
-                    &team_name,
-                    "OnCallDutyPolicyScheduleOwnerTeam",
-                    owner,
+            };
+            self.schedule_parts.insert(
+                schedule_id.clone(),
+                SchedulePart {
+                    known_by: schedule_id.clone(),
+                    rotation_keys: group.iter().map(|rotation| rotation.key.clone()).collect(),
+                    layer_count: group.len(),
+                },
+            );
+            let mut is_whole = self
+                .add_layers(
+                    (&schedule_id, &timezone),
+                    group,
+                    layers,
+                    &mut notes,
+                    &mut left_out_people,
                 )
-                .await;
-            }
-            if group_index == 0 {
+                .await?;
+            let owners = (
+                "OnCallDutyPolicyScheduleOwnerTeam",
+                "onCallDutyPolicyScheduleId",
+            );
+            let mut owner_notes = Vec::new();
+            is_whole &= self
+                .add_owner_teams(
+                    owners,
+                    &schedule_id,
+                    &source.owner_team_source_ids,
+                    &mut owner_notes,
+                )
+                .await?;
+            // Each of the schedules has the same owners: what is to say of them is said once.
+            if std::mem::take(&mut is_first) {
                 notes.extend(owner_notes);
             }
-            self.complete(&record).await?;
+            if is_whole {
+                self.complete(&record).await?;
+            }
         }
         for person_id in &left_out_people {
             notes.push(self.person_left_out(person_id));
         }
+        let schedule_ids = self.there_is_of(item);
         self.resolve(item.kind, &item.source_id, &schedule_ids);
+        self.unfinished_schedules.remove(&item.source_id);
         self.report(
             item,
             ToolImportOutcome::Created,
@@ -641,81 +639,257 @@ impl ApplyRun<'_> {
         Ok(())
     }
 
+    /// One of the schedules that `item` becomes, without its layers: its id and
+    /// its record's.
+    async fn create_empty_schedule(
+        &mut self,
+        item: &ToolImportPlanItem,
+        source: &ImportedSchedule,
+        name: &str,
+        timezone: &str,
+        notes: &mut Vec<ToolImportNote>,
+    ) -> Result<(String, String), ItemError> {
+        let mut data = self.base();
+        data.insert("timezone".into(), json!(timezone));
+        if let Some(description) = &source.description {
+            data.insert("description".into(), json!(description));
+        }
+        let (schedule_id, made_name) = self
+            .create_named("OnCallDutyPolicySchedule", name, data, notes)
+            .await?;
+        let source_id = group_source_id(&source.source_id, self.free_group_index(item));
+        let record = self
+            .remember(item, &schedule_id, false, Some(source_id), Some(&made_name))
+            .await?;
+        Ok((schedule_id, record))
+    }
+
+    /// Gives a schedule (its id and its time zone) the layers of `group` that
+    /// it does not have, and the layers it has (`there`) the people they lack;
+    /// whether it has then all that could come over.
+    async fn add_layers(
+        &self,
+        schedule: (&str, &str),
+        group: &[ImportedRotation],
+        there: Vec<ListRow>,
+        notes: &mut Vec<ToolImportNote>,
+        left_out_people: &mut Vec<String>,
+    ) -> Result<bool, ItemError> {
+        const LAYER: &str = "OnCallDutyPolicyScheduleLayer";
+        const PERSON: &str = "OnCallDutyPolicyScheduleLayerUser";
+        let (schedule_id, timezone) = schedule;
+        let names: Vec<String> = group
+            .iter()
+            .map(|rotation| rotation.name.trim().to_string())
+            .collect();
+        let mut layers = ListInOrder::new(there, &names);
+        let mut is_whole = true;
+        for (index, rotation) in group.iter().enumerate() {
+            let mut user_ids: Vec<String> = Vec::new();
+            for person_id in &rotation.participant_source_ids {
+                if let Some(user_id) = self.resolved_ids(Kind::Person, person_id).first() {
+                    user_ids.push(user_id.clone());
+                    continue;
+                }
+                is_whole &= !self.has_failed(Kind::Person, person_id);
+                if !left_out_people.contains(person_id) {
+                    left_out_people.push(person_id.clone());
+                }
+            }
+            let (layer_id, people) = if let Some(layer_id) = layers.row_of(index).cloned() {
+                let layer = ("onCallDutyPolicyScheduleLayerId", layer_id.as_str());
+                let people = self.read_list(PERSON, layer, "userId").await?;
+                (layer_id, people)
+            } else if user_ids.is_empty() {
+                notes.push(note_with(
+                    NoteCode::RotationNobody,
+                    [("rotation", NoteValue::from(&rotation.name))],
+                ));
+                continue;
+            } else {
+                let order = self.make_room(LAYER, &mut layers, index).await?;
+                let mut layer =
+                    layer_columns(rotation, &rotation.name, order, timezone, self.input.now);
+                layer.insert("projectId".into(), json!(self.input.project_id));
+                layer.insert("onCallDutyPolicyScheduleId".into(), json!(schedule_id));
+                let (layer_id, _) = self.create_record(LAYER, layer, Map::new()).await?;
+                layers.add(index, &layer_id, order);
+                (layer_id, Vec::new())
+            };
+            let mut people = ListInOrder::new(people, &user_ids);
+            for (turn, user_id) in user_ids.iter().enumerate() {
+                if people.row_of(turn).is_some() {
+                    continue;
+                }
+                let order = self.make_room(PERSON, &mut people, turn).await?;
+                let mut person = self.base();
+                person.insert("onCallDutyPolicyScheduleId".into(), json!(schedule_id));
+                person.insert("onCallDutyPolicyScheduleLayerId".into(), json!(layer_id));
+                person.insert("userId".into(), json!(user_id));
+                person.insert("order".into(), json!(order));
+                let (row_id, _) = self.create_record(PERSON, person, Map::new()).await?;
+                people.add(turn, &row_id, order);
+            }
+        }
+        Ok(is_whole)
+    }
+
+    /// An on-call policy with its levels. One that an earlier import could not
+    /// finish gets the levels, the people and the owners it lacks; one that is
+    /// whole gets the schedules that were unfinished then, and stays as it is
+    /// otherwise.
     pub(super) async fn create_policy(
         &mut self,
         item: &ToolImportPlanItem,
     ) -> Result<(), ItemError> {
-        let Some(source) = self
-            .input
-            .snapshot
-            .policies
-            .iter()
-            .find(|policy| policy.source_id == item.source_id)
-            .cloned()
-        else {
-            return Err(ItemError::Failed(format!(
-                "{} is no longer in what was read.",
-                item.name
-            )));
-        };
+        let source = source_of(&self.input.snapshot.policies, item, |policy| {
+            &policy.source_id
+        })?;
+        let levels = self.resolve_levels(&source).await?;
         let mut notes = Vec::new();
-        let schedule_parts = self.read_schedule_parts(&source).await?;
-        let resolved: Vec<ResolvedLevel> = source
-            .levels
-            .iter()
-            .take(TOOL_IMPORT_MAX_LEVELS_PER_POLICY)
-            .enumerate()
-            .map(|(index, level)| {
-                let mut level_notes = Vec::new();
-                let user_ids =
-                    self.resolve_targets(Kind::Person, &level.person_source_ids, &mut level_notes);
-                let team_ids =
-                    self.resolve_targets(Kind::Team, &level.team_source_ids, &mut level_notes);
-                let schedule_ids = self.resolve_schedules(level, &schedule_parts, &mut level_notes);
-                ResolvedLevel {
-                    level: level.clone(),
-                    position: index + 1,
-                    notes: level_notes,
-                    user_ids,
-                    team_ids,
-                    schedule_ids,
-                }
-            })
-            .collect();
-        if !resolved.iter().any(pages_someone) {
-            for level in &resolved {
+        if !levels.iter().any(pages_someone) {
+            for level in &levels {
                 notes.extend(level.notes.iter().cloned());
             }
             self.report(
                 item,
                 ToolImportOutcome::Skipped,
-                Vec::new(),
+                self.there_is_of(item),
                 Some(note(NoteCode::NothingToPage)),
                 None,
                 notes,
             );
             return Ok(());
         }
-        let steps: Vec<(f64, bool)> = resolved
-            .iter()
-            .map(|level| (level.level.escalate_after_minutes, pages_someone(level)))
-            .collect();
-        let waits = StepWaits::new(&steps, source.repeat_times > 0);
-        // The preview did not know who would not be ticked.
+        let before = self.unfinished_record(item);
+        let rules = match &before {
+            Some(before) => self.read_rules(&before.record_id).await?,
+            None => Vec::new(),
+        };
+        let only_schedules = before
+            .as_ref()
+            .filter(|before| before.is_complete)
+            .map(|_| self.schedules_gone_on_with());
+        let set = PolicyLevels {
+            of_levels: rules_of_levels(&levels, &rules),
+            is_repeated: source.repeat_times > 0,
+            levels,
+            rules,
+            only_schedules,
+        };
+        let waits = set.waits(self.input.is_limited_to_one_level_per_policy);
         let mut item = item.clone();
-        note_first_wait(
-            &mut item.notes,
-            noted_first_wait(&source.notes) + waits.before_first,
+        if set.only_schedules.is_none() {
+            // The preview did not know who would not be ticked.
+            note_first_wait(
+                &mut item.notes,
+                noted_first_wait(&source.notes) + waits.before_first,
+            );
+        }
+        let (policy_id, announced) = match &before {
+            Some(before) => (before.record_id.clone(), None),
+            None => {
+                let policy_id = self.create_empty_policy(&source, &mut notes).await?;
+                let announced = WorkspaceRecord::new(
+                    &self.input.project_id,
+                    WorkspaceEventType::OnCallDutyPolicy,
+                    &policy_id,
+                );
+                (policy_id, Some(announced))
+            }
+        };
+        let setup: Result<(), ItemError> = async {
+            let record = match before {
+                Some(before) => before.id,
+                None => self.remember(&item, &policy_id, false, None, None).await?,
+            };
+            let mut is_whole = self
+                .add_levels(&policy_id, &set, &waits, &mut notes)
+                .await?;
+            if set.only_schedules.is_none() {
+                let owners = ("OnCallDutyPolicyOwnerTeam", "onCallDutyPolicyId");
+                is_whole &= self
+                    .add_owner_teams(
+                        owners,
+                        &policy_id,
+                        &source.owner_team_source_ids,
+                        &mut notes,
+                    )
+                    .await?;
+            }
+            if is_whole {
+                self.complete(&record).await?;
+            }
+            Ok(())
+        }
+        .await;
+        if let Some(announced) = &announced {
+            record_follow_up::let_go(self.input.service.primary_pool(), announced, false).await;
+        }
+        setup?;
+        self.resolve(item.kind, &item.source_id, std::slice::from_ref(&policy_id));
+        self.report(
+            &item,
+            ToolImportOutcome::Created,
+            vec![policy_id],
+            None,
+            None,
+            notes,
         );
-        let mut levels: Vec<(&ResolvedLevel, Option<f64>)> =
-            resolved.iter().zip(waits.of_steps).collect();
-        if self.input.is_limited_to_one_level_per_policy {
-            levels.retain(|(_, wait)| wait.is_some());
-            levels.truncate(1);
-        }
-        for (level, _) in &levels {
-            notes.extend(level.notes.iter().cloned());
-        }
+        Ok(())
+    }
+
+    /// Whom each level of a policy pages of those who come over.
+    async fn resolve_levels(
+        &self,
+        source: &ImportedPolicy,
+    ) -> Result<Vec<ResolvedLevel>, ItemError> {
+        let schedule_parts = self.read_schedule_parts(source).await?;
+        Ok(source
+            .levels
+            .iter()
+            .take(TOOL_IMPORT_MAX_LEVELS_PER_POLICY)
+            .enumerate()
+            .map(|(index, level)| {
+                let mut notes = Vec::new();
+                let user_ids =
+                    self.resolve_targets(Kind::Person, &level.person_source_ids, &mut notes);
+                let team_ids = self.resolve_targets(Kind::Team, &level.team_source_ids, &mut notes);
+                let schedule_ids = self.resolve_schedules(level, &schedule_parts, &mut notes);
+                ResolvedLevel {
+                    level: level.clone(),
+                    position: index + 1,
+                    notes,
+                    user_ids,
+                    team_ids,
+                    schedule_ids,
+                }
+            })
+            .collect())
+    }
+
+    /// The schedules that an earlier import could not finish and that this one
+    /// goes on with, by their ids in the project.
+    fn schedules_gone_on_with(&self) -> HashSet<String> {
+        (self.input.plan.items.iter())
+            .filter(|item| {
+                item.kind == Kind::OnCallSchedule
+                    && item.action == ToolImportAction::Create
+                    && ids_there(item).next().is_some()
+            })
+            .flat_map(|item| self.resolved_ids(item.kind, &item.source_id))
+            .collect()
+    }
+
+    /// The policy without its levels. Its "On-Call Policy Created" announcement
+    /// is held until the owner teams are in (`CreatedNotificationHold`, as the
+    /// `Caller`, #14706), so workspace notification rules matching on owner teams
+    /// see them; the owner rows are written told, as Node's.
+    async fn create_empty_policy(
+        &self,
+        source: &ImportedPolicy,
+        notes: &mut Vec<ToolImportNote>,
+    ) -> Result<String, DbError> {
         let mut data = self.base();
         data.insert(
             "repeatPolicyIfNoOneAcknowledges".into(),
@@ -728,10 +902,6 @@ impl ApplyRun<'_> {
         if let Some(description) = &source.description {
             data.insert("description".into(), json!(description));
         }
-        // Hold the policy's "On-Call Policy Created" announcement until the owner teams
-        // added below are in (`CreatedNotificationHold`, as the `Caller`, #14706), so
-        // workspace notification rules matching on owner teams see them; the owner rows
-        // are written told, as Node's.
         let (policy_id, _) = self
             .create_named_with_hold(
                 "OnCallDutyPolicy",
@@ -739,64 +909,183 @@ impl ApplyRun<'_> {
                 data,
                 Map::new(),
                 true,
-                &mut notes,
+                notes,
             )
             .await?;
-        let policy_record = WorkspaceRecord::new(
-            &self.input.project_id,
-            WorkspaceEventType::OnCallDutyPolicy,
-            &policy_id,
-        );
-        let setup: Result<String, ItemError> = async {
-            let record = self.remember(&item, &policy_id, false, None, None).await?;
-            let mut order = 1;
-            for (level, wait) in &levels {
-                let Some(wait) = wait else {
+        Ok(policy_id)
+    }
+
+    /// Gives a policy a rule for each of its levels that has none, and the rules
+    /// it has whom they lack; whether it has then all that could come over.
+    async fn add_levels(
+        &self,
+        policy_id: &str,
+        set: &PolicyLevels,
+        waits: &StepWaits,
+        notes: &mut Vec<ToolImportNote>,
+    ) -> Result<bool, ItemError> {
+        const RULE: &str = "OnCallDutyPolicyEscalationRule";
+        let is_one_level = self.input.is_limited_to_one_level_per_policy;
+        let mut list = ListInOrder::of_rules(&set.rules, &set.of_levels);
+        let mut is_whole = true;
+        for (index, level) in set.levels.iter().enumerate() {
+            let wait = waits.of_steps.get(index).copied().flatten();
+            // On the Free plan the first level that pages somebody is the only one.
+            if is_one_level && !set.is_first_of(index, waits) {
+                continue;
+            }
+            if set.only_schedules.is_none() {
+                is_whole &= !self.lacks_what_failed(&level.level);
+                for said in &level.notes {
+                    if !notes.contains(said) {
+                        notes.push(said.clone());
+                    }
+                }
+            }
+            let Some(minutes) = wait.map(whole_minutes) else {
+                if set.only_schedules.is_none() {
                     notes.push(note_with(
                         NoteCode::PolicyLevelLeftOut,
                         [("level", NoteValue::from(level.position))],
                     ));
-                    continue;
-                };
-                let mut rule = self.base();
-                rule.insert("onCallDutyPolicyId".into(), json!(policy_id));
-                #[allow(clippy::cast_possible_truncation)]
-                let minutes = (wait.round() as i64).max(1);
-                rule.insert("escalateAfterInMinutes".into(), json!(minutes));
-                rule.insert("order".into(), json!(order));
-                let mut misc = Map::new();
-                misc.insert("users".into(), json!(level.user_ids));
-                misc.insert("teams".into(), json!(level.team_ids));
-                misc.insert("onCallSchedules".into(), json!(level.schedule_ids));
-                self.create_record("OnCallDutyPolicyEscalationRule", rule, misc)
+                }
+                continue;
+            };
+            if let Some(rule) = set.rule_of(index) {
+                self.add_to_rule(policy_id, rule, level, set.only_schedules.as_ref())
                     .await?;
-                order += 1;
+                if rule.minutes != Some(minutes) && set.waits_as_imported(index, rule) {
+                    self.change(RULE, &rule.id, "escalateAfterInMinutes", json!(minutes))
+                        .await?;
+                }
+                continue;
             }
-            for (team_id, team_name) in
-                self.resolve_owner_teams(&source.owner_team_source_ids, &mut notes)
-            {
-                let mut owner = self.base();
-                owner.insert("onCallDutyPolicyId".into(), json!(policy_id));
-                owner.insert("teamId".into(), json!(team_id));
-                owner.insert("isOwnerNotified".into(), json!(true));
-                self.add_part(&mut notes, &team_name, "OnCallDutyPolicyOwnerTeam", owner)
-                    .await;
-            }
-            Ok(record)
+            let order = self.make_room(RULE, &mut list, index).await?;
+            let mut rule = self.base();
+            rule.insert("onCallDutyPolicyId".into(), json!(policy_id));
+            rule.insert("escalateAfterInMinutes".into(), json!(minutes));
+            rule.insert("order".into(), json!(order));
+            let mut misc = Map::new();
+            misc.insert("users".into(), json!(level.user_ids));
+            misc.insert("teams".into(), json!(level.team_ids));
+            misc.insert("onCallSchedules".into(), json!(level.schedule_ids));
+            let (rule_id, _) = self.create_record(RULE, rule, misc).await?;
+            list.add(index, &rule_id, order);
         }
-        .await;
-        record_follow_up::let_go(self.input.service.primary_pool(), &policy_record, false).await;
-        let record = setup?;
-        self.complete(&record).await?;
-        self.resolve(item.kind, &item.source_id, std::slice::from_ref(&policy_id));
-        self.report(
-            &item,
-            ToolImportOutcome::Created,
-            vec![policy_id],
-            None,
-            None,
-            notes,
+        Ok(is_whole)
+    }
+
+    /// Whether a level names somebody of whom this import could make nothing.
+    fn lacks_what_failed(&self, level: &ImportedPolicyLevel) -> bool {
+        let has_failed =
+            |kind: Kind, ids: &[String]| ids.iter().any(|id| self.has_failed(kind, id));
+        has_failed(Kind::Person, &level.person_source_ids)
+            || has_failed(Kind::Team, &level.team_source_ids)
+            || has_failed(Kind::OnCallSchedule, &level.schedule_source_ids)
+    }
+
+    /// Has a rule page those of its level whom it does not page yet: all of
+    /// them, or `only` these schedules.
+    async fn add_to_rule(
+        &self,
+        policy_id: &str,
+        rule: &ExistingRule,
+        level: &ResolvedLevel,
+        only: Option<&HashSet<String>>,
+    ) -> Result<(), DbError> {
+        let people = ("OnCallDutyPolicyEscalationRuleUser", "userId");
+        let teams = ("OnCallDutyPolicyEscalationRuleTeam", "teamId");
+        let schedules = (
+            "OnCallDutyPolicyEscalationRuleSchedule",
+            "onCallDutyPolicyScheduleId",
         );
+        for ((table, column), wanted, there) in [
+            (people, &level.user_ids, &rule.user_ids),
+            (teams, &level.team_ids, &rule.team_ids),
+            (schedules, &level.schedule_ids, &rule.schedule_ids),
+        ] {
+            for id in wanted.iter().filter(|id| !there.contains(id)) {
+                if only.is_some_and(|only| !only.contains(id)) {
+                    continue;
+                }
+                let mut target = self.base();
+                target.insert("onCallDutyPolicyId".into(), json!(policy_id));
+                target.insert("onCallDutyPolicyEscalationRuleId".into(), json!(rule.id));
+                target.insert(column.into(), json!(id));
+                if table == schedules.0 {
+                    target.insert("pageNextInRotation".into(), json!(false));
+                }
+                self.create_record(table, target, Map::new()).await?;
+            }
+        }
         Ok(())
+    }
+}
+
+/// The levels of a policy, and the rules it has already.
+struct PolicyLevels {
+    levels: Vec<ResolvedLevel>,
+    rules: Vec<ExistingRule>,
+    /// Which of the rules each level is.
+    of_levels: Vec<Option<usize>>,
+    is_repeated: bool,
+    /// Of a policy that is whole: the schedules that were unfinished when it
+    /// came over, the only ones it is given.
+    only_schedules: Option<HashSet<String>>,
+}
+
+impl PolicyLevels {
+    fn rule_of(&self, index: usize) -> Option<&ExistingRule> {
+        self.rules
+            .get(self.of_levels.get(index).copied().flatten()?)
+    }
+
+    /// Whether level `index` has a rule when the import is done. The Free plan
+    /// has room for one rule only.
+    fn stays(&self, index: usize, level: &ResolvedLevel, is_one_level: bool) -> bool {
+        if self.rule_of(index).is_some() {
+            return true;
+        }
+        let is_wanted = match &self.only_schedules {
+            Some(only) => level.schedule_ids.iter().any(|id| only.contains(id)),
+            None => pages_someone(level),
+        };
+        is_wanted && !(is_one_level && !self.rules.is_empty())
+    }
+
+    fn waits(&self, is_one_level: bool) -> StepWaits {
+        let steps: Vec<(f64, bool)> = self
+            .levels
+            .iter()
+            .enumerate()
+            .map(|(index, level)| {
+                (
+                    level.level.escalate_after_minutes,
+                    self.stays(index, level, is_one_level),
+                )
+            })
+            .collect();
+        StepWaits::new(&steps, self.is_repeated)
+    }
+
+    /// Whether level `index` is the first that has a rule when the import is done.
+    fn is_first_of(&self, index: usize, waits: &StepWaits) -> bool {
+        waits.of_steps.iter().position(Option::is_some) == Some(index)
+    }
+
+    /// Whether the rule of level `index` waits what an import gave it, and
+    /// nobody has set it since. A policy that is whole keeps its waits.
+    fn waits_as_imported(&self, index: usize, rule: &ExistingRule) -> bool {
+        if self.only_schedules.is_some() {
+            return false;
+        }
+        let steps: Vec<(f64, bool)> = self
+            .levels
+            .iter()
+            .zip(&self.of_levels)
+            .map(|(level, rule)| (level.level.escalate_after_minutes, rule.is_some()))
+            .collect();
+        let is_given = |minutes| is_wait_of_an_import(&steps, self.is_repeated, index, minutes);
+        rule.pages_nobody() || rule.minutes.is_none_or(is_given)
     }
 }
