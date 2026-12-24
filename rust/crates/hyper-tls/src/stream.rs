@@ -1,5 +1,6 @@
 //! A client's connection, with TLS or without.
 
+use crate::Plain;
 use hyper::rt::{Read, ReadBufCursor, Write};
 use hyper_util::client::legacy::connect::{Connected, Connection};
 use hyper_util::rt::TokioIo;
@@ -12,7 +13,7 @@ use tokio_native_tls::TlsStream;
 /// reqwest reaches through them for the TCP socket.
 #[derive(Debug)]
 pub enum MaybeHttpsStream<T> {
-    Http(T),
+    Http(Plain<T>),
     Https(TokioIo<TlsStream<TokioIo<T>>>),
 }
 

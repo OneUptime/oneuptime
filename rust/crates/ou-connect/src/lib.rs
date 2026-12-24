@@ -7,8 +7,10 @@
 //! is reached although the others are dead.
 
 mod http;
+mod tunnel;
 
-pub use http::{addresses_for, given_up_after, one_by_one, time_left, BoxError, Whose};
+pub use self::http::{addresses_for, given_up_after, one_by_one, time_left, BoxError, Whose};
+pub use tunnel::{Tunnel, TunnelRefused};
 
 use futures::stream::{FuturesUnordered, StreamExt};
 use std::borrow::Borrow;

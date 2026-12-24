@@ -7,6 +7,7 @@
 //! than the original reads, it reads all: every certificate of a PEM text, and a private key
 //! in any form.
 
+use ou_connect::Tunnel;
 use ou_tls::{
     BlockingStream, Check, Connector, Handshake, Options, Roots, TlsError, Unfinished, Version,
 };
@@ -366,7 +367,11 @@ fn step<S>(
     step: result::Result<BlockingStream<S>, Unfinished<S>>,
     peer: Peer,
 ) -> result::Result<TlsStream<S>, HandshakeError<S>> {
-    step.map(TlsStream).map_err(|unfinished| match unfinished {
+    let opened = step.map(|stream| TlsStream {
+        stream,
+        tunnel: Tunnel::default(),
+    });
+    opened.map_err(|unfinished| match unfinished {
         Unfinished::Failed(error) => HandshakeError::Failure(peer.error(error)),
         Unfinished::Waiting(handshake) => {
             HandshakeError::WouldBlock(MidHandshakeTlsStream { handshake, peer })
@@ -419,33 +424,37 @@ impl<S> fmt::Display for HandshakeError<S> {
 
 /// A TLS connection.
 #[derive(Debug)]
-pub struct TlsStream<S>(BlockingStream<S>);
+pub struct TlsStream<S> {
+    stream: BlockingStream<S>,
+    /// What is asked over it, if it is one to the outbound proxy.
+    tunnel: Tunnel,
+}
 
 impl<S> TlsStream<S> {
     pub fn get_ref(&self) -> &S {
-        self.0.get_ref()
+        self.stream.get_ref()
     }
 
     pub fn get_mut(&mut self) -> &mut S {
-        self.0.get_mut()
+        self.stream.get_mut()
     }
 }
 
 impl<S: Read + Write> TlsStream<S> {
     /// How many decrypted bytes wait to be read.
     pub fn buffered_read_size(&self) -> Result<usize> {
-        Ok(self.0.buffered())
+        Ok(self.stream.buffered())
     }
 
     /// The server's own certificate.
     pub fn peer_certificate(&self) -> Result<Option<Certificate>> {
-        let own = self.0.session().certificates().into_iter().next();
+        let own = self.stream.session().certificates().into_iter().next();
         Ok(own.map(|der| Certificate(vec![der])))
     }
 
     /// The protocol the server chose of those requested.
     pub fn negotiated_alpn(&self) -> Result<Option<Vec<u8>>> {
-        Ok(self.0.session().alpn().map(<[u8]>::to_vec))
+        Ok(self.stream.session().alpn().map(<[u8]>::to_vec))
     }
 
     /// What binds a login to this connection (`tls-server-end-point`, RFC 5929). It is never
@@ -456,23 +465,26 @@ impl<S: Read + Write> TlsStream<S> {
 
     /// Tells the server that nothing more will be sent.
     pub fn shutdown(&mut self) -> io::Result<()> {
-        self.0.shutdown()
+        self.stream.shutdown()
     }
 }
 
 impl<S: Read + Write> Read for TlsStream<S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.read(buf)
+        let read = self.stream.read(buf)?;
+        self.tunnel.received(buf.get(..read).unwrap_or_default())?;
+        Ok(read)
     }
 }
 
 impl<S: Read + Write> Write for TlsStream<S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.write(buf)
+        self.tunnel.sending(buf);
+        self.stream.write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
+        self.stream.flush()
     }
 }
 

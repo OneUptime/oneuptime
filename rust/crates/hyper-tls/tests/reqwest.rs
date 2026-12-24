@@ -1,9 +1,9 @@
 //! reqwest over this crate: how it goes through a server's addresses, and what it says of them.
 
-use ou_connect::{addresses_for, BoxError, NotConnected, Whose};
+use ou_connect::{addresses_for, BoxError, NotConnected, TunnelRefused, Whose};
 use ou_tls::testing::{Certificate, Server, Speaks, TestError, Wanted, HOST};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use reqwest::Client;
+use reqwest::{Client, Proxy};
 use std::error::Error;
 use std::io;
 use std::net::SocketAddr;
@@ -135,5 +135,45 @@ async fn a_client_finds_a_server_without_our_resolver() -> TestResult {
         .build()?;
     let url = format!("https://{}/", site.address);
     assert_eq!(unchecked.get(url).send().await?.text().await?, "ok");
+    Ok(())
+}
+
+/// A proxy over plain HTTP, which sends its answer in two pieces, and one over HTTPS.
+#[tokio::test]
+async fn a_client_tells_what_a_proxy_answered_that_opened_no_connection() -> TestResult {
+    let root = Certificate::self_signed(Wanted::authority("Lab Root"))?;
+    let certificate = root.sign(Wanted::default())?;
+    let refusal = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+    let over_tls = Server::answering(Speaks::Tls13.server(&certificate, None)?, refusal).await?;
+    let plain = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let port = plain.local_addr()?.port();
+    let answering = tokio::spawn(async move {
+        let (mut client, _) = plain.accept().await?;
+        client.set_nodelay(true)?;
+        let _ = client.read(&mut [0; 1024]).await?;
+        let (first, rest) = refusal.split_at(10);
+        client.write_all(first.as_bytes()).await?;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        client.write_all(rest.as_bytes()).await
+    });
+    for proxy in [
+        format!("http://{HOST}:{port}"),
+        format!("https://{HOST}:{}", over_tls.port()),
+    ] {
+        let here = SocketAddr::from(([127, 0, 0, 1], 0));
+        let client = Client::builder()
+            .proxy(Proxy::https(&proxy)?)
+            .add_root_certificate(reqwest::Certificate::from_der(&root.der()?)?)
+            .dns_resolver(Arc::new(Finds(vec![here])))
+            .timeout(Duration::from_secs(20))
+            .build()?;
+        let error = client.get("https://api.example.com/").send().await.err();
+        let error = error.ok_or("the proxy opened a connection")?;
+        assert!(error.is_connect(), "{error:?}");
+        let refused = causes(&error).into_iter().find_map(TunnelRefused::inside);
+        let answer = refused.map(TunnelRefused::answer);
+        assert_eq!(answer.as_deref(), Some("403 Forbidden"), "{error:?}");
+    }
+    answering.await??;
     Ok(())
 }
