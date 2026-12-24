@@ -20,6 +20,7 @@ chrono.workspace = true
 data-encoding.workspace = true
 fred.workspace = true
 hex.workspace = true
+ou-billing.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true

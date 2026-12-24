@@ -131,16 +131,6 @@ fn resolve_plan_type(deps: &ExecutorDeps, plan_id: Option<&str>) -> Option<PlanT
     None
 }
 
-fn is_subscription_status_unpaid(status: Option<&str>) -> bool {
-    matches!(
-        status
-            .map(str::trim)
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("incomplete" | "incomplete_expired" | "past_due" | "canceled" | "unpaid" | "paused")
-    )
-}
-
 async fn load_and_verify_user_props(
     deps: &ExecutorDeps,
     user_id: Uuid,
@@ -163,7 +153,8 @@ async fn load_and_verify_user_props(
         .unwrap_or(false);
 
     let proj_row = sqlx::query(
-        r#"SELECT "isBlocked", "paymentProviderPlanId", "paymentProviderSubscriptionStatus"
+        r#"SELECT "isBlocked", "paymentProviderPlanId", "paymentProviderSubscriptionStatus",
+                  "paymentProviderMeteredSubscriptionStatus"
            FROM "Project"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
@@ -269,16 +260,14 @@ async fn load_and_verify_user_props(
     }
 
     if deps.billing_enabled {
-        let plan_id: Option<String> = proj_row
-            .try_get::<Option<String>, _>("paymentProviderPlanId")
-            .ok()
-            .flatten();
-        let sub_status: Option<String> = proj_row
-            .try_get::<Option<String>, _>("paymentProviderSubscriptionStatus")
-            .ok()
-            .flatten();
-        props.current_plan = resolve_plan_type(deps, plan_id.as_deref());
-        props.is_subscription_unpaid = is_subscription_status_unpaid(sub_status.as_deref());
+        let text = |column: &str| proj_row.try_get::<Option<String>, _>(column).ok().flatten();
+        props.current_plan = resolve_plan_type(deps, text("paymentProviderPlanId").as_deref());
+        props.is_subscription_unpaid = [
+            "paymentProviderSubscriptionStatus",
+            "paymentProviderMeteredSubscriptionStatus",
+        ]
+        .into_iter()
+        .any(|column| !ou_billing::is_subscription_active(text(column).as_deref()));
     }
 
     if !props.is_master_admin {
