@@ -3458,6 +3458,7 @@ dependencies = [
  "ou-model-hooks",
  "ou-monitor",
  "ou-notifications",
+ "ou-probe",
  "ou-realtime",
  "ou-runbook",
  "ou-runtime",
