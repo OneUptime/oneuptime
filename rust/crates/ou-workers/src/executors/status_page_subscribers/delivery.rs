@@ -69,10 +69,26 @@ pub(super) fn is_plaintext_url(value: &str) -> bool {
     value.starts_with("http://") || value.starts_with("https://")
 }
 
+/// Which subscribers of a page are read.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Which<'a> {
+    /// The first ones after this one, in the order of their ids.
+    After(Option<Uuid>),
+    These(&'a [Uuid]),
+}
+
 pub(super) async fn query_subscribers_batch(
     deps: &ExecutorDeps,
     page: &LoadedStatusPage,
     after_id: Option<Uuid>,
+) -> Result<SubscriberBatch, sqlx::Error> {
+    query_subscribers(deps, page, Which::After(after_id)).await
+}
+
+async fn query_subscribers(
+    deps: &ExecutorDeps,
+    page: &LoadedStatusPage,
+    which: Which<'_>,
 ) -> Result<SubscriberBatch, sqlx::Error> {
     let pool = &deps.pool;
     let encryption_secret = deps.env.encryption_secret_or_default();
@@ -85,6 +101,10 @@ pub(super) async fn query_subscribers_batch(
            )"#
     } else {
         ""
+    };
+    let which_clause = match which {
+        Which::After(_) => r#"($2::uuid IS NULL OR "_id" > $2)"#,
+        Which::These(_) => r#""_id" = ANY($2::uuid[])"#,
     };
     let sql = format!(
         r#"SELECT "_id", "subscriberEmail", "subscriberPhone", "subscriberWebhook",
@@ -99,18 +119,18 @@ pub(super) async fn query_subscribers_batch(
              AND "deletedAt" IS NULL
              AND COALESCE("isUnsubscribed", FALSE) = FALSE
              AND COALESCE("isSubscriptionConfirmed", TRUE) = TRUE
-             AND ($2::uuid IS NULL OR "_id" > $2)
+             AND {which_clause}
              {private_clause}
            ORDER BY "_id" ASC
            LIMIT $3"#
     );
 
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(page.id)
-        .bind(after_id)
-        .bind(SUBSCRIBER_BATCH_SIZE)
-        .fetch_all(pool)
-        .await?;
+    let query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(page.id);
+    let query = match which {
+        Which::After(id) => query.bind(id).bind(SUBSCRIBER_BATCH_SIZE),
+        Which::These(ids) => query.bind(ids).bind(count(ids.len())),
+    };
+    let rows = query.fetch_all(pool).await?;
 
     let rows_fetched = rows.len();
     let mut last_id: Option<Uuid> = None;
@@ -273,17 +293,14 @@ impl Default for ChatClients {
 }
 
 /// What every message of one notification needs.
-struct Sender<'a> {
+pub(super) struct Sender<'a> {
     deps: &'a ExecutorDeps,
     dispatcher: &'a ChannelDispatcher,
     kind: SubscriberNotificationJobKind,
     payload: &'a EventNotificationPayload,
     affected_status_pages: &'a str,
-    deadline: &'a JobDeadline,
-    /// No message begins after it, so that the job settles in its own time.
-    ends_at: Instant,
     /// How many subscribers are written to at the same time.
-    concurrency: usize,
+    pub(super) concurrency: usize,
     /// The email addresses and phone numbers that were told, when each of them is told once
     /// across the pages.
     told: Option<Mutex<BTreeSet<(Channel, String)>>>,
@@ -295,7 +312,7 @@ struct Sender<'a> {
 }
 
 /// What one page tells its subscribers.
-struct PageMessage<'a> {
+pub(super) struct PageMessage<'a> {
     event: EventOnPage<'a>,
     send: &'a PageSend,
     /// What the page's own templates are filled with.
@@ -310,15 +327,15 @@ struct Reader {
 }
 
 /// What became of the messages to one subscriber.
-#[derive(Default)]
-struct Told {
-    outcomes: Vec<(Channel, Outcome)>,
+#[derive(Debug, Default)]
+pub(super) struct Told {
+    pub(super) outcomes: Vec<(Channel, Outcome)>,
     /// Of the email.
-    subject: Option<String>,
+    pub(super) subject: Option<String>,
 }
 
 /// The custom fields of the incident that went out with its messages.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct SentFields {
     /// A message of OneUptime's own went out, which carries those the project included.
     by_own_message: bool,
@@ -326,8 +343,13 @@ struct SentFields {
     placed: BTreeSet<String>,
 }
 
+/// The next subscribers of a page who want to hear of an event, and where to go on: `None` at
+/// the end.
+pub(super) type NextSubscribers = (Vec<LoadedSubscriber>, Option<Uuid>);
+
 /// Sends the notification `kind` about `payload` to the subscribers of its pages, one page after
-/// the other. What it did is the answer, whatever failed.
+/// the other, in one go: a reminder, which is worth nothing later. What it did is the answer,
+/// whatever failed.
 pub(super) async fn deliver_event_to_subscribers(
     deps: &ExecutorDeps,
     dispatcher: &ChannelDispatcher,
@@ -337,63 +359,45 @@ pub(super) async fn deliver_event_to_subscribers(
     chats: ChatClients,
     deadline: &JobDeadline,
 ) -> DeliveryRecord {
-    let sender = Sender {
-        deps,
-        dispatcher,
-        kind,
-        payload,
-        affected_status_pages: &prepared.affected_status_pages,
-        deadline,
-        ends_at: Instant::now() + SUBSCRIBER_SEND_WINDOW,
-        concurrency: deps
-            .env
-            .get_non_empty("SUBSCRIBER_NOTIFICATION_SEND_CONCURRENCY")
-            .and_then(|places| places.parse().ok())
-            .filter(|places| *places > 0)
-            .unwrap_or(DEFAULT_SEND_CONCURRENCY),
-        told: prepared.is_once_per_address.then(Mutex::default),
-        team_webhook_policy: webhook_ssrf_policy(&deps.env),
-        chats,
-        pictures: FieldPictures::of(payload),
-    };
-    let mut told_before: Vec<String> = payload.already_notified_pages.iter().cloned().collect();
-    told_before.sort();
-    let mut record = DeliveryRecord {
-        told_pages: told_before,
+    let sender = Sender::new(deps, dispatcher, kind, payload, prepared).through(chats);
+    // No message begins after it, so that the job settles in its own time.
+    let ends_at = Instant::now() + SUBSCRIBER_SEND_WINDOW;
+    let is_out_of_time = || deadline.has_passed() || Instant::now() >= ends_at;
+    let mut pages = Vec::with_capacity(prepared.pages.len());
+    for PreparedPage { page, send } in &prepared.pages {
+        let name = &page.dashboard_name;
+        pages.push(match send {
+            Err(reason) => PageDelivery::passed_over(name, *reason),
+            Ok(_) if is_out_of_time() => PageDelivery::passed_over(name, PassedOver::OutOfTime),
+            Ok(send) => sender.deliver_to_page(page, send, &is_out_of_time).await,
+        });
+    }
+    record_of(payload, prepared, pages)
+}
+
+/// The record of a notification that did `pages` on the pages of `prepared`, in their order.
+/// Those behind them are pages that it does not go to any more.
+pub(super) fn record_of(
+    payload: &EventNotificationPayload,
+    prepared: &PreparedSend,
+    pages: Vec<PageDelivery>,
+) -> DeliveryRecord {
+    let mut fields = SentFields::default();
+    for (PreparedPage { send, .. }, delivery) in prepared.pages.iter().zip(&pages) {
+        if let Ok(send) = send {
+            fields.note(send, delivery);
+        }
+    }
+    DeliveryRecord {
+        pages,
         left_out: prepared.left_out.clone(),
         is_once_per_address: prepared.is_once_per_address,
         goes_on: !payload.already_notified_pages.is_empty(),
         is_project_blocked: prepared.is_project_blocked,
-        ..DeliveryRecord::default()
-    };
-    let mut fields = SentFields::default();
-    for PreparedPage { page, send } in &prepared.pages {
-        let name = &page.dashboard_name;
-        let delivery = match send {
-            Err(reason) => PageDelivery::passed_over(name, *reason),
-            Ok(_) if sender.is_out_of_time() => {
-                PageDelivery::passed_over(name, PassedOver::OutOfTime)
-            }
-            Ok(send) => {
-                let delivery = sender.deliver_to_page(page, send).await;
-                fields.note(send, &delivery);
-                // A page whose subscribers were all told is not told again by Retry.
-                if kind == SubscriberNotificationJobKind::IncidentCreated && !delivery.fell_short()
-                {
-                    let page_id = page.id.to_string();
-                    checkpoint_incident_notified_page(&deps.pool, payload.incident_id, &page_id)
-                        .await;
-                    record.told_pages.push(page_id);
-                }
-                delivery
-            }
-        };
-        record.pages.push(delivery);
+        custom_fields_sent: payload
+            .incident_custom_fields
+            .sent_markdown(fields.by_own_message, &fields.placed),
     }
-    record.custom_fields_sent = payload
-        .incident_custom_fields
-        .sent_markdown(fields.by_own_message, &fields.placed);
-    record
 }
 
 impl SentFields {
@@ -419,22 +423,47 @@ impl SentFields {
     }
 }
 
-impl Sender<'_> {
-    fn is_out_of_time(&self) -> bool {
-        self.deadline.has_passed() || Instant::now() >= self.ends_at
+impl<'a> Sender<'a> {
+    pub(super) fn new(
+        deps: &'a ExecutorDeps,
+        dispatcher: &'a ChannelDispatcher,
+        kind: SubscriberNotificationJobKind,
+        payload: &'a EventNotificationPayload,
+        prepared: &'a PreparedSend,
+    ) -> Self {
+        Self {
+            deps,
+            dispatcher,
+            kind,
+            payload,
+            affected_status_pages: &prepared.affected_status_pages,
+            concurrency: deps
+                .env
+                .get_non_empty("SUBSCRIBER_NOTIFICATION_SEND_CONCURRENCY")
+                .and_then(|places| places.parse().ok())
+                .filter(|places| *places > 0)
+                .unwrap_or(DEFAULT_SEND_CONCURRENCY),
+            told: prepared.is_once_per_address.then(Mutex::default),
+            team_webhook_policy: webhook_ssrf_policy(&deps.env),
+            chats: ChatClients::default(),
+            pictures: FieldPictures::of(payload),
+        }
     }
 
-    /// Tells the subscribers of `page`. A subscriber who cannot be read ends it there: the
-    /// notification says so, and the next page is told.
-    async fn deliver_to_page(&self, page: &LoadedStatusPage, send: &PageSend) -> PageDelivery {
-        let problem = match &send.mail_server {
-            PageMailServer::Unusable(problem) => Some(problem.clone()),
-            PageMailServer::Installation | PageMailServer::Own(_) => None,
-        };
-        let mut delivery = PageDelivery::to(&page.dashboard_name, problem);
+    /// The same, posting to Slack and Microsoft Teams with `chats`.
+    fn through(self, chats: ChatClients) -> Self {
+        Self { chats, ..self }
+    }
+
+    /// What `page` tells its subscribers.
+    pub(super) fn message(
+        &self,
+        page: &'a LoadedStatusPage,
+        send: &'a PageSend,
+    ) -> PageMessage<'a> {
         let payload = self.payload;
         let event = EventOnPage::new(self.kind, payload, page, &send.resources);
-        let message = PageMessage {
+        PageMessage {
             values: event.template_values(self.affected_status_pages),
             event,
             send,
@@ -449,10 +478,22 @@ impl Sender<'_> {
                 is_to_status_page_subscriber: true,
                 ..NotificationAbout::default()
             },
-        };
+        }
+    }
+
+    /// Tells the subscribers of `page` until the time is over. A subscriber who cannot be read
+    /// ends it there: the notification says so, and the next page is told.
+    async fn deliver_to_page(
+        &self,
+        page: &'a LoadedStatusPage,
+        send: &'a PageSend,
+        is_out_of_time: &(dyn Fn() -> bool + Send + Sync),
+    ) -> PageDelivery {
+        let mut delivery = PageDelivery::to(&page.dashboard_name, send.mail_server_problem());
+        let message = &self.message(page, send);
         let mut after = None;
         loop {
-            if self.is_out_of_time() {
+            if is_out_of_time() {
                 delivery.stop(Stopped::OutOfTime);
                 break;
             }
@@ -470,7 +511,12 @@ impl Sender<'_> {
                 }
             };
             let told: Vec<Option<Told>> = stream::iter(subscribers)
-                .map(|subscriber| self.tell(&message, subscriber))
+                .map(|subscriber| async move {
+                    if is_out_of_time() {
+                        return None;
+                    }
+                    Some(self.tell(message, &subscriber).await)
+                })
                 .buffer_unordered(self.concurrency)
                 .collect()
                 .await;
@@ -494,18 +540,38 @@ impl Sender<'_> {
         delivery
     }
 
-    /// The next subscribers of `page` who want to hear of this event, and where to go on. `None`
-    /// at the end.
-    async fn subscribers_after(
+    /// The subscribers of `page` after `after`.
+    pub(super) async fn subscribers_after(
         &self,
         page: &LoadedStatusPage,
         send: &PageSend,
         after: Option<Uuid>,
-    ) -> Result<(Vec<LoadedSubscriber>, Option<Uuid>), sqlx::Error> {
-        let batch = query_subscribers_batch(self.deps, page, after).await?;
-        let is_last = i64::try_from(batch.rows_fetched).unwrap_or(i64::MAX) < SUBSCRIBER_BATCH_SIZE;
-        let next = batch.last_id.filter(|_| !is_last);
-        let mut subscribers = batch.subscribers;
+    ) -> Result<NextSubscribers, sqlx::Error> {
+        let batch = query_subscribers(self.deps, page, Which::After(after)).await?;
+        let next = batch
+            .last_id
+            .filter(|_| count(batch.rows_fetched) >= SUBSCRIBER_BATCH_SIZE);
+        let subscribers = self.who_want_it(page, send, batch.subscribers).await?;
+        Ok((subscribers, next))
+    }
+
+    /// Those of `ids` who are still subscribers of `page` and want to hear of this event.
+    pub(super) async fn subscribers_of(
+        &self,
+        page: &LoadedStatusPage,
+        send: &PageSend,
+        ids: &[Uuid],
+    ) -> Result<Vec<LoadedSubscriber>, sqlx::Error> {
+        let batch = query_subscribers(self.deps, page, Which::These(ids)).await?;
+        self.who_want_it(page, send, batch.subscribers).await
+    }
+
+    async fn who_want_it(
+        &self,
+        page: &LoadedStatusPage,
+        send: &PageSend,
+        mut subscribers: Vec<LoadedSubscriber>,
+    ) -> Result<Vec<LoadedSubscriber>, sqlx::Error> {
         // An announcement about no resource is for everyone.
         let is_for_everyone =
             self.kind.subject() == Subject::Announcement && send.resource_ids.is_empty();
@@ -526,14 +592,45 @@ impl Sender<'_> {
                     || subscriber.event_types.iter().any(|kind| kind == event_type)
             });
         }
-        Ok((subscribers, next))
+        Ok(subscribers)
     }
 
-    /// Writes to one subscriber on every channel they gave. `None` when the time for it is over.
-    async fn tell(&self, message: &PageMessage<'_>, subscriber: LoadedSubscriber) -> Option<Told> {
-        if self.is_out_of_time() {
-            return None;
+    /// Whether each email address and phone number is told once across the pages.
+    pub(super) const fn tells_each_address_once(&self) -> bool {
+        self.told.is_some()
+    }
+
+    /// Knows from now on that `subscriber` was told on every channel that `is_told` says, so that
+    /// no page tells the same address again.
+    pub(super) fn remember(
+        &self,
+        subscriber: &LoadedSubscriber,
+        is_told: impl Fn(&Channel) -> bool,
+    ) {
+        let Some(told) = &self.told else {
+            return;
+        };
+        let addresses = [
+            (Channel::Email, subscriber.email.as_deref().map(email_key)),
+            (
+                Channel::Sms,
+                subscriber.phone.as_deref().map(normalize_phone_key),
+            ),
+        ];
+        let mut told = told.lock();
+        for (channel, address) in addresses {
+            if let Some(address) = address.filter(|_| is_told(&channel)) {
+                told.insert((channel, address));
+            }
         }
+    }
+
+    /// Writes to one subscriber on every channel they gave.
+    pub(super) async fn tell(
+        &self,
+        message: &PageMessage<'_>,
+        subscriber: &LoadedSubscriber,
+    ) -> Told {
         let page = message.event.page;
         let language = subscriber.language.as_deref();
         let reader = Reader {
@@ -562,10 +659,10 @@ impl Sender<'_> {
             told.outcomes.push((Channel::MicrosoftTeams, outcome));
         }
         if let Some(url) = &subscriber.webhook {
-            let outcome = self.webhook(message, &reader, &subscriber, url).await;
+            let outcome = self.webhook(message, &reader, subscriber, url).await;
             told.outcomes.push((Channel::Webhook, outcome));
         }
-        Some(told)
+        told
     }
 
     /// The email, and its subject unless the address had it before.
@@ -610,8 +707,7 @@ impl Sender<'_> {
             let sent = self.dispatcher.send_email(address, envelope, about, server);
             sent.await.sent
         };
-        let key = address.trim().to_ascii_lowercase();
-        let outcome = self.once(Channel::Email, key, sent).await;
+        let outcome = self.once(Channel::Email, email_key(address), sent).await;
         let subject = (outcome != Outcome::AlreadySent).then_some(subject);
         (outcome, subject)
     }
@@ -731,6 +827,14 @@ impl Sender<'_> {
     }
 }
 
+fn email_key(address: &str) -> String {
+    address.trim().to_ascii_lowercase()
+}
+
+fn count(rows: usize) -> i64 {
+    i64::try_from(rows).unwrap_or(i64::MAX)
+}
+
 impl PageMessage<'_> {
     /// The Slack or Microsoft Teams message, in Markdown.
     fn chat(&self, reader: &Reader, template: &Option<PageTemplate>) -> String {
@@ -761,29 +865,5 @@ async fn posted(
         Outcome::Sent
     } else {
         Outcome::Failed
-    }
-}
-
-async fn checkpoint_incident_notified_page(
-    pool: &PgPool,
-    incident_id: Option<Uuid>,
-    page_id_lower: &str,
-) {
-    if let Some(inc_id) = incident_id {
-        let _ = sqlx::query(
-            r#"UPDATE "Incident"
-               SET "statusPagesNotifiedOnCreation" =
-                   CASE
-                       WHEN jsonb_typeof("statusPagesNotifiedOnCreation") = 'array'
-                       THEN "statusPagesNotifiedOnCreation" || to_jsonb($2::text)
-                       ELSE jsonb_build_array($2::text)
-                   END,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(inc_id)
-        .bind(page_id_lower)
-        .execute(pool)
-        .await;
     }
 }

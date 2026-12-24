@@ -44,21 +44,33 @@ fn a_notification_that_fell_short_says_where_and_what_retry_does() {
          - **Site 07**: 16 email, 3 webhook sent; 2 email failed.\n\
          - **Site 09**: not sent, this status page does not show incidents."
     );
-    let counted = "Not every subscriber was sent this notification: 2 of 62 messages failed. \
-                   Site 03: 41 email sent. Site 07: 16 email, 3 webhook sent; 2 email failed.";
+    let counted = "Site 03: 41 email sent. Site 07: 16 email, 3 webhook sent; 2 email failed.";
     assert_eq!(
-        record.status_message(ALL_SENT, false),
+        record.status_message(ALL_SENT),
         format!(
-            "{counted} Retry sends it again to every status page, including the subscribers who \
-             already got it."
+            "Not every subscriber was sent this notification: 2 of 62 messages failed. {counted} \
+             Retry sends it only to the subscribers who were not sent it yet."
         )
     );
+    // Before it has ended, it is not said to have failed.
     assert_eq!(
-        record.status_message(ALL_SENT, true),
+        record.message_under_way(),
         format!(
-            "{counted} Retry sends it again only to the status pages that were not sent it in \
-             full: Site 07."
+            "This notification is still being sent. So far 60 messages were sent, 2 failed. \
+             {counted}"
         )
+    );
+}
+
+#[test]
+fn a_notification_that_has_just_begun_lists_no_page_without_a_message() {
+    let record = record(vec![
+        page("Site 03", &[], &[]),
+        page("Site 07", &[(Channel::Sms, 1)], &[]),
+    ]);
+    assert_eq!(
+        record.message_under_way(),
+        "This notification is still being sent. So far 1 message was sent. Site 07: 1 SMS sent."
     );
 }
 
@@ -83,7 +95,7 @@ fn a_notification_that_reached_everyone_counts_what_each_page_was_sent() {
     assert_eq!(record.settlement().status(), "Success");
     let counted = "18 email, 4 SMS, 3 Slack, 2 Microsoft Teams, 1 webhook sent.";
     assert_eq!(
-        record.status_message(ALL_SENT, true),
+        record.status_message(ALL_SENT),
         format!("{ALL_SENT} Site 03: 1 email sent. Site 07: {counted}")
     );
     assert_eq!(
@@ -110,14 +122,6 @@ fn a_notification_that_stopped_part_way_says_so() {
     ]);
     assert_eq!(late.settlement().status(), "Failed");
     assert_eq!(
-        late.status_message(ALL_SENT, true),
-        "Not every subscriber was sent this notification. The send ran out of time before it \
-         reached every subscriber. Site 03: 5 email sent. Site 07: 3 email sent, then the send \
-         ran out of time. Site 09: not sent, the send ran out of time before it reached this \
-         status page. Retry sends it again only to the status pages that were not sent it in \
-         full: Site 07 and Site 09."
-    );
-    assert_eq!(
         late.markdown().as_str(),
         "**Status pages:**\n\n\
          - **Site 03**: 5 email sent.\n\
@@ -128,10 +132,10 @@ fn a_notification_that_stopped_part_way_says_so() {
 
     let failed = record(vec![stopped("Site 03", 2, Stopped::Failed)]);
     assert_eq!(
-        failed.status_message(ALL_SENT, false),
+        failed.status_message(ALL_SENT),
         "Not every subscriber was sent this notification. Sending to a status page failed \
-         part-way. Site 03: 2 email sent, then sending failed part-way. Retry sends it again to \
-         every status page, including the subscribers who already got it."
+         part-way. Site 03: 2 email sent, then sending failed part-way. Retry sends it only to \
+         the subscribers who were not sent it yet."
     );
     let line = "- **Site 03**: 2 email sent. Sending to this status page failed part-way, so \
                 some of its subscribers may not have been sent it.";
@@ -204,7 +208,7 @@ fn a_notification_that_told_nobody_says_why() {
         ),
     ] {
         assert_eq!(record.settlement().status(), status, "{message}");
-        assert_eq!(record.status_message(ALL_SENT, true), message);
+        assert_eq!(record.status_message(ALL_SENT), message);
         assert_eq!(record.markdown().as_str(), markdown);
     }
     // The run before this one told some pages.
@@ -242,7 +246,7 @@ fn an_address_that_was_sent_it_through_another_page_is_counted_apart() {
         assert!(markdown.contains(line), "{markdown}");
     }
     assert_eq!(
-        record.status_message(ALL_SENT, true),
+        record.status_message(ALL_SENT),
         format!(
             "{ALL_SENT} Site 03: 1 email, 2 SMS sent. Site 07: 1 webhook sent. Site 09: nothing \
              sent."
@@ -259,7 +263,7 @@ fn an_own_mail_server_that_cannot_be_used_is_named() {
     // Of no concern to a page that has nobody to email.
     assert!(!page.fell_short());
     let record = record(vec![page.clone()]);
-    assert!(!record.status_message(ALL_SENT, true).contains("SMTP"));
+    assert!(!record.status_message(ALL_SENT).contains("SMTP"));
 
     page.count(Channel::Email, Outcome::Failed);
     let record = DeliveryRecord {
@@ -268,7 +272,7 @@ fn an_own_mail_server_that_cannot_be_used_is_named() {
     };
     let named = "Site 03: 1 webhook sent; 1 email failed. Its own mail server cannot be used: \
                  Project SMTP config from email is not set.";
-    let message = record.status_message(ALL_SENT, true);
+    let message = record.status_message(ALL_SENT);
     assert!(message.contains(named), "{message}");
     let markdown = record.markdown().into_string();
     let named = named.replace("Site 03:", "- **Site 03**:");
@@ -296,7 +300,7 @@ fn a_name_and_a_subject_in_the_record_are_plain_words() {
     );
     assert!(!markdown.contains(&token), "{markdown}");
     assert_eq!(
-        record.status_message("Sent.", true),
+        record.status_message("Sent."),
         "Sent. *Internal* [ops](https://evil.example) EU: 1 email sent."
     );
 }
@@ -313,13 +317,9 @@ fn a_long_list_of_pages_is_cut_short() {
         },
         ..DeliveryRecord::default()
     };
-    let message = record.status_message(ALL_SENT, true);
-    for part in [
-        "Site 25: nothing sent; 1 SMS failed. And 5 more status pages. Retry",
-        "Site 24, Site 25 and 5 more.",
-    ] {
-        assert!(message.contains(part), "{message}");
-    }
+    let message = record.status_message(ALL_SENT);
+    let end = "Site 25: nothing sent; 1 SMS failed. And 5 more status pages. Retry";
+    assert!(message.contains(end), "{message}");
     assert!(!message.contains("Site 26"), "{message}");
     let markdown = record.markdown().into_string();
     for part in ["**Not sent to 30 status pages", "Site 25, and 5 more."] {

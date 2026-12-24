@@ -188,7 +188,7 @@ Afkrydsningsfeltet vises kun, når et kryds ville sende noget: mindst én side, 
 
 En side, der tilføjes senere, hører om det, der sker bagefter: senere offentlige noter, tilstandsændringer og postmortem'en. Den får ikke tilsendt de noter og tilstandsændringer, der blev sendt, før den blev tilføjet. Hvis den skal indhente noget, så offentliggør en offentlig note.
 
-Den samme registrering får **Prøv igen** på en mislykket notifikation om "oprettet" til at fortsætte, hvor den stoppede: sider, der allerede har fået besked, springes over. En side tæller kun som underrettet, når alle dens abonnenter har fået beskeden; en side, hvor en besked mislykkedes, eller hvor afsendelsen stoppede undervejs, får den igen i fuld længde. Registreringen skrives, efterhånden som hver side bliver færdig, så det gælder også for en afsendelse, der blev afbrudt. Den holdes pr. side, ikke pr. abonnent: abonnenterne på en side, hvor afsendelsen stoppede undervejs, og som allerede havde fået beskeden, får den en gang til.
+**Prøv igen** på en mislykket notifikation om "oprettet" fortsætter, hvor den stoppede: de sider, der allerede har fået besked, springes over, og på de andre får kun de abonnenter den, som ikke har fået den endnu. En side tæller som underrettet, når alle dens abonnenter har fået beskeden.
 
 For i stedet at starte forfra, for eksempel efter at have rettet en skabelon eller en SMTP-indstilling, sætter du kryds ved **Send den igen til alle statussider, også de sider, der allerede er nået** i bekræftelsen af **Prøv igen**: knappen bliver til **Send igen til alle sider**, registreringen tømmes, og hver side, hændelsen når nu, får den igen. Efter en notifikation, der blev sendt i fuld længde, tilbyder **Abonnentnotifikationsstatus** på hændelsens **Oversigt** **Send igen**, som gør det samme. Begge bekræftelser viser de sider, den ville nå nu, eller siger, at den ikke ville nå nogen; den almindelige bekræftelse af **Prøv igen** viser de sider, der allerede er nået, som ikke sendt igen, da den springer dem over. Ingen af dem tilbydes for en notifikation, der blev sprunget over, eller som stadig står i kø eller er ved at blive sendt, og heller ikke til en, der ikke må redigere hændelsen.
 
@@ -214,7 +214,7 @@ For en hændelse, der er begrænset til bestemte statussider, får en e-mailadre
 
 Beskeder via webhook, Slack og Microsoft Teams flettes aldrig. Deres payloads nævner den statusside, de er til, og en integration, der lytter pr. side, skal se hver side.
 
-Det gælder kun inden for én afsendelse. En, der er tilmeldt på `Site 03` og `Site 05`, og som fik e-mailen om "oprettet" gennem `Site 03`, får den igen, når `Site 05` tilføjes senere. En hændelse, der ikke er begrænset til nogen side, sender én besked pr. abonnement, som den altid har gjort.
+Det gælder kun for én afsendelse og dens nye forsøg. En, der er tilmeldt på `Site 03` og `Site 05`, og som fik e-mailen om "oprettet" gennem `Site 03`, får den igen, når `Site 05` tilføjes senere. En hændelse, der ikke er begrænset til nogen side, sender én besked pr. abonnement, som den altid har gjort.
 
 ## Hvad hver besked indeholder
 
@@ -244,7 +244,7 @@ En monitor har én status, og hver statusside, der viser monitoren, viser den. A
 
 - **Hændelsesfeedet.** Posten om "oprettet" for en begrænset hændelse viser de sider, den er begrænset til. Hver ændring af listen tilføjer en post, der viser de tilføjede og fjernede sider, og om de tilføjede sider får tilsendt notifikationen om "oprettet".
 - **Hver abonnentnotifikation.** Posten **Abonnentnotifikation sendt** i hændelsesfeedet viser under **Vis detaljer** hver side, afsendelsen gik til: hvor mange beskeder der blev sendt, og hvor mange der mislykkedes på hver kanal, og det emne, dens e-mail blev sendt med. Den viser også de sider, afsendelsen sprang over, og hvorfor (allerede underrettet eller viser ikke hændelser), de sider, omfanget udelod, og om e-mail og SMS blev sendt én gang pr. adresse. Når afsendelsen satte værdier fra brugerdefinerede felter ind i en besked, slutter listen med dem under **Custom fields sent**.
-- **Notifikationens status.** Hver notifikations statusbesked siger for hver side, hvor mange beskeder der blev sendt, og hvor mange der mislykkedes på hver kanal, og efter en fejl, hvad **Prøv igen** vil gøre. En afsendelse, der blev afbrudt undervejs, fordi dens server genstartede eller holdt op med at svare, markeres som mislykket med en besked, der starter med `Interrupted:`, i stedet for at forblive i gang. Se [Tjek, hvad der blev sendt](/docs/status-pages/subscribers#tjek-hvad-der-blev-sendt).
+- **Notifikationens status.** Hver notifikations statusbesked siger for hver side, hvor mange beskeder der blev sendt, og hvor mange der mislykkedes på hver kanal, og efter en fejl, hvad **Prøv igen** vil gøre. En afsendelse, hvis server genstarter eller holder op med at svare undervejs, fortsætter af sig selv med de abonnenter, der ikke har fået den endnu. Se [Tjek, hvad der blev sendt](/docs/status-pages/subscribers#tjek-hvad-der-blev-sendt).
 - **Notifikationslogs** på hver statusside viser hver besked, den side har sendt.
 
 Se [Hændelsesnoter, ejere og feed](/docs/incidents/notes-owners-and-feed) for selve feedet.

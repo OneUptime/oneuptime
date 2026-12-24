@@ -8,8 +8,9 @@ use crate::catalog::{
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::status_page_subscribers::{
-    run_subscriber_notification_job, send_scheduled_maintenance_subscriber_reminders,
-    send_status_page_reports, SubscriberNotificationJobKind,
+    remove_old_sendings, run_subscriber_notification_job,
+    send_scheduled_maintenance_subscriber_reminders, send_status_page_reports,
+    SubscriberNotificationJobKind,
 };
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::external_calendars::{ExternalCalendarReader, LinkAccess, LinkSecrets};
@@ -272,6 +273,8 @@ const STUCK_COLUMNS: [StuckColumnSpec; 15] = [
 /// Exact port of `StatusPageSubscriber:TimeoutStuckNotifications`: sweeps all 15
 /// subscriber-notification columns stuck in `'InProgress'` beyond the cutoff and
 /// fails them with an optimistic `version` compare-and-set.
+/// Marks the notifications as failed that a server of an earlier release began to send and never
+/// finished. The others are not stuck however long they take: the next run goes on with them.
 async fn timeout_stuck_subscriber_notifications(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -295,10 +298,14 @@ async fn timeout_stuck_subscriber_notifications(
 
         let select_sql = format!(
             r#"SELECT "_id", "version"{extra_col}
-               FROM "{table}"
+               FROM "{table}" it
                WHERE "deletedAt" IS NULL
                  AND "{status}" = 'InProgress'
                  AND {time_predicate}
+                 AND NOT EXISTS (
+                     SELECT 1 FROM public."ou_subscriber_sendings" kept
+                     WHERE kept."record_table" = '{table}' AND kept."status_column" = '{status}'
+                       AND kept."record_id" = it."_id" AND kept."ended_at" IS NULL)
                ORDER BY "_id" ASC
                LIMIT $2"#,
             table = spec.table,
@@ -350,5 +357,6 @@ async fn timeout_stuck_subscriber_notifications(
         }
     }
 
+    remove_old_sendings(&deps.pool).await.map_err(failed)?;
     Ok(failed_count)
 }

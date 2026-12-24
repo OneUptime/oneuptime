@@ -3577,7 +3577,7 @@ describe("incident-only behaviour", () => {
       ).toBe(!refresherBefore);
     });
 
-    // Retry: back to Pending, and the server keeps the record so it resumes.
+    // Retry: back to Pending, and the server goes on with who was not sent it.
     expect(updateByIdMock).toHaveBeenCalledTimes(1);
     expect(
       (updateByIdMock.mock.calls[0]![0] as { data: Record<string, unknown> })
@@ -3663,6 +3663,7 @@ describe("incident-only behaviour", () => {
     const confirmation: {
       resendDescription: string;
       retryDescription: string;
+      retryStartsOverDescription?: string;
       retryToAllStatusPagesLabel?: string;
       retryToAllStatusPagesDescription?: string;
       audience: ReactElement;
@@ -3670,6 +3671,7 @@ describe("incident-only behaviour", () => {
       resendConfirmation: {
         resendDescription: string;
         retryDescription: string;
+        retryStartsOverDescription?: string;
         retryToAllStatusPagesLabel?: string;
         retryToAllStatusPagesDescription?: string;
         audience: ReactElement;
@@ -3681,6 +3683,9 @@ describe("incident-only behaviour", () => {
     );
     expect(confirmation.retryDescription).toBe(
       SubscriberNotificationResendCopy.incidentCreatedRetryDescription,
+    );
+    expect(confirmation.retryStartsOverDescription).toBe(
+      SubscriberNotificationResendCopy.incidentCreatedRetryStartsOverDescription,
     );
     expect(confirmation.retryToAllStatusPagesLabel).toBe(
       SubscriberNotificationResendCopy.incidentCreatedRetryToAllStatusPagesLabel,

@@ -355,7 +355,7 @@ Hver abonnentnotifikation har sin egen status ved siden af det, den handler om. 
 | Status | På en offentlig note | Hvad det betyder |
 | --- | --- | --- |
 | **Sending Soon** | **Giver snart abonnenter besked** | I kø. Jobbet, der sender den, kører hvert minut. |
-| **Notifications Being Sent** | **Giver abonnenter besked** | Jobbet arbejder sig gennem abonnenterne. |
+| **Notifications Being Sent** | **Giver abonnenter besked** | Jobbet arbejder sig gennem abonnenterne. Meddelelsen siger, hvor mange der er sendt indtil nu. |
 | **Notifikationer sendt** | **Abonnenter har fået besked** | Den er sendt. Se nedenfor, hvad det betyder. |
 | **Mislykkedes** | **Notifikation mislykkedes** | Ikke alle abonnenter fik den, eller afsendelsen stoppede. Beskeden siger, hvad der blev sendt, og hvad **Prøv igen** gør. |
 | **Notifications skipped.** | **Abonnenter har ikke fået besked** | Der skulle ikke sendes noget, for eksempel fordi hændelsen er skjult på statussider. Beskeden siger hvorfor. |
@@ -366,25 +366,25 @@ Hver notifikation tælles besked for besked, uanset om den handler om en hændel
 
 - **En besked tæller som sendt**, når mailserveren eller SMS-udbyderen har taget imod den, eller når endpointet hos Slack, Microsoft Teams eller webhooken har svaret. "Sendt" er så langt, OneUptime kan se: en mailserver kan stadig afvise en e-mail senere.
 - **En besked tæller som mislykket**, når den afvises, når afsendelsen giver en fejl, eller når den ikke får svar inden for 4 minutter. Én fejl gør notifikationen **Mislykkedes**; de andre abonnenter får den stadig.
-- **Alle abonnenter nås.** En statussides abonnenter gennemgås indtil den sidste, med 20 beskeder undervejs på én gang. En notifikation holder op med at starte nye beskeder 20 minutter efter, at den startede: de statussider og abonnenter, den ikke nåede inden da, opføres som ikke sendt, og den markeres som **Mislykkedes**.
+- **Alle abonnenter nås.** En statussides abonnenter gennemgås indtil den sidste, med 20 beskeder undervejs på én gang. Uanset hvor mange der er, bliver notifikationen stående som **Notifications Being Sent**, indtil hver af dem har haft sin tur. Den skiftes med de andre notifikationer, der venter, så den ikke holder dem tilbage.
 - **Antallene registreres pr. statusside.** Statusbeskeden viser for hver statusside, hvor mange beskeder der blev sendt og mislykkedes på hver kanal, for eksempel `Site 03: 41 email sent. Site 07: 16 email, 2 SMS sent; 2 email failed.` Posten **Abonnentnotifikation sendt** i hændelsens, episodens eller vedligeholdelsens feed viser de samme antal med det emne, hver sides e-mail blev sendt med. **Notifikationslogs** på hver statusside viser hver besked.
 
 ### Afsendelser, der blev afbrudt
 
-En afsendelse, hvis server genstarter eller holder op med at svare undervejs, kan ikke blive færdig, og intet andet ville afgøre den. Derfor markeres en notifikation, der stadig står på **Notifications Being Sent** efter 40 minutter, længere end nogen afsendelse må tage, som **Mislykkedes**, med en besked, der starter med `Interrupted:` og siger, hvad **Prøv igen** vil gøre. Det dækker hver notifikation ovenfor, også planlagt vedligeholdelse og meddelelser. Tjekket kører hvert 5. minut.
+En afsendelse, hvis server genstarter eller holder op med at svare undervejs, fortsætter af sig selv med de abonnenter, der ikke har fået den endnu. Kun en besked, der var på vej i det øjeblik, kan nå frem to gange. En notifikation, som en tidligere udgave af OneUptime var ved at sende, da den stoppede, markeres som **Mislykkedes** efter 40 minutter med en meddelelse, der begynder med `Interrupted:` og siger, hvad **Prøv igen** vil gøre.
 
 ### Prøv igen og send igen
 
-**Prøv igen** tilbydes på en notifikation, der **Mislykkedes**. Den sætter notifikationen tilbage i køen, og næste kørsel af afsendelsesjobbet, inden for et minut, sender den igen. På en hændelse tilbydes det også at sende igen, efter at en notifikation er sendt: **Send meddelelse igen** på en offentlig note og **Send igen** på hændelsens notifikation om "oprettet" på dens **Oversigt**. Begge spørger først og viser de statussider, den ville nå nu, med et "op til"-antal pr. kanal. Ingen af dem tilbydes på en notifikation, der blev sprunget over, eller mens en stadig står i kø eller er ved at blive sendt. Se [Hændelsesnoter, ejere og feed](/docs/incidents/notes-owners-and-feed#hvornår-en-offentlig-note-faktisk-når-abonnenterne).
+**Prøv igen** tilbydes på en notifikation, der **Mislykkedes**. Den sætter notifikationen tilbage i køen, og næste kørsel af afsendelsesjobbet, inden for et minut, sender den til de abonnenter, der ikke har fået den endnu. På en hændelse tilbydes det også at sende igen, efter at en notifikation er sendt: **Send meddelelse igen** på en offentlig note og **Send igen** på hændelsens notifikation om "oprettet" på dens **Oversigt**. Begge spørger først og viser de statussider, den ville nå nu, med et "op til"-antal pr. kanal. Ingen af dem tilbydes på en notifikation, der blev sprunget over, eller mens en stadig står i kø eller er ved at blive sendt. Se [Hændelsesnoter, ejere og feed](/docs/incidents/notes-owners-and-feed#hvornår-en-offentlig-note-faktisk-når-abonnenterne).
 
-En notifikation, der sendes igen, sendes, som tingene står, når den går ud: til de statussider, den når på det tidspunkt, og til deres abonnenter på det tidspunkt. For en hændelse betyder det, at de sider, der siden er tilføjet til eller fjernet fra dens omfang, tæller med, og det samme gør de personer, der siden har tilmeldt eller afmeldt sig.
+En notifikation, der sendes igen, sendes, som tingene står, når den går ud: til de statussider, den når på det tidspunkt, og til deres abonnenter på det tidspunkt. For en hændelse betyder det, at de sider, der siden er tilføjet til eller fjernet fra dens omfang, tæller med, og det samme gør de personer, der siden har tilmeldt eller afmeldt sig. **Prøv igen** fortsætter, hvor afsendelsen stoppede, så en, der har tilmeldt sig siden, får den måske ikke; **Send igen** når dem også.
 
-**Fremskridt holdes pr. statusside, ikke pr. abonnent.**
+**Hvem der har fået en notifikation, gemmes for hver abonnent** i 30 dage, efter at den mislykkedes. Derefter begynder **Prøv igen** forfra, og statusmeddelelsen siger det.
 
-- **Hændelsens notifikation om "oprettet"** registrerer hver statusside, når alle dens abonnenter har fået den, og **Prøv igen** springer de sider over. En side, hvor en besked mislykkedes, eller hvor afsendelsen stoppede undervejs, får den igen i fuld længde, så de abonnenter på den side, der allerede fik den, får den en gang til. For at sende den til alle sider igen skal du bruge **Send igen til alle sider** (se [Tilføjelse af statussider](/docs/status-pages/one-status-page-per-audience#tilføjelse-af-statussider)).
-- **Alle andre notifikationer** — en tilstandsændring, en offentlig note, en postmortem og dem for episoder, vedligeholdelseshændelser og meddelelser — holder ingen sådan registrering. **Prøv igen** sender den igen til alle statussider, også de abonnenter, der allerede fik den.
+- **Prøv igen** sender den kun til de abonnenter, der ikke har fået den endnu: dem, hvis besked mislykkedes, og dem, afsendelsen ikke var nået til. For en hændelse sendes den også til de sider, der er tilføjet siden.
+- **For at sende den til alle igen**, for eksempel efter at du har rettet en skabelon, sætter du flueben i **Send den igen til alle abonnenter, også dem, der allerede har fået den** ved siden af **Prøv igen**. For hændelsens notifikation om "oprettet" er det **Send igen til alle sider** (se [Tilføjelse af statussider](/docs/status-pages/one-status-page-per-audience#tilføjelse-af-statussider)). Gennem API'et føjer du `"miscDataProps": {"sendNotificationToAllSubscribersAgain": true}` til den opdatering, der sætter notifikationens status til `Pending`.
 
-For en hændelse, der er begrænset til bestemte statussider, gælder reglen om én e-mail eller SMS pr. person inden for hver afsendelse, så et nyt forsøg, som er en afsendelse for sig, kan nå nogen, der fik den første. Se [Én e-mail pr. person](/docs/status-pages/one-status-page-per-audience#én-e-mail-pr-person).
+For en hændelse, der er begrænset til bestemte statussider, gælder reglen om én e-mail eller SMS pr. person for en notifikation og dens nye forsøg tilsammen. Se [Én e-mail pr. person](/docs/status-pages/one-status-page-per-audience#én-e-mail-pr-person).
 
 ## E-mailrapporter
 

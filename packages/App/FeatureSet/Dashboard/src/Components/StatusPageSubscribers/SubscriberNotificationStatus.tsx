@@ -21,10 +21,10 @@ import SubscriberNotificationResendCopy from "./SubscriberNotificationResendCopy
 
 export interface ResendNotificationOptions {
   /*
-   * Send it to every status page again rather than resume where a failed
-   * send stopped: true for a Resend, and for a Retry whose confirmation's
-   * "every status page" box was ticked. Only the incident-created
-   * notification resumes at all, so other callers can ignore it.
+   * Send it to everybody again rather than go on with those who were not
+   * sent it: true for a Resend, and for a Retry whose box for that was
+   * ticked. The update then asks for it (SubscriberNotificationResend, or
+   * IncidentCreatedResend for the incident-created notification).
    */
   isToAllStatusPages: boolean;
 }
@@ -38,11 +38,11 @@ export interface SubscriberNotificationResendConfirmation {
   resendDescription: string;
   // What Retry (after a failure) does.
   retryDescription: string;
+  // The same where it is not known any more who was not sent it.
+  retryStartsOverDescription?: string | undefined;
   /*
    * Offers, with Retry, a box that sends it to every status page again
-   * instead of resuming; the description replaces retryDescription while it
-   * is ticked. For the incident-created notification, the one notification
-   * that resumes.
+   * instead; the description replaces retryDescription while it is ticked.
    */
   retryToAllStatusPagesLabel?: string | undefined;
   retryToAllStatusPagesDescription?: string | undefined;
@@ -81,9 +81,9 @@ export interface ComponentProps {
   /*
    * Offers Resend after a success as well as Retry after a failure, and asks
    * before either with this confirmation. Left out, only a failure offers
-   * Retry, straight from the details dialog, as it always did: the
-   * scheduled maintenance, announcement, state change and postmortem
-   * statuses stay that way. A skipped notification never offers either
+   * Retry, straight from the details dialog, whose message says whom it
+   * reaches: the scheduled maintenance, announcement, state change and
+   * postmortem statuses. A skipped notification never offers either
    * (see SubscriberNotificationResend).
    */
   resendConfirmation?: SubscriberNotificationResendConfirmation | undefined;
@@ -250,14 +250,27 @@ const SubscriberNotificationStatus: FunctionComponent<ComponentProps> = (
   const showResendButton: boolean = resendAction !== null;
 
   /*
-   * The details are one click away for a failure or a skip with a message
-   * and, where Resend is offered, for every notification that can be sent
-   * again - that dialog is where the button lives.
+   * Whether Retry goes on with those who were not sent it, as the message
+   * says. Without a confirmation, the details offer everybody again then.
+   */
+  const doesRetryGoOn: boolean =
+    resendAction === SubscriberNotificationResendAction.Retry &&
+    SubscriberNotificationResend.doesRetryGoOn(
+      subscriberNotificationStatusMessage,
+    );
+  const isToAllOfferedInDetails: boolean = doesRetryGoOn && !resendConfirmation;
+
+  /*
+   * The details are one click away for a failure or a skip with a message,
+   * for one being sent that says how far it has come and, where Resend is
+   * offered, for every notification that can be sent again - that dialog is
+   * where the button lives.
    */
   const showMoreButton: boolean =
     Boolean(
       subscriberNotificationStatusMessage &&
         (status === StatusPageSubscriberNotificationStatus.Failed ||
+          status === StatusPageSubscriberNotificationStatus.InProgress ||
           status === StatusPageSubscriberNotificationStatus.Skipped),
     ) ||
     (Boolean(resendConfirmation) && showResendButton);
@@ -329,7 +342,10 @@ const SubscriberNotificationStatus: FunctionComponent<ComponentProps> = (
 
     let description: string = isResend
       ? confirmation.resendDescription
-      : confirmation.retryDescription;
+      : doesRetryGoOn
+        ? confirmation.retryDescription
+        : confirmation.retryStartsOverDescription ||
+          confirmation.retryDescription;
 
     if (
       isToAllOffered &&
@@ -417,8 +433,24 @@ const SubscriberNotificationStatus: FunctionComponent<ComponentProps> = (
         <ConfirmModal
           title="Notification Status Details"
           description={
-            subscriberNotificationStatusMessage ||
-            "No additional information available."
+            isToAllOfferedInDetails ? (
+              <div className="space-y-3">
+                <p>{tx(subscriberNotificationStatusMessage || "")}</p>
+                <CheckboxElement
+                  title={tx(
+                    SubscriberNotificationResendCopy.retryToAllSubscribersLabel,
+                  )}
+                  value={isToAllStatusPages}
+                  dataTestId="subscriber-notification-retry-to-everybody"
+                  onChange={(value: boolean) => {
+                    setIsToAllStatusPages(value);
+                  }}
+                />
+              </div>
+            ) : (
+              subscriberNotificationStatusMessage ||
+              "No additional information available."
+            )
           }
           onClose={showResendButton ? handleModalClose : undefined}
           onSubmit={handleModalConfirm}

@@ -246,7 +246,7 @@ The incident's **State Timeline** page in the incident side menu is the audit tr
 
 - **The band** shows each state as a stretch of its color, as long as the incident was in it, so how the incident went reads at a glance. While the incident is open, the band runs on to **Now**; once it is resolved, the band ends a little after its last change. Point at a stretch to see when it began and how long it lasted, and click it to find its change in the list. Changes too close together to tell apart are drawn as one striped stretch: click it, or drag across the band, to zoom in, and **Reset zoom** goes back.
 - **Above the band**, each state is listed with the time the incident spent in it.
-- **Under the band**, every change is listed newest first, grouped by day and in your time zone: when it began and ended, how long it lasted, who made it and, under it, **Status page subscribers:** whether the status page notification for the change was sent, skipped or is still pending, with a **more details** link and — when the send failed — a **Retry** action. **Retry** sends the state change again to every status page the incident reaches now, including the subscribers who already got it.
+- **Under the band**, every change is listed newest first, grouped by day and in your time zone: when it began and ended, how long it lasted, who made it and, under it, **Status page subscribers:** whether the status page notification for the change was sent, skipped or is still pending, with a **more details** link and — when the send failed — a **Retry** action. **Retry** sends the state change only to the subscribers who were not sent it yet, unless you ask for every subscriber again.
 
 Each change has two actions:
 

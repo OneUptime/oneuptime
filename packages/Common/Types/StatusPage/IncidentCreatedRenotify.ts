@@ -211,7 +211,8 @@ export default class IncidentCreatedRenotify {
 
   /*
    * Whether a stored status and message say the 'created' notification was
-   * skipped because the incident was hidden from status pages.
+   * skipped because the incident was hidden from status pages. One that was
+   * hidden while its subscribers were told also says how many were.
    */
   public static isHiddenFromStatusPagesSkip(data: {
     status: StatusPageSubscriberNotificationStatus | undefined | null;
@@ -219,7 +220,7 @@ export default class IncidentCreatedRenotify {
   }): boolean {
     return (
       data.status === StatusPageSubscriberNotificationStatus.Skipped &&
-      data.message === this.hiddenFromStatusPagesMessage
+      Boolean(data.message?.startsWith(this.hiddenFromStatusPagesMessage))
     );
   }
 }
