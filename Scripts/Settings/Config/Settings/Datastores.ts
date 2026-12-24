@@ -742,7 +742,7 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "DATABASE_KEEPALIVE_INITIAL_DELAY_MS",
       type: SettingType.Duration,
       description:
-        "PostgreSQL probes a connection of the server once it has been idle this long (tcp_keepalives_idle, in whole seconds), so the session of a server that died is closed; 0 leaves it to the operating system.",
+        "PostgreSQL probes a connection of the server once it has been idle this long (tcp_keepalives_idle, in whole seconds), so the session of a server that died is closed; 0 leaves it to the operating system. OneUptime notices a PostgreSQL that is gone by DATABASE_QUERY_TIMEOUT_MS.",
       defaultValue: "10000",
       min: 0,
     },
@@ -803,7 +803,7 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "DATABASE_QUERY_TIMEOUT_MS",
       type: SettingType.Duration,
       description:
-        "How long OneUptime waits for a PostgreSQL query before it cancels it: DATABASE_STATEMENT_TIMEOUT_MS and 5 seconds when unset; 0 disables it.",
+        "How long OneUptime waits for PostgreSQL's answer to a query. Then it cancels the query and closes its connection, so a PostgreSQL that is gone without a word, as after a crash or a failover, holds nothing up for longer. DATABASE_STATEMENT_TIMEOUT_MS and 5 seconds when unset; 0 waits for ever.",
       min: 0,
     },
     {
