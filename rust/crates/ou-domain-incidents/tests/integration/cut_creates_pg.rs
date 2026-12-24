@@ -81,6 +81,8 @@ enum Create {
     IncidentByAPerson,
     /// By a monitor, which hands over owners and roles.
     IncidentByAMonitor,
+    /// By a monitor of a data store, which hands over owners, and what the alert is about and what
+    /// caused it.
     AlertByAMonitor,
     /// From the Dashboard, with the incident it is about.
     IncidentEpisode,
@@ -145,7 +147,16 @@ impl Create {
                     "rootCause": "The check failed.",
                     "isCreatedAutomatically": true,
                 }),
-                json!({ "notifyOwners": true }),
+                json!({
+                    "notifyOwners": true,
+                    "monitorCreateAdditions": {
+                        "dataAlert": {
+                            "dataStoreId": acme.id_of("Warehouse"),
+                            "causeAlertId": acme.id_of("Payments fail"),
+                            "isPagedItself": true,
+                        },
+                    },
+                }),
             ),
             Self::IncidentEpisode => (
                 acme.maya(),
@@ -358,6 +369,8 @@ impl Acme {
             "currentMonitorStatusId": self.id_of("Operational"),
         });
         self.add(pool, "Monitor", "Checkout", monitor).await?;
+        let store = json!({ "storeKey": "warehouse", "kind": "PostgreSQL" });
+        self.add(pool, "DataStore", "Warehouse", store).await?;
         let color = json!({ "color": "#0ea5e9" });
         self.add(pool, "Label", "payments", color.clone()).await?;
         self.add(pool, "IncidentRole", "Commander", color).await?;
@@ -965,6 +978,7 @@ fn an_alert_is_finished_wherever_its_server_stopped() -> TestResult {
         let steps = [
             "AlertPrivacyRule",
             "AlertStateTimeline",
+            "DataAlert",
             "AlertOwnerTeam",
             "AlertLabelRule",
             "AlertOwnerRule",
