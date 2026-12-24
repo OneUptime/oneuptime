@@ -7,13 +7,16 @@ use chrono::Utc;
 use ou_jobs::ClaimedJob;
 use ou_runtime::app_metrics::health::{self, FaultClass};
 use ou_runtime::app_metrics::worker::{self, Outcome};
+use ou_runtime::own_telemetry::{note_in_span, note_success};
 
 use crate::cron::HandlerError;
 use crate::queues::QueueName;
+use crate::work_spans::note_job_error;
 
 /// One job a worker runs: running from its start, with how long it waited for a worker since
-/// it could run and whether it is a retry; counted once, by how it ended, when it is dropped.
-/// A job an error of the queue itself left unfinished is counted as a failure.
+/// it could run and whether it is a retry; counted once, by how it ended, when it is dropped,
+/// and its span says so too. A job an error of the queue itself left unfinished is counted as a
+/// failure.
 pub(crate) struct CountedJob {
     queue: &'static str,
     job: String,
@@ -55,6 +58,9 @@ impl CountedJob {
     /// Says the job ended as its handler did: a success without an `error`, a timeout when it
     /// failed for its time limit, a failure when it failed otherwise.
     pub(crate) fn ended_with(&mut self, error: Option<&HandlerError>) {
+        if let Some(error) = error {
+            note_job_error(error);
+        }
         self.ended(match error {
             None => Outcome::Success,
             Some(HandlerError::Timeout(_)) => Outcome::Timeout,
@@ -80,12 +86,13 @@ impl Drop for CountedJob {
         worker::JOB_COUNT.add(1.0, &run);
         worker::JOB_DURATION.record(self.started.elapsed().as_secs_f64() * 1000.0, &run);
         worker::JOB_ACTIVE.add(-1.0, &job);
+        note_in_span("outcome", outcome.as_str());
         match outcome {
             Outcome::Failure => health::record_fault(FaultClass::CodeFault, "WorkerJobError"),
             Outcome::Timeout => {
                 health::record_fault(FaultClass::Infrastructure, "TimeoutException")
             }
-            Outcome::Success | Outcome::Delayed => {}
+            Outcome::Success | Outcome::Delayed => note_success(),
         }
     }
 }

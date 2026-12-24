@@ -5277,6 +5277,7 @@ dependencies = [
  "socket2 0.6.7",
  "tokio",
  "tracing",
+ "tracing-core",
  "tracing-subscriber",
 ]
 
