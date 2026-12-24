@@ -12,6 +12,9 @@ use super::used_by_catalog::{
 };
 use super::*;
 
+/// An ID as a text names it.
+const ID_IN_TEXT: &str = "[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}";
+
 async fn assert_can_read_used_by_target(
     service: &PgService,
     target_table: &'static PgTableDescriptor,
@@ -123,6 +126,14 @@ async fn upcoming_or_ongoing_maintenance_state_ids(
     .map_err(|e| DomainError::Internal(e.to_string()))
 }
 
+/// The condition that leaves out what is archived, of a table whose records can be.
+fn not_archived(row_table: &PgTableDescriptor) -> &'static str {
+    match find_column(row_table, "isArchived") {
+        Some(_) => r#" AND COALESCE(t."isArchived", false) = false"#,
+        None => "",
+    }
+}
+
 async fn fetch_member_matching_ids(
     ctx: &UsedByEvalContext<'_>,
     member: &MemberSpec,
@@ -132,12 +143,7 @@ async fn fetch_member_matching_ids(
     if target_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let has_archived = find_column(row_table, "isArchived").is_some();
-    let archived_filter = if has_archived {
-        r#" AND COALESCE(t."isArchived", false) = false"#
-    } else {
-        ""
-    };
+    let archived_filter = not_archived(row_table);
     let tbl_sql =
         quote_table_ident(member.row_table).map_err(|e| DomainError::Internal(e.to_string()))?;
 
@@ -235,15 +241,16 @@ async fn fetch_member_matching_ids(
         }
         MemberQuery::JsonContains { json_col } => {
             let jc = quote_ident(json_col).map_err(|e| DomainError::Internal(e.to_string()))?;
+            // Each text is read once, and the IDs it names are looked up among the records asked
+            // about. To look for one record after the other in it takes minutes for a selection.
             let sql = format!(
                 r#"SELECT DISTINCT t."_id"
                    FROM {tbl_sql} t
                    WHERE t."projectId" = $2
                      AND t."deletedAt" IS NULL{archived_filter}
-                     AND t.{jc} IS NOT NULL
                      AND EXISTS (
-                       SELECT 1 FROM unnest($1::uuid[]) AS u
-                       WHERE POSITION(LOWER(u::text) IN LOWER(t.{jc}::text)) > 0
+                       SELECT 1 FROM regexp_matches(t.{jc}::text, '{ID_IN_TEXT}', 'g') AS named
+                       WHERE named[1]::uuid = ANY($1::uuid[])
                      )"#
             );
             sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
