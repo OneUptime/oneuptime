@@ -724,6 +724,7 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     .with_viewer_resource_access(Arc::clone(&service), owner_props(project_id, alice_id));
 
     // --- Assertions across all upgraded PG tools ---
+    install();
 
     // get_on_call_status: active schedule roster, layer fallback, and policy resolution
     let oc_sched = call_json(
@@ -775,7 +776,7 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     assert!(chain.contains("Core SRE"), "{chain}");
 
     // query_on_call_pages: excludes Test Page, includes notifiedUsers, and hides private incidents on shared report
-    let pages = call_json(
+    let pages = told(
         &exec,
         project_id,
         "query_on_call_pages",
@@ -783,24 +784,24 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     )
     .await?;
     assert_eq!(
-        pages["count"],
-        json!(4),
+        fields(&pages, "id").len(),
+        4,
         "Test Page must be excluded: {pages}"
     );
-    let pages_by_alert = call_json(
+    let pages_by_alert = told(
         &exec,
         project_id,
         "query_on_call_pages",
         json!({ "alertId": alert_priv_id.to_string() }),
     )
     .await?;
-    assert_eq!(pages_by_alert["count"], json!(1));
-    let pub_page = pages["rows"]
-        .as_array()
-        .and_then(|a| a.iter().find(|r| r["id"] == json!(pub_log_id.to_string())))
+    assert_eq!(fields(&pages_by_alert, "id").len(), 1, "{pages_by_alert}");
+    let pub_page = pages
+        .lines()
+        .find(|line| line.contains(&pub_log_id.to_string()))
         .ok_or("missing public page")?;
     assert!(
-        pub_page["notified"].to_string().contains("Alice OnCall"),
+        pub_page.contains("notified=Alice OnCall: NotificationSent (acknowledged)"),
         "{pub_page}"
     );
 
@@ -815,16 +816,15 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
             shared_report_of: Some(inc_pub_id),
         },
     );
-    let shared_pages =
-        call_json(&shared_exec, project_id, "query_on_call_pages", json!({})).await?;
+    let shared_pages = told(&shared_exec, project_id, "query_on_call_pages", json!({})).await?;
     assert_eq!(
-        shared_pages["count"],
-        json!(2),
+        fields(&shared_pages, "id").len(),
+        2,
         "private incident and private alert pages must be excluded from shared report: {shared_pages}"
     );
     assert!(
-        !shared_pages.to_string().contains("Private Security Alert")
-            && !shared_pages.to_string().contains("Confidential Breach"),
+        !shared_pages.contains("Private Security Alert")
+            && !shared_pages.contains("Confidential Breach"),
         "{shared_pages}"
     );
 
@@ -1018,7 +1018,6 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
         json!("checkout-api")
     );
 
-    install();
     let excs = told(
         &exec,
         project_id,
@@ -1074,7 +1073,7 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     .await?;
     assert_eq!(missing_oc_pol["count"], json!(0));
 
-    let pages_by_inc = call_json(
+    let pages_by_inc = told(
         &exec,
         project_id,
         "query_on_call_pages",
@@ -1085,7 +1084,7 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
         }),
     )
     .await?;
-    assert_eq!(pages_by_inc["count"], json!(1));
+    assert_eq!(fields(&pages_by_inc, "id").len(), 1, "{pages_by_inc}");
 
     let missing_cr = exec
         .execute_observability_tool(
@@ -1940,62 +1939,45 @@ async fn r3_t5_05_ch_read_tools_and_change_commits_match_node_mcp_parity() -> Te
     assert_eq!(fields(&traces_by_kind, "kind").len(), 2, "{traces_by_kind}");
 
     // 5. recent_changes: resolved serviceName, newExceptions, scheduledMaintenance, cloud filters
-    let rc_all = call_json(&exec, project_id, "recent_changes", json!({})).await?;
-    assert!(
-        rc_all["changeEvents"].to_string().contains("checkout"),
-        "expected resolved serviceName in changeEvents: {rc_all}"
-    );
-    assert_eq!(
-        rc_all["newExceptions"][0]["exceptionType"],
-        json!("NullPointerException")
-    );
-    assert_eq!(
-        rc_all["scheduledMaintenance"][0]["title"],
-        json!("Active Cache Maintenance")
-    );
-    assert_eq!(
-        rc_all["monitorTransitions"][0]["monitor"],
-        json!("Checkout Healthcheck")
-    );
-    assert_eq!(rc_all["monitorTransitions"][0]["status"], json!("Offline"));
+    let rc_all = told(&exec, project_id, "recent_changes", json!({})).await?;
+    for row in [
+        "change=deployment | detail=checkout: Deploy checkout v2 (commit 2222222, production",
+        "change=new_exception | detail=NullPointerException: cart missing (x5)",
+        "change=scheduled_maintenance | detail=Active Cache Maintenance (Ongoing)",
+        "change=monitor_status_change | detail=Checkout Healthcheck \u{2192} Offline",
+    ] {
+        assert!(rc_all.contains(row), "no {row:?} in {rc_all}");
+    }
 
-    let rc_cloud = call_json(
+    let rc_cloud = told(
         &exec,
         project_id,
         "recent_changes",
         json!({ "cloudResourceId": cloud_res_uuid, "cloudAccountId": "111122223333" }),
     )
     .await?;
-    assert_eq!(rc_cloud["changeEvents"].as_array().map(Vec::len), Some(1));
     assert_eq!(
-        rc_cloud["changeEvents"][0]["changeId"],
-        json!(cloud_change_id.to_string())
+        fields(&rc_cloud, "changeId"),
+        [cloud_change_id.to_string()],
+        "{rc_cloud}"
     );
 
     // 6. get_change_details: resolves connected repo, finds BASE_SHA, returns shipped commits & files
-    let details = call_json(
+    let details = told(
         &exec,
         project_id,
         "get_change_details",
         json!({ "changeId": curr_change_id.to_string() }),
     )
     .await?;
-    assert_eq!(
-        details["change"]["serviceName"],
-        json!("checkout"),
-        "{details}"
-    );
-    assert_eq!(
-        details["code"]["repository"],
-        json!("acme/checkout"),
-        "{details}"
-    );
-    assert_eq!(details["code"]["baseCommitSha"], json!("1111111"));
-    assert_eq!(details["code"]["commits"][0]["author"], json!("Alice SRE"));
-    assert_eq!(
-        details["code"]["files"][0]["path"],
-        json!("src/checkout/pool.rs")
-    );
+    for row in [
+        "title=Deploy checkout v2 | service=checkout | ",
+        "kind=range | repository=acme/checkout | from=1111111 | commits=1",
+        "kind=commit | sha=2222222 | author=Alice SRE | ",
+        "kind=file | path=src/checkout/pool.rs | ",
+    ] {
+        assert!(details.contains(row), "no {row:?} in {details}");
+    }
 
     // Additional ClickHouse filter, aggregation, trace, and change-details edge branches
     let logs_full = told(
@@ -2113,55 +2095,49 @@ async fn r3_t5_05_ch_read_tools_and_change_commits_match_node_mcp_parity() -> Te
     }
 
     // recent_changes scoped by serviceId + limitPerSource
-    let rc_svc = call_json(
+    let rc_svc = told(
         &exec,
         project_id,
         "recent_changes",
         json!({ "serviceId": checkout_id.to_string(), "limitPerSource": 1 }),
     )
     .await?;
-    assert_eq!(rc_svc["changeEvents"].as_array().map(Vec::len), Some(1));
+    assert_eq!(fields(&rc_svc, "changeId").len(), 1, "{rc_svc}");
 
     // get_change_details missing ID error & unknown ID empty answer
     assert!(exec
         .execute_observability_tool(&project_id.to_string(), "get_change_details", &Map::new())
         .await
         .is_err());
-    let missing_change = call_json(
+    let missing_id = Uuid::new_v4();
+    let missing_change = told(
         &exec,
         project_id,
         "get_change_details",
-        json!({ "changeId": Uuid::new_v4().to_string() }),
+        json!({ "changeId": missing_id.to_string() }),
     )
     .await?;
-    assert_eq!(missing_change["count"], json!(0));
+    assert_eq!(
+        missing_change,
+        format!("No change with id {missing_id} was found that you may read.")
+    );
 
-    let bad_sha = call_json(
+    let bad_sha = told(
         &exec,
         project_id,
         "get_change_details",
         json!({ "changeId": bad_sha_change_id.to_string() }),
     )
     .await?;
-    assert!(
-        bad_sha["codeNote"]
-            .as_str()
-            .is_some_and(|s| s.contains("not a commit SHA")),
-        "{bad_sha}"
-    );
-    let unmatched = call_json(
+    assert!(bad_sha.contains("not a commit SHA"), "{bad_sha}");
+    let unmatched = told(
         &exec,
         project_id,
         "get_change_details",
         json!({ "changeId": unmatched_repo_change_id.to_string() }),
     )
     .await?;
-    assert!(
-        unmatched["codeNote"]
-            .as_str()
-            .is_some_and(|s| s.contains("No repository connected")),
-        "{unmatched}"
-    );
+    assert!(unmatched.contains("No repository connected"), "{unmatched}");
 
     Ok(())
 }

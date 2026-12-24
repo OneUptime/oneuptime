@@ -9,7 +9,7 @@ use ou_wire::LIMIT_PER_PROJECT;
 use serde_json::{json, Map, Value};
 
 use super::args::Args;
-use super::citation::CitationTarget;
+use super::citation::{window_words, CitationTarget};
 use super::error::ToolError;
 use super::read::{between, moment_text, natural_names, number, object, plain, text, Page, Reader};
 use super::serialize::{serialize_rows, Row, Serialized, HIDE_ALL};
@@ -653,7 +653,8 @@ pub(super) async fn query_on_call_pages(
             Value::Object(query),
             json!({
                 "_id": true, "createdAt": true, "status": true, "statusMessage": true,
-                "lastExecutedEscalationRuleOrder": true, "acknowledgedAt": true,
+                "aiHoldOutcome": true, "lastExecutedEscalationRuleOrder": true,
+                "acknowledgedAt": true,
                 "onCallDutyPolicyId": true, "triggeredByWorkflowName": true,
                 "onCallDutyPolicy": { "_id": true, "name": true },
                 "lastExecutedEscalationRuleId": true,
@@ -810,6 +811,8 @@ pub(super) async fn query_on_call_pages(
                 ("startedBy", json!(started_by)),
                 ("status", value_of(log, "status")),
                 ("statusMessage", value_of(log, "statusMessage")),
+                // How it ended when OneUptime AI held the page to look into it first.
+                ("aiHoldOutcome", value_of(log, "aiHoldOutcome")),
                 (
                     "escalatedToRuleOrder",
                     of_its_level(log, "lastExecutedEscalationRuleOrder"),
@@ -834,20 +837,24 @@ pub(super) async fn query_on_call_pages(
             result.text = format!("{NOTIFIED_OMITTED_NOTE}{}", result.text);
         }
     }
-    // Hours for a short window, days for one of whole days.
-    let hours = (((window.end - window.start).num_milliseconds() as f64 / 3_600_000.0) + 0.5)
-        .floor()
-        .max(1.0) as i64;
-    let length = match hours >= 48 && hours % 24 == 0 {
-        true => format!("{}d", hours / 24),
-        false => format!("{hours}h"),
+    let when = match args.string("endTime") {
+        // The last hours are those before now, and no others.
+        Some(_) => window_words(window.start, window.end),
+        // Hours for a short window, days for one of whole days.
+        None => {
+            let length = (window.end - window.start).num_milliseconds() as f64 / 3_600_000.0;
+            match (length + 0.5).floor().max(1.0) as i64 {
+                hours if hours >= 48 && hours % 24 == 0 => format!("last {}d", hours / 24),
+                hours => format!("last {hours}h"),
+            }
+        }
     };
     let label = match paged(page.skip, rows.len(), total) {
         Some(which) => {
             result.text = format!("{which}{}", result.text);
-            format!("On-call pages, last {length} ({} of {total})", rows.len())
+            format!("On-call pages, {when} ({} of {total})", rows.len())
         }
-        None => format!("On-call pages, last {length} ({} found)", rows.len()),
+        None => format!("On-call pages, {when} ({} found)", rows.len()),
     };
     Ok(ToolOutput::of(
         result,

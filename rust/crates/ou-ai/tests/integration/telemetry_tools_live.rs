@@ -201,6 +201,20 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
     .bind(project)
     .fetch_one(&pool)
     .await?;
+    let docker_host: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "DockerHost" (version, "projectId", name, slug, "hostIdentifier")
+           VALUES (1, $1, 'app-1', 'app-1', 'app-1') RETURNING "_id""#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    let shop: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "RumApplication" (version, "projectId", name, slug, "appIdentifier")
+           VALUES (1, $1, 'Shop', 'shop', 'shop') RETURNING "_id""#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
     // The company AI tool's chats are kept under its connection's service, for admins alone.
     sqlx::query(
         r#"INSERT INTO "LlmObservabilityConnection" (version, "projectId", name, provider, secrets,
@@ -266,14 +280,20 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
             .as_bytes(),
         )
         .await?;
+    let mut container = metric(project, docker_host, "container.cpu.utilization", at);
+    container["attributes"] = json!({
+        "resource.host.name": "app-1",
+        "resource.container.runtime": "docker",
+        "resource.container.name": "api",
+    });
     clickhouse
         .insert_json_each_row_bytes(
             "MetricItemV3",
             ndjson(&[
                 metric(project, checkout, "http.server.duration", at),
-                metric(project, checkout, "container.cpu.usage", at),
+                container,
                 metric(project, checkout, "network.transceiver.rx_power", at),
-                metric(project, checkout, "web_vital.lcp", at),
+                metric(project, shop, "web_vital.lcp", at),
             ])
             .as_bytes(),
         )
@@ -415,6 +435,43 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
             "value",
             "12.5",
         ),
+        (
+            "query_containers",
+            json!({ "resourceType": "DockerHost", "resourceId": docker_host.to_string() }),
+            "container",
+            "api",
+        ),
+        (
+            "query_rum_web_vitals",
+            json!({ "rumApplicationId": shop.to_string() }),
+            "vital",
+            "LCP",
+        ),
+        (
+            "search_security_events",
+            json!({}),
+            "message",
+            "five failed sign-ins",
+        ),
+        ("security_event_summary", json!({}), "count", "1"),
+        (
+            "recent_changes",
+            json!({}),
+            "detail",
+            "checkout: checkout 2.4.1",
+        ),
+        (
+            "recent_changes",
+            json!({}),
+            "changeId",
+            change.to_string().as_str(),
+        ),
+        (
+            "get_change_details",
+            json!({ "changeId": change.to_string() }),
+            "type",
+            "Deployment",
+        ),
     ] {
         let read = told(&tools, project, tool, arguments).await?;
         assert_eq!(fields(&read, field), [wanted], "{tool}: {read}");
@@ -425,16 +482,12 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
             json!({ "metricName": "http.server.duration" }),
             "observations",
         ),
-        ("query_containers", json!({}), "containers"),
         (
             "query_network_transceivers",
             json!({ "networkDeviceId": dev_id.to_string() }),
             "transceivers",
         ),
-        ("query_rum_web_vitals", json!({}), "webVitals"),
         ("get_profile_hotspots", json!({}), "profiles"),
-        ("search_security_events", json!({}), "events"),
-        ("security_event_summary", json!({}), "events"),
         (
             "lookup_threat_intel",
             json!({ "values": ["203.0.113.7"] }),
@@ -445,20 +498,6 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
         assert_eq!(read["count"], json!(1), "{tool}: {read}");
         assert!(read[key].is_array(), "{tool}: {read}");
     }
-    let changes = answer(&tools, project, "recent_changes", json!({})).await?;
-    assert_eq!(
-        changes["changeEvents"][0]["changeId"],
-        json!(change.to_string())
-    );
-    assert_eq!(changes["changeEvents"][0]["title"], json!("checkout 2.4.1"));
-    let details = answer(
-        &tools,
-        project,
-        "get_change_details",
-        json!({ "changeId": change.to_string() }),
-    )
-    .await?;
-    assert_eq!(details["change"]["changeType"], json!("Deployment"));
     let indicators = answer(
         &tools,
         project,
@@ -956,31 +995,31 @@ async fn rum_containers_and_transceivers_scope_group_and_enforce_viewer_rbac() -
             host_a,
             "container.cpu.utilization",
             0.85,
-            json!({ "resource.container.name": "api", "resource.container.image.name": "api:1" }),
+            json!({ "resource.container.runtime": "docker", "resource.container.name": "api", "resource.container.image.name": "api:1" }),
         ),
         m_with_attrs(
             host_a,
             "container.memory.percent",
             30.0,
-            json!({ "resource.container.name": "api" }),
+            json!({ "resource.container.runtime": "docker", "resource.container.name": "api" }),
         ),
         m_with_attrs(
             host_a,
             "container.cpu.utilization",
             0.20,
-            json!({ "resource.container.name": "worker", "resource.container.image.name": "worker:1" }),
+            json!({ "resource.container.runtime": "docker", "resource.container.name": "worker", "resource.container.image.name": "worker:1" }),
         ),
         m_with_attrs(
             host_a,
             "container.memory.percent",
             92.0,
-            json!({ "resource.container.name": "worker" }),
+            json!({ "resource.container.runtime": "docker", "resource.container.name": "worker" }),
         ),
         m_with_attrs(
             host_b,
             "container.cpu.utilization",
             0.99,
-            json!({ "resource.container.name": "secret-db" }),
+            json!({ "resource.container.runtime": "docker", "resource.container.name": "secret-db" }),
         ),
         // Transceivers on Switch A (eth0, eth1) and Switch B (eth9)
         m_with_attrs(
@@ -1031,34 +1070,30 @@ async fn rum_containers_and_transceivers_scope_group_and_enforce_viewer_rbac() -
                         "ReadRumApplication",
                         "ReadDockerHost",
                         "ReadNetworkDevice",
-                        "ReadMetric",
+                        "ReadTelemetryServiceMetrics",
                     ],
                 ),
             );
 
     // 1. RUM Web Vitals (#16406): canonical web_vital.*, app scoping, vital filter, viewer RBAC.
-    let rum_a = answer(
-        &project_tools,
-        project,
-        "query_rum_web_vitals",
-        json!({ "rumApplicationId": app_a.to_string(), "vital": "lcp" }),
-    )
-    .await?;
-    assert_eq!(rum_a["count"], json!(1), "{rum_a}");
-    assert_eq!(rum_a["webVitals"][0]["name"], json!("web_vital.lcp"));
-    assert_eq!(rum_a["webVitals"][0]["p75"].as_f64(), Some(1200.0));
+    install();
+    for (tools, vital, metric, average) in [
+        (&project_tools, "lcp", "web_vital.lcp", "1200"),
+        (&viewer_tools, "lcp", "web_vital.lcp", "1200"),
+        (&viewer_tools, "inp", "web_vital.inp", "80"),
+    ] {
+        let rum_a = told(
+            tools,
+            project,
+            "query_rum_web_vitals",
+            json!({ "rumApplicationId": app_a.to_string(), "vital": vital }),
+        )
+        .await?;
+        assert_eq!(fields(&rum_a, "metricName"), [metric], "{rum_a}");
+        assert_eq!(fields(&rum_a, "average"), [average], "{rum_a}");
+    }
 
-    let rum_a_inp = answer(
-        &viewer_tools,
-        project,
-        "query_rum_web_vitals",
-        json!({ "rumApplicationId": app_a.to_string(), "vital": "inp" }),
-    )
-    .await?;
-    assert_eq!(rum_a_inp["count"], json!(1), "{rum_a_inp}");
-    assert_eq!(rum_a_inp["webVitals"][0]["name"], json!("web_vital.inp"));
-
-    // Hidden RUM app denied for label-scoped viewer (both explicit ID and omitted ID)
+    // Hidden RUM app denied for label-scoped viewer, and nothing is read without an application.
     let rum_denied = viewer_tools
         .execute_observability_tool(
             &project.to_string(),
@@ -1073,37 +1108,37 @@ async fn rum_containers_and_transceivers_scope_group_and_enforce_viewer_rbac() -
         rum_denied.is_err(),
         "hidden RumApplication must be denied: {rum_denied:?}"
     );
-    let rum_omitted = answer(
+    let rum_omitted = told(
         &viewer_tools,
         project,
         "query_rum_web_vitals",
         json!({ "vital": "lcp" }),
     )
-    .await?;
+    .await;
     assert_eq!(
-        rum_omitted["webVitals"][0]["p75"].as_f64(),
-        Some(1200.0),
-        "hidden app_b must not leak when rumApplicationId is omitted: {rum_omitted}"
+        rum_omitted.err().as_deref(),
+        Some("rumApplicationId is required. Use query_rum_applications to find it.")
     );
 
     // 2. Containers (#16407): resourceId scoping, per-container grouping, sortBy=memory, viewer RBAC.
-    let containers = answer(
-        &project_tools,
-        project,
-        "query_containers",
-        json!({
-            "resourceType": "DockerHost",
-            "resourceId": host_a.to_string(),
-            "sortBy": "memory"
-        }),
-    )
-    .await?;
-    assert_eq!(containers["count"], json!(2), "{containers}");
-    assert_eq!(
-        containers["containers"][0]["containerName"],
-        json!("worker")
-    );
-    assert_eq!(containers["containers"][1]["containerName"], json!("api"));
+    for tools in [&project_tools, &viewer_tools] {
+        let containers = told(
+            tools,
+            project,
+            "query_containers",
+            json!({
+                "resourceType": "DockerHost",
+                "resourceId": host_a.to_string(),
+                "sortBy": "memory"
+            }),
+        )
+        .await?;
+        assert_eq!(
+            fields(&containers, "container"),
+            ["worker", "api"],
+            "{containers}"
+        );
+    }
 
     let host_denied = viewer_tools
         .execute_observability_tool(
@@ -1119,18 +1154,10 @@ async fn rum_containers_and_transceivers_scope_group_and_enforce_viewer_rbac() -
         host_denied.is_err(),
         "hidden DockerHost must be denied: {host_denied:?}"
     );
-    let containers_omitted = answer(&viewer_tools, project, "query_containers", json!({})).await?;
-    let visible_containers: Vec<&str> = containers_omitted["containers"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|r| r["containerName"].as_str())
-                .collect()
-        })
-        .unwrap_or_default();
-    assert!(
-        !visible_containers.contains(&"secret-db"),
-        "hidden host_b container must not leak: {containers_omitted}"
+    let containers_omitted = told(&viewer_tools, project, "query_containers", json!({})).await;
+    assert_eq!(
+        containers_omitted.err().as_deref(),
+        Some("resourceType must be DockerHost or PodmanHost: only a Docker or Podman host reports its containers.")
     );
 
     // 3. Transceivers (#16582): PG NetworkDevice.transceiverSnapshot, interfaceName/problemsOnly, viewer RBAC.

@@ -19,11 +19,12 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::agentic::ObservabilityToolExecutor;
+use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
 use crate::change_code::{ChangeCodeFields, ChangeCodeLookup, OpenedChangeRepository};
 use crate::code_fix::pull_request_opener::CodeHosts;
 use crate::code_host_commits::CodeHostCommits;
 use crate::code_task::RepositoryReaders;
+use crate::shared_tool_reads::{install_shared_tool_reader, SharedRead, SharedToolReader};
 use crate::toolbox::{PgClickHouseToolExecutor, ToolCallerContext};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -429,6 +430,46 @@ async fn the_commits_of_a_change_are_read_from_a_repository_the_rules_name() -> 
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// Answers a shared read with which of these repositories a change's commits are read from.
+#[derive(Debug)]
+struct NamesWhatItMayRead([Uuid; 2]);
+
+#[async_trait]
+impl SharedToolReader for NamesWhatItMayRead {
+    async fn read(&self, read: SharedRead<'_>) -> Result<ToolExecutionOutcome, String> {
+        let commits = read.code_commits.ok_or("no commits to read")?;
+        Ok(ToolExecutionOutcome {
+            success: true,
+            text: format!(
+                "{:?}",
+                self.0.map(|repository| commits.may_read(repository))
+            ),
+            row_count: None,
+            error_message: None,
+            details: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_details_of_a_change_are_read_with_the_commits_the_rules_allow() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    install_shared_tool_reader(Arc::new(NamesWhatItMayRead([world.shop, world.billing])));
+    let commits = Arc::new(CodeHostCommits::new(Arc::clone(&world.db)));
+    for (allowed, read) in [
+        (EVERY_CODE_REPOSITORY, "[true, true]"),
+        (only(&[world.shop]), "[true, false]"),
+        (NO_CODE_REPOSITORY, "[false, false]"),
+    ] {
+        let tools = world.tools(allowed).with_code_commits(Arc::clone(&commits));
+        assert_eq!(
+            world.ask(&tools, "get_change_details", json!({})).await,
+            read
+        );
     }
     Ok(())
 }

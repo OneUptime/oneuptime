@@ -9,7 +9,6 @@ use crate::setup_actions::SetupAction;
 use crate::shared_tool_reads::{self, SharedRead};
 use crate::telemetry_read_scope::TelemetryScope;
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_code_host::allowance::{CodeRepositoryAllowance, EVERY_CODE_REPOSITORY};
 use ou_db_pg::ReadAudience;
 use serde_json::{Map, Value};
@@ -400,6 +399,11 @@ impl PgClickHouseToolExecutor {
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
         let (service, props) = self.pg_reader();
+        let code_commits = self
+            .code_commits
+            .clone()
+            .or_else(crate::change_code::installed_code_host_commits)
+            .map(|commits| commits.held_to(self.code_repositories.clone()));
         let none = Map::new();
         shared_tool_reads::run(SharedRead {
             service: &service,
@@ -408,6 +412,7 @@ impl PgClickHouseToolExecutor {
                 .clickhouse
                 .as_deref()
                 .and_then(ClickHouseQueryClient::native_client),
+            code_commits: code_commits.as_ref(),
             project_id: self.caller.project_id,
             props: &props,
             reads_company_ai_chats: self.reads_company_ai_chats,
@@ -578,6 +583,7 @@ impl PgClickHouseToolExecutor {
             | "search_alerts"
             | "get_alert_timeline"
             | "get_ai_investigation"
+            | "query_on_call_pages"
             | "top_exceptions" => self.tool_shared_read(tool_name, args).await,
             "query_monitors" => self.tool_query_monitors(args).await,
             "query_slos" => self.tool_query_slos_full(args).await,
@@ -589,7 +595,6 @@ impl PgClickHouseToolExecutor {
             "query_scheduled_maintenance" => self.tool_query_scheduled_maintenance(args).await,
             "query_on_call_policies" => self.tool_query_on_call_policies(args).await,
             "get_on_call_status" => self.tool_get_on_call_status(args).await,
-            "query_on_call_pages" => self.tool_query_on_call_pages(args).await,
             "query_status_pages" => self.tool_query_status_pages(args).await,
             "query_status_page_announcements" => {
                 self.tool_query_status_page_announcements(args).await
@@ -629,23 +634,25 @@ impl PgClickHouseToolExecutor {
         args: &Value,
     ) -> Option<Result<ToolExecutionOutcome, String>> {
         Some(match tool_name {
-            "search_logs" | "log_histogram" | "query_metrics" | "query_traces" | "get_trace" => {
-                self.tool_shared_read(tool_name, args).await
-            }
-            "baseline_anomaly" => self.tool_ch_baseline_anomaly(args).await,
-            "recent_changes" => self.tool_recent_changes_full(args).await,
-            "get_change_details" => self.tool_ch_get_change_details_full(args).await,
-            "query_resource_telemetry" => self.tool_ch_resource_telemetry(args).await,
-            "query_rum_web_vitals" => self.tool_ch_rum_web_vitals(args).await,
-            "query_containers" => self.tool_ch_containers(args).await,
-            "query_network_transceivers" => self.tool_query_network_transceivers(args).await,
-            "query_feature_flag_impact" => self.tool_ch_feature_flag_impact(args).await,
+            "search_logs"
+            | "log_histogram"
+            | "query_metrics"
+            | "query_traces"
+            | "get_trace"
+            | "recent_changes"
+            | "get_change_details"
+            | "query_resource_telemetry"
+            | "query_rum_web_vitals"
+            | "query_containers"
+            | "search_security_events"
+            | "security_event_summary" => self.tool_shared_read(tool_name, args).await,
             "get_profile_hotspots" | "compare_profiles" | "get_profile_function" => {
                 self.tool_ch_profiles(tool_name, args).await
             }
-            "search_security_events" | "security_event_summary" | "security_entity_activity" => {
-                self.tool_ch_security_events(tool_name, args).await
-            }
+            "baseline_anomaly" => self.tool_ch_baseline_anomaly(args).await,
+            "query_network_transceivers" => self.tool_query_network_transceivers(args).await,
+            "query_feature_flag_impact" => self.tool_ch_feature_flag_impact(args).await,
+            "security_entity_activity" => self.tool_security_entity_activity(args).await,
             "lookup_threat_intel" => self.tool_ch_threat_intel(args).await,
             _ => return None,
         })
@@ -940,47 +947,6 @@ pub(super) fn arg_limit(args: &Value, default_val: i64, max_val: i64) -> i64 {
 
 pub(super) fn ch_escape(raw: &str) -> String {
     ou_db_ch::escape_clickhouse_string(raw)
-}
-
-pub(super) fn parse_feature_flag_time_range(
-    args: &Value,
-) -> Result<(DateTime<Utc>, DateTime<Utc>), String> {
-    let parse_ts = |key: &str, example: &str| -> Result<Option<DateTime<Utc>>, String> {
-        let Some(raw) = arg_str(args, key) else {
-            return Ok(None);
-        };
-        let dt = DateTime::parse_from_rfc3339(raw)
-            .map(|dt| dt.with_timezone(&Utc))
-            .map_err(|_| {
-                format!("{key} \"{raw}\" is not a valid ISO 8601 timestamp (e.g. {example}).")
-            })?;
-        Ok(Some(dt))
-    };
-    let end = parse_ts("endTime", "2024-01-31T14:00:00Z")?.unwrap_or_else(Utc::now);
-    let start =
-        parse_ts("startTime", "2024-01-31T13:00:00Z")?.unwrap_or(end - ChronoDuration::hours(1));
-    if start >= end {
-        return Err("startTime must be before endTime.".to_string());
-    }
-    Ok((start.max(end - ChronoDuration::days(7)), end))
-}
-
-pub(super) fn ch_time_window(args: &Value, default_minutes: i64) -> (String, String) {
-    let now = Utc::now();
-    let mins = args
-        .get("timeRangeMinutes")
-        .and_then(Value::as_i64)
-        .unwrap_or(default_minutes)
-        .clamp(1, 30 * 24 * 60);
-    let start = arg_str(args, "startTime")
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        .map(|dt| dt.with_timezone(&Utc))
-        .unwrap_or_else(|| now - ChronoDuration::minutes(mins));
-    let end = arg_str(args, "endTime")
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        .map(|dt| dt.with_timezone(&Utc))
-        .unwrap_or(now);
-    (start.to_rfc3339(), end.to_rfc3339())
 }
 
 #[cfg(test)]

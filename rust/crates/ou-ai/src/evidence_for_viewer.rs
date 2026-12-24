@@ -106,6 +106,14 @@ const RESOURCE_TABLES: &[&str] = &[
     "IoTFleet",
 ];
 
+/// The table a project's resources of the kind `name` are kept in.
+pub(crate) fn resource_table(name: &str) -> Option<&'static str> {
+    RESOURCE_TABLES
+        .iter()
+        .find(|table| **table == name)
+        .copied()
+}
+
 /// Who may run a tool (Node's `requiredPermissions`, or its `getRequiredPermissionGroups`).
 #[derive(Debug, Clone, Copy)]
 enum Reads {
@@ -251,7 +259,7 @@ static HOLDINGS: &[Holding] = &[
         &[Reads::Table("RumApplication")],
         &[Records::List("rows", "RumApplication")],
     ),
-    telemetry(
+    shared_telemetry(
         &["query_rum_web_vitals"],
         &[Reads::Table("RumApplication"), Reads::Table("MetricItemV3")],
         &["MetricItemV3"],
@@ -265,12 +273,12 @@ static HOLDINGS: &[Holding] = &[
             tables: RESOURCE_KINDS,
         }],
     ),
-    telemetry(
+    shared_telemetry(
         &["query_resource_telemetry"],
         &[Reads::ResourceType, Reads::Signal],
         &["MetricItemV3", "LogItemV3", "SpanItemV3"],
     ),
-    telemetry(
+    shared_telemetry(
         &["query_containers"],
         &[
             Reads::AnyTable(&["DockerHost", "PodmanHost"]),
@@ -314,7 +322,7 @@ static HOLDINGS: &[Holding] = &[
     rows_of(
         &["query_on_call_pages"],
         &[Reads::Table("OnCallDutyPolicyExecutionLog")],
-        &[Records::List("rows", "OnCallDutyPolicyExecutionLog")],
+        &[],
     ),
     rows_of(
         &["query_status_pages"],
@@ -469,12 +477,13 @@ static HOLDINGS: &[Holding] = &[
         &[Reads::Table("ProfileItemV3")],
         &["ProfileItemV3"],
     ),
+    shared_telemetry(
+        &["search_security_events", "security_event_summary"],
+        &[Reads::Table("SecurityEventItemV1")],
+        &["SecurityEventItemV1"],
+    ),
     telemetry(
-        &[
-            "search_security_events",
-            "security_event_summary",
-            "security_entity_activity",
-        ],
+        &["security_entity_activity"],
         &[Reads::Table("SecurityEventItemV1")],
         &["SecurityEventItemV1"],
     ),
@@ -493,18 +502,12 @@ static HOLDINGS: &[Holding] = &[
         &[Reads::Table("SecurityPlaybook")],
         &[Records::List("rows", "SecurityPlaybook")],
     ),
-    Holding {
-        tools: &["recent_changes"],
-        reads: &[Reads::Table("Monitor")],
-        telemetry: &["ChangeEventV1"],
-        held_by_the_routes: false,
-        records: &[Records::About {
-            key: "monitorTransitions",
-            field: "monitorId",
-            table: "Monitor",
-        }],
-    },
-    telemetry(
+    shared_telemetry(
+        &["recent_changes"],
+        &[Reads::Table("Monitor")],
+        &["ChangeEventV1"],
+    ),
+    shared_telemetry(
         &["get_change_details"],
         &[Reads::Table("Monitor"), Reads::Table("ChangeEventV1")],
         &["ChangeEventV1"],
@@ -599,11 +602,10 @@ impl Reads {
                 .get("resourceType")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .and_then(crate::resource_telemetry::find_resource_kind)
+                .and_then(resource_table)
             {
-                Some(kind) => table_opens(kind.table),
-                // Let `resource_telemetry::execute` reject missing/unknown `resourceType` before
-                // touching any datastore.
+                Some(table) => table_opens(table),
+                // The read refuses one that is missing or unknown, before it reads anything.
                 None => true,
             },
         }

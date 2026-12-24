@@ -36,6 +36,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+use crate::shared_reads::{fields, install};
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn owner_props(project_id: Uuid, user_id: Uuid) -> InteractionProps {
@@ -1210,6 +1212,11 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
             "RumSessionV1",
             "LogItemV3",
             "MetricItemV3",
+            "ChangeEventV1",
+            "ProfileItemV3",
+            "ProfileSampleItemV3",
+            "ProfileStackV1",
+            "SecurityEventItemV1",
         ])
         .await?
     );
@@ -1223,11 +1230,6 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
     let scripted: Arc<dyn ClickHouseQueryClient> = Arc::new(ScriptedChClient {
         handler: Arc::new(|sql: &str| {
             if sql.contains("FROM SecurityEventItemV1") {
-                if sql.contains("GROUP BY className") {
-                    return Ok(vec![
-                        json!({ "className": "Authentication", "severityName": "High", "count": 4 }),
-                    ]);
-                }
                 return Ok(vec![
                     json!({
                         "time": "2026-12-21 12:00:00.000",
@@ -1316,24 +1318,17 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
         },
     );
 
-    // 1. Profiles, on the real server: the samples of ten minutes ago.
-    let (profiles_db, profiles) = ou_testkit::or_skip!(
-        ou_db_ch::testing::fresh_clickhouse_tables(&[
-            "ProfileItemV3",
-            "ProfileSampleItemV3",
-            "ProfileStackV1",
-        ])
-        .await?
-    );
-    let server = profiles_db.server();
+    // The reads shared with the MCP server read the store itself.
+    install();
+    let server = ch_db.server();
     let real_ch: Arc<dyn ClickHouseQueryClient> = Arc::new(
         HttpClickHouseQueryClient::new(
             server.base_url.clone(),
             server.username.clone(),
             server.password.clone(),
-            profiles_db.database(),
+            ch_db.database(),
         )?
-        .with_native_client(profiles.clone()),
+        .with_native_client(ch.clone()),
     );
     let real_exec = PgClickHouseToolExecutor::new(
         pool.clone(),
@@ -1346,6 +1341,25 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
             shared_report_of: None,
         },
     );
+    let at = Utc::now() - ChronoDuration::minutes(10);
+    let store = async |table: &str, more: Value| {
+        let mut row = json!({
+            "_id": Uuid::new_v4().to_string(),
+            "projectId": project_id.to_string(),
+            "primaryEntityId": svc_id.to_string(),
+            "primaryEntityType": "Service",
+            "time": at.format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": at.format("%Y-%m-%d %H:%M:%S").to_string(),
+        });
+        if let (Some(row), Some(more)) = (row.as_object_mut(), more.as_object()) {
+            row.extend(more.clone());
+        }
+        ch.insert_json_each_row_bytes(table, row.to_string().as_bytes())
+            .await
+    };
+
+    // 1. Profiles
     let sampled_at = Utc::now() - ChronoDuration::minutes(10);
     let samples = [
         (
@@ -1379,8 +1393,7 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
         .to_string()
     })
     .join("\n");
-    profiles
-        .insert_json_each_row_bytes("ProfileSampleItemV3", samples.as_bytes())
+    ch.insert_json_each_row_bytes("ProfileSampleItemV3", samples.as_bytes())
         .await?;
     for pt in [
         "cpu",
@@ -1459,8 +1472,35 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
     assert!(pf_miss.success && pf_miss.text.contains("\"found\":false"));
 
     // 2. Security events
+    for (class, severity, more) in [
+        (
+            "Detection Finding",
+            "Critical",
+            json!({
+                "message": "SSH brute force", "ruleName": "SSH Brute Force", "processName": "sshd",
+                "processCommandLine": "sshd: auth", "principalHost": "web-01"
+            }),
+        ),
+        (
+            "Authentication",
+            "Medium",
+            json!({ "message": "Signed in" }),
+        ),
+    ] {
+        let mut event = json!({
+            "eventUid": Uuid::new_v4().to_string(),
+            "className": class,
+            "severityName": severity,
+            "principalUser": "alice",
+            "observables": ["203.0.113.10", "alice"],
+        });
+        if let (Some(event), Some(more)) = (event.as_object_mut(), more.as_object()) {
+            event.extend(more.clone());
+        }
+        store("SecurityEventItemV1", event).await?;
+    }
     let se = run_tool(
-        &exec,
+        &real_exec,
         "search_security_events",
         json!({
             "severityNames": ["Critical", "High"],
@@ -1468,21 +1508,22 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
             "messageSearchText": "ssh",
             "principalUser": "alice",
             "principalHost": "web-01",
-            "principalIp": "203.0.113.10",
             "observable": "alice",
             "processName": "sshd",
             "commandLineSearchText": "auth"
         }),
     )
     .await;
-    assert!(se.success && se.text.contains("SSH Brute Force"));
+    assert_eq!(fields(&se.text, "rule"), ["SSH Brute Force"], "{se:?}");
     let ses = run_tool(
-        &exec,
+        &real_exec,
         "security_event_summary",
-        json!({ "observable": "alice", "severity": "High", "className": "Authentication" }),
+        json!({ "observable": "alice" }),
     )
     .await;
-    assert!(ses.success && ses.text.contains("Authentication"));
+    let mut classes = fields(&ses.text, "class");
+    classes.sort_unstable();
+    assert_eq!(classes, ["Authentication", "Detection Finding"], "{ses:?}");
     assert!(
         !run_tool(&exec, "security_entity_activity", json!({}))
             .await
@@ -1560,29 +1601,7 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
         );
     }
 
-    // 4. The reads shared with the MCP server, with a real native ClickHouse client
-    crate::shared_reads::install();
-    let server = ch_db.server();
-    let real_ch: Arc<dyn ClickHouseQueryClient> = Arc::new(
-        HttpClickHouseQueryClient::new(
-            server.base_url.clone(),
-            server.username.clone(),
-            server.password.clone(),
-            ch_db.database(),
-        )?
-        .with_native_client(ch.clone()),
-    );
-    let real_exec = PgClickHouseToolExecutor::new(
-        pool.clone(),
-        Some(real_ch),
-        ToolCallerContext {
-            project_id,
-            user_id: None,
-            ai_run_id: None,
-            allow_mutations: false,
-            shared_report_of: None,
-        },
-    );
+    // 4. Logs, metrics and traces
     for agg in ["Avg", "Max", "Min", "Sum", "Count", "P95", "P99"] {
         assert!(
             run_tool(
@@ -1626,19 +1645,38 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
         ("log_histogram", json!({})),
         ("query_traces", json!({})),
         ("get_trace", json!({ "traceId": "trace-1" })),
+        ("get_profile_hotspots", json!({})),
+        ("compare_profiles", json!({})),
+        (
+            "get_profile_function",
+            json!({ "functionName": "login_handler" }),
+        ),
+        ("search_security_events", json!({})),
+        ("security_event_summary", json!({})),
+        (
+            "get_change_details",
+            json!({ "changeId": Uuid::new_v4().to_string() }),
+        ),
     ] {
         let unread = run_tool(&exec, tool, arguments).await;
         assert!(!unread.success, "{tool}: {unread:?}");
     }
+    for no_change in [json!({}), json!({ "changeId": "chg-1" })] {
+        let refused = run_tool(&real_exec, "get_change_details", no_change).await;
+        assert_eq!(
+            refused.error_message.as_deref(),
+            Some("changeId must be the id of a change, as recent_changes lists it.")
+        );
+    }
+    let unknown = run_tool(
+        &real_exec,
+        "get_change_details",
+        json!({ "changeId": Uuid::new_v4().to_string() }),
+    )
+    .await;
     assert!(
-        !run_tool(&exec, "get_change_details", json!({}))
-            .await
-            .success
-    );
-    assert!(
-        run_tool(&exec, "get_change_details", json!({ "changeId": "chg-1" }))
-            .await
-            .success
+        unknown.success && unknown.text.contains("was found that you may read."),
+        "{unknown:?}"
     );
     assert!(
         run_tool(&exec, "lookup_threat_intel", json!({ "values": [] }))
@@ -1654,12 +1692,10 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
         .await
         .success
     );
-    assert!(
-        run_tool(&exec, "query_rum_web_vitals", json!({}))
-            .await
-            .success
-    );
-    assert!(run_tool(&exec, "query_containers", json!({})).await.success);
+    // Which application, and which host, has to be said: another's are not told for it.
+    for tool in ["query_rum_web_vitals", "query_containers"] {
+        assert!(!run_tool(&real_exec, tool, json!({})).await.success);
+    }
     assert!(
         !run_tool(&exec, "query_network_transceivers", json!({}))
             .await
