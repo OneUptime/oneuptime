@@ -661,9 +661,15 @@ impl ModelHooks for CustomDomainHooks {
                     .rows
                     .is_empty()
                 {
-                    return Err(DbError::BadData(format!(
-                        "{full_domain} is already in use: a domain can show only one status page, dashboard or form. Choose another subdomain, or remove {full_domain} where it is used first."
-                    )));
+                    return Err(DbError::ValueTaken {
+                        message: format!(
+                            "{full_domain} is already in use: a domain can show only one status page, dashboard or form. Choose another subdomain, or remove {full_domain} where it is used first."
+                        ),
+                        key_columns: vec!["fullDomain".to_string()],
+                        constraint: None,
+                        field: Some("fullDomain".to_string()),
+                        taken_by: None,
+                    });
                 }
             }
         }

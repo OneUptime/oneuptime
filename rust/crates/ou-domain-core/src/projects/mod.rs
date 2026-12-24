@@ -47,8 +47,8 @@ pub(super) use ou_db_pg::server_products::{
     ProductKey, ServerProductOffReason,
 };
 pub(super) use ou_db_pg::unique_constraints::{
-    all_unique_when_required_specs, normalize_unique_name_key, unique_column_by_specs,
-    unique_when_required_spec,
+    all_unique_when_required_specs, name_key_sql, normalize_unique_name_key,
+    unique_column_by_specs, unique_when_required_spec,
 };
 pub(super) use ou_db_pg::{
     find_column, find_table, quote_ident, quote_table_ident, DatabaseRequestType, DbError,
