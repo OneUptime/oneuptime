@@ -2,8 +2,8 @@
 //! traceroute fit in 90% of its monitor's interval, and in the probe's check deadline, so the
 //! next check of the monitor does not start while this one still runs. A retry is made only
 //! when the time left after its pause holds another attempt as long as the last one, and an
-//! attempt waits no longer than the time left. Outside a scheduled check (a monitor test)
-//! nothing is capped.
+//! attempt waits no longer than the time left. The test of a monitor has a budget too: whoever
+//! asked for it waits at a page. Outside of both nothing is capped.
 
 use crate::monitors::cadence::cadence;
 use crate::monitors::step_limits::RETRY_PAUSE;
@@ -52,13 +52,30 @@ const GIVEN_UP_AFTER: Duration = Duration::from_secs(1);
 pub(crate) struct CheckLimit {
     length: Duration,
     ends_at: Instant,
+    is_test: bool,
 }
 
 impl CheckLimit {
     /// The limit of a check that starts now.
     pub(crate) fn starting_now(length: Duration) -> Self {
-        let ends_at = Instant::now() + length;
-        Self { length, ends_at }
+        Self {
+            length,
+            ends_at: Instant::now() + length,
+            is_test: false,
+        }
+    }
+
+    /// The limit of a monitor's test, which somebody waits for, that starts now.
+    pub(crate) fn of_a_test(length: Duration) -> Self {
+        Self {
+            is_test: true,
+            ..Self::starting_now(length)
+        }
+    }
+
+    /// Whether somebody waits for the result: it is a monitor's test.
+    pub(crate) const fn is_of_a_test(&self) -> bool {
+        self.is_test
     }
 
     /// The time that is left.
@@ -86,7 +103,8 @@ impl CheckLimit {
             (seconds, "second")
         };
         let plural = if count == 1 { "" } else { "s" };
-        format!("The check did not end within {count} {unit}{plural}, the time that the probe gives it.")
+        let what = if self.is_test { "test" } else { "check" };
+        format!("The {what} did not end within {count} {unit}{plural}, the time that the probe gives it.")
     }
 }
 
@@ -258,6 +276,10 @@ mod tests {
                 format!("The check did not end within {had}, the time that the probe gives it."),
             );
         }
+        assert_eq!(
+            CheckLimit::of_a_test(Duration::from_secs(120)).exceeded(),
+            "The test did not end within 2 minutes, the time that the probe gives it."
+        );
     }
 
     #[test]
