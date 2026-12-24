@@ -86,7 +86,6 @@ pub(super) use url::Url;
 pub(super) use uuid::Uuid;
 
 pub(super) const LIMIT_PER_PROJECT: u32 = 10_000;
-pub(super) const CUSTOM_FIELD_KEY_MAX_LEN: usize = 64;
 
 pub(super) fn root_props() -> InteractionProps {
     InteractionProps::root()

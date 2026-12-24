@@ -5,11 +5,11 @@
 //! Rules that shared a name before this was checked keep running and can be edited in everything
 //! else: a name is checked when a rule gets it, or when the rule is switched on.
 
-use super::key_from_name::KeyFormat;
 use super::{extract_str, RECORDING_RULE_TABLES};
 use crate::js;
 use crate::service_references::{projects_of, rows_of_update};
 use async_trait::async_trait;
+use ou_db_pg::key_from_name::OUTPUT_METRIC_NAME;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     relation_id, CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate,
@@ -18,13 +18,6 @@ use ou_db_pg::{
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
-
-/// `RECORDING_RULE_OUTPUT_METRIC_NAME_FORMAT` (`RecordingRuleOutputMetricName.ts`).
-const OUTPUT_METRIC_NAME: KeyFormat = KeyFormat {
-    separator: '_',
-    max_length: 64,
-    fallback: "recording_rule",
-};
 
 /// What is read of a rule, beside its id.
 const COLUMNS: &[&str] = &["name", "outputMetricName", "isEnabled"];
