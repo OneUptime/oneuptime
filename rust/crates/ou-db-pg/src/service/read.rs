@@ -31,19 +31,19 @@ fn bytes_of_copies(related: &HashMap<Uuid, PgRow>, named: impl Iterator<Item = U
     named.filter_map(|id| bytes.get(&id)).sum()
 }
 
-pub(super) struct ReadRowsRequest<'a> {
-    pub(super) table: &'static PgTableDescriptor,
-    pub(super) branches: Vec<ScopedQueryBranch>,
-    pub(super) raw_select: Option<&'a Map<String, Value>>,
-    pub(super) raw_sort: Option<&'a Map<String, Value>>,
-    pub(super) sort_keys: Option<&'a [String]>,
-    pub(super) page: (u64, u32),
-    pub(super) props: &'a InteractionProps,
-    pub(super) include_deleted: bool,
-    pub(super) use_read_replica: bool,
-    pub(super) audience_project_id: Option<Uuid>,
+struct ReadRowsRequest<'a> {
+    table: &'static PgTableDescriptor,
+    branches: Vec<ScopedQueryBranch>,
+    raw_select: Option<&'a Map<String, Value>>,
+    raw_sort: Option<&'a Map<String, Value>>,
+    sort_keys: Option<&'a [String]>,
+    page: (u64, u32),
+    props: &'a InteractionProps,
+    include_deleted: bool,
+    use_read_replica: bool,
+    audience_project_id: Option<Uuid>,
     /// The room its records have in memory.
-    pub(super) memory: RecordMemory,
+    memory: RecordMemory,
 }
 
 type WithheldProfilesFuture<'a> =
@@ -170,21 +170,13 @@ impl PgService {
             })
             .await?;
 
-        // Per-record column withholding (labels / owners / @OwnerOnlyColumn)
-        if !rbac_res.withholding_by_tenant.is_empty() {
-            self.apply_withholding_by_tenant(
-                table,
-                &mut rows,
-                &rbac_res.withholding,
-                &rbac_res.withholding_by_tenant,
-            )
-            .await?;
-        } else {
+        // The columns that the caller reads on some of the records only, by labels or owners.
+        if !rbac_res.withholding.is_empty() {
             let row_ids: Vec<Uuid> = rows
                 .iter()
                 .filter_map(|r| r.get("_id").and_then(|v| extract_uuid(v).ok()))
                 .collect();
-            if !rbac_res.withholding.is_empty() && !row_ids.is_empty() {
+            if !row_ids.is_empty() {
                 self.apply_withholding(table, &mut rows, &row_ids, &rbac_res.withholding)
                     .await?;
             }
@@ -214,7 +206,7 @@ impl PgService {
 
     /// The rows `branches` reach, a page of them, with the related records `raw_select`
     /// selects, decrypted, and with retired columns backfilled as `null`.
-    pub(super) async fn read_rows(
+    async fn read_rows(
         &self,
         req: ReadRowsRequest<'_>,
     ) -> Result<(Vec<PgRow>, PagedFindPlan), DbError> {

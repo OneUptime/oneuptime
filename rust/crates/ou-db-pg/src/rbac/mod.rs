@@ -917,7 +917,7 @@ impl ColumnWithholdingPlan {
     /// labels and owners of both. Labels and teams belong to one project each, so a row of one
     /// project is weighed by that project's labels and teams alone; a column one project keeps
     /// and another does not is kept back in both.
-    pub fn merge(&mut self, other: &ColumnWithholdingPlan) {
+    fn merge(&mut self, other: &ColumnWithholdingPlan) {
         fn add<T: PartialEq + Clone>(into: &mut Vec<T>, from: &[T]) {
             for item in from {
                 if !into.contains(item) {
@@ -1016,31 +1016,8 @@ pub struct RbacQueryResult {
     /// One or more scoped query branches (multiple for multi-tenant reads, ORed in SQL).
     pub branches: Vec<ScopedQueryBranch>,
     /// Per-record column withholding plan (populated for reads). For a read across projects,
-    /// every project's plan at once ([`ColumnWithholdingPlan::merge`]): what a row whose project
-    /// cannot be told is held to.
+    /// every project's plan at once.
     pub withholding: ColumnWithholdingPlan,
-    /// For a read across projects, each project's own plan, by project: a row is held to its
-    /// own project's (Node's `getColumnsKeptToLabelsByProject`). A project that keeps no column
-    /// back is not listed.
-    pub withholding_by_tenant: Vec<(Uuid, ColumnWithholdingPlan)>,
-}
-
-impl RbacQueryResult {
-    /// The plan a row of `tenant` is held to: its project's own in a read across projects, else
-    /// the read's.
-    pub fn withholding_of(&self, tenant: Option<Uuid>) -> Option<&ColumnWithholdingPlan> {
-        if self.withholding_by_tenant.is_empty() {
-            return Some(&self.withholding);
-        }
-        match tenant {
-            Some(tenant) => self
-                .withholding_by_tenant
-                .iter()
-                .find(|(id, _)| *id == tenant)
-                .map(|(_, plan)| plan),
-            None => Some(&self.withholding),
-        }
-    }
 }
 
 /// The caller's projects a read across projects asks, of the ones its filter on the tenant

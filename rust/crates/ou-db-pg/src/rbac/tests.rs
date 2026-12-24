@@ -592,14 +592,6 @@ fn a_read_across_projects_keeps_the_projects_that_let_it_through(
     assert_eq!(queries, vec![json!({"projectId": P1})]);
     let kept = HashMap::from([(EMAIL_ADDRESS.to_string(), vec![uuid(L1)?])]);
     assert_eq!(result.withholding.columns_kept_to_labels, kept);
-    // The plan is P1's own, for P1's rows.
-    assert_eq!(
-        result
-            .withholding_of(Some(uuid(P1)?))
-            .map(|plan| &plan.columns_kept_to_labels),
-        Some(&kept)
-    );
-    assert_eq!(result.withholding_of(Some(uuid(P2)?)), None);
     Ok(())
 }
 
@@ -722,40 +714,68 @@ fn a_read_across_projects_none_lets_through_is_refused_with_why(
     Ok(())
 }
 
-/// Each project of a read across projects holds its rows to its own grants' columns, and a
-/// row whose project cannot be told to every project's at once.
+/// A read across projects keeps a column back on the labels of every project: a record carries
+/// labels of its own project only, so it is weighed by that project's grants.
 #[test]
-fn each_project_of_a_read_across_projects_withholds_its_own_columns(
+fn a_read_across_projects_withholds_a_column_by_the_labels_of_each(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let rbac = RbacEngine::new();
     let monitors = monitors_across_projects()?;
-    let props = reader_in_both(reads_the_address_on(L1), reads_the_address_on(L2));
-    let select = object(json!({EMAIL_ADDRESS: true}));
-    let result = rbac.check_query_permissions(
-        &monitors,
-        &Map::new(),
-        Some(&select),
-        None,
-        &props,
-        DatabaseRequestType::Read,
-        None,
-    )?;
-    let kept = |plan: Option<&ColumnWithholdingPlan>| {
-        plan.and_then(|plan| plan.columns_kept_to_labels.get(EMAIL_ADDRESS).cloned())
-    };
-    assert_eq!(
-        kept(result.withholding_of(Some(uuid(P1)?))),
-        Some(vec![uuid(L1)?])
-    );
-    assert_eq!(
-        kept(result.withholding_of(Some(uuid(P2)?))),
-        Some(vec![uuid(L2)?])
-    );
-    assert_eq!(
-        kept(result.withholding_of(None)),
-        Some(vec![uuid(L1)?, uuid(L2)?])
-    );
+    let everywhere = vec![UserPermission::allow("ProjectAdmin")];
+    for (p1, p2, labels) in [
+        (
+            reads_the_address_on(L1),
+            reads_the_address_on(L2),
+            vec![uuid(L1)?, uuid(L2)?],
+        ),
+        (reads_the_address_on(L1), everywhere, vec![uuid(L1)?]),
+    ] {
+        let result = rbac.check_query_permissions(
+            &monitors,
+            &Map::new(),
+            Some(&object(json!({EMAIL_ADDRESS: true}))),
+            None,
+            &reader_in_both(p1, p2),
+            DatabaseRequestType::Read,
+            None,
+        )?;
+        let kept = HashMap::from([(EMAIL_ADDRESS.to_string(), labels)]);
+        assert_eq!(result.withholding.columns_kept_to_labels, kept);
+    }
     Ok(())
+}
+
+/// Of the records that can be read across projects, whoever reads one reads each of its columns
+/// that anybody reads, so no read across projects keeps a column back, and the rule above takes
+/// nothing from a project whose grants would show it. Before such a kind gets a column for fewer
+/// readers, each project's records have to be weighed by that project's grants alone.
+#[test]
+fn a_kind_read_across_projects_has_no_column_for_fewer_readers() {
+    let read = DatabaseRequestType::Read;
+    let mut kinds = Vec::new();
+    for table in ou_schema_ir::pg_tables() {
+        let has_owners = OwnerTableRegistry::get(table.table_name).is_some();
+        if !table.is_multi_tenant_query_allowed
+            || (table.access_control_column.is_none() && !has_owners)
+        {
+            continue;
+        }
+        kinds.push(table.table_name);
+        for column in table.columns() {
+            let readers = effective_column_permissions(table, column, read);
+            let is_read_by = |reader: &&str| readers.contains(reader);
+            assert!(
+                readers.is_empty()
+                    || RbacEngine::table_permissions(table, read)
+                        .iter()
+                        .all(is_read_by),
+                "{}.{}",
+                table.table_name,
+                column.name
+            );
+        }
+    }
+    assert!(kinds.contains(&"Incident"), "{kinds:?}");
 }
 
 /// Node's `AccessControlPermission.getColumnsKeptToLabels`, which keeps no column of a model that
@@ -2946,16 +2966,16 @@ fn a_refused_write_names_the_block_or_the_missing_read() -> Result<(), Box<dyn s
             "You are not authorized to {verb} Workflow because Workflow Admin is in the \"Ops\" team's permission block list.",
         ),
         (
-            vec![UserPermission::allow("WorkflowAdmin"), blocked("ReadWorkflow")],
-            "You are not authorized to {verb} Workflow because you may not read it: Read Workflow is in the \"Ops\" team's permission block list.",
-        ),
-        (
             vec![
                 UserPermission::allow("WorkflowAdmin"),
                 blocked("WorkflowAdmin"),
                 UserPermission::block("WorkflowAdmin").with_team(T2, Some("Security")),
             ],
             "You are not authorized to {verb} Workflow because Workflow Admin is in the \"Ops\", \"Security\" teams' permission block list.",
+        ),
+        (
+            vec![UserPermission::allow("WorkflowAdmin"), blocked("ReadWorkflow")],
+            "You are not authorized to {verb} Workflow because you may not read it: Read Workflow is in the \"Ops\" team's permission block list.",
         ),
         (
             vec![
