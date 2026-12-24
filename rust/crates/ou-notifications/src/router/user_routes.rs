@@ -876,7 +876,7 @@ pub(crate) async fn handle_server_test_send(
                     );
                 }
             };
-            send_server_test_sms(&state, &phone).await
+            send_server_test(&state, &phone, false, "en", &request_id).await
         }
         "call" => {
             let raw_phone = read_str_field(&body, &["toPhone", "to"]).unwrap_or("");
@@ -890,7 +890,7 @@ pub(crate) async fn handle_server_test_send(
                     );
                 }
             };
-            send_server_test_call(&state, &phone, "en").await
+            send_server_test(&state, &phone, true, "en", &request_id).await
         }
         _ => answers::exception_answer(
             ExceptionCode::BadDataException,
