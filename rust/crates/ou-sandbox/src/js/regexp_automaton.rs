@@ -17,7 +17,7 @@ use std::mem::size_of;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// How much memory a compiled expression may take, and what it works out in each direction.
-const SIZE_LIMIT: usize = 2 * 1024 * 1024;
+pub(super) const SIZE_LIMIT: usize = 2 * 1024 * 1024;
 
 /// How many parts an expression may have, the ranges of its classes among them. Those of a larger
 /// one are not looked at: each takes about a step, and together more than [`SIZE_LIMIT`].
@@ -58,19 +58,45 @@ impl Drop for Room {
     }
 }
 
+/// What an expression keeps from one match for the next: as many of them as there were matches at
+/// the same time.
+#[derive(Debug)]
+pub(super) struct Kept<T>(Mutex<Vec<(T, Room)>>);
+
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<T> Kept<T> {
+    pub(super) fn take(&self) -> Option<T> {
+        self.0.lock().pop().map(|(kept, _)| kept)
+    }
+
+    /// Keeps what takes so many bytes, when all expressions together have room for it.
+    pub(super) fn put(&self, kept: T, bytes: usize) {
+        if let Some(room) = Room::take(bytes) {
+            self.0.lock().push((kept, room));
+        }
+    }
+}
+
 /// An expression compiled for `regex-automata`.
 #[derive(Debug)]
 pub(super) struct Automaton {
     regex: Regex,
-    /// What it keeps for the next matches: as many as there were at the same time.
-    kept: Mutex<Vec<(Cache, Room)>>,
+    /// How long the longest word is, in bytes, when the expression is nothing but a list of words.
+    longest_word: Option<usize>,
+    kept: Kept<Cache>,
 }
 
 impl Automaton {
     /// Compiles an expression that has so many parts, with these of its groups; none when it takes
     /// more memory than it may.
     pub(super) fn compile(expression: &Hir, parts: usize, groups: WhichCaptures) -> Option<Self> {
-        let is_list_of_words = expression.properties().is_alternation_literal();
+        let properties = expression.properties();
+        let is_list_of_words = properties.is_alternation_literal();
         let config = Config::new()
             .which_captures(groups)
             .auto_prefilter(parts <= MOST_PARTS_WITH_LITERALS || is_list_of_words)
@@ -81,24 +107,9 @@ impl Automaton {
         let regex = builder.configure(config).build_from_hir(expression).ok()?;
         Some(Self {
             regex,
-            kept: Mutex::default(),
+            longest_word: properties.maximum_len().filter(|_| is_list_of_words),
+            kept: Kept::default(),
         })
-    }
-
-    /// The pattern `root` with these of its groups; none for one with a part that no automaton
-    /// reads as JavaScript does, and for one that takes more memory than it may.
-    pub(super) fn of(
-        root: &Node,
-        flags: Flags,
-        unicode: bool,
-        groups: WhichCaptures,
-    ) -> Option<Self> {
-        let mut parts = Parts {
-            unicode,
-            left: MOST_PARTS,
-        };
-        let expression = parts.of(root, flags, DEEPEST)?;
-        Self::compile(&expression, MOST_PARTS - parts.left, groups)
     }
 
     /// The first match in the part of a text that `input` says.
@@ -125,13 +136,16 @@ impl Automaton {
     }
 
     fn search<T>(&self, search: impl FnOnce(&mut Cache) -> T) -> T {
-        let kept = self.kept.lock().pop();
-        let mut cache = kept.map_or_else(|| self.regex.create_cache(), |(cache, _)| cache);
+        let kept = self.kept.take();
+        let mut cache = kept.unwrap_or_else(|| self.regex.create_cache());
         let found = search(&mut cache);
-        if let Some(room) = Room::take(cache.memory_usage()) {
-            self.kept.lock().push((cache, room));
-        }
+        let bytes = cache.memory_usage();
+        self.kept.put(cache, bytes);
         found
+    }
+
+    pub(super) fn longest_word(&self) -> Option<usize> {
+        self.longest_word
     }
 
     /// How much memory the compiled expression takes.
@@ -154,8 +168,19 @@ impl Automaton {
     /// How much memory it keeps for the next matches.
     #[cfg(test)]
     pub(super) fn kept(&self) -> usize {
-        self.kept.lock().iter().map(|(_, room)| room.0).sum()
+        self.kept.0.lock().iter().map(|(_, room)| room.0).sum()
     }
+}
+
+/// The pattern `root` as `regex-syntax` has it, and how many parts that has; none for a pattern
+/// with a part that no automaton reads as JavaScript does, and for one with too many.
+pub(super) fn expression_of(root: &Node, flags: Flags, unicode: bool) -> Option<(Hir, usize)> {
+    let mut parts = Parts {
+        unicode,
+        left: MOST_PARTS,
+    };
+    let expression = parts.of(root, flags, DEEPEST)?;
+    Some((expression, MOST_PARTS - parts.left))
 }
 
 /// Writes a pattern's parts as `regex-syntax` has them, until there are too many.
@@ -296,7 +321,7 @@ mod tests {
         assert!((1..64 * 1024).contains(&kept), "{kept}");
         // The next match uses what the first one kept.
         assert_eq!(groups(&early), found);
-        assert_eq!(early.kept.lock().len(), 1);
+        assert_eq!(early.kept.0.lock().len(), 1);
 
         // While the others keep all there is, one finds the same and keeps nothing.
         let others = Room::take(KEPT_LIMIT - KEPT.load(Ordering::Relaxed));

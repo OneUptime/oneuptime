@@ -1309,7 +1309,7 @@ impl Evaluator {
         let mut add = |name: Shared<String>, value: Shared<String>| {
             let pair = [name, value].map(JsValue::String);
             pairs.push(JsValue::array(pair.to_vec()));
-            self.host.memory.check()
+            self.host.check_budget(1)
         };
         match args.first() {
             Some(JsValue::String(text)) => {
