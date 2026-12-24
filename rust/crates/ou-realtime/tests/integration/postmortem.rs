@@ -1502,15 +1502,6 @@ fn a_document_s_limits_are_node_s() {
     );
 }
 
-/// The most memory this process had at any time, in kB.
-#[cfg(target_os = "linux")]
-fn most_memory() -> Result<u64, Box<dyn std::error::Error>> {
-    let status = std::fs::read_to_string("/proc/self/status")?;
-    let most = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
-    let most = most.and_then(|most| most.trim().strip_suffix(" kB"));
-    Ok(most.ok_or("no VmHWM")?.parse()?)
-}
-
 /// A page says how many entries its state vector has before it sends them. Room for this many
 /// takes more than 250 MB.
 #[cfg(target_os = "linux")]
@@ -1521,13 +1512,13 @@ async fn a_page_that_claims_far_more_than_it_sends_gets_all_of_the_document_and_
     let store = InMemoryPostmortemDocumentStore::default();
     let (project, incident) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
     let whole = store.open_document(&project, &incident, &[]).await;
-    let before = most_memory()?;
+    let before = ou_testkit::most_memory_kb()?;
     let handed = store
         .open_document(&project, &incident, &two_hundred_million_and_none)
         .await;
     assert!(whole.is_ok());
     assert_eq!(handed, whole);
-    let taken = most_memory()? - before;
+    let taken = ou_testkit::most_memory_kb()? - before;
     assert!(taken < 100_000, "{taken} kB");
     Ok(())
 }

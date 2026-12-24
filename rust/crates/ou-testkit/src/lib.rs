@@ -345,6 +345,17 @@ where
     })?
 }
 
+/// The most memory this process held at any time until now, in kB: for input of a few bytes that
+/// asks for far more than it is. It counts the other tests of the process too, so `cargo nextest`,
+/// which gives each test a process, tells it exactly.
+#[cfg(target_os = "linux")]
+pub fn most_memory_kb() -> std::io::Result<u64> {
+    let status = std::fs::read_to_string("/proc/self/status")?;
+    let most = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
+    most.and_then(|most| most.trim().strip_suffix(" kB")?.parse().ok())
+        .ok_or_else(|| std::io::Error::other("/proc/self/status has no VmHWM"))
+}
+
 /// A ClickHouse server's address and credentials, read from `OU_TEST_CLICKHOUSE_URL`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClickHouseServer {
