@@ -596,16 +596,13 @@ pub(crate) async fn collect_versions(state: &AdminState) -> Value {
             .and_then(|rows| rows.into_iter().next().map(|r| r.v));
         datastores.push(json!({ "name": "ClickHouse", "version": ch_ver }));
     }
-    if let Some(cache) = state.cache_backend() {
-        let valkey_ver = match cache.as_valkey() {
-            Some(valkey) => valkey
-                .info_section("server")
-                .await
-                .ok()
-                .as_deref()
-                .and_then(parse_valkey_server_version),
-            None => None,
-        };
+    if let Some(valkey) = state.cache_backend().and_then(|cache| cache.as_valkey()) {
+        let valkey_ver = valkey
+            .info_section("server")
+            .await
+            .ok()
+            .as_deref()
+            .and_then(parse_valkey_server_version);
         datastores.push(json!({ "name": "Valkey", "version": valkey_ver }));
     }
 

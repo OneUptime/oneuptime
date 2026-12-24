@@ -31,7 +31,7 @@ use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_ee::admin_health::{
     config_max_clients, failed_jobs_for_queue, postgres_cluster_health, postgres_stats,
     queue_stats, read_queue_counts, read_recent_queue_failures, read_valkey_info_snapshot,
-    support_queue_names, valkey_max_clients, valkey_stats,
+    support_queue_names, valkey_max_clients, valkey_stats, valkey_stats_payload,
 };
 use ou_ee::admin_health_clickhouse::{
     clickhouse_cluster_health, clickhouse_connected, project_names, telemetry_ingestion_by_project,
@@ -591,6 +591,7 @@ async fn valkey_answers_its_memory_clients_and_persistence() -> TestResult {
         from_config
     );
     assert_eq!(valkey_stats(None).await["connected"], false);
+    assert_eq!(valkey_stats(None).await["configured"], false);
     Ok(())
 }
 
@@ -610,7 +611,7 @@ async fn a_valkey_that_refuses_info_is_answered_as_not_connected() -> TestResult
     );
     assert_eq!(
         valkey_stats(Some(&refusing)).await,
-        valkey_stats(None).await
+        valkey_stats_payload(None)
     );
     Ok(())
 }
@@ -983,9 +984,10 @@ async fn the_valkey_console_runs_commands_on_a_connection_of_its_own() -> TestRe
         return Ok(());
     };
     let key = format!("ou-test-ee-console-{}", Uuid::new_v4());
+    // A server that runs without Valkey, the default, says so.
     assert_eq!(
         run_valkey_commands(None, "PING", true).await,
-        Err("Valkey is not connected on this instance.".to_string())
+        Err("This OneUptime runs without Valkey.".to_string())
     );
     assert_eq!(
         run_valkey_commands(Some(&valkey), "# a comment\n\n", true).await,
@@ -1275,6 +1277,7 @@ async fn the_health_routes_answer_what_their_pages_parse() -> TestResult {
     assert_eq!(overview["summary"]["postgres"]["connected"], false);
     assert_eq!(overview["summary"]["clickhouse"]["connected"], false);
     assert_eq!(overview["summary"]["redis"]["connected"], false);
+    assert_eq!(overview["summary"]["redis"]["configured"], false);
     assert_eq!(overview["summary"]["queues"]["unavailableQueues"], 13);
     let (_, queues) = send(&down, "GET", "/queues", &[admin], None).await?;
     assert!(queues["queues"]
@@ -1286,6 +1289,7 @@ async fn the_health_routes_answer_what_their_pages_parse() -> TestResult {
     assert_eq!(cluster["connected"], false);
     let (_, redis) = send(&down, "GET", "/redis", &[admin], None).await?;
     assert_eq!(redis["connected"], false);
+    assert_eq!(redis["configured"], false);
     let (_, answer) = send(
         &down,
         "POST",
@@ -1295,7 +1299,7 @@ async fn the_health_routes_answer_what_their_pages_parse() -> TestResult {
     )
     .await?;
     assert_eq!(answer["success"], false);
-    assert_eq!(answer["error"], "Valkey is not connected on this instance.");
+    assert_eq!(answer["error"], "This OneUptime runs without Valkey.");
 
     let targets = ConsoleTargets {
         pool: &pool,
