@@ -20,6 +20,7 @@ mod template_oauth_suite;
 mod template_runs;
 mod templates;
 mod typed_record_values;
+mod webhook_bodies;
 mod workflow_api_parity;
 mod workflow_api_suite;
 mod workflow_approvals;
