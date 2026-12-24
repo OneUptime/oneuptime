@@ -660,7 +660,7 @@ fn permitted<T>(result: Result<T, DbError>) -> Result<Option<T>, DomainError> {
 }
 
 /// A moment as the database service hands it: ISO text, or a date on the wire.
-fn date_of(value: Option<&Value>) -> Option<DateTime<Utc>> {
+pub(crate) fn date_of(value: Option<&Value>) -> Option<DateTime<Utc>> {
     let text = match value? {
         Value::String(text) => text.as_str(),
         Value::Object(wire) => wire.get("value")?.as_str()?,
@@ -672,12 +672,12 @@ fn date_of(value: Option<&Value>) -> Option<DateTime<Utc>> {
 }
 
 /// A row's id, or a reference's, lower-cased.
-fn id_of(value: Option<&Value>) -> Option<String> {
+pub(crate) fn id_of(value: Option<&Value>) -> Option<String> {
     relation_id::read(value?).map(|id| id.to_lowercase())
 }
 
 /// A row's text, when it has some.
-fn text_of(row: &Map<String, Value>, column: &str) -> Option<String> {
+pub(crate) fn text_of(row: &Map<String, Value>, column: &str) -> Option<String> {
     row.get(column)
         .and_then(Value::as_str)
         .map(ToString::to_string)
@@ -689,7 +689,7 @@ fn iso(at: DateTime<Utc>) -> String {
 }
 
 /// `QueryHelper.inBetween(start, end)`, or `greaterThanEqualTo(start)` with no end.
-fn window_query(start: DateTime<Utc>, end: Option<DateTime<Utc>>) -> Value {
+pub(crate) fn window_query(start: DateTime<Utc>, end: Option<DateTime<Utc>>) -> Value {
     match end {
         Some(end) => {
             json!({ "_type": "InBetween", "startValue": iso(start), "endValue": iso(end) })
@@ -699,7 +699,7 @@ fn window_query(start: DateTime<Utc>, end: Option<DateTime<Utc>>) -> Value {
 }
 
 /// `QueryHelper.any(ids)`.
-fn any_of(ids: &[String]) -> Value {
+pub(crate) fn any_of(ids: &[String]) -> Value {
     json!({ "_type": "Includes", "value": ids })
 }
 
