@@ -25,6 +25,8 @@ parking_lot.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# A port that takes IPv4 and IPv6 on every system (listen).
+socket2.workspace = true
 tokio.workspace = true
 tower = { workspace = true, optional = true }
 tracing.workspace = true

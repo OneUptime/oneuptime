@@ -9,7 +9,7 @@ use crate::governance::KubectlPosture;
 use crate::kubectl_policy::js_trim;
 use crate::server_api::RunnerCapabilitySet;
 use crate::step_dirs::{default_temp_dir, node_temp_dir};
-use ou_config::EnvSource;
+use ou_config::{EnvSource, EVERY_ADDRESS};
 use ou_http_kit::TrustRoots;
 use ou_runtime::own_telemetry::{
     describe_signals_exported_without_a_header, describe_unreadable_otlp_headers,
@@ -349,7 +349,7 @@ pub struct RunnerConfig {
     #[serde(default)]
     pub prometheus_port: Option<u16>,
     /// Host address bound by the dedicated Prometheus scrape server
-    /// (`OTEL_EXPORTER_PROMETHEUS_HOST`, default `"0.0.0.0"`).
+    /// (`OTEL_EXPORTER_PROMETHEUS_HOST`, default every address, IPv4 and IPv6).
     #[serde(default = "default_prometheus_host")]
     pub prometheus_host: String,
     /// Base OTLP resource attributes (`service.name`, `service.version`,
@@ -401,7 +401,7 @@ fn default_otlp_traces_sample_ratio() -> f64 {
 }
 
 fn default_prometheus_host() -> String {
-    "0.0.0.0".to_string()
+    EVERY_ADDRESS.to_string()
 }
 
 fn parse_trace_sample_ratio(env: &EnvSource, key: &str, warnings: &mut Vec<String>) -> f64 {

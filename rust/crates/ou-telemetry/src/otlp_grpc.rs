@@ -45,11 +45,11 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
 use ou_runtime::faults::essential;
+use ou_runtime::listen::listen;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::net::TcpListener;
 
 /// Default OTLP/gRPC listening port.
 pub const DEFAULT_OTLP_GRPC_PORT: u16 = 4317;
@@ -600,7 +600,7 @@ pub async fn spawn_otlp_grpc_server_with_streams(
     max_concurrent_streams: u32,
 ) -> std::io::Result<OtlpGrpcServerHandle> {
     let max_concurrent_streams = max_concurrent_streams.max(1);
-    let mut listener = TcpListener::bind(addr).await?;
+    let mut listener = listen(&addr.ip().to_string(), addr.port()).await?;
     let local_addr = listener.local_addr()?;
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
 
