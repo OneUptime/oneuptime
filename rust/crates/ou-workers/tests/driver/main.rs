@@ -8,4 +8,5 @@ mod places;
 mod queues;
 mod scheduling;
 mod shutdown;
+mod silent_database;
 mod support;

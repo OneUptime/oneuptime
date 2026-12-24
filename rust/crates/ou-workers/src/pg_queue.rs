@@ -21,6 +21,13 @@ pub(crate) const WAKEUPS_KEPT: usize = 256;
 /// How long the listener waits after an error before listening again.
 const LISTEN_AGAIN_AFTER: Duration = Duration::from_secs(1);
 
+/// How often PostgreSQL is asked whether it still answers over the listening connection. When
+/// its machine is gone without closing it, nothing else would ever say so (#17633).
+const LISTENER_ASKED_EVERY: Duration = Duration::from_secs(30);
+
+/// How long PostgreSQL has for that answer, and a new connection to listen.
+const LISTENER_ANSWER_WAIT: Duration = Duration::from_secs(10);
+
 fn queue_error(err: impl std::fmt::Display) -> WorkerError {
     WorkerError::Queue(err.to_string())
 }
@@ -481,32 +488,60 @@ pub(crate) async fn trim_finished(
 /// Listens for `ou_jobs_available` and hands each queue name heard to the
 /// receiver, until the receiver is dropped.
 pub(crate) async fn job_wakeups(queue: &PgJobQueue) -> Result<mpsc::Receiver<String>, WorkerError> {
-    let listener = queue.listen().await.map_err(queue_error)?;
+    let listener = listen(queue).await?;
     let (heard, wakeups) = mpsc::channel(WAKEUPS_KEPT);
-    tokio::spawn(hand_on_notifications(queue.clone(), listener, heard));
+    tokio::spawn(hand_on_notifications(
+        queue.clone(),
+        listener,
+        heard,
+        LISTENER_ASKED_EVERY,
+    ));
     Ok(wakeups)
+}
+
+async fn listen(queue: &PgJobQueue) -> Result<PgListener, WorkerError> {
+    tokio::time::timeout(LISTENER_ANSWER_WAIT, queue.listen())
+        .await
+        .map_err(|_| queue_error(sqlx::query_read_timeout()))?
+        .map_err(queue_error)
 }
 
 async fn hand_on_notifications(
     queue: PgJobQueue,
     mut listener: PgListener,
     heard: mpsc::Sender<String>,
+    asked_every: Duration,
 ) {
+    let mut asked = tokio::time::interval(asked_every);
+    asked.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let notification = tokio::select! {
             () = heard.closed() => return,
-            notification = listener.recv() => notification,
+            notification = listener.recv() => notification.map(Some),
+            _ = asked.tick() => still_answers(&mut listener).await.map(|()| None),
         };
         match notification {
-            Ok(notification) => drop(heard.try_send(notification.payload().to_string())),
+            Ok(Some(notification)) => {
+                drop(heard.try_send(notification.payload().to_string()));
+            }
+            Ok(None) => {}
             Err(err) => {
                 listen_again_later(&err).await;
                 // It logs in with the password it was made with, which may be an old one by now.
-                if let Ok(anew) = queue.listen().await {
+                if let Ok(anew) = listen(&queue).await {
                     listener = anew;
                 }
             }
         }
+    }
+}
+
+/// Whether PostgreSQL still answers over the listening connection.
+async fn still_answers(listener: &mut PgListener) -> Result<(), sqlx::Error> {
+    let asked = sqlx::query("SELECT 1").execute(&mut **listener);
+    match tokio::time::timeout(LISTENER_ANSWER_WAIT, asked).await {
+        Ok(answer) => answer.map(drop),
+        Err(_) => Err(sqlx::query_read_timeout()),
     }
 }
 
@@ -520,7 +555,7 @@ mod tests {
     use super::*;
     use crate::queue_backends::{PgQueueBackend, WorkerQueueBackend};
     use ou_jobs::EnqueueJob;
-    use ou_testkit::{TestPgDatabase, TestPgRole};
+    use ou_testkit::{SilentRelay, TestPgDatabase, TestPgRole};
     use serde_json::json;
     use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
@@ -557,6 +592,46 @@ mod tests {
         };
         let heard = tokio::time::timeout(Duration::from_secs(30), heard).await?;
         assert_eq!(heard, "Worker");
+        Ok(())
+    }
+
+    /// When PostgreSQL's machine is gone without closing the listening connection, nothing would
+    /// ever be heard on it again. It is asked over it, and once it does not answer the listener
+    /// opens another (#17633).
+    #[tokio::test]
+    async fn queued_jobs_are_heard_of_again_after_postgres_fell_silent(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+        let relay = SilentRelay::start(db.url()).await?;
+        let queue = PgJobQueue::new(db.connect().await?);
+        queue.ensure_schema().await?;
+        let behind_relay = PgJobQueue::new(PgPool::connect(relay.url()).await?);
+        let listener = listen(&behind_relay).await?;
+        let (heard, mut wakeups) = mpsc::channel(WAKEUPS_KEPT);
+        let asked_every = Duration::from_millis(200);
+        tokio::spawn(hand_on_notifications(
+            behind_relay,
+            listener,
+            heard,
+            asked_every,
+        ));
+        let job = EnqueueJob::new("Worker", json!({}));
+        queue.enqueue(&job).await?;
+        assert_eq!(wakeups.recv().await.as_deref(), Some("Worker"));
+
+        relay.fall_silent();
+        let heard = async {
+            loop {
+                // The first are queued before anybody listens again.
+                let queued = queue.enqueue(&job).await;
+                let next = tokio::time::timeout(Duration::from_millis(500), wakeups.recv());
+                if let (Ok(_), Ok(Some(heard))) = (queued, next.await) {
+                    return heard;
+                }
+            }
+        };
+        let within = 3 * LISTENER_ANSWER_WAIT;
+        assert_eq!(tokio::time::timeout(within, heard).await?, "Worker");
         Ok(())
     }
 
