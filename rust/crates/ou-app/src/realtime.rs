@@ -173,15 +173,16 @@ pub async fn router_with_session_lengths(
         Arc::new(postmortem_store(composition)),
         bus,
     );
-    // The connections it refuses and takes, where OneUptime Health reads them (#12776), and the
-    // sessions it holds, so that a page's long-polling request finds its session whichever server
-    // the load balancer hands it to.
+    // The connections it refuses and takes, where OneUptime Health reads them (#12776).
+    let counts = RealtimeConnectionCounts::new(composition.datastores.app_cache());
+    let counts = Arc::new(counts);
+    counts.register();
+    builder = builder.connection_counts(counts);
+    // The sessions it holds, so that a page's long-polling request finds its session whichever
+    // server the load balancer hands it to. Without a Valkey there is one server, and it knows its
+    // own sessions.
     if let Some(valkey) = &composition.datastores.cache {
-        let counts = Arc::new(RealtimeConnectionCounts::new(Arc::clone(valkey)));
-        counts.register();
-        builder = builder
-            .connection_counts(counts)
-            .session_cache(Arc::clone(valkey) as Arc<dyn CacheBackend>);
+        builder = builder.session_cache(Arc::clone(valkey) as Arc<dyn CacheBackend>);
     }
     let server = builder.start().await.map_err(unheard)?;
     Ok(server.router())

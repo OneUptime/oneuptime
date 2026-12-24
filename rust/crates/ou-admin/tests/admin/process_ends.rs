@@ -2,7 +2,8 @@
 //! line, redacted as a log line is (#14998, Node's
 //! `ProcessRegistry.recordFailedStart` and `recordCrash`, #12763): a boot
 //! that failed before it connected to Valkey through a connection of its
-//! own, a running one through its registry, which then writes no "stopped".
+//! own, or where there is none through PostgreSQL, and a running one through
+//! its registry, which then writes no "stopped".
 //! Health > Processes reads each as a run that failed to start or crashed,
 //! and why, under keys of the test's own.
 
@@ -13,13 +14,31 @@ use ou_admin::process_registry::{
     process_config, read_fleet, record_fatal_end_under, FatalEnd, ProcessIdentity, ProcessRegistry,
     ProcessRegistryKeys,
 };
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
+use ou_db_pg::copied_values::PgCopiedValues;
+use ou_db_pg::testing::fresh_pool;
 use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::PgPool;
 use url::Url;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// Keys of the test's own.
+fn keys_of_its_own() -> ProcessRegistryKeys {
+    let prefix = format!("ou-admin-test:{}", Uuid::new_v4());
+    ProcessRegistryKeys {
+        views: format!("{prefix}:process-registry:views"),
+        boots: format!("{prefix}:process-registry:boots"),
+    }
+}
+
+/// The PostgreSQL of a server that asks it for nothing here: it has a Valkey, or its registry.
+fn no_postgres() -> Result<PgPool, sqlx::Error> {
+    PgPoolOptions::new().connect_lazy("postgres://nobody@127.0.0.1:1/nothing")
+}
 
 /// The test's Valkey and keys of its own, or `None` to skip.
 async fn valkey(
@@ -30,12 +49,7 @@ async fn valkey(
         return Ok(None);
     }
     let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
-    let prefix = format!("ou-admin-test:{}", Uuid::new_v4());
-    let keys = ProcessRegistryKeys {
-        views: format!("{prefix}:process-registry:views"),
-        boots: format!("{prefix}:process-registry:boots"),
-    };
-    Ok(Some((valkey, keys, Url::parse(&url)?)))
+    Ok(Some((valkey, keys_of_its_own(), Url::parse(&url)?)))
 }
 
 /// The boots kept under `keys`, newest first, as JSON.
@@ -72,6 +86,7 @@ async fn a_boot_that_failed_says_why_through_a_connection_of_its_own() -> TestRe
     let identity = ProcessIdentity::new("app", "18.8.0", &env, started);
     record_fatal_end_under(
         &env,
+        &no_postgres()?,
         &keys,
         None,
         identity.clone(),
@@ -111,6 +126,52 @@ async fn a_boot_that_failed_says_why_through_a_connection_of_its_own() -> TestRe
     Ok(())
 }
 
+/// Without a Valkey, a boot that fails says so in PostgreSQL, one after the
+/// other: the server that starts at last knows why those before it did not
+/// (#17579).
+#[tokio::test]
+async fn boots_that_failed_without_valkey_are_known_to_the_server_that_starts_at_last() -> TestResult
+{
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let env = EnvSource::from_pairs([("VALKEY_HOST", ""), ("POD_NAME", "oneuptime")]);
+    let keys = keys_of_its_own();
+    for (minutes, error) in [(2, "The port 3002 is taken"), (1, "ClickHouse is away")] {
+        let started = Utc::now() - Duration::minutes(minutes);
+        record_fatal_end_under(
+            &env,
+            &pool,
+            &keys,
+            None,
+            ProcessIdentity::new("app", "18.8.0", &env, started),
+            FatalEnd::FailedToStart,
+            error,
+        )
+        .await;
+    }
+
+    let next = LocalCacheBackend::new(10);
+    next.take_back(PgCopiedValues::new(pool).read().await?);
+    let fleet = read_fleet(&next, &keys, None, Utc::now(), "docker-compose").await?;
+    let fleet = serde_json::to_value(fleet)?;
+    let ended: Vec<(&str, &str)> = fleet["ended"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|run| Some((run["end"].as_str()?, run["error"].as_str()?)))
+        .collect();
+    assert_eq!(
+        ended,
+        [
+            ("failed-to-start", "ClickHouse is away"),
+            ("failed-to-start", "The port 3002 is taken"),
+        ],
+        "{fleet}"
+    );
+    Ok(())
+}
+
 /// A running server that ends on an error records "crashed" through its
 /// registry, with the error's first line, and takes its view away; the stop
 /// that follows writes no "stopped", so the run is never read as a stop.
@@ -131,6 +192,7 @@ async fn a_server_that_ends_on_an_error_is_said_to_have_crashed_never_stopped() 
     registry.report(Utc::now()).await?;
     record_fatal_end_under(
         &env,
+        &no_postgres()?,
         &keys,
         Some(Arc::clone(&registry)),
         registry.identity().clone(),
