@@ -1,6 +1,7 @@
 //! Hooks for `GlobalConfig` (Node's `GlobalConfigService`), split into configuration rules
 //! (`mod.rs`), field & provider validation (`validation`), and `ModelHooks` (`hooks`).
 
+mod channel_providers;
 mod hooks;
 #[cfg(test)]
 mod tests;
@@ -11,6 +12,7 @@ use crate::deps::HookCache;
 use crate::user_totp_auth::{
     assert_reauthenticated, is_master_admin_two_factor_required, ReauthenticationPurpose,
 };
+use crate::webhook_addresses::WebhookAddresses;
 use ou_db_pg::{AccessChangeAnnouncer, AccessChangeRelay, DbError, HookContext, InteractionProps};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -385,6 +387,7 @@ pub struct GlobalConfigHooks {
     access_changes: AccessChangeRelay,
     change_log: Option<PgPool>,
     app_version: Option<String>,
+    webhook_addresses: WebhookAddresses,
 }
 
 impl std::fmt::Debug for GlobalConfigHooks {
@@ -426,7 +429,15 @@ impl GlobalConfigHooks {
             access_changes,
             change_log: None,
             app_version: None,
+            webhook_addresses: WebhookAddresses::default(),
         }
+    }
+
+    /// The same, looking up the addresses of the server's SMS and call providers with
+    /// `webhook_addresses`.
+    pub fn with_webhook_addresses(mut self, webhook_addresses: WebhookAddresses) -> Self {
+        self.webhook_addresses = webhook_addresses;
+        self
     }
 
     /// The same, writing what a master admin changes to OneUptime Health's
