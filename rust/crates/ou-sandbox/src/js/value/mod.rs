@@ -37,6 +37,25 @@ pub fn is_symbol_property_key(key: &str) -> bool {
     key.starts_with(SYMBOL_KEY_PREFIX)
 }
 
+/// The key of a private name of a class (`#count`). It passes for a symbol's, so it is left out
+/// wherever those are, and holds the class's number: two classes may both have a `#count`.
+pub fn private_key(name: &str, class: u64) -> String {
+    format!("{SYMBOL_KEY_PREFIX}{name}\u{0000}{class}")
+}
+
+/// The private name (`#count`) that `key` is the key of.
+pub fn private_name(key: &str) -> Option<&str> {
+    let (name, _) = key
+        .strip_prefix(SYMBOL_KEY_PREFIX)?
+        .split_once('\u{0000}')?;
+    Some(name)
+}
+
+/// A key as the script wrote it, private or not.
+pub fn written_key(key: &str) -> &str {
+    private_name(key).unwrap_or(key)
+}
+
 /// Unique ECMAScript `Symbol` value.
 #[derive(Debug, Clone)]
 pub struct JsSymbol {
@@ -379,30 +398,29 @@ impl Drop for ProxyData {
     }
 }
 
-/// Configured `Intl.DateTimeFormat` or `Intl.NumberFormat` instance.
-#[derive(Debug, Clone)]
-pub enum IntlFormatter {
-    /// `new Intl.DateTimeFormat(locale, options)`
-    DateTimeFormat {
-        locale: String,
-        time_zone: Option<String>,
-        date_style: Option<String>,
-        time_style: Option<String>,
-        options: BTreeMap<String, String>,
-        /// What the formatter and its texts take.
-        charged: Charged,
-    },
-    /// `new Intl.NumberFormat(locale, options)`
-    NumberFormat {
-        locale: String,
-        style: String,
-        currency: Option<String>,
-        minimum_fraction_digits: Option<usize>,
-        maximum_fraction_digits: Option<usize>,
-        use_grouping: bool,
-        /// What the formatter and its texts take.
-        charged: Charged,
-    },
+/// What a formatter of `Intl` is counted with against a run's memory. What a language writes is
+/// shared by all of them.
+const FORMATTER_BYTES: usize = 8 * 1024;
+
+/// What `new Intl.DateTimeFormat(…)` and its like give.
+#[derive(Debug)]
+pub struct IntlObject {
+    /// The name of its constructor: "DateTimeFormat".
+    pub service: &'static str,
+    /// What does its work.
+    pub formatter: ou_intl::Formatter,
+    _charged: Charged,
+}
+
+impl IntlObject {
+    /// The object that `service` made, counted against this thread's run.
+    pub fn new(service: &'static str, formatter: ou_intl::Formatter) -> Self {
+        Self {
+            service,
+            formatter,
+            _charged: Charged::new(FORMATTER_BYTES),
+        }
+    }
 }
 
 /// Bytes a Uint8Array's byte costs as an entry of the JSON object written
@@ -1037,6 +1055,10 @@ impl JsClass {
 pub struct JsFunction {
     /// Optional function name (`fn.name`).
     pub name: Option<String>,
+    /// The function itself, for an expression that has a name: its own code knows it by that.
+    pub me: Option<Weak<JsFunction>>,
+    /// The first function that `bind` made this one of, which lives as long as this one.
+    pub bound_from: Option<Arc<JsFunction>>,
     /// Its parameters and its body, shared by every copy of the function.
     pub code: Arc<FunctionCode>,
     /// Captured lexical closure environment.
@@ -1086,6 +1108,8 @@ impl JsFunction {
     ) -> Self {
         Self {
             name: Some(name.to_string()),
+            me: None,
+            bound_from: None,
             code,
             closure,
             is_arrow: false,

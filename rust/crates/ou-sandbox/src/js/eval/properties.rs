@@ -37,6 +37,9 @@ impl Evaluator {
     ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
         Box::pin(async move {
             self.check_depth(depth)?;
+            if private_name(prop).is_some() {
+                return self.read_private(obj, prop, depth).await;
+            }
             let prop = method_of_symbol(obj, prop).unwrap_or(prop);
             match obj {
                 JsValue::Null | JsValue::Undefined => Err(SandboxError::RuntimeError(format!(
@@ -331,6 +334,11 @@ impl Evaluator {
         depth: usize,
     ) -> Pin<Box<dyn Future<Output = Result<(), SandboxError>> + Send + 'a>> {
         Box::pin(async move {
+            if private_name(prop).is_some() {
+                return self
+                    .write_private(obj, prop, value, nest_depth, depth)
+                    .await;
+            }
             match obj {
                 JsValue::Null | JsValue::Undefined => Err(cannot_set(obj, &JsValue::string(prop))),
                 JsValue::Native(NativeHandle::Proxy(p)) => {
@@ -765,6 +773,7 @@ pub(super) fn has_builtin_method(target: &JsValue, method: &str) -> bool {
                 | "localeCompare"
                 | "normalize"
                 | "toString"
+                | "toLocaleString"
                 | "valueOf"
                 | "charAt"
                 | "charCodeAt"
@@ -814,6 +823,7 @@ pub(super) fn has_builtin_method(target: &JsValue, method: &str) -> bool {
                 | "toSorted"
                 | "at"
                 | "toString"
+                | "toLocaleString"
                 | "join"
                 | "includes"
                 | "indexOf"
@@ -841,9 +851,10 @@ pub(super) fn has_builtin_method(target: &JsValue, method: &str) -> bool {
             method,
             "toString" | "toFixed" | "toExponential" | "toPrecision" | "toLocaleString" | "valueOf"
         ),
-        JsValue::BigInt(_) | JsValue::Symbol(_) | JsValue::Bool(_) => {
-            matches!(method, "toString" | "valueOf")
+        JsValue::BigInt(_) | JsValue::Bool(_) => {
+            matches!(method, "toString" | "toLocaleString" | "valueOf")
         }
+        JsValue::Symbol(_) => matches!(method, "toString" | "valueOf"),
         _ => false,
     }
 }
@@ -1287,7 +1298,7 @@ pub(super) fn cannot_set(target: &JsValue, key: &JsValue) -> SandboxError {
     SandboxError::RuntimeError(format!(
         "TypeError: Cannot set properties of {} (setting '{}')",
         target.to_js_string(),
-        key.to_js_string()
+        written_key(&key.to_js_string())
     ))
 }
 

@@ -19,7 +19,7 @@
 //! node of a cluster, a developer's laptop - works out the same times.
 
 use chrono::{
-    FixedOffset, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, Offset, TimeZone, Utc,
+    DateTime, FixedOffset, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, Offset, TimeZone, Utc,
 };
 use jiff::tz::AmbiguousOffset;
 use jiff::Timestamp;
@@ -84,7 +84,20 @@ impl Tz {
             tz: self,
             offset: fixed_offset(info.offset()),
             abbreviation: Abbreviation::new(info.abbreviation()),
+            is_daylight: info.dst().is_dst(),
         }
+    }
+
+    /// The last change of the zone's clocks before `at`, if there was one.
+    pub fn change_before(self, at: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let change = self.rules().preceding(timestamp(at.timestamp())).next()?;
+        DateTime::from_timestamp(change.timestamp().as_second(), 0)
+    }
+
+    /// The next change of the zone's clocks after `at`, if there is one.
+    pub fn change_after(self, at: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let change = self.rules().following(timestamp(at.timestamp())).next()?;
+        DateTime::from_timestamp(change.timestamp().as_second(), 0)
     }
 }
 
@@ -146,6 +159,7 @@ pub struct TzOffset {
     tz: Tz,
     offset: FixedOffset,
     abbreviation: Abbreviation,
+    is_daylight: bool,
 }
 
 impl TzOffset {
@@ -158,6 +172,12 @@ impl TzOffset {
     /// writes.
     pub fn abbreviation(&self) -> &str {
         self.abbreviation.as_str()
+    }
+
+    /// Whether the database marks the time as an exception to the zone's standard time. That is
+    /// summer time nearly everywhere; by Irish law it is the winter.
+    pub fn is_daylight(&self) -> bool {
+        self.is_daylight
     }
 }
 
@@ -414,6 +434,7 @@ mod tests {
                 tz: Tz::UTC,
                 offset: FixedOffset::east_opt(seconds).ok_or("no such offset")?,
                 abbreviation: Abbreviation::new(""),
+                is_daylight: false,
             };
             Ok(offset.to_string())
         };
