@@ -6,8 +6,9 @@
 //! cluster's and a resource's ([`build`], Node's `AiActivityInsightsBuilder`), and those of a
 //! project's incidents and alerts ([`build_for_project`], `IncidentAlertAiInsightsBuilder`).
 //! No model is asked. A [`PageReader`] reads the records a page is built from, as the person who
-//! opened it may see them.
+//! opened it may see them. It also reads all that was done, one by one ([`ActivityLog`]).
 
+mod activity_log;
 mod answer;
 mod conclusions;
 mod insights;
@@ -29,6 +30,7 @@ use crate::auto_remediation::suggestion::{SuggestionStatus, VerificationStatus};
 use crate::daily_limits::day_start;
 use crate::investigation_card::SubjectKind;
 
+pub use activity_log::{ActivityLog, LogKind};
 pub use answer::{
     ActivityInsights, FailedCommand, PreventiveInsight, ProjectInsights, SubjectLink,
 };
