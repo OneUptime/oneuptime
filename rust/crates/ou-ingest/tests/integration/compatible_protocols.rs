@@ -359,6 +359,104 @@ async fn splunk_hec_events_raw_health_errors_and_shed() -> TestResult {
     Ok(())
 }
 
+/// Docker's splunk logging driver asks with `OPTIONS` whether the collector is there before it
+/// starts its container, and starts it only on a `200` (#18640). Its lines are events one after
+/// another, gzipped when `splunk-gzip` is set.
+#[tokio::test]
+async fn a_container_with_dockers_splunk_logging_driver_starts_and_its_lines_are_stored(
+) -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "splunk-key"));
+    let app = compatible::router(state).layer(axum::middleware::from_fn(|req, next| {
+        ou_security::CorsConfig::default().handle(req, next)
+    }));
+
+    let asked = Request::builder()
+        .method(Method::OPTIONS)
+        .uri("/services/collector/event/1.0")
+        .body(Body::empty())?;
+    assert_eq!(send(&app, asked).await?.0, StatusCode::OK);
+
+    let lines = concat!(
+        r#"{"event":{"line":"GET /healthz 200","source":"stdout","tag":"0e94a4d6d5f5"},"time":"1700000000.123456","host":"docker-host-01"}"#,
+        r#"{"event":{"line":"connection refused","source":"stderr","tag":"0e94a4d6d5f5"},"time":"1700000001.500000","host":"docker-host-01"}"#
+    );
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+    gzip.write_all(lines.as_bytes())?;
+    let batches = [
+        (None, lines.as_bytes().to_vec()),
+        (Some("gzip"), gzip.finish()?),
+    ];
+    for (encoding, body) in batches {
+        let mut batch = Request::builder()
+            .method(Method::POST)
+            .uri("/services/collector/event/1.0")
+            .header("authorization", "Splunk splunk-key");
+        if let Some(encoding) = encoding {
+            batch = batch.header("content-encoding", encoding);
+        }
+        let (status, _, _) = send(&app, batch.body(Body::from(body))?).await?;
+        assert_eq!(status, StatusCode::OK, "{encoding:?}");
+    }
+    let rows = buffer.rows_for_table("LogItemV3");
+    let stored: Vec<&str> = rows.iter().filter_map(|row| row["body"].as_str()).collect();
+    assert_eq!(
+        stored,
+        [
+            "GET /healthz 200",
+            "connection refused",
+            "GET /healthz 200",
+            "connection refused"
+        ]
+    );
+    Ok(())
+}
+
+/// What senders ask before they send: Vector for the health of Splunk's collector and for Loki's
+/// readiness, the Datadog Agent whether its key is valid, which it puts in the query there.
+#[tokio::test]
+async fn what_senders_ask_before_they_send_is_answered() -> TestResult {
+    const KEY: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const AGENTS_KEY: &str = "0a1b2c3d4e5f4a6b8c7d9e0f1a2b3c4d";
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", KEY));
+    let app = compatible::router(state);
+
+    for (uri, status, says) in [
+        (
+            "/services/collector/health/1.0".to_string(),
+            StatusCode::OK,
+            "HEC is healthy",
+        ),
+        ("/telemetry/ready".to_string(), StatusCode::OK, "ready\n"),
+        (
+            format!("/telemetry/datadog/api/v1/validate?api_key={AGENTS_KEY}"),
+            StatusCode::OK,
+            r#"{"valid":true}"#,
+        ),
+        (
+            format!("/datadog/api/v1/validate?api_key={}", "f".repeat(32)),
+            StatusCode::UNAUTHORIZED,
+            "Invalid ingestion token",
+        ),
+    ] {
+        let asked = Request::builder().uri(&uri).body(Body::empty())?;
+        let (found, _, body) = send(&app, asked).await?;
+        let body = String::from_utf8(body)?;
+        assert_eq!(found, status, "{uri}: {body}");
+        assert!(body.contains(says), "{uri}: {body}");
+    }
+
+    let raw = Request::builder()
+        .method(Method::POST)
+        .uri("/services/collector/raw/1.0")
+        .header("authorization", format!("Splunk {KEY}"))
+        .body(Body::from("one line"))?;
+    assert_eq!(send(&app, raw).await?.0, StatusCode::OK);
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn datadog_all_14_endpoints_and_root_dd_api_key_guard() -> TestResult {
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
