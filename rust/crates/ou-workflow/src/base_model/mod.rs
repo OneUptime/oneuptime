@@ -20,9 +20,12 @@
 //! reads `"id"` as the `"_id"` column, a step reads and writes the run's
 //! project only, a select returns the fields it names (each but those set
 //! to `false`) and `_id`, and Limit `0` means no limit. A model holds only
-//! the table's columns, as Node's `toJSON` writes it, and keeps the values
-//! the store holds: Node writes an ID or a date as a typed value
-//! (`{"_type": "ObjectID", "value": ...}`). The store decides which record
+//! the table's columns, as Node's `toJSON` writes it: an ID, a date, a name
+//! and the other values Node has a type for with that type
+//! (`{"_type": "DateTime", "value": "2026-12-23T13:52:44.018Z"}`), so that
+//! `{{...model.createdAt.value}}` and a script's `model.createdAt.value`
+//! read what they read there, in milliseconds and UTC. A query and a record
+//! to write take such a value as what it holds. The store decides which record
 //! comes first, and so which one a One step acts on and what Skip skips:
 //! Node's database reads the newest first. A log that names keys names them
 //! in `serde_json`'s order, sorted, not in the order they were written.
@@ -41,6 +44,8 @@ mod tests;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
+use ou_base_api::wire_response::encode_row_for_wire;
+use ou_db_pg::unwrap_typed_wire_scalar;
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -74,6 +79,9 @@ const NULL_DOCUMENT: &str = "Cannot read properties of null (reading '_id')";
 
 /// The return value of On Create or Update that says which it was.
 const WHAT_HAPPENED_ID: &str = "what-happened";
+
+/// The return value of a trigger that holds the columns an update wrote.
+const UPDATED_FIELDS_ID: &str = "updatedFields";
 
 /// How many characters of a value a message quotes (`QUOTED_VALUE_MAX_LENGTH`).
 const QUOTED_VALUE_MAX_LENGTH: usize = 40;
@@ -232,34 +240,47 @@ impl Table {
     }
 
     /// The record as Node's `toJSON` writes a model: its columns only, and
-    /// each of a list of related records as a model of its own. With a
-    /// select, the fields it names and `_id`, as the database returns them.
+    /// each of a list of related records as a model of its own, each value
+    /// Node has a type for with that type. With a select, the fields it
+    /// names and `_id`, as the database returns them.
     fn model(self, record: Value, select: Option<&Map<String, Value>>) -> Value {
-        Value::Object(
-            entries_of(record)
-                .into_iter()
-                .filter(|(key, _)| self.is_column(key))
-                .filter(|(key, _)| {
-                    select.is_none_or(|select| {
-                        key == "_id" || select.get(key).is_some_and(is_selected)
-                    })
-                })
-                .map(|(key, value)| {
-                    let nested_select = select.and_then(|s| s.get(&key)).and_then(Value::as_object);
-                    let value = match (self.relation(&key), value) {
-                        (Some((related, true)), Value::Array(items)) if !items.is_empty() => items
-                            .into_iter()
-                            .map(|item| related.model(item, nested_select))
-                            .collect(),
-                        (Some((related, false)), Value::Object(obj)) if nested_select.is_some() => {
-                            related.model(Value::Object(obj), nested_select)
-                        }
-                        (_, value) => value,
-                    };
-                    (key, value)
-                })
-                .collect(),
-        )
+        Value::Object(encode_row_for_wire(
+            self.descriptor,
+            self.selected(record, select),
+        ))
+    }
+
+    /// The fields of [`Table::model`], with the values the store holds.
+    fn selected(self, record: Value, select: Option<&Map<String, Value>>) -> Map<String, Value> {
+        entries_of(record)
+            .into_iter()
+            .filter(|(key, _)| self.is_column(key))
+            .filter(|(key, _)| {
+                select.is_none_or(|select| key == "_id" || select.get(key).is_some_and(is_selected))
+            })
+            .map(|(key, value)| {
+                let nested_select = select.and_then(|s| s.get(&key)).and_then(Value::as_object);
+                let value = match (self.relation(&key), value) {
+                    (Some((related, true)), Value::Array(items)) if !items.is_empty() => items
+                        .into_iter()
+                        .map(|item| Value::Object(related.selected(item, nested_select)))
+                        .collect(),
+                    (Some((related, false)), Value::Object(obj)) if nested_select.is_some() => {
+                        Value::Object(related.selected(Value::Object(obj), nested_select))
+                    }
+                    (_, value) => value,
+                };
+                (key, value)
+            })
+            .collect()
+    }
+}
+
+/// A record of the table `table_name` as a step hands it on ([`Table::model`]).
+pub(crate) fn model_of(table_name: &str, record: Value) -> Value {
+    match Table::find(table_name) {
+        Some(table) => table.model(record, None),
+        None => record,
     }
 }
 
@@ -418,6 +439,30 @@ fn keys_of(document: Value) -> Result<Map<String, Value>, StepError> {
     }
 }
 
+/// `fields` with the values an earlier step's model holds with their type
+/// (`{"_type": "ObjectID", "value": ...}`) as what they hold, in related
+/// records too (`JSONFunctions.deserialize`).
+fn plain_values(fields: Map<String, Value>, table: Table) -> Map<String, Value> {
+    let plain = |value: Value| unwrap_typed_wire_scalar(&value).unwrap_or(value);
+    fields
+        .into_iter()
+        .map(|(key, value)| {
+            let related = table.relation(&key).map(|(related, _)| related);
+            let read = |value: Value| match (plain(value), related) {
+                (Value::Object(fields), Some(related)) if !fields.contains_key("_type") => {
+                    Value::Object(plain_values(fields, related))
+                }
+                (value, _) => value,
+            };
+            let value = match value {
+                Value::Array(items) if related.is_some() => items.into_iter().map(read).collect(),
+                value => read(value),
+            };
+            (key, value)
+        })
+        .collect()
+}
+
 /// `normalizeModelKeys`: `"id"` is the `"_id"` column, unless `"_id"` is
 /// given too, and so it is inside a related record.
 fn normalize_keys(fields: Map<String, Value>, table: Table) -> Map<String, Value> {
@@ -459,7 +504,7 @@ fn read_query(
         "Query is undefined.".to_string(),
         "Query is should be of type object.".to_string(),
     )?;
-    let normalized = normalize_keys(keys_of(query)?, table);
+    let normalized = normalize_keys(plain_values(keys_of(query)?, table), table);
     assert_ids_are_resolved(&normalized, table)?;
     Ok(table.in_project(normalized, project_id))
 }
@@ -481,6 +526,7 @@ fn read_record(
     args: &Map<String, Value>,
     key: &str,
     name: &str,
+    table: Table,
 ) -> Result<Map<String, Value>, StepError> {
     let record = read_document(
         args.get(key),
@@ -488,7 +534,7 @@ fn read_record(
         "JSON is undefined.".to_string(),
         "JSON is should be of type object.".to_string(),
     )?;
-    keys_of(record)
+    Ok(plain_values(keys_of(record)?, table))
 }
 
 /// JavaScript's `parseInt(text)`: leading space, a sign, `0x` for hex, then
@@ -864,6 +910,10 @@ async fn run_trigger(
             let misc = data.get("miscData").cloned().unwrap_or(Value::Null);
             values.insert("model".to_string(), table.model(Value::Object(data), None));
             values.extend(entries_of(misc));
+            // What an update wrote (`JSONFunctions.serialize(changedColumns)`).
+            if let Some(Value::Object(updated)) = values.get_mut(UPDATED_FIELDS_ID) {
+                *updated = encode_row_for_wire(table.descriptor, std::mem::take(updated));
+            }
         }
     }
     values.extend(

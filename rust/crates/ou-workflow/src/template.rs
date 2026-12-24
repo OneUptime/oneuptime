@@ -3,10 +3,16 @@
 //! - Dot paths, dotted-key fallback, `[0]` and `[last]` array indexing
 //! - Nested `{{#each path}}...{{/each}}` with hard **100-block** cap + `{{@index}}`/`{{this}}`
 //! - Context-aware `JSONValueSlots` distinguishing inside-JSON-string vs bare JSON value slots
+//! - An ID, a date or another value of a record with its type (`{"_type": "DateTime", "value": ...}`)
+//!   is written into text as its `value`, so that `{{...model.createdAt}}` gives what
+//!   `{{...model.createdAt.value}}` gives. Node writes the object's JSON there, which no text was
+//!   ever meant to hold. Where JSON expects a value it is the object, as on Node, which a script
+//!   reads as `args.createdAt.value`
 //! - `EmptyValueOptions` for null / out-of-bounds traversals
 //! - NEVER rescans substituted output (second-order template injection prevention)
 //! - Just-In-Time OAuth 2.0 variable refresh before step execution
 
+use crate::api::step_samples::unwrap_value;
 use crate::js;
 use crate::types::{WorkflowError, WorkflowVariable, WorkflowVariableType};
 use async_trait::async_trait;
@@ -147,7 +153,9 @@ impl TemplateEngine {
     ///
     /// - Text that is a single placeholder (white space around it aside)
     ///   that names a value is that value: a number, true or false or null
-    ///   as it is, an object or a list as indented JSON text.
+    ///   as it is, an object or a list as indented JSON text, and in an
+    ///   argument that is not JSON a date or an ID with its type as what it
+    ///   holds.
     /// - Other text is rendered as text, or as a JSON document with
     ///   `is_json`, where each value is written for where it stands in it.
     /// - An object or a list is rendered as the JSON document
@@ -237,12 +245,16 @@ impl TemplateEngine {
                     empty_values.as_deref_mut(),
                 )
             });
-        match whole {
-            Some(found) if found.value().is_array() || found.value().is_object() => {
-                Value::String(json_stringify_pretty(found.value()))
-            }
-            Some(found) => found.into_owned(),
-            None => Value::String(render_template(storage, template, is_json, empty_values)),
+        let Some(found) = whole else {
+            return Value::String(render_template(storage, template, is_json, empty_values));
+        };
+        let value = match is_json {
+            true => found.value(),
+            false => unwrap_value(found.value()),
+        };
+        match value {
+            Value::Array(_) | Value::Object(_) => Value::String(json_stringify_pretty(value)),
+            plain => plain.clone(),
         }
     }
 
@@ -657,9 +669,11 @@ pub fn serialize_value_for_json_string(value: &str) -> String {
 
 /// `writeValueAsText`, and `writeValueAsTextOrNothing` with
 /// `empty_as_blank`: a value as plain text, as JavaScript writes it into a
-/// template (`${value}`), an object or a list as indented JSON, and null as
-/// nothing with `empty_as_blank`.
+/// template (`${value}`), a value with its type as what it holds, another
+/// object or a list as indented JSON, and null as nothing with
+/// `empty_as_blank`.
 fn write_value_as_text(value: &Value, empty_as_blank: bool) -> String {
+    let value = unwrap_value(value);
     match value {
         Value::Null if empty_as_blank => String::new(),
         Value::Array(_) | Value::Object(_) => json_stringify_pretty(value),
