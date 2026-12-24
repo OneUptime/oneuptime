@@ -13,9 +13,12 @@ use crate::openstack::inventory::{
 };
 use crate::openstack::types::{
     is_openstack_rbd_protocol, parse_openstack_rbd_location, parse_openstack_utc_ms,
-    to_openstack_resources_query, OpenStackServiceType,
+    to_openstack_resources_query, OpenStackGauge, OpenStackMetric, OpenStackResourceMetrics,
+    OpenStackScopeMetrics, OpenStackServiceType,
 };
-use serde_json::{json, Value};
+use serde::{Serialize, Serializer};
+use serde_json::json;
+use serde_json::value::to_raw_value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -334,18 +337,44 @@ struct MetricBeingBuilt {
     data_points: Vec<DataPoint>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct DataPoint {
-    attributes: Vec<(String, String)>,
+    #[serde(serialize_with = "as_attributes")]
+    attributes: Vec<(&'static str, String)>,
     time_unix_nano: String,
-    value: f64,
+    as_double: f64,
+}
+
+/// A list of `{ "key", "value": { "stringValue" } }`.
+fn as_attributes<S: Serializer>(
+    attributes: &[(&'static str, String)],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Attribute<'a> {
+        key: &'a str,
+        value: AttributeValue<'a>,
+    }
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct AttributeValue<'a> {
+        string_value: &'a str,
+    }
+    serializer.collect_seq(attributes.iter().map(|(key, value)| Attribute {
+        key,
+        value: AttributeValue {
+            string_value: value,
+        },
+    }))
 }
 
 fn compare_datapoints_as_exporter(a: &DataPoint, b: &DataPoint) -> std::cmp::Ordering {
     let mut ia = 0usize;
     let mut ib = 0usize;
     while ia < a.attributes.len() || ib < b.attributes.len() {
-        let ka = a.attributes.get(ia).map(|(k, _)| k.as_str());
-        let kb = b.attributes.get(ib).map(|(k, _)| k.as_str());
+        let ka = a.attributes.get(ia).map(|(k, _)| *k);
+        let kb = b.attributes.get(ib).map(|(k, _)| *k);
         let both = ka == kb;
         let from_a = both || kb.is_none() || ka.is_some_and(|a_k| kb.is_some_and(|b_k| a_k < b_k));
         let from_b = both || ka.is_none() || kb.is_some_and(|b_k| ka.is_some_and(|a_k| b_k < a_k));
@@ -498,64 +527,43 @@ impl<'a, 'b> SeriesWriter<'a, 'b> {
             next
         };
 
-        let mut attrs: Vec<(String, String)> = labels
+        let mut attrs: Vec<(&'static str, String)> = labels
             .0
             .iter()
             .filter(|(_, v)| !v.is_empty())
-            .map(|(k, v)| ((*k).to_string(), to_bound(v)))
+            .map(|(k, v)| (*k, to_bound(v)))
             .collect();
-        attrs.push((
-            "openstack.region.name".to_string(),
-            self.region_name.clone(),
-        ));
-        attrs.push((
-            "openstack_service".to_string(),
-            self.service.as_str().to_string(),
-        ));
-        attrs.sort_by(|a, b| a.0.cmp(&b.0));
+        attrs.push(("openstack.region.name", self.region_name.clone()));
+        attrs.push(("openstack_service", self.service.as_str().to_string()));
+        attrs.sort_by_key(|(key, _)| *key);
 
         self.metrics[idx].data_points.push(DataPoint {
             attributes: attrs,
             time_unix_nano: self.time_unix_nano.clone(),
-            value: val,
+            as_double: val,
         });
         true
     }
 
-    fn into_metrics(self) -> Vec<Value> {
-        let mut out = Vec::with_capacity(self.metrics.len());
-        for mut metric in self.metrics {
+    fn into_metrics(self) -> Vec<OpenStackMetric> {
+        let finished = |mut metric: MetricBeingBuilt| {
             metric.data_points.sort_by(compare_datapoints_as_exporter);
-            let dps: Vec<Value> = metric
-                .data_points
-                .into_iter()
-                .map(|dp| {
-                    let attrs: Vec<Value> = dp
-                        .attributes
-                        .into_iter()
-                        .map(|(k, v)| json!({ "key": k, "value": { "stringValue": v } }))
-                        .collect();
-                    json!({
-                        "attributes": attrs,
-                        "timeUnixNano": dp.time_unix_nano,
-                        "asDouble": dp.value,
-                    })
-                })
-                .collect();
-            let mut obj = serde_json::Map::new();
-            obj.insert("name".to_string(), Value::String(metric.name));
-            obj.insert("description".to_string(), Value::String(metric.description));
-            if let Some(unit) = metric.unit {
-                obj.insert("unit".to_string(), Value::String(unit));
+            let points = metric.data_points.into_iter();
+            OpenStackMetric {
+                name: metric.name,
+                description: metric.description,
+                unit: metric.unit,
+                gauge: OpenStackGauge {
+                    data_points: points
+                        .filter_map(|point| to_raw_value(&point).ok())
+                        .collect(),
+                },
+                metadata: json!([
+                    { "key": "prometheus.type", "value": { "stringValue": "gauge" } }
+                ]),
             }
-            obj.insert("gauge".to_string(), json!({ "dataPoints": dps }));
-            obj.insert(
-                "metadata".to_string(),
-                json!([{ "key": "prometheus.type", "value": { "stringValue": "gauge" } }]),
-            );
-            out.push(Value::Object(obj));
-        }
-        out
+        };
+        self.metrics.into_iter().map(finished).collect()
     }
 }
 
@@ -1127,7 +1135,7 @@ fn write_inventory(w: &mut SeriesWriter<'_, '_>, inv: &OpenStackServiceInventory
 
 #[derive(Debug, Clone)]
 pub struct OpenStackOtlpBuildResult {
-    pub resource_metrics: Vec<Value>,
+    pub resource_metrics: Vec<OpenStackResourceMetrics>,
     pub resource_count: usize,
     pub datapoint_count: usize,
 }
@@ -1179,14 +1187,13 @@ pub fn build_openstack_otlp_metrics(
         );
 
         let dp_added = writer.datapoint_count + 3;
-        let metrics = writer.into_metrics();
-        resource_metrics.push(json!({
-            "resource": { "attributes": [] },
-            "scopeMetrics": [{
-                "scope": { "name": SCOPE_NAME, "version": scope_version },
-                "metrics": metrics,
-            }]
-        }));
+        resource_metrics.push(OpenStackResourceMetrics {
+            resource: json!({ "attributes": [] }),
+            scope_metrics: [OpenStackScopeMetrics {
+                scope: json!({ "name": SCOPE_NAME, "version": scope_version }),
+                metrics: writer.into_metrics(),
+            }],
+        });
         datapoint_count += dp_added;
     }
 
@@ -1196,55 +1203,6 @@ pub fn build_openstack_otlp_metrics(
         resource_count,
         datapoint_count,
     }
-}
-
-/// Retains only availability anchor series (`up`, `scrape_*`, `openstack_*_up`)
-/// (`OpenStackOtlpBuilder.toAvailabilityOnly`).
-pub fn to_availability_only(resource_metrics: &[Value]) -> Vec<Value> {
-    let is_availability = |name: &str| {
-        name == "up"
-            || name == "scrape_samples_scraped"
-            || name == "scrape_duration_seconds"
-            || (name.starts_with("openstack_") && name.ends_with("_up"))
-    };
-
-    resource_metrics
-        .iter()
-        .map(|res| {
-            let scopes = res
-                .get("scopeMetrics")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .map(|sm| {
-                            let filtered: Vec<Value> = sm
-                                .get("metrics")
-                                .and_then(Value::as_array)
-                                .map(|ms| {
-                                    ms.iter()
-                                        .filter(|m| {
-                                            m.get("name")
-                                                .and_then(Value::as_str)
-                                                .is_some_and(is_availability)
-                                        })
-                                        .cloned()
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            json!({
-                                "scope": sm.get("scope").cloned().unwrap_or_else(|| json!({})),
-                                "metrics": filtered,
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            json!({
-                "resource": res.get("resource").cloned().unwrap_or_else(|| json!({ "attributes": [] })),
-                "scopeMetrics": scopes,
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]
