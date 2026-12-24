@@ -15,6 +15,8 @@
 mod answer;
 mod connection;
 mod listener;
+#[cfg(feature = "mysql")]
+mod mysql_sign_in;
 pub mod pool;
 mod transaction;
 
