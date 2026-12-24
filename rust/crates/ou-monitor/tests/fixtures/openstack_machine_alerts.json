@@ -1,0 +1,499 @@
+{
+ "openstack-ovn-controller-not-running": {
+  "config": {
+   "cloudIdentifier": "cloud-1",
+   "resourceFilters": {},
+   "metricViewConfig": {
+    "queryConfigs": [
+     {
+      "metricAliasData": {
+       "metricVariable": "is_a_chassis",
+       "title": "is_a_chassis",
+       "description": "is_a_chassis",
+       "legend": "is_a_chassis"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "ovnc_encap_ip",
+        "attributes": {},
+        "aggegationType": "Min",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "openstack.region.name",
+        "openstack_exporter_host"
+       ]
+      }
+     },
+     {
+      "metricAliasData": {
+       "metricVariable": "controller_answers",
+       "title": "controller_answers",
+       "description": "controller_answers",
+       "legend": "controller_answers"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "ovnc_rconn_queued",
+        "attributes": {},
+        "aggegationType": "Max",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "openstack.region.name",
+        "openstack_exporter_host"
+       ]
+      }
+     },
+     {
+      "metricAliasData": {
+       "metricVariable": "service_reporting",
+       "title": "service_reporting",
+       "description": "service_reporting",
+       "legend": "service_reporting"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "up",
+        "attributes": {},
+        "aggegationType": "Min",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "openstack.region.name",
+        "openstack_exporter_host"
+       ]
+      }
+     }
+    ],
+    "formulaConfigs": []
+   },
+   "rollingTime": "Past 5 Minutes",
+   "onlyWhereSeen": "ovnControllerSeenAt"
+  },
+  "criteria": [
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "815cfade-dd1d-4531-b25c-5d83f484b166",
+     "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+     "filterCondition": "All",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Greater Than Or Equal To",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "is_a_chassis",
+        "cadenceMetricAlias": "service_reporting"
+       },
+       "value": 1
+      },
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Less Than",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "controller_answers",
+        "onNoDataPolicy": "Treat As Zero",
+        "cadenceMetricAlias": "service_reporting"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [
+      {
+       "title": "[OpenStack] OVN Controller Not Running - Open vSwitch",
+       "description": "ovn-controller is not running on the machine named above. What it programmed stays in place, so its instances keep their traffic, but new ports do not come up there and changes to networks do not reach it, and Neutron reads its ovn-controller and neutron-ovn-agent as down. Check systemctl status ovn-controller on that machine, or its container, and openstack network agent list. The incident resolves on its own once it is running again.",
+       "incidentSeverityId": {
+        "_type": "ObjectID",
+        "value": "33333333-3333-4333-8333-333333333333"
+       },
+       "autoResolveIncident": true,
+       "id": "bdf54468-08dd-4419-aee2-de8a21f1f80f",
+       "onCallPolicyIds": []
+      }
+     ],
+     "alerts": [
+      {
+       "title": "[OpenStack] OVN Controller Not Running - Open vSwitch",
+       "description": "ovn-controller is not running on the machine named above. What it programmed stays in place, so its instances keep their traffic, but new ports do not come up there and changes to networks do not reach it, and Neutron reads its ovn-controller and neutron-ovn-agent as down. Check systemctl status ovn-controller on that machine, or its container, and openstack network agent list. The incident resolves on its own once it is running again.",
+       "alertSeverityId": {
+        "_type": "ObjectID",
+        "value": "44444444-4444-4444-8444-444444444444"
+       },
+       "autoResolveAlert": true,
+       "id": "cfbd0a64-dd62-4bfe-afa3-a96d4da99f28",
+       "onCallPolicyIds": []
+      }
+     ],
+     "createAlerts": true,
+     "changeMonitorStatus": true,
+     "createIncidents": true,
+     "name": "OVN Controller Not Running - a chassis without one",
+     "description": "Triggers when a machine is an OVN chassis and ovn-controller's own series are gone from it for the whole window."
+    }
+   },
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "400b651b-7992-4ee1-bc14-6b40cf33cdcb",
+     "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+     "filterCondition": "All",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Greater Than Or Equal To",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "controller_answers",
+        "onNoDataPolicy": "Trigger",
+        "cadenceMetricAlias": "service_reporting"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [],
+     "alerts": [],
+     "createAlerts": false,
+     "changeMonitorStatus": true,
+     "createIncidents": false,
+     "name": "Healthy",
+     "description": "Criteria for healthy state."
+    }
+   }
+  ]
+ },
+ "openstack-ovs-service-down": {
+  "config": {
+   "cloudIdentifier": "cloud-1",
+   "resourceFilters": {},
+   "metricViewConfig": {
+    "queryConfigs": [
+     {
+      "metricAliasData": {
+       "metricVariable": "vswitchd_answers",
+       "title": "vswitchd_answers",
+       "description": "vswitchd_answers",
+       "legend": "vswitchd_answers"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "ovs_memory_rules_total",
+        "attributes": {},
+        "aggegationType": "Max",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "openstack.region.name",
+        "openstack_exporter_host"
+       ]
+      }
+     },
+     {
+      "metricAliasData": {
+       "metricVariable": "exporter_answers",
+       "title": "exporter_answers",
+       "description": "exporter_answers",
+       "legend": "exporter_answers"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "up",
+        "attributes": {
+         "openstack_dependency": "network"
+        },
+        "aggegationType": "Min",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "openstack.region.name",
+        "openstack_exporter_host"
+       ]
+      }
+     },
+     {
+      "metricAliasData": {
+       "metricVariable": "service_reporting",
+       "title": "service_reporting",
+       "description": "service_reporting",
+       "legend": "service_reporting"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "up",
+        "attributes": {},
+        "aggegationType": "Min",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "openstack.region.name",
+        "openstack_exporter_host"
+       ]
+      }
+     }
+    ],
+    "formulaConfigs": []
+   },
+   "rollingTime": "Past 5 Minutes",
+   "onlyWhereSeen": "ovsSeenAt"
+  },
+  "criteria": [
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "2dd04058-8443-4fb4-a888-0223b4b19284",
+     "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+     "filterCondition": "All",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Less Than",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "vswitchd_answers",
+        "onNoDataPolicy": "Treat As Zero",
+        "cadenceMetricAlias": "service_reporting"
+       },
+       "value": 1
+      },
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Greater Than Or Equal To",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "exporter_answers",
+        "cadenceMetricAlias": "service_reporting"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [
+      {
+       "title": "[OpenStack] Open vSwitch Service Down - Open vSwitch",
+       "description": "Open vSwitch has stopped on the machine named above, which takes its instances off the network, and Neutron reads that machine's Open vSwitch or OVN agents as down. Check systemctl status openvswitch-switch on it, or its containers, and ovs-vsctl show. The incident resolves on its own once it answers again. Restart openstack-network-exporter on that machine afterwards: it does not reconnect to Open vSwitch's database on its own, and until it does ovn-controller and the tunnels there go unread.",
+       "incidentSeverityId": {
+        "_type": "ObjectID",
+        "value": "33333333-3333-4333-8333-333333333333"
+       },
+       "autoResolveIncident": true,
+       "id": "d0d4a300-5591-4f7c-aa3f-780770fef1db",
+       "onCallPolicyIds": []
+      }
+     ],
+     "alerts": [
+      {
+       "title": "[OpenStack] Open vSwitch Service Down - Open vSwitch",
+       "description": "Open vSwitch has stopped on the machine named above, which takes its instances off the network, and Neutron reads that machine's Open vSwitch or OVN agents as down. Check systemctl status openvswitch-switch on it, or its containers, and ovs-vsctl show. The incident resolves on its own once it answers again. Restart openstack-network-exporter on that machine afterwards: it does not reconnect to Open vSwitch's database on its own, and until it does ovn-controller and the tunnels there go unread.",
+       "alertSeverityId": {
+        "_type": "ObjectID",
+        "value": "44444444-4444-4444-8444-444444444444"
+       },
+       "autoResolveAlert": true,
+       "id": "eb12bfe9-859f-4928-b407-e8ea9d388238",
+       "onCallPolicyIds": []
+      }
+     ],
+     "createAlerts": true,
+     "changeMonitorStatus": true,
+     "createIncidents": true,
+     "name": "Open vSwitch Service Down - gone from where it ran",
+     "description": "Triggers when ovs-vswitchd's own series are gone for the whole window from a machine it ran on, with the exporter answering."
+    }
+   },
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "6e7dc220-4ae4-4cdc-bfa3-9dd1cccfcf00",
+     "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+     "filterCondition": "All",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Greater Than Or Equal To",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "vswitchd_answers",
+        "onNoDataPolicy": "Trigger",
+        "cadenceMetricAlias": "service_reporting"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [],
+     "alerts": [],
+     "createAlerts": false,
+     "changeMonitorStatus": true,
+     "createIncidents": false,
+     "name": "Healthy",
+     "description": "Criteria for healthy state."
+    }
+   }
+  ]
+ },
+ "openstack-ovs-database-not-read": {
+  "config": {
+   "cloudIdentifier": "cloud-1",
+   "resourceFilters": {},
+   "metricViewConfig": {
+    "queryConfigs": [
+     {
+      "metricAliasData": {
+       "metricVariable": "database_read",
+       "title": "database_read",
+       "description": "database_read",
+       "legend": "database_read"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "ovs_build_info",
+        "attributes": {},
+        "aggegationType": "Max",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "openstack.region.name",
+        "openstack_exporter_host"
+       ]
+      }
+     },
+     {
+      "metricAliasData": {
+       "metricVariable": "vswitchd_answers",
+       "title": "vswitchd_answers",
+       "description": "vswitchd_answers",
+       "legend": "vswitchd_answers"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "ovs_memory_rules_total",
+        "attributes": {},
+        "aggegationType": "Min",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "openstack.region.name",
+        "openstack_exporter_host"
+       ]
+      }
+     },
+     {
+      "metricAliasData": {
+       "metricVariable": "service_reporting",
+       "title": "service_reporting",
+       "description": "service_reporting",
+       "legend": "service_reporting"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "up",
+        "attributes": {},
+        "aggegationType": "Min",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "openstack.region.name",
+        "openstack_exporter_host"
+       ]
+      }
+     }
+    ],
+    "formulaConfigs": []
+   },
+   "rollingTime": "Past 10 Minutes",
+   "onlyWhereSeen": "ovsDatabaseSeenAt"
+  },
+  "criteria": [
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "6ae7390e-6d4e-4573-b3a2-d5025519a6e7",
+     "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+     "filterCondition": "All",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Less Than",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "database_read",
+        "onNoDataPolicy": "Treat As Zero",
+        "cadenceMetricAlias": "service_reporting"
+       },
+       "value": 1
+      },
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Greater Than Or Equal To",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "vswitchd_answers",
+        "cadenceMetricAlias": "service_reporting"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [
+      {
+       "title": "[OpenStack] Exporter Lost Open vSwitch's Database - Open vSwitch",
+       "description": "openstack-network-exporter on the machine named above has stopped reading Open vSwitch's database, which it does after every restart of Open vSwitch, because it connects only once. Nothing is wrong with the network, but until the exporter restarts OVN Controller Not Running and Geneve Transmit Errors cannot see this machine. Check for a recent restart of Open vSwitch, then restart the exporter there (docker restart prometheus_openstack_network_exporter on Kolla-Ansible). The incident resolves on its own once it reads it again.",
+       "incidentSeverityId": {
+        "_type": "ObjectID",
+        "value": "33333333-3333-4333-8333-333333333333"
+       },
+       "autoResolveIncident": true,
+       "id": "7df8c439-56fc-4c2c-bcd1-637defa03708",
+       "onCallPolicyIds": []
+      }
+     ],
+     "alerts": [
+      {
+       "title": "[OpenStack] Exporter Lost Open vSwitch's Database - Open vSwitch",
+       "description": "openstack-network-exporter on the machine named above has stopped reading Open vSwitch's database, which it does after every restart of Open vSwitch, because it connects only once. Nothing is wrong with the network, but until the exporter restarts OVN Controller Not Running and Geneve Transmit Errors cannot see this machine. Check for a recent restart of Open vSwitch, then restart the exporter there (docker restart prometheus_openstack_network_exporter on Kolla-Ansible). The incident resolves on its own once it reads it again.",
+       "alertSeverityId": {
+        "_type": "ObjectID",
+        "value": "44444444-4444-4444-8444-444444444444"
+       },
+       "autoResolveAlert": true,
+       "id": "00096842-2f27-4f54-825d-48a95f39de39",
+       "onCallPolicyIds": []
+      }
+     ],
+     "createAlerts": true,
+     "changeMonitorStatus": true,
+     "createIncidents": true,
+     "name": "Exporter Lost Open vSwitch's Database - not read",
+     "description": "Triggers when Open vSwitch answers on a machine and its database's series are gone for the whole window."
+    }
+   },
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "4f5395d3-ae30-4348-9a72-a60ebdd43bf9",
+     "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+     "filterCondition": "All",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Greater Than Or Equal To",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "database_read",
+        "onNoDataPolicy": "Trigger",
+        "cadenceMetricAlias": "service_reporting"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [],
+     "alerts": [],
+     "createAlerts": false,
+     "changeMonitorStatus": true,
+     "createIncidents": false,
+     "name": "Healthy",
+     "description": "Criteria for healthy state."
+    }
+   }
+  ]
+ }
+}

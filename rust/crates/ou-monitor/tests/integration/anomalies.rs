@@ -14,12 +14,14 @@ use ou_db_pg::testing::fresh_pool;
 use ou_domain_core::InMemoryCoreStore;
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::evaluator::Evaluation;
+use ou_monitor::monitor_log::ClickHouseMonitorLogWriter;
 use ou_monitor::telemetry_monitor::TelemetryMonitorEvaluator;
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::error::Error;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 type TestError = Box<dyn Error + Send + Sync>;
@@ -47,8 +49,13 @@ impl Project {
         let seeded = seed_project_fixture(&pool).await?;
         let lock = Arc::new(LocalCacheBackend::new(100));
         let (evaluator, store) = build_evaluator_and_store(&pool, lock)?;
+        let log = ClickHouseMonitorLogWriter::new(clickhouse.clone());
         Ok(Some(Self {
-            telemetry: TelemetryMonitorEvaluator::new(pool.clone(), clickhouse.clone(), evaluator),
+            telemetry: TelemetryMonitorEvaluator::new(
+                pool.clone(),
+                clickhouse.clone(),
+                evaluator.with_monitor_log_writer(Arc::new(log)),
+            ),
             _databases: (pg_database, ch_database),
             pool,
             clickhouse,
@@ -119,6 +126,31 @@ impl Project {
         at: DateTime<Utc>,
     ) -> Result<Evaluation, TestError> {
         Ok(self.telemetry.evaluate_monitor(monitor, at).await?)
+    }
+
+    /// What the log of the monitor says of its check at a time. It is written beside the check, so
+    /// it may be a moment behind.
+    pub(super) async fn events_of_check(
+        &self,
+        monitor: Uuid,
+        at: DateTime<Utc>,
+    ) -> Result<Vec<Value>, TestError> {
+        // A check is made at a whole millisecond.
+        let at = at.format("%Y-%m-%d %H:%M:%S%.3f");
+        let query = format!(
+            "SELECT logBody FROM MonitorLogV4
+             WHERE monitorId = '{monitor}' AND time >= '{at}' ORDER BY time LIMIT 1"
+        );
+        for _ in 0..100 {
+            let checks: Vec<Value> = self.clickhouse.query_json_rows(&query).await?;
+            if let Some(log) = checks.first().and_then(|check| check["logBody"].as_str()) {
+                let mut log: Value = serde_json::from_str(log)?;
+                let events = log["evaluationSummary"]["events"].take();
+                return Ok(serde_json::from_value(events)?);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Err("the check is not in the log".into())
     }
 
     /// How many incidents the monitor opens at a time.

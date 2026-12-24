@@ -383,8 +383,19 @@ async fn a_criteria_that_opens_nothing_does_not_keep_a_series_from_its_record() 
         fleet.open(RecordKind::Alert).await?,
         ["hot on host-001", "warm on host-001"]
     );
-    // Offline since the first check: "Warm" is met in between, and sets no status.
-    assert_eq!(fleet.statuses.changes().len(), 1);
+    // Offline, back while only "Warm" is met, which sets no status, and offline again
+    // (`MonitorResource.setStatusOfCheck`).
+    let statuses: Vec<String> = fleet
+        .statuses
+        .changes()
+        .into_iter()
+        .map(|change| change.monitor_status_id)
+        .collect();
+    let (online, offline) = (node.id("online")?, node.id("offline")?);
+    assert_eq!(
+        statuses,
+        [offline, online, offline].map(|status| status.to_string())
+    );
     Ok(())
 }
 

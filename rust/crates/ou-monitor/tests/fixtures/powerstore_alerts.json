@@ -1,0 +1,332 @@
+{
+ "powerstore-volume-not-ready": {
+  "config": {
+   "arrayIdentifier": "array-1",
+   "storageSystem": "dell.powerstore",
+   "resourceFilters": {},
+   "metricViewConfig": {
+    "queryConfigs": [
+     {
+      "metricAliasData": {
+       "metricVariable": "volume_ready",
+       "title": "volume_ready",
+       "description": "volume_ready",
+       "legend": "volume_ready"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "powerstore_volume_state",
+        "attributes": {},
+        "aggegationType": "Max",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "name"
+       ]
+      }
+     }
+    ],
+    "formulaConfigs": []
+   },
+   "rollingTime": "Past 15 Minutes"
+  },
+  "criteria": [
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "b4db0bbe-95d0-42fe-81dc-4db78d4e0098",
+     "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Less Than",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "volume_ready"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [
+      {
+       "title": "[Storage Array] Volume Not Ready - PowerStore",
+       "description": "A PowerStore volume has not been Ready for fifteen minutes, so the hosts it is mapped to may not reach it. Check the volume and its appliance's alerts in PowerStore Manager.",
+       "incidentSeverityId": {
+        "_type": "ObjectID",
+        "value": "33333333-3333-4333-8333-333333333333"
+       },
+       "autoResolveIncident": true,
+       "id": "ad4189bc-ce75-46d5-8376-01815268b2ed",
+       "onCallPolicyIds": []
+      }
+     ],
+     "alerts": [
+      {
+       "title": "[Storage Array] Volume Not Ready - PowerStore",
+       "description": "A PowerStore volume has not been Ready for fifteen minutes, so the hosts it is mapped to may not reach it. Check the volume and its appliance's alerts in PowerStore Manager.",
+       "alertSeverityId": {
+        "_type": "ObjectID",
+        "value": "44444444-4444-4444-8444-444444444444"
+       },
+       "autoResolveAlert": true,
+       "id": "8b74a7ec-85ea-4f70-9bc9-c653e671d8e5",
+       "onCallPolicyIds": []
+      }
+     ],
+     "createAlerts": true,
+     "changeMonitorStatus": true,
+     "createIncidents": true,
+     "name": "Volume Not Ready",
+     "description": "Triggers when a volume stays in a state other than Ready over the monitoring window."
+    }
+   },
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "a7dc3e37-9f6e-4e98-a68e-a7ddc7d5d7ba",
+     "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Greater Than Or Equal To",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "volume_ready"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [],
+     "alerts": [],
+     "createAlerts": false,
+     "changeMonitorStatus": true,
+     "createIncidents": false,
+     "name": "Healthy",
+     "description": "Criteria for healthy state."
+    }
+   }
+  ]
+ },
+ "powerstore-nas-server-not-started": {
+  "config": {
+   "arrayIdentifier": "array-1",
+   "storageSystem": "dell.powerstore",
+   "resourceFilters": {},
+   "metricViewConfig": {
+    "queryConfigs": [
+     {
+      "metricAliasData": {
+       "metricVariable": "nas_server_started",
+       "title": "nas_server_started",
+       "description": "nas_server_started",
+       "legend": "nas_server_started"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "powerstore_nas_server_operational_status",
+        "attributes": {},
+        "aggegationType": "Max",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "name"
+       ]
+      }
+     }
+    ],
+    "formulaConfigs": []
+   },
+   "rollingTime": "Past 10 Minutes"
+  },
+  "criteria": [
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "35091a33-6d2f-4ad9-b09c-4f96cdd589cc",
+     "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Less Than",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "nas_server_started"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [
+      {
+       "title": "[Storage Array] NAS Server Not Started - PowerStore",
+       "description": "A PowerStore NAS server has not been Started for ten minutes, so the file systems it serves may be unreachable or without failover. Check its state and its node in PowerStore Manager.",
+       "incidentSeverityId": {
+        "_type": "ObjectID",
+        "value": "33333333-3333-4333-8333-333333333333"
+       },
+       "autoResolveIncident": true,
+       "id": "3a4ff527-b707-4d04-8259-bced992a9012",
+       "onCallPolicyIds": []
+      }
+     ],
+     "alerts": [
+      {
+       "title": "[Storage Array] NAS Server Not Started - PowerStore",
+       "description": "A PowerStore NAS server has not been Started for ten minutes, so the file systems it serves may be unreachable or without failover. Check its state and its node in PowerStore Manager.",
+       "alertSeverityId": {
+        "_type": "ObjectID",
+        "value": "44444444-4444-4444-8444-444444444444"
+       },
+       "autoResolveAlert": true,
+       "id": "7e7dcece-cb06-4cb8-b8f1-7e325224cfc2",
+       "onCallPolicyIds": []
+      }
+     ],
+     "createAlerts": true,
+     "changeMonitorStatus": true,
+     "createIncidents": true,
+     "name": "NAS Server Not Started",
+     "description": "Triggers when a NAS server stays in a state other than Started over the monitoring window."
+    }
+   },
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "02e4f31a-056e-4d8b-a47b-eea7fd918f4b",
+     "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Greater Than Or Equal To",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "nas_server_started"
+       },
+       "value": 1
+      }
+     ],
+     "incidents": [],
+     "alerts": [],
+     "createAlerts": false,
+     "changeMonitorStatus": true,
+     "createIncidents": false,
+     "name": "Healthy",
+     "description": "Criteria for healthy state."
+    }
+   }
+  ]
+ },
+ "powerstore-metro-witness-not-ok": {
+  "config": {
+   "arrayIdentifier": "array-1",
+   "storageSystem": "dell.powerstore",
+   "resourceFilters": {},
+   "metricViewConfig": {
+    "queryConfigs": [
+     {
+      "metricAliasData": {
+       "metricVariable": "witness_state",
+       "title": "witness_state",
+       "description": "witness_state",
+       "legend": "witness_state"
+      },
+      "metricQueryData": {
+       "filterData": {
+        "metricName": "powerstore_metro_witness_status",
+        "attributes": {},
+        "aggegationType": "Min",
+        "aggregateBy": {}
+       },
+       "groupByAttributeKeys": [
+        "name"
+       ]
+      }
+     }
+    ],
+    "formulaConfigs": []
+   },
+   "rollingTime": "Past 10 Minutes"
+  },
+  "criteria": [
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "1a3d3bf0-bfe3-4f6b-9921-f50e2250c4fd",
+     "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Greater Than",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "witness_state"
+       },
+       "value": 0
+      }
+     ],
+     "incidents": [
+      {
+       "title": "[Storage Array] Metro Witness Not Connected - PowerStore",
+       "description": "A PowerStore Metro witness has not been OK for ten minutes. Check the network between the witness and every node of both clusters: Metro sessions need it to choose a side on their own.",
+       "incidentSeverityId": {
+        "_type": "ObjectID",
+        "value": "33333333-3333-4333-8333-333333333333"
+       },
+       "autoResolveIncident": true,
+       "id": "a4fbf481-cf0a-43d7-95b7-39845cb68f68",
+       "onCallPolicyIds": []
+      }
+     ],
+     "alerts": [
+      {
+       "title": "[Storage Array] Metro Witness Not Connected - PowerStore",
+       "description": "A PowerStore Metro witness has not been OK for ten minutes. Check the network between the witness and every node of both clusters: Metro sessions need it to choose a side on their own.",
+       "alertSeverityId": {
+        "_type": "ObjectID",
+        "value": "44444444-4444-4444-8444-444444444444"
+       },
+       "autoResolveAlert": true,
+       "id": "fc971eea-32cd-4f78-ad0e-53cc46a0263b",
+       "onCallPolicyIds": []
+      }
+     ],
+     "createAlerts": true,
+     "changeMonitorStatus": true,
+     "createIncidents": true,
+     "name": "Witness Not OK",
+     "description": "Triggers when a Metro witness stays in a state other than OK over the monitoring window."
+    }
+   },
+   {
+    "_type": "MonitorCriteriaInstance",
+    "value": {
+     "id": "dcb07574-aecc-4e47-9e07-c1424db55257",
+     "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+     "filterCondition": "Any",
+     "filters": [
+      {
+       "checkOn": "Metric Value",
+       "filterType": "Equal To",
+       "metricMonitorOptions": {
+        "metricAggregationType": "All Values",
+        "metricAlias": "witness_state"
+       },
+       "value": 0
+      }
+     ],
+     "incidents": [],
+     "alerts": [],
+     "createAlerts": false,
+     "changeMonitorStatus": true,
+     "createIncidents": false,
+     "name": "Healthy",
+     "description": "Criteria for healthy state."
+    }
+   }
+  ]
+ }
+}
