@@ -333,6 +333,10 @@ pub struct OnCreate {
     /// `on_create_success` returns: true unless that hook says otherwise (a Node service's
     /// `onTriggerWorkflow` that leaves a record out).
     pub starts_workflows: bool,
+    /// What the create answers instead of its record, which is kept: a hook that could not do all
+    /// that was asked for with the record says so here, and everything that follows the create is
+    /// done first.
+    pub shortfall: Option<DbError>,
     /// Updates to write in the transaction that writes the record, which `on_create_permitted`
     /// sets: the record and all of them are written, or nothing is. The checks and hooks of each
     /// run as [`PgService::update_by`] runs them, those after its write before the record's own
@@ -359,6 +363,7 @@ impl OnCreate {
             create_by,
             carry_forward,
             starts_workflows: true,
+            shortfall: None,
             updates: Vec::new(),
             job: None,
             resumed: None,
