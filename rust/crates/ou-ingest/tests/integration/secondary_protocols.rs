@@ -2521,7 +2521,7 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
     assert_eq!(summary.metrics_written, 4);
     assert_eq!(summary.logs_written, 3);
 
-    // 7. Vercel edge cases: malformed array, valid NDJSON, malformed NDJSON
+    // 7. Vercel edge cases: malformed array, valid NDJSON, NDJSON with a line that is no record
     let bad_arr = b"[{broken";
     assert_eq!(
         send(
@@ -2559,6 +2559,7 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
         StatusCode::OK
     );
     let ndjson_bad = b"{\"message\":\"v1\"}\nnot-json\n";
+    let stored = buf.rows_for_table("LogItemV3").len();
     assert_eq!(
         send(
             &app,
@@ -2574,8 +2575,9 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
         )
         .await?
         .0,
-        StatusCode::BAD_REQUEST
+        StatusCode::OK
     );
+    assert_eq!(buf.rows_for_table("LogItemV3").len(), stored + 1);
 
     Ok(())
 }

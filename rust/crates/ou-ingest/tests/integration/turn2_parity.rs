@@ -1084,6 +1084,48 @@ async fn issue_14127_vercel_log_drain_multi_secret_and_raw_plus_decoded_hmac() -
     Ok(())
 }
 
+/// A drain's records are logs of the service that its Vercel project is, a request without a
+/// message among them; and a line that was cut off does not cost the delivery its others.
+#[tokio::test]
+async fn a_vercel_drains_records_are_stored_one_by_one() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    let key = TelemetryKeyPolicy::server("vk-1", "proj-v", "vercel-ingest-key");
+    store.upsert_key(key);
+    let app = secondary::router(state);
+    let records = concat!(
+        r#"{"id":"1","timestamp":1780315200000,"level":"error","projectName":"storefront","#,
+        r#""traceId":"0af7651916cd43dd8448eb211c80319c","spanId":"b7ad6b7169203331","#,
+        r#""proxy":{"method":"GET","path":"/checkout","statusCode":503}}"#,
+        "\n",
+        r#"{"id":"2","projectName":"storefront","mess"#,
+    );
+    // Vercel sends an empty delivery to see whether anyone is there.
+    for body in [records, "", "[]"] {
+        let signature = hmac_sha1_hex(b"vercel-ingest-key", body.as_bytes());
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/vercel/v1/logs")
+            .header("x-oneuptime-token", "vercel-ingest-key")
+            .header("x-vercel-signature", signature)
+            .body(Body::from(body))?;
+        assert_eq!(send(&app, request).await?.0, StatusCode::OK, "{body}");
+    }
+
+    let logs = buffer.rows_for_table("LogItemV3");
+    assert_eq!(logs.len(), 1);
+    let log = &logs[0];
+    assert_eq!(log["body"], "GET /checkout 503");
+    assert_eq!(log["severityText"], "Error");
+    assert_eq!(log["timeUnixNano"], json!(1_780_315_200_000_000_000_i64));
+    assert_eq!(log["traceId"], "0af7651916cd43dd8448eb211c80319c");
+    assert_eq!(log["spanId"], "b7ad6b7169203331");
+    let attributes = &log["attributes"];
+    assert_eq!(attributes["resource.service.name"], "storefront");
+    assert_eq!(attributes["http.request.method"], "GET");
+    assert_eq!(attributes["vercel.log.id"], "1");
+    Ok(())
+}
+
 // ============================================================================
 // #14128: /telemetry-writer/insert ClusterKeyAuthorization Enforcement
 // ============================================================================
