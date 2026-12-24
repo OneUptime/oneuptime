@@ -1,6 +1,8 @@
 //! Project creation defaults and synchronous settings validation rules.
 
 use super::*;
+use ou_model_hooks::js;
+pub(super) use ou_security::log_parsers::access_log_format::MAX_ACCESS_LOG_FORMAT_LENGTH;
 
 // ============================================================================
 // Project creation defaults & settings validation rules (`ProjectService.ts`)
@@ -150,7 +152,6 @@ pub(super) const AUDIT_LOG_MAX_RETENTION_DAYS: i64 = 180;
 pub(super) const CALL_MESSAGE_TEMPLATE_MAX_LENGTH: usize = 500;
 pub(super) const MAX_TRUSTED_PROXIES: usize = 500;
 pub(super) const MAX_TRUSTED_PROXIES_TEXT_LENGTH: usize = 64 * 1024;
-pub(super) const MAX_ACCESS_LOG_FORMAT_LENGTH: usize = 2_000;
 pub(super) const MAX_DEFAULT_TABLE_COLUMNS_TABLES: usize = 500;
 pub(super) const MAX_TABLE_KEY_LENGTH: usize = 200;
 pub(super) const MAX_TABLE_LAYOUT_COLUMN_IDS: usize = 300;
@@ -897,7 +898,7 @@ pub(super) fn apply_security_access_log_format_rules(data: &mut PgRow) -> Result
         data.insert("securityAccessLogFormat".to_string(), Value::Null);
         return Ok(());
     }
-    if trimmed.chars().count() > MAX_ACCESS_LOG_FORMAT_LENGTH {
+    if js::length(trimmed) > MAX_ACCESS_LOG_FORMAT_LENGTH {
         return Err(DbError::BadData(format!(
             "Your log format is too long. OneUptime reads one of up to {MAX_ACCESS_LOG_FORMAT_LENGTH} characters."
         )));

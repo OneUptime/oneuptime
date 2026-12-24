@@ -1,6 +1,7 @@
 //! Product Analytics overview (summary/trend/breakdown) and people endpoints.
 
 use super::*;
+use ou_model_hooks::js;
 
 const SESSION_PAGES_SQL: &str = "if(empty(paPages), [''], paPages)";
 
@@ -691,6 +692,19 @@ pub async fn rum_pa_breakdown(
         .into_response())
 }
 
+/// What the people are searched for; empty when they are not.
+fn read_people_search(body: &Map<String, Value>) -> Result<String, AnalyticsApiError> {
+    match body.get("search") {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(text)) if js::length(text) <= PRODUCT_ANALYTICS_SEARCH_MAX_LENGTH => {
+            Ok(text.trim().to_string())
+        }
+        _ => Err(AnalyticsApiError::BadData(format!(
+            "search must be text of at most {PRODUCT_ANALYTICS_SEARCH_MAX_LENGTH} characters."
+        ))),
+    }
+}
+
 /// `POST /telemetry/rum/product-analytics/people`
 pub async fn rum_pa_people(
     State(st): State<Arc<AnalyticsApiState>>,
@@ -703,18 +717,7 @@ pub async fn rum_pa_people(
         .get("filter")
         .and_then(Value::as_str)
         .unwrap_or("active");
-    let raw_search = pa.body.get("search");
-    let search = match raw_search {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(s)) if s.len() <= PRODUCT_ANALYTICS_SEARCH_MAX_LENGTH => {
-            s.trim().to_string()
-        }
-        _ => {
-            return Err(AnalyticsApiError::BadData(format!(
-                "search must be text of at most {PRODUCT_ANALYTICS_SEARCH_MAX_LENGTH} characters."
-            )));
-        }
-    };
+    let search = read_people_search(&pa.body)?;
     let dormant_days = pa
         .body
         .get("dormantAfterDays")
@@ -1177,4 +1180,29 @@ pub async fn rum_pa_person(
         })),
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Issue #18799: the search box of the page takes 200 characters of any script, counted as
+    /// JavaScript counts them.
+    #[test]
+    fn people_are_searched_for_with_what_the_box_lets_in() {
+        let search = |text: Value| {
+            let body = Map::from_iter([("search".to_string(), text)]);
+            read_people_search(&body).ok()
+        };
+        for character in ["a", "\u{0436}", "\u{3042}"] {
+            let longest = character.repeat(200);
+            assert_eq!(search(json!(longest)), Some(longest));
+            assert_eq!(search(json!(character.repeat(201))), None);
+        }
+        assert!(search(json!("\u{1f600}".repeat(100))).is_some());
+        assert_eq!(search(json!("\u{1f600}".repeat(101))), None);
+        assert_eq!(search(json!(" kim ")).as_deref(), Some("kim"));
+        assert_eq!(search(Value::Null).as_deref(), Some(""));
+        assert_eq!(search(json!(7)), None);
+    }
 }

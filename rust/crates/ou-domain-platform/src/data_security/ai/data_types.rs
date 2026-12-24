@@ -26,7 +26,7 @@ use crate::data_security::field_suggestion_state::{
     get_field_answer_key, keep_standing_answers, read_field_suggestion_state,
 };
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use ou_ai::ProjectLlm;
+use ou_ai::{ProjectLlm, INTERACTIVE_AI_GENERATION_TIMEOUT_MS};
 use ou_data_classifier::custom_data_type_detector::CustomDataTypeValidator;
 use ou_data_classifier::field_name_hints::split_field_name;
 use ou_data_classifier::js::JsString;
@@ -42,8 +42,6 @@ use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use uuid::Uuid;
 
-/// Interactive generation timeout (`INTERACTIVE_AI_GENERATION_TIMEOUT_IN_MS`, 55 seconds).
-const INTERACTIVE_AI_GENERATION_TIMEOUT_IN_MS: u64 = 55_000;
 /// Most fields of a group sent to `DraftDataTypes` (`MAX_DATA_TYPE_GROUP_FIELDS`).
 pub const MAX_DATA_TYPE_GROUP_FIELDS: usize = 30;
 /// Most known data type names sent (`MAX_KNOWN_DATA_TYPE_NAMES`).
@@ -560,7 +558,7 @@ pub async fn draft_data_type_from_sentence(
             },
             RunBounds {
                 ai_run_id: None,
-                request_timeout_in_ms: Some(INTERACTIVE_AI_GENERATION_TIMEOUT_IN_MS),
+                request_timeout_in_ms: Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS),
                 request_retries: Some(0),
             },
         )
