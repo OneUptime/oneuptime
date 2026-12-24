@@ -7,13 +7,19 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
-use ou_http_kit::{not_sent, CertificateCheck, PinnedRequest, RetryConfig, SsrfPolicy, TlsOptions};
+use ou_config::js_json::{self, JsValue};
+use ou_http_kit::{
+    answer_too_large, not_sent, CertificateCheck, PinnedRequest, PinnedRequestError, RetryConfig,
+    SsrfPolicy, TlsOptions,
+};
 use ou_sandbox::DnsLookup;
 use serde_json::{json, Map, Value};
 use url::Url;
 
+use crate::api_step::{check_url, refusal_message};
 use crate::components::ComponentRunOutcome;
 use crate::types::WorkflowError;
+use crate::webhook_target::WebhookTarget;
 
 /// Zabbix `event.acknowledge` action flags.
 const ZABBIX_ACTION_CLOSE: u32 = 1;
@@ -22,6 +28,9 @@ const ZABBIX_ACTION_MESSAGE: u32 = 4;
 
 /// Maximum Zabbix problem message length (`ZABBIX_MESSAGE_MAX_LENGTH`).
 pub(crate) const ZABBIX_MESSAGE_MAX_LENGTH: usize = 2_048;
+
+/// The most of an answer that is read (`ZABBIX_MAX_RESPONSE_BYTES`).
+const ZABBIX_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// Sentence appended when a Zabbix trigger forbids manual close (`ZABBIX_CANNOT_CLOSE_SENTENCE`).
 pub(crate) const ZABBIX_CANNOT_CLOSE_SENTENCE: &str =
@@ -204,11 +213,29 @@ struct ZabbixRpcEndpoint<'a> {
     token_in_body: bool,
 }
 
+/// Why there is no result of Zabbix's.
+enum NoResult {
+    /// It gave no answer.
+    Unreached(String),
+    /// It answered something else, as the step says it.
+    Answered(String),
+}
+
+impl NoResult {
+    /// The step's error, `doing` being what it asked Zabbix for.
+    fn while_it(self, doing: &str) -> String {
+        match self {
+            Self::Unreached(why) => format!("Could not reach Zabbix: {why}"),
+            Self::Answered(said) => format!("{doing}: {said}"),
+        }
+    }
+}
+
 async fn call_zabbix_rpc(
     endpoint: &ZabbixRpcEndpoint<'_>,
     method: &str,
     params: Value,
-) -> Result<Value, String> {
+) -> Result<Value, NoResult> {
     let ZabbixRpcEndpoint {
         ssrf_policy,
         api_url,
@@ -226,13 +253,14 @@ async fn call_zabbix_rpc(
     body_obj.insert("id".to_string(), Value::from(1));
 
     let body = serde_json::to_vec(&Value::Object(body_obj))
-        .map_err(|e| format!("Failed to serialize Zabbix request: {e}"))?;
+        .map_err(|err| NoResult::Unreached(err.to_string()))?;
 
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     if !token_in_body {
-        let auth_val = HeaderValue::from_str(&format!("Bearer {token}"))
-            .map_err(|_| "API Token contains invalid header characters.".to_string())?;
+        let auth_val = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
+            NoResult::Unreached("API Token contains invalid header characters.".to_string())
+        })?;
         headers.insert(AUTHORIZATION, auth_val);
     }
 
@@ -241,7 +269,7 @@ async fn call_zabbix_rpc(
         base_delay: Duration::from_millis(100),
         max_delay: Duration::from_secs(1),
         request_timeout: Duration::from_secs(15),
-        max_response_bytes: 1024 * 1024,
+        max_response_bytes: ZABBIX_MAX_RESPONSE_BYTES,
     };
 
     let request = PinnedRequest {
@@ -253,15 +281,51 @@ async fn call_zabbix_rpc(
         certificate_check: CertificateCheck::Required,
         tls_options: TlsOptions::default(),
     };
-    let resp = request.send(ssrf_policy, &retry).await.map_err(|error| {
-        let why = not_sent(&error, api_url).unwrap_or_else(|| error.to_string());
-        format!("Could not reach Zabbix: {why}")
-    })?;
-
-    if !resp.status.is_success() {
-        return Err(format!("Zabbix returned HTTP {}.", resp.status.as_u16()));
+    let answer = match request.send(ssrf_policy, &retry).await {
+        Ok(answer) => answer,
+        Err(PinnedRequestError::TooLarge { .. }) => {
+            return Err(NoResult::Answered(answer_too_large(
+                "Zabbix's answer",
+                ZABBIX_MAX_RESPONSE_BYTES,
+            )));
+        }
+        Err(error) => {
+            let why = not_sent(&error, api_url).unwrap_or_else(|| error.to_string());
+            return Err(NoResult::Unreached(why));
+        }
+    };
+    if !answer.status.is_success() {
+        let body = js_json::from_slice::<JsValue>(&answer.body).unwrap_or_default();
+        let said = match refusal_message(&body) {
+            said if said.is_empty() => "an error".to_string(),
+            said => said,
+        };
+        let status = answer.status.as_u16();
+        return Err(NoResult::Answered(format!(
+            "Zabbix answered {status}: {said}"
+        )));
     }
-    read_zabbix_answer(&resp.body)
+    read_zabbix_answer(&answer.body).map_err(NoResult::Answered)
+}
+
+/// Zabbix's API and the addresses it may be asked at, held to the API steps' rules before anything
+/// is sent, or why it may not be asked (`SafeWebhookRequest.resolveTarget`).
+async fn zabbix_target(
+    base_url: &str,
+    policy: &SsrfPolicy,
+    dns_lookup: &dyn DnsLookup,
+) -> Result<(Url, Vec<IpAddr>), String> {
+    let url = check_url(&zabbix_api_url(base_url))?;
+    let target = WebhookTarget {
+        label: "Webhook URL",
+        policy,
+        dns_lookup,
+    };
+    let addresses = target.addresses_of(&url).await?;
+    policy
+        .validate_url_and_ips(url.as_str(), &addresses)
+        .map_err(|err| err.to_string())?;
+    Ok((url, addresses))
 }
 
 /// Executes `zabbix-update-problem`, returning a multi-port outcome (`updated`, `unchanged`, or `error`).
@@ -335,35 +399,14 @@ pub(crate) async fn run_zabbix_update_problem(
     let token_in_body = matches!(args.get("zabbix-6-0"), Some(Value::Bool(true)))
         || matches!(args.get("zabbix-6-0"), Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("true"));
 
-    let api_url = zabbix_api_url(raw_url);
-    let parsed_url = match Url::parse(&api_url) {
-        Ok(u) => u,
-        Err(e) => return Ok(fail(format!("Invalid Zabbix URL '{raw_url}': {e}"), logs)),
+    let (api_url, ips) = match zabbix_target(raw_url, ssrf_policy, dns_lookup).await {
+        Ok(target) => target,
+        Err(refusal) => return Ok(fail(refusal, logs)),
     };
-    let Some(host) = parsed_url.host_str() else {
-        return Ok(fail("Zabbix URL must include a host.".to_string(), logs));
-    };
-    let port = parsed_url.port_or_known_default().unwrap_or(443);
-    let ips = match dns_lookup.lookup(host, port).await {
-        Ok(ips) if !ips.is_empty() => ips,
-        Ok(_) => {
-            return Ok(fail(
-                format!("No IP addresses resolved for Zabbix host '{host}'."),
-                logs,
-            ));
-        }
-        Err(e) => return Ok(fail(format!("Could not reach Zabbix: {e}"), logs)),
-    };
-    if let Err(e) = ssrf_policy.validate_url_and_ips(&api_url, &ips) {
-        return Ok(fail(
-            format!("Zabbix URL points to an address that is not allowed: {e}"),
-            logs,
-        ));
-    }
 
     let zabbix_endpoint = ZabbixRpcEndpoint {
         ssrf_policy,
-        api_url: &parsed_url,
+        api_url: &api_url,
         ips: &ips,
         token,
         token_in_body,
@@ -396,10 +439,8 @@ pub(crate) async fn run_zabbix_update_problem(
         {
             Ok(res) => res,
             Err(err) => {
-                return Ok(fail(
-                    format!("Could not read Zabbix problem {event_id}: {err}"),
-                    logs,
-                ));
+                let doing = format!("Could not read Zabbix problem {event_id}");
+                return Ok(fail(err.while_it(&doing), logs));
             }
         };
 
@@ -424,10 +465,8 @@ pub(crate) async fn run_zabbix_update_problem(
         match call_zabbix_rpc(&zabbix_endpoint, "event.acknowledge", Value::Object(params)).await {
             Ok(res) => res,
             Err(err) => {
-                return Ok(fail(
-                    format!("Zabbix did not update problem {event_id}: {err}"),
-                    logs,
-                ));
+                let doing = format!("Zabbix did not update problem {event_id}");
+                return Ok(fail(err.while_it(&doing), logs));
             }
         };
 
