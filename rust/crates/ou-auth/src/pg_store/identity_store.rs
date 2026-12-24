@@ -174,6 +174,7 @@ impl IdentityStore for PgIdentityStore {
         user.email = user.email.trim().to_ascii_lowercase();
         let id = id_of(&user.id)
             .ok_or_else(|| AuthError::BadData("An account's ID must be a UUID.".to_string()))?;
+        check_name(&user.name)?;
         let slug = Slug::get_slug(nonempty(&user.name).unwrap_or("user"), Some(100));
         let profile_picture = user.profile_pic_id.as_deref().and_then(id_of);
         sqlx::query(

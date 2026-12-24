@@ -9,8 +9,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 /// The record `id` of `table` in `project`, as JSON that PostgreSQL reads, with a value in each
-/// column `is_filled` asks for: another than its default, and a reference names a record of the
-/// same `id`.
+/// column `is_filled` asks for: another than its default, one OneUptime takes for an address, a
+/// phone number or a version, and a reference names a record of the same `id`.
 pub fn any_record(
     table: &PgTableDescriptor,
     id: Uuid,
@@ -48,7 +48,14 @@ fn any_value(column: &PgColumnDescriptor, id: Uuid) -> Value {
     {
         return json!(word);
     }
+    // Short, and another in each record: some are unique.
+    let text = &id.to_string()[..6];
     match (column.sql_type, column.column_type.unwrap_or_default()) {
+        (_, "Email") => json!(format!("{text}@example.com")),
+        (_, "Domain") => json!(format!("{text}.example.com")),
+        (_, "URL" | "Short URL") => json!(format!("https://example.com/{text}")),
+        (_, "Phone") => json!(format!("+1555{:07}", id.as_u128() % 10_000_000)),
+        (_, "Version") => json!("1.0.0"),
         // Words of a list the schema keeps beside its columns.
         (_, "Custom Field Type") => json!("Text"),
         (_, "Monitor Type") => json!("Website"),
@@ -65,8 +72,7 @@ fn any_value(column: &PgColumnDescriptor, id: Uuid) -> Value {
             json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": [] } })
         }
         ("jsonb", _) => json!({ "key": "value" }),
-        // Short, and another in each record: some are unique.
-        _ => json!(id.to_string()[..6]),
+        _ => json!(text),
     }
 }
 
