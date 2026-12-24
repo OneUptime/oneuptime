@@ -11,13 +11,10 @@ use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionRes
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::{CronRunReport, JobDeadline};
 use ou_workers::{BrandingSource, ExecutorDeps};
-use parking_lot::Mutex;
 use serde_json::json;
 use sqlx::{Connection, PgConnection, PgPool};
 use std::future::Future;
 use std::sync::Arc;
-use tracing::instrument::WithSubscriber;
-use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
 pub type AnyError = Box<dyn std::error::Error + Send + Sync>;
@@ -75,33 +72,9 @@ pub async fn run_job_with_report(
     Ok((ran, ctx.report))
 }
 
-/// What `work` returns, and what the jobs log while it runs, one line for each event, as a
-/// plain subscriber writes it. Only the jobs' own events: what the database driver says of a
-/// slow statement on a busy machine is no line of theirs.
+/// What `work` returns, and what the jobs log while it runs, one line for each event.
 pub async fn logged_while<T>(work: impl Future<Output = T>) -> Result<(T, Vec<String>), AnyError> {
-    #[derive(Clone, Default)]
-    struct Lines(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for Lines {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let lines = Lines::default();
-    let writer = lines.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .without_time()
-        .with_target(false)
-        .with_env_filter(EnvFilter::new("ou_domain_core::infra_jobs=trace"))
-        .finish();
-    let returned = work.with_subscriber(subscriber).await;
-    let text = String::from_utf8(lines.0.lock().clone())?;
-    Ok((returned, text.lines().map(str::to_string).collect()))
+    crate::logged::logged_while("ou_domain_core::infra_jobs", work).await
 }
 
 /// Somebody whose teams give them `permission` in `project`, signed in.
