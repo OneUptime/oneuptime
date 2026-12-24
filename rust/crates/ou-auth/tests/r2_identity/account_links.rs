@@ -649,6 +649,17 @@ async fn reset_password_emails_owner_and_verify_paths_seed_notification_defaults
     app.store
         .add_user_to_project_teams(PROJECT, &ada.id, &[TEAM.to_string()])
         .await?;
+    if let Some(pg) = app.store.postgres() {
+        for table in ["IncidentSeverity", "AlertSeverity"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"INSERT INTO "{table}" ("version", "projectId", "name", "slug", "color", "order")
+                   VALUES (1, $1::uuid, 'Critical', 'critical', '#dc2626', 1)"#
+            )))
+            .bind(PROJECT)
+            .execute(pg.pool())
+            .await?;
+        }
+    }
 
     let req = Request::builder()
         .method(Method::POST)
@@ -827,6 +838,18 @@ async fn reset_password_emails_owner_and_verify_paths_seed_notification_defaults
         .fetch_one(pg.pool())
         .await?;
         assert_eq!(settings_count, 55);
+        // Each of them is paged by email for incidents, alerts and their episodes.
+        for person in [&ada.id, &first.id, &magic_user.id, &invited.id] {
+            let rules: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(COALESCE("incidentSeverityId", "alertSeverityId"))
+                   FROM "UserNotificationRule" WHERE "userId" = $1::uuid AND "projectId" = $2::uuid"#,
+            )
+            .bind(person)
+            .bind(PROJECT)
+            .fetch_one(pg.pool())
+            .await?;
+            assert_eq!(rules, 4);
+        }
     } else {
         assert!(app.store.email_verified_events().contains(&invited.id));
     }

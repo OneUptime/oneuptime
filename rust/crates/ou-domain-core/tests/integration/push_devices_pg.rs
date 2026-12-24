@@ -5,8 +5,15 @@ use super::leaving_a_project_pg::{Person, Scene, Server, TestResult};
 use super::local_service::LocalService;
 use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Utc};
+use ou_config::EnvSource;
+use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::messaging_push::ExpoPushClient;
 use ou_notifications::push_support::deactivate_gone_push_device;
 use ou_testkit::or_skip;
+use ou_workers::user_notifications::{
+    ChannelDispatcher, NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
+    UserNotificationService,
+};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -346,5 +353,419 @@ async fn a_test_notification_goes_out_as_a_page_would() -> TestResult {
         "This device no longer receives push notifications. Open the mobile app on it to register it again."
     );
     assert!(relay.take_asked().is_empty());
+    Ok(())
+}
+
+/// The scene's project and `more` others, all with `person` in them.
+async fn projects_of(scene: &Scene, person: &Person, more: usize) -> TestResult<Vec<Uuid>> {
+    let mut projects = vec![scene.project];
+    for _ in 0..more {
+        let project = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Acme', $2)"#,
+        )
+        .bind(project)
+        .bind(format!("acme-{project}"))
+        .execute(&scene.pool)
+        .await?;
+        joins(&scene.pool, project, person).await?;
+        projects.push(project);
+    }
+    for project in &projects {
+        for table in ["IncidentSeverity", "AlertSeverity"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"INSERT INTO "{table}" ("version", "projectId", "name", "slug", "color", "order")
+                   VALUES (1, $1, 'Critical', 'critical', '#dc2626', 1)"#
+            )))
+            .bind(project)
+            .execute(&scene.pool)
+            .await?;
+        }
+    }
+    Ok(projects)
+}
+
+async fn joins(pool: &PgPool, project: Uuid, person: &Person) -> TestResult {
+    let team = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'On-Call', $3)"#,
+    )
+    .bind(team)
+    .bind(project)
+    .bind(format!("team-{team}"))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES (1, $1, $2, $3, true)"#,
+    )
+    .bind(project)
+    .bind(team)
+    .bind(person.id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The devices of `person` in `project`, first to last registered: each one's token, and whether
+/// it is notified.
+async fn devices_in(
+    pool: &PgPool,
+    project: Uuid,
+    person: &Person,
+) -> TestResult<Vec<(String, bool)>> {
+    Ok(sqlx::query_as(
+        r#"SELECT "deviceToken", "isVerified" FROM "UserPush"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+           ORDER BY "createdAt", "_id""#,
+    )
+    .bind(project)
+    .bind(person.id)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Tells `person` by push that an incident they own in `project` was created, and answers the
+/// tokens it was sent to.
+async fn tell_owner(
+    pool: &PgPool,
+    relay: &LocalService,
+    project: Uuid,
+    person: &Person,
+) -> TestResult<Vec<String>> {
+    let event = "Send incident created notification when I am the owner of the incident";
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationSetting" ("version", "projectId", "userId", "eventType", "alertByPush")
+           SELECT 1, $1, $2, $3, true WHERE NOT EXISTS (
+               SELECT 1 FROM "UserNotificationSetting" WHERE "projectId" = $1 AND "userId" = $2)"#,
+    )
+    .bind(project)
+    .bind(person.id)
+    .bind(event)
+    .execute(pool)
+    .await?;
+    let sent = json!({ "data": [{ "status": "ok", "id": "ticket" }] });
+    relay.answer("/send", StatusCode::OK, sent);
+    let dispatcher = ChannelDispatcher::new(
+        pool.clone(),
+        None,
+        &EnvSource::default(),
+        false,
+        "https://oneuptime.example.com",
+    )
+    .with_expo_push_client(ExpoPushClient::new(
+        relay.url("/send"),
+        relay.url("/receipts"),
+        Some("an-expo-token".to_string()),
+    ));
+    let told = UserNotificationService::new(dispatcher)
+        .send_user_notification(&SendUserNotificationRequest {
+            project_id: project,
+            user_id: person.id,
+            event_type: event.to_string(),
+            channels: NotificationChannelsScope::All,
+            email_envelope: EmailEnvelope::default(),
+            sms_message: String::new(),
+            call_message: String::new(),
+            push_title: "Checkout fails".to_string(),
+            push_body: "An incident you own was created.".to_string(),
+            push_url: None,
+            whatsapp: None,
+            telegram_html: None,
+            workspace_markdown: None,
+            about: NotificationAbout::default(),
+        })
+        .await?;
+    assert!(told.setting_found);
+    assert_eq!(told.failed, 0);
+    let mut tokens = Vec::new();
+    for asked in relay.take_asked() {
+        let sent = asked.json();
+        let messages = sent.as_array().cloned().unwrap_or_else(|| vec![sent]);
+        tokens.extend(
+            messages
+                .iter()
+                .filter_map(|message| message["to"].as_str().map(str::to_string)),
+        );
+    }
+    tokens.sort();
+    Ok(tokens)
+}
+
+/// The app registers its phone in each project of the person, and says once that they signed
+/// out: whoever has the phone then is told nothing of any of those projects (#17224).
+#[tokio::test]
+async fn a_phone_that_was_signed_out_is_told_nothing_of_any_project() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let relay = LocalService::start().await?;
+    let scene = Scene::start_on(pool.clone(), Server::default()).await?;
+    let members = scene.team("ProjectMember").await?;
+    let (olive, _) = scene.person(false, &[members]).await?;
+    let (pat, _) = scene.person(false, &[members]).await?;
+    let projects = projects_of(&scene, &olive, 2).await?;
+
+    let handed_on = "ExponentPushToken[handed-on]";
+    let kept = "ExponentPushToken[kept]";
+    let mut rules = Vec::new();
+    for project in &projects {
+        for token in [handed_on, kept] {
+            let said = json!({ "projectId": project, "deviceToken": token });
+            rules.push((token, device_of(&register(&scene, &olive, said).await?)?));
+        }
+        assert_eq!(
+            tell_owner(&pool, &relay, *project, &olive).await?,
+            [handed_on, kept]
+        );
+    }
+    // Pat signed in on the same phone since.
+    let said = json!({ "deviceToken": handed_on });
+    let of_pat = device_of(&register(&scene, &pat, said).await?)?;
+
+    let uri = "/api/user-push/unregister";
+    for _ in 0..2 {
+        // Said once more, of a token no device has: the app hears the same.
+        let said = Some(json!({ "deviceToken": handed_on }));
+        let (status, reply) = scene.ask(&olive, Method::POST, uri, said).await?;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply["success"], true);
+    }
+    for project in &projects {
+        assert_eq!(
+            devices_in(&pool, *project, &olive).await?,
+            [(kept.to_string(), true)]
+        );
+        assert_eq!(tell_owner(&pool, &relay, *project, &olive).await?, [kept]);
+    }
+    for (token, device) in rules {
+        assert_eq!(rules_of(&pool, device).await? > 0, token == kept);
+    }
+    assert!(is_verified(&pool, of_pat).await?);
+    assert_eq!(
+        tell_owner(&pool, &relay, scene.project, &pat).await?,
+        [handed_on]
+    );
+    Ok(())
+}
+
+/// A subscription of a UnifiedPush app pages can be encrypted for.
+fn unified_push(id: &str) -> String {
+    json!({
+        "endpoint": format!("https://push.example.com/up/{id}"),
+        "keys": {
+            "p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+            "auth": "BTBZMqHH6r4Tts7J_aSIgg"
+        }
+    })
+    .to_string()
+}
+
+/// A tablet set up from a phone's backup says the phone's token, whichever of them registers in
+/// a project first. Both are paged for as long as the phone is in use (#17225).
+#[tokio::test]
+async fn a_device_set_up_from_a_backup_leaves_a_phone_in_use_alone() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let relay = LocalService::start().await?;
+    let scene = Scene::start_on(pool.clone(), Server::default()).await?;
+    let members = scene.team("ProjectMember").await?;
+    let (olive, _) = scene.person(false, &[members]).await?;
+    let projects = projects_of(&scene, &olive, 1).await?;
+    for (kind, phone, tablet) in [
+        (
+            "ios",
+            "ExponentPushToken[iphone]".to_string(),
+            "ExponentPushToken[ipad]".to_string(),
+        ),
+        ("unifiedpush", unified_push("phone"), unified_push("tablet")),
+    ] {
+        let phone_says = json!({ "deviceToken": phone, "deviceType": kind });
+        let tablet_says = json!({
+            "deviceToken": tablet, "deviceType": kind, "previousDeviceToken": phone,
+        });
+        for (project, order) in projects
+            .iter()
+            .zip([[&phone_says, &tablet_says], [&tablet_says, &phone_says]])
+        {
+            // Each registers again whenever its app starts.
+            for (start, says) in order.into_iter().chain(order).enumerate() {
+                let mut said = says.clone();
+                said["projectId"] = json!(project);
+                let reply = register(&scene, &olive, said).await?;
+                assert_eq!(reply["alreadyRegistered"], start > 1, "{kind}");
+                assert!(rules_of(&pool, device_of(&reply)?).await? > 0, "{kind}");
+            }
+            let mut devices = devices_in(&pool, *project, &olive).await?;
+            devices.retain(|(token, _)| *token == phone || *token == tablet);
+            devices.sort();
+            let mut both = [(phone.clone(), true), (tablet.clone(), true)];
+            both.sort();
+            assert_eq!(devices, both, "{kind}");
+            if kind == "ios" {
+                let told = tell_owner(&pool, &relay, *project, &olive).await?;
+                assert_eq!(told, [tablet.clone(), phone.clone()]);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A phone whose token its push service said is gone comes back as the device it was in each
+/// project, with the rules its owner set up for it and what it says of itself now (#17225).
+#[tokio::test]
+async fn a_phone_that_is_gone_is_replaced_with_its_rules() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let scene = Scene::start_on(pool.clone(), Server::default()).await?;
+    let members = scene.team("ProjectMember").await?;
+    let (olive, _) = scene.person(false, &[members]).await?;
+    let projects = projects_of(&scene, &olive, 1).await?;
+    for (kinds, old, new) in [
+        (
+            ["ios", "android"],
+            "ExponentPushToken[old]".to_string(),
+            "ExponentPushToken[new]".to_string(),
+        ),
+        (
+            ["unifiedpush", "unifiedpush"],
+            unified_push("old"),
+            unified_push("new"),
+        ),
+    ] {
+        let mut devices = Vec::new();
+        for project in &projects {
+            let said = json!({
+                "projectId": project, "deviceToken": old, "deviceType": kinds[0],
+                "deviceName": "Old phone", "criticalAlertSound": "siren", "criticalAlertVolume": 40,
+            });
+            let device = device_of(&register(&scene, &olive, said).await?)?;
+            // Its owner had it page them later.
+            sqlx::query(
+                r#"UPDATE "UserNotificationRule" SET "notifyAfterMinutes" = 10 WHERE "userPushId" = $1"#,
+            )
+            .bind(device)
+            .execute(&pool)
+            .await?;
+            devices.push((project, device, rules_of(&pool, device).await?));
+        }
+        assert_eq!(deactivate_gone_push_device(&pool, &old, None).await?, 2);
+
+        for (project, device, rules) in devices {
+            let said = json!({
+                "projectId": project, "deviceToken": new, "previousDeviceToken": old,
+                "deviceType": kinds[1], "deviceName": "New phone", "criticalAlertSound": "default",
+                "criticalAlertVolume": 80,
+            });
+            assert_eq!(device_of(&register(&scene, &olive, said).await?)?, device);
+            let now: (String, String, Option<String>, String, i32, bool) = sqlx::query_as(
+                r#"SELECT "deviceToken", "deviceType", "deviceName", "criticalAlertSound",
+                          "criticalAlertVolume", "isVerified"
+                   FROM "UserPush" WHERE "_id" = $1"#,
+            )
+            .bind(device)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(
+                now,
+                (
+                    new.clone(),
+                    kinds[1].to_string(),
+                    Some("New phone".to_string()),
+                    "default".to_string(),
+                    80,
+                    true
+                )
+            );
+            let kept: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*) FROM "UserNotificationRule"
+                   WHERE "userPushId" = $1 AND "notifyAfterMinutes" = 10 AND "deletedAt" IS NULL"#,
+            )
+            .bind(device)
+            .fetch_one(&pool)
+            .await?;
+            assert!(kept > 0 && kept == rules, "{kept} of {rules}");
+            let mut left = devices_in(&pool, *project, &olive).await?;
+            left.retain(|(token, _)| *token == old || *token == new);
+            assert_eq!(left, [(new.clone(), true)]);
+        }
+    }
+    Ok(())
+}
+
+/// A browser renewed its subscription, which its service worker says once: it is notified by the
+/// new one in every project of its person, once in each (#17225).
+#[tokio::test]
+async fn a_browsers_new_subscription_is_used_in_every_project() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let scene = Scene::start_on(pool.clone(), Server::default()).await?;
+    let members = scene.team("ProjectMember").await?;
+    let (olive, _) = scene.person(false, &[members]).await?;
+    let projects = projects_of(&scene, &olive, 3).await?;
+    let subscription = |id: &str| {
+        json!({
+            "endpoint": format!("https://fcm.googleapis.com/fcm/send/{id}"),
+            "keys": { "p256dh": "a-public-key", "auth": "a-secret" }
+        })
+        .to_string()
+    };
+    let (old, new) = (subscription("old"), subscription("new"));
+    let mut devices = Vec::new();
+    for project in &projects {
+        let said = json!({ "projectId": project, "deviceToken": old, "deviceType": "web" });
+        devices.push(device_of(&register(&scene, &olive, said).await?)?);
+    }
+    // A notification to the old one already failed in the first project. The browser registered
+    // with the new one in the third by itself, and its person has left the last.
+    sqlx::query(r#"UPDATE "UserPush" SET "isVerified" = false WHERE "_id" = $1"#)
+        .bind(devices[0])
+        .execute(&pool)
+        .await?;
+    let said = json!({ "projectId": projects[2], "deviceToken": new, "deviceType": "web" });
+    register(&scene, &olive, said).await?;
+    sqlx::query(r#"DELETE FROM "TeamMember" WHERE "projectId" = $1"#)
+        .bind(projects[3])
+        .execute(&pool)
+        .await?;
+
+    let uri = "/api/user-push/subscription-change";
+    let changed = json!({ "oldDeviceToken": old, "newDeviceToken": new });
+    for updated in [2, 0] {
+        // Said twice, as a worker does that heard no answer: nothing more changes.
+        let (status, reply) = scene
+            .ask(&olive, Method::POST, uri, Some(changed.clone()))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply, json!({ "success": true, "devicesUpdated": updated }));
+        let expected: [&[(&str, bool)]; 4] = [
+            &[(&new, true)],
+            &[(&new, true)],
+            &[(&old, false), (&new, true)],
+            &[(&old, true)],
+        ];
+        for (project, expected) in projects.iter().zip(expected) {
+            let devices = devices_in(&pool, *project, &olive).await?;
+            let devices: Vec<(&str, bool)> = devices
+                .iter()
+                .map(|(token, is_verified)| (token.as_str(), *is_verified))
+                .collect();
+            assert_eq!(devices, expected);
+        }
+    }
+    // It is the same device, with the rules its owner has for it.
+    let token: String =
+        sqlx::query_scalar(r#"SELECT "deviceToken" FROM "UserPush" WHERE "_id" = $1"#)
+            .bind(devices[1])
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(token, new);
+    assert!(rules_of(&pool, devices[1]).await? > 0);
+
+    // Notifications were blocked for the site: the list says that nothing reaches the browser.
+    let lost = json!({ "oldDeviceToken": new, "newDeviceToken": null });
+    let (status, reply) = scene.ask(&olive, Method::POST, uri, Some(lost)).await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply, json!({ "success": true, "devicesUpdated": 3 }));
+    for project in &projects[..3] {
+        let devices = devices_in(&pool, *project, &olive).await?;
+        assert!(devices.iter().all(|(_, is_verified)| !is_verified));
+    }
     Ok(())
 }

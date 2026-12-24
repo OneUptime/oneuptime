@@ -24,10 +24,10 @@ use ou_delivery_ledger::timing::{self, ScheduledSendMoment};
 use ou_notifications::email_store::STUCK_NOTIFICATION_STATUS_MESSAGE;
 use ou_notifications::rules::{
     evaluate_merged_page_standing, get_due_rule_execution, get_first_owed_rule_execution,
-    get_repeat_claim_key, get_rule_execution_due_after_minutes, is_rule_fully_executed,
-    OnCallMergedPageStanding, OnCallRuleClaimInFlight, OnCallRunDescriptor, PolicyRunStatus,
-    UserNotificationEventType, UserOnCallPageRecord, UserOnCallPageStatus, FALLBACK_CLAIM_KEY,
-    ON_CALL_RULE_CLAIM_CACHE_NAMESPACE, ON_CALL_RULE_CLAIM_CACHE_TTL_SECS,
+    get_repeat_claim_key, get_rule_execution_due_after_minutes, is_rule_for_severity,
+    is_rule_fully_executed, OnCallMergedPageStanding, OnCallRuleClaimInFlight, OnCallRunDescriptor,
+    PolicyRunStatus, UserNotificationEventType, UserOnCallPageRecord, UserOnCallPageStatus,
+    FALLBACK_CLAIM_KEY, ON_CALL_RULE_CLAIM_CACHE_NAMESPACE, ON_CALL_RULE_CLAIM_CACHE_TTL_SECS,
     ON_CALL_RULE_CLAIM_SETTLE_AFTER_SECS,
 };
 use ou_runtime::app_metrics::notification::SendSchedule;

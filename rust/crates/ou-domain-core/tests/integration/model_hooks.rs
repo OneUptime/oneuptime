@@ -1167,6 +1167,16 @@ async fn team_member_hooks_seed_default_notification_settings_and_enforce_seat_l
     .execute(&pool)
     .await?;
 
+    for table in ["IncidentSeverity", "AlertSeverity"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{table}" ("version", "projectId", "name", "slug", "color", "order")
+               VALUES (1, $1, 'Critical', 'critical', '#dc2626', 1), (1, $1, 'Minor', 'minor', '#dc2626', 2)"#
+        )))
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    }
+
     let mut hooks = PgHookRegistry::new();
     register_model_hooks(&mut hooks)?;
     let mut cfg = PgServiceConfig {
@@ -1197,6 +1207,8 @@ async fn team_member_hooks_seed_default_notification_settings_and_enforce_seat_l
     .fetch_one(&pool)
     .await?;
     assert_eq!(seeded_count, 55);
+    // Two severities of each kind, for incidents and alerts and for their episodes.
+    assert_eq!(address_rules(&pool, project_id, user_1).await?, (8, 2));
 
     // 2. Adding user_1 to a second team on the Free plan succeeds (already counted!) and stays idempotent at 55.
     let mut second_team = Map::new();
@@ -1218,6 +1230,7 @@ async fn team_member_hooks_seed_default_notification_settings_and_enforce_seat_l
     .fetch_one(&pool)
     .await?;
     assert_eq!(seeded_after, 55);
+    assert_eq!(address_rules(&pool, project_id, user_1).await?, (8, 2));
 
     // 3. Adding a second distinct user on the Free plan is refused with exact Node message!
     let mut second_user = Map::new();
@@ -1286,6 +1299,7 @@ async fn team_member_hooks_seed_default_notification_settings_and_enforce_seat_l
     .fetch_one(&pool)
     .await?;
     assert_eq!(before_accept, 0);
+    assert_eq!(address_rules(&pool, project_id, user_2).await?, (0, 0));
 
     let mut accept_q = Map::new();
     accept_q.insert("_id".to_string(), Value::String(pending_id));
@@ -1305,7 +1319,29 @@ async fn team_member_hooks_seed_default_notification_settings_and_enforce_seat_l
     .fetch_one(&pool)
     .await?;
     assert_eq!(after_accept, 55);
+    assert_eq!(address_rules(&pool, project_id, user_2).await?, (8, 2));
     Ok(())
+}
+
+/// How many rules at once the person's address has: those of a severity, and the shift rules
+/// without one.
+async fn address_rules(
+    pool: &sqlx::PgPool,
+    project: Uuid,
+    person: Uuid,
+) -> Result<(i64, i64), sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT COUNT(*) FILTER (WHERE COALESCE("incidentSeverityId", "alertSeverityId") IS NOT NULL),
+                  COUNT(*) FILTER (WHERE COALESCE("incidentSeverityId", "alertSeverityId") IS NULL
+                                     AND "ruleType" IN ('When user goes on call', 'When user goes off call'))
+           FROM "UserNotificationRule"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "userEmailId" IS NOT NULL
+             AND "notifyAfterMinutes" = 0 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project)
+    .bind(person)
+    .fetch_one(pool)
+    .await
 }
 
 #[tokio::test]
@@ -1433,6 +1469,18 @@ async fn project_create_seeds_defaults_and_team_member_resolves_email() -> TestR
     .fetch_one(&pool)
     .await?;
     assert_eq!(creator_memberships, 1);
+    // Whoever made the project is paged by email in every severity it began with.
+    let severities: i64 = sqlx::query_scalar(
+        r#"SELECT (SELECT COUNT(*) FROM "IncidentSeverity" WHERE "projectId" = $1)
+                + (SELECT COUNT(*) FROM "AlertSeverity" WHERE "projectId" = $1)"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        address_rules(&pool, project_id, creator_id).await?,
+        (severities * 2, 2)
+    );
 
     // 2. TeamMember creation with miscDataProps.email resolves existing user (auto-accepting
     //    because creator is already in the project) AND creates a placeholder User for a newcomer!
