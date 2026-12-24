@@ -8,7 +8,7 @@
 use crate::error::SandboxError;
 use crate::host::MemoryTracker;
 use crate::js::date;
-use crate::js::heap::{JsObjectData, OBJECT_ENTRY_BYTES};
+use crate::js::heap::{self, JsObjectData, OBJECT_ENTRY_BYTES};
 use crate::js::value::{
     is_symbol_property_key, nesting_too_deep, number_to_js_string, JsValue, NativeHandle,
     MAX_VALUE_DEPTH,
@@ -112,6 +112,9 @@ impl Writer<'_> {
     /// Appends `text`, or as much of it as fits before failing.
     fn push(&mut self, text: &str) -> Result<(), StringifyError> {
         let room = self.limit.saturating_sub(self.out.len());
+        if !heap::may_write(self.out.len().saturating_add(text.len())) {
+            return Err(StringifyError::TooLong);
+        }
         if text.len() <= room {
             self.out.push_str(text);
             return Ok(());

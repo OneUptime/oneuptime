@@ -254,6 +254,8 @@ Vinduet glider: hver kørsel, projektet registrerer, manuelt eller fra en trigge
 
 Afvikleren tjekker deadlinen før og efter hver blok og markerer en kørsel, der er over tiden, som **Tidsgrænse overskredet**, så snart kontrollen vender tilbage. Den kan ikke afbryde en blok midtvejs, så blokke, der venter på netværket, har deres egne tidsgrænser: en forespørgsel fra Generate Text with AI giver op efter højst 60 sekunder og en OAuth 2.0-tokenforespørgsel efter 20. Ventetid ved en **Pause**-blok tæller ikke med i en kørsels tid: kørslen lægges til side og får friske 2 minutter, når den vågner.
 
+En **Kør egen JavaScript**-blok kan bruge op til 128 MB hukommelse. Et script, der skal bruge mere end 2 MB, tager resten af det, serveren har til alle scripts, 512 MB. Når andre scripts bruger det, venter det, til de er færdige. Ventetiden tæller ikke med i blokkens 5 sekunder, men den tæller med i kørslens 2 minutter.
+
 ## Grænse for at kalde andre arbejdsgange
 
 Komponenten **Kør en anden arbejdsgang** lader én arbejdsgang starte et andet. For at forhindre løkker, hvor arbejdsgang A starter B, som starter A igen, afvises en kæde af arbejdsgange, der starter hinanden, når den ville løbe tilbage til en arbejdsgang, der allerede er i den, eller gå dybere end 10 arbejdsgange. Blokken **Kør en anden arbejdsgang** tager så sit **Fejl**-output, og fejlen viser kæden.

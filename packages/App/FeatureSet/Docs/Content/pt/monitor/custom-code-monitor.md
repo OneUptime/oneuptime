@@ -234,7 +234,7 @@ Adicione um filtro por campo que queira verificar; cada um pode ter sua própria
 ## Pontos a considerar
 
 - **Tempo limite.** Um script que roda por mais de 60 segundos é interrompido e a verificação falha com "Script execution timed out". Em uma sonda auto-hospedada, `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` muda o limite.
-- **Memória.** Cada execução tem seu próprio sandbox, com limite de memória de 128 MB.
+- **Memória.** Cada execução tem seu próprio sandbox, com limite de memória de 128 MB. Uma execução que precisa de mais de 2 MB pega o restante do que a sonda tem para todos os scripts, 512 MB. Quando outras execuções a estão usando, ela espera até que terminem, e a espera não conta para o tempo limite dela.
 - **Redirecionamentos.** O `axios` não os segue, então uma URL que redireciona faz a requisição falhar. Use a URL final.
 
 ## Solução de problemas
