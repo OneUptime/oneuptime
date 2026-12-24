@@ -260,8 +260,9 @@ pub async fn resolve_hostnames<'a>(
     }
 }
 
-/// Performs 3-tier lookup of non-deleted, non-archived `NetworkDevice`s assigned to `probe_id`
-/// matching `source_ip`: Tier 1 `hostname`, Tier 2 `otherAddresses`, Tier 3 cached DNS.
+/// Performs 3-tier lookup of the non-deleted `NetworkDevice`s assigned to `probe_id` matching
+/// `source_ip`: Tier 1 `hostname`, Tier 2 `otherAddresses`, Tier 3 cached DNS. An archived one is
+/// off the list and goes on collecting, so it is among them.
 pub async fn lookup_device_tiers_by_probe_and_source(
     pool: &PgPool,
     probe_id: Uuid,
@@ -275,9 +276,7 @@ pub async fn lookup_device_tiers_by_probe_and_source(
         r#"SELECT "_id", "projectId", "name", "hostname", "otherAddresses",
                   "snmpV3ContextName", "snmpEngineId", "vendor", "sysObjectId", "sysDescr"
            FROM "NetworkDevice"
-           WHERE "probeId" = $1
-             AND "deletedAt" IS NULL
-             AND COALESCE("isArchived", FALSE) = FALSE"#,
+           WHERE "probeId" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(probe_id)
     .fetch_all(pool)

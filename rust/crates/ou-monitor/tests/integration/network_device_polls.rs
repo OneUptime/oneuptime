@@ -1218,6 +1218,26 @@ async fn a_silent_device_is_judged_by_the_steps_that_watch_it() -> TestResult {
     Ok(())
 }
 
+/// Issue #18182: an archived device is off the list and polled like any other, so its monitors
+/// hear that its polls stopped.
+#[tokio::test]
+async fn a_silent_device_that_is_archived_is_judged() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let device = network.device().await?;
+    let monitor = network.watched_for(device, is_down()).await?;
+    network.silent(device).await?;
+    sqlx::query(r#"UPDATE "NetworkDevice" SET "isArchived" = TRUE WHERE "_id" = $1"#)
+        .bind(device)
+        .execute(&network.pool)
+        .await?;
+    let swept = network.swept(&LocalCacheBackend::new(100)).await?;
+    assert_eq!(swept.monitors_evaluated, 1);
+    assert_eq!(network.opened(monitor).await?.len(), 1);
+    Ok(())
+}
+
 /// Issue #17640: the devices of a project that does not pay are not polled, so nothing is said of
 /// their silence.
 #[tokio::test]
