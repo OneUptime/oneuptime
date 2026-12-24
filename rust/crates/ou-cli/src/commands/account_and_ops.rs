@@ -19,6 +19,10 @@ pub(super) async fn cmd_login(
     runtime: &CliRuntime,
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
+    // Contexts that cannot be read would keep the new one from being saved: that is said before
+    // a key is asked for.
+    runtime.config.load().map_err(CliError::new)?;
+
     // `instanceUrlArg || globalUrl || process.env["ONEUPTIME_URL"] || ""`: an empty one is
     // none, and the one taken is trimmed.
     let resolved_url = [
@@ -199,10 +203,14 @@ pub(super) fn cmd_context(
     action: ContextSubcommand,
     display: DisplayOptions,
     runtime: &CliRuntime,
+    stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
     match action {
         ContextSubcommand::List => {
-            let cfg = runtime.config.load();
+            let cfg = runtime.config.load().map_err(CliError::new)?;
+            let problems = runtime.config.problems(&cfg).map_err(CliError::new)?;
+            let warning = |problem: &String| crate::color::warning(problem, display.use_color);
+            stderr_lines.extend(problems.iter().map(warning));
             if display.quiet {
                 let names: Vec<String> = cfg.contexts.keys().cloned().collect();
                 return Ok((names.join("\n"), CliExitCode::Success));
@@ -272,8 +280,11 @@ pub(super) fn cmd_context(
             }
         }
         ContextSubcommand::Current => {
-            let cfg = runtime.config.load();
-            let current = cfg.contexts.get(&cfg.current_context);
+            let cfg = runtime.config.load().map_err(CliError::new)?;
+            let current = runtime
+                .config
+                .saved_context(&cfg, &cfg.current_context)
+                .map_err(CliError::new)?;
             match current {
                 None => {
                     if display.is_structured_requested() {
@@ -369,8 +380,9 @@ pub(super) async fn cmd_whoami(
 ) -> Result<(String, CliExitCode), CliError> {
     let creds = match runtime.config.resolve_credentials(cred_flags, &runtime.env) {
         Ok(c) => c,
-        // Asked to check, a missing key is the answer: it exits with 2.
-        Err(msg) if check => return Err(CliError::new(msg)),
+        // Asked to check, a missing key is the answer: it exits with 2. So do contexts that
+        // cannot be read: whether one of them has a key is not known.
+        Err(msg) if check || runtime.config.load().is_err() => return Err(CliError::new(msg)),
         Err(_) if display.is_structured_requested() => {
             return Ok((
                 format_value(&js!({ "authenticated": false }), display),

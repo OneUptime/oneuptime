@@ -993,7 +993,7 @@ pub(super) async fn dispatch(
         RootSubcommand::Login(args) => {
             cmd_login(args, cred_flags, display, runtime, stderr_lines).await
         }
-        RootSubcommand::Context { action } => cmd_context(action, display, runtime),
+        RootSubcommand::Context { action } => cmd_context(action, display, runtime, stderr_lines),
         RootSubcommand::Whoami { check } => {
             cmd_whoami(check, cred_flags, display, runtime, stderr_lines).await
         }

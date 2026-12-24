@@ -164,14 +164,28 @@ impl LiveStdout {
 
     /// Emits `line` immediately when streaming or capturing.
     pub fn print(&self, line: &str) {
+        self.emit(line, "\n");
+    }
+
+    /// Writes `text`, a command's whole output, as it is, without the line break that ends every
+    /// other output, and gives back what is left to print: nothing when streaming, else `text`.
+    pub fn write_file_text(&self, text: &str) -> String {
+        if !self.stream_to_process {
+            return text.to_string();
+        }
+        self.emit(text, "");
+        String::new()
+    }
+
+    fn emit(&self, text: &str, end: &str) {
         if let Some(lines) = &self.kept {
             if let Ok(mut guard) = lines.lock() {
-                guard.push(line.to_string());
+                guard.push(text.to_string());
             }
         }
         if self.stream_to_process {
             let mut out = std::io::stdout().lock();
-            if let Err(error) = writeln!(out, "{line}").and_then(|()| out.flush()) {
+            if let Err(error) = write!(out, "{text}{end}").and_then(|()| out.flush()) {
                 if error.kind() == std::io::ErrorKind::BrokenPipe {
                     self.closed
                         .store(true, std::sync::atomic::Ordering::Relaxed);
