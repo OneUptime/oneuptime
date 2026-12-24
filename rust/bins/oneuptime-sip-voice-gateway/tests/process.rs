@@ -138,6 +138,18 @@ fn healthcheck(port: u16) -> Result<bool, Box<dyn std::error::Error>> {
         .success())
 }
 
+/// An installation on which no certificate is checked is told so at each start (#17957).
+#[test]
+fn it_says_that_it_checks_no_certificate() -> TestResult {
+    let stopped = command_with_clean_env()
+        .envs([("PORT", "3500.5"), ("NODE_TLS_REJECT_UNAUTHORIZED", "0")])
+        .output()?;
+    let errors = String::from_utf8(stopped.stderr)?;
+    let said = errors.matches(ou_http_kit::CHECKS_NOTHING).count();
+    assert_eq!(said, 1, "{errors}");
+    Ok(())
+}
+
 #[test]
 fn starts_answers_its_health_check_registers_and_stops_on_sigterm() -> TestResult {
     // A PBX that registers the trunk: what it was sent, in order.

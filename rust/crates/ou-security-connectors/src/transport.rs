@@ -522,7 +522,7 @@ impl ConnectorTransport for GuardedTransport {
             resolved_ips: addresses,
             headers,
             body: body.map(Into::into),
-            certificate_check: CertificateCheck::Required,
+            certificate_check: CertificateCheck::of_process(),
             tls_options: request.tls,
         };
         // The whole request is held to its time, however many addresses it tries.

@@ -900,7 +900,8 @@ async fn an_instance_merges_its_defaults_as_vmrunners_shim_does() {
 /// Only an agent `https.Agent` made (or an object marked as one) says how
 /// TLS is checked, and only `rejectUnauthorized: false` turns checking off.
 /// VMRunner, asked against a server with a self-signed certificate, reached
-/// it only for `agentFalse` and `handMade`.
+/// it only for `agentFalse` and `handMade`. Where nothing is said (`null`), the
+/// installation decides, as `tls.connect` did (#17957).
 #[tokio::test]
 async fn only_an_https_agent_turns_tls_checking_off() {
     let result = run_with(
@@ -928,15 +929,15 @@ async fn only_an_https_agent_turns_tls_checking_off() {
     assert_eq!(
         result.return_value,
         json!([
-            ["none", true],
+            ["none", null],
             ["agentFalse", false],
-            ["agentEmpty", true],
-            ["agentNone", true],
+            ["agentEmpty", null],
+            ["agentNone", null],
             ["agentZero", true],
-            ["plainFalse", true],
+            ["plainFalse", null],
             ["handMade", false],
-            ["httpAgentFalse", true],
-            ["optionsOnly", true],
+            ["httpAgentFalse", null],
+            ["optionsOnly", null],
             ["agentStringFalse", true]
         ]),
         "{result:?}"

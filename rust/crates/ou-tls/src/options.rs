@@ -6,7 +6,7 @@ use crate::stream::Session;
 use openssl::error::ErrorStack;
 use openssl::ssl::{cipher_name, SslRef, SslVersion, StatusType};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// What a connection asks of the server's certificate.
@@ -20,6 +20,19 @@ pub enum Check {
     /// Nothing: any certificate is taken, as Node does with `rejectUnauthorized: false`.
     /// [`crate::TlsStream::problem`] says what the check would have found.
     Skipped,
+}
+
+impl Check {
+    /// What this process asks where nothing else is said: [`Check::Required`], or with
+    /// `NODE_TLS_REJECT_UNAUTHORIZED=0` nothing, as Node's clients did (#17957). A client that
+    /// Node told to check, or not to, names that instead. The setting is read once.
+    pub fn of_process() -> Self {
+        static PROCESS: OnceLock<Check> = OnceLock::new();
+        *PROCESS.get_or_init(|| match std::env::var_os("NODE_TLS_REJECT_UNAUTHORIZED") {
+            Some(set) if set == "0" => Self::Skipped,
+            _ => Self::Required,
+        })
+    }
 }
 
 /// A version of TLS.

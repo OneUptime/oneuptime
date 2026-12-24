@@ -1,8 +1,10 @@
 //! The certificates the app's own HTTPS clients trust (#14233), as Node's app
 //! image trusted them: Node ran there without `--use-openssl-ca`, so with the
 //! roots it was built with (the web PKI's) and the certificates of the file
-//! `NODE_EXTRA_CA_CERTS` names. A process reads that file once, so each case
-//! runs in a child process of its own, the variable set as the case says.
+//! `NODE_EXTRA_CA_CERTS` names; and whether they check a certificate at all, which
+//! `NODE_TLS_REJECT_UNAUTHORIZED=0` switches off (#17957). A process reads both
+//! once, so each case runs in a child process of its own, the variables set as the
+//! case says.
 
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr};
@@ -13,8 +15,8 @@ use http::{HeaderMap, Method};
 use ou_http_kit::testing::{run_again, TestCa, TestError};
 use ou_http_kit::{
     node_tls_config, send_pinned_request, send_pinned_request_direct, trusting_only,
-    trusting_process_roots, AllowlistEntry, CertificateCheck, PinnedRequest, RetryConfig,
-    SsrfPolicy, TlsOptions, TrustRoots,
+    trusting_process_roots, warn_if_nothing_is_checked, AllowlistEntry, CertificateCheck,
+    PinnedRequest, RetryConfig, SsrfPolicy, TlsOptions, TrustRoots, CHECKS_NOTHING,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -52,6 +54,14 @@ const UNKNOWN_CA: &str = "received fatal alert: UnknownCA";
 const CERTIFICATE_UNKNOWN: &str = "received fatal alert: CertificateUnknown";
 /// How many clients [`every_default_client`] tries.
 const DEFAULT_CLIENTS: usize = 6;
+/// Those of them that ask for the check themselves.
+const ASK_FOR_THE_CHECK: [&str; 3] = [
+    "PinnedRequest::send_direct",
+    "TrustRoots::of_process",
+    "node_tls_config",
+];
+/// The setting that switches the check off.
+const REJECT_UNAUTHORIZED: &str = "NODE_TLS_REJECT_UNAUTHORIZED";
 
 /// A server on 127.0.0.1 presenting a certificate `ca` signed for
 /// `localhost`, answering each connection with "tls ok"; its port, and how
@@ -350,16 +360,90 @@ async fn a_client_given_a_bundle_trusts_its_certificates_alone() -> TestResult {
     Ok(())
 }
 
+/// Prints what this process logs.
+fn print_the_log() -> TestResult {
+    tracing::subscriber::set_global_default(
+        tracing_subscriber::fmt()
+            .with_writer(std::io::stdout)
+            .without_time()
+            .with_ansi(false)
+            .finish(),
+    )?;
+    Ok(())
+}
+
+/// A client that says nothing of the check takes any certificate, whether it has authorities of
+/// its own or not. One that asks for the check has it.
+#[tokio::test]
+async fn an_installation_that_checks_nothing_takes_any_certificate() -> TestResult {
+    if let Some((port, _)) = child_settings()? {
+        print_the_log()?;
+        for (client, got) in every_default_client(port).await {
+            assert_eq!(
+                got.is_err(),
+                ASK_FOR_THE_CHECK.contains(&client),
+                "{client}: {got:?}"
+            );
+        }
+        let other = TestCa::new("Other Root")?.pem();
+        let clients = [
+            trusting_only(reqwest::Client::builder(), other.as_bytes()),
+            node_tls_config(CertificateCheck::of_process())?.onto(reqwest::Client::builder()),
+        ];
+        for client in clients {
+            let client = client.no_proxy().build()?;
+            let answer = client.get(format!("https://localhost:{port}/")).send();
+            assert_eq!(answer.await?.text().await?, "tls ok");
+        }
+        warn_if_nothing_is_checked();
+        return Ok(());
+    }
+    let ca = TestCa::new("Internal Root")?;
+    let (port, _) = serve(&ca).await?;
+    let printed = in_a_child(
+        "an_installation_that_checks_nothing_takes_any_certificate",
+        &ca,
+        port,
+        &[(REJECT_UNAUTHORIZED, "0".into())],
+        &["NODE_EXTRA_CA_CERTS"],
+    )
+    .await?;
+    let warning = format!(" WARN ou_http_kit::tls: {CHECKS_NOTHING}");
+    assert_eq!(printed.matches(&warning).count(), 1, "{printed}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn anything_but_a_0_leaves_the_check_on() -> TestResult {
+    if let Some((port, _)) = child_settings()? {
+        print_the_log()?;
+        assert_eq!(CertificateCheck::of_process(), CertificateCheck::Required);
+        for (client, got) in every_default_client(port).await {
+            assert!(got.is_err(), "{client}");
+        }
+        warn_if_nothing_is_checked();
+        return Ok(());
+    }
+    let ca = TestCa::new("Internal Root")?;
+    let (port, _) = serve(&ca).await?;
+    for set in ["", "1", "00", " 0", "false"] {
+        let printed = in_a_child(
+            "anything_but_a_0_leaves_the_check_on",
+            &ca,
+            port,
+            &[(REJECT_UNAUTHORIZED, set.into())],
+            &["NODE_EXTRA_CA_CERTS"],
+        )
+        .await?;
+        assert!(!printed.contains(REJECT_UNAUTHORIZED), "{set:?}: {printed}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_file_that_cannot_be_read_is_warned_of_once_and_the_web_pki_kept() -> TestResult {
     if let Some((port, _)) = child_settings()? {
-        tracing::subscriber::set_global_default(
-            tracing_subscriber::fmt()
-                .with_writer(std::io::stdout)
-                .without_time()
-                .with_ansi(false)
-                .finish(),
-        )?;
+        print_the_log()?;
         for (client, got) in every_default_client(port).await {
             assert!(got.is_err(), "{client}");
         }

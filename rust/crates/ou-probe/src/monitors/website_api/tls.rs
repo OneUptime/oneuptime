@@ -37,7 +37,7 @@ impl HopTls<'_> {
         let options = Options {
             check: match self.allow_self_signed {
                 true => Check::Skipped,
-                false => Check::Required,
+                false => Check::of_process(),
             },
             identity: self.client_identity.cloned(),
             alpn: vec![b"h2".to_vec(), b"http/1.1".to_vec()],

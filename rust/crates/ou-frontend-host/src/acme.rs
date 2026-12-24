@@ -175,7 +175,7 @@ impl AcmeOrderExecutor {
     ) -> Result<Self, TlsError> {
         config.validate()?;
         // Trusting this process's roots, a certificate it refuses told in Node's words.
-        let tls = node_tls_config(CertificateCheck::Required)
+        let tls = node_tls_config(CertificateCheck::of_process())
             .map_err(|e| TlsError::Acme(format!("ACME HTTP client setup failed: {e}")))?;
         let http = through_the_outbound_proxy(tls.onto(reqwest::Client::builder()))
             .timeout(Duration::from_secs(30))

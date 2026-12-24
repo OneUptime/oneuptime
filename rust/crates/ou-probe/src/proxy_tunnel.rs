@@ -11,7 +11,7 @@ use crate::trusted_ca::roots_with;
 use axum::serve::Listener;
 use base64::Engine;
 use ou_http_kit::connect_to_one_of;
-use ou_tls::{Connector, Options, TlsStream};
+use ou_tls::{Check, Connector, Options, TlsStream};
 use parking_lot::Mutex;
 use percent_encoding::percent_decode_str;
 use rustls_pki_types::CertificateDer;
@@ -117,13 +117,18 @@ fn basic_credentials(proxy: &Url) -> Option<String> {
     Some(base64::engine::general_purpose::STANDARD.encode(pair))
 }
 
-/// TLS over `tcp` to the proxy at `host`, trusting `extra_roots` beside what the probe trusts.
+/// TLS over `tcp` to the proxy at `host`, trusting `extra_roots` beside what the probe trusts and
+/// checking as the installation says.
 async fn tls_to_proxy(
     host: &str,
     tcp: TcpStream,
     extra_roots: &[CertificateDer<'static>],
 ) -> std::io::Result<TlsStream<TcpStream>> {
-    let connector = Connector::new(&roots_with(extra_roots), Options::default())?;
+    let options = Options {
+        check: Check::of_process(),
+        ..Options::default()
+    };
+    let connector = Connector::new(&roots_with(extra_roots), options)?;
     connector.connect(host, tcp).await
 }
 
