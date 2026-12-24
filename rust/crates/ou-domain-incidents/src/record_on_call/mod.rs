@@ -89,6 +89,8 @@ pub struct ScheduledRecordPolicies {
     /// Subset of `execution_log_ids` scheduled to page immediately (`status = 'Scheduled'`,
     /// not held in `Waiting` and not archived-policy `Error`).
     pub immediate_execution_log_ids: Vec<Uuid>,
+    /// How many of the policies are still to be started: their runs could not be written.
+    pub not_started: usize,
 }
 
 /// The kind of record a policy run pages about, as `notification.trigger.type` names it. A test
@@ -498,13 +500,21 @@ async fn collect_policies_for_record(
     })
 }
 
+/// What came of one policy a record is to page.
+enum PolicyScheduled {
+    /// Its run was written.
+    Run { id: Uuid, is_immediate: bool },
+    /// Its run could not be written: nobody of the policy is paged.
+    NotStarted,
+}
+
 async fn schedule_single_candidate_policy(
     ctx: &RecordScheduleContext<'_>,
     pid: Uuid,
     is_observer_page: bool,
     is_archived: bool,
     hold_state: PolicyHoldState,
-) -> Result<Option<(Uuid, bool)>, DomainError> {
+) -> Result<PolicyScheduled, DomainError> {
     let project_id_str = ctx.project_id.to_string();
     let record_id_str = ctx.record_id.to_string();
 
@@ -540,7 +550,10 @@ async fn schedule_single_candidate_policy(
             triggered_by_workflow_name: None,
         };
         ctx.oncall_store.upsert_execution_log(archived_log).await?;
-        return Ok(Some((log_id, false)));
+        return Ok(PolicyScheduled::Run {
+            id: log_id,
+            is_immediate: false,
+        });
     }
 
     let hold_pair = hold_state.as_hold_until();
@@ -586,9 +599,12 @@ async fn schedule_single_candidate_policy(
                         );
                     }
                 }
-                return Ok(Some((log_uuid, hold_until.is_none())));
+                return Ok(PolicyScheduled::Run {
+                    id: log_uuid,
+                    is_immediate: hold_until.is_none(),
+                });
             }
-            Ok(None)
+            Ok(PolicyScheduled::NotStarted)
         }
         Err(err) => {
             tracing::error!(
@@ -606,7 +622,7 @@ async fn schedule_single_candidate_policy(
                 is_observer_page,
                 trigger_type_of(ctx.spec.kind),
             );
-            Ok(None)
+            Ok(PolicyScheduled::NotStarted)
         }
     }
 }
@@ -692,6 +708,7 @@ async fn schedule_on_call_policies_with_clock(
 
     let mut execution_log_ids: Vec<Uuid> = Vec::new();
     let mut immediate_execution_log_ids: Vec<Uuid> = Vec::new();
+    let mut not_started = 0;
 
     for (pid, is_observer_page) in collected
         .responder_policy_ids
@@ -710,14 +727,17 @@ async fn schedule_on_call_policies_with_clock(
             .get(&pid)
             .copied()
             .unwrap_or(PolicyHoldState::RightAway);
-        if let Some((log_uuid, is_immediate)) =
+        let scheduled =
             schedule_single_candidate_policy(&ctx, pid, is_observer_page, is_archived, hold_state)
-                .await?
-        {
-            execution_log_ids.push(log_uuid);
-            if is_immediate {
-                immediate_execution_log_ids.push(log_uuid);
+                .await?;
+        match scheduled {
+            PolicyScheduled::Run { id, is_immediate } => {
+                execution_log_ids.push(id);
+                if is_immediate {
+                    immediate_execution_log_ids.push(id);
+                }
             }
+            PolicyScheduled::NotStarted => not_started += 1,
         }
     }
 
@@ -733,6 +753,7 @@ async fn schedule_on_call_policies_with_clock(
         observer_policy_ids: collected.observer_policy_ids,
         execution_log_ids,
         immediate_execution_log_ids,
+        not_started,
     })
 }
 
@@ -1305,11 +1326,11 @@ async fn run_rules_on_change(
             .get(&pid)
             .copied()
             .unwrap_or(PolicyHoldState::RightAway);
-        if let Some((log_uuid, _)) =
+        if let PolicyScheduled::Run { id, .. } =
             schedule_single_candidate_policy(&ctx, pid, is_observer_page, is_archived, hold_state)
                 .await?
         {
-            execution_log_ids.push(log_uuid);
+            execution_log_ids.push(id);
         }
     }
 

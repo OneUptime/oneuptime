@@ -43,6 +43,10 @@ use uuid::Uuid;
 pub const PAGE_AGAIN_AFTER_ACK_TIMEOUT: &str =
     "OnCallDutyPolicyExecutionLog:PageAgainAfterAcknowledgementTimeout";
 
+/// How long a page again that is due waits for the database to say who acknowledged its record,
+/// before it goes out without them.
+const ACKNOWLEDGER_READ_WITHIN_MINUTES: i64 = 5;
+
 /// Shortest allowed acknowledgement timeout (`MIN_ON_CALL_ACKNOWLEDGEMENT_TIMEOUT_IN_MINUTES`).
 pub const MIN_ACK_TIMEOUT_MINUTES: i64 = 5;
 
@@ -133,7 +137,7 @@ struct ClockRunRow {
 
 /// Recovers stale `PageAgainClaim` entries left in Valkey by a process that stopped between
 /// stopping the acknowledgement clock and finishing the new page-again run (`settlePagesAgainInFlight`,
-/// Node issues `#8549` & `#8514`).
+/// Node issues `#8549` & `#8514`). One that cannot be settled now is tried at the next tick.
 pub async fn settle_pages_again_in_flight(
     pool: &PgPool,
     cache: &dyn CacheBackend,
@@ -151,37 +155,45 @@ pub async fn settle_pages_again_in_flight(
             continue;
         };
 
-        // 1. If the claim already recorded the new page-again run ID, ensure its start is kept.
-        if let Some(ref created_str) = claim.page_again_run_id {
-            if let Ok(created_id) = Uuid::parse_str(created_str) {
-                let _ =
-                    keep_page_again_start_if_missing(pool, cache, created_id, &claim, now).await;
+        match settle_claim(pool, cache, orig_run_id, &claim, now).await {
+            Ok(()) => {
                 forget_page_again_claim(cache, &orig_run_id_str).await;
                 recovered += 1;
-                continue;
             }
-        }
-
-        // 2. Otherwise check if a matching page-again run was written right before the crash.
-        if let Ok(Some(orphan_id)) = find_matching_page_again_run(pool, orig_run_id, &claim).await {
-            let _ = keep_page_again_start_if_missing(pool, cache, orphan_id, &claim, now).await;
-            forget_page_again_claim(cache, &orig_run_id_str).await;
-            recovered += 1;
-            continue;
-        }
-
-        // 3. No new run was ever written: give back the acknowledgement timeout clock so this
-        // tick can pick it up immediately!
-        if restore_ack_timeout_clock(pool, orig_run_id, claim.clock_started_at)
-            .await
-            .is_ok()
-        {
-            forget_page_again_claim(cache, &orig_run_id_str).await;
-            recovered += 1;
+            Err(error) => {
+                tracing::error!(run_id = %orig_run_id, %error, "Could not settle the page again in flight of an on-call run; tried again at the next tick");
+            }
         }
     }
 
     recovered
+}
+
+/// Settles what a stopped process left of the page again `claim`, about the run `run_id`: when
+/// its run was written, its start is kept for whoever starts it; when none was, the run's clock
+/// is given back, and this tick pages again.
+async fn settle_claim(
+    pool: &PgPool,
+    cache: &dyn CacheBackend,
+    run_id: Uuid,
+    claim: &PageAgainClaim,
+    now: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    let kept_id = claim.page_again_run_id.as_deref();
+    let written = match kept_id.and_then(|id| Uuid::parse_str(id).ok()) {
+        Some(id) => Some(id),
+        // It may have been written right before the process stopped.
+        None => find_matching_page_again_run(pool, run_id, claim).await?,
+    };
+    match written {
+        Some(id) => {
+            keep_page_again_start_if_missing(pool, cache, id, claim, now).await?;
+        }
+        None => {
+            restore_ack_timeout_clock(pool, run_id, claim.clock_started_at).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Runs one tick of `OnCallDutyPolicyExecutionLog:PageAgainAfterAcknowledgementTimeout` at `now`.
@@ -448,12 +460,21 @@ async fn page_again(
     // state: in the Dashboard or the app, in a chat.
     let acknowledged_by_user_id = match run.acknowledged_by_user_id {
         Some(user_id) => Some(user_id),
-        None => read_acknowledger(deps.pool, run.project_id, record_kind, record_id)
-            .await
-            .unwrap_or_else(|err| {
-                tracing::error!(run_id = %run.id, error = %err, "Could not read who acknowledged the record of an on-call run; paging again without them");
-                None
-            }),
+        None => {
+            match read_acknowledger(deps.pool, run.project_id, record_kind, record_id).await {
+                Ok(user_id) => user_id,
+                // Its clock goes on: the next tick asks again, and pages them first.
+                Err(err) if now - due_at < Duration::minutes(ACKNOWLEDGER_READ_WITHIN_MINUTES) => {
+                    tracing::error!(run_id = %run.id, error = %err, "Could not read who acknowledged the record of an on-call run; it pages again at the next tick");
+                    report.failed += 1;
+                    return;
+                }
+                Err(err) => {
+                    tracing::error!(run_id = %run.id, error = %err, "Could not read who acknowledged the record of an on-call run; paging again without them");
+                    None
+                }
+            }
+        }
     };
     let orig_id_str = run.id.to_string();
     let mut claim = PageAgainClaim {
@@ -478,8 +499,8 @@ async fn page_again(
             report.skipped += 1;
             return;
         }
+        // The claim stays: a clock that did stop is given back as the claim is settled.
         Err(err) => {
-            forget_page_again_claim(deps.cache, &orig_id_str).await;
             tracing::error!(run_id = %run.id, error = %err, "Failed stopping acknowledgement timeout clock");
             report.failed += 1;
             return;
@@ -493,19 +514,20 @@ async fn page_again(
     let start = claim.start_in_flight(now);
     keep_level_in_flight(deps.cache, &new_run_id_str, &start).await;
     if let Err(err) = insert_page_again_run(deps.pool, new_run_id, run, due, now).await {
-        // Give back the clock since no new run was written (#8514).
-        if let Err(restore_err) =
-            restore_ack_timeout_clock(deps.pool, run.id, run.clock_started_at).await
-        {
-            tracing::error!(
-                run_id = %run.id,
-                error = %restore_err,
-                "Failed restoring acknowledgement timeout clock after page-again insert error"
-            );
-        }
+        tracing::error!(run_id = %run.id, error = %err, "Failed inserting page-again execution log");
         forget_level_in_flight(deps.cache, &new_run_id_str).await;
-        forget_page_again_claim(deps.cache, &orig_id_str).await;
-        tracing::error!(run_id = %run.id, error = %err, "Failed inserting page-again execution log; clock restored");
+        // Give back the clock since no new run was written (#8514). While that fails too, the
+        // claim stays, and a later tick gives it back.
+        match restore_ack_timeout_clock(deps.pool, run.id, run.clock_started_at).await {
+            Ok(_) => forget_page_again_claim(deps.cache, &orig_id_str).await,
+            Err(restore_err) => {
+                tracing::error!(
+                    run_id = %run.id,
+                    error = %restore_err,
+                    "Failed restoring acknowledgement timeout clock after page-again insert error"
+                );
+            }
+        }
         report.failed += 1;
         return;
     }

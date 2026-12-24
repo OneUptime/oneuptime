@@ -15,6 +15,7 @@ pub use calendar::{
     EXTERNAL_CALENDAR_PAST_DAYS, HOLIDAYS_PER_CALENDAR, HOLIDAY_MAX_LENGTH_IN_DAYS,
     MAX_EXTERNAL_CALENDAR_LINK_LENGTH, MAX_HOLIDAY_CALENDAR_BYTES, MAX_HOLIDAY_CALENDAR_REDIRECTS,
 };
+pub(crate) use delivery::LaterRule;
 
 use crate::page_links::short_link_url;
 use crate::paging_feed::PagingFeed;
