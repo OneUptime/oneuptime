@@ -9,7 +9,7 @@ use base64::Engine as _;
 use ou_notifications::TwimlStep;
 use serde_json::{json, Value};
 
-use crate::router_support::{post_json, BoxError};
+use crate::router_support::{post_json, BoxError, RecordedAnswers};
 use crate::support::Answer;
 use crate::telephony_support::{PagedCall, CALL_TOKEN, PAGED, PUBLIC_URL};
 
@@ -124,9 +124,10 @@ async fn a_page_is_read_out_and_a_key_acknowledges_it() -> TestResult {
     assert_eq!(call.log_says().await?.0.as_deref(), Some("Success"));
     assert_eq!(call.page_says().await?.as_deref(), Some("Sent"));
 
+    let domain = RecordedAnswers::acknowledging(&call.keypad_answers);
     let pressed = json!({ "recognitionType": "dtmf", "dtmfResult": { "tones": ["one"] } });
     hears(&call, "RecognizeCompleted", pressed).await?;
-    assert_eq!(call.page_says().await?.as_deref(), Some("Acknowledged"));
+    assert_eq!(*domain.asked.lock(), [("acknowledge", call.page)]);
     assert_eq!(asked(&call)[2..], [action("terminate")]);
     Ok(())
 }
