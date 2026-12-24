@@ -20,12 +20,12 @@ use ou_domain_core::message_limits::{MessageKind, MessageLimitConfig, MessageLim
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::*;
 use ou_domain_platform::status_page_subscribers::{
-    unsubscribe_token_matches, SubscriberMessageLimits, ALREADY_SUBSCRIBED_MESSAGE,
-    CONFIRMATION_LINK_EXPIRED_MESSAGE, EMAIL_ONLY_PRIVATE_USERS_MESSAGE, NOT_OWN_EMAIL_MESSAGE,
-    NOT_SIGNED_IN_READER_MESSAGE, ONE_CONTACT_PER_SIGN_UP_MESSAGE,
-    UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE,
+    unsubscribe_token_matches, NewSubscriberMessages, SubscriberMessageLimits,
+    ALREADY_SUBSCRIBED_MESSAGE, CONFIRMATION_LINK_EXPIRED_MESSAGE,
+    EMAIL_ONLY_PRIVATE_USERS_MESSAGE, NOT_OWN_EMAIL_MESSAGE, NOT_SIGNED_IN_READER_MESSAGE,
+    ONE_CONTACT_PER_SIGN_UP_MESSAGE, UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE,
 };
-use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_model_hooks::{register_model_hooks, ModelHookDeps, StatusPageSubscriberMessagesRelay};
 use ou_security::{
     ClientIpResolver, DistinctRefusal, InMemoryRateLimitStore, ManualClock, RateLimitStore,
     RateLimitStoreError,
@@ -772,6 +772,82 @@ async fn the_team_hears_when_a_subscriber_an_api_key_added_unsubscribes() -> Tes
         email: "owner@acme.test".to_string(),
     };
     assert_eq!(notices[0].recipients, [owner]);
+    Ok(())
+}
+
+/// The links of a new subscriber's emails confirm it and take it off the list: what they prove
+/// it with is made by its create, whose answer does not hold it (#17081).
+#[tokio::test]
+async fn the_links_in_a_new_subscribers_emails_work() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, _, page_id) = seed_owned_page(&pool).await?;
+    let notifier = Arc::new(RecordingSubscriberNotifier::default());
+    let config = PlatformConfig::default();
+    let relay = StatusPageSubscriberMessagesRelay::new();
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::new().with_status_page_subscriber_messages(relay.clone()),
+    )?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: config.encryption_secret.clone(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    let state = PlatformDomainState::with_components(
+        config,
+        store as Arc<dyn PlatformStore>,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+    )
+    .with_subscriber_notifier(Arc::clone(&notifier) as Arc<dyn SubscriberNotifier>);
+    let state = Arc::new(state);
+    assert!(relay.fill(Arc::new(NewSubscriberMessages::new(Arc::clone(&state)))));
+    let router = common::router(state);
+
+    let table = find_table("StatusPageSubscriber").ok_or("no subscribers")?;
+    let subscriber = json!({
+        "projectId": project_id,
+        "statusPageId": page_id,
+        "subscriberEmail": "reader@client.test",
+    });
+    let subscriber = subscriber.as_object().cloned().unwrap_or_default();
+    let root = InteractionProps::root();
+    service.create(table, subscriber, &root, Vec::new()).await?;
+    // The message is sent beside the create, which does not wait for it.
+    let sent = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            if let Some(message) = notifier.messages().into_iter().next() {
+                return message;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    assert_eq!(sent.kind, SubscriberNotificationKind::Confirmation);
+
+    let (_, confirm) = sent
+        .action_url
+        .split_once("/confirm-subscription/")
+        .ok_or("no link that confirms")?;
+    let confirm = format!("/api/status-page/confirm-subscription/{confirm}");
+    let confirmed = send(&router, Method::GET, &confirm, &[], None).await?;
+    assert_eq!(confirmed.json()?["confirmed"], true);
+
+    let (_, leave) = sent
+        .unsubscribe_url
+        .split_once("/unsubscribe/")
+        .ok_or("no link to leave by")?;
+    // The page posts the subscriber and the code the link holds, "<id>-<code>".
+    let (subscriber, code) = leave.rsplit_once('-').ok_or("no code")?;
+    let leave = format!("/api/status-page/unsubscribe/{page_id}/{subscriber}/{code}");
+    let left = send(&router, Method::POST, &leave, &[], None).await?;
+    assert_eq!(left.json()?["state"], "Unsubscribed");
     Ok(())
 }
 
