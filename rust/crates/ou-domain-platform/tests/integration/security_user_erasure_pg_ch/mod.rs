@@ -15,6 +15,7 @@
 //! 6. Retry counting & marking `Failed` after `MAX_ERASURE_ATTEMPTS` when ClickHouse is unavailable
 
 mod lifecycle_and_rederive_pg_ch;
+mod run_time_pg_ch;
 
 use chrono::{Duration, Utc};
 use ou_cache::LocalCacheBackend;

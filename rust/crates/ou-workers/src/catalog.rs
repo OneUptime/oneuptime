@@ -1213,8 +1213,11 @@ mod tests {
         INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS,
     };
     use crate::cron::JobDictionary;
+    use crate::executors::shown_images::{CLIENT_TIMEOUT_MARGIN, MIN_STATEMENT_TIME};
+    use crate::executors::stored_checks::StoredCheckLimits;
     use crate::queues::read_worker_queues;
     use std::sync::Arc;
+    use std::time::Duration;
 
     #[test]
     fn incident_and_episode_subscriber_notification_jobs_use_30_minute_timeout() {
@@ -1306,6 +1309,67 @@ mod tests {
             if !crate::not_ported::is_not_run(name) {
                 assert_eq!(dict.timeout_ms(name), node_ms, "{name}");
             }
+        }
+    }
+
+    /// The scheduled jobs Node gave more than the five minutes of a job that says nothing, and
+    /// that this catalog once ended after those five (#17575, #17576). The constants Node used
+    /// are resolved: `RETENTION_TIME_BUDGET_MS`' 10 minutes and the 8 of the two discovery jobs
+    /// have 2 more, `RETIRE_FORMER_FINGERPRINTS_TIME_BUDGET_MS`' 10 have 5.
+    const NODE_SCHEDULED_TIME_LIMITS_IN_MINUTES: &[(&str, u64)] = &[
+        ("AIInsight:ScanForInsights", 14),
+        ("Alert:DeleteResolvedAlerts", 12),
+        ("Incident:DeleteResolvedIncidents", 12),
+        ("NetworkDeviceDiscovery:AgeOutDiscoveredDevices", 10),
+        ("NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory", 10),
+        ("SecurityEvents:EraseUsers", 10),
+        ("ServerAlerts:TellMasterAdmins", 15),
+        ("TelemetryEntity:ComputeServiceDependencies", 8),
+        ("TelemetryEntity:PruneStaleEntities", 15),
+        ("TelemetryEntity:SyncInventoryEntities", 14),
+        ("TelemetryException:RetireFormerFingerprints", 15),
+        ("TelemetryUsage:DeleteOldTelemetryUsage", 30),
+        ("VideoCall:KeepVideoCallSignInsAlive", 30),
+    ];
+
+    #[test]
+    fn scheduled_jobs_have_the_time_node_gave_them() {
+        for &(name, minutes) in NODE_SCHEDULED_TIME_LIMITS_IN_MINUTES {
+            let limit = find_job_spec(name, false).map(|spec| spec.timeout_ms);
+            assert_eq!(limit, Some(minutes * 60_000), "{name}");
+        }
+    }
+
+    /// The worker ends a run when its job's time is up, so a run that plans with more is cut off
+    /// in the middle, time and again. A job whose runs plan with a time of their own has its line
+    /// here, or, where another crate runs it, in `ou-app`'s `job_time_limits`.
+    #[test]
+    fn runs_plan_with_less_time_than_their_job_has() {
+        let retention = crate::executors::incidents::RETENTION_TIME_BUDGET;
+        let purge = crate::executors::retention::PURGE_TIME_BUDGET;
+        let calendars = crate::external_calendars::READ_RUN_BUDGET;
+        let subscribers = crate::executors::status_page_subscribers::SUBSCRIBER_SEND_WINDOW;
+        let stored_checks = StoredCheckLimits::default().time_budget;
+        let shown_images = MIN_STATEMENT_TIME + CLIENT_TIMEOUT_MARGIN;
+        let mut planned = vec![
+            ("Alert:DeleteResolvedAlerts", retention),
+            ("Incident:DeleteResolvedIncidents", retention),
+            ("HardDelete:HardDeleteItemsInDatabase", purge),
+            ("HardDelete:HardDeleteOlderItemsInDatabase", purge),
+            ("Monitor:ClearStoredLogScreenshots", stored_checks),
+            ("Monitor:TrimAgedStoredChecks", stored_checks),
+            ("Monitor:TrimOversizedStoredChecks", stored_checks),
+            ("ScheduledMaintenance:RefreshExternalCalendars", calendars),
+            ("ShownImages:RecordMissedDuringUpgrade", shown_images),
+        ];
+        planned.extend(INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS.map(|job| (job, subscribers)));
+        for (name, planned) in planned {
+            let limit = find_job_spec(name, false).map(|spec| spec.timeout_ms);
+            let limit = limit.map(Duration::from_millis);
+            assert!(
+                limit > Some(planned),
+                "{name} plans with {planned:?} of {limit:?}"
+            );
         }
     }
 

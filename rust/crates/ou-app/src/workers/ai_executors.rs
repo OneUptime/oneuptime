@@ -235,7 +235,7 @@ pub const AI_INSIGHT_SCAN_JOB_NAME: &str = "AIInsight:ScanForInsights";
 
 /// How near its deadline the scan starts no further project (Node's
 /// `INSIGHT_SCAN_START_RESERVE_IN_MS`).
-const AI_INSIGHT_SCAN_START_RESERVE_MS: u64 = 2 * 60 * 1000;
+pub(super) const AI_INSIGHT_SCAN_START_RESERVE_MS: u64 = 2 * 60 * 1000;
 
 /// `AIInsight:ScanForInsights`: AI Insights' scan (`ou_ai::insight_scan`), in place of
 /// `ou-workers`', which cannot reach `ou-ai`.

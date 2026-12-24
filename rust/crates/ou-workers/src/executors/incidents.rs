@@ -40,7 +40,7 @@ use uuid::Uuid;
 const RETENTION_BATCH_SIZE: i64 = 100;
 const MAX_RETENTION_BATCHES_PER_PROJECT: usize = 50;
 const RETENTION_PROJECTS_PER_PAGE: i64 = 100;
-const RETENTION_TIME_BUDGET: StdDuration = StdDuration::from_secs(10 * 60);
+pub(crate) const RETENTION_TIME_BUDGET: StdDuration = StdDuration::from_secs(10 * 60);
 const RETENTION_CURSOR_TTL: StdDuration = StdDuration::from_secs(30 * 24 * 60 * 60);
 const EPISODE_TITLE_MAX_LENGTH: usize = 500;
 const MAX_EPISODE_TEXT_SYNC_ATTEMPTS: usize = 10;
