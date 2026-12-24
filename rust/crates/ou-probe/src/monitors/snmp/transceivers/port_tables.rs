@@ -252,7 +252,8 @@ fn faults(has_no_signal: bool, has_transmitter_fault: bool) -> Option<Vec<String
         (has_transmitter_fault, "txFault"),
     ]
     .into_iter()
-    .filter_map(|(is_so, fault)| is_so.then(|| fault.to_string()))
+    .filter(|(is_so, _)| *is_so)
+    .map(|(_, fault)| fault.to_string())
     .collect();
     (!faults.is_empty()).then_some(faults)
 }
