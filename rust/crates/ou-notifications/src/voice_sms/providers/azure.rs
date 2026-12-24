@@ -9,7 +9,7 @@ use std::time::Duration;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::Utc;
-use http::{header, HeaderMap, HeaderName, HeaderValue};
+use http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use ou_cache::CacheBackend;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -59,24 +59,26 @@ pub(super) fn sms(message: &Message<'_>) -> Result<Request, TelephonyError> {
     signed(message.config, SMS_PATH, Some(body))
 }
 
-/// Why no SMS was sent, which Azure says in an answer of 202 (Node `AzureAcsSmsProvider.ts`).
-pub(super) fn not_sent(answered: &Value, config: &AlternativeProviderConfig) -> Option<String> {
+/// Why no SMS was sent, which Azure says in an answer of 202 (Node `AzureAcsSmsProvider.ts`), and
+/// the HTTP status it gives for this one number.
+pub(super) fn not_sent(
+    answered: &Value,
+    config: &AlternativeProviderConfig,
+) -> Option<(Option<StatusCode>, String)> {
     let first = answered.pointer("/value/0")?;
     if first.get("successful") != Some(&Value::Bool(false)) {
         return None;
     }
+    let status = first.get("httpStatusCode").and_then(Value::as_u64);
     let said = first.get("errorMessage").and_then(Value::as_str);
-    let why = filled(said).map_or_else(
-        || {
-            let status = first.get("httpStatusCode").and_then(Value::as_u64);
-            format!("HTTP {}", status.unwrap_or(400))
-        },
-        str::to_owned,
-    );
-    Some(format!(
+    let why = filled(said).map_or_else(|| format!("HTTP {}", status.unwrap_or(400)), str::to_owned);
+    let sentence = format!(
         "Azure Communication Services did not send the SMS ({}). Check the provider's From Number and the number the SMS was sent to.",
         scrubbed_provider_text(&why, &config.secrets())
-    ))
+    );
+    let status = status.and_then(|status| u16::try_from(status).ok());
+    let status = status.and_then(|status| StatusCode::from_u16(status).ok());
+    Some((status, sentence))
 }
 
 /// The request that places a call. What it is to say is kept in `shared`.

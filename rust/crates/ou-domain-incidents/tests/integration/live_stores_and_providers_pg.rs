@@ -973,8 +973,13 @@ impl MailTransport for RecordingMailTransport {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-        if let Some(err) = self.fail_with.lock().clone() {
-            return Err(EmailError::Transport(err));
+        if let Some(refusal) = self.fail_with.lock().clone() {
+            return Err(EmailError::Smtp {
+                response_code: Some(550),
+                response: refusal.clone(),
+                message: refusal,
+                refused_inline_images: false,
+            });
         }
         self.sent.lock().push(message.clone());
         Ok(Some("mock-msg-id-1".to_string()))
@@ -1105,10 +1110,10 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
     .await?;
     assert_eq!(tl_status, "Sent");
 
-    // 2. Transport failure: updates UserOnCallLogTimeline to 'Error' while still counting as
-    //    dispatched (matching Node's UserOnCallLogService: OnCallDutyPolicyExecutionLogTimeline
-    //    moves to 'Notification Sent' even when downstream SMTP rejects delivery). It is her next
-    //    page, for which none of her rules ran yet.
+    // 2. A mail server that refuses for good: updates UserOnCallLogTimeline to 'Error' while still
+    //    counting as dispatched (matching Node's UserOnCallLogService:
+    //    OnCallDutyPolicyExecutionLogTimeline moves to 'Notification Sent' even when downstream
+    //    SMTP rejects delivery). It is her next page, for which none of her rules ran yet.
     sqlx::query(
         r#"UPDATE "UserOnCallLog"
            SET "status" = 'Scheduled', "executedNotificationRules" = '{}'::jsonb
@@ -1117,7 +1122,7 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
     .bind(uocl_id)
     .execute(&pool)
     .await?;
-    *transports.fail_with.lock() = Some("SMTP 550 mailbox unavailable".to_string());
+    *transports.fail_with.lock() = Some("550 mailbox unavailable".to_string());
     let dispatched_with_transport_error = strict_dispatcher
         .dispatch_page(PROJ, &exec_id.to_string(), ADA, "Retry INC-1")
         .await?;
@@ -2190,7 +2195,8 @@ async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines()
     assert_eq!(rep_again.rules_dispatched, 0);
     assert_eq!(transports.sent.lock().len(), 1);
 
-    // 4. Stuck 'Sending' timeline >15m settles with STUCK_NOTIFICATION_STATUS_MESSAGE and version 2.
+    // 4. A timeline still 'Sending' after the day in which it is sent again settles with
+    //    STUCK_NOTIFICATION_STATUS_MESSAGE and version 2.
     let stuck_tl_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "UserOnCallLogTimeline" (
@@ -2205,7 +2211,7 @@ async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines()
     .bind(uocl_id)
     .bind(exec_id)
     .bind(exec_tl_id)
-    .bind(Utc::now() - chrono::Duration::minutes(20))
+    .bind(Utc::now() - chrono::Duration::minutes(25 * 60 + 30))
     .execute(&pool)
     .await?;
 

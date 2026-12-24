@@ -121,12 +121,18 @@ pub enum EmailError {
         /// Whether the refusal matched RFC 3463 image/size refusal rules.
         refused_inline_images: bool,
     },
-    /// SMTP OAuth2 token acquisition failed.
+    /// The server that signs an email in refused to, or cannot be asked as it is set up.
     #[error("SMTP OAuth error: {0}")]
     OAuth(String),
+    /// The server that signs an email in was not reached, was busy or answered without a token.
+    #[error("SMTP OAuth error: {0}")]
+    SignInNotAnswered(String),
     /// Transport or network I/O error.
     #[error("email transport error: {0}")]
     Transport(String),
+    /// The mail server was given the whole email and did not say whether it takes it.
+    #[error("email transport error: {0}")]
+    Unanswered(String),
 }
 
 impl EmailError {

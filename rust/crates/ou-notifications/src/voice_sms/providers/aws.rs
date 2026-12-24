@@ -52,7 +52,7 @@ async fn account_of(message: &Message<'_>, sts: &AwsStsClient) -> Result<Account
         | ("IAM Role", ProviderOwner::Server, None) => sts
             .resolve_server_credentials(&region)
             .await
-            .map_err(TelephonyError::Transport)?,
+            .map_err(TelephonyError::NotReached)?,
         ("IAM Role", ProviderOwner::Project { .. }, None) => {
             return refused("IAM Role ARN is required when using IAM Role authentication.");
         }
@@ -79,9 +79,14 @@ async fn account_of(message: &Message<'_>, sts: &AwsStsClient) -> Result<Account
                 region: &region,
                 checks_afresh: false,
             };
-            sts.assume_amazon_ses_role(&input)
-                .await
-                .map_err(|error| TelephonyError::Transport(of_messages(&error.message)))?
+            sts.assume_amazon_ses_role(&input).await.map_err(|error| {
+                let words = of_messages(&error.message);
+                if error.is_retryable {
+                    TelephonyError::NotReached(words)
+                } else {
+                    TelephonyError::Validation(words)
+                }
+            })?
         }
         _ => {
             let key = message.setting("accessKeyId");

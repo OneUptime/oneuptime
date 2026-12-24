@@ -193,7 +193,15 @@ fn api_error(
 fn token_error(result: Result<String, TeamsError>) -> Result<String, Box<dyn std::error::Error>> {
     match result {
         Err(TeamsError::TokenExchange(reason)) => Ok(reason),
-        other => Err(format!("expected a token exchange error, got {other:?}").into()),
+        other => Err(format!("expected a refused sign-in, got {other:?}").into()),
+    }
+}
+
+/// Why nobody was signed in for now: Microsoft was busy, was not reached or gave no token.
+fn unanswered(result: Result<String, TeamsError>) -> Result<String, Box<dyn std::error::Error>> {
+    match result {
+        Err(TeamsError::SignInNotAnswered(reason)) => Ok(reason),
+        other => Err(format!("expected no answer to a sign-in, got {other:?}").into()),
     }
 }
 
@@ -363,11 +371,12 @@ async fn refused_token_request_reports_its_status_and_reason() -> TestResult {
     for expected in [
         "HTTP 401: AADSTS7000215: Invalid client secret.",
         "HTTP 400: unauthorized_client",
-        "HTTP 502: token request rejected",
     ] {
         let reason = token_error(client.get_bot_access_token("tenant-1", "app-1", "s").await)?;
         assert_eq!(reason, expected);
     }
+    let reason = unanswered(client.get_bot_access_token("tenant-1", "app-1", "s").await)?;
+    assert_eq!(reason, "HTTP 502: token request rejected");
     Ok(())
 }
 
@@ -380,19 +389,19 @@ async fn token_answer_without_a_usable_token_is_refused() -> TestResult {
     fake.reply_json(path, StatusCode::OK, json!({ "access_token": "" }));
     let client = client_for(&base, MicrosoftTeamsCloud::Commercial);
 
-    let reason = token_error(client.get_bot_access_token("tenant-1", "app-1", "s").await)?;
+    let reason = unanswered(client.get_bot_access_token("tenant-1", "app-1", "s").await)?;
     assert!(reason.starts_with("invalid token JSON"), "{reason}");
     for _ in 0..2 {
-        let reason = token_error(client.get_bot_access_token("tenant-1", "app-1", "s").await)?;
+        let reason = unanswered(client.get_bot_access_token("tenant-1", "app-1", "s").await)?;
         assert_eq!(reason, "missing access_token");
     }
     Ok(())
 }
 
 #[tokio::test]
-async fn unreachable_sign_in_is_a_token_exchange_error() -> TestResult {
+async fn a_sign_in_that_is_not_reached_is_not_refused() -> TestResult {
     let client = client_for(&closed_base().await?, MicrosoftTeamsCloud::Commercial);
-    let reason = token_error(client.get_bot_access_token("tenant-1", "app-1", "s").await)?;
+    let reason = unanswered(client.get_bot_access_token("tenant-1", "app-1", "s").await)?;
     assert!(!reason.is_empty());
     Ok(())
 }

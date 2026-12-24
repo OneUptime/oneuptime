@@ -422,7 +422,7 @@ impl MicrosoftTeamsClient {
                     tell(MicrosoftTeamsSignInOutcome::NotSignedIn(
                         entra_not_answered(&detail),
                     ));
-                    return Err(TeamsError::TokenExchange(message));
+                    return Err(TeamsError::SignInNotAnswered(message));
                 }
             }
         };
@@ -435,14 +435,19 @@ impl MicrosoftTeamsClient {
                 read_entra_token_answer(status.as_u16(), status.canonical_reason(), &text),
             ));
             let body: Value = serde_json::from_str(&text).unwrap_or_default();
-            return Err(TeamsError::TokenExchange(format!(
+            let why = format!(
                 "HTTP {}: {}",
                 status.as_u16(),
                 body.get("error_description")
                     .or_else(|| body.get("error"))
                     .and_then(Value::as_str)
                     .unwrap_or("token request rejected")
-            )));
+            );
+            return Err(if may_be_taken_later(status) {
+                TeamsError::SignInNotAnswered(why)
+            } else {
+                TeamsError::TokenExchange(why)
+            });
         }
         let body: Value = match resp.json().await {
             Ok(body) => body,
@@ -450,7 +455,7 @@ impl MicrosoftTeamsClient {
                 tell(MicrosoftTeamsSignInOutcome::NotSignedIn(
                     entra_not_answered("Microsoft Entra ID answered without a token."),
                 ));
-                return Err(TeamsError::TokenExchange(format!(
+                return Err(TeamsError::SignInNotAnswered(format!(
                     "invalid token JSON: {e}"
                 )));
             }
@@ -464,7 +469,9 @@ impl MicrosoftTeamsClient {
             tell(MicrosoftTeamsSignInOutcome::NotSignedIn(
                 entra_not_answered("Microsoft Entra ID answered without a token."),
             ));
-            return Err(TeamsError::TokenExchange("missing access_token".to_owned()));
+            return Err(TeamsError::SignInNotAnswered(
+                "missing access_token".to_owned(),
+            ));
         };
         tell(MicrosoftTeamsSignInOutcome::SignedIn);
         let expires_in = body

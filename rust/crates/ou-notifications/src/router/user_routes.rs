@@ -705,7 +705,13 @@ pub(crate) async fn handle_server_test_push(
         ),
     };
     let vapid_keys = match &state.data_store {
-        Some(store) => store.load_or_create_vapid_keys().await.ok().flatten(),
+        Some(store) => store
+            .load_or_create_vapid_keys()
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "Could not read this server's keys for browser push.");
+                None
+            }),
         None => None,
     };
     let vapid_subject = std::env::var("VAPID_SUBJECT")

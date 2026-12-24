@@ -15,6 +15,7 @@
 //! notifications are handed over, and name every channel on its way too
 //! ([`is_out_or_sending`]).
 
+use crate::live_notifications::waits_for_its_next_try;
 use chrono::{DateTime, Utc};
 
 /// A channel a page goes out by (`OnCallPageChannel`), in Node's words, which the step's
@@ -380,10 +381,15 @@ fn is_before(a: &OnCallPageNotification, b: &OnCallPageNotification) -> bool {
     a.id < b.id
 }
 
-/// Whether a notification before this one was told of the way this one is (`isToldAs`).
-fn is_told_as(event: OnCallPageNotificationEvent, status: Option<&str>) -> bool {
+/// Whether a notification before this one was told of the way this one is (`isToldAs`). One that
+/// waits for its next try was told of when the one before failed.
+fn is_told_as(event: OnCallPageNotificationEvent, before: &OnCallPageNotification) -> bool {
+    let status = before.status.as_deref();
     match event {
-        OnCallPageNotificationEvent::Failed => status == Some("Error"),
+        OnCallPageNotificationEvent::Failed => {
+            status == Some("Error")
+                || waits_for_its_next_try(status, before.status_message.as_deref())
+        }
         OnCallPageNotificationEvent::NotAnswered => status == Some("Not Answered"),
         OnCallPageNotificationEvent::SentLater => is_out_or_sending(status),
     }
@@ -404,7 +410,7 @@ pub fn notification_news(
         .collect();
     let told: Vec<OnCallPageChannel> = before
         .iter()
-        .filter(|other| is_told_as(event, other.status.as_deref()))
+        .filter(|other| is_told_as(event, other))
         .flat_map(|other| other.channels.iter().copied())
         .collect();
     let channels: Vec<OnCallPageChannel> = notification
