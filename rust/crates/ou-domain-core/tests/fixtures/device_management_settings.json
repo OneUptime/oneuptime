@@ -1,0 +1,1130 @@
+[
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "acme"
+    },
+    "secrets": {
+      "apiKey": "an-esper-api-key"
+    },
+    "saved": {
+      "name": "Esper acme",
+      "config": {
+        "tenant": "acme",
+        "readIntervalInMinutes": 15
+      },
+      "secrets": {
+        "apiKey": "an-esper-api-key"
+      }
+    }
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": " ACME "
+    },
+    "secrets": {
+      "apiKey": "an-esper-api-key"
+    },
+    "saved": {
+      "name": "Esper acme",
+      "config": {
+        "tenant": "acme",
+        "readIntervalInMinutes": 15
+      },
+      "secrets": {
+        "apiKey": "an-esper-api-key"
+      }
+    }
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "acme.esper.cloud"
+    },
+    "secrets": {
+      "apiKey": "an-esper-api-key"
+    },
+    "saved": {
+      "name": "Esper acme",
+      "config": {
+        "tenant": "acme",
+        "readIntervalInMinutes": 15
+      },
+      "secrets": {
+        "apiKey": "an-esper-api-key"
+      }
+    }
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "https://acme-api.esper.cloud/api/"
+    },
+    "secrets": {
+      "apiKey": "an-esper-api-key"
+    },
+    "saved": {
+      "name": "Esper acme",
+      "config": {
+        "tenant": "acme",
+        "readIntervalInMinutes": 15
+      },
+      "secrets": {
+        "apiKey": "an-esper-api-key"
+      }
+    }
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "acme.example.com"
+    },
+    "secrets": {
+      "apiKey": "an-esper-api-key"
+    },
+    "refusal": "Enter your Esper tenant: the name before .esper.cloud in your Esper console's address, like acme for acme.esper.cloud."
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "-acme"
+    },
+    "secrets": {
+      "apiKey": "an-esper-api-key"
+    },
+    "refusal": "Enter your Esper tenant: the name before .esper.cloud in your Esper console's address, like acme for acme.esper.cloud."
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": ""
+    },
+    "secrets": {
+      "apiKey": "an-esper-api-key"
+    },
+    "refusal": "Enter your Esper tenant: the name before .esper.cloud in your Esper console's address, like acme for acme.esper.cloud."
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": null
+    },
+    "secrets": {
+      "apiKey": "an-esper-api-key"
+    },
+    "refusal": "Enter your Esper tenant: the name before .esper.cloud in your Esper console's address, like acme for acme.esper.cloud."
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": 5
+    },
+    "secrets": {
+      "apiKey": "an-esper-api-key"
+    },
+    "refusal": "Enter your Esper tenant: the name before .esper.cloud in your Esper console's address, like acme for acme.esper.cloud."
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "acme",
+      "readIntervalInMinutes": 60
+    },
+    "secrets": {
+      "apiKey": "an-esper-api-key"
+    },
+    "saved": {
+      "name": "Esper acme",
+      "config": {
+        "tenant": "acme",
+        "readIntervalInMinutes": 60
+      },
+      "secrets": {
+        "apiKey": "an-esper-api-key"
+      }
+    }
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "acme",
+      "readIntervalInMinutes": "60"
+    },
+    "secrets": {
+      "apiKey": "an-esper-api-key"
+    },
+    "saved": {
+      "name": "Esper acme",
+      "config": {
+        "tenant": "acme",
+        "readIntervalInMinutes": 60
+      },
+      "secrets": {
+        "apiKey": "an-esper-api-key"
+      }
+    }
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "acme",
+      "readIntervalInMinutes": ""
+    },
+    "secrets": {
+      "apiKey": "an-esper-api-key"
+    },
+    "saved": {
+      "name": "Esper acme",
+      "config": {
+        "tenant": "acme",
+        "readIntervalInMinutes": 15
+      },
+      "secrets": {
+        "apiKey": "an-esper-api-key"
+      }
+    }
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "acme",
+      "readIntervalInMinutes": null
+    },
+    "secrets": {
+      "apiKey": "an-esper-api-key"
+    },
+    "saved": {
+      "name": "Esper acme",
+      "config": {
+        "tenant": "acme",
+        "readIntervalInMinutes": 15
+      },
+      "secrets": {
+        "apiKey": "an-esper-api-key"
+      }
+    }
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "acme",
+      "readIntervalInMinutes": 7
+    },
+    "secrets": {
+      "apiKey": "an-esper-api-key"
+    },
+    "refusal": "Read every takes a number of minutes: one of 5, 10, 15, 30, 60."
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "acme",
+      "readIntervalInMinutes": "soon"
+    },
+    "secrets": {
+      "apiKey": "an-esper-api-key"
+    },
+    "refusal": "Read every takes a number of minutes: one of 5, 10, 15, 30, 60."
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "acme",
+      "readIntervalInMinutes": true
+    },
+    "secrets": {
+      "apiKey": "an-esper-api-key"
+    },
+    "refusal": "Read every takes a number of minutes: one of 5, 10, 15, 30, 60."
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "acme",
+      "readinterval": 60
+    },
+    "secrets": {
+      "apiKey": "an-esper-api-key"
+    },
+    "refusal": "Settings has no \"readinterval\": an Esper connection takes tenant and readIntervalInMinutes."
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "acme"
+    },
+    "secrets": {
+      "apiKey": "Bearer 0123456789ab"
+    },
+    "saved": {
+      "name": "Esper acme",
+      "config": {
+        "tenant": "acme",
+        "readIntervalInMinutes": 15
+      },
+      "secrets": {
+        "apiKey": "0123456789ab"
+      }
+    }
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "acme"
+    },
+    "secrets": {
+      "apiKey": " 0123456789ab "
+    },
+    "saved": {
+      "name": "Esper acme",
+      "config": {
+        "tenant": "acme",
+        "readIntervalInMinutes": 15
+      },
+      "secrets": {
+        "apiKey": "0123456789ab"
+      }
+    }
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "acme"
+    },
+    "secrets": {
+      "apiKey": ""
+    },
+    "refusal": "Enter the Esper API key. Make one in the Esper console under API Key Management."
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "acme"
+    },
+    "secrets": {
+      "apiKey": "short"
+    },
+    "refusal": "This is not an Esper API key: a key is letters and digits, with no spaces. Copy it again from the Esper console."
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "acme"
+    },
+    "secrets": {
+      "apiKey": "two words of a key"
+    },
+    "refusal": "This is not an Esper API key: a key is letters and digits, with no spaces. Copy it again from the Esper console."
+  },
+  {
+    "provider": "esper",
+    "config": {
+      "tenant": "acme"
+    },
+    "secrets": {
+      "apiKey": 5
+    },
+    "refusal": "Enter the Esper API key. Make one in the Esper console under API Key Management."
+  },
+  {
+    "provider": "intune",
+    "config": {
+      "tenant": "contoso.onmicrosoft.com",
+      "clientId": "0192f1a0-0000-7000-8000-0000000000c1"
+    },
+    "secrets": {
+      "clientSecret": "an~intune.client-secret"
+    },
+    "saved": {
+      "name": "Intune contoso.onmicrosoft.com",
+      "config": {
+        "tenant": "contoso.onmicrosoft.com",
+        "readIntervalInMinutes": 15,
+        "clientId": "0192f1a0-0000-7000-8000-0000000000c1",
+        "cloud": "public"
+      },
+      "secrets": {
+        "clientSecret": "an~intune.client-secret"
+      }
+    }
+  },
+  {
+    "provider": "intune",
+    "config": {
+      "tenant": "{0192F1A0-0000-7000-8000-0000000000C1}",
+      "clientId": "0192f1a0-0000-7000-8000-0000000000c1"
+    },
+    "secrets": {
+      "clientSecret": "an~intune.client-secret"
+    },
+    "saved": {
+      "name": "Intune 0192f1a0-0000-7000-8000-0000000000c1",
+      "config": {
+        "tenant": "0192f1a0-0000-7000-8000-0000000000c1",
+        "readIntervalInMinutes": 15,
+        "clientId": "0192f1a0-0000-7000-8000-0000000000c1",
+        "cloud": "public"
+      },
+      "secrets": {
+        "clientSecret": "an~intune.client-secret"
+      }
+    }
+  },
+  {
+    "provider": "intune",
+    "config": {
+      "tenant": "common",
+      "clientId": "0192f1a0-0000-7000-8000-0000000000c1"
+    },
+    "secrets": {
+      "clientSecret": "an~intune.client-secret"
+    },
+    "refusal": "Enter your tenant ID: the Directory (tenant) ID on the app registration's Overview in the Microsoft Entra admin center, or a domain of the tenant like contoso.onmicrosoft.com."
+  },
+  {
+    "provider": "intune",
+    "config": {
+      "tenant": "",
+      "clientId": "0192f1a0-0000-7000-8000-0000000000c1"
+    },
+    "secrets": {
+      "clientSecret": "an~intune.client-secret"
+    },
+    "refusal": "Enter your tenant ID: the Directory (tenant) ID on the app registration's Overview in the Microsoft Entra admin center, or a domain of the tenant like contoso.onmicrosoft.com."
+  },
+  {
+    "provider": "intune",
+    "config": {
+      "tenant": "contoso.onmicrosoft.com",
+      "clientId": "0192F1A0-0000-7000-8000-0000000000C1"
+    },
+    "secrets": {
+      "clientSecret": "an~intune.client-secret"
+    },
+    "saved": {
+      "name": "Intune contoso.onmicrosoft.com",
+      "config": {
+        "tenant": "contoso.onmicrosoft.com",
+        "readIntervalInMinutes": 15,
+        "clientId": "0192f1a0-0000-7000-8000-0000000000c1",
+        "cloud": "public"
+      },
+      "secrets": {
+        "clientSecret": "an~intune.client-secret"
+      }
+    }
+  },
+  {
+    "provider": "intune",
+    "config": {
+      "tenant": "contoso.onmicrosoft.com",
+      "clientId": "not-a-guid"
+    },
+    "secrets": {
+      "clientSecret": "an~intune.client-secret"
+    },
+    "refusal": "Enter the Application (client) ID: a GUID on the app registration's Overview in the Microsoft Entra admin center."
+  },
+  {
+    "provider": "intune",
+    "config": {
+      "tenant": "contoso.onmicrosoft.com",
+      "clientId": null
+    },
+    "secrets": {
+      "clientSecret": "an~intune.client-secret"
+    },
+    "refusal": "Enter the Application (client) ID: a GUID on the app registration's Overview in the Microsoft Entra admin center."
+  },
+  {
+    "provider": "intune",
+    "config": {
+      "tenant": "contoso.onmicrosoft.com",
+      "clientId": "0192f1a0-0000-7000-8000-0000000000c1",
+      "cloud": "usgov"
+    },
+    "secrets": {
+      "clientSecret": "an~intune.client-secret"
+    },
+    "saved": {
+      "name": "Intune contoso.onmicrosoft.com",
+      "config": {
+        "tenant": "contoso.onmicrosoft.com",
+        "readIntervalInMinutes": 15,
+        "clientId": "0192f1a0-0000-7000-8000-0000000000c1",
+        "cloud": "usgov"
+      },
+      "secrets": {
+        "clientSecret": "an~intune.client-secret"
+      }
+    }
+  },
+  {
+    "provider": "intune",
+    "config": {
+      "tenant": "contoso.onmicrosoft.com",
+      "clientId": "0192f1a0-0000-7000-8000-0000000000c1",
+      "cloud": ""
+    },
+    "secrets": {
+      "clientSecret": "an~intune.client-secret"
+    },
+    "saved": {
+      "name": "Intune contoso.onmicrosoft.com",
+      "config": {
+        "tenant": "contoso.onmicrosoft.com",
+        "readIntervalInMinutes": 15,
+        "clientId": "0192f1a0-0000-7000-8000-0000000000c1",
+        "cloud": "public"
+      },
+      "secrets": {
+        "clientSecret": "an~intune.client-secret"
+      }
+    }
+  },
+  {
+    "provider": "intune",
+    "config": {
+      "tenant": "contoso.onmicrosoft.com",
+      "clientId": "0192f1a0-0000-7000-8000-0000000000c1",
+      "cloud": "mars"
+    },
+    "secrets": {
+      "clientSecret": "an~intune.client-secret"
+    },
+    "refusal": "Cloud must be one of public, gcc, usgov, dod."
+  },
+  {
+    "provider": "intune",
+    "config": {
+      "tenant": "contoso.onmicrosoft.com",
+      "clientId": "0192f1a0-0000-7000-8000-0000000000c1",
+      "cloud": 5
+    },
+    "secrets": {
+      "clientSecret": "an~intune.client-secret"
+    },
+    "refusal": "Cloud must be one of public, gcc, usgov, dod."
+  },
+  {
+    "provider": "intune",
+    "config": {
+      "tenant": "contoso.onmicrosoft.com",
+      "clientId": "0192f1a0-0000-7000-8000-0000000000c1",
+      "region": "emea"
+    },
+    "secrets": {
+      "clientSecret": "an~intune.client-secret"
+    },
+    "refusal": "Settings has no \"region\": an Intune connection takes tenant, clientId, cloud and readIntervalInMinutes."
+  },
+  {
+    "provider": "intune",
+    "config": {
+      "tenant": "contoso.onmicrosoft.com",
+      "clientId": "0192f1a0-0000-7000-8000-0000000000c1"
+    },
+    "secrets": {
+      "clientSecret": "0192f1a0-0000-7000-8000-0000000000c1"
+    },
+    "refusal": "This is the client secret's ID. Copy its Value instead: Microsoft shows it once, when the secret is made."
+  },
+  {
+    "provider": "intune",
+    "config": {
+      "tenant": "contoso.onmicrosoft.com",
+      "clientId": "0192f1a0-0000-7000-8000-0000000000c1"
+    },
+    "secrets": {
+      "clientSecret": ""
+    },
+    "refusal": "Enter the client secret's value. Make one under Certificates & secrets on the app registration."
+  },
+  {
+    "provider": "intune",
+    "config": {
+      "tenant": "contoso.onmicrosoft.com",
+      "clientId": "0192f1a0-0000-7000-8000-0000000000c1"
+    },
+    "secrets": {
+      "clientSecret": "short"
+    },
+    "refusal": "This is not a client secret: a secret's value is letters, digits and symbols, with no spaces. Copy it again from Certificates & secrets."
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "https://as1234.awmdm.com",
+      "clientId": "a-client-id"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret"
+    },
+    "saved": {
+      "name": "Workspace ONE as1234.awmdm.com",
+      "config": {
+        "tenant": "as1234.awmdm.com",
+        "readIntervalInMinutes": 15,
+        "clientId": "a-client-id",
+        "authMethod": "oauth",
+        "region": "na"
+      },
+      "secrets": {
+        "clientSecret": "a-client-secret"
+      }
+    }
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "https://cn1234.awmdm.com/AirWatch",
+      "clientId": "a-client-id"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret"
+    },
+    "saved": {
+      "name": "Workspace ONE as1234.awmdm.com",
+      "config": {
+        "tenant": "as1234.awmdm.com",
+        "readIntervalInMinutes": 15,
+        "clientId": "a-client-id",
+        "authMethod": "oauth",
+        "region": "na"
+      },
+      "secrets": {
+        "clientSecret": "a-client-secret"
+      }
+    }
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "uem.example.com:8443",
+      "clientId": "a-client-id"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret"
+    },
+    "saved": {
+      "name": "Workspace ONE uem.example.com:8443",
+      "config": {
+        "tenant": "uem.example.com:8443",
+        "readIntervalInMinutes": 15,
+        "clientId": "a-client-id",
+        "authMethod": "oauth",
+        "region": "na"
+      },
+      "secrets": {
+        "clientSecret": "a-client-secret"
+      }
+    }
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "http://uem.example.com",
+      "clientId": "a-client-id"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret"
+    },
+    "refusal": "OneUptime connects to the server over HTTPS only. Enter its address starting with https://."
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "2130706433",
+      "clientId": "a-client-id"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret"
+    },
+    "refusal": "Enter your Workspace ONE REST API URL, like https://as1234.awmdm.com. Find it under Groups & Settings > All Settings > System > Advanced > API > REST API."
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "",
+      "clientId": "a-client-id"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret"
+    },
+    "refusal": "Enter your Workspace ONE REST API URL, like https://as1234.awmdm.com. Find it under Groups & Settings > All Settings > System > Advanced > API > REST API."
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "https://as1234.awmdm.com",
+      "clientId": "abc"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret"
+    },
+    "refusal": "Enter the OAuth client's Client ID. Workspace ONE shows it under Groups & Settings > Configurations > OAuth Client Management."
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "https://as1234.awmdm.com",
+      "clientId": null
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret"
+    },
+    "refusal": "Enter the OAuth client's Client ID. Workspace ONE shows it under Groups & Settings > Configurations > OAuth Client Management."
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "https://as1234.awmdm.com",
+      "clientId": "a-client-id",
+      "region": "emea"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret"
+    },
+    "saved": {
+      "name": "Workspace ONE as1234.awmdm.com",
+      "config": {
+        "tenant": "as1234.awmdm.com",
+        "readIntervalInMinutes": 15,
+        "clientId": "a-client-id",
+        "authMethod": "oauth",
+        "region": "emea"
+      },
+      "secrets": {
+        "clientSecret": "a-client-secret"
+      }
+    }
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "https://as1234.awmdm.com",
+      "clientId": "a-client-id",
+      "region": "mars"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret"
+    },
+    "refusal": "Region must be one of na, emea, apac, uat."
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "https://as1234.awmdm.com",
+      "clientId": "a-client-id",
+      "authMethod": "oauth"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret"
+    },
+    "saved": {
+      "name": "Workspace ONE as1234.awmdm.com",
+      "config": {
+        "tenant": "as1234.awmdm.com",
+        "readIntervalInMinutes": 15,
+        "clientId": "a-client-id",
+        "authMethod": "oauth",
+        "region": "na"
+      },
+      "secrets": {
+        "clientSecret": "a-client-secret"
+      }
+    }
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "https://as1234.awmdm.com",
+      "clientId": "a-client-id",
+      "authMethod": "password"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret"
+    },
+    "refusal": "Sign in with must be one of oauth, basic."
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "https://as1234.awmdm.com",
+      "clientId": "a-client-id",
+      "username": "reader"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret"
+    },
+    "saved": {
+      "name": "Workspace ONE as1234.awmdm.com",
+      "config": {
+        "tenant": "as1234.awmdm.com",
+        "readIntervalInMinutes": 15,
+        "clientId": "a-client-id",
+        "authMethod": "oauth",
+        "region": "na"
+      },
+      "secrets": {
+        "clientSecret": "a-client-secret"
+      }
+    }
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "https://as1234.awmdm.com",
+      "clientId": "a-client-id",
+      "cloud": "public"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret"
+    },
+    "refusal": "Settings has no \"cloud\": a Workspace ONE connection takes tenant, authMethod, region, clientId, username and readIntervalInMinutes."
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "https://as1234.awmdm.com",
+      "clientId": "a-client-id"
+    },
+    "secrets": {
+      "clientSecret": ""
+    },
+    "refusal": "Enter the OAuth client's Client Secret. Workspace ONE shows it once, when the OAuth client is made: if it is lost, regenerate it on the client."
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "https://as1234.awmdm.com",
+      "clientId": "a-client-id"
+    },
+    "secrets": {
+      "clientSecret": "short"
+    },
+    "refusal": "Enter the OAuth client's Client Secret. Workspace ONE shows it once, when the OAuth client is made: if it is lost, regenerate it on the client."
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "uem.example.com",
+      "authMethod": "basic",
+      "username": "ACME\\oneuptime"
+    },
+    "secrets": {
+      "password": " as typed ",
+      "apiKey": "a-rest-api-key"
+    },
+    "saved": {
+      "name": "Workspace ONE uem.example.com",
+      "config": {
+        "tenant": "uem.example.com",
+        "readIntervalInMinutes": 15,
+        "authMethod": "basic",
+        "username": "ACME\\oneuptime"
+      },
+      "secrets": {
+        "password": " as typed ",
+        "apiKey": "a-rest-api-key"
+      }
+    }
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "uem.example.com",
+      "authMethod": "basic",
+      "username": ""
+    },
+    "secrets": {
+      "password": " as typed ",
+      "apiKey": "a-rest-api-key"
+    },
+    "refusal": "Enter the username of the administrator OneUptime signs in as."
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "uem.example.com",
+      "authMethod": "basic",
+      "username": "a\nline"
+    },
+    "secrets": {
+      "password": " as typed ",
+      "apiKey": "a-rest-api-key"
+    },
+    "refusal": "Enter the username of the administrator OneUptime signs in as."
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "uem.example.com",
+      "authMethod": "basic",
+      "username": "ACME\\oneuptime"
+    },
+    "secrets": {
+      "password": "",
+      "apiKey": "a-rest-api-key"
+    },
+    "refusal": "Enter the password of the administrator OneUptime signs in as."
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "uem.example.com",
+      "authMethod": "basic",
+      "username": "ACME\\oneuptime"
+    },
+    "secrets": {
+      "password": "   ",
+      "apiKey": "a-rest-api-key"
+    },
+    "refusal": "Enter the password of the administrator OneUptime signs in as."
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "uem.example.com",
+      "authMethod": "basic",
+      "username": "ACME\\oneuptime"
+    },
+    "secrets": {
+      "password": " as typed ",
+      "apiKey": ""
+    },
+    "refusal": "Enter the REST API key. Find it under Groups & Settings > All Settings > System > Advanced > API > REST API."
+  },
+  {
+    "provider": "workspaceone",
+    "config": {
+      "tenant": "uem.example.com",
+      "authMethod": "basic",
+      "username": "ACME\\oneuptime"
+    },
+    "secrets": {
+      "password": " as typed ",
+      "apiKey": "short"
+    },
+    "refusal": "Enter the REST API key. Find it under Groups & Settings > All Settings > System > Advanced > API > REST API."
+  },
+  {
+    "provider": "soti",
+    "config": {
+      "tenant": "acme.mobicontrolcloud.com",
+      "clientId": "a-client-id",
+      "username": "reader"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret",
+      "password": "a-password"
+    },
+    "saved": {
+      "name": "SOTI acme.mobicontrolcloud.com",
+      "config": {
+        "tenant": "acme.mobicontrolcloud.com",
+        "readIntervalInMinutes": 15,
+        "clientId": "a-client-id",
+        "username": "reader"
+      },
+      "secrets": {
+        "clientSecret": "a-client-secret",
+        "password": "a-password"
+      }
+    }
+  },
+  {
+    "provider": "soti",
+    "config": {
+      "tenant": "https://ACME.mobicontrolcloud.com/MobiControl",
+      "clientId": "a-client-id",
+      "username": "reader"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret",
+      "password": "a-password"
+    },
+    "saved": {
+      "name": "SOTI acme.mobicontrolcloud.com",
+      "config": {
+        "tenant": "acme.mobicontrolcloud.com",
+        "readIntervalInMinutes": 15,
+        "clientId": "a-client-id",
+        "username": "reader"
+      },
+      "secrets": {
+        "clientSecret": "a-client-secret",
+        "password": "a-password"
+      }
+    }
+  },
+  {
+    "provider": "soti",
+    "config": {
+      "tenant": "10.1.2.3:443",
+      "clientId": "a-client-id",
+      "username": "reader"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret",
+      "password": "a-password"
+    },
+    "saved": {
+      "name": "SOTI 10.1.2.3",
+      "config": {
+        "tenant": "10.1.2.3",
+        "readIntervalInMinutes": 15,
+        "clientId": "a-client-id",
+        "username": "reader"
+      },
+      "secrets": {
+        "clientSecret": "a-client-secret",
+        "password": "a-password"
+      }
+    }
+  },
+  {
+    "provider": "soti",
+    "config": {
+      "tenant": "soti.example.com:0",
+      "clientId": "a-client-id",
+      "username": "reader"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret",
+      "password": "a-password"
+    },
+    "refusal": "Enter your MobiControl server's address, like https://acme.mobicontrolcloud.com: the address of its web console, without /MobiControl."
+  },
+  {
+    "provider": "soti",
+    "config": {
+      "tenant": "",
+      "clientId": "a-client-id",
+      "username": "reader"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret",
+      "password": "a-password"
+    },
+    "refusal": "Enter your MobiControl server's address, like https://acme.mobicontrolcloud.com: the address of its web console, without /MobiControl."
+  },
+  {
+    "provider": "soti",
+    "config": {
+      "tenant": "acme.mobicontrolcloud.com",
+      "clientId": "",
+      "username": "reader"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret",
+      "password": "a-password"
+    },
+    "refusal": "Enter the API client's Client ID. Make one in the MobiControl web console under Global Settings > Services > API Client."
+  },
+  {
+    "provider": "soti",
+    "config": {
+      "tenant": "acme.mobicontrolcloud.com",
+      "clientId": "abc",
+      "username": "reader"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret",
+      "password": "a-password"
+    },
+    "refusal": "Enter the API client's Client ID. Make one in the MobiControl web console under Global Settings > Services > API Client."
+  },
+  {
+    "provider": "soti",
+    "config": {
+      "tenant": "acme.mobicontrolcloud.com",
+      "clientId": "a-client-id",
+      "username": " reader "
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret",
+      "password": "a-password"
+    },
+    "saved": {
+      "name": "SOTI acme.mobicontrolcloud.com",
+      "config": {
+        "tenant": "acme.mobicontrolcloud.com",
+        "readIntervalInMinutes": 15,
+        "clientId": "a-client-id",
+        "username": "reader"
+      },
+      "secrets": {
+        "clientSecret": "a-client-secret",
+        "password": "a-password"
+      }
+    }
+  },
+  {
+    "provider": "soti",
+    "config": {
+      "tenant": "acme.mobicontrolcloud.com",
+      "clientId": "a-client-id",
+      "username": ""
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret",
+      "password": "a-password"
+    },
+    "refusal": "Enter the username of the MobiControl user OneUptime signs in as."
+  },
+  {
+    "provider": "soti",
+    "config": {
+      "tenant": "acme.mobicontrolcloud.com",
+      "clientId": "a-client-id",
+      "username": "reader",
+      "region": "emea"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret",
+      "password": "a-password"
+    },
+    "refusal": "Settings has no \"region\": a SOTI connection takes tenant, clientId, username and readIntervalInMinutes."
+  },
+  {
+    "provider": "soti",
+    "config": {
+      "tenant": "acme.mobicontrolcloud.com",
+      "clientId": "a-client-id",
+      "username": "reader"
+    },
+    "secrets": {
+      "clientSecret": "",
+      "password": "a-password"
+    },
+    "refusal": "Enter the API client's Client Secret. MobiControl shows it once, when the API client is made."
+  },
+  {
+    "provider": "soti",
+    "config": {
+      "tenant": "acme.mobicontrolcloud.com",
+      "clientId": "a-client-id",
+      "username": "reader"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret",
+      "password": ""
+    },
+    "refusal": "Enter the password of the MobiControl user OneUptime signs in as."
+  },
+  {
+    "provider": "soti",
+    "config": {
+      "tenant": "acme.mobicontrolcloud.com",
+      "clientId": "a-client-id",
+      "username": "reader"
+    },
+    "secrets": {
+      "clientSecret": "a-client-secret",
+      "password": 5
+    },
+    "refusal": "Enter the password of the MobiControl user OneUptime signs in as."
+  }
+]

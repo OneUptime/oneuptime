@@ -13,6 +13,7 @@ pub mod hosts;
 pub mod identity;
 pub mod intune;
 pub mod runner;
+pub(crate) mod saved_settings;
 pub mod session;
 pub mod settings;
 pub mod soti;
