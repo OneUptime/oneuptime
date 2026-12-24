@@ -4,7 +4,12 @@
 //! - eBPF OBI / Beyla receiving-side messaging kind repair, ClickHouse HTTP & BullMQ
 //!   protocol semantics, `span.metrics.skip` stripping, and Node.js inspector filtering
 
-use crate::otlp_codec::{compute_is_entry_span, SpanItemV3};
+mod openstack;
+
+pub(crate) use openstack::{is_openstack_span, PART_ATTRIBUTES as OPENSTACK_PART_ATTRIBUTES};
+
+use crate::otlp_codec::{compute_is_entry_span, OtlpTracesRequest, SpanItemV3};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// Vendor key used by OneUptime BrowserRecorder in W3C `tracestate`.
@@ -14,29 +19,9 @@ pub const MAX_TRACE_STATE_LENGTH: usize = 512;
 /// Maximum accepted W3C `tracestate` member count (32).
 pub const MAX_TRACE_STATE_MEMBERS: usize = 32;
 
-/// OSProfiler OTLP driver instrumentation scope name.
-pub const OSPROFILER_DRIVER_SCOPE_NAME: &str = "osprofiler.drivers.otlp";
-/// OpenStack native oslo.messaging instrumentation scope name.
-pub const OSLO_MESSAGING_SCOPE_NAME: &str = "oslo.messaging";
-/// OpenStack native oslo_middleware.tracing instrumentation scope name.
-pub const OSLO_MIDDLEWARE_SCOPE_NAME: &str = "oslo_middleware.tracing";
-
 const OBI_DISTRO_MARKERS: &[&str] = &["opentelemetry-ebpf-instrumentation", "beyla", "obi"];
 
 const EPHEMERAL_PORT_RANGE_START: u16 = 32_768;
-
-const OSPROFILER_ATTRIBUTES_KEPT: &[&str] = &[
-    "http.path",
-    "http.query",
-    "http.method",
-    "http.scheme",
-    "http.hostname",
-    "http.port",
-    "db.statement",
-    "name",
-    "error",
-    "status_code",
-];
 
 /// Parsed OneUptime browser session correlation fields from W3C `tracestate`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -341,157 +326,25 @@ pub fn apply_obi_span_semantics(row: &mut SpanItemV3) -> bool {
     dirty
 }
 
-/// Repairs OpenStack OSProfiler and `oslo.messaging` / `oslo_middleware.tracing` spans
-/// (`OpenStackTraces.ts`):
-/// - Drops sensitive driver attributes (`args`, `kwargs`, `result`, `db.params`, and any
-///   unlisted OSProfiler driver attribute)
-/// - Normalizes span name (stripping trailing `-start` corruption, templating UUIDs to `{id}`)
-/// - Sets appropriate `SPAN_KIND_SERVER` / `SPAN_KIND_CLIENT` / `SPAN_KIND_CONSUMER`
-/// - Marks `status_code = 2` (Error) when `error` attribute is truthy or `status_code >= 500`
-pub fn repair_openstack_span(row: &mut SpanItemV3) -> bool {
-    let scope = row
-        .attributes
-        .get("scope.name")
-        .cloned()
-        .unwrap_or_default();
-    let is_osprofiler =
-        scope == OSPROFILER_DRIVER_SCOPE_NAME || row.attributes.contains_key("osprofiler.project");
-    let is_oslo = scope == OSLO_MESSAGING_SCOPE_NAME || scope == OSLO_MIDDLEWARE_SCOPE_NAME;
-    if !is_osprofiler && !is_oslo {
-        return false;
-    }
-
-    if is_osprofiler {
-        // Keep only resource.*, scope.*, oneuptime.*, and OSPROFILER_ATTRIBUTES_KEPT
-        row.attributes.retain(|k, _| {
-            k.starts_with("resource.")
-                || k.starts_with("scope.")
-                || k.starts_with("oneuptime.")
-                || OSPROFILER_ATTRIBUTES_KEPT.contains(&k.as_str())
-        });
-
-        // Copy driver HTTP/DB attributes to standard OpenTelemetry semantic conventions
-        if let Some(method) = row.attributes.get("http.method").cloned() {
-            row.attributes
-                .entry("http.request.method".to_string())
-                .or_insert(method);
-        }
-        if let Some(path) = row.attributes.get("http.path").cloned() {
-            let route = replace_uuids_with_id(&path);
-            row.attributes.insert("http.route".to_string(), route);
-        }
-        if let Some(code_str) = row.attributes.get("status_code").cloned() {
-            if let Ok(code) = code_str.trim().parse::<u16>() {
-                row.attributes
-                    .insert("http.response.status_code".to_string(), code.to_string());
-                if code >= 500 {
-                    row.status_code = Some(2);
-                    if row.status_message.as_deref().unwrap_or_default().is_empty() {
-                        row.status_message = Some(format!("HTTP {code}"));
-                    }
-                }
-            }
-        }
-        if row
-            .attributes
-            .get("error")
-            .is_some_and(|v| !v.trim().is_empty() && !v.eq_ignore_ascii_case("false") && v != "0")
-        {
-            row.status_code = Some(2);
-            if row.status_message.as_deref().unwrap_or_default().is_empty() {
-                row.status_message = row.attributes.get("error").cloned();
-            }
-        }
-
-        // Normalize OSProfiler span name and kind
-        let raw_name = row.name.clone().unwrap_or_default();
-        if let Some(method) = row.attributes.get("http.method").cloned() {
-            let route = row
-                .attributes
-                .get("http.route")
-                .cloned()
-                .unwrap_or_else(|| "/".to_string());
-            row.name = Some(format!("{} {route}", method.to_ascii_uppercase()));
-            row.kind = Some("SPAN_KIND_SERVER".to_string());
-        } else if let Some(stmt) = row.attributes.get("db.statement").cloned() {
-            let op = stmt
-                .split_whitespace()
-                .next()
-                .unwrap_or("SQL")
-                .to_ascii_uppercase();
-            row.name = Some(format!("SQL {op}"));
-            row.kind = Some("SPAN_KIND_CLIENT".to_string());
-        } else if raw_name.starts_with("WSGI_") {
-            let rest = raw_name.trim_start_matches("WSGI_");
-            row.name = Some(replace_uuids_with_id(&rest.replace('_', " ")));
-            row.kind = Some("SPAN_KIND_SERVER".to_string());
-        } else if raw_name.ends_with("-start") {
-            row.name = Some(raw_name.trim_end_matches("-start").to_string());
-        }
-    } else {
-        // oslo.messaging / oslo_middleware.tracing: strip raw call payloads if present
-        row.attributes.remove("args");
-        row.attributes.remove("kwargs");
-        row.attributes.remove("result");
-        if scope == OSLO_MESSAGING_SCOPE_NAME {
-            let kind = row.kind.as_deref().unwrap_or_default();
-            if kind == "SPAN_KIND_INTERNAL" {
-                let op = row
-                    .attributes
-                    .get("messaging.operation")
-                    .or_else(|| row.attributes.get("messaging.operation.name"))
-                    .map(|s| s.to_ascii_lowercase())
-                    .unwrap_or_default();
-                if op == "process" || op == "receive" {
-                    row.kind = Some("SPAN_KIND_CONSUMER".to_string());
-                } else if op == "publish" || op == "send" {
-                    row.kind = Some("SPAN_KIND_PRODUCER".to_string());
-                }
-            }
-        }
-    }
-
-    row.is_entry_span = compute_is_entry_span(row.is_root_span, row.kind.as_deref());
-    true
+/// Puts right what the resources of a request's spans say, before anything reads them: the row of
+/// a service, the keys and every stored span take their names from there.
+pub fn repair_request(mut request: Cow<'_, OtlpTracesRequest>) -> Cow<'_, OtlpTracesRequest> {
+    openstack::name_services(&mut request);
+    request
 }
 
-fn replace_uuids_with_id(path: &str) -> String {
-    path.split('/')
-        .map(|seg| {
-            let is_uuid = seg.len() == 36
-                && seg.as_bytes()[8] == b'-'
-                && seg.as_bytes()[13] == b'-'
-                && seg.as_bytes()[18] == b'-'
-                && seg.as_bytes()[23] == b'-'
-                && seg
-                    .bytes()
-                    .enumerate()
-                    .all(|(i, b)| matches!(i, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit());
-            let is_hex32 = seg.len() == 32 && seg.bytes().all(|b| b.is_ascii_hexdigit());
-            if is_uuid || is_hex32 {
-                "{id}"
-            } else {
-                seg
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-/// Runs all span repairs (OpenStack OSProfiler/oslo.messaging + OBI receiving-side kind &
-/// protocol semantics) on `row` BEFORE drop filters, scrub rules, and pipelines.
-/// Returns `false` if the span should be dropped (e.g. OBI Node.js inspector probe).
+/// Puts right a span that its sender wrote in a way of its own, before drop filters, scrub rules
+/// and pipelines read it. `false`: the span is not stored.
 pub fn apply_span_repairs(row: &mut SpanItemV3) -> bool {
+    if let Some(sender) = openstack::sender_of(row) {
+        return openstack::read_span(sender, row);
+    }
     let mut dirty = false;
-    let was_openstack = repair_openstack_span(row);
-    if was_openstack {
-        dirty = true;
-    } else if let Some(kind) = row.kind.as_deref() {
+    if let Some(kind) = row.kind.as_deref() {
         let normalized_kind =
             normalize_obi_receiving_side_messaging_span_kind(kind, &row.attributes);
         if normalized_kind != kind {
             row.kind = Some(normalized_kind);
-            row.is_entry_span = compute_is_entry_span(row.is_root_span, row.kind.as_deref());
             dirty = true;
         }
     }
@@ -501,22 +354,29 @@ pub fn apply_span_repairs(row: &mut SpanItemV3) -> bool {
     }
 
     if apply_obi_span_semantics(row) {
-        row.is_entry_span = compute_is_entry_span(row.is_root_span, row.kind.as_deref());
         dirty = true;
     }
 
     if dirty {
-        row.attribute_keys = row.attributes.keys().cloned().collect();
+        attributes_changed(row);
     }
     true
+}
+
+/// What a row holds beside its attributes and its kind, and is read from them.
+fn attributes_changed(row: &mut SpanItemV3) {
+    let attributes = &row.attributes;
+    row.nested_attributes
+        .retain(|key| attributes.contains_key(key));
+    row.attribute_keys = attributes.keys().cloned().collect();
+    row.is_entry_span = compute_is_entry_span(row.is_root_span, row.kind.as_deref());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::otlp_codec::{
-        span_to_row, AnyValue, InstrumentationScope, KeyValue, OtlpResource, OtlpSpan,
-        RowMaterializeContext,
+        span_to_row, AnyValue, KeyValue, OtlpResource, OtlpSpan, RowMaterializeContext,
     };
     use chrono::Utc;
 
@@ -553,47 +413,6 @@ mod tests {
         let malformed = parse_session_trace_state("oneuptime=sid:not-hex,vendor=ok");
         assert!(malformed.session_trace_state.is_none());
         assert_eq!(malformed.remaining_trace_state, "vendor=ok");
-    }
-
-    #[test]
-    fn osprofiler_span_strips_sensitive_args_and_repairs_http_route() {
-        let sp = OtlpSpan {
-            trace_id: "0123456789abcdef0123456789abcdef".to_string(),
-            span_id: "1111111111111111".to_string(),
-            name: "WSGI_POST_/v2.1/servers/123e4567-e89b-12d3-a456-426614174000".to_string(),
-            kind: 1,
-            attributes: vec![
-                KeyValue {
-                    key: "http.method".to_string(),
-                    value: AnyValue::String("post".to_string()),
-                },
-                KeyValue {
-                    key: "http.path".to_string(),
-                    value: AnyValue::String(
-                        "/v2.1/servers/123e4567-e89b-12d3-a456-426614174000".to_string(),
-                    ),
-                },
-                KeyValue {
-                    key: "args".to_string(),
-                    value: AnyValue::String("{'adminPass': 'supersecret'}".to_string()),
-                },
-                KeyValue {
-                    key: "db.params".to_string(),
-                    value: AnyValue::String("secret_param".to_string()),
-                },
-            ],
-            ..OtlpSpan::default()
-        };
-        let scope = InstrumentationScope {
-            name: OSPROFILER_DRIVER_SCOPE_NAME.to_string(),
-            ..InstrumentationScope::default()
-        };
-        let mut row = span_to_row(&sp, None, Some(&scope), &sample_ctx());
-        assert!(apply_span_repairs(&mut row));
-        assert!(!row.attributes.contains_key("args"));
-        assert!(!row.attributes.contains_key("db.params"));
-        assert_eq!(row.name.as_deref(), Some("POST /v2.1/servers/{id}"));
-        assert_eq!(row.kind.as_deref(), Some("SPAN_KIND_SERVER"));
     }
 
     #[test]
@@ -646,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn obi_nats_bullmq_inspector_and_oslo_messaging_span_repairs_cover_all_branches() {
+    fn obi_nats_bullmq_and_inspector_span_repairs_cover_all_branches() {
         let obi_res = OtlpResource {
             attributes: vec![KeyValue {
                 key: "telemetry.distro.name".to_string(),
@@ -791,100 +610,6 @@ mod tests {
             assert!(apply_span_repairs(&mut bull_row));
             assert_eq!(bull_row.name.as_deref(), Some(expected_name));
             assert_eq!(bull_row.kind.as_deref(), Some(expected_kind));
-        }
-
-        // 4. OpenStack OSProfiler DB, WSGI, `-start`, HTTP 500, error attr, and oslo.messaging.
-        let osprof_scope = InstrumentationScope {
-            name: OSPROFILER_DRIVER_SCOPE_NAME.to_string(),
-            ..InstrumentationScope::default()
-        };
-        let db_sp = OtlpSpan {
-            trace_id: "0123456789abcdef0123456789abcdef".to_string(),
-            span_id: "6666666666666666".to_string(),
-            name: "db-start".to_string(),
-            kind: 1,
-            attributes: vec![
-                KeyValue {
-                    key: "db.statement".to_string(),
-                    value: AnyValue::String("select * from instances".to_string()),
-                },
-                KeyValue {
-                    key: "status_code".to_string(),
-                    value: AnyValue::String("503".to_string()),
-                },
-            ],
-            ..OtlpSpan::default()
-        };
-        let mut db_row = span_to_row(&db_sp, None, Some(&osprof_scope), &sample_ctx());
-        assert!(apply_span_repairs(&mut db_row));
-        assert_eq!(db_row.name.as_deref(), Some("SQL SELECT"));
-        assert_eq!(db_row.status_code, Some(2));
-        assert_eq!(db_row.status_message.as_deref(), Some("HTTP 503"));
-
-        let wsgi_sp = OtlpSpan {
-            trace_id: "0123456789abcdef0123456789abcdef".to_string(),
-            span_id: "7777777777777777".to_string(),
-            name: "WSGI_GET_/v2/0123456789abcdef0123456789abcdef".to_string(),
-            kind: 1,
-            attributes: vec![KeyValue {
-                key: "error".to_string(),
-                value: AnyValue::String("boom".to_string()),
-            }],
-            ..OtlpSpan::default()
-        };
-        let mut wsgi_row = span_to_row(&wsgi_sp, None, Some(&osprof_scope), &sample_ctx());
-        assert!(apply_span_repairs(&mut wsgi_row));
-        assert_eq!(wsgi_row.name.as_deref(), Some("GET /v2/{id}"));
-        assert_eq!(wsgi_row.status_code, Some(2));
-
-        let start_sp = OtlpSpan {
-            trace_id: "0123456789abcdef0123456789abcdef".to_string(),
-            span_id: "8888888888888888".to_string(),
-            name: "rpc_call-start".to_string(),
-            kind: 1,
-            ..OtlpSpan::default()
-        };
-        let mut start_row = span_to_row(&start_sp, None, Some(&osprof_scope), &sample_ctx());
-        assert!(apply_span_repairs(&mut start_row));
-        assert_eq!(start_row.name.as_deref(), Some("rpc_call"));
-
-        let oslo_scope = InstrumentationScope {
-            name: OSLO_MESSAGING_SCOPE_NAME.to_string(),
-            ..InstrumentationScope::default()
-        };
-        for (op, expected_kind) in [
-            ("process", "SPAN_KIND_CONSUMER"),
-            ("publish", "SPAN_KIND_PRODUCER"),
-        ] {
-            let oslo_sp = OtlpSpan {
-                trace_id: "0123456789abcdef0123456789abcdef".to_string(),
-                span_id: "9999999999999999".to_string(),
-                name: "cast".to_string(),
-                kind: 1,
-                attributes: vec![
-                    KeyValue {
-                        key: "messaging.operation".to_string(),
-                        value: AnyValue::String(op.to_string()),
-                    },
-                    KeyValue {
-                        key: "args".to_string(),
-                        value: AnyValue::String("secret".to_string()),
-                    },
-                    KeyValue {
-                        key: "kwargs".to_string(),
-                        value: AnyValue::String("secret".to_string()),
-                    },
-                    KeyValue {
-                        key: "result".to_string(),
-                        value: AnyValue::String("secret".to_string()),
-                    },
-                ],
-                ..OtlpSpan::default()
-            };
-            let mut oslo_row = span_to_row(&oslo_sp, None, Some(&oslo_scope), &sample_ctx());
-            assert!(apply_span_repairs(&mut oslo_row));
-            assert_eq!(oslo_row.kind.as_deref(), Some(expected_kind));
-            assert!(!oslo_row.attributes.contains_key("args"));
         }
     }
 }

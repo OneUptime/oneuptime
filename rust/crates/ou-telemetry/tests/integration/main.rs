@@ -45,6 +45,7 @@ mod metric_rows;
 mod metrickit_call_stack;
 mod nested_filters;
 mod node_surfaces;
+mod openstack_traces;
 mod otlp_codec;
 #[cfg(target_os = "linux")]
 mod otlp_grpc_accept;
