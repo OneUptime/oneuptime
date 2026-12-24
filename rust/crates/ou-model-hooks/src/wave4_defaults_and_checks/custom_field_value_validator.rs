@@ -2,9 +2,10 @@
 //! `*CustomField` definitions (`Common/Types/CustomField/CustomFieldValueValidator.ts`).
 
 use super::custom_field_mapping::{
-    canonicalize_value, is_custom_field_value_empty, parse_dropdown_option_values,
-    read_file_id_from_entry, CUSTOM_FIELD_MAX_FILES,
+    canonicalize_value, is_custom_field_value_empty, read_file_id_from_entry,
+    CUSTOM_FIELD_MAX_FILES,
 };
+use crate::custom_fields::dropdown_options;
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -39,7 +40,8 @@ fn quote_value(value: &Value) -> String {
     format!("\"{text}\"")
 }
 
-fn quote_str(text: &str) -> String {
+/// `text` between quotes, a long one cut.
+pub(crate) fn quote_str(text: &str) -> String {
     if text.chars().count() > MAX_QUOTED_VALUE_LENGTH {
         let prefix: String = text.chars().take(MAX_QUOTED_VALUE_LENGTH).collect();
         format!("\"{prefix}...\"")
@@ -130,7 +132,7 @@ fn validate_dropdown(definition: &CustomFieldDefinition, value: &Value) -> Optio
             quote_value(value)
         ));
     }
-    let options = parse_dropdown_option_values(definition.dropdown_options.as_deref());
+    let options = dropdown_options::values(definition.dropdown_options.as_deref());
     let as_str = scalar_to_string(value);
     if options.is_empty() || options.contains(&as_str) {
         return None;
@@ -160,7 +162,7 @@ fn validate_multi_select(
             quote_value(value)
         ));
     }
-    let options = parse_dropdown_option_values(definition.dropdown_options.as_deref());
+    let options = dropdown_options::values(definition.dropdown_options.as_deref());
     if options.is_empty() {
         return None;
     }
