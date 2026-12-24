@@ -1841,6 +1841,19 @@ async fn one_evaluation_of_a_monitor_runs_at_a_time_as_node_runs_it() -> TestRes
     Ok(())
 }
 
+/// A run a monitor wrote: its policy, its status, what it is about, the record a test of it
+/// stands in for, whether observers are paged and whether it is to page now, and the place of
+/// the level it is on.
+type ScheduledRun = (
+    Uuid,
+    String,
+    String,
+    Option<String>,
+    bool,
+    bool,
+    Option<i32>,
+);
+
 /// `#14413`: When a monitor evaluation opens an `Incident` or `Alert` with on-call duty
 /// policies, `MonitorRecords` ensures `onCallPoliciesStartedAt` is stamped and a real
 /// (`is_test_page = false`, `status = 'Scheduled'`, `pagingStartsAt IS NOT NULL`)
@@ -1929,9 +1942,10 @@ async fn monitor_opened_incidents_and_alerts_schedule_real_on_call_policy_execut
         .await?;
         assert!(started, "Incident.onCallPoliciesStartedAt must be stamped");
 
-        let runs: Vec<(Uuid, String, String, Option<String>, bool, bool)> = sqlx::query_as(
+        let runs: Vec<ScheduledRun> = sqlx::query_as(
             r#"SELECT "onCallDutyPolicyId", "status", "userNotificationEventType",
-                      "testPageRecordKind", "isObserverPage", "pagingStartsAt" IS NOT NULL
+                      "testPageRecordKind", "isObserverPage", "pagingStartsAt" IS NOT NULL,
+                      "lastExecutedEscalationRuleOrder"
                FROM "OnCallDutyPolicyExecutionLog"
                WHERE "triggeredByIncidentId" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -1947,6 +1961,7 @@ async fn monitor_opened_incidents_and_alerts_schedule_real_on_call_policy_execut
                 None,
                 false,
                 true,
+                None,
             )]
         );
     }
@@ -1980,9 +1995,10 @@ async fn monitor_opened_incidents_and_alerts_schedule_real_on_call_policy_execut
         .await?;
         assert!(started, "Alert.onCallPoliciesStartedAt must be stamped");
 
-        let runs: Vec<(Uuid, String, String, Option<String>, bool, bool)> = sqlx::query_as(
+        let runs: Vec<ScheduledRun> = sqlx::query_as(
             r#"SELECT "onCallDutyPolicyId", "status", "userNotificationEventType",
-                      "testPageRecordKind", "isObserverPage", "pagingStartsAt" IS NOT NULL
+                      "testPageRecordKind", "isObserverPage", "pagingStartsAt" IS NOT NULL,
+                      "lastExecutedEscalationRuleOrder"
                FROM "OnCallDutyPolicyExecutionLog"
                WHERE "triggeredByAlertId" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -1998,6 +2014,7 @@ async fn monitor_opened_incidents_and_alerts_schedule_real_on_call_policy_execut
                 None,
                 false,
                 true,
+                None,
             )]
         );
     }

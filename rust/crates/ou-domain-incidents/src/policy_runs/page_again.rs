@@ -695,14 +695,12 @@ async fn insert_page_again_run(
         r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
                "_id", "projectId", "onCallDutyPolicyId", "status", "statusMessage",
                "userNotificationEventType", "pageAgainNumber",
-               "lastExecutedEscalationRuleOrder", "onCallPolicyExecutionRepeatCount",
-               "executeNextEscalationRuleInMinutes",
+               "onCallPolicyExecutionRepeatCount", "executeNextEscalationRuleInMinutes",
                "version", "createdByActorType", "createdAt", "updatedAt", "{col}"
            ) VALUES (
                $1, $2, $3, 'Executing', $4,
                $5, $6,
-               0, 1,
-               0,
+               1, 0,
                1, 'System', $7, $7, $8
            )"#
     );

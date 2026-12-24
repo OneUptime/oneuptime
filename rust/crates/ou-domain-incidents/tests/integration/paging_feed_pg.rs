@@ -55,7 +55,9 @@ use ou_domain_incidents::policy_runs::execute_pending::{
 };
 use ou_domain_incidents::policy_runs::in_flight::{read_started_feed_pending, StartedFeedKind};
 use ou_domain_incidents::policy_runs::page_again::{page_again_after_ack_timeout, PageAgainDeps};
-use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
+use ou_domain_incidents::policy_runs::run_message::{
+    refresh_on_call_policy_run_message_now, RunMessageConfig,
+};
 use ou_domain_incidents::policy_runs::undelivered_level::{
     UndeliveredLevels, UndeliveredLevelsRelay,
 };
@@ -436,6 +438,18 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
     }))
 }
 
+/// What a new incident asks of the policy.
+fn page_about_the_incident() -> StartExecutionRequest {
+    StartExecutionRequest {
+        project_id: PROJ.to_string(),
+        on_call_duty_policy_id: POLICY.to_string(),
+        record_kind: TriggeredRecordKind::Incident,
+        record_id: INC_1.to_string(),
+        trigger_title: "API Outage".to_string(),
+        is_test_page: false,
+    }
+}
+
 impl World {
     /// Starts the policy for the incident, as a new incident starts it.
     /// A rule of `user`'s that emails them again `minutes` after they are paged.
@@ -466,14 +480,7 @@ impl World {
     async fn page(&self) -> Result<String, Box<dyn std::error::Error>> {
         let (run, _) = self
             .engine
-            .start_execution(StartExecutionRequest {
-                project_id: PROJ.to_string(),
-                on_call_duty_policy_id: POLICY.to_string(),
-                record_kind: TriggeredRecordKind::Incident,
-                record_id: INC_1.to_string(),
-                trigger_title: "API Outage".to_string(),
-                is_test_page: false,
-            })
+            .start_execution(page_about_the_incident())
             .await?;
         Ok(run.id)
     }
@@ -1626,6 +1633,19 @@ fn users(ids: &[&str]) -> DirectPageTargets {
 }
 
 impl World {
+    /// Adds the person who is not a member of the project.
+    async fn add_linus(&self) -> TestResult {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "name", "email", "slug", "version", "createdByActorType",
+                   "createdAt", "updatedAt")
+               VALUES ($1::uuid, 'Linus', 'linus@example.com', 'linus-3', 1, 'System', now(), now())"#,
+        )
+        .bind(LINUS)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Pages `targets` about the incident directly, as the workflow "Escalate outages" does.
     async fn page_directly(
         &self,
@@ -1846,14 +1866,7 @@ async fn a_direct_page_of_a_team_reaches_each_member_once_as_a_member() -> TestR
 #[tokio::test]
 async fn a_direct_page_that_reaches_nobody_says_why_and_ends_at_once() -> TestResult {
     let w = ou_testkit::or_skip!(world().await?);
-    sqlx::query(
-        r#"INSERT INTO "User" ("_id", "name", "email", "slug", "version", "createdByActorType",
-               "createdAt", "updatedAt")
-           VALUES ($1::uuid, 'Linus', 'linus@example.com', 'linus-3', 1, 'System', now(), now())"#,
-    )
-    .bind(LINUS)
-    .execute(&w.pool)
-    .await?;
+    w.add_linus().await?;
     let run = w.page_directly(users(&[LINUS])).await?;
     assert!(run.outcome.paged.is_empty(), "{:?}", run.outcome);
     assert_eq!(
@@ -2009,14 +2022,26 @@ async fn a_policys_page_of_somebody_a_workflow_paged_names_the_workflow() -> Tes
 // How the worker ends a direct page nobody answers (Node's `endDirectPageIfItsPagesAreOver`).
 
 impl World {
+    /// How the server draws the messages that follow runs.
+    fn run_messages(&self) -> RunMessageConfig {
+        RunMessageConfig {
+            messaging: Some(Arc::new(self.workspaces.clone()) as Arc<dyn WorkspaceMessaging>),
+            dashboard_url: DashboardUrl::new(true, HOST),
+        }
+    }
+
+    /// Brings the message of the run up to date, as after each of its steps.
+    async fn draw(&self, run_id: &str) -> TestResult {
+        let run_id = Uuid::parse_str(run_id)?;
+        refresh_on_call_policy_run_message_now(&self.pool, run_id, &self.run_messages()).await?;
+        Ok(())
+    }
+
     /// A minute of `OnCallDutyPolicyExecutionLog:ExecutePendingExecutions` at `now`, as the
     /// worker runs it, sharing the World's cache so `OnCallRunStartedFeedPending` markers flow
     /// between writers and the worker just as they do over Valkey in production.
     async fn tick_runs(&self, now: DateTime<Utc>) -> Result<PendingRunsExecuted, DomainError> {
-        let run_messages = RunMessageConfig {
-            messaging: Some(Arc::new(self.workspaces.clone()) as Arc<dyn WorkspaceMessaging>),
-            dashboard_url: DashboardUrl::new(true, HOST),
-        };
+        let run_messages = self.run_messages();
         let done = execute_pending_runs(
             ExecutePendingDeps {
                 pool: &self.pool,
@@ -3641,5 +3666,90 @@ async fn a_run_s_message_says_who_acknowledged() -> TestResult {
         )),
         "{told}"
     );
+    Ok(())
+}
+
+/// #18067: nothing is said of a run whose first level has yet to begin, also when an older
+/// version of the server wrote it at place 0. Its first message names the level.
+#[tokio::test]
+async fn a_run_is_told_of_once_its_first_level_has_begun() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let slack = w.connect_slack().await?;
+    w.announce_incident().await.ok_or("not announced")?;
+    take(&slack, "chat.postMessage");
+    let run = w
+        .engine
+        .schedule_execution(page_about_the_incident())
+        .await?;
+    w.draw(&run.id).await?;
+    sqlx::query(
+        r#"UPDATE "OnCallDutyPolicyExecutionLog" SET "lastExecutedEscalationRuleOrder" = 0"#,
+    )
+    .execute(&w.pool)
+    .await?;
+    w.draw(&run.id).await?;
+    on_their_way::finish().await;
+    assert_eq!(take(&slack, "chat.postMessage"), Vec::<Value>::new());
+
+    w.tick_runs(Utc::now() + Duration::minutes(1)).await?;
+    let posted = take(&slack, "chat.postMessage");
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    let told = words(&posted[0]);
+    let first = "*Level 1 of 2*: if nobody acknowledges by TIME, DBA leads (Level 2 of 2) is next.";
+    assert!(told.contains(first), "{told}");
+    Ok(())
+}
+
+/// #18067: a page to people by name is told of once it went through all of them, in one message
+/// that says what came of it.
+#[tokio::test]
+async fn a_page_by_name_is_told_of_once_everybody_was_paged() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let slack = w.connect_slack().await?;
+    w.announce_incident().await.ok_or("not announced")?;
+    w.add_linus().await?;
+    for (people, says) in [
+        (
+            users(&[ADA, GRACE]),
+            "• *Ada Lovelace*: paged once · by email",
+        ),
+        (users(&[LINUS]), "could not reach anyone for"),
+    ] {
+        take(&slack, "chat.postMessage");
+        w.page_directly(people).await?;
+        let posted = take(&slack, "chat.postMessage");
+        assert_eq!(posted.len(), 1, "{posted:?}");
+        // The emails that go out behind the message may have edited it already.
+        let edited = take(&slack, "chat.update");
+        let told = words(edited.last().unwrap_or(&posted[0]));
+        assert!(told.contains(says), "{told}");
+    }
+    Ok(())
+}
+
+/// #18067: a level that is deleted while a run is on it keeps its number and its name in the
+/// run's message.
+#[tokio::test]
+async fn a_level_deleted_while_a_run_is_on_it_is_still_named() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let slack = w.connect_slack().await?;
+    w.announce_incident().await.ok_or("not announced")?;
+    let run = w.start().await?;
+    w.tick_runs(Utc::now() + Duration::minutes(31)).await?;
+    assert!(w.is_on(&run, RULE_2).await?);
+    w.service
+        .delete_one_by_id(
+            find_table("OnCallDutyPolicyEscalationRule").ok_or("no such table")?,
+            Uuid::parse_str(RULE_2)?,
+            false,
+            &InteractionProps::root(),
+        )
+        .await?;
+    take(&slack, "chat.update");
+    w.draw(&run).await?;
+    let edited = take(&slack, "chat.update");
+    let told = words(edited.last().ok_or("not edited")?);
+    let named = "*Level 2: DBA leads (deleted)*: if nobody acknowledges by TIME, paging stops.";
+    assert!(told.contains(named), "{told}");
     Ok(())
 }
