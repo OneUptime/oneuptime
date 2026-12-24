@@ -191,9 +191,11 @@ impl ClickhouseBackups {
         &self.database
     }
 
+    /// Runs a statement of a backup or a restore. A host that is late with it is an error: what
+    /// comes next needs it done everywhere.
     async fn command(&self, sql: &str) -> Result<(), String> {
         self.client
-            .execute_on_server(sql)
+            .execute_on_server_with_settings(sql, &[("distributed_ddl_output_mode", "throw")])
             .await
             .map(|_| ())
             .map_err(|err| err.to_string())
