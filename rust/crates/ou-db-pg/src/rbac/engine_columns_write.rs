@@ -8,6 +8,51 @@ pub(crate) fn is_protected(col: &PgColumnDescriptor) -> bool {
     col.secret || col.hashed || col.encrypted || col.shown_once
 }
 
+/// Columns OneUptime fills in whose value a create leaves out whoever sends it
+/// (`COMPUTED_COLUMNS_REPLACED_ON_CREATE`): clients send a project's id with every create, and
+/// what is sent for the others was always said to be replaced.
+const LEFT_OUT_WHOEVER_SENDS_THEM: &[(&str, &str)] = &[
+    ("File", "projectId"),
+    ("Form", "shareKey"),
+    ("LlmProvider", "hasAdditionalParams"),
+    ("PacketCapture", "name"),
+];
+
+/// Node's `checkComputedColumnsSentOnCreate`: refuses a create's value for a column OneUptime
+/// fills in that its caller may neither set nor read - a salt, a token, when a code ends. No
+/// record they could read holds one, so they made it up. One they may read is left out, as a
+/// record read and sent back whole carries it.
+fn check_server_set_value(
+    table: &PgTableDescriptor,
+    column: &PgColumnDescriptor,
+    held: &HeldPermissions,
+) -> Result<(), DbError> {
+    let name = (table.table_name, column.name);
+    if !column.computed
+        || column.name == "_id"
+        || column.server_owned == Some("always")
+        || SYSTEM_SERVER_OWNED_COLUMNS.contains(&column.name)
+        || LEFT_OUT_WHOEVER_SENDS_THEM.contains(&name)
+        || is_replaced_on_create(table.table_name, column)
+    {
+        return Ok(());
+    }
+    let create = DatabaseRequestType::Create;
+    let writers = effective_column_permissions(table, column, create);
+    let readers = effective_column_permissions(table, column, DatabaseRequestType::Read);
+    if held.is_granted_any(&writers, column_wildcard_for(table, create, &writers))
+        || held.reads_column(table, &readers)
+    {
+        return Ok(());
+    }
+    Err(DbError::BadData(column_write_refusal(
+        create.verb(),
+        column.name,
+        table.singular_name,
+        &writers,
+    )))
+}
+
 impl RbacEngine {
     /// Holds the filters of `query` to what the caller may read, as
     /// [`Self::check_query_columns_permission_inner`] does, with the query itself saying whether
@@ -1037,6 +1082,7 @@ impl RbacEngine {
             }
             if let Some(col) = find_column(table, key) {
                 if !props.is_master_admin && is_server_owned_on_create(col) {
+                    check_server_set_value(table, col, &held)?;
                     if !fields_left_out.contains(key) {
                         fields_left_out.push(key.clone());
                     }
