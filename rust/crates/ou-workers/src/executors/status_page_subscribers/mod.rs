@@ -61,6 +61,7 @@ mod delivery_record;
 mod event_on_page;
 mod event_payload;
 mod feed_text;
+mod field_pictures;
 mod own_email;
 mod own_texts;
 mod pages;
