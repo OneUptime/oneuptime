@@ -4,7 +4,7 @@
 //! 3. `RunnerJob` dispatch for `run_kubectl`, `run_infrastructure_command`, approved `CommandPlan`, and `test_resource_ai_access`.
 //! 4. Full 106-tool + 7 run-only (113 total) registry with real PG + ClickHouse data.
 //! 5. Auto-Remediation rule engine including zero-LLM `FullAuto` runbooks & hourly circuit breaker.
-//! 6. AI First Responder 9-check eligibility & `/ai-first-responder/page-now` releasing holds with `'Page now pressed'`.
+//! 6. `/ai-first-responder/page-now` releasing holds with `'Page now pressed'`.
 //! 7. Adaptive autonomy policy (`>= 5` settled runs, `< 60%` verified, 24h cooldown).
 
 use async_trait::async_trait;
@@ -203,12 +203,12 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     .bind(project_id)
     .fetch_one(&pool)
     .await?;
-    let sev_high: Uuid = sqlx::query_scalar(
+    sqlx::query(
         r#"INSERT INTO "IncidentSeverity" (version, "projectId", name, slug, color, "order")
-           VALUES (1, $1, 'Sev1', 'sev1-ai', '#ef4444', 1) RETURNING "_id""#,
+           VALUES (1, $1, 'Sev1', 'sev1-ai', '#ef4444', 1)"#,
     )
     .bind(project_id)
-    .fetch_one(&pool)
+    .execute(&pool)
     .await?;
     let sev_low: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "IncidentSeverity" (version, "projectId", name, slug, color, "order")
@@ -656,54 +656,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
             .await?;
     assert_eq!(failed_status, "Error");
 
-    // 6. AI First Responder eligibility (highest severity skips hold; non-highest holds 1..30m) + Page Now releases holds!
-    let sev1_inc: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Incident" (version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId")
-           VALUES (1, $1, 'Sev1 Outage', 'sev1-out', $2, $3) RETURNING "_id""#,
-    )
-    .bind(project_id)
-    .bind(state_open)
-    .bind(sev_high)
-    .fetch_one(&pool)
-    .await?;
-    let dec_high = decide_ai_first_responder_hold(
-        &pool,
-        project_id,
-        false,
-        sev1_inc,
-        Some("After OneUptime AI"),
-        Some(10),
-        false,
-        now,
-    )
-    .await
-    .map_err(|e| format!("decide hold error: {e}"))?;
-    assert!(matches!(
-        dec_high,
-        AiFirstResponderHoldDecision::PageImmediately { ref code, .. } if code == "highest_severity"
-    ));
-
-    let dec_hold = decide_ai_first_responder_hold(
-        &pool,
-        project_id,
-        false,
-        incident_id,
-        Some("After OneUptime AI"),
-        Some(45), // clamped to 30
-        false,
-        now,
-    )
-    .await
-    .map_err(|e| format!("decide hold error: {e}"))?;
-    assert!(matches!(
-        dec_hold,
-        AiFirstResponderHoldDecision::Hold {
-            hold_minutes: 30,
-            ..
-        }
-    ));
-
-    // Seed an active AI hold on OnCallDutyPolicyExecutionLog and press Page Now!
+    // 6. Page Now releases the held pages.
     let policy_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "OnCallDutyPolicy" (version, "projectId", name, slug)
            VALUES (1, $1, 'Primary On-Call', 'primary-oc') RETURNING "_id""#,

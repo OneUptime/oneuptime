@@ -282,12 +282,8 @@ impl ModelHooks for TimelineHooks {
                 Uuid::parse_str(&state_id_str),
             ) {
                 let starts_at = lifecycle::created_starts_at(&created);
-                let kind = match self.record {
-                    Record::Incident => TriggeredRecordKind::Incident,
-                    Record::Alert => TriggeredRecordKind::Alert,
-                };
                 let change = RecordStateChange {
-                    kind,
+                    kind: self.record.triggered_kind(),
                     project_id: proj_uuid,
                     record_id: rec_uuid,
                     state_id: state_uuid,

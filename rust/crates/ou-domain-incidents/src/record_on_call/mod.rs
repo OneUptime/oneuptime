@@ -12,10 +12,11 @@
 //!    `IncidentEpisodeOnCallRule`, `AlertEpisodeOnCallRule`) — supporting both structured
 //!    `criteria` JSONB and legacy filter columns/patterns — attaches responder policies to the
 //!    record's join table, keeps observer policies unattached (`isObserverPage = true`), and
-//!    computes working-hours holds via [`EscalationEngine::compute_rule_paging_hold`].
+//!    holds each until its rule's working hours, or while OneUptime AI responds first
+//!    (`ou_ai::FirstResponder` says whether it may).
 //! 4. Stamps `onCallPoliciesStartedAt` (and `isOnCallPolicyExecuted` on episodes), deduplicates
 //!    against existing `OnCallDutyPolicyExecutionLog` rows for the record, and schedules real
-//!    (`is_test_page: false`) policy runs via [`EscalationEngine::schedule_execution_with_hold`].
+//!    (`is_test_page: false`) policy runs.
 //!    The record's hooks hand the runs to the server's
 //!    [`RunStarter`](crate::policy_runs::run_starter::RunStarter), which pages level 1 at once
 //!    with the live notification dispatcher; a held run wakes at `pagingStartsAt`.
@@ -29,19 +30,21 @@ use crate::paging_feed::run_text::{
     get_on_call_policy_run_started_early_reason, run_ended_while_waiting_message,
     run_record_handled_message, run_record_resolved_message,
 };
-use crate::paging_feed::runs::{tell_run, tell_runs_created};
+use crate::paging_feed::runs::{tell_run, tell_runs_created, tell_why_ai_does_not_hold};
 use crate::paging_feed::{PagingFeedDeps, RunFeedNews};
 use crate::pg::pg_err;
 use crate::pg::PgOnCallStore;
 use crate::policy_runs::acknowledgement_clocks::{start_clocks_of_record, stop_clocks_of_record};
 use crate::policy_runs::ai_holds::{
-    release_ai_holds_now, AiHeldRecordKind, AI_HOLD_HANDED_OFF, AI_HOLD_HOLDING,
+    release_ai_holds_in_an_outage, release_ai_holds_now, AiHeldRecordKind, HeldPages,
+    AI_HOLD_HANDED_OFF, AI_HOLD_HOLDING,
 };
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
 use crate::policy_runs::page_endings::{page_ended_message, ENDS_ONLY_BY_ANSWER_SQL};
 use crate::policy_runs::run_starter::RunStarterRelay;
+use crate::policy_runs::run_wait::{PagingHold, WaitsFor};
 use crate::rule_entries::{tell_policies_paged, RuleOccasion, RulesThatRan};
 use crate::rules::{load_state_definitions, AskedRecord, MonitorRuleInfo, RuleRecordKind};
 use crate::state::{
@@ -50,6 +53,8 @@ use crate::state::{
     RecordingNotificationDispatcher, SystemClock,
 };
 use chrono::{DateTime, Utc};
+use ou_ai::ai_rules::RuleEntity;
+use ou_ai::{ai_hold_time, FirstResponder};
 use ou_db_pg::PgService;
 use ou_runtime::app_metrics::notification::{count_policy_start_failure, TriggerType};
 use serde_json::Value;
@@ -83,11 +88,6 @@ use rules::{
 };
 pub(crate) use state_taken_back::{on_record_state_taken_back, StateTakenBack};
 
-/// Prefix written on a waiting run that reached nobody and is waiting for a schedule's on-call
-/// hours to begin (`ON_CALL_POLICY_RUN_WAITING_FOR_ON_CALL_HOURS_MESSAGE_START`, `#12654`).
-const ON_CALL_POLICY_RUN_WAITING_FOR_ON_CALL_HOURS_MESSAGE_START: &str =
-    "Waiting for on-call hours. ";
-
 /// Summary returned by [`schedule_on_call_policies_for_record`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScheduledRecordPolicies {
@@ -106,6 +106,9 @@ pub struct ScheduledRecordPolicies {
     pub immediate_execution_log_ids: Vec<Uuid>,
     /// How many of the policies are still to be started: their runs could not be written.
     pub not_started: usize,
+    /// Why OneUptime AI may not respond first, when a rule that would have let it paged its
+    /// policies right away instead. The record's feed says so.
+    pub ai_does_not_hold: Option<String>,
     /// What the record's on-call rules did, for its feed ([`tell_on_call_rules`]).
     pub rules_did: OnCallRulesDid,
     /// The record was created already acknowledged or resolved, so that none of its policies
@@ -319,7 +322,6 @@ struct RecordSnapshot {
     title: String,
     description: String,
     severity_id: Option<Uuid>,
-    is_created_by_person: bool,
     label_ids: HashSet<Uuid>,
     monitors: Vec<MonitorRuleInfo>,
     /// The people and teams that own an alert; none for other records, whose rules do not ask.
@@ -361,65 +363,70 @@ struct LoadedOnCallRule {
     monitor_label_ids: HashSet<Uuid>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PolicyHoldState {
-    RightAway,
-    HeldUntil {
-        until: DateTime<Utc>,
-        is_ai_hold: bool,
-    },
+impl LoadedOnCallRule {
+    /// Whether it lets OneUptime AI respond first (`OnCallRuleWhenToPage.AfterOneUptimeAI`).
+    fn is_after_ai(&self) -> bool {
+        self.when_to_page
+            .trim()
+            .eq_ignore_ascii_case("After OneUptime AI")
+    }
 }
 
-impl PolicyHoldState {
-    fn merge(&mut self, incoming: Option<(DateTime<Utc>, bool)>) {
-        match (*self, incoming) {
-            (Self::RightAway, _) | (_, None) => *self = Self::RightAway,
-            (
-                Self::HeldUntil {
-                    until: prev,
-                    is_ai_hold: prev_ai,
-                },
-                Some((next, next_ai)),
-            ) => {
-                if next < prev {
-                    *self = Self::HeldUntil {
-                        until: next,
-                        is_ai_hold: next_ai,
-                    };
-                } else if next == prev {
-                    *self = Self::HeldUntil {
-                        until: prev,
-                        is_ai_hold: prev_ai || next_ai,
-                    };
-                }
-            }
+/// How long the policies of the rules a record matched wait; `None` for one that pages right
+/// away (`OnCallRulePagingHolds`).
+#[derive(Debug, Default)]
+struct PolicyHolds(HashMap<Uuid, Option<PagingHold>>);
+
+impl PolicyHolds {
+    /// Adds a rule that holds `policy_ids` back by `hold`, or pages them right away. Of several
+    /// rules that page the same policy, the first to page it counts.
+    fn add_rule(&mut self, policy_ids: &[Uuid], hold: Option<&PagingHold>) {
+        for policy_id in policy_ids {
+            self.0
+                .entry(*policy_id)
+                .and_modify(|before| {
+                    *before = before
+                        .take()
+                        .zip(hold.cloned())
+                        .map(|(before, hold)| before.earlier(hold));
+                })
+                .or_insert_with(|| hold.cloned());
         }
     }
 
-    const fn as_hold_until(self) -> Option<(DateTime<Utc>, bool)> {
-        match self {
-            Self::RightAway => None,
-            Self::HeldUntil { until, is_ai_hold } => Some((until, is_ai_hold)),
-        }
+    /// How long `policy_id` waits, if it does.
+    fn of(&self, policy_id: &Uuid) -> Option<PagingHold> {
+        self.0.get(policy_id).cloned().flatten()
     }
 }
 
 /// Evaluates project on-call rules and schedules real (`is_test_page: false`) on-call policy
 /// executions for a newly created Incident, Alert, IncidentEpisode, or AlertEpisode using the
-/// system clock.
+/// system clock. None of them waits for OneUptime AI.
 pub async fn schedule_on_call_policies_for_record(
     pool: &PgPool,
     kind: TriggeredRecordKind,
     project_id: Uuid,
     record_id: Uuid,
 ) -> Result<ScheduledRecordPolicies, DomainError> {
-    schedule_on_call_policies_for_new_record(pool, kind, project_id, record_id, None).await
+    let nobody_before = FirstResponder::default();
+    schedule_on_call_policies_for_new_record(
+        pool,
+        &nobody_before,
+        kind,
+        project_id,
+        record_id,
+        None,
+    )
+    .await
 }
 
-/// Same as [`schedule_on_call_policies_for_record`], as the record is created. Its `creator`, who
-/// is made its owner once the create returns, counts as one already.
-pub(crate) async fn schedule_on_call_policies_for_new_record(
+/// Same as [`schedule_on_call_policies_for_record`], as the record is created. `first_responder`
+/// says whether OneUptime AI may respond to it before the policies of a rule that lets it. Its
+/// `creator`, who is made its owner once the create returns, counts as one already.
+pub async fn schedule_on_call_policies_for_new_record(
     pool: &PgPool,
+    first_responder: &FirstResponder,
     kind: TriggeredRecordKind,
     project_id: Uuid,
     record_id: Uuid,
@@ -427,8 +434,8 @@ pub(crate) async fn schedule_on_call_policies_for_new_record(
 ) -> Result<ScheduledRecordPolicies, DomainError> {
     let clock: Arc<dyn DomainClock> = Arc::new(SystemClock);
     let record = (project_id, record_id);
-    schedule_on_call_policies_with_clock(pool, kind, record, creator, clock, Occasion::Created)
-        .await
+    let occasion = Occasion::Created(first_responder);
+    schedule_on_call_policies_with_clock(pool, kind, record, creator, clock, occasion).await
 }
 
 /// Same as [`schedule_on_call_policies_for_record`], pinned to `now` for deterministic tests
@@ -442,14 +449,17 @@ pub async fn schedule_on_call_policies_for_record_at(
 ) -> Result<ScheduledRecordPolicies, DomainError> {
     let clock: Arc<dyn DomainClock> = Arc::new(ManualClock::new(now));
     let record = (project_id, record_id);
-    schedule_on_call_policies_with_clock(pool, kind, record, None, clock, Occasion::Created).await
+    let nobody_before = FirstResponder::default();
+    let occasion = Occasion::Created(&nobody_before);
+    schedule_on_call_policies_with_clock(pool, kind, record, None, clock, occasion).await
 }
 
 /// What has a record's policies start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Occasion {
-    /// It was created.
-    Created,
+#[derive(Debug, Clone, Copy)]
+enum Occasion<'a> {
+    /// It was created. This says whether OneUptime AI may respond to it before the policies of a
+    /// rule that lets it.
+    Created(&'a FirstResponder),
     /// It was created, and pages nobody: its episode pages for it, or somebody had it in hand
     /// already. Its policies are found and count as started, and none of them runs.
     PagesNobody,
@@ -475,7 +485,26 @@ struct CollectedRecordPolicies {
     rule_added_responders: Vec<Uuid>,
     responder_policy_ids: Vec<Uuid>,
     observer_policy_ids: Vec<Uuid>,
-    hold_by_policy: HashMap<Uuid, PolicyHoldState>,
+    holds: PolicyHolds,
+    /// See [`ScheduledRecordPolicies::ai_does_not_hold`].
+    ai_does_not_hold: Option<String>,
+}
+
+/// Whether OneUptime AI may respond first to the record; `Err` says why not. It responds to new
+/// incidents and alerts, never to an episode: `None`.
+async fn may_ai_respond_first(
+    ctx: &RecordScheduleContext<'_>,
+    occasion: Occasion<'_>,
+) -> Option<Result<(), String>> {
+    let (first_responder, entity) = match (occasion, ctx.spec.kind) {
+        (Occasion::Created(first), TriggeredRecordKind::Incident) => (first, RuleEntity::Incident),
+        (Occasion::Created(first), TriggeredRecordKind::Alert) => (first, RuleEntity::Alert),
+        _ => return None,
+    };
+    let refusal = first_responder
+        .refusal(ctx.pool, ctx.project_id, entity, ctx.record_id, ctx.now)
+        .await;
+    Some(refusal.map_or(Ok(()), Err))
 }
 
 /// The policies that are the record's own: they always page right away. The ones that on-call
@@ -483,7 +512,7 @@ struct CollectedRecordPolicies {
 /// their rules, `matched`, say, unless its grouping rule names them itself.
 async fn direct_policies_of_record(
     ctx: &RecordScheduleContext<'_>,
-    occasion: Occasion,
+    occasion: Occasion<'_>,
     matched: &[LoadedOnCallRule],
 ) -> Result<Vec<Uuid>, DomainError> {
     let mut attached = load_attached_policy_ids(ctx.pool, ctx.spec, ctx.record_id).await?;
@@ -501,7 +530,7 @@ async fn direct_policies_of_record(
 
 async fn collect_policies_for_record(
     ctx: &RecordScheduleContext<'_>,
-    occasion: Occasion,
+    occasion: Occasion<'_>,
 ) -> Result<CollectedRecordPolicies, DomainError> {
     let mut matched_rules = load_enabled_on_call_rules(ctx.pool, ctx.spec, ctx.project_id).await?;
     matched_rules
@@ -511,12 +540,12 @@ async fn collect_policies_for_record(
     let direct_policies = direct_policies_of_record(ctx, occasion, &matched_rules).await?;
     let mut responder_seen: HashSet<Uuid> = HashSet::new();
     let mut responder_policy_ids: Vec<Uuid> = Vec::new();
-    let mut hold_by_policy: HashMap<Uuid, PolicyHoldState> = HashMap::new();
+    let mut holds = PolicyHolds::default();
+    holds.add_rule(&direct_policies, None);
     for pid in direct_policies {
         if responder_seen.insert(pid) {
             responder_policy_ids.push(pid);
         }
-        hold_by_policy.insert(pid, PolicyHoldState::RightAway);
     }
 
     // 2. The responder and observer policies of the on-call rules that match it.
@@ -534,81 +563,29 @@ async fn collect_policies_for_record(
     let mut rule_added_responders: Vec<Uuid> = Vec::new();
     let mut observer_seen: HashSet<Uuid> = HashSet::new();
     let mut observer_policy_ids: Vec<Uuid> = Vec::new();
+    // Asked once, when the first rule that lets OneUptime AI respond first matches.
+    let mut ai_first: Option<Result<(), String>> = None;
 
     for rule in &matched_rules {
-        let working_hours_hold = match rule_records_by_id.get(&rule.id) {
-            Some(rule_rec) => {
-                ctx.engine
-                    .compute_rule_paging_hold(rule_rec, ctx.now)
-                    .await?
+        let rule_record = rule_records_by_id.get(&rule.id);
+        let hold = if rule.is_after_ai() {
+            if ai_first.is_none() {
+                ai_first = may_ai_respond_first(ctx, occasion).await;
             }
-            None => None,
-        };
-        let ai_hold = if rule
-            .when_to_page
-            .trim()
-            .eq_ignore_ascii_case("After OneUptime AI")
-            && matches!(
-                ctx.spec.kind,
-                TriggeredRecordKind::Incident | TriggeredRecordKind::Alert
-            ) {
-            let is_alert = matches!(ctx.spec.kind, TriggeredRecordKind::Alert);
-            match ou_ai::decide_ai_first_responder_hold(
-                ctx.pool,
-                ctx.project_id,
-                is_alert,
-                ctx.record_id,
-                Some(rule.when_to_page.as_str()),
-                rule.ai_hold_time_in_minutes,
-                ctx.snapshot.is_created_by_person,
-                ctx.now,
-            )
-            .await
-            {
-                Ok(ou_ai::AiFirstResponderHoldDecision::Hold {
-                    paging_starts_at, ..
-                }) => Some(paging_starts_at),
-                Ok(ou_ai::AiFirstResponderHoldDecision::PageImmediately { code, reason }) => {
-                    tracing::debug!(
-                        project_id = %ctx.project_id,
-                        record_id = %ctx.record_id,
-                        rule_id = %rule.id,
-                        reason_code = %code,
-                        reason = %reason,
-                        "AI first-responder hold skipped; paging immediately"
-                    );
-                    None
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        project_id = %ctx.project_id,
-                        record_id = %ctx.record_id,
-                        rule_id = %rule.id,
-                        error = %err,
-                        "AI first-responder hold check failed; failing open to page immediately"
-                    );
-                    None
-                }
-            }
+            matches!(ai_first, Some(Ok(()))).then(|| PagingHold {
+                until: ctx.now + ai_hold_time(rule.ai_hold_time_in_minutes),
+                waits_for: WaitsFor::OneUptimeAi,
+                timezone: rule_record.and_then(|record| record.working_hours_timezone.clone()),
+            })
         } else {
-            None
+            match rule_record {
+                Some(record) => ctx.engine.compute_rule_paging_hold(record, ctx.now).await?,
+                None => None,
+            }
         };
-        let rule_hold: Option<(DateTime<Utc>, bool)> = match (working_hours_hold, ai_hold) {
-            (Some(wh), Some(ai)) if ai >= wh => Some((ai, true)),
-            (Some(wh), _) => Some((wh, false)),
-            (None, Some(ai)) => Some((ai, true)),
-            (None, None) => None,
-        };
+        holds.add_rule(&rule.policy_ids, hold.as_ref());
 
         for &pid in &rule.policy_ids {
-            hold_by_policy
-                .entry(pid)
-                .and_modify(|state| state.merge(rule_hold))
-                .or_insert_with(|| match rule_hold {
-                    Some((until, is_ai_hold)) => PolicyHoldState::HeldUntil { until, is_ai_hold },
-                    None => PolicyHoldState::RightAway,
-                });
-
             if rule.page_as_observers {
                 if observer_seen.insert(pid) {
                     observer_policy_ids.push(pid);
@@ -623,12 +600,14 @@ async fn collect_policies_for_record(
     // Responders take precedence over observers (`OnCallRulePageAs`).
     observer_policy_ids.retain(|pid| !responder_seen.contains(pid));
 
+    let added_any = !rule_added_responders.is_empty() || !observer_policy_ids.is_empty();
     Ok(CollectedRecordPolicies {
         matched_rules,
         rule_added_responders,
         responder_policy_ids,
         observer_policy_ids,
-        hold_by_policy,
+        holds,
+        ai_does_not_hold: ai_first.and_then(Result::err).filter(|_| added_any),
     })
 }
 
@@ -645,7 +624,7 @@ async fn schedule_single_candidate_policy(
     pid: Uuid,
     is_observer_page: bool,
     is_archived: bool,
-    hold_state: PolicyHoldState,
+    hold: Option<PagingHold>,
 ) -> PolicyScheduled {
     let project_id_str = ctx.project_id.to_string();
     let record_id_str = ctx.record_id.to_string();
@@ -700,9 +679,10 @@ async fn schedule_single_candidate_policy(
         };
     }
 
-    let hold_pair = hold_state.as_hold_until();
-    let hold_until = hold_pair.map(|(u, _)| u);
-    let is_ai_hold = hold_pair.is_some_and(|(_, ai)| ai);
+    let is_held = hold.is_some();
+    let waits_for_ai = hold
+        .as_ref()
+        .is_some_and(|hold| hold.waits_for == WaitsFor::OneUptimeAi);
 
     match ctx
         .engine
@@ -716,23 +696,22 @@ async fn schedule_single_candidate_policy(
                 is_test_page: false,
             },
             is_observer_page,
-            hold_until,
+            hold,
         )
         .await
     {
         Ok(log) => {
             if let Ok(log_uuid) = Uuid::parse_str(&log.id) {
-                if is_ai_hold {
+                if waits_for_ai {
                     // Mark AI first-responder hold outcome so ReviewAiFirstResponderHolds
                     // and Page Now track it (`#14414` Finding 4b).
                     if let Err(err) = sqlx::query(
                         r#"UPDATE "OnCallDutyPolicyExecutionLog"
-                           SET "aiHoldOutcome" = 'Holding',
-                               "statusMessage" = 'Waiting for OneUptime AI first-responder check.',
-                               "updatedAt" = NOW()
+                           SET "aiHoldOutcome" = $2, "updatedAt" = NOW()
                            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
                     )
                     .bind(log_uuid)
+                    .bind(AI_HOLD_HOLDING)
                     .execute(ctx.pool)
                     .await
                     {
@@ -745,7 +724,7 @@ async fn schedule_single_candidate_policy(
                 }
                 return PolicyScheduled::Run {
                     id: log_uuid,
-                    is_immediate: hold_until.is_none(),
+                    is_immediate: !is_held,
                 };
             }
             PolicyScheduled::NotStarted
@@ -779,7 +758,7 @@ async fn schedule_on_call_policies_with_clock(
     (project_id, record_id): (Uuid, Uuid),
     creator: Option<Uuid>,
     clock: Arc<dyn DomainClock>,
-    occasion: Occasion,
+    occasion: Occasion<'_>,
 ) -> Result<ScheduledRecordPolicies, DomainError> {
     let Some(spec) = RecordOnCallSpec::for_kind(kind) else {
         return Ok(ScheduledRecordPolicies::default());
@@ -794,7 +773,7 @@ async fn schedule_on_call_policies_with_clock(
     let created_handled_as = match occasion {
         // How it was created is over.
         Occasion::Reopened(_) => None,
-        Occasion::Created | Occasion::PagesNobody => {
+        Occasion::Created(_) | Occasion::PagesNobody => {
             created_handled::created_handled_as(pool, spec, project_id, record_id, state).await?
         }
     };
@@ -852,7 +831,7 @@ async fn schedule_on_call_policies_with_clock(
 
     // 4. Stamp `onCallPoliciesStartedAt` (and `isOnCallPolicyExecuted` on episodes).
     let claimed_start = stamp_on_call_policies_started(pool, spec, record_id, now).await?;
-    if occasion == Occasion::PagesNobody {
+    if matches!(occasion, Occasion::PagesNobody) {
         let attached_policy_ids =
             attach_rule_responder_policies(pool, spec, record_id, &collected.rule_added_responders)
                 .await;
@@ -876,7 +855,7 @@ async fn schedule_on_call_policies_with_clock(
     // 5. Deduplicate per policy against existing execution logs for this record.
     let since = match occasion {
         Occasion::Reopened(at) => Some(at),
-        Occasion::Created | Occasion::PagesNobody => None,
+        Occasion::Created(_) | Occasion::PagesNobody => None,
     };
     let already_started = load_already_started_policy_ids(pool, spec, record_id, since).await?;
     let mut execution_log_ids: Vec<Uuid> = Vec::new();
@@ -895,13 +874,9 @@ async fn schedule_on_call_policies_with_clock(
         let Some(&is_archived) = policy_archived_map.get(&pid) else {
             continue;
         };
-        let hold_state = collected
-            .hold_by_policy
-            .get(&pid)
-            .copied()
-            .unwrap_or(PolicyHoldState::RightAway);
+        let hold = collected.holds.of(&pid);
         let scheduled =
-            schedule_single_candidate_policy(&ctx, pid, is_observer_page, is_archived, hold_state);
+            schedule_single_candidate_policy(&ctx, pid, is_observer_page, is_archived, hold);
         match scheduled.await {
             PolicyScheduled::Run { id, is_immediate } => {
                 execution_log_ids.push(id);
@@ -939,6 +914,10 @@ async fn schedule_on_call_policies_with_clock(
         matched_rule_ids,
         responder_policy_ids: collected.responder_policy_ids,
         observer_policy_ids: collected.observer_policy_ids,
+        // A server that takes the record over, its runs written before, does not say it again.
+        ai_does_not_hold: collected
+            .ai_does_not_hold
+            .filter(|_| !execution_log_ids.is_empty()),
         execution_log_ids,
         immediate_execution_log_ids,
         not_started: not_started.len(),
@@ -1301,9 +1280,7 @@ pub async fn reevaluate_waiting_runs_on_record_change_with_feed(
             if is_archived {
                 return None;
             }
-            if status_msg.as_deref().is_some_and(|m| {
-                m.starts_with(ON_CALL_POLICY_RUN_WAITING_FOR_ON_CALL_HOURS_MESSAGE_START)
-            }) {
+            if status_msg.as_deref().and_then(WaitsFor::read) == Some(WaitsFor::OnCallHours) {
                 return None;
             }
             Some((run_id, pid, ai_hold))
@@ -1348,18 +1325,14 @@ pub async fn reevaluate_waiting_runs_on_record_change_with_feed(
             continue;
         }
         // Never a rule set to After OneUptime AI, whose holds start when AI hands them off.
-        if rule
-            .when_to_page
-            .trim()
-            .eq_ignore_ascii_case("After OneUptime AI")
-        {
+        if rule.is_after_ai() {
             continue;
         }
-        let held_until = match rule_records_by_id.get(&rule.id) {
+        let hold = match rule_records_by_id.get(&rule.id) {
             Some(rule_rec) => engine.compute_rule_paging_hold(rule_rec, now).await?,
             None => None,
         };
-        if held_until.is_some() {
+        if hold.is_some() {
             continue;
         }
         if !rule_matches_record(rule, &snapshot) {
@@ -1511,7 +1484,7 @@ async fn run_rules_on_change(
     let mut new_responder_ids: Vec<Uuid> = Vec::new();
     let mut observer_seen: HashSet<Uuid> = HashSet::new();
     let mut observer_ids: Vec<Uuid> = Vec::new();
-    let mut hold_by_policy: HashMap<Uuid, PolicyHoldState> = HashMap::new();
+    let mut holds = PolicyHolds::default();
 
     for rule in rules {
         if rule.policy_ids.is_empty() {
@@ -1522,30 +1495,15 @@ async fn run_rules_on_change(
         }
         matched.push(rule);
         // Only working-hours holds apply on change: `After OneUptime AI` pages right away.
-        let rule_hold = if rule
-            .when_to_page
-            .trim()
-            .eq_ignore_ascii_case("After OneUptime AI")
-        {
-            None
-        } else {
-            match rule_records_by_id.get(&rule.id) {
-                Some(rule_rec) => engine
-                    .compute_rule_paging_hold(rule_rec, now)
-                    .await?
-                    .map(|until| (until, false)),
-                None => None,
+        let hold = match rule_records_by_id.get(&rule.id) {
+            Some(rule_rec) if !rule.is_after_ai() => {
+                engine.compute_rule_paging_hold(rule_rec, now).await?
             }
+            _ => None,
         };
+        holds.add_rule(&rule.policy_ids, hold.as_ref());
 
         for &pid in &rule.policy_ids {
-            hold_by_policy
-                .entry(pid)
-                .and_modify(|state| state.merge(rule_hold))
-                .or_insert_with(|| match rule_hold {
-                    Some((until, is_ai_hold)) => PolicyHoldState::HeldUntil { until, is_ai_hold },
-                    None => PolicyHoldState::RightAway,
-                });
             if rule.page_as_observers {
                 if !attached_before.contains(&pid) && observer_seen.insert(pid) {
                     observer_ids.push(pid);
@@ -1606,12 +1564,9 @@ async fn run_rules_on_change(
         let Some(&is_archived) = policy_archived_map.get(&pid) else {
             continue;
         };
-        let hold_state = hold_by_policy
-            .get(&pid)
-            .copied()
-            .unwrap_or(PolicyHoldState::RightAway);
+        let hold = holds.of(&pid);
         let scheduled =
-            schedule_single_candidate_policy(&ctx, pid, is_observer_page, is_archived, hold_state);
+            schedule_single_candidate_policy(&ctx, pid, is_observer_page, is_archived, hold);
         match scheduled.await {
             PolicyScheduled::Run { id, .. } => execution_log_ids.push(id),
             PolicyScheduled::NotStarted => {
@@ -1728,14 +1683,7 @@ pub async fn release_ai_holds_on_record_change(
         let loaded_rules = load_enabled_on_call_rules(pool, spec, project_id).await?;
         let mut ai_matching_policies: HashSet<Uuid> = HashSet::new();
         for rule in &loaded_rules {
-            if !rule
-                .when_to_page
-                .trim()
-                .eq_ignore_ascii_case("After OneUptime AI")
-            {
-                continue;
-            }
-            if rule_matches_record(rule, &snapshot) {
+            if rule.is_after_ai() && rule_matches_record(rule, &snapshot) {
                 ai_matching_policies.extend(rule.policy_ids.iter().copied());
             }
         }
@@ -1752,7 +1700,8 @@ pub async fn release_ai_holds_on_record_change(
         return Ok(Vec::new());
     };
 
-    let released = release_ai_holds_now(pool, project_id, ai_kind, record_id, &reason, now).await?;
+    let pages = HeldPages::OfRecord(ai_kind, record_id);
+    let released = release_ai_holds_now(pool, project_id, pages, &reason, now).await?;
     if let Some(feed_deps) = feed {
         for run_id in &released {
             tell_run(feed_deps, *run_id, RunFeedNews::StartedFromWaiting).await;
