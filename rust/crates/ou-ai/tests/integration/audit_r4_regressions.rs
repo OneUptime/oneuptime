@@ -44,6 +44,7 @@ use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
+use ou_model_hooks::record_entries::RecordFeeds;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -770,6 +771,7 @@ async fn a4_t8_13_approve_runbook_logs_best_effort_when_execution_id_persist_fai
 
     let outcome = approve_and_execute_suggestion_pg(
         &pool,
+        &RecordFeeds::default(),
         project_id,
         sugg_id,
         Approver::NotSignedIn(Some(user_id)),
