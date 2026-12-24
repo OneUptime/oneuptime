@@ -42,16 +42,18 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 
 mod domain_lookup;
+mod whois;
 
 #[cfg(test)]
 mod coverage_tests;
 
 pub use domain_lookup::{
     domain_suffix_candidates, is_valid_domain, normalize_domain, normalize_domain_date,
-    normalize_domain_status, parse_rdap_bootstrap_document, parse_rdap_json, parse_whois_text,
-    query_rdap_url, query_whois_server, query_whois_with_referrals, DomainLookupFailure,
+    normalize_domain_status, parse_rdap_bootstrap_document, parse_rdap_json, query_rdap_url,
+    DomainLookupFailure,
 };
 pub(crate) use domain_lookup::{lookup_domain, RdapEgress};
+pub use whois::{parse_whois_text, query_whois_with_referrals};
 
 /// Default IANA WHOIS server (`whois.iana.org:43`) for WHOIS referral lookups.
 pub const DEFAULT_WHOIS_SERVER: &str = "whois.iana.org:43";

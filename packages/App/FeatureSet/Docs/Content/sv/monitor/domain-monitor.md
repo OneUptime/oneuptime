@@ -39,7 +39,7 @@ Internationaliserade domännamn godtas i båda formerna: `münchen.de` konverter
 | --- | --- | --- |
 | `https://data.iana.org/rdap/dns.json` | HTTPS, port 443 | IANA:s RDAP-bootstrapregister, som anger var varje toppdomäns RDAP-server finns. Hämtas en gång och cachas i 24 timmar. |
 | Registrens RDAP-servrar | HTTPS, port 443 | RDAP-uppslag. |
-| WHOIS-servrar | TCP-port 43 | WHOIS-uppslag. |
+| `whois.iana.org` och registrens WHOIS-servrar | TCP-port 43 | WHOIS-uppslag. IANA anger vilken server som svarar för en toppdomän. |
 
 RDAP-begäranden följer sondens inställningar `HTTP_PROXY_URL` / `HTTPS_PROXY_URL` / `NO_PROXY`. WHOIS går över en rå socket och gör det inte. Om en sond inte når `data.iana.org` faller **Auto** tillbaka på WHOIS och försöker nå IANA igen efter fem minuter.
 
@@ -96,7 +96,7 @@ Registreringsdata kan läsas över två protokoll, och vilket som fungerar beror
 
 **RDAP** ([RFC 9083](https://www.rfc-editor.org/rfc/rfc9083)) är den ersättare för WHOIS som ICANN har gjort obligatorisk. Den auktoritativa servern för varje toppdomän hittas via [IANA:s bootstrapregister](https://www.rfc-editor.org/rfc/rfc9224), så den förblir rätt när register flyttar. Varje gTLD publicerar en. När toppdomänens RDAP-server säger att domänen inte är registrerad tar **Auto** det som svaret och frågar inte WHOIS.
 
-**WHOIS** har ingen motsvarande mekanism för att hitta servrar — klienter levereras med en fast tabell från toppdomän till WHOIS-värd, och de tabellerna blir inaktuella. Varje toppdomän från Identity Digital (`.digital`, `.email`, `.life`, `.today`, `.zone` och omkring 290 andra) pekar fortfarande på en nedlagd värd som nu besvarar varje fråga med den bokstavliga texten `TLD is not supported.` i stället för en post. WHOIS är fortfarande det enda alternativet för de många ccTLD:er som inte publicerar någon RDAP-tjänst alls, som `.io`, `.co`, `.de`, `.ch` och `.jp`.
+**WHOIS**-servrar hittas genom IANA: sonden frågar `whois.iana.org` vilken server som svarar för toppdomänen och frågar sedan den. Ett register som har stängt sin WHOIS-server har ingen där: `.app`, `.dev`, `.uk` och varje toppdomän från Identity Digital (`.digital`, `.email`, `.life`, `.today`, `.zone` och omkring 290 andra) kan bara läsas över RDAP. Omvänt är WHOIS fortfarande det enda alternativet för de många ccTLD:er som inte publicerar någon RDAP-tjänst alls, som `.io`, `.co`, `.de`, `.eu` och `.jp`.
 
 ## Övervakningskriterier
 
@@ -163,11 +163,15 @@ Monitorer som skapades innan OneUptime lade till den här varningen har inget kr
 ## Felsökning
 
 :::details WHOIS-servern "answered without any registration data"
-Toppdomänens WHOIS-värd är nedlagd, begränsar sonden eller är tillfälligt trasig. En nedlagd värd, som den som fortfarande är kopplad till Identity Digitals toppdomäner, svarar `TLD is not supported.` varje gång. Om felet kvarstår med **Uppslagsmetod** på **WHOIS** byter du till **Auto**, så att sonden läser toppdomänens RDAP-tjänst där det finns en.
+Registrets WHOIS-server avvisar sonden, begränsar hur ofta den får fråga eller är tillfälligt trasig. Om felet kvarstår med **Uppslagsmetod** på **WHOIS** byter du till **Auto**, så att sonden läser toppdomänens RDAP-tjänst där det finns en.
 :::
 
 :::details Kontrollen misslyckas med "No RDAP service is published"
 Monitorn använder **RDAP**, och toppdomänen publicerar ingen RDAP-tjänst, vilket många ccTLD:er inte gör. Byt **Uppslagsmetod** till **Auto**, som faller tillbaka på WHOIS.
+:::
+
+:::details Kontrollen misslyckas med "No WHOIS server is published"
+Registret har ingen WHOIS-server eller har stängt den. Om **Uppslagsmetod** är **WHOIS** byter du till **Auto**, så att sonden läser toppdomänens RDAP-tjänst. Om den redan är **Auto** publicerar toppdomänen ingetdera, som `.gr`, och dess registreringar kan inte övervakas.
 :::
 
 :::details Domänen rapporteras som inte registrerad

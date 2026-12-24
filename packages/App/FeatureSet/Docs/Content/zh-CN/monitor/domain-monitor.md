@@ -39,7 +39,7 @@ flowchart TB
 | --- | --- | --- |
 | `https://data.iana.org/rdap/dns.json` | HTTPS，端口 443 | IANA 的 RDAP 引导注册表，说明每个 TLD 的 RDAP 服务器在哪里。获取一次并缓存 24 小时。 |
 | 各注册局的 RDAP 服务器 | HTTPS，端口 443 | RDAP 查询。 |
-| WHOIS 服务器 | TCP 端口 43 | WHOIS 查询。 |
+| `whois.iana.org` 和各注册局的 WHOIS 服务器 | TCP 端口 43 | WHOIS 查询。由 IANA 说明哪台服务器负责某个 TLD。 |
 
 RDAP 请求遵循探测器的 `HTTP_PROXY_URL` / `HTTPS_PROXY_URL` / `NO_PROXY` 设置。WHOIS 通过原始套接字运行，不遵循这些设置。如果探测器无法访问 `data.iana.org`，**自动** 会回退到 WHOIS，并在五分钟后再次尝试 IANA。
 
@@ -96,7 +96,7 @@ RDAP 请求遵循探测器的 `HTTP_PROXY_URL` / `HTTPS_PROXY_URL` / `NO_PROXY` 
 
 **RDAP**（[RFC 9083](https://www.rfc-editor.org/rfc/rfc9083)）是 ICANN 强制要求的 WHOIS 替代方案。每个 TLD 的权威服务器通过 [IANA 的引导注册表](https://www.rfc-editor.org/rfc/rfc9224) 查找，因此在注册局迁移时也能保持正确。每个 gTLD 都会发布一个。当 TLD 的 RDAP 服务器表示域名未注册时，**自动** 会把它当作答案，不再询问 WHOIS。
 
-**WHOIS** 没有对应的发现机制——客户端随附一张从 TLD 到 WHOIS 主机的固定映射表，而这些表会过时。Identity Digital 的每个 TLD（`.digital`、`.email`、`.life`、`.today`、`.zone` 以及另外约 290 个）仍映射到一个已停用的主机，该主机现在对每个查询都只返回字面文本 `TLD is not supported.`，而不是记录。对于许多根本不发布 RDAP 服务的 ccTLD（例如 `.io`、`.co`、`.de`、`.ch` 和 `.jp`），WHOIS 仍是唯一的选择。
+**WHOIS** 服务器通过 IANA 查找：探测器先向 `whois.iana.org` 询问哪台服务器负责该 TLD，再向那台服务器查询。已关闭 WHOIS 服务器的注册局在那里没有服务器：`.app`、`.dev`、`.uk` 以及 Identity Digital 的每个 TLD（`.digital`、`.email`、`.life`、`.today`、`.zone` 以及另外约 290 个）只能通过 RDAP 读取。反过来，对于许多根本不发布 RDAP 服务的 ccTLD（例如 `.io`、`.co`、`.de`、`.eu` 和 `.jp`），WHOIS 仍是唯一的选择。
 
 ## 监控标准
 
@@ -163,11 +163,15 @@ RDAP 请求遵循探测器的 `HTTP_PROXY_URL` / `HTTPS_PROXY_URL` / `NO_PROXY` 
 ## 故障排查
 
 :::details WHOIS 服务器“answered without any registration data”
-该 TLD 的 WHOIS 主机已停用、正在对探测器限速，或暂时出现故障。已停用的主机（例如 Identity Digital 的 TLD 仍映射到的那台）每次都回答 `TLD is not supported.`。如果在 **查询方式** 为 **WHOIS** 时故障持续存在，请切换到 **自动**，让探测器在有 RDAP 服务的地方读取该 TLD 的 RDAP 服务。
+注册局的 WHOIS 服务器拒绝了探测器、限制了它的查询频率，或暂时出现故障。如果在 **查询方式** 为 **WHOIS** 时故障持续存在，请切换到 **自动**，让探测器在有 RDAP 服务的地方读取该 TLD 的 RDAP 服务。
 :::
 
 :::details 检查失败，提示“No RDAP service is published”
 监视器使用的是 **RDAP**，而该 TLD 没有发布 RDAP 服务，许多 ccTLD 都是如此。请将 **查询方式** 切换为会回退到 WHOIS 的 **自动**。
+:::
+
+:::details 检查失败，提示“No WHOIS server is published”
+注册局没有 WHOIS 服务器，或者已将其关闭。如果 **查询方式** 为 **WHOIS**，请切换到 **自动**，让探测器读取该 TLD 的 RDAP 服务。如果已经是 **自动**，说明该 TLD 两者都不发布（例如 `.gr`），其域名注册无法监控。
 :::
 
 :::details 域名被报告为未注册

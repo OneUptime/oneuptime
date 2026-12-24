@@ -1164,6 +1164,16 @@ async fn remaining_probed_and_operational_monitor_types_end_to_end() -> TestResu
             }),
         ),
         (
+            // What the first of the default criteria asks: nobody owns this domain.
+            monitor_type::DOMAIN,
+            json!([{ "checkOn": "Is Online", "filterType": "False" }]),
+            json!({
+                "isOnline": false,
+                "failureCause": "The WHOIS server for example.io reports that this domain is not registered (answer: Domain not found).",
+                "domainResponse": { "isOnline": false, "domainName": "example.io" }
+            }),
+        ),
+        (
             monitor_type::SQL_QUERY,
             json!([
                 { "checkOn": "SQL Query Row Count", "filterType": "Equal To", "value": 1 },
