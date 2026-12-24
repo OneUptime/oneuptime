@@ -24,6 +24,7 @@ use crate::scim::{
 };
 use crate::scim_people::{table, write_fail};
 use crate::scim_routes;
+use crate::server::or_logged;
 use async_trait::async_trait;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -1016,7 +1017,7 @@ impl PgScimStore {
                         let mut vars = Map::new();
                         vars.insert("statusPageName".to_string(), Value::String(sp_name.clone()));
                         vars.insert("resetPasswordLink".to_string(), Value::String(link));
-                        let _ = mailer
+                        let sent = mailer
                             .send_template(
                                 &email,
                                 &format!("You have been invited to {sp_name}"),
@@ -1025,6 +1026,7 @@ impl PgScimStore {
                                 Some(conn.project_id),
                             )
                             .await;
+                        or_logged(sent, format_args!("Somebody was invited to status page {status_page_id}, and the email was not sent"));
                     }
                 }
                 (id, now, now)
