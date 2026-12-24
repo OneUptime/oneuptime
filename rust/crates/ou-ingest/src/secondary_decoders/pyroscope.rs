@@ -299,29 +299,46 @@ const FOLDED_SAMPLE_BYTES: usize = 384;
 const FOLDED_FRAME_BYTES: usize = 32;
 const FOLDED_FUNCTION_BYTES: usize = 512;
 
-/// Folded text, a stack a line: `main;handle;query 42`. `None` for anything else.
+/// Folded text, a stack a line: `main;handle;query 42`. Text with a line that is no stack is
+/// refused whole, and the refusal names the line.
 fn folded_stacks<'a>(
     text: &'a str,
     unpacked: &mut Unpacked,
-) -> Result<Option<Vec<FoldedStack<'a>>>, UnpackedTooLarge> {
+) -> Result<Vec<FoldedStack<'a>>, PyroscopeDecodeError> {
     let mut stacks = Vec::new();
-    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        let Some((frames, count)) = folded_stack(line) else {
-            return Ok(None);
-        };
+    for (index, line) in text.lines().map(str::trim).enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let (frames, count) = folded_stack(line).map_err(|fault| {
+            let place = index + 1;
+            PyroscopeDecodeError::Invalid(format!("{NOT_FOLDED_MESSAGE} Line {place} {fault}."))
+        })?;
         unpacked.add(FOLDED_SAMPLE_BYTES + frames.len() * FOLDED_FRAME_BYTES)?;
         stacks.push((frames, count));
     }
-    Ok((!stacks.is_empty()).then_some(stacks))
+    if stacks.is_empty() {
+        return Err(PyroscopeDecodeError::Invalid(
+            NOT_FOLDED_MESSAGE.to_string(),
+        ));
+    }
+    Ok(stacks)
 }
 
-fn folded_stack(line: &str) -> Option<FoldedStack<'_>> {
-    let (frames, count) = line.rsplit_once(' ')?;
-    let count: f64 = count.parse().ok()?;
+/// The stack of a line of folded text, or what is wrong with the line.
+fn folded_stack(line: &str) -> Result<FoldedStack<'_>, &'static str> {
+    let (frames, count) = line.rsplit_once(' ').unwrap_or(("", line));
+    let count = count.parse().ok().filter(|count: &f64| count.is_finite());
+    let count = count.ok_or("does not end with a number")?;
+    if count < 0.0 {
+        return Err("ends with a negative number");
+    }
     let frames = frames.split(';').map(str::trim);
     let frames: Vec<&str> = frames.filter(|frame| !frame.is_empty()).collect();
-    let is_stack = count.is_finite() && count >= 0.0 && !frames.is_empty();
-    is_stack.then_some((frames, count.round() as i64))
+    if frames.is_empty() {
+        return Err("has no frame");
+    }
+    Ok((frames, count.round() as i64))
 }
 
 /// The service that the name of a profile states: `checkout` of `checkout.cpu{region=eu}`, as older
@@ -490,21 +507,20 @@ pub fn decode_pyroscope_profile(
         }
     }
 
-    let text = text_of_bytes(profile).filter(|text| !text.contains('\0'));
-    if let Some(stacks) = folded_stacks(&text.unwrap_or_default(), unpacked)? {
-        return decode_pyroscope_folded(input, &stacks, res_attrs, unpacked);
-    }
     let is_folded = matches!(
         format_hint.trim().to_lowercase().as_str(),
         "folded" | "collapsed"
     );
-    let unreadable = |message: &str| PyroscopeDecodeError::Invalid(message.to_string());
-    if is_folded {
-        return Err(unreadable(NOT_FOLDED_MESSAGE));
+    let text = text_of_bytes(profile).filter(|text| !text.contains('\0'));
+    match folded_stacks(&text.unwrap_or_default(), unpacked) {
+        Ok(stacks) => return decode_pyroscope_folded(input, &stacks, res_attrs, unpacked),
+        // An upload that does not say what it is can be a pprof.
+        Err(PyroscopeDecodeError::Invalid(_)) if !is_folded => {}
+        Err(err) => return Err(err),
     }
     let pprof = parse_pprof_full(profile, unpacked).map_err(|err| match err {
         WireCodecError::UnpackedTooLarge(err) => err.into(),
-        _ => unreadable(NOT_A_PROFILE_MESSAGE),
+        _ => PyroscopeDecodeError::Invalid(NOT_A_PROFILE_MESSAGE.to_string()),
     })?;
     decode_pyroscope_pprof(input, &pprof, res_attrs, unpacked)
 }
@@ -1054,13 +1070,67 @@ mod tests {
     fn what_is_no_profile_is_refused_with_what_to_send() {
         for (format, raw, message) in [
             ("", &b"FLR\0\0\x02"[..], JFR_UNSUPPORTED_MESSAGE),
-            ("collapsed", b"main;handle\n", NOT_FOLDED_MESSAGE),
-            ("folded", b"main;handle 4\nmain -1\n", NOT_FOLDED_MESSAGE),
+            ("collapsed", b"\n \n", NOT_FOLDED_MESSAGE),
+            ("folded", b"main 4\0", NOT_FOLDED_MESSAGE),
             ("", b"\xff\xfe", NOT_A_PROFILE_MESSAGE),
         ] {
             assert_eq!(
                 window_and_type(format, raw),
                 Err(PyroscopeDecodeError::Invalid(message.to_string()))
+            );
+        }
+    }
+
+    /// How often the stacks of folded text were seen, in the order of its lines.
+    fn counts_of(format: &str, text: &str) -> Result<Vec<i64>, String> {
+        let raw = text.as_bytes();
+        let (request, _) =
+            decode_pyroscope_payload_to_otlp("svc", "pyspy", format, &[], raw, 1024, Utc::now())?;
+        let profile = &request.resource_profiles[0].scope_profiles[0].profiles[0];
+        let samples = profile.samples.iter();
+        Ok(samples.map(|sample| sample.values[0]).collect())
+    }
+
+    /// Python writes `5.0` for a number that it has divided, and `1e3` is one too.
+    #[test]
+    fn a_number_with_a_point_or_an_exponent_counts() -> Result<(), String> {
+        for (number, count) in [
+            ("5", 5),
+            ("5.0", 5),
+            ("1e3", 1_000),
+            ("2.5E+2", 250),
+            ("+7", 7),
+            ("0", 0),
+        ] {
+            for format in ["folded", ""] {
+                let text = format!("main;work {number}\nmain;handle request 2\n");
+                assert_eq!(counts_of(format, &text)?, [count, 2], "{number}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn folded_text_with_a_line_that_is_no_stack_is_refused_and_the_line_is_named() {
+        for (line, fault) in [
+            ("main;work", "does not end with a number"),
+            ("main;work many", "does not end with a number"),
+            ("main;work 5,0", "does not end with a number"),
+            ("main;work NaN", "does not end with a number"),
+            ("main;work Infinity", "does not end with a number"),
+            ("main;work -1", "ends with a negative number"),
+            ("5", "has no frame"),
+            (" ; ; 5", "has no frame"),
+        ] {
+            // The empty line counts, as it does in an editor.
+            let text = format!("main 4\n\n{line}\nmain 1\n");
+            let refusal = format!("{NOT_FOLDED_MESSAGE} Line 3 {fault}.");
+            assert_eq!(counts_of("folded", &text), Err(refusal), "{line}");
+            // The same text that does not say what it is.
+            assert_eq!(
+                counts_of("", &text),
+                Err(NOT_A_PROFILE_MESSAGE.to_string()),
+                "{line}"
             );
         }
     }
