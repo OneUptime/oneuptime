@@ -29,7 +29,7 @@ Les chats arrivent comme les appels d'IA de vos applications, donc les règles d
 
 ## Avant de commencer
 
-- Le rôle Propriétaire du projet ou Administrateur du projet. Eux seuls peuvent connecter, modifier ou retirer un outil.
+- Le rôle Propriétaire du projet, Administrateur du projet ou Administrateur de l'IA / LLM. Eux seuls peuvent connecter, modifier ou retirer un outil.
 - Un administrateur de l'outil, pour créer l'identifiant : la section de chaque outil, plus bas, indique lequel.
 - Vos équipes prévenues, et la réponse de votre service juridique ou RH.
 
@@ -139,7 +139,7 @@ Pour Copilot, accordez le consentement administrateur pour les permissions Graph
 :::
 
 :::details Quelqu'un ne voit pas les conversations
-**Qui peut lire les conversations** est réglé sur **Propriétaires du projet et Administrateurs du projet**. Un Propriétaire du projet ou un Administrateur du projet peut le changer avec **Modifier** dans la ligne de la connexion.
+**Qui peut lire les conversations** est réglé sur **Propriétaires du projet et Administrateurs du projet**. Un Propriétaire du projet, un Administrateur du projet ou un Administrateur de l'IA / LLM peut le changer avec **Modifier** dans la ligne de la connexion.
 :::
 
 :::details Les conversations montrent qui a demandé, mais pas les mots

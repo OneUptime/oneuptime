@@ -107,7 +107,7 @@ Klik op **Generate with AI**. Het dialoogvenster **Postmortem maken met AI** bie
 
 Klik onderaan het dialoogvenster op **Generate with AI**. OneUptime AI leest het incident (de beschrijving, de oorzaak en de oplossing, de statustijdlijn, de openbare en privénotities, de berichten in het Slack- of Microsoft Teams-kanaal, en wat er in [de gesprekken](/docs/workspace-connections/video-calls#transcripties-van-gesprekken) is gezegd) en schrijft het postmortem in uw opzet. Het komt erin op dezelfde manier als een sjabloon.
 
-Genereren vereist dat AI voor het project is ingeschakeld, onder **Projectinstellingen → AI → AI-functies**, en een LLM-provider: zie [LLM-providers](/docs/ai/llm-provider). Het vereist ook de rol Projecteigenaar of Projectbeheerder, of een aangepaste rol met de machtiging Edit Incident: andere rollen kunnen het postmortem schrijven, maar niet genereren.
+Genereren vereist dat AI voor het project is ingeschakeld, onder **Projectinstellingen → AI → AI-functies**, en een LLM-provider: zie [LLM-providers](/docs/ai/llm-provider). Het vereist ook de rol Projecteigenaar, Projectbeheerder, Projectlid, Incidentbeheerder of Incidentlid, of een aangepaste rol met de machtiging Edit Incident: wie het postmortem kan schrijven, kan het ook genereren.
 
 ### OneUptime AI het laten opstellen wanneer een incident is opgelost
 
@@ -252,7 +252,7 @@ Actiepunten lezen vereist hetzelfde als het incident lezen. Ze toevoegen, wijzig
 
 Een incidentepisode heeft ook een pagina **Postmortem**, onder **Onderzoek**: één verslag voor elk incident in de episode. Klik op **Postmortem bewerken** om het te schrijven, en op **Wijzigingen opslaan** om het op te slaan: het postmortem van een episode wordt in een dialoogvenster geschreven, niet samen, en heeft geen opmerkingen of versiegeschiedenis. **Sjabloon toepassen** en **Generate with AI**, op de kaart ervan, openen dat dialoogvenster met het postmortem ingevuld, om te lezen en aan te passen voordat u het opslaat, en de AI leest de episode en de incidenten die erin zitten.
 
-Het postmortem van een episode is alleen de notitie: het heeft geen bijlagen, en geen statuspagina toont het. OneUptime AI stelt er geen uit zichzelf op wanneer een episode wordt opgelost. Genereren vereist de rol Projecteigenaar of Projectbeheerder, of een aangepaste rol met de machtiging Edit Incident Episode. Het heeft ook geen status, en de lijst met postmortems laat het weg.
+Het postmortem van een episode is alleen de notitie: het heeft geen bijlagen, en geen statuspagina toont het. OneUptime AI stelt er geen uit zichzelf op wanneer een episode wordt opgelost. Genereren vereist de rol Projecteigenaar, Projectbeheerder, Projectlid, Incidentbeheerder of Incidentlid, of een aangepaste rol met de machtiging Edit Incident Episode. Het heeft ook geen status, en de lijst met postmortems laat het weg.
 
 Waarschuwingen en onderhoudsgebeurtenissen hebben geen postmortem.
 
@@ -287,7 +287,7 @@ Het project heeft nog geen postmortem-sjabloon, of uw rol kan ze niet lezen. Maa
 :::
 
 :::details Generate with AI meldt dat AI uit staat, of dat u de machtiging mist
-Zet AI aan onder **Projectinstellingen → AI → AI-functies**. Genereren vereist de rol Projecteigenaar of Projectbeheerder, of een aangepaste rol met de machtiging Edit Incident, ook voor iemand die het postmortem kan bewerken.
+Zet AI aan onder **Projectinstellingen → AI → AI-functies**. Genereren vereist de rol Projecteigenaar, Projectbeheerder, Projectlid, Incidentbeheerder of Incidentlid, of een aangepaste rol met de machtiging Edit Incident.
 :::
 
 :::details Het postmortem staat niet op de statuspagina

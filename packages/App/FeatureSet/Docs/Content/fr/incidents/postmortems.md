@@ -107,7 +107,7 @@ Cliquez sur **Générer avec l'IA**. La boîte de dialogue **Générer le post-m
 
 Cliquez sur **Générer avec l'IA** en bas de la boîte de dialogue. OneUptime AI lit l'incident (sa description, sa cause racine et sa remédiation, sa chronologie d'états, ses notes publiques et privées, les messages de son canal Slack ou Microsoft Teams, et ce qui s'est dit pendant [ses appels](/docs/workspace-connections/video-calls#transcriptions-des-appels)) et rédige le post-mortem selon votre plan. Il s'insère comme le fait un modèle.
 
-La génération demande que l'IA soit activée pour le projet, sous **Paramètres du projet → IA → Fonctionnalités IA**, et un fournisseur LLM : voir [Fournisseurs LLM](/docs/ai/llm-provider). Elle demande aussi le rôle Propriétaire du projet ou Administrateur du projet, ou un rôle personnalisé avec l'autorisation Edit Incident : les autres rôles peuvent rédiger le post-mortem, mais pas le générer.
+La génération demande que l'IA soit activée pour le projet, sous **Paramètres du projet → IA → Fonctionnalités IA**, et un fournisseur LLM : voir [Fournisseurs LLM](/docs/ai/llm-provider). Elle demande aussi le rôle Propriétaire du projet, Administrateur du projet, Membre du projet, Administrateur des incidents ou Membre des incidents, ou un rôle personnalisé avec l'autorisation Edit Incident : qui peut rédiger le post-mortem peut aussi le générer.
 
 ### Laisser OneUptime AI le rédiger quand un incident est résolu
 
@@ -252,7 +252,7 @@ Lire les actions à mener demande ce que demande la lecture de l'incident. Les a
 
 Un épisode d'incidents a lui aussi une page **Post-mortem**, sous **Investigation** : un seul compte rendu pour chaque incident de l'épisode. Cliquez sur **Modifier le post-mortem** pour le rédiger, et sur **Enregistrer les modifications** pour l'enregistrer : le post-mortem d'un épisode se rédige dans une boîte de dialogue, pas à plusieurs, et n'a ni commentaires ni historique des versions. **Appliquer le modèle** et **Générer avec l'IA**, sur sa carte, ouvrent cette boîte de dialogue avec le post-mortem rempli, à relire et modifier avant de l'enregistrer, et l'IA lit l'épisode et ses incidents membres.
 
-Le post-mortem d'un épisode se limite à la note : il n'a pas de pièces jointes, et aucune page de statut ne l'affiche. OneUptime AI n'en rédige pas de lui-même quand un épisode est résolu. Le générer demande le rôle Propriétaire du projet ou Administrateur du projet, ou un rôle personnalisé avec l'autorisation Edit Incident Episode. Il n'a pas de statut non plus, et la liste des post-mortems ne l'inclut pas.
+Le post-mortem d'un épisode se limite à la note : il n'a pas de pièces jointes, et aucune page de statut ne l'affiche. OneUptime AI n'en rédige pas de lui-même quand un épisode est résolu. Le générer demande le rôle Propriétaire du projet, Administrateur du projet, Membre du projet, Administrateur des incidents ou Membre des incidents, ou un rôle personnalisé avec l'autorisation Edit Incident Episode. Il n'a pas de statut non plus, et la liste des post-mortems ne l'inclut pas.
 
 Les alertes et les événements de maintenance n'ont pas de post-mortem.
 
@@ -287,7 +287,7 @@ Le projet n'a pas encore de modèle de post-mortem, ou votre rôle ne peut pas l
 :::
 
 :::details Générer avec l'IA indique que l'IA est désactivée, ou que vous n'avez pas l'autorisation
-Activez l'IA sous **Paramètres du projet → IA → Fonctionnalités IA**. La génération demande le rôle Propriétaire du projet ou Administrateur du projet, ou un rôle personnalisé avec l'autorisation Edit Incident, même pour quelqu'un qui peut modifier le post-mortem.
+Activez l'IA sous **Paramètres du projet → IA → Fonctionnalités IA**. La génération demande le rôle Propriétaire du projet, Administrateur du projet, Membre du projet, Administrateur des incidents ou Membre des incidents, ou un rôle personnalisé avec l'autorisation Edit Incident.
 :::
 
 :::details Le post-mortem n'est pas sur la page de statut

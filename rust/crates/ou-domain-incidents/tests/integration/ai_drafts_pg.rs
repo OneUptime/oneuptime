@@ -773,7 +773,7 @@ async fn a_maintenance_note_is_served_from_the_event_and_its_notes() -> TestResu
         "Fill in the template above using ONLY the following scheduled maintenance data. Output only the filled template, nothing else:\n\n# Scheduled Maintenance Information\n\n"
     ), "{data}");
 
-    // Node's refusals, before the model is asked.
+    // The refusals, before the model is asked.
     let (status, body) = w
         .post(&uri, &w.ada, json!({ "noteType": "Public" }))
         .await?;
@@ -783,7 +783,7 @@ async fn a_maintenance_note_is_served_from_the_event_and_its_notes() -> TestResu
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(
         body["message"],
-        "You do not have permission to generate notes for this scheduled maintenance."
+        "You do not have permission to generate an internal note for this maintenance event. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Scheduled Maintenance Admin, Scheduled Maintenance Member, Create Scheduled Maintenance Internal Note."
     );
     let (status, body) = w
         .post(
