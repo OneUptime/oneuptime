@@ -1,7 +1,7 @@
 //! AI investigations of incidents and alerts: a queued run investigated to its end on
-//! [`crate::investigation_engine`], and the AI First Responder's hold on a page and its
-//! release (#14463, #14462). Which new records are investigated, and when, is
-//! [`crate::investigation_start`]'s; what becomes of a failed attempt,
+//! [`crate::investigation_engine`], and the release of the pages held for it (#14463, #14462).
+//! Which new records are investigated, and when, is [`crate::investigation_start`]'s; whose
+//! pages are held meanwhile, [`crate::first_responder`]'s; what becomes of a failed attempt,
 //! [`crate::run_attempts`]'.
 
 use crate::agentic::{
@@ -57,7 +57,7 @@ use crate::toolbox::{
     ToolCallerContext,
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_code_host::allowance::{CodeRepositoryAllowance, EVERY_CODE_REPOSITORY};
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
@@ -74,24 +74,6 @@ use uuid::Uuid;
 
 /// Exact Node `OnCallPolicyAiHoldOutcome` value when a responder presses "Page now".
 pub const AI_HOLD_PAGE_NOW_PRESSED: &str = "Page now pressed";
-
-/// Default AI first-responder hold duration in minutes (`getAiHoldTimeInMinutes`).
-pub const DEFAULT_AI_HOLD_MINUTES: i64 = 10;
-
-/// Minimum AI first-responder hold duration in minutes.
-pub const MIN_AI_HOLD_MINUTES: i64 = 1;
-
-/// Maximum AI first-responder hold duration in minutes.
-pub const MAX_AI_HOLD_MINUTES: i64 = 30;
-
-/// Outage guard threshold: >= 3 other incidents/alerts in 5 minutes breaks/skips holds.
-pub const AI_HOLD_OUTAGE_RECORD_COUNT: i64 = 3;
-
-/// Outage guard lookback window in minutes.
-pub const AI_HOLD_OUTAGE_WINDOW_MINUTES: i64 = 5;
-
-/// Recurrence guard window in hours (24h).
-pub const AI_HOLD_RECURRENCE_WINDOW_HOURS: i64 = 24;
 
 // ============================================================================
 // Project LLM Provider Resolution (with decryption)
@@ -1620,256 +1602,8 @@ async fn finalize_code_fix_recommendation(
 }
 
 // ============================================================================
-// AI First Responder Eligibility & Immediate Hold Release (`#14463` Finding 6)
+// AI First Responder: Immediate Hold Release (`#14463` Finding 6)
 // ============================================================================
-
-/// Decision returned by [`decide_ai_first_responder_hold`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum AiFirstResponderHoldDecision {
-    /// Hold on-call paging until `paging_starts_at` (`hold_minutes` clamped `1..=30`).
-    Hold {
-        hold_minutes: i64,
-        paging_starts_at: DateTime<Utc>,
-    },
-    /// Page immediately with the exact reason why the hold was skipped.
-    PageImmediately { code: String, reason: String },
-}
-
-/// Evaluates all 9 Node `AiFirstResponderEligibility.decideAiHold` checks before
-/// holding an on-call page for OneUptime AI (`#14463` Finding 6).
-#[allow(clippy::too_many_arguments)]
-pub async fn decide_ai_first_responder_hold(
-    pool: &PgPool,
-    project_id: Uuid,
-    is_alert: bool,
-    record_id: Uuid,
-    when_to_page: Option<&str>,
-    rule_hold_minutes: Option<i32>,
-    is_created_by_person: bool,
-    now: DateTime<Utc>,
-) -> Result<AiFirstResponderHoldDecision, String> {
-    if !when_to_page.is_some_and(|w| w.eq_ignore_ascii_case("After OneUptime AI")) {
-        return Ok(AiFirstResponderHoldDecision::PageImmediately {
-            code: "rule_pages_right_away".to_string(),
-            reason: "On-call rule is configured to page right away.".to_string(),
-        });
-    }
-    // 1. Created by a person -> never hold.
-    if is_created_by_person {
-        return Ok(AiFirstResponderHoldDecision::PageImmediately {
-            code: "created_by_person".to_string(),
-            reason: "Manually declared incidents and alerts page responders immediately."
-                .to_string(),
-        });
-    }
-
-    // 2. Highest severity (lowest `order` in project) -> never hold.
-    let is_highest_sev: bool = if is_alert {
-        sqlx::query_scalar(
-            r#"SELECT COALESCE(s."order" = (
-                   SELECT MIN("order") FROM "AlertSeverity"
-                   WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ), FALSE)
-               FROM "Alert" a
-               LEFT JOIN "AlertSeverity" s ON s."_id" = a."alertSeverityId" AND s."deletedAt" IS NULL
-               WHERE a."_id" = $2 AND a."deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(record_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(false)
-    } else {
-        sqlx::query_scalar(
-            r#"SELECT COALESCE(s."order" = (
-                   SELECT MIN("order") FROM "IncidentSeverity"
-                   WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ), FALSE)
-               FROM "Incident" i
-               LEFT JOIN "IncidentSeverity" s ON s."_id" = i."incidentSeverityId" AND s."deletedAt" IS NULL
-               WHERE i."_id" = $2 AND i."deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(record_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(false)
-    };
-    if is_highest_sev {
-        return Ok(AiFirstResponderHoldDecision::PageImmediately {
-            code: "highest_severity".to_string(),
-            reason: "Highest-severity incidents and alerts are never held.".to_string(),
-        });
-    }
-
-    // 3. Outage guard: >= 3 other incidents/alerts in last 5 minutes.
-    let outage_cutoff = now - ChronoDuration::minutes(AI_HOLD_OUTAGE_WINDOW_MINUTES);
-    let other_incidents: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "Incident"
-           WHERE "projectId" = $1 AND "_id" <> $2 AND "createdAt" >= $3 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(record_id)
-    .bind(outage_cutoff)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0);
-    let other_alerts: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "Alert"
-           WHERE "projectId" = $1 AND "_id" <> $2 AND "createdAt" >= $3 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(record_id)
-    .bind(outage_cutoff)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0);
-    if other_incidents + other_alerts >= AI_HOLD_OUTAGE_RECORD_COUNT {
-        return Ok(AiFirstResponderHoldDecision::PageImmediately {
-            code: "broad_outage_detected".to_string(),
-            reason: "Multiple incidents/alerts opened in the last 5 minutes; paging immediately."
-                .to_string(),
-        });
-    }
-
-    // 4-6. Project AI, automatic investigation, and automatic remediation switches.
-    let proj = sqlx::query(
-        r#"SELECT COALESCE("enableAi", TRUE) AS "enableAi",
-                  COALESCE("enableAutomaticIncidentInvestigation", FALSE) AS "autoIncInv",
-                  COALESCE("enableAutomaticAlertInvestigation", FALSE) AS "autoAlertInv",
-                  COALESCE("enableAutomaticIncidentRemediation", FALSE) AS "autoIncRem",
-                  COALESCE("enableAutomaticAlertRemediation", FALSE) AS "autoAlertRem"
-           FROM "Project"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("failed to load project AI settings for hold decision: {e}"))?
-    .ok_or_else(|| "Project not found.".to_string())?;
-
-    if !proj.try_get::<bool, _>("enableAi").unwrap_or(true) {
-        return Ok(AiFirstResponderHoldDecision::PageImmediately {
-            code: "ai_disabled".to_string(),
-            reason: "OneUptime AI is disabled for this project.".to_string(),
-        });
-    }
-    let inv_on = if is_alert {
-        proj.try_get::<bool, _>("autoAlertInv").unwrap_or(false)
-    } else {
-        proj.try_get::<bool, _>("autoIncInv").unwrap_or(false)
-    };
-    if !inv_on {
-        return Ok(AiFirstResponderHoldDecision::PageImmediately {
-            code: "automatic_investigation_disabled".to_string(),
-            reason: "Automatic AI investigation is disabled.".to_string(),
-        });
-    }
-    let rem_on = if is_alert {
-        proj.try_get::<bool, _>("autoAlertRem").unwrap_or(false)
-    } else {
-        proj.try_get::<bool, _>("autoIncRem").unwrap_or(false)
-    };
-    if !rem_on {
-        return Ok(AiFirstResponderHoldDecision::PageImmediately {
-            code: "automatic_remediation_disabled".to_string(),
-            reason: "Automatic remediation is disabled.".to_string(),
-        });
-    }
-
-    // 7. Must have a linked monitor (or telemetry signal).
-    let has_monitor: bool = if is_alert {
-        sqlx::query_scalar(
-            r#"SELECT "monitorId" IS NOT NULL FROM "Alert" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(record_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(false)
-    } else {
-        sqlx::query_scalar(
-            r#"SELECT EXISTS(SELECT 1 FROM "IncidentMonitor" WHERE "incidentId" = $1)"#,
-        )
-        .bind(record_id)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(false)
-    };
-    if !has_monitor {
-        return Ok(AiFirstResponderHoldDecision::PageImmediately {
-            code: "no_verification_signal".to_string(),
-            reason: "No linked monitor is available to verify an unattended AI fix.".to_string(),
-        });
-    }
-
-    // 8. Must have at least one FullAuto rule or connected AI agent able to act unattended.
-    let full_auto_rules: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "AutoRemediationRule"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-             AND COALESCE("isEnabled", TRUE) = TRUE
-             AND "executionMode" = 'FullAuto'"#,
-    )
-    .bind(project_id)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0);
-    let alive_cutoff = now - ChronoDuration::minutes(5);
-    let connected_agents: i64 = sqlx::query_scalar(
-        r#"SELECT (
-               (SELECT COUNT(*) FROM "KubernetesAiAgent" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "connectionStatus" = 'connected' AND ("lastAliveAt" IS NULL OR "lastAliveAt" >= $2))
-             + (SELECT COUNT(*) FROM "ResourceAiAgent" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "connectionStatus" = 'connected' AND ("lastAliveAt" IS NULL OR "lastAliveAt" >= $2))
-           )"#,
-    )
-    .bind(project_id)
-    .bind(alive_cutoff)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0);
-    if full_auto_rules == 0 && connected_agents == 0 {
-        return Ok(AiFirstResponderHoldDecision::PageImmediately {
-            code: "no_unattended_fix_target".to_string(),
-            reason: "No FullAuto remediation rule or connected AI agent is available.".to_string(),
-        });
-    }
-
-    // 9. Recurrence guard: skip hold if AI already resolved a hold on this project within 24h on same monitor.
-    let rec_cutoff = now - ChronoDuration::hours(AI_HOLD_RECURRENCE_WINDOW_HOURS);
-    let recent_ai_resolved: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "OnCallDutyPolicyExecutionLog"
-           WHERE "projectId" = $1
-             AND "aiHoldOutcome" = 'Resolved by AI'
-             AND "updatedAt" >= $2
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(rec_cutoff)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0);
-    if recent_ai_resolved > 0 {
-        return Ok(AiFirstResponderHoldDecision::PageImmediately {
-            code: "recent_ai_resolved_recurrence".to_string(),
-            reason: "A similar issue recurred within 24 hours of an AI resolution; paging responders immediately."
-                .to_string(),
-        });
-    }
-
-    let hold_minutes = rule_hold_minutes
-        .map(i64::from)
-        .unwrap_or(DEFAULT_AI_HOLD_MINUTES)
-        .clamp(MIN_AI_HOLD_MINUTES, MAX_AI_HOLD_MINUTES);
-    Ok(AiFirstResponderHoldDecision::Hold {
-        hold_minutes,
-        paging_starts_at: now + ChronoDuration::minutes(hold_minutes),
-    })
-}
 
 /// Immediately releases any active AI first-responder holds (`status = 'Waiting' AND
 /// aiHoldOutcome = 'Holding'`) on `record_id` in PostgreSQL, transitioning them to

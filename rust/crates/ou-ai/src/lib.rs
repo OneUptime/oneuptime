@@ -18,6 +18,8 @@
 //! - `feature_flags`: OpenTelemetry `feature_flag.*` cohorts - each flag's variants of each
 //!   service compared from a window of telemetry (Node's `FeatureFlagCohortAnalyzer`), for the
 //!   MCP tool and AI Insights alike.
+//! - `first_responder`: whether OneUptime AI may respond first to a new incident or alert, and how
+//!   long an on-call rule's page waits for it (Node's `AiFirstResponderEligibility`).
 //! - `auto_remediation`: what follows a fix OneUptime AI proposes or makes, worked every minute by
 //!   the background jobs: a fix its run left undone is settled, saying why.
 //! - `adaptive_autonomy`: how much OneUptime AI may do without asking, as its record earns it: a
@@ -81,6 +83,7 @@ pub(crate) mod evidence_for_viewer;
 pub mod external_mcp;
 pub mod external_mcp_tools;
 pub mod feature_flags;
+mod first_responder;
 pub mod fix_rules;
 pub mod governance;
 pub mod hooks;
@@ -187,6 +190,10 @@ pub use agentic::{
     MIN_AGENTIC_MAX_STEPS, OBSERVABILITY_TOOLS_UNAVAILABLE_MESSAGE,
 };
 pub use daily_limits::{apply_ai_daily_limit_rules, coerce_numeric_column_value};
+pub use first_responder::{
+    ai_hold_time, records_opened_lately, FirstResponder, AI_HOLD_OUTAGE_RECORD_COUNT,
+    AI_HOLD_OUTAGE_WINDOW_MINUTES,
+};
 pub use fix_rules::{
     apply_rules_to_new_record, evaluate_rules_for_alert, evaluate_rules_for_incident,
     get_try_again_refusal, remediation_retry_lock_key, try_again_for_subject,
@@ -229,12 +236,10 @@ pub use governance::{
 pub use hooks::ProjectAiDailyLimitsHooks;
 pub use incident_follow_up::check_incidents_again;
 pub use investigation::{
-    decide_ai_first_responder_hold, execute_queued_ai_run, release_first_responder_holds_in_pg,
+    execute_queued_ai_run, release_first_responder_holds_in_pg,
     release_first_responder_holds_in_pg_with_feed, resolve_project_llm_provider_config,
-    run_agentic_investigation, AiFirstResponderHoldDecision, ExecutedInvestigationResult,
-    InvestigationServices, InvestigationToRun, QueuedRunServices, AI_HOLD_OUTAGE_RECORD_COUNT,
-    AI_HOLD_OUTAGE_WINDOW_MINUTES, AI_HOLD_PAGE_NOW_PRESSED, AI_HOLD_RECURRENCE_WINDOW_HOURS,
-    DEFAULT_AI_HOLD_MINUTES, MAX_AI_HOLD_MINUTES, MIN_AI_HOLD_MINUTES,
+    run_agentic_investigation, ExecutedInvestigationResult, InvestigationServices,
+    InvestigationToRun, QueuedRunServices, AI_HOLD_PAGE_NOW_PRESSED,
 };
 pub use investigation_recording::{
     compress_recording, get_for_run as get_investigation_recording, inflate_recording,
