@@ -20,6 +20,7 @@ mod monitor_template_sweep;
 mod no_probe_can_check;
 mod no_probe_can_ping;
 mod on_call_page_counts;
+mod openstack_left;
 mod own_changes;
 mod probe_connection_status;
 mod probe_major_release;
