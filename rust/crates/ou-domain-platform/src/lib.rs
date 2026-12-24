@@ -133,6 +133,7 @@ pub mod security_setup;
 pub mod security_signals;
 pub mod security_telemetry_scan;
 pub mod security_threat_intel_lookup;
+pub mod security_threats_waiting;
 pub mod security_trusted_proxies;
 pub mod security_user_erasure;
 mod security_user_erasure_progress;
@@ -713,6 +714,8 @@ pub fn register_executors_with_ai(
     ] {
         registry.register_job(job_name, Arc::clone(&detection_ops));
     }
+
+    security_threats_waiting::register(registry, deps);
 
     let step_checks: Arc<dyn DomainJobExecutor> =
         Arc::new(security_case_step_checks::SecurityCaseStepCheckExecutor::new(deps.clone()));

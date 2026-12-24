@@ -21,8 +21,6 @@ use uuid::Uuid;
 /// The OCSF classes of what a product calls an alert: Detection Finding and Incident Finding
 /// (`IMPORTED_ALERT_CLASS_UIDS`).
 pub const IMPORTED_ALERT_CLASS_UIDS: [i32; 2] = [2004, 2005];
-/// The most cases one poll's alerts open or join, so a backlog does not flood the queue.
-pub const IMPORTED_ALERTS_PER_POLL_LIMIT: usize = 200;
 /// The most alerts one read adds risk from (`IMPORTED_ALERT_RISK_LIMIT`).
 const IMPORTED_ALERT_RISK_LIMIT: usize = 200;
 /// The attribute a container alert names its workload by (`NEUVECTOR_WORKLOAD_ENTITY_ATTRIBUTE`).
@@ -34,13 +32,14 @@ pub fn case_minimum_severity(value: Option<&str>) -> Option<OcsfSeverity> {
     OcsfSeverity::from_text(value?)
 }
 
-/// Whether a severity is at or above `minimum`; `Other` ranks lowest (`isAtLeastSeverity`).
+/// How severe `severity` is, from 0 to 6. `Other` does not say, and ranks lowest.
+pub fn severity_rank(severity: &str) -> i32 {
+    OcsfSeverity::from_text(severity).map_or(0, OcsfSeverity::id)
+}
+
+/// Whether a severity is at or above `minimum` (`isAtLeastSeverity`).
 pub fn is_at_least_severity(severity: &str, minimum: OcsfSeverity) -> bool {
-    let rank = match OcsfSeverity::from_text(severity) {
-        Some(severity) => severity.id(),
-        None => 0,
-    };
-    rank >= minimum.id()
+    severity_rank(severity) >= minimum.id()
 }
 
 fn container_workload(event: &NormalizedEvent) -> &str {
@@ -172,10 +171,12 @@ pub fn imported_alert_signal(
         .cloned()
         .unwrap_or_else(|| format!("{} alert", source.product_name));
     let group_value = imported_alert_group_value(event);
+    let fingerprint = format!("connection:{}:{}", source.connection_id, event.event_uid);
     SecurityDetectionSignal {
         project_id: source.project_id,
         source: SOURCE_CONNECTED_PRODUCT.to_string(),
-        fingerprint: format!("connection:{}:{}", source.connection_id, event.event_uid),
+        firing_key: Some(fingerprint.clone()),
+        fingerprint,
         title: match &group_value {
             Some(group) if !title.contains(group.as_str()) => format!("{title} — {group}"),
             _ => title,
@@ -212,9 +213,7 @@ pub fn risk_of_alerts(
     mut alerts: Vec<&NormalizedEvent>,
     risk_of: impl Fn(&NormalizedEvent) -> Option<Observation>,
 ) -> Vec<RiskFinding> {
-    alerts.sort_by_key(|alert| {
-        Reverse(OcsfSeverity::from_text(&alert.severity_name).map_or(0, OcsfSeverity::id))
-    });
+    alerts.sort_by_key(|alert| Reverse(severity_rank(&alert.severity_name)));
     alerts
         .into_iter()
         .take(IMPORTED_ALERT_RISK_LIMIT)
