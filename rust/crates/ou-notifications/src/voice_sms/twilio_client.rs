@@ -189,7 +189,7 @@ pub(super) async fn twilio_answer(response: Response) -> Result<String, Telephon
     }
     tracing::warn!(
         status = status.as_u16(),
-        code = twilio_error_code(&text),
+        error_code = twilio_error_code(&text),
         "Twilio refused a request"
     );
     Err(TelephonyError::Provider {

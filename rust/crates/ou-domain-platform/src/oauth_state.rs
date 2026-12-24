@@ -1381,7 +1381,7 @@ pub async fn handle_mattermost_auth_user(
         // member of a non-blocked project (`WorkspaceOAuthCallbackAccess.assertStartedByIsMember`).
         if let Err(refusal) = started_by_is_member(state, &record).await {
             tracing::info!(
-                code = refusal.code.as_str(),
+                error_code = refusal.code.as_str(),
                 reason = %refusal.reason,
                 "Refused Mattermost callback membership check"
             );
