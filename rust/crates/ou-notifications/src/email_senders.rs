@@ -1,5 +1,6 @@
-//! Senders of the emails that more than one crate sends: invitations, and what a status page's
-//! subscriber is asked and told about their subscription.
+//! Senders of the emails that more than one crate sends: a private user's invitation, and what a
+//! status page's subscriber is asked and told about their subscription. The invitation to a
+//! project is [`crate::team_invitation_email`]'s.
 
 use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
 use serde_json::{Map, Value};
@@ -7,16 +8,6 @@ use serde_json::{Map, Value};
 use crate::email_address::to_email;
 use crate::email_service::{EmailSendError, EmailSendOptions, MailService, OutgoingEmail};
 use crate::email_templates::EmailEnvelope;
-
-/// Parameters for sending a team invitation email (`InviteMember.hbs`).
-#[derive(Debug, Clone)]
-pub struct TeamInvitationEmail<'a> {
-    pub to_email: &'a str,
-    pub project_name: &'a str,
-    pub register_link: &'a str,
-    pub home_url: &'a str,
-    pub invited_by_name: Option<&'a str>,
-}
 
 /// Parameters for sending a private user invitation email (`PrivateUserInvitation.hbs`).
 #[derive(Debug, Clone)]
@@ -62,47 +53,6 @@ pub fn subscription_email_subject(
 ) -> String {
     ServerTranslator::for_reader(language)
         .translate_template(subject, &[("statusPageName", status_page_name)])
-}
-
-/// Sends `InviteMember.hbs` when a user is invited to a project team (`#14452` Finding 1).
-pub async fn send_team_member_invitation(
-    mail: &MailService,
-    params: &TeamInvitationEmail<'_>,
-    options: &EmailSendOptions,
-) -> Result<(), EmailSendError> {
-    let mut vars = Map::new();
-    vars.insert(
-        "projectName".to_owned(),
-        Value::String(params.project_name.to_owned()),
-    );
-    vars.insert("isNewUser".to_owned(), Value::String("true".to_owned()));
-    vars.insert(
-        "registerLink".to_owned(),
-        Value::String(params.register_link.to_owned()),
-    );
-    vars.insert(
-        "signInLink".to_owned(),
-        Value::String(params.register_link.to_owned()),
-    );
-    vars.insert(
-        "homeUrl".to_owned(),
-        Value::String(params.home_url.to_owned()),
-    );
-    vars.insert(
-        "homeURL".to_owned(),
-        Value::String(params.home_url.to_owned()),
-    );
-    if let Some(inviter) = params.invited_by_name.filter(|s| !s.trim().is_empty()) {
-        vars.insert("inviterLabel".to_owned(), Value::String(inviter.to_owned()));
-        vars.insert("inviterName".to_owned(), Value::String(inviter.to_owned()));
-        vars.insert(
-            "invitedByName".to_owned(),
-            Value::String(inviter.to_owned()),
-        );
-    }
-    let subject = format!("You have been invited to {}", params.project_name);
-    mail.send_template_with_options(params.to_email, &subject, "InviteMember.hbs", vars, options)
-        .await
 }
 
 /// Sends `PrivateUserInvitation.hbs` when a private dashboard/status-page/form user is invited.

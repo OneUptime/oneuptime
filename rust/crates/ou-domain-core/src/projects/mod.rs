@@ -4,6 +4,7 @@
 
 mod companion;
 mod names_impact;
+mod resend_invitation;
 pub(crate) mod server_impact;
 mod team_members;
 mod used_by;
@@ -11,6 +12,7 @@ mod used_by_catalog;
 
 pub(crate) use companion::*;
 use names_impact::*;
+use resend_invitation::resend_invitation;
 use team_members::*;
 use used_by::*;
 
@@ -40,8 +42,6 @@ pub(super) use ou_auth::invitation_sso_sign_in::{
     sign_expiring_invitation_token, INVITATION_SSO_SIGN_IN_EXPIRY_DAYS,
 };
 pub(super) use ou_billing::BillingSettings;
-pub(super) use ou_cache::LocalCacheBackend;
-pub(super) use ou_config::EnvSource;
 pub(super) use ou_db_pg::server_products::{
     parse_server_products_starting_value, product_off_message, server_products_off, OffProduct,
     ProductKey, ServerProductOffReason,
@@ -55,19 +55,6 @@ pub(super) use ou_db_pg::{
     DeleteBy, InteractionProps, PermissionRefresher as _, PermissionScope, PgHookRegistry, PgRow,
     PgService, PgServiceConfig, RbacEngine, SqlxPgExecutor,
 };
-pub(super) use ou_notifications::email_log::EmailAbout;
-pub(super) use ou_notifications::email_senders::{
-    send_team_member_invitation, TeamInvitationEmail,
-};
-pub(super) use ou_notifications::email_service::{
-    EmailSendOptions, MailService, ProviderMailTransports,
-};
-pub(super) use ou_notifications::email_settings::{
-    read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
-};
-pub(super) use ou_notifications::email_store::PgEmailStore;
-pub(super) use ou_notifications::email_templates::EmailRenderSettings;
-pub(super) use ou_notifications::smtp_egress::EgressPolicy;
 pub(super) use ou_schema_ir::PgTableDescriptor;
 pub(super) use ou_workers::executors::sign_in_settings_cleared::{
     LocalSignInSettings, SignInSettingsClearedBy,

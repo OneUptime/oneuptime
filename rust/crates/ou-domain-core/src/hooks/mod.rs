@@ -8,6 +8,7 @@
 //! each crate's, into the one `PgHookRegistry` it hands every `PgService`.
 
 mod delete_guards;
+mod invitation_emails;
 mod invited_name;
 mod invited_phone;
 mod monitor_probe_ties;
@@ -21,6 +22,7 @@ mod team_member_hooks;
 mod views_timelines;
 
 pub use delete_guards::*;
+pub use invitation_emails::SEND_INVITATION_EMAIL_KEY;
 pub use monitor_probe_ties::*;
 pub use monitors_of_devices::*;
 pub use notification_rule_emails::*;
@@ -42,13 +44,10 @@ pub(super) use crate::saas_analytics::{
     register_product_analytics_hooks, AttributionRow, SaasAnalytics, SubscriptionStartedInput,
 };
 pub(super) use async_trait::async_trait;
-pub(super) use chrono::{DateTime, Duration as ChronoDuration, Utc};
-pub(super) use ou_auth::crypto_tokens::TokenSigningKey;
+pub(super) use chrono::{DateTime, Utc};
 pub(super) use ou_auth::default_notification_settings::seed_default_notification_settings_via_service;
-pub(super) use ou_auth::invitation_sso_sign_in::{
-    sign_expiring_invitation_token, INVITATION_SSO_SIGN_IN_EXPIRY_DAYS,
-};
 pub(super) use ou_auth::message_limits::{InvitationPermit, MessageLimits};
+pub(super) use ou_auth::passkeys::ChallengeStore;
 pub(super) use ou_auth::AuthError;
 pub(super) use ou_billing::{
     BillingError, BillingProvider, BillingService, BillingSettings, MeteredPlanPrice,
@@ -71,9 +70,6 @@ pub(super) use ou_db_pg::{
 };
 pub(super) use ou_model_hooks::ScheduleRosterRefresherRelay;
 pub(super) use ou_notifications::email_log::EmailAbout;
-pub(super) use ou_notifications::email_senders::{
-    send_team_member_invitation, TeamInvitationEmail,
-};
 pub(super) use ou_notifications::email_service::{
     EmailSendOptions, MailService, ProviderMailTransports,
 };
@@ -89,7 +85,6 @@ pub(super) use ou_notifications::project_messaging::{channels_switched, PaidMess
 pub(super) use ou_notifications::sms_or_call_auto_recharge::AutoRechargeChange;
 pub(super) use ou_notifications::smtp_egress::EgressPolicy;
 pub(super) use ou_security::malware_scan::MalwareScanner;
-pub(super) use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::PgPool;
 pub(super) use std::collections::hash_map::Entry;
@@ -333,6 +328,9 @@ pub struct CoreHookDeps {
     pub billing: ProjectBillingConfig,
     /// How many invitations a project, and this server, may email.
     pub message_limits: Option<Arc<MessageLimits>>,
+    /// Whom each project emailed an invitation within the hour
+    /// ([`TeamMemberHooks::with_invitation_windows`]).
+    pub invitation_windows: Option<Arc<dyn ChallengeStore>>,
     /// The server's edition, and which Enterprise features work now: SCIM Push Groups holds the
     /// members of a project's teams only while SCIM works, and a new project's audit log is
     /// watched for security events only where the edition records one. A server that does not say
@@ -410,6 +408,9 @@ pub fn register_model_hooks_with_deps(
         .with_public_note_approver_reconciler(deps.public_note_approver_reconciler);
     if let Some(limits) = deps.message_limits {
         team_member_hooks = team_member_hooks.with_message_limits(limits);
+    }
+    if let Some(windows) = deps.invitation_windows {
+        team_member_hooks = team_member_hooks.with_invitation_windows(windows);
     }
     if let Some(features) = deps.enterprise_features {
         team_member_hooks = team_member_hooks.with_enterprise_features(features);
