@@ -7,6 +7,7 @@ use super::{
     fit, DispatchChannel, LiveNotificationDispatcher, LoadedPageRow, RuleScope, PAGE_RULE_TYPES,
 };
 use crate::on_their_way;
+use crate::paging_feed::channels::OnCallPageChannel;
 use crate::paging_feed::text::{STEP_ERROR, STEP_NOTIFICATION_SENT, STEP_SKIPPED};
 use crate::readiness::who_turns_on;
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
@@ -24,6 +25,15 @@ use uuid::Uuid;
 /// What the log says when the project wants people paged by their own rules alone
 /// (`NO_NOTIFICATION_RULES_STATUS_MESSAGE`).
 const NO_RULES_MESSAGE: &str = "No notification rules found for this user. User should add the rules in User Settings > How to Reach Me.";
+
+const OPTED_OUT_START: &str = "You have opted out of notifications for ";
+const NO_RULE_START: &str = "No notification rule configured for ";
+const EVERY_RULE_START: &str = "Every notification rule for ";
+const CHANNELS_OFF: &str = " goes through a channel that is switched off (";
+const UNUSABLE_METHODS: &str = " names a method that cannot be used (";
+const FELL_BACK: &str = "; notified via fallback (";
+const NOT_DELIVERED: &str = ", so this page was not delivered.";
+const NO_METHOD: &str = " has no verified notification method";
 
 /// For how long nobody is told the same again.
 const TOLD_AGAIN_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
@@ -164,10 +174,7 @@ impl PageWithoutRule {
     /// What the log says of somebody who chose not to be paged
     /// (`getOnCallOptedOutStatusMessage`).
     fn opted_out_message(&self) -> String {
-        format!(
-            "You have opted out of notifications for {} {}s.",
-            self.severity, self.noun
-        )
+        format!("{OPTED_OUT_START}{} {}s.", self.severity, self.noun)
     }
 
     /// What the log says became of it. `person` is named where nothing can reach them.
@@ -175,9 +182,9 @@ impl PageWithoutRule {
         let severity = &self.severity;
         let person = person.unwrap_or("This responder");
         let (goes, to_do) = match &self.why {
-            NoRuleSends::ChannelsOff(_) => ("goes through a channel that is switched off", ""),
+            NoRuleSends::ChannelsOff(_) => (CHANNELS_OFF, ""),
             NoRuleSends::Unusable { methods, .. } => (
-                "names a method that cannot be used",
+                UNUSABLE_METHODS,
                 if methods.iter().any(UnusableMethod::is_theirs) {
                     " Ask them to verify it, or to register it again, in User Settings > Notification Methods."
                 } else {
@@ -187,23 +194,23 @@ impl PageWithoutRule {
             NoRuleSends::NoRule => {
                 return match fallback {
                     Fallback::To(channels) => format!(
-                        "No notification rule configured for {severity}; notified via fallback ({}).",
+                        "{NO_RULE_START}{severity}{FELL_BACK}{}).",
                         channels.join(", ")
                     ),
                     Fallback::SwitchedOff => NO_RULES_MESSAGE.to_string(),
                     Fallback::NoMethod => format!(
-                        "{person} has no verified notification method, so this page could not be delivered. Ask them to add one in User Settings > Notification Methods."
+                        "{person}{NO_METHOD}, so this page could not be delivered. Ask them to add one in User Settings > Notification Methods."
                     ),
                 };
             }
         };
         let became = match fallback {
-            Fallback::To(channels) => format!("; notified via fallback ({}).", channels.join(", ")),
-            Fallback::SwitchedOff => ", and this project does not fall back on people's verified methods, so this page was not delivered.".to_string(),
-            Fallback::NoMethod => format!(", and {person} has no verified notification method on a channel that is on, so this page could not be delivered."),
+            Fallback::To(channels) => format!("{FELL_BACK}{}).", channels.join(", ")),
+            Fallback::SwitchedOff => format!(", and this project does not fall back on people's verified methods{NOT_DELIVERED}"),
+            Fallback::NoMethod => format!(", and {person}{NO_METHOD} on a channel that is on, so this page could not be delivered."),
         };
         let channels = self.why.channels().join(", ");
-        format!("Every notification rule for {severity} {goes} ({channels}){became}{to_do}")
+        format!("{EVERY_RULE_START}{severity}{goes}{channels}){became}{to_do}")
     }
 
     /// What is wrong with the methods that their rules name and who sets it right, for an email
@@ -243,6 +250,80 @@ impl PageWithoutRule {
             "on-call-page-{why}:{became}:{role}:{reader}:{}:{}:{}",
             self.project_id, self.user_id, self.noun
         )
+    }
+}
+
+/// Why a page did not go out by a rule of its person, as its line says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WithoutRule {
+    /// They chose not to be paged for records like it.
+    OptedOut,
+    /// They have no rule for it.
+    NoRule(WentTo),
+    /// Their rules for it all go through these channels, which are off.
+    ChannelsOff(Vec<OnCallPageChannel>, WentTo),
+    /// One of their rules for it names a method that cannot be used, and none can send it. These
+    /// are the channels of the rules.
+    UnusableMethods(Vec<OnCallPageChannel>, WentTo),
+}
+
+/// Where such a page went instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WentTo {
+    /// To the methods they verified.
+    TheirMethods,
+    /// Nowhere: the project does not fall back on people's methods.
+    NowhereAsSwitchedOff,
+    /// Nowhere: they verified no method that it could use.
+    NowhereAsNoMethod,
+}
+
+impl WentTo {
+    /// What the end of a line says, after its severity or its channels.
+    fn read(became: &str) -> Option<Self> {
+        if became.starts_with(FELL_BACK) {
+            Some(Self::TheirMethods)
+        } else if became.contains(NOT_DELIVERED) {
+            Some(Self::NowhereAsSwitchedOff)
+        } else {
+            became
+                .contains(NO_METHOD)
+                .then_some(Self::NowhereAsNoMethod)
+        }
+    }
+}
+
+impl WithoutRule {
+    /// What `line` says, when it is one that [`PageWithoutRule`] writes.
+    pub(crate) fn read(line: &str) -> Option<Self> {
+        if line.starts_with(OPTED_OUT_START) {
+            return Some(Self::OptedOut);
+        }
+        if line == NO_RULES_MESSAGE {
+            return Some(Self::NoRule(WentTo::NowhereAsSwitchedOff));
+        }
+        let of_rules = [CHANNELS_OFF, UNUSABLE_METHODS]
+            .into_iter()
+            .filter_map(|why| Some((why, line.rsplit_once(why)?.1)))
+            .find(|_| line.starts_with(EVERY_RULE_START));
+        if let Some((why, said)) = of_rules {
+            let (channels, became) = said.split_once(')')?;
+            let channels = channels
+                .split(", ")
+                .filter_map(OnCallPageChannel::from_value)
+                .collect();
+            let went_to = WentTo::read(became)?;
+            return Some(if why == CHANNELS_OFF {
+                Self::ChannelsOff(channels, went_to)
+            } else {
+                Self::UnusableMethods(channels, went_to)
+            });
+        }
+        if line.starts_with(NO_RULE_START) && line.contains(FELL_BACK) {
+            return Some(Self::NoRule(WentTo::TheirMethods));
+        }
+        line.contains(NO_METHOD)
+            .then_some(Self::NoRule(WentTo::NowhereAsNoMethod))
     }
 }
 

@@ -509,6 +509,13 @@ pub struct FireDrillRecord {
     pub monitor_id: String,
     /// Failure event key rehearsed.
     pub event_key: String,
+    /// The name its criteria had; empty when it was not kept.
+    #[serde(default)]
+    pub criteria_name: String,
+    /// For the incident that an alert incident rule declares, how long its alert stays open
+    /// first.
+    #[serde(default)]
+    pub declared_after_minutes: Option<i64>,
     /// User who started the drill.
     pub started_by_user_id: String,
     /// Start timestamp.

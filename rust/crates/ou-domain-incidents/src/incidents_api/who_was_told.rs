@@ -1,7 +1,7 @@
 //! `WhoWasToldAPI` HTTP route handlers.
 
 mod answer;
-mod log_status;
+pub(crate) mod log_status;
 mod read;
 
 use super::*;

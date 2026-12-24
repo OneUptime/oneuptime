@@ -1141,6 +1141,18 @@ impl OnCallWorld {
         path: &str,
         body: Option<&Value>,
     ) -> TestResult<(StatusCode, Value)> {
+        self.send_to(self.state(), person, method, path, body).await
+    }
+
+    /// The same of a server that goes on: it knows what it was asked before.
+    pub(crate) async fn send_to(
+        &self,
+        server: Arc<IncidentsDomainState>,
+        person: Uuid,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> TestResult<(StatusCode, Value)> {
         let token = InMemoryAuthResolver::new(SECRET).sign_user_jwt(&UserSessionClaims {
             user_id: person.to_string(),
             session_id: None,
@@ -1158,7 +1170,7 @@ impl OnCallWorld {
                 .body(Body::from(body.to_string()))?,
             None => request.body(Body::empty())?,
         };
-        let answer = ou_domain_incidents::build_router(self.state())
+        let answer = ou_domain_incidents::build_router(server)
             .oneshot(request)
             .await?;
         let status = answer.status();

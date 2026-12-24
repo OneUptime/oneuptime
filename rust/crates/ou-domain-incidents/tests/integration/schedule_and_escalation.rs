@@ -1347,7 +1347,8 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(res_val["executionLog"]["status"], "Execution Completed");
+    assert_eq!(res_val["executionLogId"], tp_exec_id);
+    assert_eq!(res_val["status"], "Acknowledged");
 
     let (st, _) = send_json(
         &app,

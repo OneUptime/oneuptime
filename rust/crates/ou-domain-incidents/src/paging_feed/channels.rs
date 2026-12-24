@@ -17,14 +17,16 @@
 
 use crate::live_notifications::waits_for_its_next_try;
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 
 /// A channel a page goes out by (`OnCallPageChannel`), in Node's words, which the step's
 /// `notificationChannels` keeps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum OnCallPageChannel {
     /// A phone call.
     Call,
     /// An SMS.
+    #[serde(rename = "SMS")]
     Sms,
     /// A WhatsApp message.
     WhatsApp,
@@ -37,12 +39,14 @@ pub enum OnCallPageChannel {
     /// A Slack message.
     Slack,
     /// A Microsoft Teams message.
+    #[serde(rename = "Microsoft Teams")]
     MicrosoftTeams,
     /// A Mattermost message.
     Mattermost,
     /// A webhook.
     Webhook,
     /// The Enterprise Edition's custom channel.
+    #[serde(rename = "Custom Channel")]
     CustomChannel,
 }
 
@@ -55,6 +59,11 @@ pub struct OnCallPageChannelInfo {
     pub channel: OnCallPageChannel,
     /// Its column on a notification (`userCallId`).
     pub field: &'static str,
+    /// The table its methods are kept in.
+    pub table: &'static str,
+    /// The column of that table that says where a method goes: its address, its number or its
+    /// name.
+    pub address: &'static str,
     /// What a sentence of the feed calls it ("phone call").
     pub name: &'static str,
     /// What the run's chat message calls it ("call").
@@ -69,6 +78,8 @@ pub const ON_CALL_PAGE_CHANNELS: [OnCallPageChannelInfo; 11] = [
     OnCallPageChannelInfo {
         channel: OnCallPageChannel::Call,
         field: "userCallId",
+        table: "UserCall",
+        address: "phone",
         name: "phone call",
         short_name: "call",
         value: "Call",
@@ -76,6 +87,8 @@ pub const ON_CALL_PAGE_CHANNELS: [OnCallPageChannelInfo; 11] = [
     OnCallPageChannelInfo {
         channel: OnCallPageChannel::Sms,
         field: "userSmsId",
+        table: "UserSMS",
+        address: "phone",
         name: "SMS",
         short_name: "SMS",
         value: "SMS",
@@ -83,6 +96,8 @@ pub const ON_CALL_PAGE_CHANNELS: [OnCallPageChannelInfo; 11] = [
     OnCallPageChannelInfo {
         channel: OnCallPageChannel::WhatsApp,
         field: "userWhatsAppId",
+        table: "UserWhatsApp",
+        address: "phone",
         name: "WhatsApp",
         short_name: "WhatsApp",
         value: "WhatsApp",
@@ -90,6 +105,8 @@ pub const ON_CALL_PAGE_CHANNELS: [OnCallPageChannelInfo; 11] = [
     OnCallPageChannelInfo {
         channel: OnCallPageChannel::Telegram,
         field: "userTelegramId",
+        table: "UserTelegram",
+        address: "telegramUserHandle",
         name: "Telegram",
         short_name: "Telegram",
         value: "Telegram",
@@ -97,6 +114,8 @@ pub const ON_CALL_PAGE_CHANNELS: [OnCallPageChannelInfo; 11] = [
     OnCallPageChannelInfo {
         channel: OnCallPageChannel::Push,
         field: "userPushId",
+        table: "UserPush",
+        address: "deviceName",
         name: "push notification",
         short_name: "push",
         value: "Push",
@@ -104,6 +123,8 @@ pub const ON_CALL_PAGE_CHANNELS: [OnCallPageChannelInfo; 11] = [
     OnCallPageChannelInfo {
         channel: OnCallPageChannel::Email,
         field: "userEmailId",
+        table: "UserEmail",
+        address: "email",
         name: "email",
         short_name: "email",
         value: "Email",
@@ -111,6 +132,8 @@ pub const ON_CALL_PAGE_CHANNELS: [OnCallPageChannelInfo; 11] = [
     OnCallPageChannelInfo {
         channel: OnCallPageChannel::Slack,
         field: "userSlackId",
+        table: "UserSlack",
+        address: "slackUserName",
         name: "Slack",
         short_name: "Slack",
         value: "Slack",
@@ -118,6 +141,8 @@ pub const ON_CALL_PAGE_CHANNELS: [OnCallPageChannelInfo; 11] = [
     OnCallPageChannelInfo {
         channel: OnCallPageChannel::MicrosoftTeams,
         field: "userMicrosoftTeamsId",
+        table: "UserMicrosoftTeams",
+        address: "microsoftTeamsUserName",
         name: "Microsoft Teams",
         short_name: "Microsoft Teams",
         value: "Microsoft Teams",
@@ -125,6 +150,8 @@ pub const ON_CALL_PAGE_CHANNELS: [OnCallPageChannelInfo; 11] = [
     OnCallPageChannelInfo {
         channel: OnCallPageChannel::Mattermost,
         field: "userMattermostId",
+        table: "UserMattermost",
+        address: "mattermostUserName",
         name: "Mattermost",
         short_name: "Mattermost",
         value: "Mattermost",
@@ -132,6 +159,8 @@ pub const ON_CALL_PAGE_CHANNELS: [OnCallPageChannelInfo; 11] = [
     OnCallPageChannelInfo {
         channel: OnCallPageChannel::Webhook,
         field: "userWebhookId",
+        table: "UserWebhook",
+        address: "name",
         name: "webhook",
         short_name: "webhook",
         value: "Webhook",
@@ -139,6 +168,8 @@ pub const ON_CALL_PAGE_CHANNELS: [OnCallPageChannelInfo; 11] = [
     OnCallPageChannelInfo {
         channel: OnCallPageChannel::CustomChannel,
         field: "customNotificationChannelId",
+        table: "CustomNotificationChannel",
+        address: "name",
         name: "custom channel",
         short_name: "custom channel",
         value: "Custom Channel",
@@ -615,5 +646,16 @@ mod tests {
             &notifications
         )
         .is_none());
+    }
+
+    /// A result names a channel as the feed does.
+    #[test]
+    fn a_channel_is_written_and_read_by_its_value() {
+        for info in &ON_CALL_PAGE_CHANNELS {
+            let written = serde_json::json!(info.channel);
+            assert_eq!(written, info.value);
+            let read = serde_json::from_value::<OnCallPageChannel>(written);
+            assert_eq!(read.ok(), Some(info.channel));
+        }
     }
 }

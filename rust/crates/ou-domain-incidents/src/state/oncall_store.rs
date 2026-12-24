@@ -470,6 +470,17 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         &self,
         execution_log_id: &str,
     ) -> Result<Vec<crate::escalation::UserOnCallLogTimelineRecord>, DomainError>;
+    /// The messages that the pages of `run` sent, the first written first, each with the line of
+    /// the run it was sent for.
+    async fn list_page_messages(
+        &self,
+        run: &crate::escalation::ExecutionLogRecord,
+    ) -> Result<Vec<PageMessage>, DomainError> {
+        let lines = self.list_execution_log_timelines(&run.id).await?;
+        let pages = self.list_pages_of_run(&run.id).await?;
+        let messages = self.list_notifications_of_run(&run.id).await?;
+        Ok(PageMessage::of_run(&lines, &pages, messages))
+    }
     /// Upserts a `UserOnCallLogTimeline` row.
     async fn upsert_user_on_call_log_timeline(
         &self,
