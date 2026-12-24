@@ -937,21 +937,20 @@ impl Default for FallbackChannelPolicy {
     }
 }
 
-/// Chooses fallback methods for a responder with no matching notification rule,
-/// matching Node's `UserNotificationRuleService.chooseFallbackChannels`:
+/// Chooses fallback methods for a responder with no matching notification rule, of `methods` in
+/// the order they were added:
 ///
-/// 1. Every available free channel first:
-///    - `Push` (unless `push_notifications_turned_off`),
-///    - `Email`,
-///    - `Slack`, `MicrosoftTeams`, `Mattermost` (each only when its workspace is working),
-///    - every eligible `CustomChannel`.
-///
-///    If at least one free channel is available, return all of them without touching paid channels.
-/// 2. Otherwise, a single project-enabled paid channel in strict order:
-///    `Sms` -> `Call` -> `WhatsApp` -> `Telegram` (preferring verified, then
-///    admin-added phone when `eval_policy.allow_unverified_admin_added_phone`).
+/// 1. Every free method they have, as which of two phones they carry is not known:
+///    - each push device (unless `push_notifications_turned_off`),
+///    - each email address,
+///    - each Slack, Microsoft Teams and Mattermost account (while its workspace is working),
+///    - every eligible custom channel.
+/// 2. With none of those, a single paid method, on the first channel the project has on:
+///    `Sms` -> `Call` -> `WhatsApp` -> `Telegram`. Of several on that channel it is the one added
+///    last: a verified one, else a phone an administrator added when
+///    `eval_policy.allow_unverified_admin_added_phone`.
 /// 3. Otherwise, a single `Webhook` method.
-/// 4. Never falls back to the user's unconfigured account email.
+/// 4. Never the user's unconfigured account email.
 pub fn choose_fallback_methods(
     project_id: &str,
     user_id: &str,
@@ -959,102 +958,80 @@ pub fn choose_fallback_methods(
     eval_policy: UserRuleEvaluationPolicy,
     fallback_policy: &FallbackChannelPolicy,
 ) -> Vec<UserNotificationMethod> {
-    let belongs = |m: &&UserNotificationMethod| -> bool {
-        m.project_id == project_id && m.user_id == user_id
+    let theirs: Vec<&UserNotificationMethod> = methods
+        .iter()
+        .filter(|m| m.project_id == project_id && m.user_id == user_id)
+        .collect();
+    let verified = |channel: NotificationChannel| {
+        let of_channel = theirs.iter().copied().filter(move |m| m.channel == channel);
+        of_channel.filter(|m| m.is_verified)
     };
-    let find_verified = |channel: NotificationChannel| -> Option<UserNotificationMethod> {
-        methods
-            .iter()
-            .find(|m| belongs(m) && m.channel == channel && m.is_verified)
-            .cloned()
-    };
-    let find_phone = |channel: NotificationChannel| -> Option<UserNotificationMethod> {
-        find_verified(channel).or_else(|| {
-            if !eval_policy.allow_unverified_admin_added_phone {
-                return None;
-            }
-            methods
-                .iter()
-                .find(|m| {
-                    belongs(m)
+    let is_working =
+        |platform: WorkspacePlatform| !fallback_policy.not_working_workspaces.contains(&platform);
+    let free = [
+        (
+            NotificationChannel::Push,
+            !fallback_policy.push_notifications_turned_off,
+        ),
+        (NotificationChannel::Email, true),
+        (
+            NotificationChannel::Slack,
+            is_working(WorkspacePlatform::Slack),
+        ),
+        (
+            NotificationChannel::MicrosoftTeams,
+            is_working(WorkspacePlatform::MicrosoftTeams),
+        ),
+        (
+            NotificationChannel::Mattermost,
+            is_working(WorkspacePlatform::Mattermost),
+        ),
+    ];
+    let mut chosen: Vec<&UserNotificationMethod> = free
+        .into_iter()
+        .filter(|(_, is_on)| *is_on)
+        .flat_map(|(channel, _)| verified(channel))
+        .collect();
+    chosen.extend(theirs.iter().copied().filter(|m| {
+        m.channel == NotificationChannel::CustomChannel
+            && is_method_eligible_for_delivery(m, eval_policy)
+    }));
+
+    if chosen.is_empty() {
+        let phone = |channel: NotificationChannel| {
+            verified(channel).next_back().or_else(|| {
+                theirs.iter().copied().rfind(|m| {
+                    eval_policy.allow_unverified_admin_added_phone
                         && m.channel == channel
                         && is_method_eligible_for_delivery(m, eval_policy)
                 })
-                .cloned()
-        })
-    };
-
-    let mut chosen: Vec<UserNotificationMethod> = Vec::new();
-
-    if !fallback_policy.push_notifications_turned_off {
-        if let Some(m) = find_verified(NotificationChannel::Push) {
-            chosen.push(m);
-        }
+            })
+        };
+        let one = [
+            (
+                fallback_policy.enable_sms_notifications,
+                phone(NotificationChannel::Sms),
+            ),
+            (
+                fallback_policy.enable_call_notifications,
+                phone(NotificationChannel::Call),
+            ),
+            (
+                fallback_policy.enable_whatsapp_notifications,
+                verified(NotificationChannel::WhatsApp).next_back(),
+            ),
+            (
+                fallback_policy.enable_telegram_notifications,
+                verified(NotificationChannel::Telegram).next_back(),
+            ),
+            (true, verified(NotificationChannel::Webhook).next_back()),
+        ];
+        let first = one
+            .into_iter()
+            .find_map(|(is_on, method)| method.filter(|_| is_on));
+        chosen.extend(first);
     }
-    if let Some(m) = find_verified(NotificationChannel::Email) {
-        chosen.push(m);
-    }
-    if !fallback_policy
-        .not_working_workspaces
-        .contains(&WorkspacePlatform::Slack)
-    {
-        if let Some(m) = find_verified(NotificationChannel::Slack) {
-            chosen.push(m);
-        }
-    }
-    if !fallback_policy
-        .not_working_workspaces
-        .contains(&WorkspacePlatform::MicrosoftTeams)
-    {
-        if let Some(m) = find_verified(NotificationChannel::MicrosoftTeams) {
-            chosen.push(m);
-        }
-    }
-    if !fallback_policy
-        .not_working_workspaces
-        .contains(&WorkspacePlatform::Mattermost)
-    {
-        if let Some(m) = find_verified(NotificationChannel::Mattermost) {
-            chosen.push(m);
-        }
-    }
-    for m in methods.iter().filter(|m| {
-        belongs(m)
-            && m.channel == NotificationChannel::CustomChannel
-            && is_method_eligible_for_delivery(m, eval_policy)
-    }) {
-        chosen.push(m.clone());
-    }
-
-    if !chosen.is_empty() {
-        return chosen;
-    }
-
-    if fallback_policy.enable_sms_notifications {
-        if let Some(m) = find_phone(NotificationChannel::Sms) {
-            return vec![m];
-        }
-    }
-    if fallback_policy.enable_call_notifications {
-        if let Some(m) = find_phone(NotificationChannel::Call) {
-            return vec![m];
-        }
-    }
-    if fallback_policy.enable_whatsapp_notifications {
-        if let Some(m) = find_verified(NotificationChannel::WhatsApp) {
-            return vec![m];
-        }
-    }
-    if fallback_policy.enable_telegram_notifications {
-        if let Some(m) = find_verified(NotificationChannel::Telegram) {
-            return vec![m];
-        }
-    }
-    if let Some(m) = find_verified(NotificationChannel::Webhook) {
-        return vec![m];
-    }
-
-    Vec::new()
+    chosen.into_iter().cloned().collect()
 }
 
 /// Engine evaluating `UserNotificationRule` rows, opt-outs, ownership guards,
@@ -1190,8 +1167,8 @@ impl UserNotificationRuleEngine {
         planned
     }
 
-    /// The fallback for a person with no rule for the page (`chooseFallbackChannels`):
-    /// pages every eligible free channel, or else one permitted paid channel
+    /// The fallback for a person with no rule for the page ([`choose_fallback_methods`]):
+    /// pages every eligible free method, or else one on a permitted paid channel
     /// (`SMS -> Call -> WhatsApp -> Telegram`), or else one webhook (never account email),
     /// claimed once per log under [`FALLBACK_CLAIM_KEY`].
     fn plan_zero_rule_fallback(
