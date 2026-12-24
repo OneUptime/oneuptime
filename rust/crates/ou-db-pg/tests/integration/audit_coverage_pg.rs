@@ -754,7 +754,7 @@ async fn live_pg_uniqueness_constraints_taken_by_redaction_and_row_write_sql_dif
         )
         .await;
     assert!(
-        matches!(dup_together, Err(DbError::BadData(ref m)) if m.contains("already exists")),
+        matches!(&dup_together, Err(DbError::ValueTaken { message, .. }) if message == "This API key already has this role."),
         "{dup_together:?}"
     );
 
