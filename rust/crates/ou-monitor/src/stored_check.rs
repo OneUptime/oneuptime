@@ -8,9 +8,12 @@
 
 mod json_budget;
 mod of_series;
+mod summary;
+
+pub(crate) use summary::fit_summary;
 
 use crate::criteria::SILENT_SERIES;
-use crate::evidence_redaction::to_stored_check;
+use crate::evidence_redaction::{to_stored_check, without_screenshots};
 use json_budget::{fit, size_within, Texts};
 use of_series::check_of_series;
 use serde_json::{json, Map, Value};
@@ -64,6 +67,10 @@ impl CheckToKeep<'_> {
     pub(crate) fn copy_for(&self, series: Option<&str>, first: &HashSet<&str>) -> Value {
         let own = series.and_then(|series| check_of_series(self.check, series));
         let mut check = own.map_or_else(|| with_fewer_series(self.check, first), Cow::Owned);
+        // No copy has them, so a check is not too long because of them.
+        if let Some(without) = without_screenshots(&check) {
+            check = Cow::Owned(without);
+        }
         let mut is_cut = false;
         if size_within(&check, MOST_READ).is_none() {
             let part = fit(check.into_owned(), MOST_READ, Texts::Whole, &mut is_cut);
@@ -332,6 +339,34 @@ mod tests {
             assert_eq!(fingerprints(&own[name]), [last.as_str()]);
             assert_eq!(own["evidenceScope"]["seriesInEvaluation"], 5000);
             assert_eq!(own.get("isEvidenceTruncated"), None);
+        }
+    }
+
+    #[test]
+    fn a_copy_says_of_each_run_that_had_screenshots_that_they_were_left_out() {
+        for size in [10, 2 * MOST_READ] {
+            let check = json!({
+                "isOnline": true,
+                "syntheticMonitorResponse": [
+                    { "scriptError": "No button", "screenshots": { "page": "a".repeat(size) } },
+                    { "logMessages": ["ok"], "screenshots": {} },
+                ],
+            });
+            let copy = CheckToKeep {
+                monitor_type: "Synthetic Monitor",
+                ..keep(&check)
+            };
+            assert_eq!(
+                copy.copy_for(None, &HashSet::new()),
+                json!({
+                    "isOnline": true,
+                    "syntheticMonitorResponse": [
+                        { "scriptError": "No button", "areScreenshotsOmitted": true },
+                        { "logMessages": ["ok"], "screenshots": {} },
+                    ],
+                }),
+                "{size}"
+            );
         }
     }
 
