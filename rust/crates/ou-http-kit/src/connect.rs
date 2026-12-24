@@ -54,6 +54,10 @@ pub async fn connect_in_turn(
 /// `builder`, whose client goes on to a server's next address when one does not answer. A
 /// resolver set on it later answers through [`resolved`], and a shorter time for connecting is
 /// set with [`connecting_within`].
+#[expect(
+    clippy::disallowed_methods,
+    reason = "each address is to have a part of it"
+)]
 pub(crate) fn going_through_addresses(builder: ClientBuilder) -> ClientBuilder {
     builder
         .connect_timeout(HTTP_CONNECT_TIME)
