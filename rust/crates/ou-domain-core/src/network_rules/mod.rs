@@ -28,9 +28,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Days of a status timeline every row of which a delete keeps (`KEPT_STATUS_HISTORY_DAYS`).
-pub const KEPT_STATUS_HISTORY_DAYS: i64 = 90;
-
 /// `NETWORK_SITE_STATUS_EVENT_KEPT_MESSAGE`: said like a monitor's refusals.
 pub const NETWORK_SITE_STATUS_EVENT_KEPT_MESSAGE: &str = "A site's current status, and every status event that covers part of its last 90 days, can't be deleted: the site's uptime is worked out from them. Status events that ended more than 90 days ago can be deleted.";
 
@@ -532,56 +529,6 @@ fn one_row_id_named_by(query: &Map<String, Value>) -> Option<Uuid> {
     }
 }
 
-/// The rows of `$1` that stay (`StateTimelineRowsKept.sqlForRowKept`), with `$2` the oldest
-/// moment of the history kept in full: each reads only the first live row of its site after it.
-const KEPT_SITE_STATUS_ROWS: &str = r#"SELECT "keptRow"."_id" FROM "NetworkSiteStatusTimeline" AS "keptRow"
-WHERE "keptRow"."_id" = ANY($1::uuid[])
-  AND "keptRow"."deletedAt" IS NULL
-  AND NOT (CASE WHEN "keptRow"."endsAt" IS NOT NULL
-    THEN ("keptRow"."endsAt" <= $2 AND EXISTS (SELECT 1 FROM "NetworkSiteStatusTimeline" AS "laterRow"
-      WHERE "laterRow"."siteId" = "keptRow"."siteId"
-        AND "laterRow"."deletedAt" IS NULL
-        AND "laterRow"."startsAt" >= "keptRow"."startsAt"
-        AND ("laterRow"."startsAt", COALESCE("laterRow"."endsAt", CAST('infinity' AS timestamptz)), "laterRow"."_id")
-          > ("keptRow"."startsAt", COALESCE("keptRow"."endsAt", CAST('infinity' AS timestamptz)), "keptRow"."_id")))
-    ELSE EXISTS (SELECT 1 FROM "NetworkSiteStatusTimeline" AS "laterRow"
-      WHERE "laterRow"."siteId" = "keptRow"."siteId"
-        AND "laterRow"."deletedAt" IS NULL
-        AND "laterRow"."startsAt" >= "keptRow"."startsAt"
-        AND ("laterRow"."startsAt", COALESCE("laterRow"."endsAt", CAST('infinity' AS timestamptz)), "laterRow"."_id")
-          > ("keptRow"."startsAt", COALESCE("keptRow"."endsAt", CAST('infinity' AS timestamptz)), "keptRow"."_id")
-        AND "laterRow"."startsAt" <= $2)
-  END)"#;
-
-/// Which of `ids` a delete leaves (`StateTimelineRowsKept.forTable("NetworkSiteStatusTimeline")`):
-/// each site's current row, and every row that covers part of the last 90 days. A row comes
-/// after another of its site when it starts later, or starts at the same moment and ends later
-/// (an open row last), or, alike in both, has the greater id; a row is over when a later row
-/// exists and it ended by the oldest moment kept, or, open, the row after it started by then.
-/// A row with no start is kept: nothing can be said of what it covers.
-async fn kept_site_status_rows(
-    ctx: HookContext<'_>,
-    ids: &[Uuid],
-) -> Result<HashSet<Uuid>, DbError> {
-    if ids.is_empty() {
-        return Ok(HashSet::new());
-    }
-    let pool = ctx.service.primary_pool().ok_or_else(|| {
-        DbError::Database(
-            "A site's status history is read from PostgreSQL, which this server has none of."
-                .to_string(),
-        )
-    })?;
-    let kept_from = Utc::now() - ChronoDuration::days(KEPT_STATUS_HISTORY_DAYS);
-    let kept: Vec<Uuid> = sqlx::query_scalar(KEPT_SITE_STATUS_ROWS)
-        .bind(ids)
-        .bind(kept_from)
-        .fetch_all(pool)
-        .await
-        .map_err(|error| DbError::Database(error.to_string()))?;
-    Ok(kept.into_iter().collect())
-}
-
 /// The hooks of `NetworkSiteStatusTimeline`, a network site's status history: one row per
 /// change of its rolled-up status, from which its uptime and its Status Timeline page are worked
 /// out. A delete only ever trims the old end: a delete by query leaves each site's current
@@ -597,47 +544,28 @@ impl ModelHooks for NetworkSiteStatusTimelineHooks {
         ctx: HookContext<'_>,
         mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
-        if one_row_id_named_by(&delete_by.query).is_some() {
-            let found = ctx
-                .service
-                .find_one_row_and_hold_delete_to_it(ctx.table, &mut delete_by, &select)
-                .await?;
-            let id = found
-                .row
-                .as_ref()
-                .and_then(|row| row.get("_id"))
-                .and_then(relation_id::read)
-                .and_then(|id| Uuid::parse_str(&id).ok());
-            if let Some(id) = id {
-                if kept_site_status_rows(ctx, &[id]).await?.contains(&id) {
-                    return Err(DbError::BadData(
-                        NETWORK_SITE_STATUS_EVENT_KEPT_MESSAGE.to_string(),
-                    ));
-                }
-            }
+        // A delete by query: the service has narrowed it to the events that are over.
+        if one_row_id_named_by(&delete_by.query).is_none() {
             return Ok(OnDelete::new(delete_by));
         }
-        // A delete by query: only the events that are over.
-        let rows = ctx
+        let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+        let found = ctx
             .service
-            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .find_one_row_and_hold_delete_to_it(ctx.table, &mut delete_by, &select)
             .await?;
-        let ids: Vec<Uuid> = rows
-            .iter()
-            .filter_map(|row| row.get("_id").and_then(relation_id::read))
-            .filter_map(|id| Uuid::parse_str(&id).ok())
-            .collect();
-        let kept = kept_site_status_rows(ctx, &ids).await?;
-        let deletable: Vec<Value> = ids
-            .iter()
-            .filter(|id| !kept.contains(id))
-            .map(|id| Value::String(id.to_string()))
-            .collect();
-        delete_by.query.insert(
-            "_id".to_string(),
-            json!({ "_type": "Includes", "value": deletable }),
-        );
+        let id = found
+            .row
+            .as_ref()
+            .and_then(|row| row.get("_id"))
+            .and_then(relation_id::read)
+            .and_then(|id| Uuid::parse_str(&id).ok());
+        if let Some(id) = id {
+            if ctx.service.is_row_kept_on_delete(ctx.table, id).await? {
+                return Err(DbError::BadData(
+                    NETWORK_SITE_STATUS_EVENT_KEPT_MESSAGE.to_string(),
+                ));
+            }
+        }
         Ok(OnDelete::new(delete_by))
     }
 }
