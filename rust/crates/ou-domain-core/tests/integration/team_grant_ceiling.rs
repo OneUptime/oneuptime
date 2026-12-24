@@ -786,6 +786,148 @@ async fn a_permission_goes_into_a_role_only_from_who_could_give_it_to_a_team(
     Ok(())
 }
 
+/// A permission limited to labels is given on no wider by changing its labels by their entries
+/// (`addToList`, `removeFromList`) than by sending them whole (#17647): a team's permission, an API
+/// key's and a custom role's. The editor holds Monitor Viewer for the records of two labels.
+async fn a_permissions_labels_changed_by_their_entries_are_weighed_like_the_whole_list(
+    world: &World,
+) -> TestResult {
+    let (l1, l2) = (&world.l1, &world.l2);
+    let unheld = insert_label(&world.pool, &world.project).await?;
+    let target = team(world, "Responders", true, &[]).await?;
+    let watchers = role(world, "Watchers", &[]).await?;
+    let key = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "ApiKey" ("_id", "version", "projectId", "name", "description", "slug", "expiresAt", "apiKey")
+        VALUES ($1::uuid, 1, $2::uuid, 'Exports', '', $1, now() + interval '1 day', gen_random_uuid())"#,
+    )
+    .bind(&key)
+    .bind(&world.project)
+    .execute(&world.pool)
+    .await?;
+    let owner = person(world, &[allow("ProjectOwner")]).await?;
+    let editor = person(
+        world,
+        &[
+            allow("ProjectMember"),
+            allow("EditProjectTeamPermissions"),
+            allow("ReadProjectApiKey"),
+            allow("EditProjectApiKeyPermissions"),
+            on_labels("MonitorViewer", &[l1, l2]),
+        ],
+    )
+    .await?;
+    let beyond_team = grant_refused("Monitor Viewer");
+    let beyond_key = "You cannot grant an API key permission beyond your own authority";
+    let no_label = "Pick at least one label for the scope Labels, or pick All.";
+    for (path, holder, column, no_label_left, unheld_label) in [
+        (
+            "team-permission",
+            json!({ "teamId": target }),
+            "TeamPermissionLabel.teamPermissionId",
+            (StatusCode::UNPROCESSABLE_ENTITY, beyond_team.as_str()),
+            beyond_team.as_str(),
+        ),
+        (
+            "api-key-permission",
+            json!({ "apiKeyId": key }),
+            "ApiKeyPermissionLabel.apiKeyPermissionId",
+            (StatusCode::UNPROCESSABLE_ENTITY, beyond_key),
+            beyond_key,
+        ),
+        (
+            "custom-role-permission",
+            json!({ "customRoleId": watchers }),
+            "CustomRolePermissionLabel.customRolePermissionId",
+            (StatusCode::BAD_REQUEST, no_label),
+            beyond_team.as_str(),
+        ),
+    ] {
+        let mut permission = holder;
+        permission["permission"] = json!("MonitorViewer");
+        permission["labels"] = labels(&[l1]);
+        if path != "api-key-permission" {
+            permission["scope"] = json!("Labels");
+        }
+        let given = create(world, &editor, path, permission).await?;
+        assert_eq!(given.status, StatusCode::OK, "{path}: {}", given.body);
+        let id = given.body["_id"]
+            .as_str()
+            .or_else(|| given.body["data"]["_id"].as_str())
+            .unwrap_or_default();
+        let changed = |token: &str, body: Value| {
+            let (name, value) = signed_in(token);
+            let uri = format!("/api/{path}/{id}");
+            async move { ask(world, Method::PUT, &uri, (name, &value), body).await }
+        };
+        let held = || labels_held(world, column, id);
+
+        // Without a label it reaches every monitor of the project; with one the editor does not
+        // hold, its monitors too.
+        for (body, (status, message)) in [
+            (json!({ "data": { "labels": [] } }), no_label_left),
+            (
+                json!({ "removeFromList": { "labels": [l1] } }),
+                no_label_left,
+            ),
+            (
+                json!({ "data": { "labels": [l1, unheld] } }),
+                (StatusCode::UNPROCESSABLE_ENTITY, unheld_label),
+            ),
+            (
+                json!({ "addToList": { "labels": [unheld] } }),
+                (StatusCode::UNPROCESSABLE_ENTITY, unheld_label),
+            ),
+        ] {
+            let refused = changed(&editor, body.clone()).await?;
+            assert_eq!(
+                (refused.status, refused.message()),
+                (status, message),
+                "{path} {body}: {}",
+                refused.body
+            );
+            assert_eq!(held().await?, sorted(&[l1]), "{path} {body}");
+        }
+
+        // The labels they hold they add and take off.
+        let added = changed(&editor, json!({ "addToList": { "labels": [l2] } })).await?;
+        assert_eq!(added.status, StatusCode::OK, "{path}: {}", added.body);
+        assert_eq!(held().await?, sorted(&[l1, l2]), "{path}");
+        let taken_off = changed(&editor, json!({ "removeFromList": { "labels": [l1] } })).await?;
+        assert_eq!(
+            taken_off.status,
+            StatusCode::OK,
+            "{path}: {}",
+            taken_off.body
+        );
+        assert_eq!(held().await?, sorted(&[l2]), "{path}");
+
+        // A Project Owner adds any label.
+        let by_owner = changed(&owner, json!({ "addToList": { "labels": [unheld] } })).await?;
+        assert_eq!(by_owner.status, StatusCode::OK, "{path}: {}", by_owner.body);
+        assert_eq!(held().await?, sorted(&[l2, &unheld]), "{path}");
+    }
+    Ok(())
+}
+
+fn sorted(ids: &[&String]) -> Vec<String> {
+    let mut ids: Vec<String> = ids.iter().map(|id| (*id).clone()).collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// The labels the permission row `id` holds: `<join table>.<its column for the row>`.
+async fn labels_held(world: &World, column: &str, id: &str) -> TestResult<Vec<String>> {
+    let (table, row) = column.split_once('.').ok_or("no join table")?;
+    let sql = format!(r#"SELECT "labelId"::text FROM "{table}" WHERE "{row}" = $1::uuid"#);
+    let mut ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_all(&world.pool)
+        .await?;
+    ids.sort_unstable();
+    Ok(ids)
+}
+
 const ONLY_THE_INVITEE_ACCEPTS: &str =
     "Only the person invited can accept an invitation to a team.";
 const LEFT_THROUGH_ITS_DELETE: &str =
@@ -905,6 +1047,10 @@ async fn a_team_and_its_members_are_handed_only_what_the_giver_holds_as_the_dash
     .await?;
     a_permission_goes_into_a_role_only_from_who_could_give_it_to_a_team(&scene(&shared).await?)
         .await?;
+    a_permissions_labels_changed_by_their_entries_are_weighed_like_the_whole_list(
+        &scene(&shared).await?,
+    )
+    .await?;
     an_invitation_is_accepted_only_by_the_person_invited(&scene(&shared).await?).await?;
     a_membership_is_left_only_through_its_delete(&scene(&shared).await?).await
 }
