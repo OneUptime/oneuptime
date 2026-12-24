@@ -101,8 +101,6 @@ const OTLP_LOG_SPAN_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
 const OTLP_MAX_BATCH_SIZE: usize = 256;
 /// Default code-fix poll interval in ms (Node's `SLEEP_WHEN_NO_TASKS_MS = 60_000`).
 pub const DEFAULT_CODE_FIX_POLL_INTERVAL_MS: u64 = 60_000;
-/// Retry attempts for final code-fix status reports (Node's `FINAL_STATUS_REPORT_RETRIES`).
-pub const CODE_FIX_FINAL_STATUS_RETRIES: usize = 3;
 /// Default runner heartbeat interval in ms (`ONEUPTIME_RUNNER_HEARTBEAT_INTERVAL_MS`).
 pub const DEFAULT_HEARTBEAT_INTERVAL_MS: u64 = 60_000;
 /// Default per-job lease renewal heartbeat interval in ms (`ONEUPTIME_RUNNER_JOB_HEARTBEAT_INTERVAL_MS`).

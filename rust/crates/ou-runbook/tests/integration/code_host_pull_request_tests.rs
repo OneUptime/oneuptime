@@ -17,6 +17,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -332,7 +333,7 @@ async fn a_record_oneuptime_did_not_take_is_kept_for_the_completed_report_and_th
         json!({ "id": 9001, "iid": 7, "web_url": "https://gitlab.example.com/team/app/-/merge_requests/7" }),
     );
     let gitlab_url = serve(&gitlab).await?;
-    let oneuptime = Recorder::answering(500, json!({ "message": "database unavailable" }));
+    let oneuptime = Recorder::answering(400, json!({ "message": "Pull request not recorded" }));
     let oneuptime_url = serve(&oneuptime).await?;
     let client = CodeFixBackendClient::new(&oneuptime_url, "runner-1", "runner-key")?;
     let redactor = Arc::new(SecretRedactor::new());
@@ -366,6 +367,48 @@ async fn a_record_oneuptime_did_not_take_is_kept_for_the_completed_report_and_th
         1,
         "asked once; the Completed report carries it"
     );
+    Ok(())
+}
+
+/// OneUptime restarts for ten seconds just when the Runner has opened a merge request: it is
+/// recorded once OneUptime is back, and opened once.
+#[tokio::test]
+async fn a_merge_request_is_recorded_when_oneuptime_is_back() -> TestResult {
+    let gitlab = Recorder::answering(
+        201,
+        json!({ "id": 9001, "iid": 7, "web_url": "https://gitlab.example.com/team/app/-/merge_requests/7" }),
+    );
+    let gitlab_url = serve(&gitlab).await?;
+    let oneuptime = Recorder::answering(502, Value::Null);
+    let oneuptime_url = serve(&oneuptime).await?;
+    let answer = Arc::clone(&oneuptime.answer);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        *answer.lock() = (200, json!({ "success": true }));
+    });
+    let client = CodeFixBackendClient::new(&oneuptime_url, "runner-1", "runner-key")?;
+    let redactor = Arc::new(SecretRedactor::new());
+    let (log, _lines) = CodeFixTaskLog::to_channel("Fix Exception", Arc::clone(&redactor));
+    let verification = passed();
+
+    let opened = open_and_record_on_code_host(
+        &client,
+        &log,
+        &redactor,
+        &token(CodeRepositoryType::GitLab, &gitlab_url, "/api/v4"),
+        transport(),
+        ask(&verification),
+    )
+    .await?;
+
+    assert!(opened.unrecorded.is_none(), "{:?}", opened.unrecorded);
+    let records = oneuptime.requests_to("/api/ai-agent-data/record-pull-request");
+    assert!(records.len() > 1, "{records:?}");
+    assert!(records
+        .iter()
+        .all(|(_, record)| record["pullRequestNumber"] == json!(7)));
+    let merge_requests = gitlab.requests_to("/api/v4/projects/42/merge_requests");
+    assert_eq!(merge_requests.len(), 1);
     Ok(())
 }
 
