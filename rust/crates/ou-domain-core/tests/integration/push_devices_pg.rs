@@ -6,8 +6,11 @@ use super::local_service::LocalService;
 use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email_templates::EmailEnvelope;
-use ou_notifications::messaging_push::ExpoPushClient;
+use ou_notifications::messaging_push::{
+    ExpoPlatform, ExpoPushClient, ExpoPushTarget, PushDeliveryLevel,
+};
 use ou_notifications::push_support::deactivate_gone_push_device;
 use ou_testkit::or_skip;
 use ou_workers::user_notifications::{
@@ -16,6 +19,7 @@ use ou_workers::user_notifications::{
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// Registers a device for `person` in the scene's project, with what `said` adds to it.
@@ -310,22 +314,10 @@ async fn a_test_notification_goes_out_as_a_page_would() -> TestResult {
     assert_eq!(message["sound"]["name"], "oneuptime_siren.wav");
     let volume = message["sound"]["volume"].as_f64().unwrap_or_default();
     assert!((volume - 0.4).abs() < 0.001, "{message}");
-    let logged: (String, Option<String>, String) = sqlx::query_as(
-        r#"SELECT "title", "deviceName", "status" FROM "PushNotificationLog"
-           WHERE "projectId" = $1 AND "userId" = $2 ORDER BY "createdAt" DESC LIMIT 1"#,
-    )
-    .bind(scene.project)
-    .bind(olive.id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(
-        logged,
-        (
-            "Test Critical Alert from OneUptime".to_string(),
-            Some("Olive's iPhone".to_string()),
-            "Success".to_string()
-        )
-    );
+    let [title, device, status, _] = last_logged(&pool, scene.project, &olive).await?;
+    assert_eq!(title, "Test Critical Alert from OneUptime");
+    assert_eq!(device, "Olive's iPhone");
+    assert_eq!(status, "Success");
 
     // The phone's token is gone: the test says it did not go out, and the next one how the
     // phone comes back.
@@ -339,11 +331,15 @@ async fn a_test_notification_goes_out_as_a_page_would() -> TestResult {
     );
     let (status, reply) = scene.ask(&olive, Method::POST, &uri, None).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let said = reply["message"].as_str().unwrap_or_default().to_string();
-    assert!(
-        said.starts_with("Failed to send test notification: "),
-        "{said}"
-    );
+    let said = reply["message"].as_str().unwrap_or_default();
+    let reason = said
+        .strip_prefix("Failed to send test notification: ")
+        .ok_or_else(|| said.to_string())?;
+    // A test that did not go out is in the project's log too, with the same reason.
+    let [title, device, status, logged] = last_logged(&pool, scene.project, &olive).await?;
+    assert_eq!(title, "Test Critical Alert from OneUptime");
+    assert_eq!(device, "Olive's iPhone");
+    assert_eq!((status.as_str(), logged.as_str()), ("Error", reason));
     assert!(!is_verified(&pool, phone).await?);
     relay.take_asked();
     let (status, reply) = scene.ask(&olive, Method::POST, &uri, None).await?;
@@ -353,6 +349,104 @@ async fn a_test_notification_goes_out_as_a_page_would() -> TestResult {
         "This device no longer receives push notifications. Open the mobile app on it to register it again."
     );
     assert!(relay.take_asked().is_empty());
+    Ok(())
+}
+
+/// The last line of the project's push log about `person`: its title, the device, the status and
+/// the reason.
+async fn last_logged(pool: &PgPool, project: Uuid, person: &Person) -> TestResult<[String; 4]> {
+    let (title, device, status, reason) = sqlx::query_as(
+        r#"SELECT "title", COALESCE("deviceName", ''), "status"::text, COALESCE("statusMessage", '')
+           FROM "PushNotificationLog" WHERE "projectId" = $1 AND "userId" = $2
+           ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(project)
+    .bind(person.id)
+    .fetch_one(pool)
+    .await?;
+    Ok([title, device, status, reason])
+}
+
+/// A push service that says a subscription is gone: what is told and logged of the push says so,
+/// with what the service answered and how the device comes back, and the device is not sent to
+/// again (#17112).
+#[tokio::test]
+async fn a_device_whose_subscription_is_gone_is_said_to_need_registering_again() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let scene = Scene::start_on(pool.clone(), Server::default()).await?;
+    let members = scene.team("ProjectMember").await?;
+    let (olive, _) = scene.person(false, &[members]).await?;
+    let service = LocalService::start().await?;
+    // The push services of this test are on this machine.
+    let dispatcher = ChannelDispatcher::new(
+        pool.clone(),
+        None,
+        &EnvSource::default(),
+        false,
+        "https://oneuptime.example.com",
+    )
+    .with_web_push_allowlist_enforced(false)
+    .with_ssrf_policy(SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    });
+
+    for (device_type, answered, reason) in [
+        (
+            "web",
+            StatusCode::GONE,
+            "The push service no longer accepts this browser's subscription (HTTP 410): it expired or was revoked. The device is marked as not receiving notifications; register the browser again to receive them.",
+        ),
+        (
+            "unifiedpush",
+            StatusCode::NOT_FOUND,
+            "The UnifiedPush distributor no longer accepts this device's endpoint (HTTP 404). The device is marked as not receiving notifications; open the mobile app on it to register it again.",
+        ),
+    ] {
+        let path = format!("/{device_type}");
+        service.answer(&path, answered, json!({}));
+        let token = subscription_at(&service.url(&path));
+        let device: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "UserPush" ("version", "projectId", "userId", "deviceToken",
+                   "deviceType", "deviceName", "isVerified")
+               VALUES (1, $1, $2, $3, $4, $4, true) RETURNING "_id""#,
+        )
+        .bind(scene.project)
+        .bind(olive.id)
+        .bind(&token)
+        .bind(device_type)
+        .fetch_one(&pool)
+        .await?;
+        let target = ExpoPushTarget {
+            to: token,
+            title: "Checkout fails".to_string(),
+            body: "An incident you own was created.".to_string(),
+            url: None,
+            level: PushDeliveryLevel::Standard,
+            sound_name: None,
+            volume: None,
+            platform: ExpoPlatform::Android,
+            category_id: None,
+            data: BTreeMap::new(),
+        };
+        let about = NotificationAbout {
+            project_id: Some(scene.project),
+            user_id: Some(olive.id),
+            ..NotificationAbout::default()
+        };
+        let outcome = dispatcher
+            .send_push(target, Some(device_type), Some(device_type), &about)
+            .await;
+        assert_eq!(outcome.status_message, reason);
+        assert!(!outcome.sent);
+        assert_eq!(service.take_asked().len(), 1);
+        assert_eq!(
+            last_logged(&pool, scene.project, &olive).await?,
+            ["Checkout fails", device_type, "Error", reason]
+        );
+        assert!(!is_verified(&pool, device).await?);
+    }
     Ok(())
 }
 
@@ -548,10 +642,15 @@ async fn a_phone_that_was_signed_out_is_told_nothing_of_any_project() -> TestRes
     Ok(())
 }
 
-/// A subscription of a UnifiedPush app pages can be encrypted for.
+/// A subscription of a UnifiedPush app.
 fn unified_push(id: &str) -> String {
+    subscription_at(&format!("https://push.example.com/up/{id}"))
+}
+
+/// A push subscription at `endpoint`, with keys that pages can be encrypted for.
+fn subscription_at(endpoint: &str) -> String {
     json!({
-        "endpoint": format!("https://push.example.com/up/{id}"),
+        "endpoint": endpoint,
         "keys": {
             "p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
             "auth": "BTBZMqHH6r4Tts7J_aSIgg"

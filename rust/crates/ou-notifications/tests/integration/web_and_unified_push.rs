@@ -429,7 +429,7 @@ async fn a_gone_browser_subscription_is_to_be_removed() -> TestResult {
         .await?;
         assert_eq!(
             outcome,
-            PushEndpointOutcome::UnverifySubscription,
+            PushEndpointOutcome::UnverifySubscription(status),
             "HTTP {status}"
         );
     }
@@ -570,7 +570,7 @@ async fn unified_push_answers_are_read_as_web_pushs() -> TestResult {
             "normal",
         )
         .await?,
-        PushEndpointOutcome::UnverifySubscription
+        PushEndpointOutcome::UnverifySubscription(410)
     );
     let failing = FakeServer::start(vec![Answer::new(500, "distributor down")]).await?;
     assert!(matches!(
