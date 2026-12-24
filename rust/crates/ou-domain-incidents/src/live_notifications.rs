@@ -8,6 +8,7 @@
 mod calendar;
 mod delivery;
 mod loading;
+mod webhook_page;
 
 pub use calendar::{
     normalize_external_calendar_link, parse_calendar_read_error, parse_ics_holidays,
@@ -1448,11 +1449,15 @@ impl LoadedPageRow {
     }
 }
 
+#[derive(Debug, Clone, Default)]
 struct PageContent {
     project_name: String,
     user_language: String,
     call_voice: Option<String>,
     record_number: String,
+    /// The record's number on its own, and with the project's prefix.
+    number: Option<i32>,
+    number_with_prefix: Option<String>,
     record_title: String,
     record_description: String,
     root_cause: String,
