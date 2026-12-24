@@ -2444,6 +2444,48 @@ async fn recurring_scheduled_maintenance_reminders_and_monitor_pause() -> TestRe
     Ok(())
 }
 
+#[test]
+fn a_template_whose_first_event_ends_before_it_starts_still_makes_its_events_pg() -> TestResult {
+    on_a_deep_stack(a_template_whose_first_event_ends_before_it_starts_still_makes_its_events)
+}
+
+/// Nobody can save such a template any more (#17755). One from before goes on: its events are
+/// made, and are over as they start.
+async fn a_template_whose_first_event_ends_before_it_starts_still_makes_its_events() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let p = seed_project(pool).await?;
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceTemplate"
+               ("version", "projectId", "templateName", "title", "slug", "isRecurringEvent",
+                "recurringInterval", "firstEventScheduledAt", "firstEventStartsAt",
+                "firstEventEndsAt", "scheduleNextEventAt")
+           VALUES (1, $1, 'Patch', 'Patch', 'patch', TRUE,
+                   '{"_type":"Recurring","value":{"intervalType":"Week","intervalCount":1}}',
+                   NOW() - INTERVAL '1 minute', NOW() + INTERVAL '3 hours',
+                   NOW() + INTERVAL '2 hours', NOW() - INTERVAL '1 minute')"#,
+    )
+    .bind(p.project_id)
+    .execute(pool)
+    .await?;
+
+    let deps = build_executor_deps(pool, build_service(pool)?);
+    let made = run_domain_job(&deps, "ScheduledMaintenance:ScheduleRecurringEvents").await?;
+    assert_eq!(made, 1);
+    let is_over_as_it_starts: bool = sqlx::query_scalar(
+        r#"SELECT "startsAt" > NOW() AND "endsAt" = "startsAt"
+           FROM "ScheduledMaintenance" WHERE "projectId" = $1"#,
+    )
+    .bind(p.project_id)
+    .fetch_one(pool)
+    .await?;
+    assert!(is_over_as_it_starts);
+    Ok(())
+}
+
 // ============================================================================
 // #14407: Canonical AutoRemediationSuggestion.executionMode & RunnerJob.stepType
 // ============================================================================
