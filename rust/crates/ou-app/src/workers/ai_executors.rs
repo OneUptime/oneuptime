@@ -21,8 +21,7 @@ use ou_db_pg::PgService;
 use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::consumers::ai_investigation::{
-    hand_back_ai_run, is_hand_back_allowed, AI_INVESTIGATION_HANDLER_NAME,
-    RUN_AI_INVESTIGATION_JOB_NAME,
+    hand_back_ai_run, AI_INVESTIGATION_HANDLER_NAME, RUN_AI_INVESTIGATION_JOB_NAME,
 };
 use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::queues::QueueName;
@@ -570,6 +569,26 @@ struct LiveAiInvestigationConsumer {
     shutdown_begun: watch::Receiver<bool>,
 }
 
+impl LiveAiInvestigationConsumer {
+    /// Ends once the server shuts down and has handed the run back, for another server to begin it
+    /// anew. It never ends for a run that is no longer at work then: nobody else takes that one
+    /// up, so its last steps go on beside this (its report is posted, the rules that waited for it
+    /// are asked), for as long as the shutdown waits for the jobs that run. Nor does it for one
+    /// that is not handed back.
+    async fn handed_back_on_shutdown(&self, run_id: Uuid, attempt: i32, run_type: &str) {
+        let mut shutdown_begun = self.shutdown_begun.clone();
+        let _ = shutdown_begun.wait_for(|has_begun| *has_begun).await;
+        match hand_back_ai_run(&self.pool, run_id, attempt, run_type).await {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::error!(%run_id, "AI: could not hand a run back as the server shuts down: {error}");
+            }
+        }
+        std::future::pending().await
+    }
+}
+
 impl std::fmt::Debug for LiveAiInvestigationConsumer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LiveAiInvestigationConsumer")
@@ -767,33 +786,18 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                 return Ok(());
             }
 
-            if is_hand_back_allowed(&run_type) {
-                let mut shutdown_rx = self.shutdown_begun.clone();
-                let wait_shutdown = async move {
-                    let _ = shutdown_rx.wait_for(|shutting_down| *shutting_down).await;
-                };
-                let interrupted_by_shutdown = tokio::select! {
-                    res = execute_queued_ai_run(
-                        &self.services,
-                        Some(rid),
-                        security_case_id,
-                        project_id_hint,
-                    ) => {
-                        if let Err(err) = res {
-                            tracing::warn!(%rid, error = %err, "AIInvestigation execution failed");
-                        }
-                        false
+            tokio::select! {
+                ended = execute_queued_ai_run(
+                    &self.services,
+                    Some(rid),
+                    security_case_id,
+                    project_id_hint,
+                ) => {
+                    if let Err(err) = ended {
+                        tracing::warn!(%rid, error = %err, "AIInvestigation execution failed");
                     }
-                    () = wait_shutdown => true,
-                };
-                if interrupted_by_shutdown {
-                    let _ = hand_back_ai_run(&self.pool, rid, attempt, &run_type).await?;
                 }
-            } else if let Err(err) =
-                execute_queued_ai_run(&self.services, Some(rid), security_case_id, project_id_hint)
-                    .await
-            {
-                tracing::warn!(%rid, error = %err, "AIInvestigation execution failed");
+                () = self.handed_back_on_shutdown(rid, attempt, &run_type) => {}
             }
             return Ok(());
         }
