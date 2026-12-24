@@ -14,6 +14,7 @@
 //! Restores ([`crate::restore_runner`]) and restore drills ([`crate::restore_drill`]) run on the
 //! same datastores and tools.
 
+use crate::backup_catalog::write_finished_backup;
 use crate::backup_clickhouse::{ClickhouseBackupStatus, ClickhouseBackups};
 use crate::backup_clickhouse::{CLICKHOUSE_BACKUP_POLL_INTERVAL, CLICKHOUSE_DDL_REQUEST_TIMEOUT};
 use crate::backup_destination::{
@@ -27,7 +28,7 @@ use crate::backup_postgres::{PostgresContents, PostgresDatabases, PostgresServer
 use crate::backup_recorder::{
     RunIdentity, RunRecorder, RunStop, StepKey, StepProgress, BACKUP_STEPS, PROGRESS_WRITE_INTERVAL,
 };
-use crate::backup_store::BackupFailure;
+use crate::backup_store::{BackupFailure, UNKNOWN_OUTCOME_STATE_KEY};
 use crate::pg_governance::PgGovernanceStore;
 use crate::postgres_tools::{
     dump_to_file, find_postgres_tool_sets, pick_postgres_tool_set, verify_dump,
@@ -80,6 +81,26 @@ impl fmt::Debug for BackupRunner<'_> {
 /// An error's words as one sentence, whatever it ends with.
 pub(crate) fn sentence(words: impl fmt::Display) -> String {
     format!("{}.", words.to_string().trim().trim_end_matches('.'))
+}
+
+/// What a run whose worker stopped says when what it set up could not be cleaned up.
+pub(crate) fn clean_up_failed(err: String) -> String {
+    format!(
+        "OneUptime stopped while this ran, and cleaning up after it failed: {}",
+        sentence(err)
+    )
+}
+
+/// What became of a backup whose worker stopped.
+#[derive(Debug)]
+pub(crate) enum InterruptedBackup {
+    /// It was finished: its row says so.
+    Finished,
+    /// It was not. What was done with what it had written, for its row.
+    Stopped(String),
+    /// The destination does not say which: nothing was deleted, and it is asked again. Why, for
+    /// its row.
+    Unknown(String),
 }
 
 /// The columns of a run's row from a JSON object.
@@ -587,38 +608,62 @@ impl<'a> BackupRunner<'a> {
         ))
     }
 
-    /// Deletes what a backup a restart cut short had written, if the settings still name the
-    /// destination it wrote to (`cleanUpInterruptedBackup`). Says what it did, for its row.
-    pub(crate) async fn delete_interrupted_backup(
+    /// Settles what became of the backup `run`, whose row says it is running and whose worker
+    /// stopped (`cleanUpInterruptedBackup`). A backup's manifest is written last: with one at the
+    /// destination it was finished, and its row says so from now on. That is also how a restore
+    /// brings back the row of the very backup it restored, which was running when its data was
+    /// read. Without one, what it had written is deleted, if the settings still name the
+    /// destination it wrote to. Nothing is deleted while the destination does not say which.
+    pub(crate) async fn settle_interrupted_backup(
         &self,
+        run: Uuid,
         name: Option<&str>,
         fingerprint: Option<&str>,
         destination_type: Option<&str>,
-    ) -> Result<String, String> {
-        let stopped =
-            "OneUptime stopped while this backup ran (it may have been restarted).".to_string();
+    ) -> Result<InterruptedBackup, sqlx::Error> {
+        let stopped = "OneUptime stopped while this backup ran (it may have been restarted).";
+        let unknown = |why: String| {
+            let why = sentence(why);
+            InterruptedBackup::Unknown(format!("{stopped} Whether it was finished could not be read from the destination: {why} Nothing was deleted, and OneUptime asks again every minute."))
+        };
         let destination = match self.destination("backup").await {
             Ok(destination) => Some(destination),
             Err(RunStop::CouldNotRun(_)) => None,
-            Err(err) => return Err(err.to_string()),
+            Err(err) => return Ok(unknown(err.to_string())),
         };
         let wrote_there = destination
             .filter(|destination| destination.holds(fingerprint, destination_type))
             .zip(name);
         let Some((destination, name)) = wrote_there else {
-            return Ok(stopped);
+            return Ok(InterruptedBackup::Stopped(stopped.to_string()));
         };
-        destination
-            .storage
-            .delete_prefix(&destination.folder_key(name))
-            .await?;
-        Ok(format!("{stopped} What it had written was deleted."))
+        let what = match destination.find_manifest(name).await {
+            Ok(Some(Ok(manifest))) => {
+                let pool = self.store.pool();
+                write_finished_backup(pool, Some(run), &manifest, &destination).await?;
+                return Ok(InterruptedBackup::Finished);
+            }
+            Ok(Some(Err(why))) => format!(
+                "Its manifest is at the destination, so nothing was deleted, but this release cannot read it: {}",
+                sentence(why)
+            ),
+            Ok(None) => {
+                let folder = destination.folder_key(name);
+                if let Err(err) = destination.storage.delete_prefix(&folder).await {
+                    return Ok(InterruptedBackup::Stopped(clean_up_failed(err)));
+                }
+                "What it had written was deleted.".to_string()
+            }
+            Err(err) => return Ok(unknown(err)),
+        };
+        Ok(InterruptedBackup::Stopped(format!("{stopped} {what}")))
     }
 
     /// Deletes the backups older than the retention (`applyRetention`): never the newest that
-    /// succeeded, nor the newest taken before an upgrade, never one being made or restored;
-    /// files first, then the row. A backup at a previous destination has no files OneUptime can
-    /// reach any more: only its row goes. Says how many went.
+    /// succeeded, nor the newest taken before an upgrade, never one being made or restored, nor
+    /// one whose worker stopped while it is not known whether it was finished; files first, then
+    /// the row. A backup at a previous destination has no files OneUptime can reach any more:
+    /// only its row goes. Says how many went.
     async fn apply_retention(
         &self,
         destination: &BackupDestination,
@@ -638,8 +683,10 @@ impl<'a> BackupRunner<'a> {
                                 AND reader.status IN ('queued', 'running')
                                 AND reader."restoredBackupRunId" = backup._id) AS "isRead"
                FROM "BackupRun" backup
-               WHERE kind = 'backup' AND "deletedAt" IS NULL"#,
+               WHERE kind = 'backup' AND "deletedAt" IS NULL
+                 AND ("runnerState" -> $1) IS DISTINCT FROM 'true'"#,
         )
+        .bind(UNKNOWN_OUTCOME_STATE_KEY)
         .fetch_all(self.store.pool())
         .await
         .map_err(said)?;
