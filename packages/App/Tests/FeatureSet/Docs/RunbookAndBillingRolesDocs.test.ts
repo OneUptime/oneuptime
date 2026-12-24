@@ -203,6 +203,9 @@ describe.each(LANGUAGES)("the %s docs", (lang: string) => {
     });
 
     expect([lang, paragraphs.length]).toEqual([lang, 1]);
+    // Scoped to Owned, a role and a run permission keep to the team's own.
+    const mentions: number = paragraphs[0]!.split("**Owned**").length - 1;
+    expect([lang, mentions]).toEqual([lang, 2]);
   });
 
   test("the Agents page names exactly who may start a run, and who else may move one along", () => {

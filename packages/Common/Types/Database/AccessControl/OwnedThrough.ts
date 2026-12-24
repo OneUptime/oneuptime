@@ -8,6 +8,12 @@ export interface OwnedThroughMetadata {
    */
   fkColumn: string;
   /*
+   * A second column naming such a record, for a model whose rows belong to
+   * two of them alike: the other end of a link between two network devices.
+   * Owned scope reaches a row through either.
+   */
+  orFkColumn?: string | undefined;
+  /*
    * The parent resource type(s) whose ownership grants access to this
    * model's rows. Usually one (e.g. Monitor), but a polymorphic FK can
    * inherit ownership from several resource types — e.g. a telemetry
@@ -44,6 +50,7 @@ export interface OwnedThroughMetadata {
 }
 
 export interface OwnedThroughOptions {
+  orFkColumn?: string;
   includeProjectScope?: boolean;
   onlyParentModels?: boolean;
   includeUnattributed?: boolean;
@@ -57,6 +64,7 @@ export default (
   return (ctr: GenericFunction) => {
     ctr.prototype.ownedThrough = {
       fkColumn,
+      orFkColumn: options?.orFkColumn,
       parentModels: Array.isArray(parentModel) ? parentModel : [parentModel],
       includeProjectScope: options?.includeProjectScope ?? false,
       onlyParentModels: options?.onlyParentModels ?? false,

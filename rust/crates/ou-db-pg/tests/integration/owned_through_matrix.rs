@@ -36,6 +36,8 @@ const UNDER_OWNED: &str = "e2000000-0000-4000-8000-000000000001";
 const UNDER_OTHER: &str = "e2000000-0000-4000-8000-000000000002";
 const UNDER_PROJECT: &str = "e2000000-0000-4000-8000-000000000003";
 const UNDER_NONE: &str = "e2000000-0000-4000-8000-000000000004";
+/// Of a link, the row whose other end is the owned parent.
+const OWNED_AT_THE_OTHER_END: &str = "e2000000-0000-4000-8000-000000000005";
 
 /// Permissions no scope applies to: every caller's, or a key's.
 const NOT_SCOPED: &[&str] = &[
@@ -218,15 +220,20 @@ impl Case {
                 record(COMPANION_PARENT, "_id", json!(COMPANION_PARENT)),
             );
         }
+        // The parent of each row, and - of a link - the one at its other end.
         let rows = [
-            (UNDER_OWNED, Some(OWNED_PARENT)),
-            (UNDER_OTHER, Some(OTHER_PARENT)),
-            (UNDER_PROJECT, Some(PROJECT)),
-            (UNDER_NONE, None),
+            (UNDER_OWNED, Some(OWNED_PARENT), OTHER_PARENT),
+            (UNDER_OTHER, Some(OTHER_PARENT), OTHER_PARENT),
+            (UNDER_PROJECT, Some(PROJECT), OTHER_PARENT),
+            (UNDER_NONE, None, OTHER_PARENT),
+            (OWNED_AT_THE_OTHER_END, Some(OTHER_PARENT), OWNED_PARENT),
         ];
         let list = list_of_parents(model, table);
-        for (id, parent_id) in rows {
+        for (id, parent_id, at_the_other_end) in rows {
             let mut row = record(id, key, json!(parent_id));
+            if let Some(or_key) = model.or_key {
+                row.insert(or_key.to_string(), json!(at_the_other_end));
+            }
             if let Some(list) = list {
                 row.remove(key);
                 if let Some(parent_id) = parent_id {
@@ -260,7 +267,10 @@ impl Case {
         // permission reading the parent grants on the model too, the parent is read only as
         // owned - by the same parents, on the same key.
         let mut parent_read_as_owned = false;
-        if let Some((parent_table, parent_key)) = read_through(model, table) {
+        // The ends of a link are read across the project too, so that what refuses a write naming
+        // one is the scope.
+        let ends = model.or_key.map(|_| (parent.to_string(), key.to_string()));
+        if let Some((parent_table, parent_key)) = read_through(model, table).or(ends) {
             let read_by = find_table(&parent_table).ok_or("parent table")?;
             let models_own: BTreeSet<&str> = [DatabaseRequestType::Create]
                 .into_iter()
@@ -321,6 +331,9 @@ impl Case {
         }
         if self.model.includes_unattributed {
             ids.insert(UNDER_NONE.to_string());
+        }
+        if self.model.or_key.is_some() {
+            ids.insert(OWNED_AT_THE_OTHER_END.to_string());
         }
         ids
     }
@@ -421,23 +434,35 @@ impl Case {
         Ok(!found.rows.is_empty())
     }
 
-    /// A create of a row under `parent`.
-    async fn create_under(&self, parent: &str) -> Result<(), DbError> {
-        let data = self.naming(parent);
+    /// Of a link, what names `parent` as its other end.
+    fn naming_the_other_end(&self, parent: &str) -> Option<PgRow> {
+        let or_key = self.model.or_key?;
+        Some(Map::from_iter([(or_key.to_string(), json!(parent))]))
+    }
+
+    async fn create(&self, data: PgRow) -> Result<(), DbError> {
         let created = self
             .service
             .create(self.table, data, &self.props, Vec::new());
         created.await.map(|_| ())
     }
 
-    /// A move of the row under the owned parent to `parent`.
-    async fn move_to(&self, parent: &str) -> Result<u64, Box<dyn std::error::Error>> {
-        let id = Uuid::parse_str(UNDER_OWNED)?;
-        let data = self.naming(parent);
-        let moved = self
+    /// A create of a row under `parent`.
+    async fn create_under(&self, parent: &str) -> Result<(), DbError> {
+        self.create(self.naming(parent)).await
+    }
+
+    async fn change(&self, row: &str, data: PgRow) -> Result<u64, Box<dyn std::error::Error>> {
+        let id = Uuid::parse_str(row)?;
+        let changed = self
             .service
             .update_one_by_id(self.table, id, data, None, &self.props);
-        Ok(moved.await?)
+        Ok(changed.await?)
+    }
+
+    /// A move of the row under the owned parent to `parent`.
+    async fn move_to(&self, parent: &str) -> Result<u64, Box<dyn std::error::Error>> {
+        self.change(UNDER_OWNED, self.naming(parent)).await
     }
 }
 
@@ -456,6 +481,7 @@ async fn an_owned_grant_reaches_only_the_rows_of_owned_parents_on_every_model_ow
     let mut parents_read_as_owned = Vec::new();
     let mut moved = Vec::new();
     let mut created_by_every_caller = Vec::new();
+    let mut links = Vec::new();
     for model in OWNED_THROUGH {
         let case = Case::new(model)?;
         let name = model.table_name;
@@ -507,6 +533,13 @@ async fn an_owned_grant_reaches_only_the_rows_of_owned_parents_on_every_model_ow
                 if model.includes_project_scope {
                     case.create_under(PROJECT).await?;
                 }
+                // Either end of a link may be the owned one.
+                if let Some(other_end) = case.naming_the_other_end(OWNED_PARENT) {
+                    let mut link = case.naming(OTHER_PARENT);
+                    link.extend(other_end);
+                    case.create(link).await?;
+                    links.push(name);
+                }
             }
             asked_models.insert(name);
         }
@@ -527,6 +560,14 @@ async fn an_owned_grant_reaches_only_the_rows_of_owned_parents_on_every_model_ow
                 "only to keep them under the"
             };
             assert!(message.contains(refusal), "{name}: {message}");
+            // A link that stays on an owned end changes its other one, and never loses the last.
+            if let Some(other_end) = case.naming_the_other_end(OTHER_PARENT) {
+                let changed = case.change(UNDER_OWNED, other_end.clone()).await?;
+                assert_eq!(changed, 1, "{name}");
+                let lost = case.change(OWNED_AT_THE_OTHER_END, other_end).await;
+                let message = lost.err().map(|error| error.to_string());
+                assert!(message.is_some_and(|told| told.contains(refusal)), "{name}");
+            }
             assert_eq!(case.move_to(OWNED_PARENT).await?, 1, "{name}");
             moved.push(name);
         }
@@ -565,5 +606,6 @@ async fn an_owned_grant_reaches_only_the_rows_of_owned_parents_on_every_model_ow
     );
     assert!(moved.contains(&"MetricPipelineRule"), "{moved:?}");
     assert_eq!(created_by_every_caller, ["StatusPageSubscriber"]);
+    assert_eq!(links, ["NetworkDeviceLink", "NetworkSiteLink"]);
     Ok(())
 }

@@ -9,7 +9,8 @@
 //! no table taking its owners from them - are listed by table alone: each by the table it is
 //! kept in, also the two whose metadata in Node gave another name (#14704). Seven models that
 //! Node left out take their owners from another too (#18503): a status page's resources, rules and
-//! announcements, a host's log sessions and a service's source maps.
+//! announcements, a host's log sessions and a service's source maps. So do sixteen that only have
+//! to name a record with owners (#18600), two of them links that name two (`orKey`).
 
 use ou_db_pg::{
     find_table, has_owners, leaves_reads_alone, narrows_records, owned_through,
@@ -43,6 +44,9 @@ fn reading_of(table_name: &str) -> Result<Value, Box<dyn Error>> {
             "parents": model.parents,
             "isOwnerTable": model.is_owner_table,
         });
+        if let Some(or_key) = model.or_key {
+            reading["ownedThrough"]["orKey"] = json!(or_key);
+        }
     }
     reading["hasOwners"] = json!(has_owners(table));
     reading["leavesReadsAlone"] = json!(leaves_reads_alone(table.table_name));
