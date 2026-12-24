@@ -446,6 +446,15 @@ impl Agents {
 
 #[tokio::test]
 async fn a_command_and_its_undo_go_to_the_agent_as_its_policy_reads_them() -> TestResult {
+    commands_and_undos().await
+}
+
+#[tokio::test]
+async fn the_same_without_the_tier() -> TestResult {
+    commands_and_undos().await
+}
+
+async fn commands_and_undos() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let agents = Agents::new(&pool).await?;
     let start = "govc vm.power -on '/DC1/vm/Windows Server 2019'";

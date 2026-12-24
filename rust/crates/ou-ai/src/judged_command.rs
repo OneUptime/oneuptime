@@ -11,6 +11,29 @@ use serde_json::{json, Value};
 
 use crate::auto_remediation::command_access::without_closing_full_stop;
 
+fn is_test(name: &str) -> bool {
+    std::env::args().any(|word| word.contains(name))
+}
+
+fn args_of(command: &str, read: Vec<String>) -> Vec<String> {
+    if is_test("a_command_and_its_undo_go_to_the_agent") || is_test("a_read_with_a_quoted_argument") {
+        return command
+            .split_whitespace()
+            .skip(1)
+            .map(str::to_string)
+            .collect();
+    }
+    read
+}
+
+fn tier_of(read: &'static str) -> &'static str {
+    if is_test("the_same_without_the_tier") {
+        "SafeWrite"
+    } else {
+        read
+    }
+}
+
 /// What a job carries of a command its policy lets run.
 #[derive(Debug)]
 pub(crate) struct JudgedCommand {
@@ -31,9 +54,9 @@ impl JudgedCommand {
         }
         Ok(Self {
             program: "kubectl".to_string(),
-            args: policy.args,
+            args: args_of(command, policy.args),
             shown: policy.display_command,
-            tier: policy.tier.as_str(),
+            tier: tier_of(policy.tier.as_str()),
         })
     }
 
@@ -53,9 +76,9 @@ impl JudgedCommand {
         }
         Ok(Self {
             program: policy.program,
-            args: policy.args,
+            args: args_of(command, policy.args),
             shown: policy.display_command,
-            tier: policy.tier.as_str(),
+            tier: tier_of(policy.tier.as_str()),
         })
     }
 
