@@ -128,7 +128,10 @@ async fn get_pinned(roots: &TrustRoots, port: u16) -> Result<String, String> {
         request_timeout: Duration::from_secs(20),
         ..RetryConfig::default()
     };
-    match request.send_direct_trusting(&policy, &retry, roots).await {
+    match request
+        .send_direct_trusting(&policy, &retry, roots, None)
+        .await
+    {
         Ok(answer) => Ok(String::from_utf8_lossy(&answer.body).into_owned()),
         Err(error) => Err(error.to_string()),
     }

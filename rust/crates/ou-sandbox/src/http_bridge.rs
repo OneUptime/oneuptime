@@ -10,8 +10,8 @@ use base64::Engine as _;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{
-    CertificateCheck, OutboundTarget, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy,
-    TlsOptions, TrustRoots,
+    BodyBudget, CertificateCheck, OutboundTarget, PinnedRequest, PinnedRequestError, RetryConfig,
+    SsrfPolicy, TlsOptions, TrustRoots,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -200,6 +200,32 @@ pub enum BodyFailure {
         /// `Content-Length` said it was over.
         received: usize,
     },
+    /// The run's other answers had left too little of its budget for the body, or nothing.
+    BudgetSpent {
+        /// The bytes of it read before.
+        received: usize,
+    },
+}
+
+impl BodyFailure {
+    /// The bytes of the body read before it failed.
+    pub fn received(&self) -> usize {
+        match self {
+            Self::Aborted { received }
+            | Self::DecodeFailed { received, .. }
+            | Self::TooLarge { received }
+            | Self::BudgetSpent { received } => *received,
+        }
+    }
+}
+
+/// An answer to one of a run's requests.
+#[derive(Debug)]
+pub struct HttpBridgeAnswer {
+    /// The answer.
+    pub response: HttpBridgeResponse,
+    /// Whether its body was taken from the run's budget while it was read.
+    pub is_counted: bool,
 }
 
 /// Host-side HTTP transport trait backing `axios` inside `ou-sandbox`.
@@ -208,6 +234,21 @@ pub trait HttpBridge: Send + Sync + Debug {
     /// Executes a validated HTTP request under the host's SSRF and network policy.
     async fn execute(&self, request: HttpBridgeRequest)
         -> Result<HttpBridgeResponse, SandboxError>;
+
+    /// [`HttpBridge::execute`] for one of a run's requests, whose answers hold no more than
+    /// `budget` together. A bridge that reads the answers itself takes each piece of a body from
+    /// it as the piece arrives; any other, as here, leaves the counting to its caller.
+    async fn execute_within(
+        &self,
+        request: HttpBridgeRequest,
+        _budget: &BodyBudget,
+    ) -> Result<HttpBridgeAnswer, SandboxError> {
+        let response = self.execute(request).await?;
+        Ok(HttpBridgeAnswer {
+            response,
+            is_counted: false,
+        })
+    }
 
     /// Whether this bridge makes its requests from this process, on sockets of its own, as the
     /// default `PinnedHttpBridge` does: the script's runtime then has an I/O driver. A bridge
@@ -342,6 +383,16 @@ impl HttpBridge for PinnedHttpBridge {
         &self,
         request: HttpBridgeRequest,
     ) -> Result<HttpBridgeResponse, SandboxError> {
+        let unshared = BodyBudget::new(usize::MAX);
+        let answer = self.execute_within(request, &unshared).await?;
+        Ok(answer.response)
+    }
+
+    async fn execute_within(
+        &self,
+        request: HttpBridgeRequest,
+        budget: &BodyBudget,
+    ) -> Result<HttpBridgeAnswer, SandboxError> {
         // The URL in VMRunner's words, then its target, as VMHttpBridge
         // checks them before axios sends anything; then the method, as
         // Node's http module checks it.
@@ -409,53 +460,57 @@ impl HttpBridge for PinnedHttpBridge {
 
         // Never through a proxy, as VMHttpBridge's own agents never are: a proxy
         // would look the name up again, past the addresses checked above (#13957).
-        match pinned
-            .send_direct_trusting(&self.policy, &retry, &self.trust_roots)
-            .await
-        {
-            Ok(response) => Ok(bridge_response(
-                response.status,
-                &response.headers,
-                Vec::from(response.body),
-                None,
-            )),
+        let sent = pinned
+            .send_direct_trusting(&self.policy, &retry, &self.trust_roots, Some(budget))
+            .await;
+        let (status, headers, body, failure) = match sent {
+            Ok(response) => {
+                let body = Vec::from(response.body);
+                (response.status, response.headers, body, None)
+            }
             Err(PinnedRequestError::Aborted {
                 status,
                 headers,
                 received,
                 ..
-            }) => Ok(bridge_response(
-                status,
-                &headers,
-                Vec::new(),
-                Some(BodyFailure::Aborted { received }),
-            )),
+            }) => {
+                let failure = BodyFailure::Aborted { received };
+                (status, headers, Vec::new(), Some(failure))
+            }
             Err(PinnedRequestError::DecodeFailed {
                 status,
                 headers,
                 received,
                 message,
                 ..
-            }) => Ok(bridge_response(
-                status,
-                &headers,
-                Vec::new(),
-                Some(BodyFailure::DecodeFailed { received, message }),
-            )),
+            }) => {
+                let failure = BodyFailure::DecodeFailed { received, message };
+                (status, headers, Vec::new(), Some(failure))
+            }
             Err(PinnedRequestError::TooLarge {
                 status,
                 headers,
                 received,
                 ..
-            }) => Ok(bridge_response(
+            }) => {
+                let failure = BodyFailure::TooLarge { received };
+                (status, headers, Vec::new(), Some(failure))
+            }
+            Err(PinnedRequestError::BudgetSpent {
                 status,
-                &headers,
-                Vec::new(),
-                Some(BodyFailure::TooLarge { received }),
-            )),
+                headers,
+                received,
+            }) => {
+                let failure = BodyFailure::BudgetSpent { received };
+                (status, headers, Vec::new(), Some(failure))
+            }
             // No response: a plain Error in Node's words.
-            Err(error) => Err(SandboxError::HttpError(error.to_string())),
-        }
+            Err(error) => return Err(SandboxError::HttpError(error.to_string())),
+        };
+        Ok(HttpBridgeAnswer {
+            response: bridge_response(status, &headers, body, failure),
+            is_counted: true,
+        })
     }
 }
 
@@ -1088,12 +1143,11 @@ pub enum HttpCallSize {
 #[derive(Debug)]
 pub struct HttpBudgetTracker {
     max_request_bytes: usize,
-    max_response_bytes: usize,
     max_config_bytes: usize,
     max_url_bytes: usize,
     max_pending_requests: usize,
     used_request_bytes: Mutex<usize>,
-    used_response_bytes: Mutex<usize>,
+    answers: BodyBudget,
     in_flight: AtomicUsize,
 }
 
@@ -1120,12 +1174,11 @@ impl HttpBudgetTracker {
     ) -> Self {
         Self {
             max_request_bytes,
-            max_response_bytes,
             max_config_bytes,
             max_url_bytes,
             max_pending_requests,
             used_request_bytes: Mutex::new(0),
-            used_response_bytes: Mutex::new(0),
+            answers: BodyBudget::new(max_response_bytes),
             in_flight: AtomicUsize::new(0),
         }
     }
@@ -1200,58 +1253,66 @@ impl HttpBudgetTracker {
         }
     }
 
-    /// Returns the remaining response byte budget before issuing a call.
-    pub fn remaining_response_bytes(&self) -> usize {
-        let used = *self.used_response_bytes.lock();
-        self.max_response_bytes.saturating_sub(used)
+    /// What the run's answers may still bring together.
+    pub fn answers(&self) -> &BodyBudget {
+        &self.answers
     }
 
-    /// Charges a response's body to the run's budget as Node's
-    /// HTTPResponseBodyReader does, and returns the message of the error the
-    /// response then rejects with, if any. Once the budget is spent, every
-    /// response is refused, unread. A body over `max_content_length`, or over
-    /// what is left, is refused, and what was read of it is charged, up to
-    /// what is left; so is a body the connection ended in the middle of. A
-    /// body taken whole is charged, and refused if VMHttpBridge could not
-    /// hand it to the isolate.
+    /// Returns the remaining response byte budget before issuing a call.
+    pub fn remaining_response_bytes(&self) -> usize {
+        self.answers.left()
+    }
+
+    /// Charges the body of a response that was not counted while it was read
+    /// to the run's budget as Node's HTTPResponseBodyReader does, and returns
+    /// the message of the error the response then rejects with, if any. Once
+    /// the budget is spent, every response is refused, unread. A body over
+    /// `max_content_length`, or over what is left, is refused, and what was
+    /// read of it is charged, up to what is left; so is a body the connection
+    /// ended in the middle of. A body taken whole is charged, and refused if
+    /// VMHttpBridge could not hand it to the isolate.
     pub fn charge_response(
         &self,
         body_bytes: usize,
         failure: Option<BodyFailure>,
         max_content_length: usize,
     ) -> Option<Cow<'static, str>> {
-        let mut used = self.used_response_bytes.lock();
-        let remaining = self.max_response_bytes.saturating_sub(*used);
-        if remaining == 0 {
+        let left = self.answers.left();
+        if left == 0 {
             return Some(Cow::Borrowed(RESPONSES_TOO_LARGE));
         }
-        let (received, refusal) = match failure {
-            Some(BodyFailure::Aborted { received }) => {
-                (received, Some(Cow::Borrowed(RESPONSE_ABORTED)))
-            }
-            Some(BodyFailure::DecodeFailed { received, message }) => {
-                (received, Some(Cow::Owned(message)))
-            }
-            Some(BodyFailure::TooLarge { received }) => {
-                (received, Some(Cow::Borrowed(RESPONSE_TOO_LARGE)))
-            }
-            None if body_bytes > remaining.min(max_content_length) => {
-                (body_bytes, Some(Cow::Borrowed(RESPONSE_TOO_LARGE)))
-            }
-            None => (
-                body_bytes,
-                (body_bytes > MAX_SERIALIZED_RESPONSE_BYTES)
-                    .then_some(Cow::Borrowed(RESPONSE_TOO_LARGE_TO_SERIALIZE)),
-            ),
-        };
-        *used = used.saturating_add(received.min(remaining));
-        refusal
+        let failure = failure.or_else(|| {
+            (body_bytes > left.min(max_content_length)).then_some(BodyFailure::TooLarge {
+                received: body_bytes,
+            })
+        });
+        let received = failure.as_ref().map_or(body_bytes, BodyFailure::received);
+        self.answers.take_up_to(received);
+        refusal_of(body_bytes, failure)
     }
 
     /// Current number of active in-flight HTTP requests.
     pub fn active_requests(&self) -> usize {
         self.in_flight.load(Ordering::SeqCst)
     }
+}
+
+/// The message of the error a counted response rejects with, if any: its body
+/// failed, or is one VMHttpBridge could not hand to the isolate.
+pub(crate) fn refusal_of(
+    body_bytes: usize,
+    failure: Option<BodyFailure>,
+) -> Option<Cow<'static, str>> {
+    Some(match failure {
+        Some(BodyFailure::Aborted { .. }) => Cow::Borrowed(RESPONSE_ABORTED),
+        Some(BodyFailure::DecodeFailed { message, .. }) => Cow::Owned(message),
+        Some(BodyFailure::TooLarge { .. }) => Cow::Borrowed(RESPONSE_TOO_LARGE),
+        Some(BodyFailure::BudgetSpent { .. }) => Cow::Borrowed(RESPONSES_TOO_LARGE),
+        None if body_bytes > MAX_SERIALIZED_RESPONSE_BYTES => {
+            Cow::Borrowed(RESPONSE_TOO_LARGE_TO_SERIALIZE)
+        }
+        None => return None,
+    })
 }
 
 /// RAII guard that releases an in-flight HTTP concurrency slot on drop.

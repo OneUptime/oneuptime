@@ -533,10 +533,12 @@ fn transport_error(error: &PinnedRequestError, host: &str) -> CodeHostHttpError 
             CodeHostHttpErrorKind::NotAllowed,
             format!("OneUptime cannot reach {host}."),
         ),
-        PinnedRequestError::TooLarge { .. } => CodeHostHttpError::new(
-            CodeHostHttpErrorKind::TooLarge,
-            format!("{host} answered with more than OneUptime reads at once."),
-        ),
+        PinnedRequestError::TooLarge { .. } | PinnedRequestError::BudgetSpent { .. } => {
+            CodeHostHttpError::new(
+                CodeHostHttpErrorKind::TooLarge,
+                format!("{host} answered with more than OneUptime reads at once."),
+            )
+        }
         PinnedRequestError::Aborted { .. } | PinnedRequestError::DecodeFailed { .. } => {
             unreached(None)
         }

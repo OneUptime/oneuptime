@@ -194,13 +194,15 @@ impl Evaluator {
             answered: Arc::clone(&self.answered),
         };
         let bridge = Arc::clone(&self.host.http_bridge);
+        let budget = Arc::clone(&self.host.http_budget);
         let sent = tokio::spawn(async move {
             let _in_flight = in_flight_guard;
+            let asked = bridge.execute_within(req, budget.answers());
             let result = match request_timeout {
-                Some(ms) => tokio::time::timeout(Duration::from_millis(ms), bridge.execute(req))
+                Some(ms) => tokio::time::timeout(Duration::from_millis(ms), asked)
                     .await
                     .unwrap_or(Err(SandboxError::HttpError(timeout_message))),
-                None => bridge.execute(req).await,
+                None => asked.await,
             };
             *answering.place.lock() = Some(RequestAnswer {
                 at: Instant::now(),
@@ -220,22 +222,30 @@ impl Evaluator {
 
     pub(super) fn finalize_http_response(
         &self,
-        bridge_res: Result<HttpBridgeResponse, SandboxError>,
+        answer: Result<HttpBridgeAnswer, SandboxError>,
         sanitized: &SanitizedAxiosConfig,
         response_config: JsValue,
     ) -> Result<JsValue, SandboxError> {
+        let HttpBridgeAnswer {
+            response,
+            is_counted,
+        } = answer?;
         let HttpBridgeResponse {
             status,
             status_text,
             headers,
             body,
             body_failure,
-        } = bridge_res?;
-        let refusal = self.host.http_budget.charge_response(
-            body.len(),
-            body_failure,
-            sanitized.max_content_length,
-        );
+        } = response;
+        let refusal = if is_counted {
+            refusal_of(body.len(), body_failure)
+        } else {
+            self.host.http_budget.charge_response(
+                body.len(),
+                body_failure,
+                sanitized.max_content_length,
+            )
+        };
         let body = refusal.as_ref().map_or(body, |_| Vec::new());
         self.host.memory.ensure_room(body.len())?;
 

@@ -166,7 +166,7 @@ async fn every_default_client(
         .map(|answer| body(&answer.body))
         .map_err(|error| error.to_string());
     let process = request()
-        .send_direct_trusting(&policy(), &retry(), &TrustRoots::of_process())
+        .send_direct_trusting(&policy(), &retry(), &TrustRoots::of_process(), None)
         .await
         .map(|answer| body(&answer.body))
         .map_err(|error| error.to_string());
@@ -412,7 +412,7 @@ async fn the_web_pki_and_a_file_of_extra_certificates_are_trusted_as_nodes_app_t
             certificate_check: CertificateCheck::Required,
             tls_options: TlsOptions::default(),
         }
-        .send_direct_trusting(&policy(), &retry(), &roots)
+        .send_direct_trusting(&policy(), &retry(), &roots, None)
         .await
         .map(|answer| String::from_utf8_lossy(&answer.body).into_owned())
         .map_err(|error| error.to_string())

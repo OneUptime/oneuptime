@@ -36,6 +36,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+flate2.workspace = true
 # A test run again in a child process, NODE_EXTRA_CA_CERTS set.
 ou-http-kit = { workspace = true, features = ["testing"] }
 # HTTPS servers for the tests, with certificates made when they run.

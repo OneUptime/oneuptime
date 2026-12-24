@@ -110,7 +110,9 @@ impl StepRequest<'_> {
             PinnedRequestError::Aborted { .. } => {
                 return StepFailure::Reason("stream has been aborted".to_string())
             }
-            PinnedRequestError::Ssrf(_) | PinnedRequestError::DecodeFailed { .. } => {
+            PinnedRequestError::Ssrf(_)
+            | PinnedRequestError::DecodeFailed { .. }
+            | PinnedRequestError::BudgetSpent { .. } => {
                 return StepFailure::Reason(error.to_string())
             }
         };
