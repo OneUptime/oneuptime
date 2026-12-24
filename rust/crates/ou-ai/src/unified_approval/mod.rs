@@ -10,6 +10,7 @@
 
 mod ask_ai;
 pub(crate) mod auto_remediation;
+mod pages;
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -30,6 +31,7 @@ use serde_json::{json, Map, Value};
 
 pub use ask_ai::{AskAiApprovals, ASK_AI_DECIDE_NOT_AVAILABLE_MESSAGE};
 pub use auto_remediation::AutoRemediationApprovals;
+pub use pages::ApprovalPage;
 
 use crate::api::AUTHENTICATION_REQUIRED_MESSAGE;
 use crate::daily_limits::to_iso_string;
