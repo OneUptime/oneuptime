@@ -870,7 +870,7 @@ pub(crate) fn pg_service_for_request(state: &IncidentsDomainState) -> Option<Arc
 /// Enforces per-record `Read` RBAC (label allow/block, `PermissionScope::Owned`, and
 /// unpaid-subscription lockout) via `PgService::find_by` when backed by PostgreSQL
 /// (`#16600` / `R3-T7-03`).
-pub(super) async fn assert_record_readable_via_pg(
+pub(crate) async fn assert_record_readable_via_pg(
     state: &IncidentsDomainState,
     props: &InteractionProps,
     project_id: &str,

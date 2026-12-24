@@ -3,12 +3,21 @@
 //! it, from where and how fast.
 //!
 //! It is what the Dashboard draws the result of a test page from, and what Ask AI answers from
-//! when it is asked about a test page that was sent from an answer of its own
-//! (`crate::ai_tool_reads`): who may read it is decided here, for both.
+//! when it is asked about a test page that was sent from an answer of its own, and records one
+//! on that answer by (`crate::ai_tool_reads`): who may read it is decided here, for all of them.
 
 use super::*;
+use crate::incidents_api::{assert_record_readable_via_pg, TableAccess};
 use crate::state::OnCallStore;
+use ou_db_pg::DatabaseRequestType;
+use ou_schema_ir::table_permissions as ir_table_permissions;
 use serde_json::Map;
+
+/// Reading the project's Execution Logs.
+const RUN_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY_EXECUTION_LOG,
+    DatabaseRequestType::Read,
+);
 
 /// `GET /on-call-test-page/result/:executionLogId`: what became of a test page, for a
 /// signed-in member (`OnCallTestPageAPI.ts`).
@@ -25,7 +34,7 @@ pub(super) async fn test_page_result(
 /// What became of the test page whose run is `execution_log_id`, as it stands now, for the
 /// signed-in member that `props` are. A run that is not a test page of their project is no test
 /// page at all (`OnCallTestPageService.getResult`); it is read by who sent it, who it paged, and
-/// who may read the project's execution logs (`OnCallTestPageService.assertMayReadResult`).
+/// who finds the run in the project's Execution Logs ([`assert_finds_run`]).
 pub(crate) async fn read_test_page_result(
     state: &IncidentsDomainState,
     props: &InteractionProps,
@@ -38,18 +47,19 @@ pub(crate) async fn read_test_page_result(
         .get_execution_log(&run_id)
         .await?
         .filter(|run| run.project_id.eq_ignore_ascii_case(&project_id) && run.is_test_page)
-        .ok_or_else(|| DomainError::BadData("Test page not found.".to_string()))?;
+        .ok_or_else(no_test_page)?;
     let pages = store.list_pages_of_run(&run.id).await?;
-    let sent_it = run.started_by_user_id.as_deref() == Some(user_id.as_str());
-    let was_paged = pages.iter().any(|page| page.user_id == user_id);
-    if !sent_it
-        && !was_paged
-        && !holds_any_permission(props, &project_id, TEST_PAGE_RESULT_READ_PERMS)
-    {
-        return Err(DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()));
+    let lines = store.list_execution_log_timelines(&run.id).await?;
+    let is_reader = |id: Option<&str>| is_same_id(id, Some(&user_id));
+    let sent_it = is_reader(run.started_by_user_id.as_deref());
+    let was_paged = pages.iter().any(|page| is_reader(Some(&page.user_id)))
+        || lines
+            .iter()
+            .any(|line| is_reader(line.alerted_user_id.as_deref()));
+    if !sent_it && !was_paged {
+        assert_finds_run(state, props, &project_id, &run.id).await?;
     }
 
-    let lines = store.list_execution_log_timelines(&run.id).await?;
     let messages = store.list_notifications_of_run(&run.id).await?;
     let names = Names::of(store, &run, &lines).await?;
     let steps: Vec<Value> = lines
@@ -108,24 +118,47 @@ pub(crate) async fn read_test_page_result(
     Ok(result)
 }
 
+/// What whoever has no such test page to read is answered.
+fn no_test_page() -> DomainError {
+    DomainError::BadData("Test page not found.".to_string())
+}
+
+/// Refuses whoever does not find the run in the project's Execution Logs. A run follows its
+/// policy there: a role limited to labels or to Owned finds the runs of the policies it reaches,
+/// and a block with a label takes away those of the policies that carry it. To them a run they do
+/// not find is no test page; whoever may read no run at all is told that they may not.
+async fn assert_finds_run(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    run_id: &str,
+) -> Result<(), DomainError> {
+    if !RUN_READ.is_held(props, project_id) {
+        return Err(DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()));
+    }
+    let table = RUN_READ.model.table_name;
+    assert_record_readable_via_pg(state, props, project_id, table, run_id, no_test_page).await
+}
+
 /// Whether a test was a policy's own, and not one to a person.
 fn is_of_policy(run: &ExecutionLogRecord) -> bool {
     !run.on_call_duty_policy_id.trim().is_empty()
 }
 
-/// Whom a test was for (`getKindOf`): a policy, whoever sent it, or another member.
+/// Whom a test was for (`getKindOf`): a policy, another member, or, when it paged nobody else,
+/// whoever sent it.
 fn kind_of(run: &ExecutionLogRecord, lines: &[ExecutionLogTimelineRecord]) -> &'static str {
-    let first_paged = lines
-        .first()
-        .and_then(|line| line.alerted_user_id.as_deref());
+    let sender = run.started_by_user_id.as_deref();
+    let paged_somebody_else = lines
+        .iter()
+        .filter(|line| line.alerted_user_id.is_some())
+        .any(|line| !is_same_id(line.alerted_user_id.as_deref(), sender));
     if is_of_policy(run) {
         "Policy"
-    } else if run.started_by_user_id.is_some()
-        && is_same_id(first_paged, run.started_by_user_id.as_deref())
-    {
-        "Self"
-    } else {
+    } else if paged_somebody_else {
         "Member"
+    } else {
+        "Self"
     }
 }
 
