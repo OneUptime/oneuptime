@@ -282,12 +282,22 @@ ProxmoxClusterLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 
 ProxmoxClusterOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
 ProxmoxClusterOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
 RumApplication	appIdentifier	" padded "	create		Product analytics can be kept for 3, 6, 13 or 25 months. Choose one of these.	#17172 checks the settings of session replay
-RumApplication	productAnalyticsRetentionInMonths	"12"	update		Product analytics can be kept for 3, 6, 13 or 25 months. Choose one of these.	#17172 checks the settings of session replay
-RumApplication	productAnalyticsUserPropertyKeys	"text"	update		Product analytics user properties must be a list of trait keys.	#17172 checks the settings of session replay
-RumApplication	sessionReplayFrustrationSignals	"text"	update		Frustration signals must be an object.	#17172 checks the settings of session replay
-RumApplication	sessionReplayNeverRecordPages	"text"	update		Never record these pages must be a list of page paths, such as ["/checkout*"].	#17172 checks the settings of session replay
-RumApplication	sessionReplayReadableEventProperties	"text"	update		Readable event properties must be a list of property keys, such as ["plan", "step"].	#17172 checks the settings of session replay
-RumApplication	sessionReplayRecordOnlyPages	"text"	update		Record only these pages must be a list of page paths, such as ["/checkout*"].	#17172 checks the settings of session replay
+RumApplication	productAnalyticsRetentionInMonths	"12"	update		Product analytics can be kept for 3, 6, 13 or 25 months. Choose one of these.	
+RumApplication	productAnalyticsUserPropertyKeys	"text"	update		Product analytics user properties must be a list of trait keys.	
+RumApplication	sessionReplayAllowedOrigins	"text"	update		Allowed origins must be a list of origins, such as ["https://app.example.com"].	
+RumApplication	sessionReplayBlockSelectors	"text"	update		Block selectors must be a list of CSS selectors, such as ["iframe.payment", ".id-document"].	
+RumApplication	sessionReplayBlockSelectors	["div["]	update		Block selectors: "div[" is not a CSS selector: "[" is not closed.	
+RumApplication	sessionReplayCaptureTrigger	"text"	update		When to upload a recording must be Always or OnErrorOrFrustration, not "text".	
+RumApplication	sessionReplayConsentMode	"text"	update		Consent must be NotRequired or RequireExplicit, not "text".	
+RumApplication	sessionReplayFrustrationSignals	"text"	update		Frustration signals must be an object.	
+RumApplication	sessionReplayIgnoreErrorPatterns	"text"	update		Ignored error patterns must be a list of patterns, such as ["ResizeObserver loop"].	
+RumApplication	sessionReplayMaskSelectors	"text"	update		Additional mask selectors must be a list of CSS selectors, such as [".customer-name", "#invoice-total"].	
+RumApplication	sessionReplayMaskSelectors	["div["]	update		Additional mask selectors: "div[" is not a CSS selector: "[" is not closed.	
+RumApplication	sessionReplayMaskingMode	"text"	update		Masking mode must be MaskSensitiveInputsOnly, MaskInputsOnly or MaskAllText, not "text".	
+RumApplication	sessionReplayNeverRecordPages	"text"	update		Never record these pages must be a list of page paths, such as ["/checkout*"].	
+RumApplication	sessionReplayReadableEventProperties	"text"	update		Readable event properties must be a list of property keys, such as ["plan", "step"].	
+RumApplication	sessionReplayRecordOnlyPages	"text"	update		Record only these pages must be a list of page paths, such as ["/checkout*"].	
+RumApplication	sessionReplayTracePropagationOrigins	"text"	update		Trace propagation origins must be a list of origins, such as ["https://api.example.com"].	
 RumApplicationLabelRule	criteria	"text"	update		Rule criteria must be an object.	
 RumApplicationLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
 RumApplicationOwnerRule	criteria	"text"	update		Rule criteria must be an object.	

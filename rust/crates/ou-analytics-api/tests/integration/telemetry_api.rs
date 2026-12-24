@@ -5925,6 +5925,62 @@ async fn r3_t6_04_llm_cumulative_increase_wrapper_dedup_merge_and_full_setup_che
     Ok(())
 }
 
+/// Settings that were saved before they were checked are told as the recorders are told them
+/// (#17862).
+#[tokio::test]
+async fn ingest_status_tells_old_settings_as_the_recorders_have_them(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4().to_string();
+    let app_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "isSessionReplayAllowed")
+           VALUES ($1::uuid, 1, 'Shop', 'shop', true)"#,
+    )
+    .bind(&project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "RumApplication"
+             ("_id", "projectId", "version", "name", "slug", "appIdentifier",
+              "isSessionReplayEnabled", "sessionReplayConsentMode", "sessionReplayCaptureTrigger",
+              "sessionReplayMaskingMode", "sessionReplayMaskSelectors",
+              "sessionReplayAllowedOrigins")
+           VALUES ($1::uuid, $2::uuid, 1, 'Shop', 'shop', 'shop', true, 'Required', 'Sometimes',
+                   'MaskInputsOnly', $3, $4)"#,
+    )
+    .bind(&app_id)
+    .bind(&project_id)
+    .bind(json!([".customer-name", 5]))
+    .bind(json!("https://shop.example.com"))
+    .execute(&pool)
+    .await?;
+
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let client =
+        ou_db_ch::ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new(mock.url.clone()))?;
+    let state = AnalyticsApiState::new(client, Arc::new(HeaderCallers)).with_pg_pool(pool);
+    let (status, body) = send_json(
+        &analytics_router(Arc::new(state)),
+        Method::POST,
+        "/telemetry/rum/session-replay/ingest-status",
+        &[
+            ("tenantid", project_id.as_str()),
+            ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+            ("x-ou-permissions", "ProjectOwner"),
+        ],
+        Some(json!({ "rumApplicationId": app_id })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let told: Value = serde_json::from_str(&body)?;
+    assert_eq!(told["consentMode"], "RequireExplicit");
+    assert_eq!(told["captureTrigger"], "Always");
+    assert_eq!(told["maskingMode"], "MaskAllText");
+    assert_eq!(told["allowedOrigins"], json!(["https://shop.example.com"]));
+    Ok(())
+}
+
 /// `A4-T4-08`: `/telemetry/rum/session-replay/ingest-status` reads the canonical
 /// `replay:rate:bytes:{projectId}:{YYYY-MM-DD}` and
 /// `replay:rate:bytes-month:{projectId}:{appId}:{YYYY-MM}` byte counters and sums

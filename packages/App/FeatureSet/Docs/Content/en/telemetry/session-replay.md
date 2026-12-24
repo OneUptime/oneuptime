@@ -387,7 +387,7 @@ Masked values are not length-preserving. A masked field is a fixed-width placeho
 
 Under _Mask all text_, text inside an element with the `oneuptime-unmask` class is recorded as written: use it for your page's own interface words, such as buttons, headings and menus. An `oneuptime-mask` element or one of your additional mask selectors inside it masks its text again, form fields stay masked, and the class does nothing under the other masking modes. A page can also ask for more masking than its policy gives, on the init global: `maskAllText: true` records under _Mask all text_ whatever the policy says, and `blockSelectors` adds to the policy's block selectors. Neither can make a recording show more.
 
-You can also add **Additional mask selectors** and **Block selectors** on your application's **Replay Policy** page, without changing your markup. Under the default masking mode these are the main tool for protecting content your markup does not declare as sensitive.
+You can also add **Additional mask selectors** and **Block selectors** on your application's **Replay Policy** page, without changing your markup. Under the default masking mode these are the main tool for protecting content your markup does not declare as sensitive. A selector that is not valid CSS is refused when you save it. A visitor's browser that cannot read one, such as an old browser with newer CSS, hides more rather than less: it masks all text for a mask selector, and records no page for a block selector.
 
 ### Keep pages out of recordings
 
