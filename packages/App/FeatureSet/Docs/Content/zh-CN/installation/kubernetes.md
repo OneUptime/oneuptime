@@ -259,7 +259,7 @@ kubectl logs <pod> --previous --tail=200
 ```
 
 - **Pending：** 没有节点具备 Pod 所请求的 CPU 或内存，或者它的卷声明尚未绑定。`kubectl describe pod` 会说明是哪一种。
-- **Running，但未就绪：** 启动时，app、worker、遥测写入器和 ingest 的每个 Pod 都会等待 PostgreSQL、Valkey 和 ClickHouse 响应，因此 Kubernetes 不会重启它。它的日志会说明它在等待哪一个以及原因，例如数据库拒绝的密码。在 Helm values 中修复该行指出的问题，然后运行 `helm upgrade`。升级后，新的 Pod 还会等待该版本的迁移：参见 [migrate Job 失败](#migrate-job-失败)。
+- **Running，但未就绪：** 启动时，app、worker、遥测写入器和 ingest 的每个 Pod 都会等待 PostgreSQL 响应，因此 Kubernetes 不会重启它。它的日志会说明等待的原因，例如数据库拒绝的密码。在 Helm values 中修复该行指出的问题，然后运行 `helm upgrade`。没有 Pod 会等待 ClickHouse 或 Valkey：当其中一个没有响应时，Pod 的日志和 **OneUptime Health** 会说明。升级后，新的 Pod 还会等待该版本的迁移：参见 [migrate Job 失败](#migrate-job-失败)。
 - **CrashLoopBackOff：** 上一次重启之前那次运行的日志会说明它为什么停止，`diagnose.sh` 会指出该容器、它上一次运行如何结束，以及那次运行日志中的第一行错误。`kubectl describe pod` 中的 `OOMKilled` 表示它需要更多内存：在 Helm values 中它所在的部分调高 `resources.limits.memory`，然后运行 `helm upgrade`。
 - **ImagePullBackOff：** 集群无法拉取镜像。请检查它的节点能否访问镜像仓库。
 

@@ -991,7 +991,7 @@ const podSignalFindings = (given) => {
           { id: "pod-not-ready", component: name },
           "fix",
           `${name} is Running but not Ready for ${spanWords(notReadyFor)}: ${probe}`,
-          `It gets no traffic until its readiness probe passes. Its log says why: kubectl -n ${ns} logs ${name}. OneUptime's pods are not ready until PostgreSQL, ClickHouse and Valkey answer them as they start, and later while PostgreSQL cannot be reached.`,
+          `It gets no traffic until its readiness probe passes. Its log says why: kubectl -n ${ns} logs ${name}. OneUptime's pods are not ready until PostgreSQL answers them as they start, and later while PostgreSQL cannot be reached. They do not wait for ClickHouse or Valkey: when one of those does not answer, the log and OneUptime Health name it.`,
         ),
       );
     }

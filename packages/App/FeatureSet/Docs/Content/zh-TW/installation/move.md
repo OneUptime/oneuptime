@@ -23,7 +23,7 @@
 6. **啟動，然後檢查。** 只有當 `ENCRYPTION_SECRET` 是加密其資料時所用的金鑰時，OneUptime 才會啟動。登入、找到你的監測器，並在 Admin Dashboard 中開啟 **OneUptime 健康狀態**：它不會列出任何需要修正的問題。
 7. **切換 DNS，並讓你的探測器指向新安裝。** 讓舊安裝保持停止：同一份資料的兩個安裝都會呼叫你的團隊。
 
-Valkey 保存快取、計數器、鎖定和還沒有人答覆的工作流程核准：其中沒有任何東西會搬移。在新安裝依你預期的方式執行幾天之前，請保留舊安裝、它的磁碟區和備份。
+在執行 Valkey 的地方（例如 Kubernetes），它保存快取、計數器、鎖定和還沒有人答覆的工作流程核准，其中沒有任何東西會搬移：請先讓人答覆這些核准。在沒有 Valkey 的地方（例如 Docker Compose），核准保存在 PostgreSQL 中，會隨它一起搬移。在新安裝依你預期的方式執行幾天之前，請保留舊安裝、它的磁碟區和備份。
 
 在 Enterprise Edition 上，Admin Dashboard 建立的備份可以在新安裝上還原，無論是在 Docker Compose 還是 Kubernetes 上，因此它們也能把安裝從 Docker Compose 搬到 Helm chart：請參閱 [移轉到新伺服器](/docs/installation/backups#移轉到新伺服器)。它的第一步就是本頁的第一步：金鑰。
 
@@ -91,10 +91,10 @@ scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-serve
 
 ### 啟動新伺服器的資料庫
 
-在新伺服器上，單獨啟動 PostgreSQL、ClickHouse 和 Valkey。PostgreSQL 會以 `config.env` 中的密碼建立資料庫，而該資料庫是空的：
+在新伺服器上，單獨啟動 PostgreSQL 和 ClickHouse。PostgreSQL 會以 `config.env` 中的密碼建立資料庫，而該資料庫是空的：
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```
 
 ### 在新伺服器上還原 ClickHouse
@@ -361,7 +361,7 @@ CREATE DATABASE oneuptimedb OWNER oneuptime;
 @tab Docker Compose
 ```bash
 npm stop
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres
 npm run backup
 ```
 @tab Kubernetes

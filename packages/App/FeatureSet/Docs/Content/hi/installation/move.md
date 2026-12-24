@@ -23,7 +23,7 @@
 6. **शुरू करें, और जाँचें।** OneUptime तभी शुरू होता है जब `ENCRYPTION_SECRET` वही कुंजी हो जिससे उसका डेटा एन्क्रिप्ट किया गया था। साइन इन करें, अपने मॉनिटर ढूँढें, और Admin Dashboard में **OneUptime स्वास्थ्य** खोलें: उसमें ठीक करने के लिए कुछ भी सूचीबद्ध नहीं होता।
 7. **DNS बदलें, और अपने प्रोब को नए इंस्टॉलेशन की ओर करें।** पुराने को रुका रहने दें: एक ही डेटा के दो इंस्टॉलेशन, दोनों आपकी टीम को पेज करते हैं।
 
-Valkey में कैश, काउंटर, लॉक और वर्कफ़्लो की वे स्वीकृतियाँ होती हैं जिनका किसी ने अभी जवाब नहीं दिया है: उसमें से कुछ भी नहीं ले जाया जाता। पुराने इंस्टॉलेशन, उसके वॉल्यूम और उसके बैकअप तब तक रखें जब तक नया इंस्टॉलेशन कुछ दिनों तक आपकी उम्मीद के मुताबिक़ न चल ले।
+जहाँ Valkey चलता है, जैसे Kubernetes पर, वहाँ उसमें कैश, काउंटर, लॉक और वर्कफ़्लो की वे स्वीकृतियाँ होती हैं जिनका किसी ने अभी जवाब नहीं दिया है, और उसमें से कुछ भी नहीं ले जाया जाता: पहले उन स्वीकृतियों का जवाब दिलवाएँ। उसके बिना, जैसे Docker Compose पर, स्वीकृतियाँ PostgreSQL में होती हैं और उसी के साथ ले जाई जाती हैं। पुराने इंस्टॉलेशन, उसके वॉल्यूम और उसके बैकअप तब तक रखें जब तक नया इंस्टॉलेशन कुछ दिनों तक आपकी उम्मीद के मुताबिक़ न चल ले।
 
 Enterprise Edition पर, Admin Dashboard के बनाए बैकअप नए इंस्टॉलेशन पर रीस्टोर होते हैं, Docker Compose पर भी और Kubernetes पर भी, इसलिए वे किसी इंस्टॉलेशन को Docker Compose से Helm चार्ट पर भी ले जाते हैं: [नए सर्वर पर जाएँ](/docs/installation/backups#नए-सर्वर-पर-जाएँ) देखें। उसका पहला चरण इस पेज का पहला चरण है: कुंजियाँ।
 
@@ -91,10 +91,10 @@ scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-serve
 
 ### नए सर्वर के डेटाबेस शुरू करें
 
-नए सर्वर पर, सिर्फ़ PostgreSQL, ClickHouse और Valkey शुरू करें। PostgreSQL `config.env` के पासवर्ड के साथ अपना डेटाबेस बनाता है, और डेटाबेस खाली होता है:
+नए सर्वर पर, सिर्फ़ PostgreSQL और ClickHouse शुरू करें। PostgreSQL `config.env` के पासवर्ड के साथ अपना डेटाबेस बनाता है, और डेटाबेस खाली होता है:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```
 
 ### नए सर्वर पर ClickHouse रीस्टोर करें
@@ -361,7 +361,7 @@ Docker Compose पर, वही मेजर संस्करण लें �
 @tab Docker Compose
 ```bash
 npm stop
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres
 npm run backup
 ```
 @tab Kubernetes

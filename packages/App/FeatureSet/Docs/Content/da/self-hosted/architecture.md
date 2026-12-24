@@ -1,6 +1,6 @@
 # Arkitektur
 
-En selvhostet OneUptime-installation er en håndfuld containere: én ingress, som hver forespørgsel kommer ind gennem, ét app-image, der gør arbejdet, sonder, der kører dine monitorers tjek, og tre datalagre. Denne side viser, hvordan de hænger sammen, hvad hver enkelt gør, og hvilke forbindelser der krydser dit netværk.
+En selvhostet OneUptime-installation er en håndfuld containere: én ingress, som hver forespørgsel kommer ind gennem, ét app-image, der gør arbejdet, sonder, der kører dine monitorers tjek, og datalagrene. Denne side viser, hvordan de hænger sammen, hvad hver enkelt gør, og hvilke forbindelser der krydser dit netværk.
 
 ```mermaid title="En selvhostet OneUptime-installation"
 flowchart TB
@@ -17,7 +17,7 @@ flowchart TB
             direction LR
             Postgres[("PostgreSQL<br/>konfiguration,<br/>tilstand og køer")]
             ClickHouse[("ClickHouse<br/>logs, metrikker,<br/>traces")]
-            Valkey[("Valkey<br/>cache, tællere<br/>og låse")]
+            Valkey[("Valkey<br/>(valgfri)<br/>cache, tællere<br/>og låse")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,7 +35,7 @@ flowchart TB
 ## Det viser dette
 
 - Personer når OneUptime gennem **ingress**, som afslutter TLS og sender hver forespørgsel videre til appen: Dashboardet, statussiderne, API'et og hvert ingest-endpoint, som telemetri sendes til.
-- **Appen** holder sin tilstand og køerne til sine baggrundsjob i PostgreSQL, telemetri i ClickHouse og sin cache, sine tællere og sine låse i Valkey (den BSD-licenserede fork af Redis 7.2), som også bærer liveopdateringerne.
+- **Appen** holder sin tilstand og køerne til sine baggrundsjob i PostgreSQL og telemetri i ClickHouse. Dens cache, tællere og låse er i Valkey (den BSD-licenserede fork af Redis 7.2), hvor en kører, og den bærer også liveopdateringerne. Helm-chartet kører en. Docker Compose gør det kun, hvis du slår den til, og ellers holder appen dem selv.
 - **Sonder** kan køre inde i din klynge (anbefalet) og/eller andre steder på dit netværk. De kan overvåge:
   - Interne/private tjenester bag din firewall.
   - Eksterne/offentlige ressourcer på internettet.
@@ -59,7 +59,7 @@ flowchart TB
 | Global Runner | `global-runner` | `globalRunner` | En [global Runner](/docs/runbooks/agents#globale-runnere): den kører JavaScript-trinnene i alle projekter, der ikke vælger deres egen Runner, hvert i en sandkasse, der kun når internettet, og OneUptime AI's koderettelser i hvert koderepositorie, der ikke vælger nogen. Den har sin egen nøgle og intet andet fra serveren. Bash-, SSH- og kubectl-trin kører på [Runnere](/docs/runbooks/agents), som du installerer der, hvor de skal køre. |
 | PostgreSQL | `postgres` | `postgresql` eller `postgresOperator.cnpg` | Projekter, monitorer, hændelser, brugere og alle andre indstillinger og tilstande. Baggrundsjobbenes køer. |
 | ClickHouse | `clickhouse` | `clickhouse` eller `clickhouseOperator.altinity` | Logs, metrikker, traces, undtagelser, profiler og monitorlogs. |
-| Valkey | `valkey` | `valkey` | Cachen, tællere, låse og kortlivet tilstand som ventende push-kvitteringer. |
+| Valkey | `valkey` | `valkey`, slået fra som standard | Cachen, tællere, låse og kortlivet tilstand som ventende push-kvitteringer, hvor en kører. Mere end én replika af appen kræver den. |
 | ClamAV | `clamav` | `clamav` (slået fra som standard) | Scanner de filer, folk sender, for malware, før de gemmes. Den kører kun, når du slår den til: `COMPOSE_PROFILES=clamav` med Docker Compose, `clamav.enabled` med Helm. |
 | SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway` (slået fra som standard) | Foretager OneUptimes telefonopkald gennem dit eget SIP-telefonsystem, med talen lavet på serveren, for en installation, der ikke kan nå en telefoniudbyder (se [Air-gapped SMS og opkald](/docs/self-hosted/air-gapped-sms-and-calls)). Den kører kun, når du slår den til: `COMPOSE_PROFILES=sip-voice-gateway` med Docker Compose, `sipVoiceGateway.enabled` med Helm. |
 
