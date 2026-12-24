@@ -19,28 +19,40 @@ pub(crate) fn cases(fixture: &str) -> Result<Vec<Value>, serde_json::Error> {
     serde_json::from_str(fixture)
 }
 
-/// What a row holds but for the id made for it.
-fn without_id(mut row: Value) -> Value {
-    if let Some(row) = row.as_object_mut() {
-        row.remove("_id");
-    }
-    row
-}
-
-/// The rows a request is stored as, in the order of their bodies.
-fn stored_logs(request: &OtlpLogsRequest) -> Vec<Value> {
-    let mut rows = materialize_otlp_logs_to_json("project", request, None, None, now());
-    rows.sort_by_key(|row| (row["body"].to_string(), row["timeUnixNano"].to_string()));
-    rows.into_iter().map(without_id).collect()
-}
-
-/// That `ours` is stored as the logs Node wrote for a case are.
-pub(crate) fn assert_same_logs(case: &Value, ours: &OtlpLogsRequest) -> TestResult {
-    let node = decode_logs_json(case["node"].to_string().as_bytes())?;
-    let (ours, node) = (stored_logs(ours), stored_logs(&node));
-    assert_eq!(ours.len(), node.len(), "{}: how many logs", case["name"]);
+/// That both sets of rows are the same but for the ids made for them, each in the order of the
+/// columns `by`.
+fn assert_same_rows(case: &Value, by: &[&str], ours: Vec<Value>, node: Vec<Value>) {
+    let in_order = |rows: Vec<Value>| {
+        let mut rows = rows;
+        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+            row.remove("_id");
+        }
+        rows.sort_by_cached_key(|row| {
+            let columns = by.iter().map(|column| row[*column].to_string());
+            columns.collect::<Vec<_>>()
+        });
+        rows
+    };
+    let (ours, node) = (in_order(ours), in_order(node));
+    assert_eq!(ours.len(), node.len(), "{}: how many rows", case["name"]);
     for (ours, node) in ours.iter().zip(&node) {
-        assert_eq!(ours, node, "{}: {}", case["name"], node["body"]);
+        assert_eq!(ours, node, "{}", case["name"]);
     }
+}
+
+/// The service that the header of a case's request names.
+fn named_service(case: &Value) -> Option<&str> {
+    case["serviceName"].as_str()
+}
+
+/// That `ours` is stored as the logs `node`, which Node wrote for a case, are.
+pub(crate) fn assert_same_logs(case: &Value, node: &Value, ours: &OtlpLogsRequest) -> TestResult {
+    let node = match node {
+        Value::Null => OtlpLogsRequest::default(),
+        node => decode_logs_json(node.to_string().as_bytes())?,
+    };
+    let service = named_service(case);
+    let rows = |request| materialize_otlp_logs_to_json("project", request, None, service, now());
+    assert_same_rows(case, &["body", "timeUnixNano"], rows(ours), rows(&node));
     Ok(())
 }

@@ -21,6 +21,7 @@ use ou_auth::store::{IdentityStore, UserRecord};
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_cache::{CacheBackend, CacheError, PubSubBackend};
 use ou_config::{AppConfig, EnvSource};
+use ou_db_ch::ClickHouseClient;
 use ou_runtime::{RuntimeState, StartupGate};
 use ou_testkit::{service_url, TestPgDatabase};
 use percent_encoding::percent_decode_str;
@@ -590,6 +591,31 @@ pub async fn post_json(
         builder = builder.header(*name, *value);
     }
     send(router, builder.body(Body::from(body.to_string()))?).await
+}
+
+/// The rows `sql` reads, once there are `expected`.
+pub async fn rows_once(
+    clickhouse: &ClickHouseClient,
+    sql: &str,
+    expected: usize,
+) -> TestResult<Vec<serde_json::Value>> {
+    let started = std::time::Instant::now();
+    loop {
+        let read = clickhouse
+            .execute(&format!("{sql} FORMAT JSONEachRow"))
+            .await?;
+        let rows = read
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<Vec<serde_json::Value>, _>>()?;
+        if rows.len() >= expected {
+            return Ok(rows);
+        }
+        if started.elapsed() > LIMIT {
+            return Err(format!("{} rows of {expected}: {rows:?}", rows.len()).into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// Waits until the boot has mounted the routes.

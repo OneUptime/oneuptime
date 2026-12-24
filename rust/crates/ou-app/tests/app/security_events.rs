@@ -3,8 +3,6 @@
 //! intelligence; and the events an earlier build kept for 30 days stay as long as their project
 //! keeps them.
 
-use std::time::Duration as StdDuration;
-
 use axum::http::StatusCode;
 use chrono::{Duration, Utc};
 use ou_app::data_migration_domain::AppDomainDataMigrationRunner;
@@ -21,8 +19,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::support::{
-    compose, composition, image, mounted, on_a_stack_of_its_own, post_json, Services, TestResult,
-    LIMIT,
+    compose, composition, image, mounted, on_a_stack_of_its_own, post_json, rows_once, Services,
+    TestResult, LIMIT,
 };
 
 const ENCRYPTION_SECRET: &str = concat!("security-events-", "encryption-0123456789");
@@ -72,31 +70,6 @@ async fn project(pool: &PgPool) -> TestResult<(Uuid, String)> {
     .execute(pool)
     .await?;
     Ok((project, key))
-}
-
-/// The rows `sql` reads, once there are `expected`.
-async fn rows_once(
-    clickhouse: &ClickHouseClient,
-    sql: &str,
-    expected: usize,
-) -> TestResult<Vec<Value>> {
-    let started = std::time::Instant::now();
-    loop {
-        let read = clickhouse
-            .execute(&format!("{sql} FORMAT JSONEachRow"))
-            .await?;
-        let rows = read
-            .lines()
-            .map(serde_json::from_str)
-            .collect::<Result<Vec<Value>, _>>()?;
-        if rows.len() >= expected {
-            return Ok(rows);
-        }
-        if started.elapsed() > LIMIT {
-            return Err(format!("{} rows of {expected}: {rows:?}", rows.len()).into());
-        }
-        tokio::time::sleep(StdDuration::from_millis(100)).await;
-    }
 }
 
 /// Indicators of one feed of the project's: each value and how sure the feed is of it.
