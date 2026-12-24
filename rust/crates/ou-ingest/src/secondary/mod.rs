@@ -11,6 +11,7 @@ mod pyroscope_feeds;
 mod security_events;
 #[cfg(test)]
 mod tests;
+mod vercel;
 
 pub use cloud_streams::*;
 pub use fluent_syslog::*;
@@ -19,6 +20,7 @@ pub use mqtt::*;
 use pyroscope_feeds::*;
 pub use security_events::ThreatStamps;
 use security_events::*;
+use vercel::{vercel_logs, vercel_records};
 
 pub(super) use crate::auth::{
     authenticate_http, bearer_as_sent, check_project_signal_shed_429, check_telemetry_token,
