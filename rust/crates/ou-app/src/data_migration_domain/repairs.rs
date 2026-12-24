@@ -2,6 +2,7 @@
 //! (`ou_setup::data_migrations::REPAIRS`). The Node release has none of them.
 
 mod record_actors;
+mod rum_recordings;
 
 use ou_db_ch::ClickHouseClient;
 use ou_domain_platform::security_event_rows::project_retention_days;
@@ -35,6 +36,9 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
         }
         "Repair:SnmpTrapsFiledUnderTheirServices" => {
             Some(file_snmp_traps_under_their_services(deps).await)
+        }
+        "Repair:RumApplicationsKnowTheirNewestRecording" => {
+            Some(rum_recordings::say_when_applications_last_recorded(deps).await)
         }
         "Repair:RecordsSayWhichKeyOrAssistantMadeThem" => {
             Some(record_actors::say_who_made_records(deps).await)
