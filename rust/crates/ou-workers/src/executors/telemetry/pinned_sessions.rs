@@ -1,21 +1,20 @@
-//! Pinned session replay materialization, reconciliation, and offloaded blob
-//! retention cleanup (`Rum:MaterializePinnedSessions`, `Rum:ReconcilePinnedCopies`,
-//! and expired blob cleanup in `Rum:EnforceProductAnalyticsRetention`).
+//! What a pin keeps of a session replay past its retention: copies of its chunks and its header.
+//! `Rum:MaterializePinnedSessions` makes them, and `Rum:ReconcilePinnedCopies` holds them to
+//! their pin for as long as it stands. Also the clean-up of the files of recordings that nothing
+//! keeps any more, a part of `Rum:EnforceProductAnalyticsRetention`.
 //!
-//! Matches Node's `MaterializePinnedSessions.ts` parity:
-//! - Erasure outranks pinning: fail-closed `is_session_erased` checks run BOTH
-//!   before and after every ClickHouse `INSERT INTO ... SELECT` so GDPR/CCPA
-//!   erased recordings can NEVER be resurrected into fresh parts (`#16363`).
-//! - Lapsed pins are explicitly reverted and removed even when their pinned
-//!   copies already fell behind `retentionDate >= now()`.
-//! - Ordinary retention is derived from remaining non-pinned chunks (falling
-//!   back to `now() - 1 day` when none remain), and `replay:pin:reverted:<p>:<s>`
-//!   prevents duplicate hourly mutations while async ClickHouse deletes run.
-//! - Orphaned pins with no retained header or chunks are pruned automatically.
-//! - Per-pin errors are isolated and reported via `CronRunReport::partial`.
-//! - Expired offloaded `session-replay/{project}/{session}/...` blobs are
-//!   deleted when their ClickHouse retention elapses and no active pin remains
-//!   (`#16364`).
+//! - ClickHouse deletes a copy on the date it carries, which comes after the pin's end
+//!   ([`pinned_copies_kept_until`]). Every hour each pinned recording is held to that date again:
+//!   what carries another, because the end of the pin was changed, a chunk came late or the
+//!   visitor came back, is copied once more.
+//! - Erasure outranks a pin. Whether a recording was erased is asked before and after each copy,
+//!   and nothing is written while nobody can tell (#16363).
+//! - A pin that has ended is removed. Copies without a pin are deleted, and the recording goes
+//!   back to its ordinary retention, which its other chunks tell. The mark
+//!   `replay:pin:reverted:<project>:<session>` keeps later runs from asking ClickHouse for the
+//!   same deletes while it works on them.
+//! - A pin of a recording without a header or without chunks keeps nothing, and is removed before
+//!   it is copied.
 
 use super::product_analytics_and_rum::{
     clickhouse_ddl_client_and_settings, is_session_erased, replay_notes,
@@ -29,9 +28,10 @@ use crate::executors::support::{
 use crate::rotation::{order_for_rotation, read_cursor, RotationRun};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_blob::BlobError;
-use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
+use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, SettingValue, Statement};
+use ou_telemetry::pinned_replays::pinned_copies_kept_until;
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -39,11 +39,8 @@ use uuid::Uuid;
 /// (Node's `MAX_PINS_PER_RUN`).
 const MAX_PINS_PER_RUN: i64 = 100;
 
-/// The job that asks whether each session with a pinned copy is still pinned.
+/// The job that holds the copies to their pins.
 const RECONCILE_PINNED_COPIES_JOB: &str = "Rum:ReconcilePinnedCopies";
-
-/// The sessions whose pins are read at a time.
-const PINS_READ_AT_ONCE: usize = 500;
 
 /// How long `replay:pin:reverted:<projectId>:<sessionId>` is kept (24 hours,
 /// matching Node's `REVERTED_PIN_MARKER_TTL_SECONDS`).
@@ -52,28 +49,12 @@ const REVERTED_PIN_MARKER_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// Batch size for ClickHouse/Postgres liveness lookups during blob retention sweep.
 const BLOB_RETENTION_BATCH_SIZE: usize = 500;
 
-pub(super) const CHUNK_COPY_COLS: &str = "projectId, sessionId, tabId, chunkIndex, version, \
-    rumApplicationId, primaryEntityId, primaryEntityType, sessionStartTime, \
-    chunkStartOffsetMs, chunkEndOffsetMs, chunkStartTime, chunkEndTime, \
-    eventCount, hasFullSnapshot, isFinal, isPinnedCopy, snapshotPartIndex, \
-    snapshotPartTotal, recorderKind, payloadEncoding, schemaVersion, payload, \
-    payloadBytes, errorCount, rageClickCount, deadClickCount, errorClickCount, \
-    refreshRageCount, routeCount, clickCount, customEventCount, customSignalCount, \
-    customSignalFrustrationCount, url, routes, customSignalNames, retentionDate, _id, createdAt";
-
-pub(super) const SESSION_COPY_COLS: &str =
-    "projectId, rumApplicationId, primaryEntityId, primaryEntityType, \
-    startTime, sessionId, version, isFinalized, sealedReason, endTime, clientReportedStartTime, \
-    durationMs, chunkCount, maxChunkIndex, missingChunkCount, eventCount, payloadBytes, \
-    viewportWidth, viewportHeight, clockSkewMs, firstErrorOffsetMs, activeMs, errorCount, \
-    rageClickCount, deadClickCount, errorClickCount, refreshRageCount, pageCount, clickCount, \
-    customEventCount, customSignalCount, customSignalFrustrationCount, hasError, triggerReason, \
-    samplePercentageAtCapture, entryUrl, exitUrl, routes, customSignalNames, browserName, \
-    browserVersion, osName, deviceType, maskingMode, consentState, recorderKind, recorderVersion, \
-    rrwebVersion, appVersion, countryCode, identifiedUserKey, identifiedUserLabel, \
-    identifiedUserTraits, visitorId, tags, traceIds, exceptionFingerprints, fidelityNotices, \
-    fullSnapshotChunkIndexes, schemaVersion, wireVersion, isLegalHold, isPinnedCopy, \
-    attributes, entityKeys, retentionDate, _id, createdAt";
+/// The two tables of a recording, its chunks and its header, each with the columns that tell the
+/// rows of one session apart. Of the rows that have them in common, the pages read the newest.
+const RECORDING_TABLES: [(&str, &str); 2] = [
+    ("RumSessionChunkV1", "tabId, chunkIndex"),
+    ("RumSessionV1", "sessionId"),
+];
 
 /// Key suppressing duplicate hourly reverts while an async ClickHouse
 /// `ALTER DELETE` mutation is still in flight (`getRevertedPinMarkerKey`).
@@ -106,674 +87,7 @@ pub(super) async fn was_session_recently_reverted(
     matches!(replay_notes(deps).get(&key).await, Ok(Some(_)))
 }
 
-async fn delete_pin_row(pool: &sqlx::PgPool, pin_id: Uuid) -> Result<(), String> {
-    sqlx::query(r#"DELETE FROM "RumSessionPin" WHERE "_id" = $1"#)
-        .bind(pin_id)
-        .execute(pool)
-        .await
-        .map(|_| ())
-        .map_err(|err| err.to_string())
-}
-
-/// ClickHouse target context shared across pinned-session operations.
-struct PinnedChContext<'a> {
-    ch: &'a ClickHouseClient,
-    ddl_ch: &'a ClickHouseClient,
-    ddl_settings: &'a QuerySettings,
-    db: &'a str,
-    cluster_clause: &'a str,
-}
-
-/// Identifies a single RUM session targeted for pin materialization, top-up, or revert.
-struct PinnedSessionTarget<'a> {
-    project_id: Uuid,
-    app_id: Uuid,
-    session_id: &'a str,
-}
-
-fn pinned_query_settings(max_execution_time_secs: u32) -> QuerySettings {
-    QuerySettings {
-        max_execution_time_secs: Some(max_execution_time_secs),
-        ..QuerySettings::default()
-    }
-}
-
-/// Submits full-session `ALTER TABLE ... DELETE` mutations on both replay tables
-/// (no `isPinnedCopy` filter) when an erasure tombstone appears mid-copy.
-async fn delete_erased_session_rows(
-    ch_ctx: &PinnedChContext<'_>,
-    project_id: &str,
-    session_id: &str,
-) -> Result<(), String> {
-    for local_table in ["RumSessionChunkV1Local", "RumSessionV1Local"] {
-        let mut stmt = Statement::from_sql("ALTER TABLE ");
-        stmt.push_identifier(ch_ctx.db);
-        stmt.push_sql(&format!(
-            ".{local_table}{} DELETE WHERE projectId = ",
-            ch_ctx.cluster_clause
-        ));
-        stmt.push_param(ChParamType::String, project_id);
-        stmt.push_sql(" AND sessionId = ");
-        stmt.push_param(ChParamType::String, session_id);
-        ch_ctx
-            .ddl_ch
-            .execute_statement(&stmt, ch_ctx.ddl_settings)
-            .await
-            .map_err(|err| err.to_string())?;
-    }
-    Ok(())
-}
-
-/// Deletes ONLY `isPinnedCopy = true` rows on both replay `*Local` tables when a
-/// pin expires or is removed.
-async fn delete_pinned_copies_only(
-    ch_ctx: &PinnedChContext<'_>,
-    target: &PinnedSessionTarget<'_>,
-) -> Result<(), String> {
-    let pid_str = target.project_id.to_string();
-    let aid_str = target.app_id.to_string();
-    for local_table in ["RumSessionChunkV1Local", "RumSessionV1Local"] {
-        let mut stmt = Statement::from_sql("ALTER TABLE ");
-        stmt.push_identifier(ch_ctx.db);
-        stmt.push_sql(&format!(
-            ".{local_table}{} DELETE WHERE projectId = ",
-            ch_ctx.cluster_clause
-        ));
-        stmt.push_param(ChParamType::String, &pid_str);
-        stmt.push_sql(" AND rumApplicationId = ");
-        stmt.push_param(ChParamType::String, &aid_str);
-        stmt.push_sql(" AND sessionId = ");
-        stmt.push_param(ChParamType::String, target.session_id);
-        stmt.push_sql(" AND isPinnedCopy = true");
-        ch_ctx
-            .ddl_ch
-            .execute_statement(&stmt, ch_ctx.ddl_settings)
-            .await
-            .map_err(|err| err.to_string())?;
-    }
-    Ok(())
-}
-
-async fn copy_chunks_to_pinned(
-    ch_ctx: &PinnedChContext<'_>,
-    target: &PinnedSessionTarget<'_>,
-    version_ms: u64,
-    pinned_retention: &str,
-) -> Result<(), String> {
-    let pid_str = target.project_id.to_string();
-    let aid_str = target.app_id.to_string();
-    // Non-colliding aliases (`pinnedVersion`, `pinnedRetentionDate`, `pinnedCopy`)
-    // prevent ClickHouse from shadowing physical columns in WHERE/ORDER BY (#12559).
-    let mut stmt = Statement::from_sql("INSERT INTO ");
-    stmt.push_identifier(ch_ctx.db);
-    stmt.push_sql(&format!(
-        ".RumSessionChunkV1 ({CHUNK_COPY_COLS}) \
-         SELECT projectId, sessionId, tabId, chunkIndex, toUInt64("
-    ));
-    stmt.push_param(ChParamType::UInt64, version_ms.to_string());
-    stmt.push_sql(
-        ") AS pinnedVersion, \
-         rumApplicationId, primaryEntityId, primaryEntityType, sessionStartTime, \
-         chunkStartOffsetMs, chunkEndOffsetMs, chunkStartTime, chunkEndTime, \
-         eventCount, hasFullSnapshot, isFinal, true AS pinnedCopy, \
-         snapshotPartIndex, snapshotPartTotal, recorderKind, payloadEncoding, \
-         schemaVersion, payload, payloadBytes, errorCount, rageClickCount, \
-         deadClickCount, errorClickCount, refreshRageCount, routeCount, clickCount, \
-         customEventCount, customSignalCount, customSignalFrustrationCount, \
-         url, routes, customSignalNames, toDateTime(",
-    );
-    stmt.push_param(ChParamType::String, pinned_retention);
-    stmt.push_sql(") AS pinnedRetentionDate, _id, createdAt FROM ");
-    stmt.push_identifier(ch_ctx.db);
-    stmt.push_sql(".RumSessionChunkV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, &pid_str);
-    stmt.push_sql(" AND rumApplicationId = ");
-    stmt.push_param(ChParamType::String, &aid_str);
-    stmt.push_sql(" AND sessionId = ");
-    stmt.push_param(ChParamType::String, target.session_id);
-    stmt.push_sql(
-        " AND retentionDate >= now() \
-         AND isPinnedCopy = false \
-         AND (tabId, chunkIndex) GLOBAL NOT IN (SELECT tabId, chunkIndex FROM ",
-    );
-    stmt.push_identifier(ch_ctx.db);
-    stmt.push_sql(".RumSessionChunkV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, &pid_str);
-    stmt.push_sql(" AND rumApplicationId = ");
-    stmt.push_param(ChParamType::String, &aid_str);
-    stmt.push_sql(" AND sessionId = ");
-    stmt.push_param(ChParamType::String, target.session_id);
-    stmt.push_sql(
-        " AND isPinnedCopy = true) \
-         ORDER BY tabId ASC, chunkIndex ASC, version DESC \
-         LIMIT 1 BY tabId, chunkIndex",
-    );
-    ch_ctx
-        .ch
-        .execute_statement(&stmt, &QuerySettings::default())
-        .await
-        .map_err(|err| err.to_string())?;
-    Ok(())
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MaterializePinOutcome {
-    Materialized,
-    Deferred,
-    ErasedRemoved,
-    LapsedRemoved,
-    EmptyRemoved,
-}
-
-#[derive(Debug, Deserialize)]
-struct FinalizedCheck {
-    fin: u8,
-}
-
-#[derive(Debug, Deserialize)]
-struct ChunkCnt {
-    cnt: u64,
-}
-
-struct PendingPin<'a> {
-    pin_id: Uuid,
-    target: PinnedSessionTarget<'a>,
-    expires_at: Option<DateTime<Utc>>,
-}
-
-async fn materialize_single_pin(
-    deps: &ExecutorDeps,
-    ch_ctx: &PinnedChContext<'_>,
-    pin: &PendingPin<'_>,
-    now: DateTime<Utc>,
-) -> Result<MaterializePinOutcome, String> {
-    if let Some(exp) = pin.expires_at {
-        if exp <= now {
-            delete_pin_row(&deps.pool, pin.pin_id).await?;
-            return Ok(MaterializePinOutcome::LapsedRemoved);
-        }
-    }
-
-    let pid_str = pin.target.project_id.to_string();
-    let aid_str = pin.target.app_id.to_string();
-    // Pre-copy fail-closed GDPR erasure check: never copy an erased recording (#16363).
-    if is_session_erased(deps, &pid_str, pin.target.session_id).await? {
-        delete_pin_row(&deps.pool, pin.pin_id).await?;
-        return Ok(MaterializePinOutcome::ErasedRemoved);
-    }
-
-    let settings = pinned_query_settings(15);
-
-    // Check winning header state: missing -> prune orphaned pin; provisional -> defer.
-    let mut header_stmt = Statement::from_sql("SELECT toUInt8(isFinalized) AS fin FROM ");
-    header_stmt.push_identifier(ch_ctx.db);
-    header_stmt.push_sql(".RumSessionV1 WHERE projectId = ");
-    header_stmt.push_param(ChParamType::String, &pid_str);
-    header_stmt.push_sql(" AND rumApplicationId = ");
-    header_stmt.push_param(ChParamType::String, &aid_str);
-    header_stmt.push_sql(" AND sessionId = ");
-    header_stmt.push_param(ChParamType::String, pin.target.session_id);
-    header_stmt.push_sql(" AND retentionDate >= now() ORDER BY version DESC LIMIT 1");
-    let header_rows = ch_ctx
-        .ch
-        .query_statement_rows::<FinalizedCheck>(&header_stmt, &settings)
-        .await
-        .map_err(|err| err.to_string())?;
-
-    let Some(header) = header_rows.first() else {
-        delete_pin_row(&deps.pool, pin.pin_id).await?;
-        return Ok(MaterializePinOutcome::EmptyRemoved);
-    };
-    if header.fin == 0 {
-        return Ok(MaterializePinOutcome::Deferred);
-    }
-
-    let mut chunk_stmt = Statement::from_sql("SELECT count() AS cnt FROM ");
-    chunk_stmt.push_identifier(ch_ctx.db);
-    chunk_stmt.push_sql(".RumSessionChunkV1 WHERE projectId = ");
-    chunk_stmt.push_param(ChParamType::String, &pid_str);
-    chunk_stmt.push_sql(" AND rumApplicationId = ");
-    chunk_stmt.push_param(ChParamType::String, &aid_str);
-    chunk_stmt.push_sql(" AND sessionId = ");
-    chunk_stmt.push_param(ChParamType::String, pin.target.session_id);
-    chunk_stmt.push_sql(" AND retentionDate >= now()");
-    let chunk_cnt = ch_ctx
-        .ch
-        .query_statement_rows::<ChunkCnt>(&chunk_stmt, &settings)
-        .await
-        .map_err(|err| err.to_string())?
-        .first()
-        .map(|r| r.cnt)
-        .unwrap_or(0);
-    if chunk_cnt == 0 {
-        delete_pin_row(&deps.pool, pin.pin_id).await?;
-        return Ok(MaterializePinOutcome::EmptyRemoved);
-    }
-
-    let pinned_retention = pin
-        .expires_at
-        .unwrap_or_else(|| now + ChronoDuration::days(SESSION_REPLAY_PIN_FAR_FUTURE_DAYS))
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string();
-    let pinned_version = Utc::now().timestamp_millis().max(1) as u64;
-
-    copy_chunks_to_pinned(ch_ctx, &pin.target, pinned_version, &pinned_retention).await?;
-
-    let mut copy_header_stmt = Statement::from_sql("INSERT INTO ");
-    copy_header_stmt.push_identifier(ch_ctx.db);
-    copy_header_stmt.push_sql(&format!(
-        ".RumSessionV1 ({SESSION_COPY_COLS}) \
-         SELECT projectId, rumApplicationId, primaryEntityId, primaryEntityType, \
-                startTime, sessionId, toUInt64("
-    ));
-    copy_header_stmt.push_param(ChParamType::UInt64, pinned_version.to_string());
-    copy_header_stmt.push_sql(
-        ") AS pinnedVersion, \
-         isFinalized, sealedReason, endTime, clientReportedStartTime, \
-         durationMs, chunkCount, maxChunkIndex, missingChunkCount, eventCount, \
-         payloadBytes, viewportWidth, viewportHeight, clockSkewMs, firstErrorOffsetMs, \
-         activeMs, errorCount, rageClickCount, deadClickCount, errorClickCount, \
-         refreshRageCount, pageCount, clickCount, customEventCount, customSignalCount, \
-         customSignalFrustrationCount, hasError, triggerReason, \
-         samplePercentageAtCapture, entryUrl, exitUrl, routes, customSignalNames, \
-         browserName, browserVersion, osName, deviceType, maskingMode, consentState, \
-         recorderKind, recorderVersion, rrwebVersion, appVersion, countryCode, \
-         identifiedUserKey, identifiedUserLabel, identifiedUserTraits, visitorId, \
-         tags, traceIds, exceptionFingerprints, fidelityNotices, \
-         fullSnapshotChunkIndexes, schemaVersion, wireVersion, isLegalHold, \
-         true AS pinnedCopy, attributes, entityKeys, toDateTime(",
-    );
-    copy_header_stmt.push_param(ChParamType::String, &pinned_retention);
-    copy_header_stmt.push_sql(") AS pinnedRetentionDate, _id, createdAt FROM ");
-    copy_header_stmt.push_identifier(ch_ctx.db);
-    copy_header_stmt.push_sql(".RumSessionV1 WHERE projectId = ");
-    copy_header_stmt.push_param(ChParamType::String, &pid_str);
-    copy_header_stmt.push_sql(" AND rumApplicationId = ");
-    copy_header_stmt.push_param(ChParamType::String, &aid_str);
-    copy_header_stmt.push_sql(" AND sessionId = ");
-    copy_header_stmt.push_param(ChParamType::String, pin.target.session_id);
-    copy_header_stmt.push_sql(" AND retentionDate >= now() ORDER BY version DESC LIMIT 1");
-    ch_ctx
-        .ch
-        .execute_statement(&copy_header_stmt, &QuerySettings::default())
-        .await
-        .map_err(|err| err.to_string())?;
-
-    // Post-copy fail-closed GDPR erasure re-check: closes the race window where an
-    // erasure began after the pre-check and its mutation never saw our fresh parts (#16363).
-    if is_session_erased(deps, &pid_str, pin.target.session_id).await? {
-        delete_erased_session_rows(ch_ctx, &pid_str, pin.target.session_id).await?;
-        if let Some(blob_store) = deps.effective_blob_store()? {
-            let _ = delete_session_replay_blobs(
-                &blob_store,
-                &pid_str,
-                &[pin.target.session_id.to_string()],
-            )
-            .await;
-        }
-        delete_pin_row(&deps.pool, pin.pin_id).await?;
-        return Ok(MaterializePinOutcome::ErasedRemoved);
-    }
-
-    sqlx::query(
-        r#"UPDATE "RumSessionPin"
-           SET "materializedAt" = $2, "updatedAt" = $2
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(pin.pin_id)
-    .bind(now)
-    .execute(&deps.pool)
-    .await
-    .map_err(|err| err.to_string())?;
-
-    Ok(MaterializePinOutcome::Materialized)
-}
-
-/// Copies chunks and header rows of unmaterialized `RumSessionPin` rows to far-future
-/// retention in ClickHouse (`INSERT INTO ... SELECT ...` with non-colliding aliases
-/// and `GLOBAL NOT IN`) BEFORE stamping `materializedAt = NOW()` in PostgreSQL,
-/// enforcing fail-closed GDPR erasure checks before and after copying, pruning
-/// orphaned/lapsed pins, and reporting per-pin failures via `CronRunReport::partial`.
-pub(super) async fn materialize_pinned_sessions(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-    report: &CronRunReport,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let Some(ref ch_base) = deps.clickhouse else {
-        return Ok(0);
-    };
-    let ch = &ch_base.reading_from_primary();
-    let (ddl_ch, ddl_settings) =
-        clickhouse_ddl_client_and_settings(ch_base, &deps.env).map_err(failed)?;
-
-    type PendingPinRow = (Uuid, Uuid, Uuid, String, Option<DateTime<Utc>>);
-    let pins: Vec<PendingPinRow> = sqlx::query_as(
-        r#"SELECT "_id", "projectId", "rumApplicationId", "sessionId", "expiresAt"
-           FROM "RumSessionPin"
-           WHERE "deletedAt" IS NULL
-             AND "materializedAt" IS NULL
-           ORDER BY "_id" ASC
-           LIMIT $1"#,
-    )
-    .bind(MAX_PINS_PER_RUN)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    if pins.is_empty() {
-        return Ok(0);
-    }
-
-    let db = ch.database();
-    let cluster_clause = clickhouse_on_cluster_clause(deps, ch).await;
-    let ch_ctx = PinnedChContext {
-        ch,
-        ddl_ch: &ddl_ch,
-        ddl_settings: &ddl_settings,
-        db,
-        cluster_clause: &cluster_clause,
-    };
-    let now = Utc::now();
-    let mut materialized = 0_u64;
-    let mut deferred = 0_u64;
-    let mut erased_removed = 0_u64;
-    let mut lapsed_removed = 0_u64;
-    let mut empty_removed = 0_u64;
-    let mut failed_count = 0_u64;
-    let mut first_error: Option<String> = None;
-    let mut worked = 0_u64;
-
-    for (pin_id, project_id, app_id, session_id, expires_at) in pins {
-        if deadline.has_passed() {
-            break;
-        }
-        worked = worked.saturating_add(1);
-        let pending = PendingPin {
-            pin_id,
-            target: PinnedSessionTarget {
-                project_id,
-                app_id,
-                session_id: &session_id,
-            },
-            expires_at,
-        };
-        match materialize_single_pin(deps, &ch_ctx, &pending, now).await {
-            Ok(MaterializePinOutcome::Materialized) => {
-                materialized = materialized.saturating_add(1);
-            }
-            Ok(MaterializePinOutcome::Deferred) => {
-                deferred = deferred.saturating_add(1);
-            }
-            Ok(MaterializePinOutcome::ErasedRemoved) => {
-                erased_removed = erased_removed.saturating_add(1);
-            }
-            Ok(MaterializePinOutcome::LapsedRemoved) => {
-                lapsed_removed = lapsed_removed.saturating_add(1);
-            }
-            Ok(MaterializePinOutcome::EmptyRemoved) => {
-                empty_removed = empty_removed.saturating_add(1);
-            }
-            Err(err) => {
-                failed_count = failed_count.saturating_add(1);
-                if first_error.is_none() {
-                    first_error = Some(err.clone());
-                }
-                tracing::error!(
-                    pin_id = %pin_id,
-                    session = %session_id,
-                    "Rum:MaterializePinnedSessions: could not materialize pin: {err}"
-                );
-            }
-        }
-    }
-
-    if worked > 0 {
-        tracing::info!(
-            "Rum:MaterializePinnedSessions: processed {worked} pin(s); materialized {materialized}, \
-             deferred {deferred}, removed {erased_removed} erased, {lapsed_removed} lapsed, \
-             {empty_removed} empty, {failed_count} failed."
-        );
-    }
-
-    let done = worked.saturating_sub(failed_count);
-    report.partial("pins", failed_count, done, first_error);
-    Ok(materialized)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RevertOutcome {
-    Reverted,
-    Erased,
-}
-
-#[derive(Debug, Deserialize)]
-struct OrdinaryRetentionRow {
-    #[serde(rename = "chunkCount")]
-    chunk_count: u64,
-    #[serde(rename = "ordinaryRetentionDate")]
-    ordinary_retention_date: String,
-}
-
-/// Reverts a pinned session's header to the retention its non-pinned chunks
-/// still carry (or `now() - 1 day` when none remain), deletes its pinned copies
-/// on `*Local` tables, deletes expired offloaded blobs if ordinary retention
-/// already elapsed, and records the 24h Valkey revert marker.
-///
-/// An erased session is NEVER written to ClickHouse (`RevertOutcome::Erased`).
-async fn revert_pinned_session(
-    deps: &ExecutorDeps,
-    ch_ctx: &PinnedChContext<'_>,
-    target: &PinnedSessionTarget<'_>,
-    now: DateTime<Utc>,
-) -> Result<RevertOutcome, String> {
-    let pid_str = target.project_id.to_string();
-    let aid_str = target.app_id.to_string();
-    // Pre-revert fail-closed GDPR erasure check: never resurrect an erased
-    // session header into a fresh ClickHouse part (#16363).
-    if is_session_erased(deps, &pid_str, target.session_id).await? {
-        return Ok(RevertOutcome::Erased);
-    }
-
-    // Derive ordinary retention from surviving non-pinned chunks (`buildOrdinaryRetentionStatement`).
-    // Alias `ordinaryRetentionDate` (never `retentionDate`) so ClickHouse does not
-    // substitute the aggregate into `WHERE retentionDate >= now()` (#12559).
-    let mut ordinary_stmt = Statement::from_sql(
-        "SELECT count() AS chunkCount, toString(max(retentionDate)) AS ordinaryRetentionDate FROM ",
-    );
-    ordinary_stmt.push_identifier(ch_ctx.db);
-    ordinary_stmt.push_sql(".RumSessionChunkV1 WHERE projectId = ");
-    ordinary_stmt.push_param(ChParamType::String, &pid_str);
-    ordinary_stmt.push_sql(" AND rumApplicationId = ");
-    ordinary_stmt.push_param(ChParamType::String, &aid_str);
-    ordinary_stmt.push_sql(" AND sessionId = ");
-    ordinary_stmt.push_param(ChParamType::String, target.session_id);
-    ordinary_stmt.push_sql(" AND retentionDate >= now() AND isPinnedCopy = false");
-    let ordinary_rows = ch_ctx
-        .ch
-        .query_statement_rows::<OrdinaryRetentionRow>(&ordinary_stmt, &pinned_query_settings(15))
-        .await
-        .map_err(|err| err.to_string())?;
-
-    let ordinary_chunk_count = ordinary_rows.first().map(|r| r.chunk_count).unwrap_or(0);
-    let retention_date_text = if ordinary_chunk_count > 0 {
-        ordinary_rows
-            .first()
-            .map(|r| r.ordinary_retention_date.trim().to_string())
-            .filter(|s| !s.is_empty() && !s.starts_with("1970-01-01"))
-            .unwrap_or_else(|| {
-                (now - ChronoDuration::days(1))
-                    .format("%Y-%m-%d %H:%M:%S")
-                    .to_string()
-            })
-    } else {
-        (now - ChronoDuration::days(1))
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string()
-    };
-    let version_ms = Utc::now().timestamp_millis().max(1) as u64;
-
-    // Copy the winning header regardless of its current retentionDate so even an
-    // expired/lapsed pinned session receives a past ordinaryRetentionDate.
-    let mut revert_stmt = Statement::from_sql("INSERT INTO ");
-    revert_stmt.push_identifier(ch_ctx.db);
-    revert_stmt.push_sql(&format!(
-        ".RumSessionV1 ({SESSION_COPY_COLS}) \
-         SELECT projectId, rumApplicationId, primaryEntityId, primaryEntityType, \
-                startTime, sessionId, toUInt64("
-    ));
-    revert_stmt.push_param(ChParamType::UInt64, version_ms.to_string());
-    revert_stmt.push_sql(
-        ") AS revertVersion, \
-         isFinalized, sealedReason, endTime, clientReportedStartTime, \
-         durationMs, chunkCount, maxChunkIndex, missingChunkCount, eventCount, \
-         payloadBytes, viewportWidth, viewportHeight, clockSkewMs, firstErrorOffsetMs, \
-         activeMs, errorCount, rageClickCount, deadClickCount, errorClickCount, \
-         refreshRageCount, pageCount, clickCount, customEventCount, customSignalCount, \
-         customSignalFrustrationCount, hasError, triggerReason, \
-         samplePercentageAtCapture, entryUrl, exitUrl, routes, customSignalNames, \
-         browserName, browserVersion, osName, deviceType, maskingMode, consentState, \
-         recorderKind, recorderVersion, rrwebVersion, appVersion, countryCode, \
-         identifiedUserKey, identifiedUserLabel, identifiedUserTraits, visitorId, \
-         tags, traceIds, exceptionFingerprints, fidelityNotices, \
-         fullSnapshotChunkIndexes, schemaVersion, wireVersion, isLegalHold, \
-         false AS revertPinnedCopy, attributes, entityKeys, toDateTime(",
-    );
-    revert_stmt.push_param(ChParamType::String, &retention_date_text);
-    revert_stmt.push_sql(") AS ordinaryRetentionDate, _id, createdAt FROM ");
-    revert_stmt.push_identifier(ch_ctx.db);
-    revert_stmt.push_sql(".RumSessionV1 WHERE projectId = ");
-    revert_stmt.push_param(ChParamType::String, &pid_str);
-    revert_stmt.push_sql(" AND rumApplicationId = ");
-    revert_stmt.push_param(ChParamType::String, &aid_str);
-    revert_stmt.push_sql(" AND sessionId = ");
-    revert_stmt.push_param(ChParamType::String, target.session_id);
-    revert_stmt.push_sql(" ORDER BY version DESC LIMIT 1");
-    ch_ctx
-        .ch
-        .execute_statement(&revert_stmt, &QuerySettings::default())
-        .await
-        .map_err(|err| err.to_string())?;
-
-    // Post-insert fail-closed GDPR erasure re-check: if an erasure began during
-    // our INSERT, delete all rows for the session immediately (#16363).
-    if is_session_erased(deps, &pid_str, target.session_id).await? {
-        delete_erased_session_rows(ch_ctx, &pid_str, target.session_id).await?;
-        return Ok(RevertOutcome::Erased);
-    }
-
-    delete_pinned_copies_only(ch_ctx, target).await?;
-
-    // If ordinary retention already passed, delete any offloaded blobs for this session (#16364).
-    if ordinary_chunk_count == 0 {
-        if let Some(blob_store) = deps.effective_blob_store()? {
-            let _ = delete_session_replay_blobs(
-                &blob_store,
-                &pid_str,
-                &[target.session_id.to_string()],
-            )
-            .await;
-        }
-    }
-
-    mark_session_reverted(deps, &pid_str, target.session_id).await;
-    Ok(RevertOutcome::Reverted)
-}
-
-#[derive(Debug, Default)]
-struct ReconcileCounters {
-    unpinned: u64,
-    lapsed: u64,
-    topped_up: u64,
-    skipped_erased: u64,
-    failed: u64,
-    first_error: Option<String>,
-}
-
-impl ReconcileCounters {
-    fn record_failure(&mut self, count: u64, err: String) {
-        self.failed = self.failed.saturating_add(count);
-        if self.first_error.is_none() {
-            self.first_error = Some(err);
-        }
-    }
-}
-
-/// Explicitly reconciles pins whose `expiresAt <= now`: their pinned copies carry
-/// `retentionDate = expiresAt <= now`, so ClickHouse's `retentionDate >= now()`
-/// enumeration would miss them (`reconcileLapsedPins`).
-async fn reconcile_lapsed_pins(
-    deps: &ExecutorDeps,
-    ch_ctx: &PinnedChContext<'_>,
-    now: DateTime<Utc>,
-    deadline: &JobDeadline,
-    counters: &mut ReconcileCounters,
-) -> Result<u64, HandlerError> {
-    type LapsedPinRow = (Uuid, Uuid, Uuid, String);
-    let lapsed_pins: Vec<LapsedPinRow> = sqlx::query_as(
-        r#"SELECT "_id", "projectId", "rumApplicationId", "sessionId"
-           FROM "RumSessionPin"
-           WHERE "deletedAt" IS NULL
-             AND "expiresAt" IS NOT NULL
-             AND "expiresAt" <= $1
-           ORDER BY "_id" ASC"#,
-    )
-    .bind(now)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut worked = 0_u64;
-    for (pin_id, project_id, app_id, session_id) in lapsed_pins {
-        if deadline.has_passed() {
-            break;
-        }
-        worked = worked.saturating_add(1);
-        let target = PinnedSessionTarget {
-            project_id,
-            app_id,
-            session_id: &session_id,
-        };
-        let step: Result<RevertOutcome, String> = async {
-            let outcome = revert_pinned_session(deps, ch_ctx, &target, now).await?;
-            delete_pin_row(&deps.pool, pin_id).await?;
-            Ok(outcome)
-        }
-        .await;
-        match step {
-            Ok(RevertOutcome::Reverted) => {
-                counters.lapsed = counters.lapsed.saturating_add(1);
-            }
-            Ok(RevertOutcome::Erased) => {
-                counters.skipped_erased = counters.skipped_erased.saturating_add(1);
-            }
-            Err(err) => {
-                tracing::error!(
-                    pin_id = %pin_id,
-                    session = %session_id,
-                    "Rum:ReconcilePinnedCopies: could not revert lapsed pin: {err}"
-                );
-                counters.record_failure(1, err);
-            }
-        }
-    }
-    Ok(worked)
-}
-
-/// A session with a pinned copy, as ClickHouse names it.
-#[derive(Debug, Deserialize)]
-struct PinnedSessionKey {
-    #[serde(rename = "projectId")]
-    project_id: String,
-    #[serde(rename = "rumApplicationId")]
-    rum_application_id: String,
-    #[serde(rename = "sessionId")]
-    session_id: String,
-}
-
-/// A session with a pinned copy.
+/// A session with a pin, or with copies that one made.
 #[derive(Debug)]
 struct PinnedSession {
     project_id: Uuid,
@@ -788,21 +102,512 @@ impl PinnedSession {
     }
 }
 
-/// Every session with a pinned copy that is kept.
-async fn sessions_with_a_pinned_copy(
-    ch: &ClickHouseClient,
-) -> Result<Vec<PinnedSession>, HandlerError> {
-    let mut stmt = Statement::from_sql("SELECT projectId, rumApplicationId, sessionId FROM ");
-    stmt.push_identifier(ch.database());
-    stmt.push_sql(
-        ".RumSessionV1 WHERE isPinnedCopy = true AND retentionDate >= now() \
-         GROUP BY projectId, rumApplicationId, sessionId",
+/// Its pin.
+#[derive(Debug)]
+struct Pin {
+    id: Uuid,
+    expires_at: Option<DateTime<Utc>>,
+    materialized_at: Option<DateTime<Utc>>,
+}
+
+/// The pin that `session` has now.
+async fn pin_of(pool: &sqlx::PgPool, session: &PinnedSession) -> Result<Option<Pin>, String> {
+    type PinRow = (Uuid, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+    let pin: Option<PinRow> = sqlx::query_as(
+        r#"SELECT "_id", "expiresAt", "materializedAt"
+           FROM "RumSessionPin"
+           WHERE "projectId" = $1 AND "rumApplicationId" = $2 AND "sessionId" = $3
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(session.project_id)
+    .bind(session.app_id)
+    .bind(&session.session_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| err.to_string())?;
+    Ok(pin.map(|(id, expires_at, materialized_at)| Pin {
+        id,
+        expires_at,
+        materialized_at,
+    }))
+}
+
+async fn delete_pin_row(pool: &sqlx::PgPool, pin_id: Uuid) -> Result<(), String> {
+    sqlx::query(r#"DELETE FROM "RumSessionPin" WHERE "_id" = $1"#)
+        .bind(pin_id)
+        .execute(pool)
+        .await
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+}
+
+fn pinned_query_settings(max_execution_time_secs: u32) -> QuerySettings {
+    QuerySettings {
+        max_execution_time_secs: Some(max_execution_time_secs),
+        ..QuerySettings::default()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RowCount {
+    cnt: u64,
+}
+
+/// ClickHouse as the jobs of the pins use it.
+struct PinnedChContext {
+    ch: ClickHouseClient,
+    ddl_ch: ClickHouseClient,
+    ddl_settings: QuerySettings,
+    cluster_clause: String,
+}
+
+impl PinnedChContext {
+    async fn new(deps: &ExecutorDeps, base: &ClickHouseClient) -> Result<Self, HandlerError> {
+        let ch = base.reading_from_primary();
+        let (ddl_ch, ddl_settings) =
+            clickhouse_ddl_client_and_settings(base, &deps.env).map_err(failed)?;
+        let cluster_clause = clickhouse_on_cluster_clause(deps, &ch).await;
+        Ok(Self {
+            ch,
+            ddl_ch,
+            ddl_settings,
+            cluster_clause,
+        })
+    }
+
+    /// ` FROM` the rows of `session` in `table`.
+    fn rows_of(&self, table: &str, session: &PinnedSession) -> Statement {
+        let mut stmt = Statement::from_sql(" FROM ");
+        stmt.push_identifier(self.ch.database());
+        stmt.push_sql(&format!(".{table} WHERE projectId = "));
+        stmt.push_param(ChParamType::String, session.project_id.to_string());
+        stmt.push_sql(" AND rumApplicationId = ");
+        stmt.push_param(ChParamType::String, session.app_id.to_string());
+        stmt.push_sql(" AND sessionId = ");
+        stmt.push_param(ChParamType::String, session.session_id.as_str());
+        stmt
+    }
+
+    /// The rows a statement reads.
+    async fn read<T: for<'de> Deserialize<'de>>(&self, stmt: &Statement) -> Result<Vec<T>, String> {
+        self.ch
+            .query_statement_rows(stmt, &pinned_query_settings(15))
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    /// How many rows there are ` FROM` something.
+    async fn count(&self, from: &Statement) -> Result<u64, String> {
+        let mut stmt = Statement::from_sql("SELECT count() AS cnt");
+        stmt.append(from);
+        let rows = self.read::<RowCount>(&stmt).await?;
+        Ok(rows.first().map_or(0, |row| row.cnt))
+    }
+
+    /// Writes `rows` of `table` once more, newer than they were and kept until `kept_until`, in
+    /// Unix seconds, as copies of a pin or as rows without one. Answered when the table of their
+    /// shard has them, so an erasure that begins afterwards deletes them too.
+    ///
+    /// The conditions stay inside `rows`: beside the new values, ClickHouse would test those in
+    /// place of the columns (#12559).
+    async fn write_again(
+        &self,
+        table: &str,
+        rows: &Statement,
+        is_pinned_copy: bool,
+        kept_until: i64,
+    ) -> Result<(), String> {
+        let mut stmt = Statement::from_sql("INSERT INTO ");
+        stmt.push_identifier(self.ch.database());
+        stmt.push_sql(&format!(
+            ".{table} SELECT * REPLACE (greatest(version + 1, toUInt64({})) AS version, \
+             {is_pinned_copy} AS isPinnedCopy, toDateTime({kept_until}) AS retentionDate) FROM (",
+            Utc::now().timestamp_millis()
+        ));
+        stmt.append(rows);
+        stmt.push_sql(")");
+        let settings = QuerySettings::default()
+            .with_additional("distributed_foreground_insert", SettingValue::Int(1));
+        self.ch
+            .execute_statement(&stmt, &settings)
+            .await
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    }
+
+    /// Asks ClickHouse to delete the rows of `session`, or its pinned copies only. It does so
+    /// afterwards.
+    async fn delete_rows(
+        &self,
+        session: &PinnedSession,
+        are_copies_only: bool,
+    ) -> Result<(), String> {
+        for (table, _) in RECORDING_TABLES {
+            let mut stmt = Statement::from_sql("ALTER TABLE ");
+            stmt.push_identifier(self.ch.database());
+            stmt.push_sql(&format!(
+                ".{table}Local{} DELETE WHERE projectId = ",
+                self.cluster_clause
+            ));
+            stmt.push_param(ChParamType::String, session.project_id.to_string());
+            stmt.push_sql(" AND sessionId = ");
+            stmt.push_param(ChParamType::String, session.session_id.as_str());
+            if are_copies_only {
+                stmt.push_sql(" AND rumApplicationId = ");
+                stmt.push_param(ChParamType::String, session.app_id.to_string());
+                stmt.push_sql(" AND isPinnedCopy = true");
+            }
+            self.ddl_ch
+                .execute_statement(&stmt, &self.ddl_settings)
+                .await
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Has the recording of `session` kept until `kept_until`, in Unix seconds: each of its
+    /// chunks, and its header, is copied when its newest row goes before that, or is a copy with
+    /// another date. It may be the only row there is, an earlier copy; what was recorded and
+    /// stays longer is left as it is. Whether anything was copied.
+    async fn keep_until(&self, session: &PinnedSession, kept_until: i64) -> Result<bool, String> {
+        let mut is_copied = false;
+        for (table, columns) in RECORDING_TABLES {
+            let rows = self.rows_of(table, session);
+            let mut to_copy = Statement::from_sql(format!("SELECT {columns}, max(version)"));
+            to_copy.append(&rows);
+            to_copy.push_sql(&format!(
+                " GROUP BY {columns} HAVING argMax(retentionDate, version) < toDateTime({kept_until}) \
+                 OR (argMax(isPinnedCopy, version) \
+                     AND argMax(retentionDate, version) > toDateTime({kept_until}))"
+            ));
+            let mut from = Statement::from_sql(" FROM (");
+            from.append(&to_copy);
+            from.push_sql(")");
+            if self.count(&from).await? == 0 {
+                continue;
+            }
+            let mut newest = Statement::from_sql("SELECT *");
+            newest.append(&rows);
+            newest.push_sql(&format!(" AND ({columns}, version) GLOBAL IN ("));
+            newest.append(&to_copy);
+            newest.push_sql(")");
+            self.write_again(table, &newest, true, kept_until).await?;
+            is_copied = true;
+        }
+        Ok(is_copied)
+    }
+}
+
+/// Deletes the files of a recording. One that stays behind is found by
+/// [`cleanup_expired_session_replay_blobs`].
+async fn delete_files(deps: &ExecutorDeps, session: &PinnedSession) -> Result<(), String> {
+    if let Some(blob_store) = deps.effective_blob_store()? {
+        let _ = delete_session_replay_blobs(
+            &blob_store,
+            &session.project_id.to_string(),
+            std::slice::from_ref(&session.session_id),
+        )
+        .await;
+    }
+    Ok(())
+}
+
+/// What became of the copies of a pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    /// Some were made.
+    Copied,
+    /// The recording is kept as long as the pin says already.
+    AsItWas,
+    /// The recording was erased, and its pin is removed.
+    Erased,
+}
+
+/// Has the recording of `session` kept for as long as its pin says ([`PinnedChContext::keep_until`]).
+/// Whether it was erased is asked before anything is copied and once more afterwards: an erasure
+/// that began in between did not see the copies (#16363).
+async fn keep_for_pin(
+    deps: &ExecutorDeps,
+    ch_ctx: &PinnedChContext,
+    session: &PinnedSession,
+    pin_id: Uuid,
+    expires_at: Option<DateTime<Utc>>,
+) -> Result<Kept, String> {
+    let project_id = session.project_id.to_string();
+    if is_session_erased(deps, &project_id, &session.session_id).await? {
+        delete_pin_row(&deps.pool, pin_id).await?;
+        return Ok(Kept::Erased);
+    }
+    let kept_until = pinned_copies_kept_until(expires_at);
+    if !ch_ctx.keep_until(session, kept_until).await? {
+        return Ok(Kept::AsItWas);
+    }
+    if is_session_erased(deps, &project_id, &session.session_id).await? {
+        ch_ctx.delete_rows(session, false).await?;
+        delete_files(deps, session).await?;
+        delete_pin_row(&deps.pool, pin_id).await?;
+        return Ok(Kept::Erased);
+    }
+    Ok(Kept::Copied)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MaterializePinOutcome {
+    Materialized,
+    Deferred,
+    ErasedRemoved,
+    EmptyRemoved,
+}
+
+#[derive(Debug, Deserialize)]
+struct FinalizedCheck {
+    fin: u8,
+}
+
+/// A pin whose recording is not copied yet.
+struct PendingPin {
+    id: Uuid,
+    session: PinnedSession,
+    expires_at: Option<DateTime<Utc>>,
+}
+
+async fn materialize_single_pin(
+    deps: &ExecutorDeps,
+    ch_ctx: &PinnedChContext,
+    pin: &PendingPin,
+) -> Result<MaterializePinOutcome, String> {
+    // The newest header: a recording without one is gone, and one that still runs is copied when
+    // it is over.
+    let mut header = Statement::from_sql("SELECT toUInt8(isFinalized) AS fin");
+    header.append(&ch_ctx.rows_of("RumSessionV1", &pin.session));
+    header.push_sql(" AND retentionDate >= now() ORDER BY version DESC LIMIT 1");
+    let headers = ch_ctx.read::<FinalizedCheck>(&header).await?;
+    match headers.first() {
+        None => {
+            delete_pin_row(&deps.pool, pin.id).await?;
+            return Ok(MaterializePinOutcome::EmptyRemoved);
+        }
+        Some(header) if header.fin == 0 => return Ok(MaterializePinOutcome::Deferred),
+        Some(_) => {}
+    }
+
+    let mut chunks = ch_ctx.rows_of("RumSessionChunkV1", &pin.session);
+    chunks.push_sql(" AND retentionDate >= now()");
+    if ch_ctx.count(&chunks).await? == 0 {
+        delete_pin_row(&deps.pool, pin.id).await?;
+        return Ok(MaterializePinOutcome::EmptyRemoved);
+    }
+
+    if keep_for_pin(deps, ch_ctx, &pin.session, pin.id, pin.expires_at).await? == Kept::Erased {
+        return Ok(MaterializePinOutcome::ErasedRemoved);
+    }
+
+    // A revert from before this pin no longer stands for the copies there are now.
+    let project_id = pin.session.project_id.to_string();
+    let reverted = reverted_pin_marker_key(&project_id, &pin.session.session_id);
+    if let Err(err) = replay_notes(deps).delete(&reverted).await {
+        tracing::warn!(
+            project_id = %project_id,
+            session = %pin.session.session_id,
+            "Rum:MaterializePinnedSessions: could not remove the mark of an earlier revert: {err}"
+        );
+    }
+
+    sqlx::query(
+        r#"UPDATE "RumSessionPin"
+           SET "materializedAt" = $2, "updatedAt" = $2
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(pin.id)
+    .bind(Utc::now())
+    .execute(&deps.pool)
+    .await
+    .map_err(|err| err.to_string())?;
+
+    Ok(MaterializePinOutcome::Materialized)
+}
+
+/// Makes the copies of the pins that have none yet, each with `materializedAt` once they are
+/// there. A pin that ended before that is left to [`reconcile_pinned_copies`].
+pub(super) async fn materialize_pinned_sessions(
+    deps: &ExecutorDeps,
+    deadline: &JobDeadline,
+    report: &CronRunReport,
+) -> Result<u64, HandlerError> {
+    if deadline.has_passed() {
+        return Ok(0);
+    }
+    let Some(ref ch_base) = deps.clickhouse else {
+        return Ok(0);
+    };
+
+    type PendingPinRow = (Uuid, Uuid, Uuid, String, Option<DateTime<Utc>>);
+    let pins: Vec<PendingPinRow> = sqlx::query_as(
+        r#"SELECT "_id", "projectId", "rumApplicationId", "sessionId", "expiresAt"
+           FROM "RumSessionPin"
+           WHERE "deletedAt" IS NULL
+             AND "materializedAt" IS NULL
+             AND ("expiresAt" IS NULL OR "expiresAt" > $2)
+           ORDER BY "_id" ASC
+           LIMIT $1"#,
+    )
+    .bind(MAX_PINS_PER_RUN)
+    .bind(Utc::now())
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(failed)?;
+
+    if pins.is_empty() {
+        return Ok(0);
+    }
+
+    let ch_ctx = PinnedChContext::new(deps, ch_base).await?;
+    let mut materialized = 0_u64;
+    let mut deferred = 0_u64;
+    let mut erased_removed = 0_u64;
+    let mut empty_removed = 0_u64;
+    let mut failed_count = 0_u64;
+    let mut first_error: Option<String> = None;
+    let mut worked = 0_u64;
+
+    for (id, project_id, app_id, session_id, expires_at) in pins {
+        if deadline.has_passed() {
+            break;
+        }
+        worked = worked.saturating_add(1);
+        let pending = PendingPin {
+            id,
+            session: PinnedSession {
+                project_id,
+                app_id,
+                session_id,
+            },
+            expires_at,
+        };
+        match materialize_single_pin(deps, &ch_ctx, &pending).await {
+            Ok(MaterializePinOutcome::Materialized) => {
+                materialized = materialized.saturating_add(1);
+            }
+            Ok(MaterializePinOutcome::Deferred) => {
+                deferred = deferred.saturating_add(1);
+            }
+            Ok(MaterializePinOutcome::ErasedRemoved) => {
+                erased_removed = erased_removed.saturating_add(1);
+            }
+            Ok(MaterializePinOutcome::EmptyRemoved) => {
+                empty_removed = empty_removed.saturating_add(1);
+            }
+            Err(err) => {
+                failed_count = failed_count.saturating_add(1);
+                tracing::error!(
+                    pin_id = %id,
+                    session = %pending.session.session_id,
+                    "Rum:MaterializePinnedSessions: could not materialize pin: {err}"
+                );
+                first_error.get_or_insert(err);
+            }
+        }
+    }
+
+    if worked > 0 {
+        tracing::info!(
+            "Rum:MaterializePinnedSessions: processed {worked} pin(s); materialized {materialized}, \
+             deferred {deferred}, removed {erased_removed} erased, {empty_removed} empty, \
+             {failed_count} failed."
+        );
+    }
+
+    let done = worked.saturating_sub(failed_count);
+    report.partial("pins", failed_count, done, first_error);
+    Ok(materialized)
+}
+
+#[derive(Debug, Deserialize)]
+struct OrdinaryRetentionRow {
+    #[serde(rename = "chunkCount")]
+    chunk_count: u64,
+    #[serde(rename = "keptUntil")]
+    kept_until: i64,
+}
+
+/// Takes a recording that is no longer pinned back to its ordinary retention: its header gets the
+/// date its other chunks carry, or one that is over when there are none, and its pinned copies
+/// are deleted, with its files when nothing else keeps it. Whether that was done: an erased
+/// recording gets no new header (#16363).
+async fn take_back(
+    deps: &ExecutorDeps,
+    ch_ctx: &PinnedChContext,
+    session: &PinnedSession,
+) -> Result<bool, String> {
+    let project_id = session.project_id.to_string();
+    if is_session_erased(deps, &project_id, &session.session_id).await? {
+        return Ok(false);
+    }
+
+    let mut ordinary = Statement::from_sql(
+        "SELECT count() AS chunkCount, toInt64(toUnixTimestamp(max(retentionDate))) AS keptUntil",
     );
-    let rows = ch
-        .query_statement_rows::<PinnedSessionKey>(&stmt, &pinned_query_settings(30))
+    ordinary.append(&ch_ctx.rows_of("RumSessionChunkV1", session));
+    ordinary.push_sql(" AND retentionDate >= now() AND isPinnedCopy = false");
+    let ordinary = ch_ctx.read::<OrdinaryRetentionRow>(&ordinary).await?;
+    let ordinary = ordinary.first().filter(|row| row.chunk_count > 0);
+    let kept_until = ordinary.map_or_else(
+        || (Utc::now() - ChronoDuration::days(1)).timestamp(),
+        |row| row.kept_until,
+    );
+
+    // The newest header, also one that is past its date.
+    let mut header = Statement::from_sql("SELECT *");
+    header.append(&ch_ctx.rows_of("RumSessionV1", session));
+    header.push_sql(" ORDER BY version DESC LIMIT 1");
+    ch_ctx
+        .write_again("RumSessionV1", &header, false, kept_until)
+        .await?;
+
+    if is_session_erased(deps, &project_id, &session.session_id).await? {
+        ch_ctx.delete_rows(session, false).await?;
+        return Ok(false);
+    }
+
+    ch_ctx.delete_rows(session, true).await?;
+    if ordinary.is_none() {
+        delete_files(deps, session).await?;
+    }
+    mark_session_reverted(deps, &project_id, &session.session_id).await;
+    Ok(true)
+}
+
+/// A session as ClickHouse names it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PinnedSessionKey {
+    project_id: String,
+    rum_application_id: String,
+    session_id: String,
+}
+
+/// Every session that ClickHouse has a pinned copy of, whatever its date, and every one whose pin
+/// says that it was copied: one that has a pin and lost its copies is still kept.
+async fn pinned_sessions(
+    ch: &ClickHouseClient,
+    pool: &sqlx::PgPool,
+) -> Result<Vec<PinnedSession>, HandlerError> {
+    let mut copied = Statement::new();
+    for (table, _) in RECORDING_TABLES {
+        if !copied.is_empty() {
+            copied.push_sql(" UNION DISTINCT ");
+        }
+        copied.push_sql("SELECT projectId, rumApplicationId, sessionId FROM ");
+        copied.push_identifier(ch.database());
+        copied.push_sql(&format!(
+            ".{table} WHERE isPinnedCopy = true GROUP BY projectId, rumApplicationId, sessionId"
+        ));
+    }
+    let copied = ch
+        .query_statement_rows::<PinnedSessionKey>(&copied, &pinned_query_settings(30))
         .await
         .map_err(failed)?;
-    Ok(rows
+    let mut sessions: Vec<PinnedSession> = copied
         .into_iter()
         .filter(|row| !row.session_id.is_empty())
         .filter_map(|row| {
@@ -812,141 +617,71 @@ async fn sessions_with_a_pinned_copy(
                 session_id: row.session_id,
             })
         })
-        .collect())
-}
-
-#[derive(Debug, Clone)]
-struct LoadedPin {
-    id: Uuid,
-    expires_at: Option<DateTime<Utc>>,
-    materialized_at: Option<DateTime<Utc>>,
-}
-
-/// The pins of `sessions`, by [`PinnedSession::key`].
-async fn pins_of(
-    pool: &sqlx::PgPool,
-    sessions: &[(String, PinnedSession)],
-) -> Result<HashMap<String, LoadedPin>, sqlx::Error> {
-    type PinRow = (
-        Uuid,
-        Uuid,
-        Uuid,
-        String,
-        Option<DateTime<Utc>>,
-        Option<DateTime<Utc>>,
-    );
-    let of = |id: fn(&PinnedSession) -> Uuid| -> Vec<Uuid> {
-        sessions.iter().map(|(_, session)| id(session)).collect()
-    };
-    let session_ids: Vec<&str> = sessions
-        .iter()
-        .map(|(_, session)| session.session_id.as_str())
         .collect();
-    let rows: Vec<PinRow> = sqlx::query_as(
-        r#"SELECT "_id", "projectId", "rumApplicationId", "sessionId", "expiresAt", "materializedAt"
+
+    let pinned: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+        r#"SELECT "projectId", "rumApplicationId", "sessionId"
            FROM "RumSessionPin"
-           WHERE ("projectId", "rumApplicationId", "sessionId")
-                 IN (SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::text[]))
-             AND "deletedAt" IS NULL"#,
+           WHERE "deletedAt" IS NULL AND "materializedAt" IS NOT NULL"#,
     )
-    .bind(of(|session| session.project_id))
-    .bind(of(|session| session.app_id))
-    .bind(session_ids)
     .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(id, project_id, app_id, session_id, expires_at, materialized_at)| {
-                let session = PinnedSession {
-                    project_id,
-                    app_id,
-                    session_id,
-                };
-                let pin = LoadedPin {
-                    id,
-                    expires_at,
-                    materialized_at,
-                };
-                (session.key(), pin)
-            },
-        )
-        .collect())
+    .await
+    .map_err(failed)?;
+    sessions.extend(
+        pinned
+            .into_iter()
+            .map(|(project_id, app_id, session_id)| PinnedSession {
+                project_id,
+                app_id,
+                session_id,
+            }),
+    );
+    Ok(sessions)
 }
 
-/// What becomes of one session's pinned copy: kept and topped up while it is pinned, taken back
-/// to its normal retention once it is not.
+/// What became of a session that is pinned, or was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reconciled {
+    AsItWas,
+    Copied,
+    TakenBack,
+    Erased,
+}
+
+/// Holds one session to the pin it has now: kept as long as that says, or taken back to its
+/// ordinary retention when it has none.
 async fn reconcile_pinned_session(
     deps: &ExecutorDeps,
-    ch_ctx: &PinnedChContext<'_>,
-    target: &PinnedSessionTarget<'_>,
-    pin: Option<&LoadedPin>,
-    now: DateTime<Utc>,
-    counters: &mut ReconcileCounters,
-) -> Result<(), String> {
-    let pid_str = target.project_id.to_string();
-    let session_id = target.session_id;
-    match pin {
-        None => {
-            if was_session_recently_reverted(deps, &pid_str, session_id).await {
-                return Ok(());
-            }
-            match revert_pinned_session(deps, ch_ctx, target, now).await? {
-                RevertOutcome::Reverted => {
-                    counters.unpinned = counters.unpinned.saturating_add(1);
-                }
-                RevertOutcome::Erased => {
-                    counters.skipped_erased = counters.skipped_erased.saturating_add(1);
-                }
-            }
+    ch_ctx: &PinnedChContext,
+    session: &PinnedSession,
+) -> Result<Reconciled, String> {
+    let Some(pin) = pin_of(&deps.pool, session).await? else {
+        let project_id = session.project_id.to_string();
+        if was_session_recently_reverted(deps, &project_id, &session.session_id).await {
+            return Ok(Reconciled::AsItWas);
         }
-        Some(pin) if pin.expires_at.is_some_and(|exp| exp <= now) => {
-            let outcome = revert_pinned_session(deps, ch_ctx, target, now).await?;
-            delete_pin_row(&deps.pool, pin.id).await?;
-            match outcome {
-                RevertOutcome::Reverted => {
-                    counters.lapsed = counters.lapsed.saturating_add(1);
-                }
-                RevertOutcome::Erased => {
-                    counters.skipped_erased = counters.skipped_erased.saturating_add(1);
-                }
-            }
-        }
-        Some(pin) if pin.materialized_at.is_none() => {
-            // Mid-flight in `Rum:MaterializePinnedSessions`: do not race it.
-        }
-        Some(pin) => {
-            // Pre-topup fail-closed GDPR erasure check (#16363).
-            if is_session_erased(deps, &pid_str, session_id).await? {
-                counters.skipped_erased = counters.skipped_erased.saturating_add(1);
-                return Ok(());
-            }
-            let pinned_retention = pin
-                .expires_at
-                .unwrap_or_else(|| now + ChronoDuration::days(SESSION_REPLAY_PIN_FAR_FUTURE_DAYS))
-                .format("%Y-%m-%d %H:%M:%S")
-                .to_string();
-            let version_ms = Utc::now().timestamp_millis().max(1) as u64;
-            copy_chunks_to_pinned(ch_ctx, target, version_ms, &pinned_retention).await?;
-            // Post-topup fail-closed GDPR erasure re-check (#16363).
-            if is_session_erased(deps, &pid_str, session_id).await? {
-                delete_erased_session_rows(ch_ctx, &pid_str, session_id).await?;
-                delete_pin_row(&deps.pool, pin.id).await?;
-                counters.skipped_erased = counters.skipped_erased.saturating_add(1);
-                return Ok(());
-            }
-            counters.topped_up = counters.topped_up.saturating_add(1);
-        }
+        let is_taken_back = take_back(deps, ch_ctx, session).await?;
+        return Ok(if is_taken_back {
+            Reconciled::TakenBack
+        } else {
+            Reconciled::Erased
+        });
+    };
+    if pin.materialized_at.is_none() {
+        // `Rum:MaterializePinnedSessions` is about to copy it.
+        return Ok(Reconciled::AsItWas);
     }
-    Ok(())
+    Ok(
+        match keep_for_pin(deps, ch_ctx, session, pin.id, pin.expires_at).await? {
+            Kept::Copied => Reconciled::Copied,
+            Kept::AsItWas => Reconciled::AsItWas,
+            Kept::Erased => Reconciled::Erased,
+        },
+    )
 }
 
-/// Reconciles pinned session copies in ClickHouse: explicitly reverts lapsed pins,
-/// tops up live materialized pins with late-arriving chunks (guarding with
-/// fail-closed `is_session_erased` before and after INSERT), reverts unpinned
-/// copies to ordinary retention derived from remaining non-pinned chunks while
-/// skipping erased or recently-reverted sessions, and reports partial failures
-/// via `CronRunReport::partial` (`#16363`). A run whose time is up is carried on by the next.
+/// Removes the pins that have ended, then holds every session that is pinned or has copies to
+/// its pin ([`reconcile_pinned_session`]). A run whose time is up is carried on by the next.
 pub(super) async fn reconcile_pinned_copies(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -958,94 +693,62 @@ pub(super) async fn reconcile_pinned_copies(
     let Some(ref ch_base) = deps.clickhouse else {
         return Ok(0);
     };
-    let ch = &ch_base.reading_from_primary();
-    let (ddl_ch, ddl_settings) =
-        clickhouse_ddl_client_and_settings(ch_base, &deps.env).map_err(failed)?;
-    let db = ch.database();
-    let cluster_clause = clickhouse_on_cluster_clause(deps, ch).await;
-    let ch_ctx = PinnedChContext {
-        ch,
-        ddl_ch: &ddl_ch,
-        ddl_settings: &ddl_settings,
-        db,
-        cluster_clause: &cluster_clause,
-    };
-    let now = Utc::now();
-    let mut counters = ReconcileCounters::default();
+    let ch_ctx = PinnedChContext::new(deps, ch_base).await?;
 
-    // 1. Explicitly reconcile lapsed pins before scanning ClickHouse.
-    let lapsed_worked = reconcile_lapsed_pins(deps, &ch_ctx, now, deadline, &mut counters).await?;
+    // In one statement: whoever moves the end of a pin on either does so before it is removed, or
+    // hears that it is gone.
+    let ended = sqlx::query(
+        r#"DELETE FROM "RumSessionPin" WHERE "deletedAt" IS NULL AND "expiresAt" <= $1"#,
+    )
+    .bind(Utc::now())
+    .execute(&deps.pool)
+    .await
+    .map_err(failed)?
+    .rows_affected();
 
-    if deadline.has_passed() {
-        let done = lapsed_worked.saturating_sub(counters.failed);
-        report.partial(
-            "pinned sessions",
-            counters.failed,
-            done,
-            counters.first_error,
-        );
-        return Ok(counters.lapsed);
-    }
-
-    // 2. Every session with a pinned copy, from where the last run stopped.
     let place = read_cursor(deps.cache.as_ref(), RECONCILE_PINNED_COPIES_JOB).await;
     let sessions = order_for_rotation(
-        sessions_with_a_pinned_copy(ch).await?,
+        pinned_sessions(&ch_ctx.ch, &deps.pool).await?,
         |session| Some(session.key()),
         place.as_deref(),
     );
     let mut rotation = RotationRun::new(deps.cache.as_ref(), RECONCILE_PINNED_COPIES_JOB);
-    let mut total_worked = lapsed_worked;
-    'run: for batch in sessions.chunks(PINS_READ_AT_ONCE) {
-        let pins = match pins_of(&deps.pool, batch).await {
-            Ok(pins) => pins,
+    let (mut copied, mut taken_back, mut erased) = (0_u64, 0_u64, 0_u64);
+    let mut failed_count = 0_u64;
+    let mut first_error: Option<String> = None;
+    for (key, session) in &sessions {
+        if !rotation.begin(key, deadline).await {
+            break;
+        }
+        match reconcile_pinned_session(deps, &ch_ctx, session).await {
+            Ok(Reconciled::AsItWas) => {}
+            Ok(Reconciled::Copied) => copied = copied.saturating_add(1),
+            Ok(Reconciled::TakenBack) => taken_back = taken_back.saturating_add(1),
+            Ok(Reconciled::Erased) => erased = erased.saturating_add(1),
             Err(err) => {
-                // Never treat a Postgres error as "all sessions unpinned": their pinned copies
-                // stay as they are, and the next run looks at them again.
-                let msg = format!("could not load the pins of {} sessions: {err}", batch.len());
-                tracing::error!("Rum:ReconcilePinnedCopies: {msg}");
-                let count = u64::try_from(batch.len()).unwrap_or(1);
-                counters.record_failure(count, msg);
-                total_worked = total_worked.saturating_add(count);
-                continue;
-            }
-        };
-        for (key, session) in batch {
-            if !rotation.begin(key, deadline).await {
-                break 'run;
-            }
-            total_worked = total_worked.saturating_add(1);
-            let target = PinnedSessionTarget {
-                project_id: session.project_id,
-                app_id: session.app_id,
-                session_id: &session.session_id,
-            };
-            let done =
-                reconcile_pinned_session(deps, &ch_ctx, &target, pins.get(key), now, &mut counters)
-                    .await;
-            if let Err(err) = done {
+                failed_count = failed_count.saturating_add(1);
                 tracing::error!(
                     project_id = %session.project_id,
                     session = %session.session_id,
                     "Rum:ReconcilePinnedCopies: could not reconcile pinned session: {err}"
                 );
-                counters.record_failure(1, err);
+                first_error.get_or_insert(err);
             }
         }
     }
     rotation.finish(sessions.len());
 
-    let done = total_worked.saturating_sub(counters.failed);
-    report.partial(
-        "pinned sessions",
-        counters.failed,
-        done,
-        counters.first_error,
-    );
-    Ok(counters
-        .lapsed
-        .saturating_add(counters.unpinned)
-        .saturating_add(counters.topped_up))
+    let changed = copied.saturating_add(taken_back);
+    if ended > 0 || changed > 0 || erased > 0 {
+        tracing::info!(
+            "Rum:ReconcilePinnedCopies: looked at {} session(s); {ended} pin(s) ended, copied \
+             {copied} once more, took {taken_back} back to their ordinary retention, {erased} erased.",
+            rotation.started
+        );
+    }
+    let done = rotation.started.saturating_sub(failed_count);
+    report.partial("pinned sessions", failed_count, done, first_error);
+    Ok(changed)
 }
 
 #[derive(Debug, Deserialize)]

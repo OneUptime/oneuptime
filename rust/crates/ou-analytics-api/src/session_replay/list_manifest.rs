@@ -529,7 +529,6 @@ fn serialize_replay_list_item(
     let sid = json_str(obj, "sessionId");
     let (start_iso, start_ms) = parse_ch_timestamp_ms(obj.get("sStartTime"));
     let (end_iso, end_ms) = parse_ch_timestamp_ms(obj.get("sEndTime"));
-    let (_, expires_ms) = parse_ch_timestamp_ms(obj.get("sRetentionDate"));
     let is_finalized = json_bool(obj, "sIsFinalized");
     let has_recording_ended = if is_finalized {
         false
@@ -627,7 +626,9 @@ fn serialize_replay_list_item(
         "firstErrorOffsetMs".into(),
         json!(json_i64(obj, "sFirstErrorOffsetMs")),
     );
-    m.insert("expiresAtUnixMs".into(), json!(expires_ms));
+    if let Some(expires_at) = expires_at_ms(obj) {
+        m.insert("expiresAtUnixMs".into(), json!(expires_at));
+    }
     m.insert("tags".into(), Value::Object(json_string_map(obj, "sTags")));
     m.insert("visitorId".into(), json!(json_str(obj, "sVisitorId")));
     m.insert("hasRecordingEnded".into(), json!(has_recording_ended));
@@ -1012,7 +1013,6 @@ fn build_manifest_header_json(
     let (start_iso, start_ms) = parse_ch_timestamp_ms(hdr_obj.get("sStartTime"));
     let (hdr_end_iso, hdr_end_ms) = parse_ch_timestamp_ms(hdr_obj.get("sEndTime"));
     let (_, client_start_ms) = parse_ch_timestamp_ms(hdr_obj.get("sClientReportedStartTime"));
-    let (_, expires_ms) = parse_ch_timestamp_ms(hdr_obj.get("sRetentionDate"));
 
     // A finished header says how long the session was; a chunk that only closed the recording may
     // have come long after its end. Until then the chunks know more than the header.
@@ -1200,7 +1200,9 @@ fn build_manifest_header_json(
         "tags".into(),
         Value::Object(json_string_map(hdr_obj, "sTags")),
     );
-    hm.insert("expiresAtUnixMs".into(), json!(expires_ms));
+    if let Some(expires_at) = expires_at_ms(hdr_obj) {
+        hm.insert("expiresAtUnixMs".into(), json!(expires_at));
+    }
     hm.insert(
         "clickCount".into(),
         json!(json_i64(hdr_obj, "sClickCount").max(summary.chunk_click_sum)),

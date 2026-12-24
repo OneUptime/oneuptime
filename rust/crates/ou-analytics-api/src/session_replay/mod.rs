@@ -34,6 +34,7 @@ pub(super) use ou_db_ch::{
     format_clickhouse_datetime, parse_datetime_value, to_array_text, ChParamType, ParamOptions,
     QuerySettings, Statement,
 };
+use ou_telemetry::pinned_replays::pinned_recording_expires_at;
 pub(super) use ou_wire::copy_safe_json_value;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::{PgPool, Row};
@@ -618,7 +619,8 @@ pub(super) fn build_session_header_projection_stmt(include_identity: bool) -> St
          argMax(samplePercentageAtCapture, version) AS sSamplePercentageAtCapture, \
          argMax(tags, version) AS sTags, \
          argMax(attributes, version) AS sAttributes, \
-         argMax(retentionDate, version) AS sRetentionDate",
+         argMax(retentionDate, version) AS sRetentionDate, \
+         argMax(isPinnedCopy, version) AS sIsPinnedCopy",
     );
     if include_identity {
         stmt.push_sql(
@@ -627,6 +629,17 @@ pub(super) fn build_session_header_projection_stmt(include_identity: bool) -> St
         );
     }
     stmt
+}
+
+/// When the recording of a header goes, in Unix milliseconds; `None` while a pin keeps it that
+/// has no end.
+pub(super) fn expires_at_ms(header: &Map<String, Value>) -> Option<i64> {
+    let (_, kept_until) = parse_ch_timestamp_ms(header.get("sRetentionDate"));
+    if json_bool(header, "sIsPinnedCopy") {
+        pinned_recording_expires_at(kept_until / 1000).map(|at| at * 1000)
+    } else {
+        Some(kept_until)
+    }
 }
 
 #[cfg(test)]

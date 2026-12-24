@@ -51,9 +51,6 @@ pub(super) const PA_MAX_TTL_MONTHS: i32 = 25;
 pub(super) const PA_VALID_RETENTION_MONTHS: [i32; 4] = [3, 6, 13, 25];
 pub(super) const SESSION_REPLAY_ENDED_GRACE_SECS: i64 = 60;
 pub(super) const SESSION_REPLAY_MAX_CHUNKS_PER_TAB: i64 = 480;
-/// Two-year default retention for pins without explicit `expiresAt`
-/// (matching Node's `PINNED_DEFAULT_RETENTION_DAYS = 730`).
-pub(super) const SESSION_REPLAY_PIN_FAR_FUTURE_DAYS: i64 = 730;
 
 /// Registers executors for [`JobDomain::Telemetry`], [`JobDomain::Rum`], and
 /// [`JobDomain::LlmObservability`].

@@ -16,6 +16,7 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use flate2::read::GzDecoder;
 use http_body_util::BodyExt;
 use ou_db_ch::{format_clickhouse_datetime64, ClickHouseClient};
+use ou_telemetry::pinned_replays::pinned_copies_kept_until;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::io::Read;
@@ -389,6 +390,52 @@ async fn a_tab_that_went_on_after_it_was_closed_is_still_recording() -> TestResu
         let tabs = player["tabs"].as_array().ok_or("no tabs")?;
         let ended: Vec<&Value> = tabs.iter().map(|tab| &tab["hasRecordingEnded"]).collect();
         assert_eq!(ended, *tabs_ended, "{session_id}: {body}");
+    }
+    Ok(())
+}
+
+/// A recording goes on the day its header is kept until, and a pinned one with its pin: its
+/// copies are kept a day longer, and with a pin that has no end it does not go at all.
+#[tokio::test]
+async fn a_recording_says_when_it_goes_and_a_pinned_one_when_its_pin_ends() -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&TABLES).await?);
+    let (router, token) = owners_api(&clickhouse, pool).await?;
+    let began = Utc::now() - Duration::minutes(10);
+    let end = DateTime::from_timestamp((Utc::now() + Duration::days(60)).timestamp(), 0)
+        .ok_or("no such time")?;
+    let kept_until = |ends_at| {
+        DateTime::from_timestamp(pinned_copies_kept_until(ends_at), 0).map(clickhouse_time)
+    };
+    let sessions = [
+        ("s-ordinary", false, Some(clickhouse_time(end)), Some(end)),
+        ("s-pinned-until", true, kept_until(Some(end)), Some(end)),
+        ("s-pinned", true, kept_until(None), None),
+    ];
+    for (session_id, is_pinned_copy, kept_until, _) in &sessions {
+        let header = json!({ "isPinnedCopy": is_pinned_copy, "retentionDate": kept_until });
+        record(&clickhouse, session_id, began, header).await?;
+    }
+
+    let path = "session-replay/list";
+    let (status, body) = ask(&router, &token, path, json!({ "rumApplicationId": APP_A })).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let list: Value = serde_json::from_str(&body)?;
+    let listed = list["sessions"].as_array().ok_or("no sessions")?;
+    for (session_id, _, _, goes_at) in &sessions {
+        let goes_at = goes_at.map(|at| json!(at.timestamp_millis()));
+        let is_it = |session: &&Value| session["sessionId"] == *session_id;
+        let session = listed.iter().find(is_it).ok_or("it is not in the list")?;
+        assert_eq!(session.get("expiresAtUnixMs"), goes_at.as_ref(), "{body}");
+
+        let path = "session-replay/manifest";
+        let asked = json!({ "sessionId": session_id });
+        let (status, body) = ask(&router, &token, path, asked).await?;
+        assert_eq!(status, StatusCode::OK, "{session_id}: {body}");
+        let player: Value = serde_json::from_str(&body)?;
+        let header = &player["header"];
+        assert_eq!(header.get("expiresAtUnixMs"), goes_at.as_ref(), "{body}");
     }
     Ok(())
 }
