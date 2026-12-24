@@ -115,7 +115,7 @@ A template created before templates had a time zone shows **UTC**, the time zone
 
 Set **First Event Scheduled At** as far ahead of the start as you want your customers to hear about the work. All three times must be in the future when you create the template, the event has to be created before it starts and ends, and it has to start before it ends; the form says which rule a time breaks.
 
-A job checks the recurring templates every minute. When a template's next time comes, it creates the event and moves that time on to the next event of the schedule. The templates list shows that time in its **Recurring Event** column, and **No** for a template that does not recur. An event created from the schedule is like any other: its rules run, its owners are added, and its subscribers are told it is scheduled.
+A job checks the recurring templates every minute. When a template's next time comes, it creates the event and moves that time on to the next event of the schedule. If the server was down for a while, the job creates every event it missed that is not over yet. The templates list shows that time in its **Recurring Event** column, and **No** for a template that does not recur. An event created from the schedule is like any other: its rules run, its owners are added, and its subscribers are told it is scheduled.
 
 ## Change or stop a template
 
@@ -135,6 +135,8 @@ All three first times have to be ahead of now when you create it. Move them forw
 
 :::details A recurring template created no event
 Check that **Recurring Event** is still on, and look at the time in the list's **Recurring Event** column: the event is created then, not at its start. The job runs every minute, so allow a minute.
+
+If the list and the template's page say that an event should have been created but has not been yet, OneUptime could not create it. It tries again every minute until the event is created or its end has passed, and then goes on with the next one. On a self-hosted OneUptime, the server's log says why.
 :::
 
 :::details Events from a recurring template are an hour early or late after the clocks changed

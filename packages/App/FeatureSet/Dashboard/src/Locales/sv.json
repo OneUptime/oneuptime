@@ -4897,6 +4897,7 @@
   "An event moves to this state when its maintenance ends. It can be renamed, but not deleted.": "En händelse går över till det här tillståndet när underhållet slutar. Det kan byta namn, men inte tas bort.",
   "An event moves to this state when its maintenance starts, so it can't be archived.": "En händelse går över till den här statusen när underhållet börjar, så den kan inte arkiveras.",
   "An event moves to this state when its maintenance starts. It can be renamed, but not deleted.": "En händelse går över till det här tillståndet när underhållet börjar. Det kan byta namn, men inte tas bort.",
+  "An event should have been created at {{date}} but has not been yet. OneUptime tries again every minute.": "En händelse skulle ha skapats {{date}} men har inte skapats än. OneUptime försöker igen varje minut.",
   "An event that never reaches this moment gets no number, rather than a zero.": "En händelse som aldrig når den här tidpunkten får ingen siffra i stället för en nolla.",
   "An event your project named in a log pipeline: {{name}}.": "En händelse som ditt projekt har namngett i en loggpipeline: {{name}}.",
   "An example of what this page shows once it is in use.": "Ett exempel på vad den här sidan visar när den används.",

@@ -115,7 +115,7 @@ Um modelo criado antes de os modelos terem fuso horário mostra **UTC**, o fuso 
 
 Defina **Primeiro evento agendado para** com toda a antecedência com que você quer que seus clientes fiquem sabendo do trabalho. Os três horários precisam estar no futuro quando você cria o modelo, o evento precisa ser criado antes de começar e de terminar, e precisa começar antes de terminar; o formulário diz qual regra um horário viola.
 
-Uma tarefa verifica os modelos recorrentes a cada minuto. Quando chega o próximo horário de um modelo, ela cria o evento e adianta esse horário para o próximo evento do agendamento. A lista de modelos mostra esse horário na coluna **Evento Recorrente**, e **Não** para um modelo que não se repete. Um evento criado pelo agendamento é como qualquer outro: suas regras rodam, seus proprietários são adicionados e seus assinantes ficam sabendo que ele foi agendado.
+Uma tarefa verifica os modelos recorrentes a cada minuto. Quando chega o próximo horário de um modelo, ela cria o evento e adianta esse horário para o próximo evento do agendamento. Se o servidor ficou parado por um tempo, a tarefa cria todos os eventos que ficaram pendentes e ainda não terminaram. A lista de modelos mostra esse horário na coluna **Evento Recorrente**, e **Não** para um modelo que não se repete. Um evento criado pelo agendamento é como qualquer outro: suas regras rodam, seus proprietários são adicionados e seus assinantes ficam sabendo que ele foi agendado.
 
 ## Alterar ou parar um modelo
 
@@ -135,6 +135,8 @@ Os três primeiros horários precisam estar depois do momento atual quando você
 
 :::details Um modelo recorrente não criou nenhum evento
 Confira se **Evento Recorrente** ainda está ativado e veja o horário na coluna **Evento Recorrente** da lista: o evento é criado nesse momento, não no início dele. A tarefa roda a cada minuto, então espere um minuto.
+
+Se a lista e a página do modelo dizem que um evento deveria ter sido criado, mas ainda não foi, o OneUptime não conseguiu criá-lo. Ele tenta de novo a cada minuto até que o evento seja criado ou que o horário de término dele passe, e depois segue para o próximo. Em um OneUptime auto-hospedado, o log do servidor diz por quê.
 :::
 
 :::details Os eventos de um modelo recorrente chegam uma hora adiantados ou atrasados depois da mudança de horário

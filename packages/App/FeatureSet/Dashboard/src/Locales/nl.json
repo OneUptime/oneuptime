@@ -4897,6 +4897,7 @@
   "An event moves to this state when its maintenance ends. It can be renamed, but not deleted.": "Een gebeurtenis gaat naar deze status wanneer het onderhoud eindigt. Deze kan worden hernoemd, maar niet verwijderd.",
   "An event moves to this state when its maintenance starts, so it can't be archived.": "Een gebeurtenis gaat naar deze status wanneer het onderhoud begint, dus deze kan niet worden gearchiveerd.",
   "An event moves to this state when its maintenance starts. It can be renamed, but not deleted.": "Een gebeurtenis gaat naar deze status wanneer het onderhoud begint. Deze kan worden hernoemd, maar niet verwijderd.",
+  "An event should have been created at {{date}} but has not been yet. OneUptime tries again every minute.": "Er had op {{date}} een gebeurtenis moeten worden aangemaakt, maar dat is nog niet gebeurd. OneUptime probeert het elke minuut opnieuw.",
   "An event that never reaches this moment gets no number, rather than a zero.": "Een evenement dat dit moment nooit bereikt, krijgt geen cijfer in plaats van een nul.",
   "An event your project named in a log pipeline: {{name}}.": "Een gebeurtenis die je project een naam heeft gegeven in een logpijplijn: {{name}}.",
   "An example of what this page shows once it is in use.": "Een voorbeeld van wat deze pagina laat zien zodra hij in gebruik is.",

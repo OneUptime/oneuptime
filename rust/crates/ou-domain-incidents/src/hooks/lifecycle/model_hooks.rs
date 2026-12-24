@@ -438,6 +438,19 @@ pub(super) struct ScheduledMaintenanceTemplateHooks {
     pub(super) postgres: Option<PgPool>,
 }
 
+/// When a template creates its next event. It follows from the schedule, whatever is sent for it.
+const NEXT_EVENT_AT: &str = "scheduleNextEventAt";
+
+/// The columns that make up a template's schedule.
+const SCHEDULE_COLUMNS: [&str; 6] = [
+    "isRecurringEvent",
+    "firstEventScheduledAt",
+    "firstEventStartsAt",
+    "firstEventEndsAt",
+    "recurringInterval",
+    "timezone",
+];
+
 /// What a template's time zone that is none is refused with (`TIMEZONE_NOT_A_TIME_ZONE`).
 const TIMEZONE_NOT_A_TIME_ZONE: &str = "The timezone must be an IANA time zone name, such as \"Europe/Berlin\", \"America/New_York\" or \"UTC\". Events from the template keep the same time of day there all year.";
 
@@ -451,10 +464,8 @@ fn written_timezone(written: Option<&Value>) -> Result<Option<String>, DbError> 
     Ok(timezone)
 }
 
-pub(super) fn compute_template_next_event_at(
-    data: &PgRow,
-    now: DateTime<Utc>,
-) -> Result<Option<DateTime<Utc>>, DbError> {
+/// The schedule of a template that recurs, or why it is none.
+fn template_schedule(data: &PgRow) -> Result<Option<MaintenanceTemplateSchedule>, DbError> {
     let is_recurring = data.get("isRecurringEvent") == Some(&Value::Bool(true));
     if !is_recurring {
         return Ok(None);
@@ -484,14 +495,35 @@ pub(super) fn compute_template_next_event_at(
         return refuse("Recurring interval is required for recurring events.");
     };
     let tz = parse_timezone(data.get("timezone").and_then(Value::as_str));
-    let schedule = MaintenanceTemplateSchedule {
+    Ok(Some(MaintenanceTemplateSchedule {
         first_event_scheduled_at: first_scheduled,
         first_event_starts_at: first_starts,
         first_event_ends_at: first_ends,
         recurring_interval: interval,
         timezone: tz,
+    }))
+}
+
+/// When a template creates its next event once an update turns `stored` into `written`: the
+/// schedule's next time after `now`. Where the schedule stays as it is, a time that has come
+/// stays as well: the event is still to be created, and the page sends the whole schedule with
+/// every change of a template.
+fn next_event_after_update(
+    stored: &PgRow,
+    written: &PgRow,
+    now: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, DbError> {
+    let Some(schedule) = template_schedule(written)? else {
+        return Ok(None);
     };
-    Ok(Some(schedule.next_event_at(now)))
+    let has_come = stored
+        .get(NEXT_EVENT_AT)
+        .and_then(moment_of)
+        .filter(|at| *at <= now);
+    let is_unchanged = matches!(template_schedule(stored), Ok(Some(before)) if before == schedule);
+    Ok(has_come
+        .filter(|_| is_unchanged)
+        .or_else(|| schedule.next_event_at(now)))
 }
 
 #[async_trait]
@@ -521,19 +553,12 @@ impl ModelHooks for ScheduledMaintenanceTemplateHooks {
             .data
             .insert("timezone".to_string(), json!(timezone));
 
-        if create_by.data.get("isRecurringEvent") == Some(&Value::Bool(true)) {
-            let next_at = compute_template_next_event_at(&create_by.data, Utc::now())?;
-            create_by.data.insert(
-                "scheduleNextEventAt".to_string(),
-                next_at
-                    .map(|dt| json!(dt.to_rfc3339()))
-                    .unwrap_or(Value::Null),
-            );
-        } else {
-            create_by
-                .data
-                .insert("scheduleNextEventAt".to_string(), Value::Null);
-        }
+        let next_at = template_schedule(&create_by.data)?
+            .and_then(|schedule| schedule.next_event_at(Utc::now()));
+        create_by.data.insert(
+            NEXT_EVENT_AT.to_string(),
+            next_at.map_or(Value::Null, |at| json!(at.to_rfc3339())),
+        );
 
         Ok(OnCreate::new(create_by))
     }
@@ -575,14 +600,6 @@ impl ModelHooks for ScheduledMaintenanceTemplateHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        const SCHEDULE_COLS: [&str; 6] = [
-            "isRecurringEvent",
-            "firstEventScheduledAt",
-            "firstEventStartsAt",
-            "firstEventEndsAt",
-            "recurringInterval",
-            "timezone",
-        ];
         if update_by.data.contains_key("timezone") {
             let timezone = written_timezone(update_by.data.get("timezone"))?
                 .unwrap_or_else(|| DEFAULT_TIMEZONE.to_string());
@@ -590,41 +607,34 @@ impl ModelHooks for ScheduledMaintenanceTemplateHooks {
                 .data
                 .insert("timezone".to_string(), json!(timezone));
         }
-        if !SCHEDULE_COLS
-            .iter()
-            .any(|col| update_by.data.contains_key(*col))
+        let is_time_sent = update_by.data.remove(NEXT_EVENT_AT).is_some();
+        if !is_time_sent
+            && !SCHEDULE_COLUMNS
+                .iter()
+                .any(|column| update_by.data.contains_key(*column))
         {
             return Ok(OnUpdate::new(update_by));
         }
 
-        let select = columns(&[
-            "_id",
-            "isRecurringEvent",
-            "firstEventScheduledAt",
-            "firstEventStartsAt",
-            "firstEventEndsAt",
-            "recurringInterval",
-            "timezone",
-        ]);
-        let rows = ctx
+        let mut select = columns(&SCHEDULE_COLUMNS);
+        select.extend(columns(&["_id", NEXT_EVENT_AT]));
+        let templates = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
-
-        if let Some(existing) = rows.first() {
-            let mut merged = existing.clone();
-            for (k, v) in &update_by.data {
-                merged.insert(k.clone(), v.clone());
+        let (now, reached) = (Utc::now(), templates.len());
+        let mut next_events = Vec::new();
+        for stored in templates {
+            let mut written = stored.clone();
+            written.extend(update_by.data.clone());
+            let next = next_event_after_update(&stored, &written, now)?;
+            // One that stays as it is, is not written: the job may move it on meanwhile, and
+            // would else create the event once more.
+            if next != stored.get(NEXT_EVENT_AT).and_then(moment_of) {
+                next_events.push((id_of(&stored, "_id"), next));
             }
-            let next_at = compute_template_next_event_at(&merged, Utc::now())?;
-            update_by.data.insert(
-                "scheduleNextEventAt".to_string(),
-                next_at
-                    .map(|dt| json!(dt.to_rfc3339()))
-                    .unwrap_or(Value::Null),
-            );
         }
-
+        write_time_of_each(&mut update_by, NEXT_EVENT_AT, &next_events, reached);
         Ok(OnUpdate::new(update_by))
     }
 }
@@ -853,24 +863,37 @@ pub(crate) async fn resolve_maintenance_subscriber_reminder_on_update(
             (id, next)
         })
         .collect();
-    let Some((_, first)) = reminders.first() else {
-        return Ok(());
+    let column = "nextSubscriberNotificationBeforeTheEventAt";
+    write_time_of_each(update_by, column, &reminders, reminders.len());
+    Ok(())
+}
+
+/// Has an update write `column` of the rows of `times`, by their ids: to each a time of its own,
+/// or none. Of the `reached` rows it reaches, the others keep theirs.
+fn write_time_of_each(
+    update_by: &mut UpdateBy,
+    column: &str,
+    times: &[(String, Option<DateTime<Utc>>)],
+    reached: usize,
+) {
+    let Some((_, first)) = times.first() else {
+        return;
     };
-    let column = "nextSubscriberNotificationBeforeTheEventAt".to_string();
-    if reminders.iter().all(|(_, next)| next == first) {
-        let next = first.map_or(Value::Null, |at| json!(at.to_rfc3339()));
-        update_by.server_set_columns.insert(column, next);
-        return Ok(());
+    if times.len() == reached && times.iter().all(|(_, time)| time == first) {
+        let time = first.map_or(Value::Null, |at| json!(at.to_rfc3339()));
+        update_by
+            .server_set_columns
+            .insert(column.to_string(), time);
+        return;
     }
-    // Several events, each with a time of its own, or with none.
-    let each: String = reminders
+    let each: String = times
         .iter()
-        .filter_map(|(id, next)| {
-            let (id, next) = (Uuid::parse_str(id).ok()?, (*next)?.to_rfc3339());
-            Some(format!(" WHEN '{id}'::uuid THEN '{next}'::timestamptz"))
+        .filter_map(|(id, time)| {
+            let id = Uuid::parse_str(id).ok()?;
+            let time = time.map_or("NULL".to_string(), |at| format!("'{}'", at.to_rfc3339()));
+            Some(format!(" WHEN '{id}'::uuid THEN {time}::timestamptz"))
         })
         .collect();
-    let next = format!(r#"CASE "_id"{each} END"#);
-    update_by.row_write_sql.insert(column, next);
-    Ok(())
+    let time = format!(r#"CASE "_id"{each} ELSE "{column}" END"#);
+    update_by.row_write_sql.insert(column.to_string(), time);
 }

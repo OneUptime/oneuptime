@@ -115,7 +115,7 @@ En mal som ble opprettet før maler hadde en tidssone, viser **UTC**, tidssonen 
 
 Sett **Første hendelse planlagt til** så langt før starten som du vil at kundene dine skal høre om arbeidet. Alle tre tidspunktene må ligge i fremtiden når du oppretter malen, hendelsen må opprettes før den starter og slutter, og den må starte før den slutter; skjemaet sier hvilken regel et tidspunkt bryter.
 
-En jobb sjekker de gjentakende malene hvert minutt. Når det neste tidspunktet til en mal kommer, oppretter den hendelsen og flytter tidspunktet frem til tidsplanens neste hendelse. Mallisten viser det tidspunktet i kolonnen **Gjentakende hendelse**, og **Nei** for en mal som ikke gjentas. En hendelse som er opprettet fra tidsplanen, er som alle andre: reglene kjører, eierne legges til, og abonnentene får vite at den er planlagt.
+En jobb sjekker de gjentakende malene hvert minutt. Når det neste tidspunktet til en mal kommer, oppretter den hendelsen og flytter tidspunktet frem til tidsplanens neste hendelse. Har serveren vært nede en stund, oppretter jobben alle hendelsene den gikk glipp av, og som ikke er over ennå. Mallisten viser det tidspunktet i kolonnen **Gjentakende hendelse**, og **Nei** for en mal som ikke gjentas. En hendelse som er opprettet fra tidsplanen, er som alle andre: reglene kjører, eierne legges til, og abonnentene får vite at den er planlagt.
 
 ## Endre eller stopp en mal
 
@@ -135,6 +135,8 @@ Alle tre første tidspunktene må ligge etter nå når du oppretter den. Flytt d
 
 :::details En gjentakende mal opprettet ingen hendelse
 Sjekk at **Gjentakende hendelse** fortsatt er på, og se på tidspunktet i kolonnen **Gjentakende hendelse** i listen: hendelsen opprettes da, ikke ved starten. Jobben kjører hvert minutt, så gi den et minutt.
+
+Sier listen og siden til malen at en hendelse skulle ha blitt opprettet, men at det ikke har skjedd ennå, kunne ikke OneUptime opprette den. OneUptime prøver igjen hvert minutt til hendelsen er opprettet eller sluttidspunktet er passert, og går så videre til den neste. På en selvhostet OneUptime sier serverens logg hvorfor.
 :::
 
 :::details Hendelser fra en gjentakende mal kommer en time for tidlig eller for sent etter at klokken er stilt om

@@ -59,7 +59,11 @@ import { MaintenanceReachRecord } from "../../../Components/ScheduledMaintenance
 import { SCHEDULED_NOTIFICATION_DESCRIPTION } from "../../../Components/ScheduledMaintenance/ScheduledMaintenancePublishing";
 import { getMaintenanceStatusPagesFormField } from "../../../Components/ScheduledMaintenance/MaintenanceStatusPagesFormField";
 import ObjectID from "Common/Types/ObjectID";
-import { getTemplateNextEventAt } from "../../../Utils/ScheduledMaintenanceTemplateSchedule";
+import {
+  LATE_TEMPLATE_EVENT,
+  getTemplateNextEventAt,
+  isTemplateEventLate,
+} from "../../../Utils/ScheduledMaintenanceTemplateSchedule";
 import MaintenanceTemplateSchedule from "Common/Types/ScheduledMaintenance/MaintenanceTemplateSchedule";
 import TimezoneUtil from "Common/UI/Utils/Timezone";
 
@@ -932,15 +936,21 @@ const ScheduledMaintenanceTemplates: FunctionComponent<
              */
             getElement: (item: ScheduledMaintenanceTemplate) => {
               const nextEventAt: Date | null = getTemplateNextEventAt(item);
+              const isLate: boolean = isTemplateEventLate(item);
 
               return !nextEventAt ? (
                 <span data-testid="template-recurring-event">
                   {translator.translateText("No")}
                 </span>
               ) : (
-                <span data-testid="template-recurring-event">
+                <span
+                  data-testid="template-recurring-event"
+                  className={isLate ? "text-amber-700" : ""}
+                >
                   {translator.translateTemplate(
-                    "Next event will be scheduled at {{date}}",
+                    isLate
+                      ? LATE_TEMPLATE_EVENT
+                      : "Next event will be scheduled at {{date}}",
                     {
                       date: OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
                         nextEventAt,

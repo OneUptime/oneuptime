@@ -1,7 +1,10 @@
 import {
+  LATE_TEMPLATE_EVENT,
   ScheduledMaintenanceTemplateSchedule,
   getTemplateNextEventAt,
+  isTemplateEventLate,
 } from "../../FeatureSet/Dashboard/src/Utils/ScheduledMaintenanceTemplateSchedule";
+import OneUptimeDate from "Common/Types/Date";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -23,6 +26,9 @@ import {
  * without that rule. The words it says it in are translated in every
  * language, and so is the recurrence field's description, which names
  * every unit the interval picker offers.
+ *
+ * The time moves on with the event that is created for it. While an event
+ * that is due could not be created, both say that instead (#18591).
  */
 
 const DASHBOARD_SOURCE: string = path.join(
@@ -117,6 +123,40 @@ describe("getTemplateNextEventAt", () => {
   });
 });
 
+describe("isTemplateEventLate", () => {
+  function recurring(minutesFromNow: number): {
+    isRecurringEvent: boolean;
+    scheduleNextEventAt: Date;
+  } {
+    return {
+      isRecurringEvent: true,
+      scheduleNextEventAt: OneUptimeDate.addRemoveMinutes(
+        OneUptimeDate.getCurrentDate(),
+        minutesFromNow,
+      ),
+    };
+  }
+
+  test("is false until the event is due, and while the job gets to it", () => {
+    expect(isTemplateEventLate(recurring(60))).toBe(false);
+    expect(isTemplateEventLate(recurring(0))).toBe(false);
+    expect(isTemplateEventLate(recurring(-2))).toBe(false);
+  });
+
+  test("is true once the event should have been created, however long ago", () => {
+    expect(isTemplateEventLate(recurring(-6))).toBe(true);
+    expect(isTemplateEventLate(recurring(-3 * 24 * 60))).toBe(true);
+  });
+
+  test("is false for a template that creates no events", () => {
+    expect(
+      isTemplateEventLate({ ...recurring(-60), isRecurringEvent: false }),
+    ).toBe(false);
+    expect(isTemplateEventLate({ isRecurringEvent: true })).toBe(false);
+    expect(isTemplateEventLate({})).toBe(false);
+  });
+});
+
 describe("where the Dashboard shows a template's next event", () => {
   const LIST: string = readDashboardSource(
     "Pages/ScheduledMaintenanceEvents/Settings/ScheduledMaintenanceTemplates.tsx",
@@ -146,11 +186,24 @@ describe("where the Dashboard shows a template's next event", () => {
     expect(column.slice(0, column.indexOf("],"))).not.toContain(
       "item.scheduleNextEventAt",
     );
+    // And of an event that is late, that it is.
+    expect(column).toContain(
+      "const isLate: boolean = isTemplateEventLate(item);",
+    );
+    expect(column).toContain(
+      'isLate\n                      ? LATE_TEMPLATE_EVENT\n                      : "Next event will be scheduled at {{date}}",',
+    );
   });
 
-  test("a template's page shows the time only while the rule gives one", () => {
+  test("a template's page shows the time only while the rule gives one, and says of a late event that it is late", () => {
     expect(VIEW).toContain(
-      'title: "Next event will be automatically scheduled at",\n              fieldType: FieldType.DateTime,\n              showIf: (item: ScheduledMaintenanceTemplate): boolean => {\n                return getTemplateNextEventAt(item) !== null;\n              },',
+      'title: "Next event will be automatically scheduled at",\n              fieldType: FieldType.DateTime,\n              showIf: (item: ScheduledMaintenanceTemplate): boolean => {\n                return (\n                  getTemplateNextEventAt(item) !== null &&\n                  !isTemplateEventLate(item)\n                );\n              },',
+    );
+    expect(VIEW).toContain(
+      'title: "Recurring Event",\n              fieldType: FieldType.Element,\n              showIf: isTemplateEventLate,',
+    );
+    expect(VIEW).toContain(
+      "translator.translateTemplate(LATE_TEMPLATE_EVENT, {",
     );
   });
 
@@ -190,7 +243,7 @@ describe("where the Dashboard shows a template's next event", () => {
       expect([file, readDashboardSource(file)]).toEqual([
         file,
         expect.stringContaining(
-          'import { getTemplateNextEventAt } from "../../../Utils/ScheduledMaintenanceTemplateSchedule";',
+          'import {\n  LATE_TEMPLATE_EVENT,\n  getTemplateNextEventAt,\n  isTemplateEventLate,\n} from "../../../Utils/ScheduledMaintenanceTemplateSchedule";',
         ),
       ]);
     }
@@ -202,6 +255,7 @@ describe("the words, in every language", () => {
 
   test("English keys them as they are written", () => {
     expect(ENGLISH[NEXT_EVENT]).toBe(NEXT_EVENT);
+    expect(ENGLISH[LATE_TEMPLATE_EVENT]).toBe(LATE_TEMPLATE_EVENT);
     expect(ENGLISH[INTERVAL_DESCRIPTION]).toBe(INTERVAL_DESCRIPTION);
     expect(ENGLISH["No"]).toBe("No");
   });
@@ -216,13 +270,17 @@ describe("the words, in every language", () => {
   });
 
   test.each(OTHER_LOCALES)(
-    "%s translates when the next event is scheduled, keeping the date",
+    "%s translates when the next event is scheduled and that one is late, keeping the date",
     (locale: string) => {
-      const sentence: string | undefined = readLocale(locale)[NEXT_EVENT];
+      const words: Record<string, string> = readLocale(locale);
 
-      expect(sentence).toBeDefined();
-      expect(sentence).not.toBe(NEXT_EVENT);
-      expect(sentence!.match(PLACEHOLDER)).toEqual(["{{date}}"]);
+      for (const english of [NEXT_EVENT, LATE_TEMPLATE_EVENT]) {
+        const sentence: string | undefined = words[english];
+
+        expect(sentence).toBeDefined();
+        expect(sentence).not.toBe(english);
+        expect(sentence!.match(PLACEHOLDER)).toEqual(["{{date}}"]);
+      }
     },
   );
 

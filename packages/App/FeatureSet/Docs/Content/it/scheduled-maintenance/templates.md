@@ -115,7 +115,7 @@ Un modello creato prima che i modelli avessero un fuso orario mostra **UTC**, il
 
 Impostate **Primo evento pianificato alle** con tutto l'anticipo con cui volete che i vostri clienti vengano a sapere del lavoro. Tutte e tre le ore devono essere nel futuro quando create il modello, l'evento deve essere creato prima di iniziare e di terminare, e deve iniziare prima di terminare; il modulo dice quale regola viola un'ora.
 
-Un processo controlla i modelli ricorrenti ogni minuto. Quando arriva la prossima ora di un modello, crea l'evento e sposta quell'ora al prossimo evento della pianificazione. L'elenco dei modelli mostra quell'ora nella sua colonna **Evento ricorrente**, e **No** per un modello che non si ripete. Un evento creato dalla pianificazione è come qualsiasi altro: le sue regole vengono eseguite, i suoi proprietari vengono aggiunti e i suoi iscritti vengono a sapere che è pianificato.
+Un processo controlla i modelli ricorrenti ogni minuto. Quando arriva la prossima ora di un modello, crea l'evento e sposta quell'ora al prossimo evento della pianificazione. Se il server è rimasto fermo per un po', il processo crea ogni evento saltato che non è ancora finito. L'elenco dei modelli mostra quell'ora nella sua colonna **Evento ricorrente**, e **No** per un modello che non si ripete. Un evento creato dalla pianificazione è come qualsiasi altro: le sue regole vengono eseguite, i suoi proprietari vengono aggiunti e i suoi iscritti vengono a sapere che è pianificato.
 
 ## Modificare o fermare un modello
 
@@ -135,6 +135,8 @@ Tutte e tre le prime ore devono essere successive al momento attuale quando crea
 
 :::details Un modello ricorrente non ha creato nessun evento
 Controllate che **Evento ricorrente** sia ancora attivo, e guardate l'ora nella colonna **Evento ricorrente** dell'elenco: l'evento viene creato in quel momento, non al suo inizio. Il processo gira ogni minuto, quindi lasciate passare un minuto.
+
+Se l'elenco e la pagina del modello dicono che un evento avrebbe dovuto essere creato ma non lo è ancora, OneUptime non è riuscito a crearlo. Riprova ogni minuto finché l'evento non viene creato o la sua ora di fine non è passata, poi prosegue con il prossimo. Su un OneUptime self-hosted, il log del server ne spiega il motivo.
 :::
 
 :::details Gli eventi di un modello ricorrente sono in anticipo o in ritardo di un'ora dopo il cambio dell'ora
