@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ou_telemetry::correlation::{
     canonicalize_entity_value, entity_key, escape_identity_token, extract_resource_entity_keys,
@@ -41,6 +41,7 @@ fn blank_span(kind: &str, a: BTreeMap<String, String>) -> SpanItemV3 {
         status_message: None,
         has_exception: false,
         attributes: a,
+        nested_attributes: BTreeSet::new(),
         attribute_keys: Vec::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),

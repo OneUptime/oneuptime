@@ -1,6 +1,9 @@
 //! Scrubbing rule definitions, compilation, regex/HMAC/masking, and JSON traversal.
 
 use super::*;
+use ou_model_hooks::linear_pattern::{describe_pattern_problem_reason, LinearRefusal};
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 // ============================================================================
 // 3. Fail-Closed Scrubbing (`LogScrubRuleService` & `TraceScrubRuleService`)
@@ -334,19 +337,14 @@ impl ScrubSidecars {
 pub struct CompiledScrubRule {
     /// Original rule config.
     pub rule: ScrubRule,
-    /// Linear-time `regex-automata` matcher: a custom pattern's, a Sensitive Attribute Keys
-    /// rule's key denylist. `None` for `NamedKeys` and for the built-in patterns
-    /// `scrub_built_in_patterns` finds.
+    /// A Sensitive Attribute Keys rule's key denylist; none for any other rule.
     pub regex: Option<Regex>,
     /// The attributes the rule names: those a Named Attributes rule hides,
     /// or the only ones a pattern rule reads (none: it reads every one).
     pub keys: ScrubRuleKeyMatcher,
-    /// A Custom Regex rule's pattern with a look-ahead or a look-behind, which the linear-time
-    /// matcher has not and Node's `LinearRegExp` ran (see [`LookAroundScrubPattern`]).
-    pub look_around: Option<LookAroundScrubPattern>,
-    /// A Custom Regex rule whose pattern no matcher here runs: it hides every value it reads
-    /// whole, rather than letting through what it was saved to hide.
-    pub hides_whole_values: bool,
+    /// A Custom Regex rule's own pattern. `None` for one that cannot be run: the rule then hides
+    /// every value it reads whole, rather than letting through what it was saved to hide.
+    pub own_pattern: Option<OwnScrubPattern>,
     /// A Phone Number or SSN rule read as it was before #11030: its own pattern's matches alone,
     /// without what Data Security finds ([`with_own_phone_and_ssn_patterns`]).
     pub own_pattern_only: bool,
@@ -426,9 +424,9 @@ pub fn is_js_whitespace(c: char) -> bool {
     ou_config::js::is_whitespace(c)
 }
 
-/// The pattern a rule's own regular expression holds: the key denylist of a Sensitive Attribute
-/// Keys rule. The built-in patterns are found by `scrub_built_in_patterns`, with Data Security's
-/// detectors.
+/// The regular expression of a rule that is OneUptime's own: the key denylist of a Sensitive
+/// Attribute Keys rule. The built-in patterns are found by `scrub_built_in_patterns`, with Data
+/// Security's detectors.
 pub(super) struct BuiltInScrubRegexes {
     pub(super) sensitive_keys: Option<Regex>,
 }
@@ -458,58 +456,28 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
             _ => ScrubRuleKeyMatcher::new(&rule.attribute_keys),
         };
 
-        let regex = match rule.pattern_type {
-            ScrubPatternType::NamedKeys => {
-                if !keys.is_empty() {
-                    out.push(CompiledScrubRule {
-                        rule,
-                        regex: None,
-                        keys,
-                        look_around: None,
-                        hides_whole_values: false,
-                        own_pattern_only: false,
-                    });
-                }
-                continue;
-            }
+        let (regex, own_pattern) = match rule.pattern_type {
+            // One that names no attribute hides nothing.
+            ScrubPatternType::NamedKeys if keys.is_empty() => continue,
             // Found by `scrub_built_in_patterns`, with Data Security's detectors.
-            ScrubPatternType::Email
+            ScrubPatternType::NamedKeys
+            | ScrubPatternType::Email
             | ScrubPatternType::CreditCard
             | ScrubPatternType::Ssn
             | ScrubPatternType::PhoneNumber
             | ScrubPatternType::PostalCode
             | ScrubPatternType::Coordinates
-            | ScrubPatternType::IpAddress => None,
-            ScrubPatternType::SensitiveKeys => builtins.sensitive_keys.clone(),
+            | ScrubPatternType::IpAddress => (None, None),
+            ScrubPatternType::SensitiveKeys => (builtins.sensitive_keys.clone(), None),
             ScrubPatternType::Custom => {
-                // Compiled as stored, as Node's compileScrubRuleCustomRegex
-                // compiles it: only an empty pattern is none.
-                let pat = rule.custom_regex.as_deref().unwrap_or("");
-                if pat.is_empty() {
+                // Compiled as stored: only an empty pattern is none. One that matches empty text
+                // still scrubs: the API refuses to save it, but ingest scrubs with one saved
+                // before.
+                let pattern = rule.custom_regex.as_deref().unwrap_or_default();
+                if pattern.is_empty() {
                     continue;
                 }
-                // One that matches empty text still scrubs: the API refuses
-                // to save it, but ingest scrubs with one saved before.
-                match Regex::new(pat) {
-                    Ok(re) => Some(re),
-                    Err(_) => {
-                        // A look-ahead or a look-behind, which Node's LinearRegExp ran and
-                        // the linear-time matcher has not, runs on the bounded backtracking
-                        // matcher. A pattern neither runs hides each value it reads whole.
-                        let look_around =
-                            compile_look_around_scrub_pattern(pat).map(LookAroundScrubPattern::new);
-                        let hides_whole_values = look_around.is_none();
-                        out.push(CompiledScrubRule {
-                            rule,
-                            regex: None,
-                            keys,
-                            look_around,
-                            hides_whole_values,
-                            own_pattern_only: false,
-                        });
-                        continue;
-                    }
-                }
+                (None, OwnScrubPattern::of_rule(pattern, &rule.id))
             }
         };
 
@@ -517,8 +485,7 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
             rule,
             regex,
             keys,
-            look_around: None,
-            hides_whole_values: false,
+            own_pattern,
             own_pattern_only: false,
         });
     }
@@ -555,102 +522,75 @@ pub fn with_own_phone_and_ssn_patterns(
     Some(earlier)
 }
 
-/// How many steps one search of a look-around scrub pattern may backtrack: past it the value
-/// is hidden whole, as Node hid a value its `LinearRegExp` could not finish reading
-/// (`PatternWorkLimitError`: "a scrub rule scrubs the whole value").
-pub const LOOK_AROUND_SCRUB_BACKTRACK_LIMIT: usize = 100_000;
+/// How many texts of one batch a rule's own pattern may take too long to read: after them the rule
+/// hides every value it reads whole without running the pattern again, so one pattern takes a
+/// batch's work no further (Node's `PatternWork` allowance for a batch).
+pub const OWN_SCRUB_PATTERN_OVERRUNS_PER_BATCH: u32 = 8;
 
-/// How many searches of one compiled look-around pattern may run past their limit: after them
-/// the pattern hides every value it reads whole without being run again, so one pattern takes
-/// a batch's work no further (Node's `PatternWork` allowance for a batch).
-pub const LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH: u32 = 8;
+/// How many patterns that cannot be run are remembered as said before all are forgotten.
+const MAX_LOGGED_SCRUB_PATTERNS: usize = 1_000;
 
-/// A Custom Regex rule's pattern with a look-ahead or a look-behind, compiled for one batch of
-/// records: run by a backtracking matcher held to [`LOOK_AROUND_SCRUB_BACKTRACK_LIMIT`] steps a
-/// search and [`LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH`] searches past it.
+/// The pattern of a Custom Regex rule, compiled for one batch of records: a JavaScript regular
+/// expression, matched as JavaScript matches it (`compileScrubRuleCustomRegex`).
 #[derive(Debug)]
-pub struct LookAroundScrubPattern {
-    pub(super) regex: fancy_regex::Regex,
-    pub(super) overruns: AtomicU32,
+pub struct OwnScrubPattern {
+    regex: Arc<JsRegExp>,
+    /// How many texts it took too long to read.
+    overruns: AtomicU32,
 }
 
-impl LookAroundScrubPattern {
-    /// The pattern, with none of its batch's work spent.
-    pub fn new(regex: fancy_regex::Regex) -> Self {
-        Self {
-            regex,
-            overruns: AtomicU32::new(0),
-        }
-    }
-
-    /// Every match in `input`, as a global JavaScript pattern finds them (see
-    /// [`js_global_matches`]), the text before each search read by its look-behinds. The whole
-    /// value when a search cannot be finished within its limit, and once the batch's overruns
-    /// are spent.
-    pub(super) fn ranges(&self, input: &str) -> Vec<(usize, usize)> {
-        if self.overruns.load(Ordering::Relaxed) >= LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH {
-            return whole_value_range(input);
-        }
-        let mut ranges = Vec::new();
-        let mut from = 0usize;
-        while from <= input.len() {
-            match self.regex.find_from_pos(input, from) {
-                Ok(Some(m)) => {
-                    let (start, end) = (m.start(), m.end());
-                    ranges.push((start, end));
-                    from = if start == end {
-                        match input[end..].chars().next() {
-                            Some(c) => end + c.len_utf8(),
-                            None => break,
-                        }
-                    } else {
-                        end
-                    };
-                }
-                Ok(None) => break,
-                Err(_) => {
-                    self.overruns.fetch_add(1, Ordering::Relaxed);
-                    return whole_value_range(input);
-                }
+impl OwnScrubPattern {
+    /// The pattern of the rule `rule_id`; none for one that cannot be run, which the log says once.
+    fn of_rule(pattern: &str, rule_id: &str) -> Option<Self> {
+        match linear_regexp(pattern, "g") {
+            Ok(regex) => Some(Self {
+                regex,
+                overruns: AtomicU32::new(0),
+            }),
+            Err(refusal) => {
+                say_a_pattern_cannot_run(pattern, rule_id, &refusal);
+                None
             }
         }
-        ranges
+    }
+
+    /// Every match in `text`; none told when finding them takes too long, and once the batch's
+    /// overruns are spent.
+    fn ranges(&self, text: &str) -> Option<Vec<(usize, usize)>> {
+        if self.overruns.load(Ordering::Relaxed) >= OWN_SCRUB_PATTERN_OVERRUNS_PER_BATCH {
+            return None;
+        }
+        let found = self.regex.match_ranges(text).ok();
+        if found.is_none() {
+            self.overruns.fetch_add(1, Ordering::Relaxed);
+        }
+        found
     }
 }
 
-/// A Custom Regex pattern that the linear-time matcher cannot compile, compiled for the matcher
-/// that runs look-aheads and look-behinds (JavaScript's `(?=`, `(?!`, `(?<=`, `(?<!`, as Node's
-/// `LinearRegExp` ran them), held to [`LOOK_AROUND_SCRUB_BACKTRACK_LIMIT`] steps a search.
-/// `None` for one that does not compile there either, and for one that refers back to what a
-/// group matched (`\1`, `\k<name>`), which Node's matcher refused as well.
-pub fn compile_look_around_scrub_pattern(pattern: &str) -> Option<fancy_regex::Regex> {
-    if refers_back_to_a_group(pattern) {
-        return None;
-    }
-    fancy_regex::RegexBuilder::new(pattern)
-        .backtrack_limit(LOOK_AROUND_SCRUB_BACKTRACK_LIMIT)
-        .build()
-        .ok()
-}
-
-/// Whether a pattern refers back to what an earlier group matched (`\1` to `\9`, `\k<name>`)
-/// outside a character class: Node's `LinearRegExp` refused such a pattern (`BackReference`).
-pub fn refers_back_to_a_group(pattern: &str) -> bool {
-    let mut chars = pattern.chars().peekable();
-    let mut in_class = false;
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => match chars.next() {
-                Some('1'..='9') if !in_class => return true,
-                Some('k') if !in_class && chars.peek() == Some(&'<') => return true,
-                _ => {}
-            },
-            '[' if !in_class => in_class = true,
-            ']' if in_class => in_class = false,
-            _ => {}
+/// Says in the log, once for each pattern of a rule, that it cannot be run and what the rule does
+/// instead. The pattern itself is not logged: it can hold what the rule is there to hide.
+fn say_a_pattern_cannot_run(pattern: &str, rule_id: &str, refusal: &LinearRefusal) {
+    static SAID: Mutex<BTreeSet<(String, String)>> = parking_lot::const_mutex(BTreeSet::new());
+    {
+        let mut said = SAID.lock();
+        if said.len() >= MAX_LOGGED_SCRUB_PATTERNS {
+            said.clear();
+        }
+        if !said.insert((rule_id.to_string(), pattern.to_string())) {
+            return;
         }
     }
-    false
+    let reason = match refusal {
+        LinearRefusal::Syntax(reason) => {
+            format!("is not a valid regular expression ({reason}).")
+        }
+        LinearRefusal::Problem(reason) => describe_pattern_problem_reason(*reason).to_string(),
+    };
+    tracing::error!(
+        scrub_rule_id = rule_id,
+        "A scrub rule's custom pattern {reason} Until it is edited, the rule hides every value it reads whole."
+    );
 }
 
 /// The whole of `input` as one range: none for an empty value.
@@ -884,31 +824,6 @@ pub(super) fn apply_scrub_action(
     apply_scrub_action_recording(matched, rule, project_id, secret, None)
 }
 
-/// Every match of `re` in `input` as a global JavaScript pattern finds them
-/// (`String.prototype.replace`, Node's `LinearRegExp`): left to right, none
-/// overlapping, an empty match kept even right after another match, and
-/// the next search after an empty match one character on. (Node moves one
-/// UTF-16 unit on, which can put a match between a surrogate pair's halves;
-/// text here holds whole characters only.)
-pub(super) fn js_global_matches<'a>(
-    re: &'a Regex,
-    input: &'a str,
-) -> impl Iterator<Item = regex_automata::Match> + 'a {
-    let mut from = Some(0usize);
-    std::iter::from_fn(move || {
-        let m = re.search(&regex_automata::Input::new(input).range(from?..))?;
-        from = if m.is_empty() {
-            input[m.end()..]
-                .chars()
-                .next()
-                .map(|c| m.end() + c.len_utf8())
-        } else {
-            Some(m.end())
-        };
-        Some(m)
-    })
-}
-
 /// The finder of a built-in pattern type, built on Data Security's detectors
 /// (`compileBuiltInScrubPattern`): Email Address, Credit Card, Phone Number, SSN, Postal Code,
 /// Coordinates and IP Address. None for a custom pattern and a rule of keys.
@@ -938,33 +853,17 @@ pub(super) fn scrub_ranges(input: &str, compiled: &CompiledScrubRule) -> Vec<(us
         }
         return finder.find(input, false);
     }
-    if compiled.hides_whole_values {
-        return whole_value_range(input);
+    // A rule of keys reads no value.
+    if compiled.rule.pattern_type != ScrubPatternType::Custom {
+        return Vec::new();
     }
-    if compiled.rule.pattern_type == ScrubPatternType::Custom {
-        return custom_ranges(input, compiled);
-    }
-    match compiled.look_around.as_ref() {
-        Some(pattern) => pattern.ranges(input),
-        None => compiled
-            .regex
-            .iter()
-            .flat_map(|re| js_global_matches(re, input))
-            .map(|m| (m.start(), m.end()))
-            .collect(),
-    }
-}
-
-/// What a custom rule's pattern finds in a text as it is written: its look-around matcher's
-/// matches, or its linear-time one's.
-pub(super) fn custom_matches_in(compiled: &CompiledScrubRule, text: &str) -> Vec<(usize, usize)> {
-    match (compiled.look_around.as_ref(), compiled.regex.as_ref()) {
-        (Some(pattern), _) => pattern.ranges(text),
-        (None, Some(re)) => js_global_matches(re, text)
-            .map(|m| (m.start(), m.end()))
-            .collect(),
-        (None, None) => Vec::new(),
-    }
+    // A value its pattern cannot answer for is hidden whole, as Node hid one its matcher could not
+    // finish reading.
+    compiled
+        .own_pattern
+        .as_ref()
+        .and_then(|pattern| custom_ranges(input, pattern))
+        .unwrap_or_else(|| whole_value_range(input))
 }
 
 /// Whether a text may read otherwise than as written, in a way a custom pattern reads it
@@ -1000,21 +899,22 @@ pub(super) fn byte_ranges_to_utf16(text: &str, ranges: &[(usize, usize)]) -> Vec
 /// fullwidth forms and letters read - each match placed on the characters the text writes it with,
 /// escapes and "+"s and fullwidth forms and all; what two readings share is one match. A text that
 /// reads only as written is read as before, an empty match kept; in another reading a match of no
-/// text hides nothing.
-pub(super) fn custom_ranges(input: &str, compiled: &CompiledScrubRule) -> Vec<(usize, usize)> {
+/// text hides nothing. None when the pattern takes too long to answer.
+pub(super) fn custom_ranges(input: &str, pattern: &OwnScrubPattern) -> Option<Vec<(usize, usize)>> {
     if !may_read_otherwise(input) {
-        return custom_matches_in(compiled, input);
+        return pattern.ranges(input);
     }
     let units = JsString::from(input);
     let readings = TextReadings::new(units.as_js());
     let every = readings.readings_for(ReadingNeeds::EVERY);
     if every.len() <= 1 {
-        return custom_matches_in(compiled, input);
+        return pattern.ranges(input);
     }
     let mut found = Vec::new();
     for reading in every {
         let text = reading.text().to_string();
-        let matches: Vec<(usize, usize)> = custom_matches_in(compiled, &text)
+        let matches: Vec<(usize, usize)> = pattern
+            .ranges(&text)?
             .into_iter()
             .filter(|(start, end)| end > start)
             .collect();
@@ -1022,14 +922,15 @@ pub(super) fn custom_ranges(input: &str, compiled: &CompiledScrubRule) -> Vec<(u
             found.push((reading.to_written(start), reading.to_written(end)));
         }
     }
-    utf16_ranges_to_bytes(input, &merge_ranges(found))
+    Some(utf16_ranges_to_bytes(input, &merge_ranges(found)))
 }
 
-/// Whether a custom pattern, as written, finds the whole of a text as one match.
-pub(super) fn custom_matches_whole(compiled: &CompiledScrubRule, text: &str) -> bool {
-    custom_matches_in(compiled, text)
-        .iter()
-        .any(|&(start, end)| start == 0 && end == text.len())
+/// Whether a custom pattern, as written, finds the whole of a text as one match - or takes too long
+/// to say, and hides it whole.
+fn custom_matches_whole(pattern: &OwnScrubPattern, text: &str) -> bool {
+    pattern
+        .ranges(text)
+        .is_none_or(|found| found.contains(&(0, text.len())))
 }
 
 /// A custom pattern's match as the reading it was found in reads it, for Mask and Hash
@@ -1039,7 +940,7 @@ pub(super) fn custom_matches_whole(compiled: &CompiledScrubRule, text: &str) -> 
 /// as `DE44 5001 0517`, so its mask is the value's and its token the one the value written
 /// plainly has. A "+" the pattern matches as written - a base64 key's, `jane+news@example.com`'s -
 /// is the value's own, and stays.
-pub(super) fn custom_read_match(compiled: &CompiledScrubRule, matched: &str) -> String {
+fn custom_read_match(pattern: &OwnScrubPattern, matched: &str) -> String {
     let units = JsString::from(matched);
     let decoded = PercentDecodedText::readable_of(units.as_js()).to_string();
     if !decoded.contains('+') {
@@ -1062,7 +963,7 @@ pub(super) fn custom_read_match(compiled: &CompiledScrubRule, matched: &str) -> 
     ];
     if as_written
         .iter()
-        .any(|reading| custom_matches_whole(compiled, reading))
+        .any(|reading| custom_matches_whole(pattern, reading))
     {
         return matched.to_string();
     }
@@ -1072,7 +973,7 @@ pub(super) fn custom_read_match(compiled: &CompiledScrubRule, matched: &str) -> 
     }
     if [spaced.clone(), folded(&spaced), forms(&spaced)]
         .iter()
-        .any(|reading| custom_matches_whole(compiled, reading))
+        .any(|reading| custom_matches_whole(pattern, reading))
     {
         return spaced;
     }
@@ -1088,27 +989,19 @@ pub(super) fn apply_rule_action_recording(
     secret: &str,
     recorded_addresses: Option<&mut Vec<(String, String)>>,
 ) -> String {
-    let reads_as = matches!(
-        compiled.rule.scrub_action,
-        ScrubActionType::Mask | ScrubActionType::Hash
-    ) && compiled.rule.pattern_type == ScrubPatternType::Custom;
-    if reads_as {
-        apply_scrub_action_recording(
-            &custom_read_match(compiled, matched),
-            &compiled.rule,
-            project_id,
-            secret,
-            recorded_addresses,
-        )
-    } else {
-        apply_scrub_action_recording(
-            matched,
-            &compiled.rule,
-            project_id,
-            secret,
-            recorded_addresses,
-        )
-    }
+    let read = match (compiled.rule.scrub_action, compiled.own_pattern.as_ref()) {
+        (ScrubActionType::Mask | ScrubActionType::Hash, Some(pattern)) => {
+            Cow::Owned(custom_read_match(pattern, matched))
+        }
+        _ => Cow::Borrowed(matched),
+    };
+    apply_scrub_action_recording(
+        &read,
+        &compiled.rule,
+        project_id,
+        secret,
+        recorded_addresses,
+    )
 }
 
 /// Whether a rule finds what it hides in `text`, as ingest finds it when it scrubs a value
@@ -1123,307 +1016,95 @@ pub fn does_scrub_rule_find(compiled: &CompiledScrubRule, text: &str) -> bool {
 /// Whether a rule finds what it hides in `text` held under `key`, as ingest reads an attribute's
 /// value there (`scrubRegExpUnderKey`, #11383): a Phone Number rule a national number alone under
 /// `user.phone`, an SSN rule nine digits under `customer.ssn`, a Postal Code rule a ZIP code under
-/// `address.zip`, and in a list or a map what its own words name (#11500). No key, or a key that
-/// names nothing, reads a text as [`does_scrub_rule_find`].
+/// `address.zip`, and in the JSON text of a list or a map what its own words name (#11500). No
+/// key, or a key that names nothing, reads a text as [`does_scrub_rule_find`].
 pub fn does_scrub_rule_find_under_key(
     compiled: &CompiledScrubRule,
     key: Option<&str>,
     text: &str,
 ) -> bool {
-    !matches!(
-        compiled.rule.pattern_type,
-        ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys
-    ) && !found_under_key(text, key, HeldValue::Text, compiled)
-        .ranges
-        .is_empty()
+    let mut hide = |_: &str| String::new();
+    hide_in_value(text, key.as_slice(), HeldValue::Text, compiled, &mut hide).is_some()
 }
 
-/// What a value a rule reads under a key is.
+/// What a value a rule reads is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HeldValue {
-    /// A text: an attribute's value as the table stores it, a list's or a map's JSON text among
-    /// them.
+    /// A text: a body, a name, an attribute's text, the JSON text of a list or a map among them.
     Text,
     /// A number sent as one, as an event's or a link's attributes keep it.
     Number,
-    /// A list or a map sent as one, as an event's or a link's attributes keep it, read as its JSON
-    /// text: every rule reads its texts one by one, and never a key.
+    /// A list or a map sent as one, and stored as its JSON text: every rule reads its texts one by
+    /// one, and never a key.
     Nested,
 }
 
-/// What a text, a key or a number of a list or a map stored as its JSON text is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum JsonTextPartKind {
-    /// A text of the value, and the escapes written in it.
-    Text(Vec<(usize, usize)>),
-    /// A map's key, which a rule never changes.
-    Key,
-    /// A number, as JSON writes it (#11500).
-    Number,
-}
-
-/// A text, a key or a number of a list or a map stored as its JSON text, and where it is written:
-/// `[start, end)` of the JSON text, between a text's quotes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct JsonTextPart {
-    pub(super) start: usize,
-    pub(super) end: usize,
-    pub(super) kind: JsonTextPartKind,
-}
-
-/// The texts, keys and numbers of `text`, left to right, when it is the JSON text of a list or a
-/// map - as ingest stores an attribute's list, or a map it does not spread into keys of its own
-/// (`readStoredText`) - and none for any other text.
-pub(super) fn json_text_parts(text: &str) -> Option<Vec<JsonTextPart>> {
-    let trimmed = text.trim_start();
-    if !(trimmed.starts_with('[') || trimmed.starts_with('{'))
-        || !serde_json::from_str::<serde_json::Value>(text)
-            .is_ok_and(|value| value.is_array() || value.is_object())
-    {
-        return None;
-    }
-    let bytes = text.as_bytes();
-    let mut parts = Vec::new();
-    let mut index = 0usize;
-    while let Some(&byte) = bytes.get(index) {
-        if byte == b'"' {
-            let start = index + 1;
-            let mut escapes = Vec::new();
-            index = start;
-            while let Some(&byte) = bytes.get(index) {
-                match byte {
-                    b'"' => break,
-                    b'\\' => {
-                        let length = if bytes.get(index + 1) == Some(&b'u') {
-                            6
-                        } else {
-                            2
-                        };
-                        escapes.push((index, index + length));
-                        index += length;
-                    }
-                    _ => index += 1,
-                }
-            }
-            let end = index;
-            index += 1;
-            // A key is followed by its colon.
-            let is_key = bytes
-                .get(index..)
-                .unwrap_or_default()
-                .iter()
-                .find(|byte| !byte.is_ascii_whitespace())
-                == Some(&b':');
-            let kind = if is_key {
-                JsonTextPartKind::Key
-            } else {
-                JsonTextPartKind::Text(escapes)
-            };
-            parts.push(JsonTextPart { start, end, kind });
-        } else if byte == b'-' || byte.is_ascii_digit() {
-            let start = index;
-            while bytes.get(index).is_some_and(|byte| {
-                byte.is_ascii_digit() || matches!(byte, b'-' | b'+' | b'.' | b'e' | b'E')
-            }) {
-                index += 1;
-            }
-            parts.push(JsonTextPart {
-                start,
-                end: index,
-                kind: JsonTextPartKind::Number,
-            });
-        } else {
-            index += 1;
-        }
-    }
-    Some(parts)
-}
-
-/// The parts of `ranges` - left to right, none overlapping - inside `[start, end)`.
-pub(super) fn ranges_inside(
-    ranges: &[(usize, usize)],
-    start: usize,
-    end: usize,
-) -> impl Iterator<Item = (usize, usize)> + '_ {
-    let first = ranges.partition_point(|&(_, range_end)| range_end <= start);
-    ranges
-        .get(first..)
-        .unwrap_or_default()
-        .iter()
-        .take_while(move |&&(range_start, _)| range_start < end)
-        .map(move |&(range_start, range_end)| (range_start.max(start), range_end.min(end)))
-        .filter(|(range_start, range_end)| range_start < range_end)
-}
-
-/// What a rule hides in a value held under a key.
-#[derive(Debug, Default)]
-pub(super) struct FoundUnderKey {
-    /// Byte ranges, left to right, none overlapping.
-    pub(super) ranges: Vec<(usize, usize)>,
-    /// The numbers of a list or a map stored as its JSON text that a range is on (#11500).
-    pub(super) numbers: Vec<(usize, usize)>,
-}
-
-/// What a rule hides in a value held under `key` (`scrubRegExpUnderKey`, `readsUnderKey`, #11383,
-/// #11500, #11502). A rule whose type Data Security also finds by a field's name or a word beside
-/// a value - Credit Card, Phone Number, SSN, Postal Code, Coordinates - reads a value as Data
-/// Security reads it:
+/// What `compiled` leaves of a value held under every one of `keys` at once, and how many pieces
+/// of it the rule hid; none when it hid nothing. `hide` makes the rule's text of a match. A text
+/// that is the JSON text of a list or a map stays one (`scrub_json_text`).
+///
+/// A rule whose type Data Security also finds by a field's name or a word beside a value - Credit
+/// Card, Phone Number, SSN, Postal Code, Coordinates - reads a value as Data Security reads it
+/// (`scrubRegExpUnderKeys`, `readsUnderKey`, #11383, #11500, #11502):
 ///
 /// - a text under a key whose name names the type is read with the name for the word every
 ///   candidate needs, and whole by the type's shape: a national number alone under `user.phone`,
 ///   nine digits under `customer.ssn`, `020 1234 5678` under `phone_number`; under any other key, or
 ///   none, a text is read alone;
-/// - a list or a map stored as its JSON text is read as that text too, with its own words - a map's
-///   key is a word right beside its value, `[{"system":"phone","value":"02012345678"}]` - and with
-///   the key's name when it names the type. What the type's detectors find there is placed on the
-///   texts and the numbers that hold it, never on a key or on what JSON writes around them
-///   (`placeRangesOnStrings`, `placeRangesOnNumbers`), and each text is read alone as well;
+/// - a list or a map sent as one is read as the JSON text the table stores it as too, with its own
+///   words - a map's key is a word right beside its value,
+///   `[{"system":"phone","value":"02012345678"}]` - and with the key's name when it names the type.
+///   What the type's detectors find there is hidden in the texts and the numbers that hold it, and
+///   each text is read alone as well;
 /// - a number sent as one is read as its text under a key that names the type, and under any other
 ///   key only where the type's detectors find a value in its digits alone, a card number's
 ///   (`readsNumberAlone`, #11565): a timestamp, a count or an id stays the number it is.
 ///
-/// Every other rule reads a text alone, the texts of a list or a map sent as one one by one, and
-/// no number.
-pub(super) fn found_under_key(
-    input: &str,
-    key: Option<&str>,
-    held: HeldValue,
-    compiled: &CompiledScrubRule,
-) -> FoundUnderKey {
-    found_under_keys(input, key.as_slice(), held, compiled)
-}
-
-/// [`found_under_key`], for a value held under every one of `keys` at once
-/// (`scrubRegExpUnderKeys`): the rule reads it as any of them names its type.
-pub(super) fn found_under_keys(
+/// A Custom Regex rule reads a list or a map so too, and a number whole, which it is handed only
+/// under an attribute it names (`readsNumbersOfNamed`). Any other rule reads the texts of a list or
+/// a map one by one, and no number.
+fn hide_in_value(
     input: &str,
     keys: &[&str],
     held: HeldValue,
     compiled: &CompiledScrubRule,
-) -> FoundUnderKey {
+    hide: &mut dyn FnMut(&str) -> String,
+) -> Option<(String, u64)> {
+    let is_custom = compiled.rule.pattern_type == ScrubPatternType::Custom;
     // A rule read as before #11030 reads its own pattern alone, wherever the value is held.
     let finder = built_in_finder(compiled.rule.pattern_type)
         .filter(|finder| finder.reads_under_key() && !compiled.own_pattern_only);
-    let is_custom = compiled.rule.pattern_type == ScrubPatternType::Custom;
+    if held == HeldValue::Number && finder.is_none() && !is_custom {
+        return None;
+    }
     let hinted = finder.is_some_and(|finder| {
         keys.iter()
             .any(|key| does_key_name(key, finder.data_type_id()))
     });
-    // A text alone, as the rule reads one held anywhere.
-    let read_alone = |text: &str| match finder {
-        Some(finder) => finder.find(text, false),
-        None => scrub_ranges(text, compiled),
+    let find = |text: &str| match (finder, held) {
+        (Some(finder), HeldValue::Text | HeldValue::Number) if hinted => finder.find(text, true),
+        (Some(finder), HeldValue::Number) => finder.find_by_detectors(text, false),
+        _ => scrub_ranges(text, compiled),
     };
-    match (held, finder) {
-        // A custom pattern reads a number under an attribute it names as its text
-        // (`readsNumbersOfNamed`); no other rule without a finder reads a number.
-        (HeldValue::Number, None) => {
-            return FoundUnderKey {
-                ranges: if is_custom {
-                    scrub_ranges(input, compiled)
-                } else {
-                    Vec::new()
-                },
-                numbers: Vec::new(),
-            };
-        }
-        (HeldValue::Number, Some(finder)) => {
-            return FoundUnderKey {
-                ranges: if hinted {
-                    finder.find(input, true)
-                } else {
-                    finder.find_by_detectors(input, false)
-                },
-                numbers: Vec::new(),
-            };
-        }
-        (HeldValue::Text, None) if !is_custom => {
-            return FoundUnderKey {
-                ranges: scrub_ranges(input, compiled),
-                numbers: Vec::new(),
-            };
-        }
-        (HeldValue::Text | HeldValue::Nested, _) => {}
-    }
-    let Some(parts) = json_text_parts(input) else {
-        return FoundUnderKey {
-            ranges: match finder {
-                Some(finder) => finder.find(input, hinted),
-                None => scrub_ranges(input, compiled),
-            },
-            numbers: Vec::new(),
+    let mut rule = PatternRule::new(&find, hide, is_custom);
+    let scrubbed = if held == HeldValue::Nested {
+        // A custom pattern that takes too long to read the JSON text finds nothing there: each
+        // text is read alone then, and the numbers are kept.
+        let found = match (finder, compiled.own_pattern.as_ref()) {
+            (Some(finder), _) => finder.find_by_detectors(input, hinted),
+            (None, Some(pattern)) => custom_ranges(input, pattern).unwrap_or_default(),
+            (None, None) => Vec::new(),
         };
-    };
-    // What the type's detectors find in the whole JSON text, by its own words and the key's name.
-    // A custom pattern's matches in the whole JSON text, which Data Security reads, placed on the
-    // texts and numbers that hold them as the type's detectors' are (`underKey`, #11502).
-    let found = match finder {
-        Some(finder) => finder.find_by_detectors(input, hinted),
-        None if is_custom => scrub_ranges(input, compiled),
-        None => Vec::new(),
-    };
-    let mut placed = FoundUnderKey::default();
-    for part in parts {
-        match part.kind {
-            JsonTextPartKind::Key => {}
-            JsonTextPartKind::Number => {
-                let before = placed.ranges.len();
-                placed
-                    .ranges
-                    .extend(ranges_inside(&found, part.start, part.end));
-                if placed.ranges.len() > before {
-                    placed.numbers.push((part.start, part.end));
-                }
-            }
-            JsonTextPartKind::Text(escapes) => {
-                // The text read alone, and what the detectors found on it in the whole value.
-                let mut ranges: Vec<(usize, usize)> = read_alone(&input[part.start..part.end])
-                    .into_iter()
-                    .map(|(start, end)| (part.start + start, part.start + end))
-                    .collect();
-                ranges.extend(ranges_inside(&found, part.start, part.end));
-                // A range that starts or ends inside an escape is left out: no escape is cut.
-                let cuts_an_escape =
-                    |at: usize| escapes.iter().any(|&(start, end)| start < at && at < end);
-                placed.ranges.extend(
-                    merge_ranges(ranges)
-                        .into_iter()
-                        .filter(|&(start, end)| !cuts_an_escape(start) && !cuts_an_escape(end)),
-                );
-            }
-        }
-    }
-    placed
+        scrub_list_or_map(input, &found, &mut rule)
+    } else {
+        scrub_text(input, &mut rule)
+    }?;
+    Some((scrubbed, rule.hidden()))
 }
 
-/// `input`, a value held under `key` - a text, or a number's text (`held`) - with what `compiled`
-/// hides in it replaced, and how many pieces it replaced: as [`scrub_string_with_rule`], read under
-/// its key ([`found_under_key`]). A
-/// number of a list or a map stored as its JSON text that the rule hides anything in is written as
-/// a text - the number with what the rule hides replaced, the rule's text where it hides it all -
-/// as Node wrote one (#11500), so the JSON stays JSON.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn scrub_value_under_key_recording(
-    input: &str,
-    key: Option<&str>,
-    held: HeldValue,
-    compiled: &CompiledScrubRule,
-    project_id: &str,
-    secret: &str,
-    recorded_addresses: Option<&mut Vec<(String, String)>>,
-) -> (String, u64) {
-    scrub_value_under_keys_recording(
-        input,
-        key.as_slice(),
-        held,
-        compiled,
-        project_id,
-        secret,
-        recorded_addresses,
-    )
-}
-
-/// [`scrub_value_under_key_recording`], for a value held under every one of `keys` at once.
+/// What a rule leaves of a value held under `keys`, its action on each match, and how many pieces
+/// of it it hid; none when it hid nothing ([`hide_in_value`]). `recorded_addresses` is told each
+/// address an IP Address Hash rule hides, and its token.
 pub(super) fn scrub_value_under_keys(
     input: &str,
     keys: &[&str],
@@ -1431,82 +1112,18 @@ pub(super) fn scrub_value_under_keys(
     compiled: &CompiledScrubRule,
     project_id: &str,
     secret: &str,
-) -> (String, u64) {
-    scrub_value_under_keys_recording(input, keys, held, compiled, project_id, secret, None)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn scrub_value_under_keys_recording(
-    input: &str,
-    keys: &[&str],
-    held: HeldValue,
-    compiled: &CompiledScrubRule,
-    project_id: &str,
-    secret: &str,
     mut recorded_addresses: Option<&mut Vec<(String, String)>>,
-) -> (String, u64) {
-    let FoundUnderKey { ranges, numbers } = found_under_keys(input, keys, held, compiled);
-    if ranges.is_empty() {
-        return (input.to_string(), 0);
-    }
-    let mut out = String::with_capacity(input.len());
-    let mut last = 0usize;
-    let mut count = 0u64;
-    let mut pending = ranges.as_slice();
-    for (number_start, number_end) in numbers {
-        while let Some((&(start, end), rest)) = pending
-            .split_first()
-            .filter(|(&(start, _), _)| start < number_start)
-        {
-            out.push_str(&input[last..start]);
-            out.push_str(&apply_rule_action_recording(
-                &input[start..end],
-                compiled,
-                project_id,
-                secret,
-                recorded_addresses.as_deref_mut(),
-            ));
-            last = end;
-            count += 1;
-            pending = rest;
-        }
-        let mut text = String::with_capacity(number_end - number_start);
-        let mut in_number = number_start;
-        while let Some((&(start, end), rest)) = pending
-            .split_first()
-            .filter(|(&(start, _), _)| start < number_end)
-        {
-            text.push_str(&input[in_number..start]);
-            text.push_str(&apply_rule_action_recording(
-                &input[start..end],
-                compiled,
-                project_id,
-                secret,
-                recorded_addresses.as_deref_mut(),
-            ));
-            in_number = end;
-            count += 1;
-            pending = rest;
-        }
-        text.push_str(&input[in_number..number_end]);
-        out.push_str(&input[last..number_start]);
-        out.push_str(&serde_json::Value::String(text).to_string());
-        last = number_end;
-    }
-    for &(start, end) in pending {
-        out.push_str(&input[last..start]);
-        out.push_str(&apply_rule_action_recording(
-            &input[start..end],
+) -> Option<(String, u64)> {
+    let mut hide = |matched: &str| {
+        apply_rule_action_recording(
+            matched,
             compiled,
             project_id,
             secret,
             recorded_addresses.as_deref_mut(),
-        ));
-        last = end;
-        count += 1;
-    }
-    out.push_str(&input[last..]);
-    (out, count)
+        )
+    };
+    hide_in_value(input, keys, held, compiled, &mut hide)
 }
 
 /// The longest text of a session replay recording the rules read, in UTF-16 code units

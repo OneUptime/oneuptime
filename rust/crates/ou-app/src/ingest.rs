@@ -95,7 +95,6 @@ use ou_security::{
 use ou_telemetry::drop_filter_drops::{self, DropFilterDropRecorder, PgDropCountWriter};
 use ou_telemetry::key_refusals::{self, KeyRefusalRecorder, PgKeyRefusalWriter};
 use ou_telemetry::scrub_rules::PgScrubRuleStore;
-use ou_telemetry::telemetry_config::TelemetryConfigVersions;
 use ou_telemetry::wal_writer::{IngestLossSink, WalFlushObserver, WalHandoff};
 use ou_telemetry::{
     build_production_otlp_router, CacheClock, KeySecrets, PgBillingProjectAdmission,
@@ -296,6 +295,7 @@ fn build_otlp_runtime_parts(
     config.billing_service = billing_service(env, edition, enterprise);
     config.ingestion_disabled = telemetry_ingestion_disabled(env);
     config.shedder_settings = queue_shedder_settings(env);
+    config.config_versions = Some(database.telemetry_config());
     let runtime = build_production_otlp_router(config)
         .map_err(|err| format!("the production OTLP runtime cannot be built: {err}"))?;
     // What the write-ahead log took and ClickHouse refused for good is recorded as lost
@@ -1418,11 +1418,7 @@ pub fn session_replay_router(context: &Context<'_>) -> Router {
             let clock: Arc<dyn CacheClock> = Arc::new(SystemClock);
             Arc::new(PgScrubRuleStore::new(
                 context.datastores.postgres.clone(),
-                Arc::new(TelemetryConfigVersions::new(
-                    Some(context.datastores.app_cache() as Arc<dyn CacheBackend>),
-                    None,
-                    Arc::clone(&clock),
-                )),
+                context.database.telemetry_config(),
                 clock,
             ))
         }

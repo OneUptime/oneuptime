@@ -1248,15 +1248,8 @@ function matchesEmptyText(regex: LinearRegExp): boolean {
   return false;
 }
 
-/**
- * Whether a stored rule scrubs nothing at all: ingest skips a rule of a
- * pattern type it does not know and a custom rule whose pattern is empty or
- * does not compile, and a rule whose fields-to-scrub it does not know
- * matches but scrubs none of the record's fields (a sensitive-keys rule
- * aside: it always scrubs attributes). The rules tables flag such rules,
- * saved before the server refused them, so nobody takes them for protection.
- */
-export function doesScrubRuleScrubNothing(data: {
+// A stored log or trace scrub rule, and what ingest knows of its kind.
+export interface StoredScrubRule {
   patternType: unknown;
   customRegex: unknown;
   fieldsToScrub: unknown;
@@ -1264,7 +1257,17 @@ export function doesScrubRuleScrubNothing(data: {
   attributeKeys?: unknown;
   knownPatternTypes: ReadonlyArray<string>;
   knownFieldsToScrub: ReadonlyArray<string>;
-}): boolean {
+}
+
+/**
+ * Whether a stored rule scrubs nothing at all: ingest skips a rule of a
+ * pattern type it does not know and a custom rule whose pattern is empty,
+ * and a rule whose fields-to-scrub it does not know matches but scrubs none
+ * of the record's fields (a sensitive-keys rule aside: it always scrubs
+ * attributes). The rules tables flag such rules, saved before the server
+ * refused them, so nobody takes them for protection.
+ */
+export function doesScrubRuleScrubNothing(data: StoredScrubRule): boolean {
   if (
     typeof data.patternType !== "string" ||
     !data.knownPatternTypes.includes(data.patternType)
@@ -1293,11 +1296,25 @@ export function doesScrubRuleScrubNothing(data: {
     return true;
   }
 
-  if (data.patternType !== SCRUB_RULE_CUSTOM_PATTERN_TYPE) {
-    return false;
-  }
+  return (
+    data.patternType === SCRUB_RULE_CUSTOM_PATTERN_TYPE &&
+    (typeof data.customRegex !== "string" || data.customRegex.length === 0)
+  );
+}
 
-  return compileScrubRuleCustomRegex(data.customRegex) === null;
+/**
+ * Whether a stored rule hides every value it reads whole: a custom rule
+ * whose pattern ingest cannot run - it does not compile, or it refers back
+ * to what an earlier group matched - hides everything rather than store what
+ * it was made for (#17133). The rules tables say so, so a person sees why
+ * whole values are hidden.
+ */
+export function doesScrubRuleHideWholeValues(data: StoredScrubRule): boolean {
+  return (
+    data.patternType === SCRUB_RULE_CUSTOM_PATTERN_TYPE &&
+    !doesScrubRuleScrubNothing(data) &&
+    compileScrubRuleCustomRegex(data.customRegex) === null
+  );
 }
 
 /*

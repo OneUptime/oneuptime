@@ -68,6 +68,7 @@ pub mod trial_features;
 pub mod unique_constraints;
 mod update_scope;
 pub mod workspace_messaging;
+pub mod written_rows;
 
 pub use access_changes::{AccessChange, AccessChangeAnnouncer, AccessChangeRelay};
 pub use baseline::{

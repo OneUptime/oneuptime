@@ -70259,5 +70259,7 @@
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing.": "Denne arbejdsgang får {{applied}} af denne rolles {{count}} tilladelser: Dem med omfanget »{{scope}}« gælder ikke for en arbejdsgang, fordi den ikke ejer noget.",
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing._one": "Denne arbejdsgang får {{applied}} af denne rolles {{count}} tilladelse: Dem med omfanget »{{scope}}« gælder ikke for en arbejdsgang, fordi den ikke ejer noget.",
   "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.": "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.",
-  "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync."
+  "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.",
+  "Hides whole values": "Skjuler hele værdier",
+  "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime kan ikke køre denne regels mønster, så reglen skjuler hele værdien, hver gang den læser en. Rediger mønsteret, eller slet reglen."
 }

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,7 +25,7 @@ use ou_telemetry::pipelines::{
 };
 use ou_telemetry::pipelines::{
     compared_scrub_rule_key, does_scrub_rule_find, does_scrub_rule_find_under_key,
-    is_sensitive_attribute_key, ScrubRuleKeyMatcher, LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH,
+    is_sensitive_attribute_key, ScrubRuleKeyMatcher, OWN_SCRUB_PATTERN_OVERRUNS_PER_BATCH,
 };
 use ou_telemetry::scrub_built_in_patterns::{
     does_key_name, utf16_ranges_to_bytes, BuiltInFinder, CREDIT_CARD_PATTERN_SOURCE,
@@ -36,7 +36,12 @@ use serde_json::json;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn make_log(body: &str, sev_text: &str, sev_num: i32, attrs: &[(&str, &str)]) -> LogItemV3 {
+pub(crate) fn make_log(
+    body: &str,
+    sev_text: &str,
+    sev_num: i32,
+    attrs: &[(&str, &str)],
+) -> LogItemV3 {
     let map: BTreeMap<String, String> = attrs
         .iter()
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
@@ -53,6 +58,7 @@ fn make_log(body: &str, sev_text: &str, sev_num: i32, attrs: &[(&str, &str)]) ->
         severity_text: sev_text.to_string(),
         severity_number: sev_num,
         attributes: map,
+        nested_attributes: BTreeSet::new(),
         attribute_keys: keys,
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),
@@ -67,7 +73,14 @@ fn make_log(body: &str, sev_text: &str, sev_num: i32, attrs: &[(&str, &str)]) ->
     }
 }
 
-fn make_span(name: &str, kind: &str, attrs: &[(&str, &str)]) -> SpanItemV3 {
+/// A log whose attributes were sent as the lists and the maps their JSON texts are of.
+fn log_of_lists(attrs: &[(&str, &str)]) -> LogItemV3 {
+    let mut log = make_log("", "INFO", 9, attrs);
+    log.nested_attributes = log.attributes.keys().cloned().collect();
+    log
+}
+
+pub(crate) fn make_span(name: &str, kind: &str, attrs: &[(&str, &str)]) -> SpanItemV3 {
     let map: BTreeMap<String, String> = attrs
         .iter()
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
@@ -90,6 +103,7 @@ fn make_span(name: &str, kind: &str, attrs: &[(&str, &str)]) -> SpanItemV3 {
         parent_span_id: Some("c".repeat(16)),
         trace_state: None,
         attributes: map,
+        nested_attributes: BTreeSet::new(),
         attribute_keys: keys,
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),
@@ -3571,26 +3585,21 @@ fn a_list_or_a_map_under_a_key_that_names_it_keeps_its_shape() -> TestResult {
         redacting(ScrubPatternType::Ssn, ScrubFieldsTarget::Both, &[]),
     ]);
     let mut sidecars = ScrubSidecars::default();
-    let mut log = make_log(
-        "",
-        "INFO",
-        9,
-        &[
-            ("user.phone", r#"["02012345678","n/a","02087654321"]"#),
-            ("customer.ssn", r#"["536221234",7]"#),
-            ("applicant.ssn", r#"{"primary":"536221234","count":2}"#),
-            ("customer.ssns", r#"{"primary":"536221234","count":2}"#),
-            (
-                "contact.phone",
-                r#"[{"system":"phone","value":2012345678}]"#,
-            ),
-            (
-                "user.phone_numbers",
-                r#"{"02012345678":"home", "work": "tel: 02087654321"}"#,
-            ),
-            ("order.ids", r#"["02012345678",536221234]"#),
-        ],
-    );
+    let mut log = log_of_lists(&[
+        ("user.phone", r#"["02012345678","n/a","02087654321"]"#),
+        ("customer.ssn", r#"["536221234",7]"#),
+        ("applicant.ssn", r#"{"primary":"536221234","count":2}"#),
+        ("customer.ssns", r#"{"primary":"536221234","count":2}"#),
+        (
+            "contact.phone",
+            r#"[{"system":"phone","value":2012345678}]"#,
+        ),
+        (
+            "user.phone_numbers",
+            r#"{"02012345678":"home", "work": "tel: 02087654321"}"#,
+        ),
+        ("order.ids", r#"["02012345678",536221234]"#),
+    ]);
     LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
     let read = |key: &str| -> Result<serde_json::Value, serde_json::Error> {
         serde_json::from_str(&log_value(&log, key))
@@ -4470,25 +4479,20 @@ fn a_list_or_a_map_under_any_key_is_read_with_its_own_words() -> TestResult {
         redacting(ScrubPatternType::PostalCode, ScrubFieldsTarget::Both, &[]),
     ]);
     let mut sidecars = ScrubSidecars::default();
-    let mut log = make_log(
-        "",
-        "INFO",
-        9,
-        &[
-            (
-                "patient.telecom",
-                r#"[{"system":"phone","value":"02012345678"}]"#,
-            ),
-            (
-                "patient.contact",
-                r#"[{"system":"phone","value":2012345678}]"#,
-            ),
-            ("applicant", r#"{"ssn":"536221234","name":"n/a"}"#),
-            ("shipment", r#"{"zip":94107}"#),
-            ("parcel", r#"{"weight":94107}"#),
-            ("order.items", r#"["02012345678",536221234,94107]"#),
-        ],
-    );
+    let mut log = log_of_lists(&[
+        (
+            "patient.telecom",
+            r#"[{"system":"phone","value":"02012345678"}]"#,
+        ),
+        (
+            "patient.contact",
+            r#"[{"system":"phone","value":2012345678}]"#,
+        ),
+        ("applicant", r#"{"ssn":"536221234","name":"n/a"}"#),
+        ("shipment", r#"{"zip":94107}"#),
+        ("parcel", r#"{"weight":94107}"#),
+        ("order.items", r#"["02012345678",536221234,94107]"#),
+    ]);
     LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
     let read = |key: &str| -> Result<serde_json::Value, serde_json::Error> {
         serde_json::from_str(&log_value(&log, key))
@@ -5075,40 +5079,62 @@ fn a_custom_pattern_no_matcher_here_runs_hides_every_value_it_reads() {
 }
 
 #[test]
-fn a_look_around_search_that_cannot_finish_hides_the_value_whole() {
-    // Every `a` may be read two ways: past the matcher's limit, the value is hidden whole
-    // (Node's "a scrub rule scrubs the whole value"), and quickly.
+fn a_look_around_reads_a_long_text_in_time_that_grows_with_it() {
+    // Every `a` may be read two ways, which takes a backtracking engine a time that doubles with
+    // each. Nothing here is a match, and nothing is hidden.
     let started = Instant::now();
-    let long = format!("keep {}!", "a".repeat(64));
-    assert_eq!(
-        custom_scrub(r"(?:a|(?=a)a)*b", &long).as_deref(),
-        Some("[REDACTED]")
-    );
-    assert!(started.elapsed() < Duration::from_secs(10));
-    // Within its limit the same pattern hides only its match.
+    for length in [64, 60_000] {
+        let long = format!("keep {}!", "a".repeat(length));
+        assert_eq!(
+            custom_scrub(r"(?:a|(?=a)a)*b", &long).as_deref(),
+            Some(long.as_str())
+        );
+    }
     assert_eq!(
         custom_scrub(r"(?:a|(?=a)a)*b", "x aab y").as_deref(),
         Some("x [REDACTED] y")
     );
+    // A password in a line of 60,000 characters.
+    let long = format!("{}Password1 {}", "x ".repeat(20_000), "y ".repeat(10_000));
+    assert_eq!(
+        custom_scrub(r"\b(?=\w*\d)(?=\w*[A-Z])\w{8,}\b", &long),
+        Some(long.replace("Password1", "[REDACTED]"))
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
 
-    // A pattern that keeps running past its limit takes a batch's work no further: after
-    // LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH such searches it hides what it reads whole, unread.
+#[test]
+fn a_pattern_that_takes_too_long_to_read_a_text_hides_it_whole() {
+    // Each `a` may be any of the 900 the pattern counts: so many ways at once that reading 12,000
+    // of them is given up.
+    let pattern = r"b(?=a)(?:a?){900}";
+    let started = Instant::now();
+    let long = format!("keep b{}", "a".repeat(12_000));
+    assert_eq!(custom_scrub(pattern, &long).as_deref(), Some("[REDACTED]"));
+    // A text it can read keeps what is no match.
+    assert_eq!(
+        custom_scrub(pattern, "keep baa bc").as_deref(),
+        Some("keep [REDACTED] bc")
+    );
+
+    // It takes a batch's work no further: after OWN_SCRUB_PATTERN_OVERRUNS_PER_BATCH such texts it
+    // hides what it reads whole, unread.
     let rules = compile_scrub_rules(vec![ScrubRule {
         id: "r".into(),
         name: "r".into(),
         pattern_type: ScrubPatternType::Custom,
-        custom_regex: Some(r"(?:a|(?=a)a)*b".into()),
+        custom_regex: Some(pattern.into()),
         scrub_action: ScrubActionType::Redact,
         fields_to_scrub: ScrubFieldsTarget::Attributes,
         service_id: None,
         attribute_keys: vec![],
         sort_order: 1,
     }]);
-    let overruns = usize::try_from(LOOK_AROUND_SCRUB_OVERRUNS_PER_BATCH).unwrap_or(usize::MAX);
+    let overruns = usize::try_from(OWN_SCRUB_PATTERN_OVERRUNS_PER_BATCH).unwrap_or(usize::MAX);
     let keys: Vec<String> = (0..overruns).map(|n| format!("a{n}")).collect();
     let mut attributes: Vec<(&str, &str)> =
         keys.iter().map(|k| (k.as_str(), long.as_str())).collect();
-    attributes.push(("z", "x aab y"));
+    attributes.push(("z", "keep baa bc"));
     let mut log = make_log("ok", "INFO", 9, &attributes);
     let mut sidecars = ScrubSidecars::default();
     LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
@@ -5122,7 +5148,7 @@ fn a_look_around_search_that_cannot_finish_hides_the_value_whole() {
         log.attributes.get("z").map(String::as_str),
         Some(SCRUB_REDACTED_TEXT)
     );
-    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(started.elapsed() < Duration::from_secs(60));
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -5262,7 +5288,7 @@ fn a_custom_rule_reads_a_lists_or_a_maps_json_text_and_a_number_it_names() {
         &[],
     );
     let mut sidecars = ScrubSidecars::default();
-    let mut log = make_log("", "INFO", 9, &[("payment", r#"{"cvv":"123","amount":5}"#)]);
+    let mut log = log_of_lists(&[("payment", r#"{"cvv":"123","amount":5}"#)]);
     LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
     assert_eq!(
         log_value(&log, "payment"),

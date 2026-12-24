@@ -182,7 +182,11 @@ Hash:   Payment failed for [HASHED:5e29db14e508e09a]
 :::
 
 :::details 自定义清理规则显示不清理任何内容
-它的模式为空，或者不是有效的正则表达式，或者无法运行（例如含有 `\1` 这样的反向引用），因此它不会清理任何内容。编辑该规则，为它指定一个至少匹配一个字符的模式。
+它的模式为空，因此它不会清理任何内容。编辑该规则，为它指定一个至少匹配一个字符的模式。
+:::
+
+:::details A custom scrub rule says Hides whole values
+Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
 :::
 
 :::details 旧记录仍然显示新规则要清理的数据

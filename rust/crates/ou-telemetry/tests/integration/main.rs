@@ -39,10 +39,13 @@ mod otlp_codec;
 #[cfg(target_os = "linux")]
 mod otlp_grpc_accept;
 mod otlp_http_grpc;
+mod patterns_people_write;
 mod pipeline_config_on_postgres;
 mod pipeline_processors;
 mod pipelines;
 mod production_gates;
+mod scrub_custom_patterns;
+mod scrub_json_texts;
 mod scrub_rules_on_postgres;
 mod security_vault;
 mod service_resolution;

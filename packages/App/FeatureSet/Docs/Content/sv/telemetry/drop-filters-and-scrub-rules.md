@@ -182,7 +182,11 @@ Titta på **Kasserade**-räknaren och tiden för **Last Dropped** för varje dro
 :::
 
 :::details En anpassad scrub-regel säger Rensar ingenting
-Dess mönster är tomt, inte ett giltigt reguljärt uttryck eller kan inte köras, till exempel för att det har en bakåtreferens som `\1`, så den rensar ingenting. Redigera regeln och ge den ett mönster som matchar minst ett tecken.
+Dess mönster är tomt, så den rensar ingenting. Redigera regeln och ge den ett mönster som matchar minst ett tecken.
+:::
+
+:::details A custom scrub rule says Hides whole values
+Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
 :::
 
 :::details Gamla poster visar fortfarande data som en ny regel rensar

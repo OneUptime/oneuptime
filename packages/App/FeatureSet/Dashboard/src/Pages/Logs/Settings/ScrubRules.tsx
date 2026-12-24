@@ -191,7 +191,7 @@ A scrub rule finds sensitive data, such as email addresses, card numbers or pass
 | **Named Attributes** | The whole value of the attributes you name, whatever it holds. A key names the attributes nested under it too | \`customer_name: "Jane Doe"\` → \`customer_name: "[REDACTED]"\` |
 | **Custom Regex** | Your own pattern | Anything your regular expression matches |
 
-A **Custom Regex** is written without slashes or flags (\`\\bSECRET-[A-Z0-9]+\\b\`, not \`/secret/i\`), and matches case-sensitively. A pattern that is empty, does not compile, or matches empty text is refused when you save, since it would scrub nothing. A rule saved before that check without a usable pattern shows **Scrubs nothing** in the table: edit it to give it one.
+A **Custom Regex** is written without slashes or flags (\`\\bSECRET-[A-Z0-9]+\\b\`, not \`/secret/i\`), and matches case-sensitively. A pattern that is empty, does not compile, or matches empty text is refused when you save. A rule saved before that check says so in the table: **Scrubs nothing** when its pattern is empty, and **Hides whole values** when OneUptime cannot run it, since the rule then hides every value it reads whole. Edit it to give it a pattern that runs.
 
 ## What It Does with What It Finds
 

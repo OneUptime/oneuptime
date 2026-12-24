@@ -54,13 +54,6 @@ enum Signal {
 }
 
 impl Signal {
-    const fn table(self) -> &'static str {
-        match self {
-            Self::Logs => "LogScrubRule",
-            Self::Traces => "TraceScrubRule",
-        }
-    }
-
     const fn kind(self) -> TelemetryConfigKind {
         match self {
             Self::Logs => TelemetryConfigKind::LogScrubRules,
@@ -123,11 +116,11 @@ impl PgScrubRuleStore {
     ) -> Self {
         let rules = |signal: Signal| SignalRules {
             signal,
-            rules_sql: rules_sql(signal.table()).into(),
+            rules_sql: rules_sql(signal.kind().table()).into(),
             configured: ConfiguredProjects::new(
                 signal.kind(),
                 Arc::clone(&versions),
-                pg_project_set_read(pool.clone(), signal.table()),
+                pg_project_set_read(pool.clone(), signal.kind().table()),
                 Arc::clone(&clock),
             ),
             cache: PipelineCache::new(

@@ -70259,5 +70259,7 @@
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing.": "Det här arbetsflödet får {{applied}} av den här rollens {{count}} behörigheter: de med omfattningen ”{{scope}}” gäller inte för ett arbetsflöde eftersom det inte äger något.",
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing._one": "Det här arbetsflödet får {{applied}} av den här rollens {{count}} behörighet: de med omfattningen ”{{scope}}” gäller inte för ett arbetsflöde eftersom det inte äger något.",
   "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.": "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.",
-  "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync."
+  "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.",
+  "Hides whole values": "Döljer hela värden",
+  "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime kan inte köra den här regelns mönster, så regeln döljer varje värde den läser i sin helhet. Redigera mönstret, eller ta bort regeln."
 }

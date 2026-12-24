@@ -98,6 +98,7 @@ use ou_realtime::{
     PgPostmortemDocumentStore, RealtimeBus, RealtimeModelEventEmitter,
 };
 use ou_security::{CacheRateLimitStore, ClientIpResolver};
+use ou_telemetry::telemetry_config::{self, TelemetryConfigVersions};
 use ou_telemetry::{CacheClock, PgBillingProjectAdmission, SystemClock};
 use ou_workers::user_notifications::ChannelDispatcher;
 use ou_workers::{PgQueueBackend, WorkerQueueBackend};
@@ -938,6 +939,8 @@ pub struct AppDatabase {
     /// Process-wide `RehashOnUse` tracker shared by credential verifiers during
     /// `ENCRYPTION_SECRET` rotation.
     pub(super) rehash_on_use: Arc<RehashOnUse>,
+    /// When the projects' scrub rules, drop filters, pipelines and prices last changed.
+    pub(super) telemetry_config: Arc<TelemetryConfigVersions>,
 }
 
 impl AppDatabase {
@@ -1063,6 +1066,13 @@ impl AppDatabase {
             crate::trial_features::register_trial_feature_hooks(&mut hooks, &trial_gate)?;
         }
         enterprise::register_model_hooks(module, &mut hooks)?;
+        // Every write of what ingest reads of a project is announced to every server's ingest.
+        let telemetry_config = Arc::new(TelemetryConfigVersions::new(
+            Some(datastores.cache_backend()),
+            Some(datastores.pubsub_backend()),
+            Arc::new(SystemClock) as Arc<dyn CacheClock>,
+        ));
+        telemetry_config::announce_writes(&mut hooks, &telemetry_config)?;
         let realtime_model_emitter = Arc::new(RealtimeModelEventEmitter::new(&bus));
         let realtime_emitter: Arc<dyn RealtimeEventEmitter> =
             Arc::clone(&realtime_model_emitter) as Arc<dyn RealtimeEventEmitter>;
@@ -1255,12 +1265,19 @@ impl AppDatabase {
             saas_analytics,
             milestones,
             rehash_on_use,
+            telemetry_config,
         })
     }
 
     /// Process-wide [`RehashOnUse`] tracker for `ENCRYPTION_SECRET` key rotation.
     pub fn rehash_on_use(&self) -> Arc<RehashOnUse> {
         Arc::clone(&self.rehash_on_use)
+    }
+
+    /// When the projects' telemetry configuration last changed: what this process's ingest goes
+    /// by, and every write of that configuration made here is told to.
+    pub fn telemetry_config(&self) -> Arc<TelemetryConfigVersions> {
+        Arc::clone(&self.telemetry_config)
     }
 
     /// Shared server-side product analytics, outbound marketing event dispatcher, and

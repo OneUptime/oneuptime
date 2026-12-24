@@ -9,13 +9,15 @@ use crate::logged::Logged;
 use async_trait::async_trait;
 use futures::FutureExt;
 use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
+use ou_db_pg::written_rows::{RowsWritten, WrittenRowsListener};
+use ou_db_pg::{find_table, PgHookRegistry};
 use ou_telemetry::telemetry_config::{
-    reads_only_its_kind, ConfigLoad, ConfigReadError, ConfiguredProjects, FailedLoads,
-    PipelineCache, ProjectIds, ProjectSet, ProjectSetRead, ProjectSetTimes, TelemetryConfigKind,
-    TelemetryConfigVersions, CONFIGURED_PROJECTS_FAILED_READ_TTL, CONFIGURED_PROJECTS_MAX_STALE,
-    CONFIGURED_PROJECTS_TTL, CONFIG_CACHE_TTL, CONFIG_KEPT_WHILE_UNCHANGED,
-    DEFAULT_PROJECT_VERSION, FAILED_READ_LOG_INTERVAL, FAILED_READ_RETRY, GENERATION_TTL,
-    RESEND_AFTER,
+    announce_writes, reads_only_its_kind, ConfigLoad, ConfigReadError, ConfiguredProjects,
+    FailedLoads, PipelineCache, ProjectIds, ProjectSet, ProjectSetRead, ProjectSetTimes,
+    TelemetryConfigKind, TelemetryConfigVersions, CONFIGURED_PROJECTS_FAILED_READ_TTL,
+    CONFIGURED_PROJECTS_MAX_STALE, CONFIGURED_PROJECTS_TTL, CONFIG_CACHE_TTL,
+    CONFIG_KEPT_WHILE_UNCHANGED, DEFAULT_PROJECT_VERSION, FAILED_READ_LOG_INTERVAL,
+    FAILED_READ_RETRY, GENERATION_TTL, RESEND_AFTER,
 };
 use ou_telemetry::ttl_cache::ManualClock;
 use parking_lot::Mutex;
@@ -32,16 +34,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// `CacheGenerations`, `GlobalCache.formatKey`), printed by ts-node.
 const NODE_VERSIONS: &str = include_str!("../fixtures/node_telemetry_config_versions.json");
 
-const KINDS: [TelemetryConfigKind; 8] = [
-    TelemetryConfigKind::LogPipelines,
-    TelemetryConfigKind::LogDropFilters,
-    TelemetryConfigKind::LogScrubRules,
-    TelemetryConfigKind::TracePipelines,
-    TelemetryConfigKind::TraceDropFilters,
-    TelemetryConfigKind::TraceScrubRules,
-    TelemetryConfigKind::MetricPipelineRules,
-    TelemetryConfigKind::LlmModelPrices,
-];
+const KINDS: [TelemetryConfigKind; 8] = TelemetryConfigKind::ALL;
 
 const KIND: TelemetryConfigKind = TelemetryConfigKind::LogScrubRules;
 
@@ -991,4 +984,149 @@ async fn a_configuration_forgotten_while_its_project_is_read_stays_forgotten() -
 fn what_says_a_load_failed_names_itself_without_what_it_said() {
     let loads = FailedLoads::new(ManualClock::new());
     assert_eq!(format!("{loads:?}"), "FailedLoads { .. }");
+}
+
+#[tokio::test]
+async fn a_write_of_a_table_ingest_reads_says_whose_configuration_changed() -> TestResult {
+    let valkey = TestValkey::new();
+    let clock = ManualClock::new();
+    let versions = TelemetryConfigVersions::new(Some(valkey.clone()), None, clock.clone())
+        .with_resend_after(vec![Duration::from_millis(20); 3]);
+    let written = |table_name, project_ids: &[&str], columns: &[&'static str]| RowsWritten {
+        table_name,
+        project_ids: project_ids.iter().map(ToString::to_string).collect(),
+        columns: columns.to_vec(),
+    };
+    let tables = KINDS
+        .iter()
+        .flat_map(|kind| kind.tables().iter().map(move |table| (*kind, *table)));
+    for (kind, table) in tables {
+        assert_eq!(TelemetryConfigKind::of_table(table), Some(kind));
+        let before = versions.version(kind).await.ok_or("a version")?;
+        let project_before = versions.project_version(kind, "p-1").await;
+
+        // The projects its rows are in, and no other.
+        versions.rows_written(written(table, &["P-1"], &[])).await;
+        let made = versions.version(kind).await.ok_or("a version")?;
+        assert_ne!(made.kind_generation, before.kind_generation, "{table}");
+        assert_eq!(
+            made.every_project_generation, before.every_project_generation,
+            "{table}"
+        );
+        let project_made = versions.project_version(kind, "p-1").await;
+        assert_ne!(project_made, project_before, "{table}");
+        assert_eq!(
+            versions.project_version(kind, "p-2").await.as_deref(),
+            Some(DEFAULT_PROJECT_VERSION)
+        );
+
+        // What ingest counts itself, every few seconds, changes nothing.
+        let counts = ["droppedCount", "lastDroppedAt"];
+        versions.rows_written(written(table, &[], &counts)).await;
+        assert_eq!(versions.version(kind).await, Some(made.clone()), "{table}");
+
+        // A write that does not say whose the rows are: every project's.
+        let named = ["droppedCount", "isEnabled"];
+        versions.rows_written(written(table, &[], &named)).await;
+        let any = versions.version(kind).await.ok_or("a version")?;
+        assert_eq!(any.kind_generation, made.kind_generation, "{table}");
+        assert_ne!(
+            any.every_project_generation, made.every_project_generation,
+            "{table}"
+        );
+    }
+
+    // While Valkey is away the change is told later.
+    let rules = TelemetryConfigKind::LogScrubRules;
+    valkey.refuse_writes(true);
+    versions
+        .rows_written(written("LogScrubRule", &["p-3"], &[]))
+        .await;
+    assert!(versions.has_pending_resend());
+    clock.advance(Duration::from_secs(2));
+    valkey.refuse_writes(false);
+    let told = valkey
+        .kept
+        .get(&format!("{GENERATION_KEYS}-{}:*", rules.slug()))
+        .await?;
+    eventually(|| !versions.has_pending_resend()).await?;
+    assert_ne!(
+        valkey
+            .kept
+            .get(&format!("{GENERATION_KEYS}-{}:*", rules.slug()))
+            .await?,
+        told
+    );
+
+    // A table ingest reads no configuration from moves nothing.
+    assert_eq!(TelemetryConfigKind::of_table("Monitor"), None);
+    let mut before = Vec::new();
+    for kind in KINDS {
+        before.push(versions.version(kind).await);
+    }
+    versions
+        .rows_written(written("Monitor", &["p-1"], &[]))
+        .await;
+    for (kind, before) in KINDS.into_iter().zip(before) {
+        assert_eq!(versions.version(kind).await, before);
+    }
+    Ok(())
+}
+
+/// The names between double quotes in `source` that are OneUptime's tables, comments left out.
+fn tables_named_in(source: &str) -> Vec<&str> {
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| line.split('"'))
+        .filter(|text| find_table(text).is_some())
+        .collect()
+}
+
+/// A table ingest reads a project's configuration from is kept for ten minutes unless a write
+/// of it is announced: one read without an announcement would work ten minutes late.
+#[test]
+fn every_table_ingest_keeps_configuration_of_is_announced() -> TestResult {
+    // Read again after a time of their own, whatever is written to them.
+    const READ_BY_THE_CLOCK: [&str; 2] = ["Project", "SecurityLogSource"];
+
+    let versions = Arc::new(TelemetryConfigVersions::new(None, None, ManualClock::new()));
+    let mut registry = PgHookRegistry::new();
+    announce_writes(&mut registry, &versions)?;
+    let is_announced = |table: &str| registry.told_of_writes(table).is_some();
+    for table in KINDS.iter().flat_map(|kind| kind.tables()) {
+        assert!(find_table(table).is_some(), "{table} is no table");
+        assert!(is_announced(table), "{table} is not announced");
+    }
+
+    let mut readers = 0;
+    let mut folders = vec![std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src"
+    ))];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let source = std::fs::read_to_string(&path)?;
+            // What keeps a project's configuration for as long as nothing says it changed.
+            if !source.contains("PipelineCache::new(") && !source.contains("ProjectSet::new(") {
+                continue;
+            }
+            readers += 1;
+            for table in tables_named_in(&source) {
+                assert!(
+                    is_announced(table) || READ_BY_THE_CLOCK.contains(&table),
+                    "{} reads {table}, whose writes are not announced: name it in TelemetryConfigKind::tables",
+                    path.display()
+                );
+            }
+        }
+    }
+    // The pipelines', filters', rules' and prices' reader, the scrub rules' and the sets'.
+    assert!(readers >= 3, "{readers} readers of configuration found");
+    Ok(())
 }

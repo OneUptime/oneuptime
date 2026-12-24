@@ -49,6 +49,10 @@ pub struct LogItemV3 {
     pub severity_number: i32,
     /// Flattened string-string attribute map.
     pub attributes: BTreeMap<String, String>,
+    /// The attributes sent as a list or a map, of which `attributes` holds the JSON text: a scrub
+    /// rule keeps their shape. No column.
+    #[serde(skip)]
+    pub nested_attributes: BTreeSet<String>,
     /// Sorted list of attribute keys.
     pub attribute_keys: Vec<String>,
     /// Membership entity keys.
@@ -191,6 +195,10 @@ pub struct SpanItemV3 {
     pub trace_state: Option<String>,
     /// Flattened string-string attribute map.
     pub attributes: BTreeMap<String, String>,
+    /// The attributes sent as a list or a map, of which `attributes` holds the JSON text: a scrub
+    /// rule keeps their shape. No column.
+    #[serde(skip)]
+    pub nested_attributes: BTreeSet<String>,
     /// Sorted list of attribute keys.
     pub attribute_keys: Vec<String>,
     /// Membership entity keys.
@@ -585,8 +593,9 @@ pub fn normalize_severity_text(severity_text: &str, severity_number: i32) -> (St
     (canonical.to_string(), resolved_num)
 }
 
-pub(super) fn insert_flattened_any_value(
+fn insert_flattened_any_value(
     map: &mut BTreeMap<String, String>,
+    nested: &mut BTreeSet<String>,
     key: String,
     value: &AnyValue,
     depth: usize,
@@ -607,10 +616,15 @@ pub(super) fn insert_flattened_any_value(
                     continue;
                 }
                 let child_key = format!("{key}.{}", child.key);
-                insert_flattened_any_value(map, child_key, &child.value, depth + 1);
+                insert_flattened_any_value(map, nested, child_key, &child.value, depth + 1);
             }
             return;
         }
+    }
+    if matches!(value, AnyValue::Array(_) | AnyValue::KvList(_)) {
+        nested.insert(key.clone());
+    } else {
+        nested.remove(&key);
     }
     map.insert(key, value.to_attr_string());
 }
@@ -623,10 +637,21 @@ pub fn flatten_attributes(
     scope: Option<&InstrumentationScope>,
     record_attrs: &[KeyValue],
 ) -> BTreeMap<String, String> {
+    flatten_attributes_and_nested(resource, scope, record_attrs).0
+}
+
+/// [`flatten_attributes`], and the keys of the attributes sent as a list or a map.
+fn flatten_attributes_and_nested(
+    resource: Option<&OtlpResource>,
+    scope: Option<&InstrumentationScope>,
+    record_attrs: &[KeyValue],
+) -> (BTreeMap<String, String>, BTreeSet<String>) {
     let mut map = BTreeMap::new();
+    let mut nested = BTreeSet::new();
     if let Some(res) = resource {
         for kv in &res.attributes {
-            insert_flattened_any_value(&mut map, format!("resource.{}", kv.key), &kv.value, 0);
+            let key = format!("resource.{}", kv.key);
+            insert_flattened_any_value(&mut map, &mut nested, key, &kv.value, 0);
         }
     }
     if let Some(sc) = scope {
@@ -637,13 +662,14 @@ pub fn flatten_attributes(
             map.insert("scope.version".to_string(), sc.version.clone());
         }
         for kv in &sc.attributes {
-            insert_flattened_any_value(&mut map, format!("scope.{}", kv.key), &kv.value, 0);
+            let key = format!("scope.{}", kv.key);
+            insert_flattened_any_value(&mut map, &mut nested, key, &kv.value, 0);
         }
     }
     for kv in record_attrs {
-        insert_flattened_any_value(&mut map, kv.key.clone(), &kv.value, 0);
+        insert_flattened_any_value(&mut map, &mut nested, kv.key.clone(), &kv.value, 0);
     }
-    map
+    (map, nested)
 }
 
 pub(super) fn merge_resource_stamps(
@@ -722,7 +748,8 @@ pub fn log_record_to_row(
     scope: Option<&InstrumentationScope>,
     ctx: &RowMaterializeContext,
 ) -> LogItemV3 {
-    let mut attributes = flatten_attributes(resource, scope, &rec.attributes);
+    let (mut attributes, nested_attributes) =
+        flatten_attributes_and_nested(resource, scope, &rec.attributes);
     merge_resource_stamps(&mut attributes, &ctx.resource_stamps);
     if !rec.event_name.is_empty() {
         attributes
@@ -752,6 +779,7 @@ pub fn log_record_to_row(
         severity_text,
         severity_number,
         attributes,
+        nested_attributes,
         attribute_keys,
         entity_keys: ctx.entity_keys.clone(),
         scalar_entity_keys: ctx.scalar_entity_keys.clone(),
@@ -788,7 +816,8 @@ pub fn span_to_row(
     scope: Option<&InstrumentationScope>,
     ctx: &RowMaterializeContext,
 ) -> SpanItemV3 {
-    let mut attributes = flatten_attributes(resource, scope, &sp.attributes);
+    let (mut attributes, nested_attributes) =
+        flatten_attributes_and_nested(resource, scope, &sp.attributes);
     merge_resource_stamps(&mut attributes, &ctx.resource_stamps);
     let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
 
@@ -881,6 +910,7 @@ pub fn span_to_row(
             Some(parsed_ts.remaining_trace_state)
         },
         attributes,
+        nested_attributes,
         attribute_keys,
         entity_keys: ctx.entity_keys.clone(),
         scalar_entity_keys: ctx.scalar_entity_keys.clone(),

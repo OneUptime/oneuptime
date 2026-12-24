@@ -182,7 +182,11 @@ Hash:   Payment failed for [HASHED:5e29db14e508e09a]
 :::
 
 :::details カスタムのスクラブルールに「何もスクラブしません」と表示される
-パターンが空か、有効な正規表現ではないか、`\1` のような後方参照を含むなどの理由で実行できないため、何もスクラブしません。ルールを編集し、少なくとも 1 文字に一致するパターンを指定してください。
+パターンが空のため、何もスクラブしません。ルールを編集し、少なくとも 1 文字に一致するパターンを指定してください。
+:::
+
+:::details A custom scrub rule says Hides whole values
+Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
 :::
 
 :::details 古いレコードに、新しいルールでスクラブされるデータが残っている

@@ -182,7 +182,11 @@ Hash:   Payment failed for [HASHED:5e29db14e508e09a]
 :::
 
 :::details कस्टम स्क्रब नियम पर कुछ भी स्क्रब नहीं करता लिखा है
-उसका पैटर्न ख़ाली है, मान्य रेगुलर एक्सप्रेशन नहीं है, या चल नहीं सकता, जैसे `\1` जैसे बैक-रेफ़रेंस के कारण, इसलिए वह कुछ भी स्क्रब नहीं करता। नियम संपादित करें और उसे ऐसा पैटर्न दें जो कम से कम एक वर्ण से मेल खाए।
+उसका पैटर्न ख़ाली है, इसलिए वह कुछ भी स्क्रब नहीं करता। नियम संपादित करें और उसे ऐसा पैटर्न दें जो कम से कम एक वर्ण से मेल खाए।
+:::
+
+:::details A custom scrub rule says Hides whole values
+Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
 :::
 
 :::details पुराने रिकॉर्ड अब भी वह डेटा दिखाते हैं जिसे नया नियम स्क्रब करता है

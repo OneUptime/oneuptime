@@ -63,6 +63,9 @@ pub struct ProductionOtlpConfig {
     pub pool: PgPool,
     /// Optional multi-replica Valkey backend (powers RPM, budgets, shedding, backpressure, cache invalidation).
     pub valkey: Option<Arc<ValkeyCacheBackend>>,
+    /// When the projects' scrub rules, drop filters, pipelines and prices last changed, as this
+    /// process's own writes of them are announced to; one on `valkey` where none is given.
+    pub config_versions: Option<Arc<TelemetryConfigVersions>>,
     /// Local-disk WAL batcher settings.
     pub wal_config: WalBatcherConfig,
     /// Key secrets (`ENCRYPTION_SECRET` and optional `ENCRYPTION_SECRET_PREVIOUS`).
@@ -134,6 +137,7 @@ impl ProductionOtlpConfig {
         Self {
             pool,
             valkey,
+            config_versions: None,
             wal_config,
             key_secrets,
             encryption_secret,
@@ -303,11 +307,13 @@ pub fn build_production_otlp_router(
         Arc::clone(&clock),
     ));
 
-    let versions = Arc::new(TelemetryConfigVersions::new(
-        cache.clone(),
-        pubsub,
-        Arc::clone(&clock),
-    ));
+    let versions = config.config_versions.unwrap_or_else(|| {
+        Arc::new(TelemetryConfigVersions::new(
+            cache.clone(),
+            pubsub,
+            Arc::clone(&clock),
+        ))
+    });
     let scrub_store: Arc<dyn ScrubRuleStore> = Arc::new(PgScrubRuleStore::new(
         config.pool.clone(),
         Arc::clone(&versions),

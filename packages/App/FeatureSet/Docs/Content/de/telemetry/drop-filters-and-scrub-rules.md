@@ -182,7 +182,11 @@ Sehen Sie sich den Zähler **Verworfen** und die Zeit **Zuletzt verworfen** jede
 :::
 
 :::details Eine eigene Scrub-Regel zeigt Bereinigt nichts
-Ihr Muster ist leer, kein gültiger regulärer Ausdruck oder kann nicht laufen, etwa weil es einen Rückverweis wie `\1` enthält, sie bereinigt also nichts. Bearbeiten Sie die Regel und geben Sie ihr ein Muster, das mindestens ein Zeichen findet.
+Ihr Muster ist leer, sie bereinigt also nichts. Bearbeiten Sie die Regel und geben Sie ihr ein Muster, das mindestens ein Zeichen findet.
+:::
+
+:::details A custom scrub rule says Hides whole values
+Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
 :::
 
 :::details Alte Datensätze zeigen noch die Daten, die eine neue Regel bereinigt

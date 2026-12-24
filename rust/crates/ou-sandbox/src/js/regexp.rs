@@ -28,8 +28,11 @@ enum CompiledMatcher {
     Automata {
         regex: Regex,
         named_groups: Vec<(String, usize)>,
+        /// The pattern as `regexp_linear` runs it, when it repeats a part that can match nothing:
+        /// JavaScript then tries the part's other choices, and `regex` stops there.
+        repeats_nothing: Option<Box<BacktrackRegex>>,
     },
-    Backtrack(BacktrackRegex),
+    Backtrack(Box<BacktrackRegex>),
 }
 
 type CompiledRegexCache = Mutex<HashMap<(String, String), Arc<CompiledMatcher>>>;
@@ -299,6 +302,7 @@ impl JsRegExp {
             CompiledMatcher::Automata {
                 regex,
                 named_groups,
+                ..
             } => {
                 let mut input = Input::new(text).range(byte_offset..text.len());
                 if anchored {
@@ -382,6 +386,44 @@ impl JsRegExp {
                 }))
             }
         }
+    }
+
+    /// Where every match is in `text`, in bytes, as `replace` finds them with the `g` flag: from
+    /// left to right, none overlapping, an empty one kept and the next search one character on.
+    ///
+    /// The time it takes grows with the text alone, a pattern's look-aheads and look-behinds
+    /// included (`regexp_linear`). An error says the matches of a pattern built to take longer
+    /// were not all found.
+    pub fn match_ranges(&self, text: &str) -> Result<Vec<(usize, usize)>, SandboxError> {
+        let linear = match self.matcher.as_ref() {
+            CompiledMatcher::Automata {
+                repeats_nothing, ..
+            } => repeats_nothing.as_ref().and_then(|regex| regex.linear()),
+            CompiledMatcher::Backtrack(regex) => regex.linear(),
+        };
+        if let Some(linear) = linear {
+            return linear.match_ranges(text);
+        }
+        let CompiledMatcher::Automata { regex, .. } = self.matcher.as_ref() else {
+            return Ok(self
+                .find_all_budgeted(text, None)?
+                .iter()
+                .map(|found| (found.byte_start, found.byte_end))
+                .collect());
+        };
+        let mut ranges = Vec::new();
+        let mut from = 0;
+        while let Some(found) = regex.find(Input::new(text).range(from..)) {
+            ranges.push((found.start(), found.end()));
+            from = found.end();
+            if found.is_empty() {
+                match text[from..].chars().next() {
+                    Some(ch) => from += ch.len_utf8(),
+                    None => break,
+                }
+            }
+        }
+        Ok(ranges)
     }
 
     /// Finds every non-overlapping match in `text` (used by `match(/.../g)`,
@@ -657,7 +699,7 @@ fn compile_matcher(
 ) -> Result<CompiledMatcher, SandboxError> {
     if needs_backtrack_engine(pattern, multiline) {
         let bt = BacktrackRegex::compile(pattern, ignore_case, multiline, dot_all, unicode)?;
-        return Ok(CompiledMatcher::Backtrack(bt));
+        return Ok(CompiledMatcher::Backtrack(Box::new(bt)));
     }
 
     // With the `u` flag JavaScript folds case as Unicode does, which `regex-syntax`'s `(?i)` does
@@ -688,9 +730,15 @@ fn compile_matcher(
                     named_groups.push((name.to_string(), idx));
                 }
             }
+            let repeats_nothing =
+                BacktrackRegex::compile(pattern, ignore_case, multiline, dot_all, unicode)
+                    .ok()
+                    .filter(BacktrackRegex::repeats_nothing)
+                    .map(Box::new);
             Ok(CompiledMatcher::Automata {
                 regex,
                 named_groups,
+                repeats_nothing,
             })
         }
         Err(err) => {
@@ -699,7 +747,7 @@ fn compile_matcher(
             if let Ok(bt) =
                 BacktrackRegex::compile(pattern, ignore_case, multiline, dot_all, unicode)
             {
-                return Ok(CompiledMatcher::Backtrack(bt));
+                return Ok(CompiledMatcher::Backtrack(Box::new(bt)));
             }
             Err(SandboxError::SyntaxError(format!(
                 "Invalid regular expression: /{source}/{flags}: {err}"

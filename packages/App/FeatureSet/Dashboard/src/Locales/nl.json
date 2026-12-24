@@ -70259,5 +70259,7 @@
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing.": "Deze workflow krijgt {{applied}} van de {{count}} machtigingen van deze rol: die met het bereik ‘{{scope}}’ gelden niet voor een workflow omdat een workflow niets bezit.",
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing._one": "Deze workflow krijgt {{applied}} van de {{count}} machtiging van deze rol: die met het bereik ‘{{scope}}’ gelden niet voor een workflow omdat een workflow niets bezit.",
   "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.": "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.",
-  "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync."
+  "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.",
+  "Hides whole values": "Verbergt hele waarden",
+  "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime kan het patroon van deze regel niet uitvoeren, dus verbergt de regel elke waarde die hij leest volledig. Bewerk het patroon, of verwijder de regel."
 }

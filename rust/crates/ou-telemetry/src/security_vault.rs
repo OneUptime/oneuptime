@@ -744,6 +744,7 @@ mod tests {
     use crate::wal_writer::WalBatcherConfig;
     use ou_db_ch::{IngestBuffer, WalConfig};
     use serde_json::json;
+    use std::collections::BTreeSet;
 
     #[test]
     fn hashed_user_pair_log_tokens_and_recently_written_cache_cover_edge_cases() {
@@ -797,6 +798,7 @@ mod tests {
             severity_text: String::new(),
             severity_number: 0,
             attributes: attrs,
+            nested_attributes: BTreeSet::new(),
             attribute_keys: Vec::new(),
             entity_keys: Vec::new(),
             scalar_entity_keys: ScalarEntityKeys::default(),

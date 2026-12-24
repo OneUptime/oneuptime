@@ -1,6 +1,7 @@
 //! Replay scrubbing, LogScrubRuleService, TraceScrubRuleService, and secret hiding.
 
 use super::*;
+use std::collections::BTreeSet;
 
 /// What the rules did to one value of a session replay recording.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -94,15 +95,16 @@ pub fn scrub_replay_text(
             ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys
         )
     }) {
-        let (scrubbed, changed) = scrub_value_under_keys(
+        let scrubbed = scrub_value_under_keys(
             &result,
             &read_under,
             HeldValue::Text,
             compiled,
             project_id,
             secret,
+            None,
         );
-        if changed > 0 && scrubbed != result {
+        if let Some((scrubbed, _)) = scrubbed.filter(|(scrubbed, _)| *scrubbed != result) {
             outcome.changes += 1;
             result = scrubbed;
         }
@@ -199,15 +201,16 @@ pub fn scrub_replay_number(
                 {
                     continue;
                 }
-                let (scrubbed, changed) = scrub_value_under_keys(
+                let scrubbed = scrub_value_under_keys(
                     &result,
                     &[key],
                     HeldValue::Number,
                     compiled,
                     project_id,
                     secret,
+                    None,
                 );
-                if changed > 0 && scrubbed != result {
+                if let Some((scrubbed, _)) = scrubbed.filter(|(scrubbed, _)| *scrubbed != result) {
                     changes += 1;
                     result = scrubbed;
                 }
@@ -247,6 +250,7 @@ pub fn scrub_replay_tags(
         severity_text: String::new(),
         severity_number: 0,
         attributes: tags.clone(),
+        nested_attributes: BTreeSet::new(),
         attribute_keys: Vec::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: crate::otlp_codec::ScalarEntityKeys::default(),
@@ -276,45 +280,6 @@ pub fn is_sensitive_attribute_key(key: &str) -> bool {
         .sensitive_keys
         .as_ref()
         .is_some_and(|re| re.is_match(key))
-}
-
-pub(super) fn scrub_string_with_rule_recording(
-    input: &str,
-    compiled: &CompiledScrubRule,
-    project_id: &str,
-    secret: &str,
-    mut recorded_addresses: Option<&mut Vec<(String, String)>>,
-) -> (String, u64) {
-    let matched_ranges = scrub_ranges(input, compiled);
-
-    if matched_ranges.is_empty() {
-        return (input.to_string(), 0);
-    }
-
-    let mut out = String::with_capacity(input.len());
-    let mut last = 0usize;
-    let mut count = 0u64;
-    for (start, end) in matched_ranges {
-        if start < last {
-            continue;
-        }
-        out.push_str(&input[last..start]);
-        let rep = apply_rule_action_recording(
-            &input[start..end],
-            compiled,
-            project_id,
-            secret,
-            recorded_addresses.as_deref_mut(),
-        );
-        out.push_str(&rep);
-        last = end;
-        count += 1;
-    }
-    if count == 0 {
-        return (input.to_string(), 0);
-    }
-    out.push_str(&input[last..]);
-    (out, count)
 }
 
 pub(super) fn truncate_hour_str(dt: DateTime<Utc>) -> String {
@@ -489,14 +454,16 @@ impl LogScrubRuleService {
                 )
             {
                 if let Some(body) = log.body.as_mut() {
-                    let (scrubbed, n) = scrub_string_with_rule_recording(
+                    let scrubbed = scrub_value_under_keys(
                         body,
+                        &[],
+                        HeldValue::Text,
                         compiled,
                         &log.project_id,
                         encryption_secret,
                         capture_addresses.then_some(&mut recorded_addresses),
                     );
-                    if n > 0 {
+                    if let Some((scrubbed, n)) = scrubbed {
                         *body = scrubbed;
                         record_value_count(&mut counts, &compiled.rule.id, n);
                     }
@@ -514,58 +481,17 @@ impl LogScrubRuleService {
                     if is_key_targeted && correlation_keys.contains(k.as_str()) {
                         continue;
                     }
-                    let changed_n: u64 = if compiled.rule.pattern_type
-                        == ScrubPatternType::NamedKeys
-                    {
-                        if compiled.keys.matches(k) && !v.is_empty() {
-                            *v = apply_scrub_action(
-                                v,
-                                &compiled.rule,
-                                &log.project_id,
-                                encryption_secret,
-                            );
-                            1
-                        } else {
-                            0
-                        }
-                    } else if compiled.rule.pattern_type == ScrubPatternType::SensitiveKeys {
-                        if compiled.regex.as_ref().is_some_and(|re| re.is_match(k)) && !v.is_empty()
-                        {
-                            *v = apply_scrub_action(
-                                v,
-                                &compiled.rule,
-                                &log.project_id,
-                                encryption_secret,
-                            );
-                            1
-                        } else {
-                            // The secrets under the keys of a JSON text it holds (#8993).
-                            let (scrubbed, n) =
-                                hide_json_secrets(v, compiled, &log.project_id, encryption_secret);
-                            if n > 0 {
-                                *v = scrubbed;
-                            }
-                            n
-                        }
-                    } else {
-                        if !compiled.keys.is_empty() && !compiled.keys.matches(k) {
-                            continue;
-                        }
-                        let (scrubbed, n) = scrub_value_under_key_recording(
-                            v,
-                            Some(k.as_str()),
-                            HeldValue::Text,
-                            compiled,
-                            &log.project_id,
-                            encryption_secret,
-                            capture_addresses.then_some(&mut recorded_addresses),
-                        );
-                        if n > 0 {
-                            *v = scrubbed;
-                        }
-                        n
-                    };
-
+                    let held = held_value(&log.nested_attributes, k);
+                    let changed_n = scrub_kv_value(
+                        k,
+                        k,
+                        held,
+                        v,
+                        compiled,
+                        &log.project_id,
+                        encryption_secret,
+                        capture_addresses.then_some(&mut recorded_addresses),
+                    );
                     if changed_n > 0 {
                         record_value_count(&mut counts, &compiled.rule.id, changed_n);
                     }
@@ -660,14 +586,16 @@ impl TraceScrubRuleService {
                 ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys
             );
             let mut scrub_text = |text: &mut String| {
-                let (scrubbed, n) = scrub_string_with_rule_recording(
+                let scrubbed = scrub_value_under_keys(
                     text,
+                    &[],
+                    HeldValue::Text,
                     compiled,
                     &span.project_id,
                     encryption_secret,
                     capture_addresses.then_some(&mut recorded_addresses),
                 );
-                if n > 0 {
+                if let Some((scrubbed, n)) = scrubbed {
                     *text = scrubbed;
                     record_value_count(&mut counts, &compiled.rule.id, n);
                 }
@@ -705,7 +633,7 @@ impl TraceScrubRuleService {
                     let n = scrub_kv_value(
                         k,
                         k,
-                        HeldValue::Text,
+                        held_value(&span.nested_attributes, k),
                         v,
                         compiled,
                         &span.project_id,
@@ -975,12 +903,7 @@ pub(super) fn sensitive_key_numbers(key: &str, value: &serde_json::Value) -> Hid
         }
         serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
             let stored = value.to_string();
-            let numbers: Vec<(usize, usize)> = json_text_parts(&stored)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|part| part.kind == JsonTextPartKind::Number)
-                .map(|part| (part.start, part.end))
-                .collect();
+            let numbers = numbers_of_json_text(&stored);
             if numbers.is_empty() {
                 return HiddenNumbers::Written(written);
             }
@@ -1062,6 +985,16 @@ fn snapshot_span_user_values(span: &SpanItemV3) -> Vec<String> {
     values
 }
 
+/// What the value of the attribute `key` is: `nested` holds the keys of a row's attributes that
+/// were sent as a list or a map.
+fn held_value(nested: &BTreeSet<String>, key: &str) -> HeldValue {
+    if nested.contains(key) {
+        HeldValue::Nested
+    } else {
+        HeldValue::Text
+    }
+}
+
 /// One rule over an attribute's value `v`, in place, and how many pieces it hid: a key-targeted
 /// rule reads the key `k`, a pattern rule the value - a text, a number's text or a list's or a
 /// map's JSON text (`held`) - as the key it is read under says (`read_under`: `k`, or an event's
@@ -1106,19 +1039,19 @@ pub(super) fn scrub_kv_value(
             if !compiled.keys.is_empty() && !compiled.keys.matches(k) {
                 return 0;
             }
-            let (scrubbed, n) = scrub_value_under_key_recording(
+            let scrubbed = scrub_value_under_keys(
                 v,
-                Some(read_under),
+                &[read_under],
                 held,
                 compiled,
                 project_id,
                 secret,
                 recorded_addresses,
             );
-            if n > 0 {
+            scrubbed.map_or(0, |(scrubbed, n)| {
                 *v = scrubbed;
-            }
-            n
+                n
+            })
         }
     }
 }

@@ -1,7 +1,11 @@
 import { Blue500, Red500 } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import IconProp from "Common/Types/Icon/IconProp";
-import { doesScrubRuleScrubNothing } from "Common/Types/Telemetry/ScrubRule";
+import {
+  doesScrubRuleHideWholeValues,
+  doesScrubRuleScrubNothing,
+  StoredScrubRule,
+} from "Common/Types/Telemetry/ScrubRule";
 import {
   readScrubRuleKeys,
   SCRUB_RULE_NAMED_KEYS_PATTERN_TYPE,
@@ -22,12 +26,16 @@ export const SCRUB_RULE_ONLY_IN_KEYS: string =
 
 /*
  * A scrub rule's pattern type in the rules table - and, beside it, a red
- * "Scrubs nothing" for a rule that scrubs nothing, saved before the server
- * refused such rules: a Custom Regex rule with no pattern or one that does
- * not compile, a pattern type ingest does not know, or fields to scrub it
- * does not know (Types/Telemetry/ScrubRule doesScrubRuleScrubNothing). Such a rule looked active while the data it
- * was made for was stored in the clear; it is left as it was saved, and
- * this says so until someone edits it.
+ * flag on a rule saved before the server refused such rules, until someone
+ * edits it:
+ *
+ *   - "Scrubs nothing" for a Custom Regex rule with no pattern, a pattern
+ *     type ingest does not know, or fields to scrub it does not know
+ *     (Types/Telemetry/ScrubRule doesScrubRuleScrubNothing). Such a rule
+ *     looked active while the data it was made for was stored in the clear.
+ *   - "Hides whole values" for a Custom Regex rule whose pattern ingest
+ *     cannot run (doesScrubRuleHideWholeValues): it replaces every value it
+ *     reads, and nothing else would say why the records are gone (#17133).
  */
 
 export interface ScrubRulePatternPillConfig {
@@ -64,14 +72,14 @@ const ScrubRulePatternPill: FunctionComponent<ComponentProps> = (
     tooltip: key,
   };
 
-  const scrubsNothing: boolean = doesScrubRuleScrubNothing({
+  const rule: StoredScrubRule = {
     patternType: props.patternType,
     customRegex: props.customRegex,
     fieldsToScrub: props.fieldsToScrub,
     attributeKeys: props.attributeKeys,
     knownPatternTypes: props.knownPatternTypes,
     knownFieldsToScrub: props.knownFieldsToScrub,
-  });
+  };
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
@@ -81,13 +89,23 @@ const ScrubRulePatternPill: FunctionComponent<ComponentProps> = (
         icon={config.icon}
         tooltip={config.tooltip}
       />
-      {scrubsNothing && (
+      {doesScrubRuleScrubNothing(rule) && (
         <span data-testid="scrub-rule-scrubs-nothing">
           <Pill
             text="Scrubs nothing"
             color={Red500}
             icon={IconProp.Alert}
             tooltip="This rule has no usable pattern, so it scrubs nothing. Edit it to give it one, or delete it."
+          />
+        </span>
+      )}
+      {doesScrubRuleHideWholeValues(rule) && (
+        <span data-testid="scrub-rule-hides-whole-values">
+          <Pill
+            text="Hides whole values"
+            color={Red500}
+            icon={IconProp.Alert}
+            tooltip="OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule."
           />
         </span>
       )}

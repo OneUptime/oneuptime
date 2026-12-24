@@ -15,6 +15,7 @@ use ou_telemetry::auth::{
     TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType, TelemetryIngestionSwitch,
     HEADER_ONEUPTIME_TOKEN,
 };
+use ou_telemetry::otlp_codec::{TABLE_EXCEPTION_V3, TABLE_LOG_V3, TABLE_SPAN_V3};
 use ou_telemetry::otlp_http::{
     build_otlp_http_router, InMemoryPipelineConfigProvider, OtlpIngestService,
 };
@@ -842,5 +843,140 @@ async fn the_otlp_routes_scrub_with_the_rules_node_saved() -> TestResult {
     let (status, body) = post(&app, "/otlp/v1/logs", "theirs", logs).await?;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"], "scrub-rules-unavailable");
+    Ok(())
+}
+
+/// What is stored of a log and a span that say `said` and hold the exception `error`, in a project
+/// whose one log rule and one trace rule are `row`: a row of the log, a row of the span and the
+/// exception of each, with their tables' names.
+async fn stored_of_an_error(
+    row: &RuleRow,
+    said: &str,
+    error: Value,
+) -> Result<Option<Vec<(String, Value)>>, Box<dyn std::error::Error>> {
+    let Some(db) = db().await? else {
+        return Ok(None);
+    };
+    for table in ["LogScrubRule", "TraceScrubRule"] {
+        insert(&db.pool, table, &db.project_id, row).await?;
+    }
+    let dir = tempfile::tempdir()?;
+    let (store, _) = store_on(&db.pool, local(), &ManualClock::new());
+    let (app, wal) = otlp(&dir, &db.pool, store, &[("mine", db.project_id.as_str())])?;
+
+    let resource = json!({ "attributes": [{ "key": "service.name", "value": string("api") }] });
+    let now = chrono::Utc::now()
+        .timestamp_nanos_opt()
+        .unwrap_or_default()
+        .to_string();
+    let logs = json!({ "resourceLogs": [{
+        "resource": resource,
+        "scopeLogs": [{ "logRecords": [{
+            "timeUnixNano": now,
+            "severityNumber": 17,
+            "body": string(said),
+            "attributes": error,
+        }] }]
+    }] });
+    let traces = json!({ "resourceSpans": [{
+        "resource": resource,
+        "scopeSpans": [{ "spans": [{
+            "traceId": "11".repeat(16),
+            "spanId": "22".repeat(8),
+            "name": said,
+            "startTimeUnixNano": now,
+            "endTimeUnixNano": now,
+            "events": [{ "timeUnixNano": now, "name": "exception", "attributes": error }]
+        }] }]
+    }] });
+    for (uri, body) in [("/otlp/v1/logs", logs), ("/otlp/v1/traces", traces)] {
+        assert_eq!(post(&app, uri, "mine", body).await?.0, StatusCode::OK);
+    }
+    let mut stored = Vec::new();
+    for record in wal.wal().read_pending().await? {
+        if [TABLE_LOG_V3, TABLE_SPAN_V3, TABLE_EXCEPTION_V3].contains(&&*record.table) {
+            let row = serde_json::from_slice(&record.payload)?;
+            stored.push((record.table.to_string(), row));
+        }
+    }
+    let mut tables: Vec<&str> = stored.iter().map(|(table, _)| table.as_str()).collect();
+    tables.sort_unstable();
+    let mut expected = [
+        TABLE_LOG_V3,
+        TABLE_SPAN_V3,
+        TABLE_EXCEPTION_V3,
+        TABLE_EXCEPTION_V3,
+    ];
+    expected.sort_unstable();
+    assert_eq!(tables, expected);
+    Ok(Some(stored))
+}
+
+#[tokio::test]
+async fn a_rules_own_pattern_hides_in_logs_spans_and_exceptions() -> TestResult {
+    // Between two Japanese letters `\b` stands beside a number in JavaScript, and in Rust's
+    // expressions it does not (#17133).
+    let number = RuleRow {
+        custom_regex: Some(r"\b\d{10}\b"),
+        ..RuleRow::of("number", "custom")
+    };
+    let said = "電話0312345678です";
+    let error = json!([
+        { "key": "exception.type", "value": string("OrderError") },
+        { "key": "exception.message", "value": string(said) },
+        { "key": "exception.stacktrace", "value": string(&format!("OrderError: {said}\n    at pay (app.js:10:5)")) },
+    ]);
+    let Some(stored) = stored_of_an_error(&number, said, error).await? else {
+        return Ok(());
+    };
+    for (table, row) in stored {
+        let row = row.to_string();
+        assert!(row.contains("電話[REDACTED]です"), "{table}: {row}");
+        assert!(!row.contains("0312345678"), "{table}: {row}");
+    }
+    Ok(())
+}
+
+/// A JSON log line in which a number stands after a line break and in a key, sent as a text and as
+/// a list of its own: hidden in the log, the span and the exception of each, and every text that
+/// was JSON is JSON (#17165).
+#[tokio::test]
+async fn a_json_line_is_scrubbed_everywhere_it_is_stored_and_stays_json() -> TestResult {
+    let ssn = RuleRow {
+        scrub_action: Some("redact"),
+        ..RuleRow::of("ssn", "ssn")
+    };
+    let said = r#"{"msg":"line one\n536-22-1234\nnext","536-22-1234":1}"#;
+    let left = r#"{"msg":"line one\n[REDACTED]\nnext","[REDACTED]":1}"#;
+    let error = json!([
+        { "key": "exception.type", "value": string("OrderError") },
+        { "key": "exception.message", "value": string(said) },
+        { "key": "notes", "value": { "arrayValue": { "values": [
+            string("line one\n536-22-1234"),
+            { "kvlistValue": { "values": [{ "key": "536-22-1234", "value": string("a key") }] } },
+        ] } } },
+    ]);
+    let Some(stored) = stored_of_an_error(&ssn, said, error).await? else {
+        return Ok(());
+    };
+    // The shape of a list sent as one stays, its keys too.
+    let notes = json!(["line one\n[REDACTED]", { "536-22-1234": "a key" }]);
+    for (table, row) in &stored {
+        let (text, attributes) = match table.as_str() {
+            TABLE_LOG_V3 => (&row["body"], Some(&row["attributes"])),
+            TABLE_SPAN_V3 => (&row["name"], Some(&row["events"][0]["attributes"])),
+            _ => (&row["message"], None),
+        };
+        assert_eq!(*text, left, "{table}: {row}");
+        if let Some(attributes) = attributes {
+            assert_eq!(attributes["exception.message"], left, "{table}: {row}");
+            let list = match &attributes["notes"] {
+                // As a log's attributes keep one.
+                Value::String(text) => serde_json::from_str(text)?,
+                list => list.clone(),
+            };
+            assert_eq!(list, notes, "{table}: {row}");
+        }
+    }
     Ok(())
 }

@@ -23,6 +23,7 @@ use crate::record_privacy::{
 };
 use crate::server_products::ServerProducts;
 use crate::table_permission::column_write_refusal;
+use crate::written_rows::RowsWritten;
 use chrono::{DateTime, Utc};
 use ou_crypto::{
     decrypt_with_rotation, encrypt, generate_password_salt, hash_password, legacy_hash_bare,
@@ -957,12 +958,15 @@ impl PgService {
     }
 
     /// The projects of the rows `ids` of `table` are in, each once: those a write to them marks
-    /// for the read replica's routing beside the caller's (Node's `getTenantIdsOfRows`). Read
-    /// from the primary, before the write, and only with a read replica: without one, nothing
-    /// is read (Node's `markWriteForReadReplica`). None when they cannot be read: the caller's
-    /// mark, and the window's, still hold.
+    /// for the read replica's routing beside the caller's (Node's `getTenantIdsOfRows`), and
+    /// those what is told of the table's writes hears of. Read from the primary, before the
+    /// write, and only for one of the two: else nothing is read (Node's
+    /// `markWriteForReadReplica`). None when they cannot be read: the caller's mark, and the
+    /// window's, still hold.
     async fn tenants_of_ids(&self, table: &PgTableDescriptor, ids: &[Uuid]) -> Vec<String> {
-        if ids.is_empty() || !self.config.replica_router.has_replica() {
+        let is_needed = self.config.replica_router.has_replica()
+            || self.hooks.told_of_writes(table.table_name).is_some();
+        if ids.is_empty() || !is_needed {
             return Vec::new();
         }
         let (Some(tenant_column), Some(pool)) = (table.tenant_column, self.primary_pool()) else {
@@ -990,10 +994,30 @@ impl PgService {
                 tracing::debug!(
                     table = table.table_name,
                     %error,
-                    "Could not read the projects of the rows a write changes, for the read replica's routing."
+                    "Could not read the projects of the rows a write changes."
                 );
                 Vec::new()
             }
+        }
+    }
+
+    /// Tells what listens to the writes of `table` that rows of the projects `tenants` were
+    /// written and committed: `columns`, for an update (Node's
+    /// `TelemetryConfigVersions.afterCreate`, `afterUpdate` and `afterDelete`).
+    async fn tell_of_written_rows(
+        &self,
+        table: &PgTableDescriptor,
+        tenants: &[String],
+        columns: Vec<&str>,
+    ) {
+        if let Some(listener) = self.hooks.told_of_writes(table.table_name) {
+            listener
+                .rows_written(RowsWritten {
+                    table_name: table.table_name,
+                    project_ids: tenants.to_vec(),
+                    columns,
+                })
+                .await;
         }
     }
 }

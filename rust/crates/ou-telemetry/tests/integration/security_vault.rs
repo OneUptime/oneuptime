@@ -23,7 +23,7 @@ use ou_telemetry::ttl_cache::{CacheClock, SystemClock};
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -525,6 +525,7 @@ async fn vaults_stay_empty_when_security_disabled_and_erased_user_never_rewritte
         severity_text: "WARN".to_string(),
         severity_number: 13,
         attributes: BTreeMap::new(),
+        nested_attributes: BTreeSet::new(),
         attribute_keys: Vec::new(),
         trace_id: None,
         span_id: None,

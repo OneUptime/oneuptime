@@ -1467,7 +1467,6 @@ describe("the rules table's pattern type", () => {
   test.each([
     ["custom", ""],
     ["custom", undefined],
-    ["custom", "([unclosed"],
     ["Email", undefined],
   ])(
     "flags a %s rule with pattern %p as scrubbing nothing",
@@ -1480,6 +1479,22 @@ describe("the rules table's pattern type", () => {
     },
   );
 
+  /*
+   * Issue #17133: such a rule hides every value it reads, so the table says
+   * that, and not that it scrubs nothing.
+   */
+  test.each(["([unclosed", "(?i)secret", "(\\w)\\1"])(
+    "says that a rule whose pattern %p cannot run hides whole values",
+    (customRegex: string) => {
+      renderPill("custom", customRegex);
+
+      expect(
+        screen.getByTestId("scrub-rule-hides-whole-values"),
+      ).toHaveTextContent("Hides whole values");
+      expect(screen.queryByTestId("scrub-rule-scrubs-nothing")).toBeNull();
+    },
+  );
+
   test.each([
     ["email", undefined],
     ["custom", "SECRET-[0-9]+"],
@@ -1489,6 +1504,7 @@ describe("the rules table's pattern type", () => {
       renderPill(patternType, customRegex);
 
       expect(screen.queryByTestId("scrub-rule-scrubs-nothing")).toBeNull();
+      expect(screen.queryByTestId("scrub-rule-hides-whole-values")).toBeNull();
     },
   );
 
