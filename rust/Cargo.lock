@@ -3339,6 +3339,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "flate2",
  "futures",
  "hex",
  "http-body-util",
@@ -3715,6 +3716,7 @@ name = "ou-db-ch"
 version = "18.8.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "chrono",
  "crc32fast",
  "flate2",

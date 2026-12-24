@@ -13,6 +13,7 @@ testing = ["dep:ou-testkit", "dep:rcgen", "dep:rustls", "dep:tokio-rustls"]
 
 [dependencies]
 async-trait.workspace = true
+bytes.workspace = true
 chrono.workspace = true
 crc32fast.workspace = true
 flate2.workspace = true
