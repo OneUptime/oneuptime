@@ -1,0 +1,6 @@
+# Cargo's settings for both Rust workspaces, `rust/` and `ee/Rust/`.
+
+[env]
+# The stack of a test's thread: 8 MiB instead of 2. In a debug build, a check of a monitor that opens an incident and
+# pages somebody needs a little more than 2. The server itself is a release build, which has used a tenth of its 2 so far.
+RUST_MIN_STACK = "8388608"

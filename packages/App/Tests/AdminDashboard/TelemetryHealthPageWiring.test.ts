@@ -81,8 +81,10 @@ const REPO_ROOT: string = nodePath.join(__dirname, "../../../..");
 
 function readRepoSource(relativePath: string): string {
   const fullPath: string = nodePath.join(REPO_ROOT, relativePath);
+  // A Rust module is its file together with the files in its folder.
   const raw: string =
-    fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()
+    fullPath.endsWith(".rs") ||
+    (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory())
       ? readRustModuleSource(fullPath)
       : fs.readFileSync(fullPath, "utf8");
 
