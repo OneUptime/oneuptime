@@ -51,7 +51,7 @@ use crate::setup_actions::workflow::{
     check_workflow_draft_text, find_workflow_components, is_workflow_read, CHECK_WORKFLOW_DRAFT,
 };
 use crate::setup_actions::{
-    order_for_run, ActionOutcome, PlannedCall, SetupAction, SetupActionContext,
+    order_for_run, ActionOutcome, ConversationSoFar, PlannedCall, SetupAction, SetupActionContext,
 };
 use crate::tokens::{count, AiTokenUsageSum};
 use crate::tool_frame::{fit_to_frame, frame};
@@ -392,6 +392,16 @@ impl Turn {
         .await
     }
 
+    /// The conversation, with what this answer has read and shown so far.
+    fn conversation_so_far(&self) -> ConversationSoFar {
+        let tally = self.tally.lock();
+        ConversationSoFar {
+            id: self.request.conversation_id,
+            citations: tally.citations.clone(),
+            widgets: tally.widgets.clone(),
+        }
+    }
+
     /// Where the turn's actions run: the project, as the person, with the plan of the answer
     /// they were asked in.
     fn action_context(&self, planned: Vec<PlannedCall>) -> Option<SetupActionContext> {
@@ -400,6 +410,7 @@ impl Turn {
         props.tenant_id = Some(self.request.project_id.to_string());
         Some(SetupActionContext {
             project_id: self.request.project_id,
+            conversation: Some(self.conversation_so_far()),
             props,
             service: Arc::clone(&deps.service),
             pool: deps.pool.clone(),
