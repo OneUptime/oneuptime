@@ -46,6 +46,7 @@ use ou_db_ch::{
     ClickHouseConfig, ClickHouseSchemaReport, ClusterTarget, ReleaseTables,
 };
 use ou_db_pg::baseline::{decide, decide_with_bridge, inspect_database, pending_bridge_migrations};
+use ou_db_pg::migration_status::MigrationWait;
 use ou_db_pg::password_file::{follow_password_file, PasswordFileNews};
 use ou_db_pg::tls::with_tls;
 use ou_db_pg::{
@@ -891,16 +892,11 @@ async fn plan_with_bridge(
     })
 }
 
-fn describe_pending_names(names: &[&str]) -> String {
-    let shown: Vec<&str> = names.iter().take(WAIT_MIGRATIONS_NAMED).copied().collect();
-    if names.len() > WAIT_MIGRATIONS_NAMED {
-        format!(
-            "{} (and {} more)",
-            shown.join(", "),
-            names.len() - WAIT_MIGRATIONS_NAMED
-        )
-    } else {
-        shown.join(", ")
+fn describe_pending_names(count: usize, names: &[String]) -> String {
+    let shown = &names[..names.len().min(WAIT_MIGRATIONS_NAMED)];
+    match count.saturating_sub(shown.len()) {
+        0 => shown.join(", "),
+        more => format!("{} (and {more} more)", shown.join(", ")),
     }
 }
 
@@ -909,8 +905,8 @@ fn describe_pending_names(names: &[&str]) -> String {
 enum SchemaPending {
     /// All of it: why.
     Schema(String),
-    /// These schema migrations: how many, and their names as a line says them.
-    Migrations { count: usize, names: String },
+    /// Schema migrations: how many, and the names that are known of them.
+    Migrations { count: usize, names: Vec<String> },
     /// Something else, or it could not be read: what.
     Other(String),
 }
@@ -920,8 +916,38 @@ impl SchemaPending {
         match self {
             Self::Schema(why) | Self::Other(why) => why.clone(),
             Self::Migrations { count, names } => {
+                let names = describe_pending_names(*count, names);
                 format!("{count} schema migration(s) pending: {names}")
             }
+        }
+    }
+
+    /// What `/status/ready` says of the wait. Anybody may read that: what PostgreSQL answered to a
+    /// schema that could not be read is in the log only.
+    fn note_on(&self, wait: &mut MigrationWait) {
+        match self {
+            Self::Schema(why) => wait.note(
+                "the database schema to be created".to_string(),
+                why.clone(),
+                None,
+            ),
+            Self::Migrations { count, names } => {
+                let migrations = if *count == 1 {
+                    "migration"
+                } else {
+                    "migrations"
+                };
+                wait.note(
+                    format!("{count} schema {migrations} to be applied"),
+                    describe_pending_names(*count, names),
+                    Some((*count, names.clone())),
+                );
+            }
+            Self::Other(_) => wait.note(
+                "the database schema".to_string(),
+                "this process cannot start on it yet, and its log says why".to_string(),
+                None,
+            ),
         }
     }
 
@@ -934,6 +960,7 @@ impl SchemaPending {
                 format!("the database schema to be created before starting: {why}")
             }
             Self::Migrations { count, names } => {
+                let names = describe_pending_names(*count, names);
                 format!("{count} schema migration(s) to be applied before starting: {names}")
             }
             Self::Other(what) => format!("the database schema before starting: {what}"),
@@ -949,7 +976,10 @@ impl SchemaPending {
     fn still_waiting_line(&self, waited: Duration) -> String {
         let waits_for = match self {
             Self::Schema(why) => format!("the database schema to be created: {why}"),
-            Self::Migrations { count, names } => format!("{count} schema migration(s): {names}"),
+            Self::Migrations { count, names } => {
+                let names = describe_pending_names(*count, names);
+                format!("{count} schema migration(s): {names}")
+            }
             Self::Other(what) => format!("the database schema: {what}"),
         };
         format!(
@@ -961,6 +991,7 @@ impl SchemaPending {
     fn gave_up_line(&self, waited: Duration) -> String {
         let waited_for = match self {
             Self::Migrations { count, names } => {
+                let names = describe_pending_names(*count, names);
                 format!("{count} schema migration(s) to be applied: {names}")
             }
             Self::Schema(why) | Self::Other(why) => {
@@ -1018,9 +1049,15 @@ async fn check_schema_readiness_once(
             missing,
             first_missing,
         }) => {
-            let names = match missing.saturating_sub(1) {
-                0 => first_missing,
-                more => format!("{first_missing} (and {more} more)"),
+            // The migrate Job applies these one by one, when it can bring this database there.
+            let bridges = pending_bridge_migrations(&state, baseline);
+            let names = if bridges.len() == missing {
+                bridges
+                    .iter()
+                    .map(|bridge| bridge.name.to_string())
+                    .collect()
+            } else {
+                vec![first_missing]
             };
             return Err(SchemaPending::Migrations {
                 count: missing,
@@ -1038,15 +1075,15 @@ async fn check_schema_readiness_once(
     }
     if !rust_migrations.is_empty() {
         let applied = applied_rust_migrations(&mut conn).await.map_err(unread)?;
-        let pending: Vec<&str> = rust_migrations
+        let names: Vec<String> = rust_migrations
             .iter()
             .filter(|migration| !applied.contains(&migration.name))
-            .map(|migration| migration.name.as_str())
+            .map(|migration| migration.name.clone())
             .collect();
-        if !pending.is_empty() {
+        if !names.is_empty() {
             return Err(SchemaPending::Migrations {
-                count: pending.len(),
-                names: describe_pending_names(&pending),
+                count: names.len(),
+                names,
             });
         }
     }
@@ -1114,6 +1151,7 @@ pub(crate) async fn wait_for_schema_readiness_with(
     }
 
     let started = tokio::time::Instant::now();
+    let mut noted = MigrationWait::begin();
     let mut logged_at: Option<tokio::time::Instant> = None;
     let poll = policy.poll_interval.max(Duration::from_millis(10));
 
@@ -1130,6 +1168,7 @@ pub(crate) async fn wait_for_schema_readiness_with(
                 return Ok("database schema is current".to_string());
             }
             Err(pending) => {
+                pending.note_on(&mut noted);
                 let waited = started.elapsed();
                 if waited >= policy.timeout {
                     let message = pending.gave_up_line(waited);
@@ -1431,6 +1470,7 @@ mod tests {
     use crate::migrations_at_start;
     use ou_config::{ClickHouseTls, PostgresTls};
     use ou_db_ch::tls::testing::TestTls;
+    use ou_db_pg::migration_status::awaited_migrations;
     use ou_db_pg::testing::outcome_over_tls;
     use ou_db_pg::DATA_MIGRATIONS_RUN_BY_THIS_RELEASE;
     use ou_http_kit::testing::{run_again, TestCa};
@@ -2868,7 +2908,10 @@ mod tests {
     fn a_wait_for_the_schema_is_said_in_the_words_diagnose_reads() {
         let migrations = SchemaPending::Migrations {
             count: 2,
-            names: "AddFoo1809230000000, AddBar1809230000001".to_string(),
+            names: vec![
+                "AddFoo1809230000000".to_string(),
+                "AddBar1809230000001".to_string(),
+            ],
         };
         assert!(migrations.waiting_line(Duration::from_secs(900)).starts_with(
             "Waiting for 2 schema migration(s) to be applied before starting: AddFoo1809230000000, AddBar1809230000001. This process does not"
@@ -2937,9 +2980,19 @@ mod tests {
         // When migrate job applies the migration while waiting, the pod unblocks.
         let pool_bg = pool.clone();
         let mig_bg = pending_migration.clone();
+        assert_eq!(awaited_migrations(), None);
         let applier = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            ou_db_pg::run_schema_migrations(&pool_bg, &[mig_bg]).await
+            // The pod says which one it waits for, where /status/ready reads it (#18170).
+            let mut awaited = None;
+            for _ in 0..200 {
+                awaited = awaited_migrations();
+                if awaited.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let applied = ou_db_pg::run_schema_migrations(&pool_bg, &[mig_bg]).await;
+            applied.map(|_| awaited)
         });
         let unblocked = wait_for_schema_readiness_with(
             &pool,
@@ -2953,8 +3006,14 @@ mod tests {
             shutdown.subscribe(),
         )
         .await;
-        applier.await??;
+        let awaited = applier
+            .await??
+            .map(|awaited| (awaited.what, awaited.pending));
+        let name = "WaitTestMigration1900000000123".to_string();
+        let one = "1 schema migration to be applied".to_string();
+        assert_eq!(awaited, Some((one, Some((1, vec![name])))));
         assert!(unblocked.is_ok(), "{unblocked:?}");
+        assert_eq!(awaited_migrations(), None);
         pool.close().await;
         Ok(())
     }
@@ -3133,8 +3192,13 @@ mod tests {
         ou_testkit::trace_everything();
         // 1. describe_pending_names truncation + all SchemaPending formatting variants
         assert_eq!(
-            describe_pending_names(&["m1", "m2", "m3", "m4", "m5", "m6"]),
+            describe_pending_names(6, &["m1", "m2", "m3", "m4", "m5", "m6"].map(String::from)),
             "m1, m2, m3, m4, m5 (and 1 more)"
+        );
+        // Of a database far behind only the first is known.
+        assert_eq!(
+            describe_pending_names(31, &["m1".to_string()]),
+            "m1 (and 30 more)"
         );
         let schema_p = SchemaPending::Schema("empty".to_string());
         assert_eq!(schema_p.reason(), "empty");
@@ -3162,7 +3226,7 @@ mod tests {
 
         let mig_p = SchemaPending::Migrations {
             count: 2,
-            names: "a, b".to_string(),
+            names: ["a", "b"].map(String::from).to_vec(),
         };
         assert!(mig_p
             .still_waiting_line(Duration::from_secs(10))

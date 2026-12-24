@@ -29,7 +29,7 @@
  */
 
 const MIGRATION_LINE =
-  /\b(Applying|Still applying|Applied) (schema|data|startup) migration ([A-Za-z0-9_$-]+)( \(\d+(?: of \d+)?\))?/;
+  /\b(Applying|Still applying|Applied) (schema|data|startup) migration ([A-Za-z0-9_$:-]+)( \(\d+(?: of \d+)?\))?/;
 
 /*
  * What a run that failed says after its last migration line: the data and
