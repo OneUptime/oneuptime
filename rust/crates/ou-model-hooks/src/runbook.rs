@@ -23,6 +23,7 @@
 use crate::cloud_cost_report::holds_any_of;
 use crate::column_writers::{column_permissions, holds_column_permission, permission_titles};
 use crate::js;
+use crate::report_schedule::no_such_timezone;
 use crate::runbook_access::{reaches_runbook, RUNBOOK_RUN_GRANULAR_PERMISSIONS};
 use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -611,10 +612,7 @@ pub fn check_trigger_settings(data: &mut PgRow) -> Result<(), DbError> {
             .filter(|s| !s.is_empty() && parse_iana_timezone(s).is_some())
             .map(ToString::to_string);
         let Some(trimmed) = valid_trimmed else {
-            return Err(DbError::BadData(format!(
-                "\"{}\" is not a time zone. Use an IANA time zone, such as Europe/London or America/New_York.",
-                js::to_string(&tz_val)
-            )));
+            return Err(DbError::BadData(no_such_timezone(&tz_val)));
         };
         data.insert("scheduleTimezone".to_string(), Value::String(trimmed));
     }

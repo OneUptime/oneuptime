@@ -9,4 +9,5 @@ mod domains;
 mod monitor_parents;
 mod monitor_steps;
 mod periods;
+mod schedule_time_zones;
 mod server;
