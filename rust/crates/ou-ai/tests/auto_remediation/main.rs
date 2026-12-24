@@ -13,6 +13,7 @@ mod cloud_rounds;
 mod code_repositories;
 mod command_rounds;
 mod commands;
+mod decisions;
 mod fix_card;
 mod lasting_fix;
 mod mcp_round;

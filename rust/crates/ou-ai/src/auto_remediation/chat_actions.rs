@@ -26,16 +26,16 @@ use uuid::Uuid;
 
 use crate::remediation::{
     approve_and_execute_suggestion_pg, compute_approval_step, determine_approvals_needed,
-    is_valid_plan_fingerprint, post_remediation_feed_with_feeds, record_feeds_for_remediation,
+    is_valid_plan_fingerprint, record_feeds_for_remediation, ALREADY_APPROVED_FIRST_MESSAGE,
     PLAN_CHANGED_MESSAGE,
 };
+use crate::unified_approval::auto_remediation::dismiss_fix;
 
 use super::approval::{Approver, Decision, Person};
 use super::chat_message::{
-    approval_step_changed_message, decode_action_value, describe_approval, describe_approval_parts,
-    encode_action_value, fix_fingerprint, read_person_name, read_two_approvals_rule,
-    refresh_kept_messages, RemediationApprovalStep, RemediationChatApprovals, RemediationChatFix,
-    ALREADY_APPROVED_FIRST_CHAT_MESSAGE,
+    decode_action_value, describe_approval, describe_approval_parts, encode_action_value,
+    fix_fingerprint, read_person_name, read_two_approvals_rule, refresh_kept_messages,
+    RemediationApprovalStep, RemediationChatApprovals, RemediationChatFix,
 };
 use super::command_plan::CommandPlan;
 use super::mcp_plan::McpCallPlan;
@@ -111,7 +111,7 @@ impl AiRemediationApprovalPresses {
 
     async fn read_fix_row(&self, project_id: Uuid, suggestion_id: Uuid) -> Option<LoadedFix> {
         let row = sqlx::query(
-            r#"SELECT "_id", "projectId", "incidentId", "alertId", "aiRunId", "status",
+            r#"SELECT "_id", "projectId", "incidentId", "alertId", "status",
                       "suggestionType", "commandPlan", "mcpToolCallPlan",
                       "runbookId", "runbookNameSnapshot", "runbookTrackRecord",
                       "verificationWindowMinutes",
@@ -141,7 +141,6 @@ impl AiRemediationApprovalPresses {
         let runbook_track_raw: Option<Value> = row.try_get("runbookTrackRecord").ok().flatten();
         let incident_id: Option<Uuid> = row.try_get("incidentId").ok().flatten();
         let alert_id: Option<Uuid> = row.try_get("alertId").ok().flatten();
-        let ai_run_id: Option<Uuid> = row.try_get("aiRunId").ok().flatten();
         let verification_window_minutes: Option<i32> =
             row.try_get("verificationWindowMinutes").ok().flatten();
 
@@ -165,7 +164,6 @@ impl AiRemediationApprovalPresses {
         Some(LoadedFix {
             fix,
             status,
-            ai_run_id,
             approved_by_user_id: row.try_get("approvedByUserId").ok().flatten(),
             approved_at: row.try_get("approvedAt").ok().flatten(),
             first_approved_by_user_id: row.try_get("firstApprovedByUserId").ok().flatten(),
@@ -430,7 +428,6 @@ impl AiRemediationApprovalPresses {
 struct LoadedFix {
     fix: RemediationChatFix,
     status: SuggestionStatus,
-    ai_run_id: Option<Uuid>,
     approved_by_user_id: Option<Uuid>,
     approved_at: Option<DateTime<Utc>>,
     first_approved_by_user_id: Option<Uuid>,
@@ -565,7 +562,7 @@ impl RemediationApprovalPresses for AiRemediationApprovalPresses {
                     return RemediationPressOutcome::Answer {
                         markdown: FeedMarkdown::template(
                             &["", ""],
-                            &[MarkdownArg::Text(ALREADY_APPROVED_FIRST_CHAT_MESSAGE)],
+                            &[MarkdownArg::Text(ALREADY_APPROVED_FIRST_MESSAGE)],
                         )
                         .into_string(),
                         text: "You already approved this fix".to_owned(),
@@ -577,6 +574,8 @@ impl RemediationApprovalPresses for AiRemediationApprovalPresses {
             }
         }
 
+        let feeds =
+            record_feeds_for_remediation(self.dashboard_url.as_deref(), Some(&self.messaging));
         match press.action_id {
             VIEW_APPROVE_REMEDIATION => {
                 let dialog = self.build_dialog(&loaded).await;
@@ -586,6 +585,7 @@ impl RemediationApprovalPresses for AiRemediationApprovalPresses {
                 let approver = Approver::Person(person);
                 match approve_and_execute_suggestion_pg(
                     &self.pool,
+                    &feeds,
                     press.member.project_id,
                     value.suggestion_id,
                     approver,
@@ -642,27 +642,10 @@ impl RemediationApprovalPresses for AiRemediationApprovalPresses {
                     Err((http::StatusCode::INTERNAL_SERVER_ERROR, error)) => {
                         could_not_approve(value.suggestion_id, &error)
                     }
-                    Err((status, msg)) => {
-                        if status == http::StatusCode::CONFLICT
-                            && msg.starts_with("Approval step changed")
-                        {
-                            if let Some(fresh) = self
-                                .read_fix_row(press.member.project_id, value.suggestion_id)
-                                .await
-                            {
-                                let approvals = self.get_fix_approvals(&fresh).await;
-                                let changed = approval_step_changed_message(
-                                    &approvals.step,
-                                    approvals.first_approver_name.as_deref(),
-                                );
-                                return plain_answer(changed);
-                            }
-                        }
-                        if msg == PLAN_CHANGED_MESSAGE {
-                            return plain_answer(self.changed_since_message());
-                        }
-                        plain_answer(msg)
+                    Err((_, msg)) if msg == PLAN_CHANGED_MESSAGE => {
+                        plain_answer(self.changed_since_message())
                     }
+                    Err((_, msg)) => plain_answer(msg),
                 }
             }
             DISMISS_REMEDIATION => {
@@ -671,49 +654,19 @@ impl RemediationApprovalPresses for AiRemediationApprovalPresses {
                 {
                     return plain_answer(self.changed_since_message());
                 }
-                let now = Utc::now();
-                let res = sqlx::query(
-                    r#"UPDATE "AutoRemediationSuggestion"
-                       SET "status" = 'Dismissed',
-                           "dismissedByUserId" = $1,
-                           "dismissedAt" = $2,
-                           "updatedAt" = $2,
-                           "version" = "version" + 1
-                       WHERE "_id" = $3
-                         AND "projectId" = $4
-                         AND "status" = 'Suggested'
-                         AND "deletedAt" IS NULL"#,
+                let dismissed = dismiss_fix(
+                    &self.pool,
+                    &feeds,
+                    press.member.project_id,
+                    value.suggestion_id,
+                    Some(press.member.user_id),
+                    Some(press.workspace_type.as_str()),
+                    Utc::now(),
                 )
-                .bind(press.member.user_id)
-                .bind(now)
-                .bind(value.suggestion_id)
-                .bind(press.member.project_id)
-                .execute(&self.pool)
                 .await;
 
-                match res {
-                    Ok(done) if done.rows_affected() > 0 => {
-                        let place = match press.workspace_type {
-                            WorkspaceType::Slack => " from Slack",
-                            WorkspaceType::MicrosoftTeams => " from Microsoft Teams",
-                            WorkspaceType::Mattermost => " from Mattermost",
-                            WorkspaceType::Matrix => " from Matrix",
-                        };
-                        let feeds = record_feeds_for_remediation(
-                            self.dashboard_url.as_deref(),
-                            Some(&self.messaging),
-                        );
-                        let _ = post_remediation_feed_with_feeds(
-                            &self.pool,
-                            &feeds,
-                            press.member.project_id,
-                            loaded.fix.incident_id,
-                            loaded.fix.alert_id,
-                            loaded.ai_run_id,
-                            &format!("**Auto-remediation suggestion dismissed{place}.**"),
-                            now,
-                        )
-                        .await;
+                match dismissed {
+                    Ok(Ok(())) => {
                         refresh_kept_messages(
                             &self.pool,
                             self.messaging.as_ref(),
@@ -747,7 +700,7 @@ impl RemediationApprovalPresses for AiRemediationApprovalPresses {
                             alert_id: loaded.fix.alert_id,
                         }
                     }
-                    Ok(_) => {
+                    Ok(Err(_)) => {
                         if let Some(fresh) = self
                             .read_fix_row(press.member.project_id, value.suggestion_id)
                             .await
