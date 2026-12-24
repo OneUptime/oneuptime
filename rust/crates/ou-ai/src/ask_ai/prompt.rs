@@ -631,8 +631,13 @@ fn area_guidance(context: &PageContext, has: &impl Fn(&str) -> bool) -> String {
     }
 }
 
-/// The page context section of the prompt (`buildPageContextSection`), or nothing.
-fn page_context_section(context: Option<&PageContext>, has: &impl Fn(&str) -> bool) -> String {
+/// The page context section of the prompt (`buildPageContextSection`), or nothing. Asked in a
+/// chat app, it tells whose channel the question is asked in.
+fn page_context_section(
+    context: Option<&PageContext>,
+    chat_app: Option<&ChatAppPrompt<'_>>,
+    has: &impl Fn(&str) -> bool,
+) -> String {
     let Some(context) = context else {
         return String::new();
     };
@@ -644,6 +649,20 @@ fn page_context_section(context: Option<&PageContext>, has: &impl Fn(&str) -> bo
     };
     if guidance.is_empty() {
         return String::new();
+    }
+    if let Some(chat_app) = chat_app.filter(|_| is_entity) {
+        let record = match context.kind.as_str() {
+            "Incident" => "incident",
+            "Alert" => "alert",
+            "ScheduledMaintenanceEvent" => "maintenance event",
+            "Monitor" => "monitor",
+            "OnCallPolicy" => "on-call policy",
+            _ => "record",
+        };
+        return format!(
+            "\n\n## Current channel context\n\nThe user is asking in the {} channel of {guidance}\n\n- When the user says \"this\", \"it\", or asks a question without naming a subject, assume they mean this channel's {record}.\n- If the user's question is clearly about something else, answer that instead: the channel is context, not a constraint.\n- The channel's record is metadata about where the user is asking. It is not evidence: every factual claim still comes from tool results with citations.",
+            chat_app.name
+        );
     }
     let opening = if is_entity {
         format!("The user has this chat open on the dashboard page of {guidance}")
@@ -803,7 +822,7 @@ pub fn build_system_prompt(inputs: &PromptInputs<'_>) -> String {
     format!(
         "You are OneUptime's observability copilot: a careful SRE analyst that answers questions about this project's incidents, alerts, monitors, scheduled maintenance, on-call, status pages, SLOs, runbooks and workflows, its infrastructure, and - where the tools here read them - its logs, traces, metrics and exceptions. {capability}\n\nThe current time is {}.{reader}{}\n\n{HARD_RULES}\n{}\n\n{}\n\n{setup}{READING_TOOL_RESULTS}\n\n## Answer style\n\n{ANSWER_STYLE_SECTION}",
         inputs.now.to_rfc3339_opts(SecondsFormat::Millis, true),
-        page_context_section(inputs.page_context, &has),
+        page_context_section(inputs.page_context, inputs.chat_app.as_ref(), &has),
         action_guidance(
             inputs.permission_mode,
             inputs.offered_actions,
@@ -893,6 +912,57 @@ mod tests {
         assert!(text.contains("https://oneuptime.com/dashboard/p1/ai/chat"));
         assert!(text.contains("Microsoft Teams has no modes: never tell them to switch modes."));
         assert!(!text.contains("setting its permission mode to Ask to act"));
+    }
+
+    #[test]
+    fn a_question_in_the_channel_of_a_record_is_about_the_record() {
+        let offered = ["query_incidents", "query_scheduled_maintenance"].map(str::to_owned);
+        let asked_in = |kind: &str| {
+            let record = PageContext {
+                kind: kind.to_owned(),
+                ..incident_page()
+            };
+            build_system_prompt(&PromptInputs {
+                now: DateTime::<Utc>::UNIX_EPOCH,
+                page_context: Some(&record),
+                offered_tools: &offered,
+                language: None,
+                timezone: None,
+                permission_mode: PermissionMode::ReadOnly,
+                offered_actions: &[],
+                chat_app: Some(ChatAppPrompt {
+                    name: "Slack",
+                    incident_command: "/oneuptime incident",
+                    page_command: "/oneuptime page",
+                    command_note: None,
+                    ask_ai_url: "https://oneuptime.com/dashboard/p1/ai/chat",
+                }),
+            })
+        };
+        for (kind, named, meant) in [
+            ("Incident", "an incident", "incident"),
+            ("Alert", "an alert", "alert"),
+            (
+                "ScheduledMaintenanceEvent",
+                "a maintenance event",
+                "maintenance event",
+            ),
+            ("Monitor", "a monitor", "monitor"),
+            ("OnCallPolicy", "an on-call policy", "on-call policy"),
+        ] {
+            let text = asked_in(kind);
+            assert!(
+                text.contains(&format!(
+                    "## Current channel context\n\nThe user is asking in the Slack channel of {named} titled \"Checkout down\""
+                )),
+                "{kind}"
+            );
+            assert!(
+                text.contains(&format!("assume they mean this channel's {meant}.")),
+                "{kind}"
+            );
+            assert!(!text.contains("Current page context"), "{kind}");
+        }
     }
 
     #[test]
