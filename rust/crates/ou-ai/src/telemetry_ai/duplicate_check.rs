@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use ou_telemetry::pipelines::trim_js;
-use ou_telemetry::{parse_stack_trace_all_languages, StackFrame};
+use ou_telemetry::{innermost_part, parse_stack_trace_innermost_first, StackFrame};
 use serde_json::{json, Value};
 
 use super::text::{
@@ -115,10 +115,10 @@ fn scrubbed_text(value: &str, max: usize) -> String {
     trim_js(&sanitize_exception_message(utf16_prefix(value, max))).to_string()
 }
 
-/// Its top frames, the application's own first (`topFrames`).
+/// Its innermost frames, the application's own first (`topFrames`).
 fn top_frames(stack_trace: &str) -> Vec<String> {
-    let frames =
-        parse_stack_trace_all_languages(utf16_prefix(stack_trace, MAX_PROMPT_STACK_TRACE_LENGTH));
+    let read = innermost_part(stack_trace, MAX_PROMPT_STACK_TRACE_LENGTH);
+    let frames = parse_stack_trace_innermost_first(read);
     let (own, library): (Vec<&StackFrame>, Vec<&StackFrame>) =
         frames.iter().partition(|frame| frame.in_app);
     own.into_iter()
