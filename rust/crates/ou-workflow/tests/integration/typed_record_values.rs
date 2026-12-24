@@ -42,7 +42,7 @@ impl DnsLookup for Loopback {
 
 /// An incident Ann declared, with a public note on it; the IDs of its rows, by table.
 async fn seed(pool: &PgPool) -> Fallible<BTreeMap<&'static str, String>> {
-    let mut ids = BTreeMap::new();
+    let mut ids: BTreeMap<&'static str, String> = BTreeMap::new();
     for (table, columns, values) in [
         ("Project", "name, slug", "'Records', 'records'"),
         (
