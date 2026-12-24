@@ -29,52 +29,12 @@ use crate::DomainError;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_config::each_once;
-use ou_db_pg::{list_order_spec, InteractionProps};
+use ou_db_pg::{list_order_spec, InteractionProps, CUSTOM_FIELD_RECORD_KINDS};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
 use std::time::Duration;
 use uuid::Uuid;
-
-/// Each kind of record a custom field file's address names (Node's
-/// `CUSTOM_FIELD_RECORD_KINDS`): its route name, the table its records are
-/// kept in, and the table its fields are defined in.
-const RECORD_KINDS: [(&str, &str, &str); 14] = [
-    ("incident", "Incident", "IncidentCustomField"),
-    (
-        "incident-template",
-        "IncidentTemplate",
-        "IncidentCustomField",
-    ),
-    ("alert", "Alert", "AlertCustomField"),
-    ("monitor", "Monitor", "MonitorCustomField"),
-    ("monitor-template", "MonitorTemplate", "MonitorCustomField"),
-    (
-        "scheduled-maintenance",
-        "ScheduledMaintenance",
-        "ScheduledMaintenanceCustomField",
-    ),
-    (
-        "scheduled-maintenance-template",
-        "ScheduledMaintenanceTemplate",
-        "ScheduledMaintenanceCustomField",
-    ),
-    ("status-page", "StatusPage", "StatusPageCustomField"),
-    (
-        "on-call-duty-policy",
-        "OnCallDutyPolicy",
-        "OnCallDutyPolicyCustomField",
-    ),
-    ("team", "Team", "TeamCustomField"),
-    ("team-member", "ProjectUserProfile", "TeamMemberCustomField"),
-    (
-        "inventory-item",
-        "InventoryItem",
-        "InventoryItemCustomField",
-    ),
-    ("security-case", "SecurityCase", "SecurityCaseCustomField"),
-    ("service", "Service", "ServiceCustomField"),
-];
 
 /// Each custom field definition table by the path of its API, with the
 /// table of the records whose values its option editor counts (Node's
@@ -406,7 +366,7 @@ impl SettingsStore for PgCoreStore {
         record_kind: &str,
         record_id: &str,
     ) -> Result<Option<CustomFieldRecordEntry>, DomainError> {
-        let kind = RECORD_KINDS
+        let kind = CUSTOM_FIELD_RECORD_KINDS
             .into_iter()
             .find(|(route_name, ..)| route_name.eq_ignore_ascii_case(record_kind));
         let (Some(kind), Some(project), Some(record)) = (kind, id_of(project_id), id_of(record_id))
