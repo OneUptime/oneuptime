@@ -567,7 +567,7 @@ async fn join_and_record_consent(
 ) -> Result<ProjectSsoConfirmationOutcome, AuthError> {
     let store = state.store.as_ref();
     let mut proved = user.clone();
-    confirm_proved_address(state, &mut proved).await?;
+    let _under_way = confirm_proved_address(state, &mut proved).await?;
     let accepted_invitations = store
         .accept_pending_project_invitations(project_id, &user.id)
         .await?;
