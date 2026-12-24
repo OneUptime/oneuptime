@@ -5,7 +5,7 @@
 //! what each rule's row says of its run. Node's `DetectionRuleEvaluator` is the reference.
 
 // A security event row has more columns than `json!` expands by default.
-use super::stored_jobs::StoredJobs;
+use crate::common::stored_jobs::StoredJobs;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;

@@ -21,6 +21,7 @@
 
 use crate::live_data_source::resolve_and_validate_url;
 use crate::security_connections::SecurityConnections;
+use crate::security_hunts::notifications::{HuntFound, SecurityHuntNotifications};
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use chrono::{DateTime, Duration, Utc};
@@ -521,12 +522,18 @@ impl SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityHunts:SendNotification" => {
-                let told = crate::security_hunts::notifications::SecurityHuntNotifications::new(
-                    &self.deps,
-                )
-                .run_job(&ctx.payload)
-                .await
-                .map_err(HandlerError::Failed)?;
+                let Some(found) = HuntFound::read(job_data(ctx)) else {
+                    let dropped = "A notification job without its project, hunt, window or count was dropped.";
+                    tracing::warn!("SecurityHuntNotifications: {dropped}");
+                    return Ok(JobExecutionResult {
+                        records_processed: 0,
+                        summary: dropped.to_string(),
+                    });
+                };
+                let told = SecurityHuntNotifications::new(&self.deps)
+                    .notify_hunt_found(&found)
+                    .await
+                    .map_err(HandlerError::Failed)?;
                 let people = if told.len() == 1 { "person" } else { "people" };
                 Ok(JobExecutionResult {
                     records_processed: u64::try_from(told.len()).unwrap_or(u64::MAX),

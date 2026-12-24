@@ -1,11 +1,12 @@
 //! A server's worker on a test's own database: it takes jobs off `ou_jobs` as they were queued
 //! and runs them with this crate's executors, through `ou-workers`' own runtime. A test that
-//! hands an executor its job itself does not see when the two do not fit (#16970).
+//! hands an executor its job itself does not see when the two do not fit (#16970, #17444).
 
 use async_trait::async_trait;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_domain_platform::register_executors;
+use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_workers::catalog::{
     core_job_catalog, DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec,
 };
@@ -17,6 +18,7 @@ use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDisp
 use ou_workers::queues::QueueName;
 use ou_workers::{ExecutorDeps, PgQueueBackend, WorkerConfig, WorkerRuntime};
 use parking_lot::Mutex;
+use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::Arc;
 
@@ -56,8 +58,18 @@ pub struct StoredJobs {
 }
 
 impl StoredJobs {
-    /// A worker that runs jobs with `deps`, its queue empty.
+    /// A worker that runs this crate's jobs with `deps`, its queue empty.
     pub async fn new(deps: &ExecutorDeps) -> TestResult<Self> {
+        let mut executors = DomainExecutorRegistry::ported_only();
+        register_executors(&mut executors, deps);
+        Self::with(executors, deps).await
+    }
+
+    /// The same, running jobs with `executors`.
+    pub async fn with(
+        mut executors: DomainExecutorRegistry,
+        deps: &ExecutorDeps,
+    ) -> TestResult<Self> {
         let queue = PgQueueBackend::new(deps.pool.clone());
         queue.ensure_schema().await?;
         let runtime = WorkerRuntime::new(
@@ -75,16 +87,14 @@ impl StoredJobs {
             ))),
         );
         let ended = Arc::new(Mutex::new(None));
-        let mut registry = DomainExecutorRegistry::ported_only();
-        register_executors(&mut registry, deps);
         for spec in core_job_catalog() {
-            if registry.runs(spec) {
-                let executor = registry.resolve(spec);
+            if executors.runs(spec) {
+                let executor = executors.resolve(spec);
                 let ended = Arc::clone(&ended);
-                registry.register_job(spec.name, Arc::new(Watched { executor, ended }));
+                executors.register_job(spec.name, Arc::new(Watched { executor, ended }));
             }
         }
-        runtime.init_catalog(registry).await?;
+        runtime.init_catalog(executors).await?;
         runtime
             .boot(true, true, &NoopBootMigrationHooks, &[])
             .await?;
@@ -119,5 +129,18 @@ impl StoredJobs {
             let ended = self.ended.lock().take();
             ends.push(ended.unwrap_or_else(|| Err(format!("no executor ran it: {outcome:?}"))));
         }
+    }
+
+    /// Runs the job that lies in the queue as `entry`, tried once and nothing waiting beside it:
+    /// how it ended, and the jobs of its own name it queued.
+    pub async fn run_alone(&self, entry: &Value) -> TestResult<Vec<Ended>> {
+        sqlx::query(r#"DELETE FROM "ou_jobs""#)
+            .execute(&self.pool)
+            .await?;
+        let mut job = EnqueueJob::new(QueueName::Worker.as_str(), entry.clone());
+        job.max_attempts = 1;
+        PgJobQueue::new(self.pool.clone()).enqueue(&job).await?;
+        self.run(entry["jobName"].as_str().ok_or("an entry without a job")?)
+            .await
     }
 }
