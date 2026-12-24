@@ -135,18 +135,18 @@ Een episode doorloopt je waarschuwingsstatussen, dezelfde lijst die waarschuwing
 
 ## Wie een episode oproept
 
-Het eigen bereikbaarheidsbeleid van een waarschuwing draait wanneer ze wordt aangemaakt, vóór het groeperen, of ze zich nu bij een episode voegt of niet. Een episode voegt haar eigen beleid toe:
+Een nieuwe waarschuwing wordt eerst gegroepeerd. Haar eigen bereikbaarheidsbeleid draait direct daarna, of ze zich nu bij een episode voegt of niet. Een episode voegt haar eigen beleid toe:
 
 ```mermaid title="Een waarschuwing die een episode opent, roept twee keer op; een die zich aansluit, één keer"
 flowchart TB
-    alert["Nieuwe waarschuwing"] --> own["Het eigen beleid van<br/>de waarschuwing draait"]
-    own --> grouped{"Groepering"}
-    grouped -->|"Opent een episode"| ep["Ook het beleid van<br/>de episode draait"]
-    grouped -->|"Sluit aan bij een episode"| none["Verder draait er niets"]
+    alert["Nieuwe waarschuwing"] --> grouped{"Groepering"}
+    grouped -->|"Opent een episode"| ep["Het beleid van<br/>de episode draait"]
+    grouped -->|"Sluit aan bij een episode"| own["Het eigen beleid van<br/>de waarschuwing draait"]
+    ep --> own
 ```
 
 - **Een nieuwe episode** voert het **Bereikbaarheidsbeleid** van de regel uit, plus dat van elke overeenkomende regel op het tabblad **Episoderegels** van **Waarschuwingen → Regels → Bereikbaarheidsregels**.
-- **Een waarschuwing die zich bij een open episode voegt,** voert alleen haar eigen beleid uit. Dat van de episode draait niet opnieuw.
+- **Een waarschuwing die zich bij een open episode voegt,** voert alleen haar eigen beleid uit. Dat van de episode draait niet opnieuw. Staat **Meld op de episode in plaats van elke waarschuwing** aan, dan voeren noch deze waarschuwing noch de waarschuwing die de episode opende hun eigen beleid uit: alleen de episode roept op.
 - **Een waarschuwing die op meer waarschuwingen wacht,** voert ook alleen haar eigen beleid uit. Staat **Wachten op meer waarschuwingen** aan en is het beleid van de regel het enige dat oproept, dan roept een losse waarschuwing niemand op tot er genoeg van lopen.
 - **Wie de oproep van een episode beantwoordt,** bevestigt de episode, en daarmee elke waarschuwing erin.
 

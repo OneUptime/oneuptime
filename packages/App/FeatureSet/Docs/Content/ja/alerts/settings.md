@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["付与されるもの"]
         direction LR
-        label["ラベルルール"] --> oncall["オンコールルール"]
+        label["ラベルルール"] --> oncall["オンコールルール"] --> grouping["グループ化ルール"]
     end
     subgraph page["開始されるもの"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["その後"]
         direction LR
-        grouping["グループ化ルール"] --> reminder["リマインダールール"]
+        reminder["リマインダールール"]
     end
     shape --> more
     more --> page

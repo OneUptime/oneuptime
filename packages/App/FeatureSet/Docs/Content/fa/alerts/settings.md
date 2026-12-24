@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["آنچه با خود دارد"]
         direction LR
-        label["قواعد برچسب"] --> oncall["قواعد آنکال"]
+        label["قواعد برچسب"] --> oncall["قواعد آنکال"] --> grouping["قواعد گروه‌بندی"]
     end
     subgraph page["آنچه آغاز می‌کند"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["پس از آن"]
         direction LR
-        grouping["قواعد گروه‌بندی"] --> reminder["قواعد یادآوری"]
+        reminder["قواعد یادآوری"]
     end
     shape --> more
     more --> page

@@ -61,10 +61,10 @@ Feedets side åbner med dets hemmelighed, som kun vises én gang: OneUptime gemm
 Et feeds URL er `https://oneuptime.com/api/blocklist-feed/<feed ID>/<file>`, og feedets side viser den udfyldt til din firewall. Med `?comments=1` ser listen sådan ud:
 
 ```text
-# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
-203.0.113.7
 # OneUptime blocklist until lifted
 198.51.100.0/24
+# OneUptime case CASE-42 until 2026-11-21 10:42 UTC
+203.0.113.7
 ```
 
 Et feed leverer de aktive blokeringer, hvis handling er **Blokér**. Det leverer aldrig en udfordring, som en firewall ikke kan udføre, og et feed, der kun leverer IPv4 eller kun IPv6, udelader de andre adresser. Filen til nftables udelader en adresse, som et interval på listen allerede dækker, da nftables afviser overlappende poster i et set.

@@ -135,18 +135,18 @@ Eine Episode durchläuft Ihre Warnungsstatus, dieselbe Liste wie Warnungen, und 
 
 ## Wen eine Episode alarmiert
 
-Die eigenen Bereitschaftsrichtlinien einer Warnung laufen, wenn sie erstellt wird, vor dem Gruppieren, egal ob sie einer Episode beitritt. Eine Episode fügt ihre eigenen hinzu:
+Eine neue Warnung wird zuerst gruppiert. Ihre eigenen Bereitschaftsrichtlinien laufen direkt danach, egal ob sie einer Episode beitritt. Eine Episode fügt ihre eigenen hinzu:
 
 ```mermaid title="Eine Warnung, die eine Episode öffnet, alarmiert zweimal; eine, die beitritt, einmal"
 flowchart TB
-    alert["Neue Warnung"] --> own["Die eigenen Richtlinien<br/>der Warnung laufen"]
-    own --> grouped{"Gruppierung"}
-    grouped -->|"Öffnet eine Episode"| ep["Auch die Richtlinien<br/>der Episode laufen"]
-    grouped -->|"Tritt einer Episode bei"| none["Sonst läuft nichts"]
+    alert["Neue Warnung"] --> grouped{"Gruppierung"}
+    grouped -->|"Öffnet eine Episode"| ep["Die Richtlinien<br/>der Episode laufen"]
+    grouped -->|"Tritt einer Episode bei"| own["Die eigenen Richtlinien<br/>der Warnung laufen"]
+    ep --> own
 ```
 
 - **Eine neue Episode** führt die **Bereitschaftsrichtlinien** der Regel aus, dazu die jeder passenden Regel auf dem Tab **Episodenregeln** unter **Warnungen → Regeln → Bereitschaftsregeln**.
-- **Eine Warnung, die einer offenen Episode beitritt,** führt nur ihre eigenen Richtlinien aus. Die der Episode laufen nicht noch einmal.
+- **Eine Warnung, die einer offenen Episode beitritt,** führt nur ihre eigenen Richtlinien aus. Die der Episode laufen nicht noch einmal. Ist **Bei Episode statt jeder einzelnen Warnung benachrichtigen** eingeschaltet, führt weder sie noch die Warnung, die die Episode geöffnet hat, ihre eigenen Richtlinien aus: Nur die Episode alarmiert.
 - **Eine Warnung, die auf weitere Warnungen wartet,** führt ebenfalls nur ihre eigenen Richtlinien aus. Ist **Auf weitere Warnungen warten** eingeschaltet und sind die Richtlinien der Regel die einzigen, die alarmieren, alarmiert eine einzelne Warnung niemanden, bis genug von ihnen laufen.
 - **Wer auf die Alarmierung einer Episode antwortet,** bestätigt die Episode und damit jede Warnung in ihr.
 

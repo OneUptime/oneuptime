@@ -152,7 +152,7 @@ flowchart TB
 | **Executing** | The run is paging. OneUptime moves it on every minute. A step that fails for a moment, because the database could not be reached for example, is tried again a minute later, then 2 and 4 minutes later, then every 5 minutes. |
 | **Execution Completed** | Someone acknowledged, the incident or alert was resolved, every rule and repeat was used, or the policy was archived. |
 | **Execution Completed - No One Notified** | The run went through every rule and paged nobody: usually a schedule with nobody on call, or a level with no responders. |
-| **Error** | The run failed: a step failed in a way a retry cannot fix, such as an escalation rule that was deleted, or failed 10 tries in a row, over about 37 minutes. **View Status Message** says why. |
+| **Error** | The run failed: a step failed 10 tries in a row, over about 37 minutes, whatever the reason. **View Status Message** says why. An escalation rule that was deleted does not end the run: the next rule pages. |
 
 You find execution logs in three places:
 
