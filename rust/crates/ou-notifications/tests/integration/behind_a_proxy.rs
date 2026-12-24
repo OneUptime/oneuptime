@@ -16,7 +16,7 @@ use ou_notifications::{
 };
 use serde_json::json;
 
-use crate::support::project_config;
+use crate::telephony_support::project_config;
 
 type TestResult = Result<(), TestError>;
 

@@ -5,6 +5,7 @@
 use crate::router_support;
 use crate::router_support::{keyed_router, post_json, send, FakeProvider, TestResult};
 use crate::support::{Answer, FakeServer};
+use crate::telephony_support::dispatcher_asking;
 use aws_lc_rs::hmac;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
@@ -14,7 +15,6 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::Utc;
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient};
 use ou_notifications::router::{
     is_valid_aws_sns_subscribe_url, map_aws_sms_status, map_azure_sms_status,
@@ -28,28 +28,14 @@ use ou_notifications::router::{
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::{
-    sign_sinch_voice_request, sign_sip_voice_gateway_payload, AlternativeTelephonyDispatcher,
-    TelephonyProviderKind,
+    sign_sinch_voice_request, sign_sip_voice_gateway_payload, TelephonyProviderKind,
 };
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use url::Url;
 use uuid::Uuid;
-
-/// The dispatcher that asks `server` instead of every provider.
-fn asking(server: &FakeServer) -> Result<Arc<AlternativeTelephonyDispatcher>, url::ParseError> {
-    let policy = SsrfPolicy {
-        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
-        ..SsrfPolicy::default()
-    };
-    let dispatcher = AlternativeTelephonyDispatcher::new().with_ssrf_policy(policy);
-    Ok(Arc::new(
-        dispatcher.asking_instead(Url::parse(&server.base)?),
-    ))
-}
 
 fn sign_plivo_v3(
     method: &str,
@@ -396,7 +382,7 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
     let state = Arc::new(
         NotificationRouterState {
             twilio_public_base_url: "https://oneuptime.local".to_owned(),
-            alternative_dispatcher: asking(&providers)?,
+            alternative_dispatcher: Arc::new(dispatcher_asking(&providers.base)?),
             alt_callback_secrets: AltProviderCallbackSecrets {
                 aws_webhook_verify_tokens: vec!["aws-tok-99".to_owned()],
                 telnyx_public_keys: vec![telnyx_pub_b64],

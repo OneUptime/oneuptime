@@ -192,6 +192,7 @@ pub(super) fn register(
                 postgres: deps.postgres.clone(),
                 encryption_secret: deps.encryption_secret.clone(),
                 billing_enabled: deps.billing_enabled,
+                cache: deps.cache.clone(),
             }),
         )?;
     }

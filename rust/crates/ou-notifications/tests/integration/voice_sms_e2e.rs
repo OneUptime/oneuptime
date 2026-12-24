@@ -1,5 +1,3 @@
-use aws_lc_rs::encoding::AsDer as _;
-use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{any, delete, get, post};
@@ -8,17 +6,15 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
-use ou_http_kit::{sign_oneuptime_webhook, AllowlistEntry, SsrfPolicy};
+use ou_http_kit::sign_oneuptime_webhook;
 use ou_markdown::{MAX_CALL_TWIML_LENGTH, MAX_SMS_LENGTH};
-use ou_notifications::project_call_sms_config_to_alternative_config;
 use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, build_twiml_for_call, compute_twilio_signature,
     mask_twilio_account_sid, resolve_spoken_voice, rewrite_twilio_public_path,
     verify_gateway_status_callback, verify_plivo_v3_signature, verify_twilio_webhook_signature,
-    with_twilio_callback_retry_fragment, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
-    AvailableNumberSearch, CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayActionLinks,
-    GatewayInLanguage, GatewayPayloadInput, OutgoingMessage, TelephonyProviderKind, TwilioClient,
-    TwimlStep,
+    with_twilio_callback_retry_fragment, AlternativeProviderConfig, AvailableNumberSearch,
+    CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayActionLinks, GatewayInLanguage,
+    GatewayPayloadInput, TelephonyProviderKind, TwilioClient, TwimlStep,
 };
 use serde_json::json;
 use sha2::Sha256;
@@ -27,9 +23,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use url::Url;
 
-use crate::support::project_config;
+use crate::telephony_support::{dispatcher_asking, provider_accounts, ProviderAccount};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -424,102 +419,24 @@ async fn call_and_sms_gateway_retries_signing_and_all_ten_alternative_providers(
     ));
 
     // Every other provider, with what a project saves for it: an SMS and, where it makes them, a call.
-    let dispatcher = AlternativeTelephonyDispatcher::new()
-        .with_ssrf_policy(SsrfPolicy {
-            allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
-            ..SsrfPolicy::default()
-        })
-        .asking_instead(Url::parse(&base)?);
-    let vonage_rsa = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
-    let vonage_pem = format!(
-        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----",
-        STANDARD.encode(vonage_rsa.as_der()?.as_ref())
-    );
-    let b64_secret = STANDARD.encode("azure-secret-bytes-32bytes-padded");
-    let from = "+15550001111";
-    let aws =
-        json!({ "region": "us-east-1", "accessKeyId": "AKIDEXAMPLE", "originationIdentity": from });
-    let aws_secrets = json!({ "secretAccessKey": "aws-secret" });
-    let sms_only = [false].as_slice();
-    let calls_only = [true].as_slice();
-    let both = [false, true].as_slice();
-    for (provider, settings, secrets, channels) in [
-        (
-            "Gateway",
-            json!({ "url": format!("{base}/gateway") }),
-            json!({ "secret": secret }),
-            sms_only,
-        ),
-        (
-            "HTTP Template",
-            json!({
-                "url": "https://sms.example.com/custom",
-                "bodyTemplate": r#"{"recipient":"{{to}}","text":"{{message}}","sender":"{{from}}"}"#,
-            }),
-            json!({}),
-            both,
-        ),
-        (
-            "AWS End User Messaging",
-            aws.clone(),
-            aws_secrets.clone(),
-            both,
-        ),
-        ("Amazon SNS", aws, aws_secrets, sms_only),
-        (
-            "Telnyx",
-            json!({ "fromNumber": from, "texmlApplicationId": "app-1" }),
-            json!({ "apiKey": "telnyx-key" }),
-            both,
-        ),
-        (
-            "Vonage",
-            json!({ "fromNumber": from, "apiKey": "key-1", "applicationId": "app-1" }),
-            json!({ "apiSecret": "vonage-secret", "privateKey": vonage_pem }),
-            both,
-        ),
-        (
-            "Plivo",
-            json!({ "fromNumber": from, "authId": "MA1" }),
-            json!({ "authToken": "plivo-token" }),
-            both,
-        ),
-        (
-            "Azure Communication Services",
-            json!({ "fromNumber": from, "endpoint": "https://acme.communication.azure.com" }),
-            json!({ "accessKey": b64_secret.clone() }),
-            both,
-        ),
-        (
-            "Sinch",
-            json!({ "fromNumber": from, "servicePlanId": "plan-1", "applicationKey": "key-1" }),
-            json!({ "apiToken": "sinch-token", "applicationSecret": b64_secret }),
-            both,
-        ),
-        (
-            "SIP Voice Gateway",
-            json!({ "fromNumber": from, "gatewayUrl": "https://sip.example.com" }),
-            json!({ "gatewaySecret": secret }),
-            calls_only,
-        ),
-    ] {
-        for is_call in channels {
-            let saved = project_config(provider, settings.clone(), &secrets);
-            let config = project_call_sms_config_to_alternative_config(&saved)
-                .ok_or(provider)?
-                .for_message(OutgoingMessage {
-                    is_call: *is_call,
-                    public_url: "https://oneuptime.example.com",
-                    log: Some(("log-1".to_owned(), "token-1")),
-                    ..OutgoingMessage::default()
-                });
+    let dispatcher = dispatcher_asking(&base)?;
+    let mut accounts = provider_accounts()?;
+    accounts.push(ProviderAccount {
+        provider: "Gateway",
+        settings: json!({ "url": format!("{base}/gateway") }),
+        secrets: json!({ "secret": secret }),
+        channels: &[false],
+    });
+    for account in accounts {
+        for is_call in account.channels {
+            let config = account.ready_for_message(*is_call)?;
             let res = dispatcher
                 .dispatch(&config, "+15552223333", "Incident triggered", *is_call)
                 .await
-                .map_err(|error| format!("{provider}, call {is_call}: {error}"))?;
+                .map_err(|error| format!("{}, call {is_call}: {error}", account.provider))?;
             assert_eq!(res.provider, config.kind);
-            assert_eq!(res.status_code, 200, "{provider}");
-            assert!(res.external_id.is_some(), "{provider}");
+            assert_eq!(res.status_code, 200, "{}", account.provider);
+            assert!(res.external_id.is_some(), "{}", account.provider);
         }
     }
 
