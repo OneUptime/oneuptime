@@ -52,6 +52,27 @@ pub async fn is_marked(pool: &PgPool, name: &str) -> Result<bool, sqlx::Error> {
     .await
 }
 
+/// What the Valkey of that release may still hold that this server has not read: `values`, which it
+/// kept there alone, and `queues`, for three days. While there is something, that Valkey is not to
+/// be turned off (#18704).
+///
+/// # Errors
+///
+/// When the database cannot be read.
+pub async fn left_in_valkey(pool: &PgPool) -> Result<Vec<&'static str>, sqlx::Error> {
+    if taken_over_at(pool).await?.is_none() {
+        return Ok(Vec::new());
+    }
+    let mut left = Vec::new();
+    if !is_marked(pool, NODE_CACHE_MOVED).await? {
+        left.push("values");
+    }
+    if queues_unread_since(pool).await?.is_some() {
+        left.push("queues");
+    }
+    Ok(left)
+}
+
 /// [`taken_over_at`], for three days, while nobody has read the queues of that release since.
 ///
 /// # Errors

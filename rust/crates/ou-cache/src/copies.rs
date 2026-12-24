@@ -2,6 +2,8 @@
 //! copy is kept outside, with which the next process of the server goes on: whoever keeps it asks
 //! every few seconds, and once more as the server stops, what changed since the last time. As the
 //! server stops, the rest that still lasts a while can be written down too.
+//!
+//! What a Valkey holds can be read in the same form, and such a copy can be written to one.
 
 use crate::local_backend::{LocalCacheBackend, TimedEntry};
 use crate::own_keys::Held;
@@ -12,8 +14,8 @@ use fred::interfaces::LuaInterface;
 use fred::types::Value;
 use futures::stream::{self, StreamExt, TryStreamExt};
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use serde::{Deserialize, Serialize, Serializer};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,6 +26,10 @@ pub struct CopiedKey {
     /// `None` for a key that is gone.
     pub value: Option<CopiedValue>,
 }
+
+/// How long a value counts as kept that never expires: as long as the marks that OneUptime sets for
+/// good.
+pub const FOR_GOOD: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
 
 /// What a key holds, written as text, and how long it still does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,16 +60,27 @@ pub(crate) struct Copied {
     changed: Mutex<HashSet<String>>,
 }
 
-/// All that a key holds, by Valkey's types.
+/// All that a key holds, by Valkey's types. The same content is always written as the same text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WholeValue {
     Text(String),
-    Hash(HashMap<String, String>),
-    Set(HashSet<String>),
-    SortedSet(HashMap<String, f64>),
+    Hash(#[serde(serialize_with = "by_key")] HashMap<String, String>),
+    Set(#[serde(serialize_with = "in_order")] HashSet<String>),
+    SortedSet(#[serde(serialize_with = "by_key")] HashMap<String, f64>),
     List(VecDeque<String>),
     Stream(VecDeque<(String, Vec<(String, String)>)>),
+}
+
+fn by_key<S: Serializer, V: Serialize>(
+    values: &HashMap<String, V>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(values.iter().collect::<BTreeMap<_, _>>())
+}
+
+fn in_order<S: Serializer>(members: &HashSet<String>, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(members.iter().collect::<BTreeSet<_>>())
 }
 
 impl WholeValue {
@@ -155,19 +172,16 @@ impl WholeValue {
 /// How many fields, members or items one command writes at most: Lua passes on a few thousand.
 const WRITTEN_AT_ONCE: usize = 1_000;
 
-/// How many keys are handed over to a Valkey at the same time.
-const HANDED_OVER_AT_ONCE: usize = 32;
+/// How many keys are handed over to a Valkey, or read there, at the same time.
+const AT_ONCE: usize = 32;
 
-/// Runs the commands of `ARGV[2]` on `KEYS[1]`, which holds nothing yet, and lets it expire
-/// `ARGV[1]` milliseconds after.
-const TAKE_OVER_LUA: &str = "if redis.call('EXISTS', KEYS[1]) == 1 then
-  return 0
-end
+/// Has the commands of `ARGV[2]` write `KEYS[1]` anew, and lets it expire `ARGV[1]` milliseconds
+/// after.
+const TAKE_OVER_LUA: &str = "redis.call('DEL', KEYS[1])
 for _, command in ipairs(cjson.decode(ARGV[2])) do
   redis.call(command[1], KEYS[1], unpack(command, 2))
 end
-redis.call('PEXPIRE', KEYS[1], ARGV[1])
-return 1";
+return redis.call('PEXPIRE', KEYS[1], ARGV[1])";
 
 /// What `KEYS[1]` holds, if it holds anything: the kind, the milliseconds it is left, which are
 /// `-1` for one that does not expire, and its items.
@@ -214,8 +228,33 @@ impl ValkeyCacheBackend {
         Ok(Some((value, left.map(Duration::from_millis))))
     }
 
-    /// Takes over what a server kept in its own process before it was given this Valkey: how
-    /// many keys. What is here already is newer, and stays.
+    /// What `keys` hold now, as a copy outside has it. What is gone, or is of a kind that no copy
+    /// has, is left out.
+    pub async fn copied(&self, keys: Vec<String>) -> Result<Vec<CopiedKey>, CacheError> {
+        let read = stream::iter(keys).map(|key| async move {
+            let (value, left) = match self.read_whole(&key).await {
+                Ok(Some(held)) => held,
+                Ok(None) => return Ok(None),
+                Err(error) if error.is_away() => return Err(error),
+                Err(error) => {
+                    tracing::debug!(key, %error, "no copy is made of this value");
+                    return Ok(None);
+                }
+            };
+            let text = serde_json::to_string(&value)
+                .map_err(|error| CacheError::Backend(error.to_string()))?;
+            let left = left.unwrap_or(FOR_GOOD);
+            Ok(Some(CopiedKey {
+                key,
+                value: Some(CopiedValue { text, left }),
+            }))
+        });
+        let read: Vec<Option<CopiedKey>> = read.buffer_unordered(AT_ONCE).try_collect().await?;
+        Ok(read.into_iter().flatten().collect())
+    }
+
+    /// Takes over what a server counted without this Valkey, or in another one: how many keys. What
+    /// is here under one of them is older, and goes.
     pub async fn take_over(&self, copies: Vec<CopiedKey>) -> Result<usize, CacheError> {
         let kept = copies.into_iter().filter_map(CopiedKey::read);
         stream::iter(kept)
@@ -223,11 +262,11 @@ impl ValkeyCacheBackend {
                 let commands = serde_json::to_string(&written.commands())
                     .map_err(|error| CacheError::Backend(error.to_string()))?;
                 let args = vec![left.as_millis().max(1).to_string(), commands];
-                let is_new: i64 = self.eval(TAKE_OVER_LUA, &key, args).await?;
-                Ok(usize::from(is_new == 1))
+                let is_there: i64 = self.eval(TAKE_OVER_LUA, &key, args).await?;
+                Ok(usize::from(is_there == 1))
             })
-            .buffer_unordered(HANDED_OVER_AT_ONCE)
-            .try_fold(0, |taken, is_new| async move { Ok(taken + is_new) })
+            .buffer_unordered(AT_ONCE)
+            .try_fold(0, |taken, is_there| async move { Ok(taken + is_there) })
             .await
     }
 }

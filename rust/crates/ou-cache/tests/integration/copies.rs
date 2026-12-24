@@ -8,7 +8,7 @@ use fred::prelude::KeysInterface;
 use ou_cache::testing::each_server_cache;
 use ou_cache::{
     AtomicCacheBackend, CacheBackend, CacheScript, CacheStructures, CopiedKey, CopiedValue,
-    DistributedLock, LocalCacheBackend, LockLease, ScriptAnswer, WholeValue,
+    DistributedLock, LocalCacheBackend, LockLease, ScriptAnswer, WholeValue, FOR_GOOD,
 };
 use uuid::Uuid;
 
@@ -228,7 +228,7 @@ static SCORED: CacheScript = CacheScript::new(
 );
 
 /// A server that is given a Valkey goes on there with what it held itself: each kind of value,
-/// for as long as it had left. What Valkey has already is newer.
+/// for as long as it had left. What Valkey has already is older.
 #[tokio::test]
 async fn a_valkey_takes_over_what_a_server_held_itself() -> TestResult {
     let cache = each_server_cache().await?.pop().ok_or("no cache")?;
@@ -239,7 +239,7 @@ async fn a_valkey_takes_over_what_a_server_held_itself() -> TestResult {
     let start = format!("counts:{}", Uuid::new_v4());
     let key = |name: &str| format!("{start}:{name}");
     server.set(&key("text"), "é\n\"".to_string(), HOUR).await?;
-    server.set(&key("known"), "old".to_string(), HOUR).await?;
+    server.set(&key("known"), "since".to_string(), HOUR).await?;
     server.increment_with_expiry(&key("number"), HOUR).await?;
     for field in 0..2_500 {
         server
@@ -260,21 +260,27 @@ async fn a_valkey_takes_over_what_a_server_held_itself() -> TestResult {
         let args = vec![score.to_string(), member.to_string()];
         server.run_script(&SCORE, vec![key("scores")], args).await?;
     }
-    valkey.set(&key("known"), "new".to_string(), HOUR).await?;
+    valkey
+        .set_add_with_expiry(&key("known"), "before", HOUR)
+        .await?;
 
-    assert_eq!(valkey.take_over(server.changed()).await?, 7);
-    // Each can be read there as the server would write it down.
+    assert_eq!(valkey.take_over(server.changed()).await?, 8);
+    // A copy made there says the same as one made of the server's own cache.
     for name in ["text", "number", "hash", "set", "list", "stream", "scores"] {
-        let copy = server.written(vec![key(name)]).pop();
-        let copy = copy.and_then(|copy| copy.value).ok_or(name)?;
-        let (whole, left) = valkey.read_whole(&key(name)).await?.ok_or(name)?;
-        let held: WholeValue = serde_json::from_str(&copy.text)?;
-        assert_eq!(whole, held, "{name}");
-        assert!(left.is_some_and(|left| left <= HOUR), "{name}: {left:?}");
+        let own = server.written(vec![key(name)]).pop();
+        let own = own.and_then(|copy| copy.value).ok_or(name)?;
+        let copies = valkey.copied(vec![key("gone"), key(name)]).await?;
+        let [copy] = <[CopiedKey; 1]>::try_from(copies).map_err(|_| name)?;
+        assert_eq!(copy.key, key(name));
+        let value = copy.value.ok_or(name)?;
+        assert_eq!(value.text, own.text, "{name}");
+        // Nothing ends the scores.
+        let most = if name == "scores" { FOR_GOOD } else { HOUR };
+        assert!(value.left <= most, "{name}: {:?}", value.left);
     }
     let text = valkey.get(&key("text")).await?;
     assert_eq!(text.as_deref(), Some("é\n\""));
-    assert_eq!(valkey.get(&key("known")).await?.as_deref(), Some("new"));
+    assert_eq!(valkey.get(&key("known")).await?.as_deref(), Some("since"));
     let number = valkey.increment_with_expiry(&key("number"), HOUR).await?;
     assert_eq!(number, 2);
     assert_eq!(

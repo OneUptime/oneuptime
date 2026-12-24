@@ -32,6 +32,7 @@ use fred::clients::Client;
 use fred::interfaces::LuaInterface;
 use jobs::{carry, Carried};
 pub use node_workers::NodeWorkers;
+use ou_cache::ValkeyCacheBackend;
 use ou_db_pg::node_takeover::{queues_unread_since, taken_over_at, NODE_QUEUES_READ};
 use ou_jobs::EnqueueJob;
 use std::collections::HashSet;
@@ -114,23 +115,30 @@ impl Cutover {
         }
     }
 
+    /// The Valkey that the release's queues may be in.
+    fn valkey(&self) -> Option<&ValkeyCacheBackend> {
+        self.deps.valkey.as_deref()
+    }
+
     async fn look_for_a_while(mut self) {
         for look in 0..LOOKED_AT_TIMES {
             if look > 0 {
                 tokio::time::sleep(LOOKED_AT_EVERY).await;
             }
-            if let Err(error) = self.look().await {
+            let Err(error) = self.look().await else {
+                continue;
+            };
+            if self.has_told && self.valkey().is_some_and(|valkey| valkey.is_away()) {
+                // It was read whole, and may be turned off since.
+                debug!(%error, "the queues of a Node.js release cannot be looked at again");
+            } else {
                 error!(%error, "work that a Node.js release left behind could not be taken over yet");
             }
         }
     }
 
     async fn look(&mut self) -> Result<(), HandlerError> {
-        let client = self
-            .deps
-            .valkey
-            .as_ref()
-            .map(|valkey| valkey.client().clone());
+        let client = self.valkey().map(|valkey| valkey.client().clone());
         let mut node_queues = Vec::new();
         for name in TAKEN_OVER {
             if let Some(client) = &client {
