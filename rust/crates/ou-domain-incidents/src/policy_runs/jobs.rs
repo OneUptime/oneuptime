@@ -43,6 +43,7 @@ use ou_auth::joined_and_left::{MemberJoined, MembersLeft, MEMBERS_LEFT_JOB, MEMB
 use ou_cache::redis_semaphore::Semaphore;
 use ou_crypto::decrypt_with_rotation;
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::schedules_due::{leave_due, OFF_ON_CALENDARS};
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::messaging_push::ExpoPushClient;
 use ou_workers::catalog::{
@@ -729,6 +730,14 @@ impl DomainJobExecutor for RefreshHolidayCalendars {
                                 error = %err,
                                 "Failed marking schedule rosterRefreshDueAt after holiday sync"
                             );
+                            leave_due(
+                                &self.deps.pool,
+                                None,
+                                OFF_ON_CALENDARS,
+                                &[cal_id],
+                                Utc::now(),
+                            )
+                            .await;
                         }
                     }
                 }
