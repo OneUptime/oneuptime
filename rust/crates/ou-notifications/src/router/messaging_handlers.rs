@@ -1,8 +1,9 @@
 //! Telegram, WhatsApp, outgoing webhook, Slack send, and Teams send/webhook handlers.
 
 use super::sms_call_handlers::{keep_message_log, message_log_of, route_delivery, MessageLog};
-use super::whatsapp_reports::tell_page_of_whatsapp;
+use super::whatsapp_reports::{note_whatsapp_health, tell_page_of_whatsapp};
 use super::*;
+use crate::delivery_reports::{count_whatsapp_report, whatsapp_delivery_status};
 use crate::email_log::clip_text;
 use crate::messaging_push::{
     is_valid_telegram_secret_token, send_signed_webhook_checked, verify_whatsapp_signature,
@@ -1060,7 +1061,10 @@ pub(super) async fn handle_whatsapp_webhook_event(
         {
             Ok(WhatsAppStatusTransition::Updated(moved)) => {
                 updated += 1;
-                crate::delivery_reports::count_whatsapp_report(&moved, next, item);
+                count_whatsapp_report(&moved, next, item);
+                if whatsapp_delivery_status(moved.from).is_none() {
+                    note_whatsapp_health(&state, next, item).await;
+                }
                 moved.page
             }
             // The page could not be told of it before.
