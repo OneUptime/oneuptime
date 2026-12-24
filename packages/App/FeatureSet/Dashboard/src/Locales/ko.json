@@ -42727,6 +42727,7 @@
   "SSL certificate has been revoked. The certificate's issuer has withdrawn it, so browsers refuse it even though it has not expired. Install a new certificate on the server.": "SSL 인증서가 폐기되었습니다. 발급자가 인증서를 철회해서 만료되지 않았더라도 브라우저가 거부합니다. 서버에 새 인증서를 설치하세요.",
   "SSL certificate has expired. The server's SSL certificate is no longer valid. The certificate needs to be renewed.": "SSL 인증서가 만료되었습니다. 서버의 SSL 인증서가 더 이상 유효하지 않습니다. 인증서를 갱신해야 합니다.",
   "SSL certificate signed by unknown authority. The certificate chain could not be verified against known Certificate Authorities.": "SSL 인증서가 알 수 없는 기관에서 서명되었습니다. 알려진 인증 기관으로 인증서 체인을 검증할 수 없었습니다.",
+  "SSL checks": "SSL 검사",
   "SSL renewal failing": "SSL 갱신 실패 중",
   "SSN": "SSN",
   "SSN (Social Security Number)": "SSN (사회 보장 번호)",
@@ -62617,6 +62618,7 @@
   "completed": "완료",
   "completed, selected range": "완료, 선택한 범위",
   "compliance rule": "규정 준수 규칙",
+  "component groups": "구성 요소 그룹",
   "components": "컴포넌트",
   "compute-01 · RegionTwo": "compute-01 · RegionTwo",
   "compute-07 · RegionOne": "compute-07 · RegionOne",
@@ -63218,6 +63220,7 @@
   },
   "health insurance numbers": "건강 보험 번호",
   "healthy": "정상",
+  "heartbeat checks": "하트비트 검사",
   "heartbeat presence": "하트비트 수신",
   "held on this OSD": "이 OSD에 있음",
   "help": {
