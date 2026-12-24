@@ -24,6 +24,7 @@ use crate::data_observability::reconciliation_compare::compare_for_reconciliatio
 use crate::data_observability::table_health::{DataCheckRunResult, MAX_CHECK_ERROR_LENGTH};
 use chrono::{DateTime, Duration, Utc};
 use ou_database_agent::js::{is_js_uuid, utf16_prefix};
+use ou_database_agent::rows::storable_text;
 use ou_db_pg::data_check_health::refresh_checks;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::PgService;
@@ -89,8 +90,9 @@ pub struct IngestStore {
 /// `getLastRunMessage`: what a check's run says beside its status - why it could not run, that
 /// it ran at its second try, that it read no value; none when it ran with nothing to say.
 pub fn last_run_message(result: &DataCheckRunResult) -> Option<String> {
+    let kept = |message: &str| storable_text(utf16_prefix(message, MAX_CHECK_ERROR_LENGTH));
     if let Some(error) = &result.error {
-        return Some(utf16_prefix(error, MAX_CHECK_ERROR_LENGTH).to_string());
+        return Some(kept(error));
     }
     let mut notes = Vec::new();
     if let Some(after) = &result.restarted_after {
@@ -103,7 +105,7 @@ pub fn last_run_message(result: &DataCheckRunResult) -> Option<String> {
             "The check read no value: the table, or the rows it reads, are empty.".to_string(),
         );
     }
-    (!notes.is_empty()).then(|| utf16_prefix(&notes.join(" "), MAX_CHECK_ERROR_LENGTH).to_string())
+    (!notes.is_empty()).then(|| kept(&notes.join(" ")))
 }
 
 struct KnownCheck {
