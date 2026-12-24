@@ -11,8 +11,8 @@
 use async_trait::async_trait;
 use ou_auth::account_mail::{
     AccountMail, AccountMailError, AccountMailKind, AccountMailer, AccountSecurityEvent,
-    AccountSecurityMail, EmailAddressChanger, ExtendedAccountMail, ExtendedAccountMailKind,
-    PRODUCT_NAME,
+    AccountSecurityMail, BackupCodeUse, EmailAddressChanger, ExtendedAccountMail,
+    ExtendedAccountMailKind, PRODUCT_NAME,
 };
 use ou_auth::account_mail::{PageAddressChangedMail, StatusPageEmailDelivery};
 use ou_auth::request_origin::RequestOriginEmailVars;
@@ -68,23 +68,6 @@ impl NotificationAccountMailer {
         let link = mail.link.as_deref().unwrap_or_default().to_string();
 
         let template = match mail.kind {
-            AccountMailKind::ConfirmProjectSsoSignIn => {
-                vars.insert("confirmationUrl".to_string(), Value::String(link));
-                vars.insert(
-                    "signInSummary".to_string(),
-                    Value::String(format!(
-                        "Someone just signed in through a project's single sign-on as {}. Before that sign-in can reach your account, we need to know it was you.",
-                        mail.to
-                    )),
-                );
-                vars.insert(
-                    "expiryNote".to_string(),
-                    Value::String(format!(
-                        "This link expires in {DEFAULT_PROJECT_SSO_CONFIRMATION_HOURS} hours and can only be used once."
-                    )),
-                );
-                "ConfirmProjectSsoSignIn.hbs"
-            }
             AccountMailKind::ForgotPassword => {
                 vars.insert("tokenVerifyUrl".to_string(), Value::String(link));
                 "ForgotPassword.hbs"
@@ -329,6 +312,19 @@ impl NotificationAccountMailer {
                 vars.insert("tokenVerifyUrl".to_string(), Value::String(link));
                 "PrivateUserInvitation.hbs"
             }
+            ExtendedAccountMailKind::ConfirmProjectSsoSignIn => {
+                let ask = format!("Before that sign-in can reach your {PRODUCT_NAME} account, we need to know it was you.");
+                let expiry = format!("This link expires in {DEFAULT_PROJECT_SSO_CONFIRMATION_HOURS} hours and can only be used once.");
+                insert_sso_confirmation(&mut vars, mail, ask, expiry);
+                "ConfirmProjectSsoSignIn.hbs"
+            }
+            ExtendedAccountMailKind::ConfirmProjectSsoNewAccount => {
+                let ask = format!("No {PRODUCT_NAME} account uses this address yet: if it was you, confirm, and one is set up for you and signed in through it.");
+                let expiry =
+                    format!("This link expires in {DEFAULT_PROJECT_SSO_CONFIRMATION_HOURS} hours.");
+                insert_sso_confirmation(&mut vars, mail, ask, expiry);
+                "ConfirmProjectSsoSignIn.hbs"
+            }
             ExtendedAccountMailKind::SsoSignInLinks => {
                 let projects: Vec<Value> = mail
                     .sso_projects
@@ -370,6 +366,11 @@ impl NotificationAccountMailer {
         // Handlebars reads a variable that is text as Node's mails write it: `"true"`, or empty.
         let flag = |is_set: bool| if is_set { "true" } else { "" }.to_string();
         let at = mail.origin.requested_at.clone();
+        // A subject in the reader's language, with `{{product}}` for the product's name.
+        let in_language = |subject: &str| {
+            ServerTranslator::plain(mail.language.as_deref())
+                .translate_template(subject, &[("product", PRODUCT_NAME)])
+        };
         set("homeUrl", home.clone());
         // Where a server admin or an identity provider wrote from is nobody's business in the
         // email: only the account's own change says from where.
@@ -391,17 +392,24 @@ impl NotificationAccountMailer {
                     "TwoFactorWrongCodes.hbs",
                 )
             }
-            AccountSecurityEvent::BackupCodeUsed { remaining } => {
+            AccountSecurityEvent::BackupCodeUsed {
+                remaining,
+                used_for,
+            } => {
+                let to_confirm = *used_for == BackupCodeUse::ConfirmItsYou;
                 set("usedAt", at);
+                set("usedToConfirmItsYou", flag(to_confirm));
                 set("remainingCodeCount", remaining.to_string());
                 set("isLastCode", flag(*remaining == 0));
                 let is_low = (1..=BACKUP_CODES_RUNNING_LOW_AT).contains(remaining);
                 set("isRunningLow", flag(is_low));
                 set("twoFactorAuthUrl", two_factor_page);
-                (
-                    format!("A backup code was used to sign in to your {PRODUCT_NAME} account"),
-                    "TwoFactorBackupCodeUsed.hbs",
-                )
+                let subject = if to_confirm {
+                    "A backup code was used to confirm it's you in your {{product}} account"
+                } else {
+                    "A backup code was used to sign in to your {{product}} account"
+                };
+                (in_language(subject), "TwoFactorBackupCodeUsed.hbs")
             }
             AccountSecurityEvent::BackupCodesCreated { count } => {
                 set("generatedAt", at);
@@ -439,10 +447,7 @@ impl NotificationAccountMailer {
                 set("newEmailAddress", masked_address.clone());
                 set(changed_by.variable(), flag(true));
                 says_from_where = *changed_by == EmailAddressChanger::AccountOwner;
-                let subject = ServerTranslator::plain(mail.language.as_deref()).translate_template(
-                    "Your {{product}} email address was changed",
-                    &[("product", PRODUCT_NAME)],
-                );
+                let subject = in_language("Your {{product}} email address was changed");
                 (subject, "EmailAddressChanged.hbs")
             }
         };
@@ -505,6 +510,26 @@ impl NotificationAccountMailer {
             tracing::warn!(kind = ?mail.kind, template, %error, "Failed to deliver account email");
         }
     }
+}
+
+/// What the email that asks to confirm a project's single sign-on says: which project just signed
+/// the address in, `ask`, and until when its link works. The project's admins choose its name, and
+/// the template prints the sentence as text.
+fn insert_sso_confirmation(
+    vars: &mut Map<String, Value>,
+    mail: &ExtendedAccountMail,
+    ask: String,
+    expiry: String,
+) {
+    let project = mail.resource_name.as_deref().unwrap_or_default();
+    let summary = format!(
+        "Someone just signed in through the single sign-on of the {PRODUCT_NAME} project \"{project}\" as {}. {ask}",
+        mail.to
+    );
+    let link = mail.link.clone().unwrap_or_default();
+    vars.insert("confirmationUrl".to_string(), Value::String(link));
+    vars.insert("signInSummary".to_string(), Value::String(summary));
+    vars.insert("expiryNote".to_string(), Value::String(expiry));
 }
 
 fn insert_origin_vars(vars: &mut Map<String, Value>, origin: &RequestOriginEmailVars) {
