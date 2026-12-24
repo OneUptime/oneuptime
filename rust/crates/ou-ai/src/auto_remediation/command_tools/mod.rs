@@ -1122,6 +1122,8 @@ fn command_item_schema(about_rollbacks: &str) -> Value {
 #[cfg(test)]
 mod change_rollback_tests;
 #[cfg(test)]
+mod shell_policy_tests;
+#[cfg(test)]
 pub(super) mod test_round;
 #[cfg(test)]
 #[path = "mod_tests.rs"]

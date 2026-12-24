@@ -7,13 +7,11 @@
 //! to approve them: they stand in the round's text ([`super::super::round_text`]), where the
 //! round after it reads them.
 
-use ou_resource_policy::evaluate_for_auto_execution as evaluate_resource_auto_execution;
+use ou_resource_policy::{evaluate_for_auto_execution as evaluate_resource_auto_execution, shell};
 
 use super::super::chat_message::capitalize_first;
 use super::super::command_plan::{PlanCommand, PolicyVerdict, MAX_PLAN_COMMANDS};
-use super::super::command_policy::{
-    evaluate_bash_command, kubectl_safe_changes, RESOURCE_SAFE_CHANGES,
-};
+use super::super::command_policy::{kubectl_safe_changes, RESOURCE_SAFE_CHANGES};
 use super::super::git_ops::CommandGitOps;
 use super::super::resource_type::AiResourceType;
 use super::super::target_access::TargetRemediationMode;
@@ -206,9 +204,9 @@ impl NeedsAPerson {
 
     /// Why the shell command `command` does not run on its own under its rule's `allowlist`.
     pub(super) fn for_shell(command: &str, allowlist: &[String]) -> Self {
-        let policy = evaluate_bash_command(command, allowlist);
+        let judged = shell::evaluate(command, allowlist);
         Self {
-            why: format!("{} The command was NOT executed.", policy.reason),
+            why: format!("{} The command was NOT executed.", judged.reason),
             instead:
                 "Do NOT hunt for a worse substitute only because the rule's allowlist names it."
                     .to_string(),

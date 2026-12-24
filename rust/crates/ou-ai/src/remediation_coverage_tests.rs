@@ -109,6 +109,26 @@ fn pure_remediation_fingerprint_risk_approval_step_and_error_mapping() {
         }]
     })))
     .is_some());
+    // Nor is a shell command that its Runner would refuse, or one with such a rollback.
+    for (command, rollback, of) in [
+        ("rm -rf /srv/app", None, "Command 3"),
+        ("uptime", Some("rm -rf /srv/app"), "Command 3's rollback"),
+    ] {
+        let plan = json!({
+            "commands": [{
+                "sequence": 3,
+                "stepType": "Bash",
+                "runnerId": Uuid::new_v4().to_string(),
+                "command": command,
+                "rollbackCommand": rollback,
+                "policyVerdict": "RequiresApproval"
+            }]
+        });
+        assert_eq!(
+            refusal_of_plan(Some(&plan)),
+            Some(format!("{of} cannot run: recursive or forced file deletion. Nothing ran. Dismiss the suggestion and let a new plan be composed."))
+        );
+    }
     // An evacuation is approved only by somebody who is told what it touches.
     let instance = Uuid::new_v4();
     let mut plan = json!({

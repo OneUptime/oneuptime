@@ -15,6 +15,7 @@
 //! The same is asked before an approval is kept ([`refusal_of_approval`]): a fix whose agent is
 //! away waits until it is back.
 
+use ou_resource_policy::{shell, AutoExecutionVerdict, ResourceCommandTier};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -23,7 +24,7 @@ use super::agent_job::REMOVED_SSH_COMMAND_MESSAGE;
 use super::cloud_targets::{check_change, ChangeCheck};
 use super::cluster_executor::{self, KUBERNETES_AI_AGENT};
 use super::command_plan::{CommandPlan, CommandStepType, PlanCommand};
-use super::command_policy::{evaluate_bash_command, BashPolicyVerdict};
+use super::command_policy::rule_allowlist;
 use super::resource_type::AiResourceType;
 use super::suggestion::Suggestion;
 
@@ -39,16 +40,21 @@ pub enum Purpose {
 }
 
 /// Why `text` may never run, whoever approves it: the rules of where it runs, as they are now
-/// (`getDenyReason`). A shell command, and a resource's, is judged by what runs it - the Runner,
-/// or the resource's agent - before it starts. One over SSH never runs any more.
+/// (`getDenyReason`), which what runs it asks once more before it starts. One over SSH never runs
+/// any more.
 pub fn denied(command: &PlanCommand, text: &str) -> Option<String> {
     match command.step_type {
+        CommandStepType::Bash => shell::deny_reason(text),
         CommandStepType::Kubectl => {
             let judged = ou_kubectl_policy::evaluate_command(text);
             (judged.tier == ou_kubectl_policy::KubectlCommandTier::Denied).then_some(judged.reason)
         }
+        CommandStepType::ResourceCommand => {
+            let kind = command.resource_type?.to_policy_type();
+            let judged = ou_resource_policy::evaluate_command(kind, text);
+            (judged.tier == ResourceCommandTier::Denied).then_some(judged.reason)
+        }
         CommandStepType::Ssh => Some(REMOVED_SSH_COMMAND_MESSAGE.to_string()),
-        CommandStepType::Bash | CommandStepType::ResourceCommand => None,
     }
 }
 
@@ -184,7 +190,7 @@ fn not_connected(name: &str) -> String {
     format!("its {name} is not connected")
 }
 
-/// The entries of an allowlist as it is stored.
+/// The entries of a cluster's or a resource's allowlist as it is stored.
 fn entries(allowlist: Option<&Value>) -> Vec<String> {
     allowlist
         .and_then(Value::as_array)
@@ -207,7 +213,7 @@ async fn refusal_of_rule(pool: &PgPool, fix: &Suggestion, text: &str) -> Option<
     .fetch_optional(pool)
     .await;
     let allowlist = match allowlist {
-        Ok(allowlist) => entries(allowlist.flatten().as_ref()),
+        Ok(allowlist) => rule_allowlist(allowlist.flatten()),
         Err(error) => {
             tracing::error!(
                 suggestion_id = %fix.id,
@@ -217,8 +223,8 @@ async fn refusal_of_rule(pool: &PgPool, fix: &Suggestion, text: &str) -> Option<
             return Some("could not confirm that the rule still allows this change".to_string());
         }
     };
-    let judged = evaluate_bash_command(text, &allowlist);
-    if judged.verdict == BashPolicyVerdict::AutoApproved {
+    let judged = shell::evaluate(text, &allowlist);
+    if judged.verdict == AutoExecutionVerdict::AutoApproved {
         return None;
     }
     Some(format!(

@@ -541,6 +541,35 @@ async fn a_command_and_its_undo_go_to_the_agent_as_its_policy_reads_them() -> Te
     Ok(())
 }
 
+#[tokio::test]
+async fn a_shell_command_the_policy_refuses_goes_to_no_runner() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let fix = Agents::new(&pool).await?.fix;
+    let plan = CommandPlan::parse(Some(&json!({ "commands": [{
+        "sequence": 1,
+        "stepType": "Bash",
+        "runnerId": Uuid::new_v4(),
+        "runnerNameSnapshot": "web-1",
+        "command": "systemctl restart nginx",
+        "timeoutInMs": 5000,
+        "policyVerdict": "RequiresApproval",
+    }] })))
+    .ok_or("no plan")?;
+    let change = plan.commands.first().ok_or("no command")?;
+    let mut connection = pool.acquire().await?;
+    let undo = "rm -rf /srv/app";
+    let refused = hand_over(&mut connection, &fix, change, undo, "s1", Utc::now()).await;
+    let why = match refused {
+        Err(HandOverError::Refused(why)) => why,
+        other => return Err(format!("{other:?}").into()),
+    };
+    assert_eq!(
+        why,
+        "Denied by the remediation command policy: recursive or forced file deletion."
+    );
+    Ok(())
+}
+
 /// A fix of its own, an approved one and an undo all go to the agent through here.
 #[tokio::test]
 async fn a_change_and_its_undo_go_only_to_an_account_that_lists_what_they_change() -> TestResult {

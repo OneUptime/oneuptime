@@ -51,6 +51,7 @@ use crate::ai_rules::{RuleConditions, RuleEntity, RuleSubject, NAMED_CODE_REPOSI
 use crate::auto_remediation::breakers::{
     MAX_CLUSTER_REMEDIATION_ROUNDS, MAX_RESOURCE_REMEDIATION_ROUNDS,
 };
+use crate::auto_remediation::command_policy::rule_allowlist;
 use crate::auto_remediation::mcp_fix_runner::allowance_of;
 use crate::auto_remediation::resource_type::AiResourceType;
 use crate::auto_remediation::suggestion::Subject as RemediationSubject;
@@ -1297,15 +1298,6 @@ impl Rule {
         let flag = |name: &str| row.try_get::<Option<bool>, _>(name);
         let ids: Vec<Uuid> = row.try_get("runbookIds")?;
         let names: Vec<String> = row.try_get("runbookNames")?;
-        let allowlist_val: Option<Value> = row.try_get("commandAllowlist")?;
-        let command_allowlist = allowlist_val
-            .as_ref()
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_string)
-            .collect();
         Ok(Self {
             id: row.try_get("_id")?,
             name: text("name")?.unwrap_or_default(),
@@ -1318,7 +1310,7 @@ impl Rule {
                 flag("aiSelectsRunbook")? == Some(true),
             ),
             runner_id: row.try_get("runnerId")?,
-            command_allowlist,
+            command_allowlist: rule_allowlist(row.try_get("commandAllowlist")?),
             llm_provider_id: row.try_get("llmProviderId")?,
             ai_context: read_ai_context(text("aiContext")?.as_deref()).map(str::to_string),
             mcp_servers: row.try_get("mcpServerIds")?,

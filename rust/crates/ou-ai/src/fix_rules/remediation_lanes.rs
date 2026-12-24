@@ -4,7 +4,6 @@ use super::decision::{entry, Reason};
 use super::rounds::{asks_before_fixing, Round, Target};
 use super::*;
 use crate::auto_remediation::breakers::get_rule_breaker_state;
-use crate::auto_remediation::command_policy::normalize_allowlist;
 use crate::auto_remediation::mcp_fix_runner::{allowance_of, has_servers_that_may_fix};
 use crate::auto_remediation::target_access::{
     get_cluster_statuses_for_subject, get_resource_statuses_for_subject, TargetRemediationMode,
@@ -201,10 +200,9 @@ impl Subject<'_> {
         rule: &Rule,
         another_rule_asks_first: bool,
     ) -> Result<bool, String> {
-        let allowlist = normalize_allowlist(&rule.command_allowlist);
         let mut is_full_auto = rule.is_unattended
             && !another_rule_asks_first
-            && (!allowlist.is_empty() || rule.kind == FixKind::CommandsOnRunners);
+            && (!rule.command_allowlist.is_empty() || rule.kind == FixKind::CommandsOnRunners);
 
         if is_full_auto {
             let breaker = get_rule_breaker_state(self.pool, rule.id, None, None)

@@ -6,6 +6,9 @@
 //! The resource AI agent (`ou-agent`, `--collector=resource-ai` and `--collector=host-ai`)
 //! enforces it on the argv it received before it spawns anything, as Node's agent did with its
 //! byte-identical copy. It is pure, and builds wherever Rust's standard library does.
+//!
+//! [`shell`] is the policy for what it may run in a shell on a Runner, for the server and the
+//! Runner alike.
 
 pub mod ceph;
 pub mod cloud;
@@ -20,6 +23,7 @@ pub mod host;
 pub mod openstack;
 pub mod policy;
 pub mod proxmox;
+pub mod shell;
 pub mod types;
 pub mod xcp_ng;
 pub mod xcp_ng_filter;

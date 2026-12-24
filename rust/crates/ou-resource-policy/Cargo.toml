@@ -10,11 +10,15 @@ license.workspace = true
 # (packages/Common/Utils/AiRemediation/Resource). The resource AI agent
 # (`oneuptime-agent`, built for Linux, macOS and Windows) enforces it before it
 # spawns anything, so it must build on every system the agent is published for.
+# What it may run in a shell on a Runner is decided here too (shell), for the
+# server and the Runner alike.
 [lints]
 workspace = true
 
 [dependencies]
 ou-config.workspace = true
+# What a shell command is refused for (shell).
+regex-automata.workspace = true
 serde.workspace = true
 # The JSON body an OpenStack change is sent with (openstack), and the first lines of a cloud
 # agent's answer (cloud_catalog).

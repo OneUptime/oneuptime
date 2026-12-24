@@ -5602,6 +5602,7 @@ name = "ou-resource-policy"
 version = "18.8.0"
 dependencies = [
  "ou-config",
+ "regex-automata",
  "serde",
  "serde_json",
 ]

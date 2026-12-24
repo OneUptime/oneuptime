@@ -12,17 +12,14 @@ use ou_kubectl_policy::kubectl_write_scope::{
 use ou_resource_policy::{
     evaluate_command as evaluate_resource_command,
     evaluate_for_auto_execution as evaluate_resource_auto_execution, get_write_scope_refusal,
-    AutoExecutionVerdict, ResourceCommandTier,
+    shell, AutoExecutionVerdict, ResourceCommandTier,
 };
 use uuid::Uuid;
 
 use super::{derive_cloud_undo_command, ClusterTarget, RemediationCommandToolkit, ResourceTarget};
 use crate::auto_remediation::command_access::without_closing_full_stop;
 use crate::auto_remediation::command_plan::{CommandStepType, PlanCommand};
-use crate::auto_remediation::command_policy::{
-    evaluate_bash_command, get_auto_execution_disqualifier, get_deny_reason, is_riskier_change_now,
-    BashPolicyVerdict,
-};
+use crate::auto_remediation::command_policy::is_riskier_change_now;
 use crate::auto_remediation::mcp_fix_runner::asks_two_people_to_approve;
 use crate::auto_remediation::resource_type::AiResourceType;
 use crate::auto_remediation::target_access::{
@@ -39,16 +36,14 @@ pub(super) const RISKIER_ROLLBACK_NEEDS_TWO_PEOPLE: &str = "The rollbackCommand 
 /// Why `undo` can be the rollback of no command on a Runner; none when it can. A person may
 /// approve a command of several parts, but nobody reads its rollback when that runs.
 pub(super) fn refuse_shell_rollback(undo: &str) -> Option<String> {
-    if let Some((_, reason)) = get_deny_reason(undo) {
+    if let Some(reason) = shell::deny_reason(undo) {
         return Some(format!(
-            "The rollbackCommand is denied by the remediation command policy: {}. Provide a safe rollback or omit it.",
-            without_closing_full_stop(reason)
+            "The rollbackCommand is denied by the remediation command policy: {reason}. Provide a safe rollback or omit it."
         ));
     }
-    let (_, reason) = get_auto_execution_disqualifier(undo)?;
+    let reason = shell::why_not_one_simple_command(undo)?;
     Some(format!(
-        "The rollbackCommand must be a single simple command because it runs unattended if verification fails — {}. Simplify it or omit it.",
-        without_closing_full_stop(reason)
+        "The rollbackCommand must be a single simple command because it runs unattended if verification fails — {reason}. Simplify it or omit it."
     ))
 }
 
@@ -201,8 +196,8 @@ impl RemediationCommandToolkit {
         let undo = command.rollback_command.as_deref()?;
         let (reason, instead) = match command.step_type {
             CommandStepType::Bash | CommandStepType::Ssh => {
-                let judged = evaluate_bash_command(undo, &self.config.bash_allowlist);
-                if judged.verdict == BashPolicyVerdict::AutoApproved {
+                let judged = shell::evaluate(undo, &self.config.bash_allowlist);
+                if judged.verdict == AutoExecutionVerdict::AutoApproved {
                     return None;
                 }
                 (
