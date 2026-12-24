@@ -161,6 +161,7 @@ impl RecordHooks {
             NOTIFIES_SUBSCRIBERS_ON_CREATE,
             "subscriberNotificationStatusOnIncidentCreated",
             SUBSCRIBERS_SKIPPED_ON_CREATE_MESSAGE,
+            false,
         );
         Ok(carried_alerts)
     }
