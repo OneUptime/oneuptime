@@ -202,12 +202,14 @@ impl PgColumnDescriptor {
             )
     }
 
+    /// Whether the column keeps only the hash of a secret, which nobody can be shown again.
+    pub fn is_kept_as_a_hash(&self) -> bool {
+        self.hashed || matches!(self.column_type, Some("Hashed String" | "Password"))
+    }
+
     /// Whether the column holds a secret, or the hash of one (`ModelSchema.isSecretColumn`).
     pub fn holds_a_secret(&self) -> bool {
-        self.secret
-            || self.hashed
-            || matches!(self.column_type, Some("Hashed String" | "Password"))
-            || self.is_encrypted_text()
+        self.secret || self.is_kept_as_a_hash() || self.is_encrypted_text()
     }
 
     /// Whether the column's model keeps it secret, whatever its name and its type are: as a hash,
