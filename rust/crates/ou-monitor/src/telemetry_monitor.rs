@@ -503,7 +503,7 @@ impl TelemetryMonitorEvaluator {
         let (evaluator, step_id) = (&self.evaluator, step_id.as_deref());
         let ids = (project_id, monitor_id);
         let read = self
-            .query_clickhouse_for_step(ids, mtype, step, evaluate_until)
+            .query_clickhouse_for_step(ids, mtype, &monitor.steps, step, evaluate_until)
             .await;
         let judged = match read {
             Ok(check) => {

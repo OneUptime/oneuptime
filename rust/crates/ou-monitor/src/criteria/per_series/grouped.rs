@@ -22,7 +22,7 @@ pub(super) enum GroupedCheck {
 
 impl GroupedCheck {
     /// The key of the response that lists the series.
-    const fn list(self) -> &'static str {
+    pub(super) const fn list(self) -> &'static str {
         match self {
             Self::Metric => "seriesBreakdown",
             Self::Logs | Self::Spans => "groupBreakdown",
@@ -132,7 +132,7 @@ struct CheckedSeries<'a> {
 
 /// The labels of a series, and the fingerprint its records carry: the one the query gave it, else
 /// the one of its labels.
-fn identity_of(item: &Value) -> (String, Map<String, Value>) {
+pub(super) fn identity_of(item: &Value) -> (String, Map<String, Value>) {
     let labels = item.get("labels").and_then(Value::as_object).cloned();
     let labels = labels.unwrap_or_default();
     let given = item.get("fingerprint").and_then(Value::as_str);
@@ -225,7 +225,7 @@ fn resolved_groups(response: &Value) -> Option<Vec<String>> {
 
 /// Which grouped check the response is, when it is one. The check of a grouped monitor lists its
 /// series also when it found none.
-fn grouped_check(kind_of_monitor: &str, response: &Value) -> Option<GroupedCheck> {
+pub(super) fn grouped_check(kind_of_monitor: &str, response: &Value) -> Option<GroupedCheck> {
     if is_metric_backed_monitor_type(kind_of_monitor) {
         let is_grouped = response
             .get(GroupedCheck::Metric.list())
@@ -278,7 +278,10 @@ pub(super) async fn judge_step_grouped_check(
             .collect()
         })
     };
-    write_down_series(input, out, criteria, Some(rows), &judged_on);
+    let left_out = LeftOut::of(input.response);
+    let said = left_out.event(check, monitor.now);
+    out.summary.events.extend(said);
+    write_down_series(input, out, criteria, Some(rows), &judged_on, left_out);
     Ok(true)
 }
 

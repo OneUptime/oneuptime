@@ -4,9 +4,14 @@
 //! expression shows on the PromQL page and in Grafana: at each minute of the monitor's window,
 //! last at the time of the check. Every series of the answer is a series of the check, named by
 //! its labels, and is judged on its own.
+//!
+//! One check carries only so many data points. The series of a larger answer are judged a part at
+//! a time to begin with, and the check then carries those that something has to be done about.
 
 use super::TelemetryMonitorEvaluator;
-use crate::criteria::NotJudged;
+use crate::criteria::{
+    standing_of_each_series, AsyncJudgeContext, JudgedMonitor, LeftOut, NotJudged, SeriesStanding,
+};
 use crate::evaluator::EvaluationError;
 use crate::grouping::compute_series_fingerprint;
 use crate::infra_scoping::{non_empty_str, string_list};
@@ -27,8 +32,9 @@ use uuid::Uuid;
 const STEP_MS: i64 = 60_000;
 /// The most evaluations of one check. Those of a longer window are further apart.
 const MAX_EVALUATIONS: i64 = 60;
-/// The most series one check judges.
-const MAX_SERIES: usize = 100;
+/// The most data points one check carries: those of 12,000 series over five minutes, or of 1,000
+/// over an hour. Each is there twice, and takes about 800 bytes each time.
+const MAX_POINTS: usize = 60_000;
 /// How long an answer may take: as long as the Prometheus API waits for one.
 const TIMEOUT: Duration = Duration::from_secs(30);
 const TOOK_TOO_LONG: &str = "The query took longer than 30 seconds. Shorten the time range, add \
@@ -38,67 +44,183 @@ const ALIAS: &str = "promql";
 /// The label that holds the name of a series' metric.
 const METRIC_NAME: &str = "__name__";
 
+/// A step that is written in PromQL, and the monitor it is of.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PromqlStep<'a> {
+    pub(super) project_id: Uuid,
+    pub(super) monitor_id: Uuid,
+    pub(super) monitor_type: &'a str,
+    /// All the steps of the monitor, and with them its default status.
+    pub(super) steps: &'a Value,
+    pub(super) step: &'a Map<String, Value>,
+    /// What the step reads: its expression, and the services it is narrowed to.
+    pub(super) config: &'a Map<String, Value>,
+}
+
 impl TelemetryMonitorEvaluator {
     /// Evaluates the expression of a step over the window from `start` to `end`, the time of the
     /// check.
     pub(super) async fn evaluate_promql(
         &self,
-        (project_id, monitor_id): (Uuid, Uuid),
-        step: &Map<String, Value>,
+        of: &PromqlStep<'_>,
         (start, end): (DateTime<Utc>, DateTime<Utc>),
     ) -> Result<Value, EvaluationError> {
-        let written = non_empty_str(step.get("promQLQuery")).unwrap_or_default();
+        let written = non_empty_str(of.config.get("promQLQuery")).unwrap_or_default();
         let expression = expression_of(written)?;
-        let services = string_list(step.get("telemetryServiceIds"));
+        let services = string_list(of.config.get("telemetryServiceIds"));
         let times = evaluation_times(start.timestamp_millis(), end.timestamp_millis());
         let answer = self
             .promql
-            .evaluate(project_id, &services, &expression, times);
+            .evaluate(of.project_id, &services, &expression, times);
         let answer = in_time(answer).await?;
 
+        let answered = Answered {
+            written,
+            services: &services,
+            start,
+            end,
+            origins: &answer.origins,
+        };
         let mut series = named(&answer.series);
-        if series.len() > MAX_SERIES {
-            tracing::warn!(
-                monitor = %monitor_id,
-                series = series.len(),
-                judged = MAX_SERIES,
-                "a PromQL monitor has more series than a check judges: those with an open incident \
-                 or alert are judged first, and then the rest by their labels"
-            );
-            let records = self.evaluator.records();
-            let open = records.series_with_open_records(project_id, monitor_id);
-            let open = open.await?;
-            // Those left out keep no record open, and the same are judged check after check.
-            series.sort_by_key(|series| !open.contains(&series.fingerprint));
-            series.truncate(MAX_SERIES);
+        let left_out = if carried(&series) < series.len() {
+            self.keep_what_matters(of, &answered, &mut series).await?
+        } else {
+            LeftOut::default()
+        };
+        let mut check = answered.check_of(&series);
+        left_out.write_in(&mut check);
+        Ok(Value::Object(check))
+    }
+
+    /// Judges all of `series`, a part of them at a time, and leaves of them what one check
+    /// carries: first those that something is open for or that the monitor keeps its status for,
+    /// then those that meet a criteria, then those that meet none, and the healthy ones last.
+    async fn keep_what_matters(
+        &self,
+        of: &PromqlStep<'_>,
+        answered: &Answered<'_>,
+        series: &mut Vec<NamedSeries<'_>>,
+    ) -> Result<LeftOut, EvaluationError> {
+        let ctx = AsyncJudgeContext {
+            monitor: JudgedMonitor {
+                monitor_type: of.monitor_type,
+                now: answered.end,
+            },
+            project_id: of.project_id,
+            monitor_id: of.monitor_id,
+            probe_id: None,
+            monitoring_interval: None,
+            monitor_steps: of.steps,
+            keep_response_content: false,
+            series_reader: None,
+            criteria_in_effect: None,
+            receiving_coverage: None,
+        };
+        let mut standing = Vec::with_capacity(series.len());
+        let mut rest = series.as_slice();
+        while !rest.is_empty() {
+            let (part, others) = rest.split_at(carried(rest).max(1));
+            let check = Value::Object(answered.check_of(part));
+            standing.extend(standing_of_each_series(&ctx, of.step, &check).await?);
+            rest = others;
         }
 
-        let points: Vec<&Value> = series.iter().flat_map(|series| &series.points).collect();
-        let breakdown = series
-            .iter()
-            .map(|series| series.as_result(&answer.origins));
-        let mut check = json!({
-            "metricViewConfig": {
-                "queryConfigs": [{
-                    "id": ALIAS,
-                    "metricAliasData": { "metricVariable": ALIAS, "title": written },
-                    "metricQueryData": { "filterData": {} },
-                }],
-                "formulaConfigs": [],
-            },
-            "startAndEndDate": {
-                "startValue": start.to_rfc3339(),
-                "endValue": end.to_rfc3339(),
-            },
-            "metricResult": [{ "data": points }],
-            "seriesBreakdown": breakdown.collect::<Vec<_>>(),
-            "nativeUnitsByMetricName": {},
-            "evaluatedAt": end.to_rfc3339(),
-        });
-        if let Some(check) = check.as_object_mut().filter(|_| !services.is_empty()) {
-            check.insert("queryServiceIds".to_string(), json!(services));
+        let (records, ids) = (self.evaluator.records(), (of.project_id, of.monitor_id));
+        let mut known = records.series_with_open_records(ids.0, ids.1).await?;
+        let behind_status = self.evaluator.read_series_behind_status(ids.1, of.step);
+        known.extend(behind_status.await?);
+        let judged = Some(series.len());
+        let mut ranked: Vec<(Rank, NamedSeries<'_>)> = std::mem::take(series)
+            .into_iter()
+            .zip(standing)
+            .map(|(series, standing)| {
+                let is_new = !known.contains(&series.fingerprint);
+                (Rank { is_new, standing }, series)
+            })
+            .collect();
+        ranked.sort_by_key(|(rank, _)| *rank);
+        let others = ranked.split_off(carried(ranked.iter().map(|(_, series)| series)));
+        series.extend(ranked.into_iter().map(|(_, series)| series));
+
+        let mut left_out = LeftOut {
+            judged,
+            ..LeftOut::default()
+        };
+        for (rank, series) in others {
+            let matters = !rank.is_new || rank.standing == SeriesStanding::Failing;
+            left_out.count += usize::from(matters);
+            if !rank.is_new {
+                left_out.open.push(series.fingerprint);
+            }
         }
-        Ok(check)
+        Ok(left_out)
+    }
+}
+
+/// How urgent a series is, the most urgent first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Rank {
+    /// Whether nothing is open for it, and the monitor does not keep its status for it.
+    is_new: bool,
+    standing: SeriesStanding,
+}
+
+/// How many of `series`, from the first on, one check carries.
+fn carried<'s, 'a: 's>(series: impl IntoIterator<Item = &'s NamedSeries<'a>>) -> usize {
+    let mut points = 0;
+    let fits = |series: &&NamedSeries<'_>| {
+        points += series.samples.len();
+        points <= MAX_POINTS
+    };
+    series.into_iter().take_while(fits).count()
+}
+
+/// The answer to the expression of a step, as its checks tell of it.
+struct Answered<'a> {
+    written: &'a str,
+    services: &'a [String],
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    origins: &'a LabelOrigins,
+}
+
+impl Answered<'_> {
+    /// The check that carries `series`.
+    fn check_of(&self, series: &[NamedSeries<'_>]) -> Map<String, Value> {
+        let mut points = Vec::new();
+        let mut breakdown = Vec::with_capacity(series.len());
+        for one in series {
+            let own = one.points();
+            points.extend(own.iter().cloned());
+            breakdown.push(one.as_result(&own, self.origins));
+        }
+        let written_down = json!({
+            "queryConfigs": [{
+                "id": ALIAS,
+                "metricAliasData": { "metricVariable": ALIAS, "title": self.written },
+                "metricQueryData": { "filterData": {} },
+            }],
+            "formulaConfigs": [],
+        });
+        let window = json!({
+            "startValue": self.start.to_rfc3339(),
+            "endValue": self.end.to_rfc3339(),
+        });
+        // The points are moved into the check, not copied once more.
+        let entry = |key: &str, value: Value| (key.to_string(), value);
+        let result = Map::from_iter([entry("data", Value::Array(points))]);
+        let mut check = Map::from_iter([
+            entry("metricViewConfig", written_down),
+            entry("startAndEndDate", window),
+            entry("metricResult", Value::Array(vec![Value::Object(result)])),
+            entry("seriesBreakdown", Value::Array(breakdown)),
+            entry("nativeUnitsByMetricName", json!({})),
+            entry("evaluatedAt", json!(self.end.to_rfc3339())),
+        ]);
+        if !self.services.is_empty() {
+            check.insert("queryServiceIds".to_string(), json!(self.services));
+        }
+        check
     }
 }
 
@@ -176,19 +298,23 @@ fn evaluation_times(start_ms: i64, end_ms: i64) -> PromqlTimes {
 
 /// A series of a check, as its incidents and alerts name it.
 #[derive(Debug)]
-struct NamedSeries {
+struct NamedSeries<'a> {
     labels: LabelMap,
     fingerprint: String,
-    points: Vec<Value>,
+    samples: &'a [SamplePoint],
 }
 
-impl NamedSeries {
-    fn as_result(&self, origins: &LabelOrigins) -> Value {
+impl NamedSeries<'_> {
+    fn points(&self) -> Vec<Value> {
+        self.samples.iter().filter_map(point_of).collect()
+    }
+
+    fn as_result(&self, points: &[Value], origins: &LabelOrigins) -> Value {
         let made_of = origins.attributes_of(&self.labels);
         json!({
             "fingerprint": self.fingerprint,
             "labels": self.labels,
-            "aggregatedResults": [{ "data": self.points }],
+            "aggregatedResults": [{ "data": points }],
             "labelAttributes": {
                 "attributes": made_of.attributes,
                 "notCarried": made_of.not_carried,
@@ -199,7 +325,7 @@ impl NamedSeries {
 
 /// The series of an answer, each named by its labels without the name of its metric, as
 /// Prometheus names an alert. Those that only the names tell apart keep them.
-fn named(series: &[EvalSeries]) -> Vec<NamedSeries> {
+fn named(series: &[EvalSeries]) -> Vec<NamedSeries<'_>> {
     let nameless: Vec<LabelMap> = series
         .iter()
         .map(|series| {
@@ -229,7 +355,7 @@ fn named(series: &[EvalSeries]) -> Vec<NamedSeries> {
             NamedSeries {
                 fingerprint: compute_series_fingerprint(&as_json),
                 labels: labels.clone(),
-                points: series.samples.iter().filter_map(point_of).collect(),
+                samples: &series.samples,
             }
         })
         .collect()
@@ -333,7 +459,7 @@ mod tests {
             &[1.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
         )];
         assert_eq!(
-            json!(named(&answer)[0].points),
+            json!(named(&answer)[0].points()),
             json!([
                 { "timestamp": "1970-01-01T00:00:00+00:00", "value": 1.5 },
                 { "timestamp": "1970-01-01T00:02:00+00:00", "value": "Infinity" },
