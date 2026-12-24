@@ -76,6 +76,12 @@ pub(crate) fn refused(err: sqlx::Error) -> CacheError {
     CacheError::Backend(format!("PostgreSQL: {err}"))
 }
 
+/// `member` as PostgreSQL can hold it: a text there has no zero character, which an id that a
+/// browser made up may have.
+fn holdable(member: &str) -> String {
+    member.replace('\0', "\u{2400}")
+}
+
 /// When a table's rows whose time is over are deleted: at the first write, and once an hour from
 /// then on.
 #[derive(Debug, Clone, Default)]
@@ -300,6 +306,7 @@ impl KeptSets for PgKeptValues {
         members: &[String],
         ttl: Duration,
     ) -> Result<(), CacheError> {
+        let members: Vec<String> = members.iter().map(|member| holdable(member)).collect();
         sqlx::query(ADD_MEMBERS_SQL)
             .bind(key)
             .bind(members)
@@ -314,13 +321,14 @@ impl KeptSets for PgKeptValues {
     async fn has_member(&self, key: &str, member: &str) -> Result<bool, CacheError> {
         sqlx::query_scalar(HAS_MEMBER_SQL)
             .bind(key)
-            .bind(member)
+            .bind(holdable(member))
             .fetch_one(&self.pool)
             .await
             .map_err(refused)
     }
 
     async fn remove_members(&self, key: &str, members: &[String]) -> Result<(), CacheError> {
+        let members: Vec<String> = members.iter().map(|member| holdable(member)).collect();
         sqlx::query(REMOVE_MEMBERS_SQL)
             .bind(key)
             .bind(members)
