@@ -506,11 +506,10 @@ impl Drop for CodeFixHeartbeatGuard {
     }
 }
 
-/// Reports a task's final status with bounded retry backoff.
+/// Reports how a task ended, until OneUptime takes it or a minute is over.
 ///
-/// Mirrors legacy Node `PollCodeFixWork.ts`: when reporting `"NoFixFound"` to
-/// an older server that rejects it with HTTP 400, falls back to `"Completed"`
-/// so the task is not left stranded until the stale-run sweeper kills it.
+/// An older server refuses `"NoFixFound"` with an HTTP 400: the task is `"Completed"` there, so
+/// it does not wait for the server to give up on it (Node's `PollCodeFixWork.ts`).
 async fn report_code_fix_final_status(
     client: &CodeFixBackendClient,
     task_id: &str,
@@ -520,46 +519,27 @@ async fn report_code_fix_final_status(
     unrecorded_pull_requests: &[RecordPullRequestRequest],
     outcome: Option<&CodeTaskOutcomeReport>,
 ) -> String {
-    let mut rejected_with_400 = false;
-    for attempt in 0..CODE_FIX_FINAL_STATUS_RETRIES {
-        match client
-            .update_task_status_report(
-                task_id,
-                status,
-                status_message,
-                pull_request_urls,
-                unrecorded_pull_requests,
-                outcome,
-            )
-            .await
-        {
-            Ok(_) => return status.to_string(),
-            Err((Some(400), _)) => {
-                rejected_with_400 = true;
-                break;
-            }
-            Err(_) => {}
-        }
-        if attempt + 1 < CODE_FIX_FINAL_STATUS_RETRIES {
-            tokio::time::sleep(Duration::from_millis(250 * (1u64 << attempt))).await;
+    let mut reported = client
+        .update_task_status_report(
+            task_id,
+            status,
+            status_message,
+            pull_request_urls,
+            unrecorded_pull_requests,
+            outcome,
+        )
+        .await;
+    if status == "NoFixFound" && matches!(reported, Err((Some(400), _))) {
+        reported = client
+            .update_task_status_report(task_id, "Completed", status_message, &[], &[], None)
+            .await;
+        if reported.is_ok() {
+            return "Completed".to_string();
         }
     }
-
-    if status == "NoFixFound" && rejected_with_400 {
-        for attempt in 0..CODE_FIX_FINAL_STATUS_RETRIES {
-            if client
-                .update_task_status_report(task_id, "Completed", status_message, &[], &[], None)
-                .await
-                .is_ok()
-            {
-                return "Completed".to_string();
-            }
-            if attempt + 1 < CODE_FIX_FINAL_STATUS_RETRIES {
-                tokio::time::sleep(Duration::from_millis(250 * (1u64 << attempt))).await;
-            }
-        }
+    if let Err((_, error)) = reported {
+        tracing::error!(%task_id, %error, "OneUptime was not told how this code fix ended");
     }
-
     status.to_string()
 }
 
