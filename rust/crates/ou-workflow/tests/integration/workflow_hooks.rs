@@ -841,7 +841,7 @@ async fn a_rename_never_takes_another_variables_name() -> TestResult {
         json!({ "name": "alpha", "workflowId": workflow }),
     )
     .await?;
-    seed_variable(
+    let beta = seed_variable(
         &harness.pool,
         json!({ "name": "beta", "workflowId": workflow }),
     )
@@ -902,22 +902,25 @@ async fn a_rename_never_takes_another_variables_name() -> TestResult {
         "Cannot rename 2 workflow variables to \"same\" at once. Variable names must be unique."
     );
 
-    // Nor does a new variable, among its workflow's or the project's globals.
+    // Nor does a new variable, among its workflow's or the project's globals: the refusal names
+    // the variable that has the name.
     let (on, by) = (&harness, &root);
     let taken = move |data: Value| async move {
         match create(on, data, by).await {
-            Err(DbError::NameTaken { message, .. }) => Ok(message),
+            Err(DbError::NameTaken {
+                message, taken_by, ..
+            }) => Ok((message, taken_by.and_then(|holder| holder.id))),
             other => Err(format!("expected the name taken, got {other:?}")),
         }
     };
-    let message = taken(json!({ "projectId": PROJECT, "name": " Beta ", "content": "v", "workflow": { "_id": workflow } })).await?;
+    let words = "Workflow Variable with the same name already exists.".to_string();
     assert_eq!(
-        message,
-        "Workflow Variable with the same name already exists."
+        taken(json!({ "projectId": PROJECT, "name": " Beta ", "content": "v", "workflow": { "_id": workflow } })).await?,
+        (words.clone(), Some(beta))
     );
     assert_eq!(
         taken(json!({ "projectId": PROJECT, "name": "ZETA", "content": "v" })).await?,
-        message
+        (words, Some(gamma))
     );
     create(
         &harness,
@@ -1614,13 +1617,17 @@ async fn what_fails_after_a_variable_is_written_is_logged() -> TestResult {
     updated?;
     assert!(logs.contains(&format!("Could not clear the cached OAuth token of workflow variable {id} after its settings changed: ")), "{logs}");
 
-    // The names cannot be compared: the create is refused.
-    let named = row(json!({ "projectId": PROJECT, "name": "a" }));
-    let mut create_by = CreateBy::new(named, InteractionProps::root());
-    let compared = hooks
-        .on_before_create_unique_check(ctx, &mut create_by)
+    // The names cannot be compared: the create is refused, and nothing is written.
+    let asked_before = executor.recorded_sql().len();
+    executor.inject_next_driver_error(failure());
+    let named = row(json!({ "projectId": PROJECT, "name": "a", "content": "b" }));
+    let created = service
+        .create(ctx.table, named, &InteractionProps::root(), Vec::new())
         .await;
-    assert!(compared.is_err(), "{compared:?}");
+    assert!(created.is_err(), "{created:?}");
+    let asked = executor.recorded_sql().split_off(asked_before);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].sql.starts_with("SELECT"), "{asked:?}");
     Ok(())
 }
 

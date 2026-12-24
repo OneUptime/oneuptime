@@ -2,16 +2,23 @@
 //! `Server/Utils/Database/UniqueNameInProject.ts` and `Types/Database/UniqueName.ts`).
 //!
 //! Two names are one when they read the same once each run of white space is one space, the
-//! ends are trimmed and the case is let go ([`name_key`]). A rename onto a name another record of
-//! the project has is refused with the table's own sentence, or with where to unarchive the
-//! archived one that has it; several records renamed to one name at once are refused too.
-//! OneUptime's own writes are trusted. A record given its own name again is no rename.
+//! ends are trimmed and the case is let go ([`name_key`]). A create or a rename onto a name
+//! another record of the project has is refused with the table's own sentence, or with where to
+//! unarchive the archived one that has it; several records renamed to one name at once are
+//! refused too. OneUptime's own writes are trusted. A record given its own name again is no
+//! rename.
+//!
+//! [`register_unique_name_hooks`] holds teams, on-call policies and on-call schedules to it,
+//! beside the hooks their own crates register.
 
-use crate::archivable_value_guard::archived_namesake_refusal;
-use crate::archivable_values::ArchivableValueDefinition;
 use crate::js;
-use ou_db_pg::{relation_id, DbError, HookContext, InteractionProps, PgRow, TakenBy, UpdateBy};
+use async_trait::async_trait;
+use ou_db_pg::{
+    relation_id, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks,
+    PgHookRegistry, PgRow, TakenBy, UpdateBy,
+};
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
 
 /// One of the white space characters a run of is one space (`NAME_WHITE_SPACE_CHARACTERS`):
 /// JavaScript's own white space and line ends.
@@ -61,11 +68,83 @@ pub struct UniqueNameRules {
     /// The table's sentence for a name taken, given the name as it reads
     /// (`getNameTakenRefusalText(takenRefusal, name)`).
     pub taken: fn(&str) -> String,
+    /// The sentence for a name only an archived record has, of a table that archives: where to
+    /// unarchive it (`describeClash`).
+    pub taken_by_archived: Option<fn(&str) -> String>,
     /// Why several records cannot be renamed to one name at once (`renamedTogetherRefusal`).
     pub renamed_together: &'static str,
-    /// The table's archivable values, when an archived record that has the name is answered
-    /// with where to unarchive it (`describeClash`).
-    pub archivable: Option<&'static ArchivableValueDefinition>,
+}
+
+/// `TeamService`'s rules.
+const TEAM_NAME_RULES: UniqueNameRules = UniqueNameRules {
+    taken: |name| {
+        format!("There is already a team called {name} in this project. Pick another name.")
+    },
+    taken_by_archived: None,
+    renamed_together: "Several teams cannot be given one name. Rename one team at a time.",
+};
+
+/// `OnCallDutyPolicyService`'s rules.
+const ON_CALL_POLICY_NAME_RULES: UniqueNameRules = UniqueNameRules {
+    taken: |name| {
+        format!(
+            "There is already an on-call policy called {name} in this project. Pick another name."
+        )
+    },
+    taken_by_archived: Some(|name| {
+        format!("There is already an archived on-call policy called {name} in this project. Unarchive it from On-Call > Advanced > Archived Policies, or pick another name.")
+    }),
+    renamed_together:
+        "Several on-call policies cannot be given one name. Rename one policy at a time.",
+};
+
+/// `OnCallDutyPolicyScheduleService`'s rules.
+const ON_CALL_SCHEDULE_NAME_RULES: UniqueNameRules = UniqueNameRules {
+    taken: |name| {
+        format!("There is already an on-call schedule called {name} in this project. Pick another name.")
+    },
+    taken_by_archived: None,
+    renamed_together:
+        "Several on-call schedules cannot be given one name. Rename one schedule at a time.",
+};
+
+/// The tables whose names are held unique by hooks of this module alone.
+pub(crate) const UNIQUE_NAME_TABLES: [(&str, UniqueNameRules); 3] = [
+    ("Team", TEAM_NAME_RULES),
+    ("OnCallDutyPolicy", ON_CALL_POLICY_NAME_RULES),
+    ("OnCallDutyPolicySchedule", ON_CALL_SCHEDULE_NAME_RULES),
+];
+
+/// Registers the hooks of [`UNIQUE_NAME_TABLES`].
+pub fn register_unique_name_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
+    for (table, rules) in UNIQUE_NAME_TABLES {
+        registry.register_additional(table, Arc::new(UniqueNameHooks { rules }))?;
+    }
+    Ok(())
+}
+
+/// Holds a table's name unique in its project, once the caller may make the write.
+struct UniqueNameHooks {
+    rules: UniqueNameRules,
+}
+
+#[async_trait]
+impl ModelHooks for UniqueNameHooks {
+    async fn on_before_create_unique_check(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: &mut CreateBy,
+    ) -> Result<(), DbError> {
+        refuse_create_clash(&ctx, create_by, &self.rules).await
+    }
+
+    async fn on_before_update_unique_check(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        refuse_rename_clash(&ctx, update_by, &self.rules).await
+    }
 }
 
 fn text<'a>(row: &'a PgRow, column: &str) -> &'a str {
@@ -142,6 +221,54 @@ pub async fn holder_of(
         .await
 }
 
+/// `UniqueNameInProject.refuseCreateClash`: a new record is refused a name another record of its
+/// project has, in the table's words. OneUptime's own writes are trusted.
+async fn refuse_create_clash(
+    ctx: &HookContext<'_>,
+    create_by: &CreateBy,
+    rules: &UniqueNameRules,
+) -> Result<(), DbError> {
+    if create_by.props.is_root {
+        return Ok(());
+    }
+    let project_id =
+        relation_id::read_consistent(&create_by.data, &["projectId", "project"], "Project")?
+            .or_else(|| create_by.props.normalized_tenant_id());
+    match project_id {
+        Some(project_id) => {
+            let name = text(&create_by.data, "name");
+            refuse_if_taken(ctx, rules, &project_id, name, None, &create_by.props).await
+        }
+        None => Ok(()),
+    }
+}
+
+/// Refuses `name` when another record of the project has it, `except_id` aside
+/// (`UniqueNameInProject.refuseIfTaken`).
+async fn refuse_if_taken(
+    ctx: &HookContext<'_>,
+    rules: &UniqueNameRules,
+    project_id: &str,
+    name: &str,
+    except_id: Option<&str>,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    let archives = rules.taken_by_archived.is_some();
+    let Some(namesake) = find_namesake(ctx, project_id, name, except_id, archives).await? else {
+        return Ok(());
+    };
+    let sentence = rules
+        .taken_by_archived
+        .filter(|_| is_archived(&namesake))
+        .unwrap_or(rules.taken);
+    Err(DbError::NameTaken {
+        message: sentence(&normalize_name(name)),
+        key_columns: vec!["projectId".to_string(), "name".to_string()],
+        constraint: None,
+        taken_by: Some(Box::new(holder_of(ctx, &namesake, props).await)),
+    })
+}
+
 /// `UniqueNameInProject.refuseRenameClash`: an update that renames one record onto a name
 /// another record of its project has is refused in the table's words; one that renames several
 /// to one name is refused too. Only the rows the caller may write are read, and the update is
@@ -186,31 +313,16 @@ pub async fn refuse_rename_clash(
     let Some(project_id) = row.get("projectId").and_then(relation_id::read) else {
         return Ok(());
     };
-    let Some(namesake) = find_namesake(
+    let row_id = text(row, "_id");
+    refuse_if_taken(
         ctx,
+        rules,
         &project_id,
         &name,
-        Some(text(row, "_id")),
-        rules.archivable.is_some(),
+        Some(row_id),
+        &update_by.props,
     )
-    .await?
-    else {
-        return Ok(());
-    };
-    let normalized = normalize_name(&name);
-    let message = match rules.archivable {
-        Some(definition) if is_archived(&namesake) => {
-            archived_namesake_refusal(definition, &normalized)
-        }
-        _ => (rules.taken)(&normalized),
-    };
-    let taken_by = holder_of(ctx, &namesake, &update_by.props).await;
-    Err(DbError::NameTaken {
-        message,
-        key_columns: vec!["projectId".to_string(), "name".to_string()],
-        constraint: None,
-        taken_by: Some(Box::new(taken_by)),
-    })
+    .await
 }
 
 #[cfg(test)]

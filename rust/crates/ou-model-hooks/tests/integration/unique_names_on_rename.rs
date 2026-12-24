@@ -7,7 +7,9 @@
 //!   labels renamed to one name at once are refused; a label saved with its own name - or a
 //!   change of its case - is never refused;
 //! - an incident custom field (`IncidentCustomFieldService.prepareRename`): a rename touches one
-//!   field, onto a name no other field of the project has, whatever the case.
+//!   field, onto a name no other field of the project has, whatever the case;
+//! - a team, an on-call policy and an on-call schedule, which are picked by their name alone, a
+//!   status page, and the domain of a status page or a dashboard (#16936).
 
 use ou_db_pg::{
     DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
@@ -667,5 +669,231 @@ async fn a_custom_notification_channel_name_is_unique_with_holder() -> TestResul
         }
     );
 
+    Ok(())
+}
+
+/// A kind picked by its name alone, and its sentences: a name taken, a name only an archived
+/// one has, several renamed at once.
+struct PickedByName {
+    table: &'static str,
+    taken: fn(&str) -> String,
+    renamed_together: &'static str,
+}
+
+const PICKED_BY_NAME: [PickedByName; 3] = [
+    PickedByName {
+        table: "Team",
+        taken: |name| {
+            format!("There is already a team called {name} in this project. Pick another name.")
+        },
+        renamed_together: "Several teams cannot be given one name. Rename one team at a time.",
+    },
+    PickedByName {
+        table: "OnCallDutyPolicy",
+        taken: |name| {
+            format!("There is already an on-call policy called {name} in this project. Pick another name.")
+        },
+        renamed_together:
+            "Several on-call policies cannot be given one name. Rename one policy at a time.",
+    },
+    PickedByName {
+        table: "OnCallDutyPolicySchedule",
+        taken: |name| {
+            format!("There is already an on-call schedule called {name} in this project. Pick another name.")
+        },
+        renamed_together:
+            "Several on-call schedules cannot be given one name. Rename one schedule at a time.",
+    },
+];
+
+#[tokio::test]
+async fn a_team_a_policy_and_a_schedule_are_one_of_their_name_in_their_project() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = setup_service(&pool).await?;
+    for kind in PICKED_BY_NAME {
+        let tbl = table(kind.table)?;
+        let named = |name: &str| json!({ "projectId": PROJECT, "name": name });
+        let create_as = |name: &str, props: InteractionProps| {
+            let data = row(named(name));
+            let service = &service;
+            async move {
+                let created = service.create(tbl, data, &props, vec![]).await?;
+                Ok::<_, DbError>(u64::from(!created.record.is_empty()))
+            }
+        };
+        let night = create(&service, tbl, named("Night  Shift")).await?;
+        let day = create(&service, tbl, named("Day shift")).await?;
+        let holder = Some(TakenBy {
+            is_archived: false,
+            id: Some(night.to_string()),
+        });
+
+        // A second one, and a rename onto the name, whatever its case and white space.
+        let second = create_as(" night\u{a0}SHIFT ", owner()).await;
+        assert_eq!(holder_of(&second), holder, "{}", kind.table);
+        assert_eq!(refused_with(second), (kind.taken)("night SHIFT"));
+        let renamed = rename(&service, tbl, day, json!({ "name": "NIGHT shift" })).await;
+        assert_eq!(holder_of(&renamed), holder, "{}", kind.table);
+        assert_eq!(refused_with(renamed), (kind.taken)("NIGHT shift"));
+        assert_eq!(name_of(&pool, kind.table, day).await?, "Day shift");
+
+        // Several renamed at once would be alike the moment it was done.
+        let together = service
+            .update_by(
+                tbl,
+                UpdateBy::new(
+                    Map::from_iter([("projectId".to_string(), json!(PROJECT))]),
+                    row(json!({ "name": "Together" })),
+                    owner(),
+                ),
+            )
+            .await;
+        assert_eq!(refused_with(together), kind.renamed_together);
+
+        // OneUptime's own writes are trusted. The two that share a name now, as those made while
+        // nothing checked it do, are each saved with it, and renamed apart.
+        assert_eq!(create_as("Night Shift", InteractionProps::root()).await?, 1);
+        let edited = json!({ "name": "Night shift", "description": "At night" });
+        assert_eq!(rename(&service, tbl, night, edited).await?, 1);
+        assert_eq!(
+            refused_with(rename(&service, tbl, day, json!({ "name": "Night Shift" })).await),
+            (kind.taken)("Night Shift")
+        );
+        assert_eq!(
+            rename(&service, tbl, night, json!({ "name": "Nights" })).await?,
+            1
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_archived_policy_or_status_page_keeps_its_name() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = setup_service(&pool).await?;
+    let archived_policy = "There is already an archived on-call policy called old in this project. Unarchive it from On-Call > Advanced > Archived Policies, or pick another name.";
+    let archived_page = "Status Page with the same name already exists, and it is archived. Unarchive it, or choose another name.";
+    for (name, words) in [
+        ("OnCallDutyPolicy", archived_policy),
+        ("StatusPage", archived_page),
+    ] {
+        let tbl = table(name)?;
+        let named = |name: &str| json!({ "projectId": PROJECT, "name": name });
+        let old = create(&service, tbl, named("Old")).await?;
+        rename(&service, tbl, old, json!({ "isArchived": true })).await?;
+        let other = create(&service, tbl, named("Other")).await?;
+        let holder = Some(TakenBy {
+            is_archived: true,
+            id: Some(old.to_string()),
+        });
+        let onto = rename(&service, tbl, other, json!({ "name": "old" })).await;
+        assert_eq!(holder_of(&onto), holder, "{name}");
+        assert_eq!(refused_with(onto), words);
+        let second = service
+            .create(tbl, row(named("old")), &owner(), vec![])
+            .await
+            .map(|_| 1);
+        assert_eq!(holder_of(&second), holder, "{name}");
+        assert_eq!(refused_with(second), words);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_status_page_and_the_domain_of_a_page_are_one_of_their_kind() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = setup_service(&pool).await?;
+    let pages = table("StatusPage")?;
+    let public = create(
+        &service,
+        pages,
+        json!({ "projectId": PROJECT, "name": "Public" }),
+    )
+    .await?;
+    let internal = create(
+        &service,
+        pages,
+        json!({ "projectId": PROJECT, "name": "Internal" }),
+    )
+    .await?;
+    let holder = Some(TakenBy {
+        is_archived: false,
+        id: Some(public.to_string()),
+    });
+    let onto = rename(&service, pages, internal, json!({ "name": "public" })).await;
+    assert_eq!(holder_of(&onto), holder);
+    assert_eq!(
+        refused_with(onto),
+        "Status Page with the same name already exists."
+    );
+    let second = service
+        .create(
+            pages,
+            row(json!({ "projectId": PROJECT, "name": " PUBLIC " })),
+            &owner(),
+            vec![],
+        )
+        .await
+        .map(|_| 1);
+    assert_eq!(holder_of(&second), holder);
+
+    let domain = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Domain" (_id, version, "projectId", domain, slug, "isVerified", "domainVerificationText") VALUES ($1, 1, $2::uuid, 'example.org', 'example-org', true, 'token')"#,
+    )
+    .bind(domain)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    let dashboards = table("Dashboard")?;
+    let wall = json!({ "projectId": PROJECT, "name": "Wall" });
+    let wall = create(&service, dashboards, wall).await?;
+    let floor = json!({ "projectId": PROJECT, "name": "Floor" });
+    let floor = create(&service, dashboards, floor).await?;
+    let taken = |on: &'static str, parent: &'static str, id: Uuid, subdomain: &'static str| {
+        let service = &service;
+        async move {
+            let data = json!({ "projectId": PROJECT, parent: id, "domainId": domain, "subdomain": subdomain });
+            let made = service
+                .create(table(on)?, row(data), &owner(), vec![])
+                .await;
+            Ok::<_, String>(match made {
+                Ok(_) => None,
+                Err(DbError::ValueTaken { message, field, .. }) => Some((message, field)),
+                Err(other) => return Err(format!("{other:?}")),
+            })
+        }
+    };
+    let field = Some("fullDomain".to_string());
+
+    // One domain is on one status page of the project, and on one dashboard.
+    let (page_domain, wall_domain) = ("StatusPageDomain", "DashboardDomain");
+    assert_eq!(
+        taken(page_domain, "statusPageId", public, "status").await?,
+        None
+    );
+    assert_eq!(
+        taken(page_domain, "statusPageId", internal, "Status").await?,
+        Some((
+            "Status Page Domain with the same fullDomain already exists.".to_string(),
+            field.clone()
+        ))
+    );
+    assert_eq!(taken(wall_domain, "dashboardId", wall, "wall").await?, None);
+    assert_eq!(
+        taken(wall_domain, "dashboardId", floor, "wall").await?,
+        Some((
+            "Dashboard Domain with the same fullDomain already exists.".to_string(),
+            field.clone()
+        ))
+    );
+    // Nor on a dashboard when a status page has it, with the code of a taken value.
+    assert_eq!(
+        taken(wall_domain, "dashboardId", floor, "status").await?,
+        Some((
+            "status.example.org is already in use: a domain can show only one status page, dashboard or form. Choose another subdomain, or remove status.example.org where it is used first.".to_string(),
+            field
+        ))
+    );
     Ok(())
 }
