@@ -312,13 +312,8 @@ fn walk_of(
             .as_ref(),
     )?;
 
-    let mut snmp_monitor = build_snmp_monitor_config(
-        &diagnostic.hostname,
-        &credentials,
-        Vec::new(),
-        false,
-        context,
-    );
+    let mut snmp_monitor = build_snmp_monitor_config(device, &credentials, Vec::new(), false);
+    snmp_monitor["hostname"] = json!(diagnostic.hostname);
     snmp_monitor["timeout"] = json!(WALK_REQUEST_TIMEOUT_IN_MS);
     let mut snmp_walk = json!({
         "rootOid": start.root_oid,

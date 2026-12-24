@@ -232,6 +232,85 @@ async fn a_probe_of_any_release_is_handed_what_nodes_server_handed_it() -> TestR
     Ok(())
 }
 
+/// The port a poll of each of `devices` is made on, a walk that somebody started and the step of a
+/// Network Device monitor, in this order.
+async fn ports_of(
+    network: &NetworkOfDevices,
+    devices: [&str; 3],
+) -> Result<[[Value; 3]; 3], Box<dyn Error + Send + Sync>> {
+    let capabilities = &network.node["answers"][0]["probeCapabilities"];
+    network.all_due().await?;
+    let polls = network
+        .asked_for("/probe/network-device/list", capabilities)
+        .await?;
+    let polls = by_id(&polls["devices"], "networkDeviceId")?;
+    let mut diagnostics = network
+        .asked_for("/probe/network-device-diagnostic/list", capabilities)
+        .await?;
+    let walks: Vec<Value> = diagnostics["diagnostics"]
+        .as_array_mut()
+        .ok_or("diagnostics")?
+        .drain(..)
+        .filter(|job| job["snmpMonitor"].is_object())
+        .collect();
+    let walks = by_id(&json!(walks), "networkDeviceId")?;
+    let mut monitors = [json!({
+        "monitorType": "Network Device",
+        "projectId": network.node["monitor"]["projectId"],
+        "monitorSteps": { "value": { "monitorStepsInstanceArray": devices.map(|device| {
+            json!({ "value": { "networkDeviceMonitor": { "networkDeviceId": device } } })
+        }) } },
+    })];
+    let secrets = KeySecrets::new(test_secret(), None);
+    hydrate_network_device_monitors(&network.pool, &secrets, &mut monitors).await?;
+    let steps = &monitors[0]["monitorSteps"]["value"]["monitorStepsInstanceArray"];
+
+    let port = |of: &Value| of["snmpMonitor"]["port"].clone();
+    Ok([
+        devices.map(|device| polls.get(device).map_or(Value::Null, port)),
+        devices.map(|device| walks.get(device).map_or(Value::Null, port)),
+        [0, 1, 2].map(|step| port(&steps[step]["value"])),
+    ])
+}
+
+/// The port is the device's, like its address and its SNMPv3 context. That of a credential
+/// profile is for the devices that have none of their own.
+#[tokio::test]
+async fn a_device_is_read_on_its_own_port_whichever_credentials_it_is_read_with() -> TestResult {
+    let Some(network) = NetworkOfDevices::open().await? else {
+        return Ok(());
+    };
+    // Its own credentials, those of the profile it names and those of its site's.
+    let devices = [
+        "e0000000-0000-4000-8000-000000000002",
+        "e0000000-0000-4000-8000-000000000004",
+        "e0000000-0000-4000-8000-000000000005",
+    ];
+    sqlx::query(
+        r#"UPDATE "NetworkSnmpCredentialProfile" SET "snmpPort" = 2161
+           WHERE "_id" IN (SELECT "snmpCredentialProfileId" FROM "NetworkSite" s
+                           JOIN "NetworkDevice" d ON d."siteId" = s."_id"
+                           WHERE d."_id" = $1::uuid)"#,
+    )
+    .bind(devices[2])
+    .execute(&network.pool)
+    .await?;
+    let of_the_credentials = [161, 1161, 2161].map(|port| json!(port));
+    assert_eq!(
+        ports_of(&network, devices).await?,
+        [(); 3].map(|()| of_the_credentials.clone())
+    );
+
+    sqlx::query(r#"UPDATE "NetworkDevice" SET "snmpPort" = 3161"#)
+        .execute(&network.pool)
+        .await?;
+    assert_eq!(
+        ports_of(&network, devices).await?,
+        [(); 3].map(|()| [(); 3].map(|()| json!(3161)))
+    );
+    Ok(())
+}
+
 /// Reading what a device inherits its credentials from can fail. A walk of such a device says so
 /// to the person who asked for it, and it is not polled without them, which would report it as
 /// failing. Whatever has its own credentials goes on.

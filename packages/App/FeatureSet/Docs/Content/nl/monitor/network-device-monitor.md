@@ -123,7 +123,7 @@ Laat het ingeklapt en het apparaat wordt alleen gepingd: de ingeklapte sectie ze
 | --- | --- | --- |
 | SNMP-versie | V1, V2c of V3. | Ja, begint op V2c |
 | SNMP Community String | De v1- of v2c-community string, zoals `public`. | Nee: leeg betekent alleen ping |
-| SNMP Port | De UDP-poort waarop de agent luistert. | Nee, standaard 161 |
+| SNMP Port | De UDP-poort waarop de agent luistert. Blijft die op 161 staan, dan geldt de poort van het referentieprofiel dat het apparaat gebruikt. | Nee, standaard 161 |
 | SNMP Credential Profile | Een opgeslagen set inloggegevens om te gebruiken in plaats van hier inloggegevens te typen. | Nee |
 @tab SNMPv3
 | Veld | Beschrijving | Verplicht |
@@ -237,6 +237,8 @@ flowchart TB
 
 De locatiestap leest de eigen locatie van het apparaat en verder niets: een apparaat in een Unit neemt geen profiel over dat op de Region erboven is ingesteld. De standaardsonde van een locatie reikt wel omlaag in de boom, omdat een sonde één keer naar het apparaat wordt gekopieerd terwijl inloggegevens bij elke poll opnieuw worden gelezen; [Netwerklocaties](/docs/monitor/network-sites#monitoringstandaarden) heeft de details.
 
+De **SNMP Port** hoort bij het apparaat, niet bij zijn inloggegevens, en geldt dus met welke daarvan het apparaat ook wordt gewalkt. Een apparaat waarvan de poort op 161 blijft staan, wordt gewalkt op de poort van het profiel waar zijn inloggegevens vandaan komen, en zonder profiel op 161. Zijn pagina **Instellingen** zegt welke poort dat is.
+
 ### De pagina SNMP-inloggegevens
 
 **Netwerk → Instellingen → SNMP-inloggegevens** bevat de inloggegevensprofielen van het project. Een profiel is één benoemde set — een v1- of v2c-community string, of een v3-gebruiker met zijn beveiligingsniveau, protocollen en sleutels — waar zoveel apparaten en locaties naar verwijzen als je wilt. Er wordt niets naar de apparaten gekopieerd, dus een community string wijzigen is hier één bewerking, en elk apparaat dat het profiel gebruikt, pakt de nieuwe waarde op bij zijn volgende poll.
@@ -263,7 +265,7 @@ De pagina **Apparaten** toont een banner als het project apparaten bevat met de 
 
 ### SNMPv3-contexten
 
-Een agent kan voor meerdere apparaten op één adres antwoorden, elk in een eigen SNMPv3-context: een Brocade-chassis met Virtual Fabrics antwoordt voor elke logische switch in de context `VF:` en zijn fabric-ID. Voeg per logische switch een apparaat op dat adres toe, met SNMP v3, en stel voor elk de **SNMP v3-context** in op zijn pagina **Instellingen**; een apparaat zonder context wordt gepolld in de standaardcontext van de agent. De context hoort bij het apparaat, niet bij zijn referenties, en geldt dus met elk referentieprofiel dat het apparaat gebruikt.
+Een agent kan voor meerdere apparaten op één adres antwoorden, elk in een eigen SNMPv3-context: een Brocade-chassis met Virtual Fabrics antwoordt voor elke logische switch in de context `VF:` en zijn fabric-ID. Voeg per logische switch een apparaat op dat adres toe, met SNMP v3, en stel voor elk de **SNMP v3-context** in op zijn pagina **Instellingen**; een apparaat zonder context wordt gepolld in de standaardcontext van de agent. De context hoort bij het apparaat, niet bij zijn referenties, en geldt dus met elk referentieprofiel dat het apparaat gebruikt. Hetzelfde geldt voor zijn **SNMP Port**, tenzij die op 161 blijft staan.
 
 Een sonde van vóór de SNMPv3-contexten zou in plaats daarvan de standaardcontext pollen, dus tot hij is bijgewerkt pingt hij zo'n apparaat alleen. Elke SNMPv3-trap noemt ook zijn context en gaat alleen af op het apparaat dat in die context wordt gepolld; een trap in een context waarin geen apparaat wordt gepolld, wordt als niet gekoppeld gelogd.
 

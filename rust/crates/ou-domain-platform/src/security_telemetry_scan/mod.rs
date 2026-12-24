@@ -218,7 +218,7 @@ async fn read_flows(
         })
         .collect();
     let (mut events, read_again) = probes::examine(
-        &deps.pool,
+        deps,
         clickhouse,
         window,
         &flow_window,

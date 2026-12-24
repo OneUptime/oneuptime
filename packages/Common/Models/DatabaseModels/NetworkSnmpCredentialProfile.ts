@@ -28,17 +28,19 @@ import Permission from "../../Types/Permission";
  * with no edit to the device itself. That is also what turns a community
  * string rotation into a single edit instead of one per device.
  *
- * RESOLUTION ORDER AT POLL TIME. The poller looks for a usable credential set
- * (Utils/NetworkDevice/SnmpCredentialUtil decides "usable") in this order and
- * stops at the first hit:
+ * RESOLUTION ORDER AT POLL TIME. The server looks for a usable credential set
+ * (a community string, or an SNMPv3 user name) in this order and stops at the
+ * first hit:
  *
  *   1. the device's own snmp* columns,
  *   2. the profile the device points at (NetworkDevice.snmpCredentialProfileId),
  *   3. the profile the device's site points at (NetworkSite.snmpCredentialProfileId).
  *
- * With none of the three the device is pinged and never walked. Both
- * relations are ON DELETE SET NULL: deleting a profile must never delete the
- * devices or sites using it - they simply drop down the resolution order.
+ * With none of the three the device is pinged and never walked. The port is
+ * the device's own whichever of them it is; the profile's is for a device left
+ * at SNMP's 161. Both relations are ON DELETE SET NULL: deleting a profile must
+ * never delete the devices or sites using it - they simply drop down the
+ * resolution order.
  *
  * SECRETS. snmpCommunityString, snmpV3AuthKey and snmpV3PrivKey carry exactly
  * the column access control the same three columns carry on NetworkDevice:
@@ -384,7 +386,8 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
     required: false,
     type: TableColumnType.Number,
     title: "SNMP Port",
-    description: "UDP port used for SNMP polling",
+    description:
+      "UDP port devices are read on with this profile's credentials, unless they have a port of their own other than 161",
     example: "161",
   })
   public snmpPort?: number = undefined;

@@ -123,7 +123,7 @@ La den være foldet sammen, så blir enheten bare pinget: den sammenfoldede seks
 | --- | --- | --- |
 | SNMP-versjon | V1, V2c eller V3. | Ja, starter på V2c |
 | SNMP Community String | v1- eller v2c-community string, for eksempel `public`. | Nei: tom betyr bare ping |
-| SNMP Port | UDP-porten agenten lytter på. | Nei, 161 som standard |
+| SNMP Port | UDP-porten agenten lytter på. Står den på 161, gjelder porten til påloggingsprofilen enheten bruker. | Nei, 161 som standard |
 | SNMP Credential Profile | Et lagret sett med påloggingsinformasjon som brukes i stedet for å skrive påloggingsinformasjon her. | Nei |
 @tab SNMPv3
 | Felt | Beskrivelse | Påkrevd |
@@ -237,6 +237,8 @@ flowchart TB
 
 Lokasjonstrinnet leser enhetens egen lokasjon og ikke lenger: en enhet i en Unit tar ikke en profil som er satt på Region over den. En lokasjons standardsonde når derimot nedover i treet, fordi en sonde kopieres til enheten én gang mens påloggingsinformasjon leses på nytt ved hver polling; [Nettverkslokasjoner](/docs/monitor/network-sites#standardverdier-for-overvåking) har detaljene.
 
+**SNMP Port** hører til enheten, ikke til påloggingsinformasjonen, så den gjelder uansett hvilken av dem enheten walkes med. En enhet der porten står på 161, walkes på porten til profilen påloggingsinformasjonen kommer fra, og på 161 uten en profil. Siden **Innstillinger** for enheten sier hvilken port det er.
+
 ### Siden SNMP-påloggingsinformasjon
 
 **Nettverk → Innstillinger → SNMP-påloggingsinformasjon** inneholder prosjektets påloggingsprofiler. En profil er ett navngitt sett — en v1- eller v2c-community string, eller en v3-bruker med sikkerhetsnivå, protokoller og nøkler — som så mange enheter og lokasjoner du vil, peker på. Ingenting kopieres til enhetene, så å bytte en community string er én redigering her, og hver enhet som bruker profilen, tar den nye verdien ved sin neste polling.
@@ -263,7 +265,7 @@ Siden **Enheter** viser et banner når prosjektet har enheter med overstyringen 
 
 ### SNMPv3-kontekster
 
-En agent kan svare for flere enheter på én adresse, hver i sin egen SNMPv3-kontekst: et Brocade-chassis med Virtual Fabrics svarer for hver logisk svitsj i konteksten `VF:` og fabric-ID-en. Legg til én enhet per logisk svitsj på den adressen, med SNMP v3, og sett for hver sin **SNMP v3-kontekst** på siden **Innstillinger**; en enhet uten kontekst spørres i agentens standardkontekst. Konteksten hører til enheten, ikke til påloggingsinformasjonen, så den gjelder uansett hvilken påloggingsprofil enheten bruker.
+En agent kan svare for flere enheter på én adresse, hver i sin egen SNMPv3-kontekst: et Brocade-chassis med Virtual Fabrics svarer for hver logisk svitsj i konteksten `VF:` og fabric-ID-en. Legg til én enhet per logisk svitsj på den adressen, med SNMP v3, og sett for hver sin **SNMP v3-kontekst** på siden **Innstillinger**; en enhet uten kontekst spørres i agentens standardkontekst. Konteksten hører til enheten, ikke til påloggingsinformasjonen, så den gjelder uansett hvilken påloggingsprofil enheten bruker. Det samme gjelder **SNMP Port**, med mindre den står på 161.
 
 En sonde fra før SNMPv3-kontekster ville spurt standardkonteksten i stedet, så til den er oppdatert, pinger den bare en slik enhet. Hver SNMPv3-trap nevner også konteksten sin og utløses bare på enheten som spørres i den konteksten; en trap i en kontekst ingen enhet spørres i, logges som ikke matchet.
 

@@ -1605,7 +1605,8 @@ export default class NetworkDevice extends BaseModel {
     required: false,
     type: TableColumnType.Number,
     title: "SNMP Port",
-    description: "UDP port used for SNMP polling",
+    description:
+      "UDP port the device's SNMP agent listens on, whichever credentials it is read with. A device left at 161 is read on the port of the SNMP credential profile its credentials come from, and on 161 without one.",
     example: "161",
   })
   public snmpPort?: number = undefined;

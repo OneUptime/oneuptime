@@ -123,7 +123,7 @@ Lassen Sie den Abschnitt eingeklappt, und das Gerät wird nur angepingt: Der ein
 | --- | --- | --- |
 | SNMP-Version | V1, V2c oder V3. | Ja, beginnt mit V2c |
 | SNMP-Community-String | Der v1- oder v2c-Community-String, etwa `public`. | Nein: leer heißt nur Ping |
-| SNMP-Port | Der UDP-Port, auf dem der Agent lauscht. | Nein, standardmäßig 161 |
+| SNMP-Port | Der UDP-Port, auf dem der Agent lauscht. Steht er auf 161, gilt der Port des Anmeldedatenprofils, das das Gerät verwendet. | Nein, standardmäßig 161 |
 | SNMP-Anmeldedatenprofil | Ein gespeicherter Satz von Anmeldedaten, statt sie hier einzugeben. | Nein |
 @tab SNMPv3
 | Feld | Beschreibung | Pflichtfeld |
@@ -237,6 +237,8 @@ flowchart TB
 
 Der Standort-Schritt liest den eigenen Standort des Geräts und nicht weiter: Ein Gerät in einer Einheit übernimmt kein Profil, das an der Region darüber festgelegt ist. Die Standardsonde eines Standorts reicht dagegen den Baum hinunter, weil eine Sonde einmal auf das Gerät kopiert wird, während Anmeldedaten bei jeder Abfrage neu gelesen werden; [Netzwerkstandorte](/docs/monitor/network-sites#überwachungsstandards) beschreibt die Details.
 
+Der **SNMP-Port** gehört zum Gerät, nicht zu seinen Anmeldedaten, und gilt daher, mit welchen davon das Gerät auch abgefragt wird. Ein Gerät, dessen Port auf 161 steht, wird auf dem Port des Profils abgefragt, aus dem seine Anmeldedaten stammen, und ohne Profil auf 161. Welcher Port das ist, steht auf seiner Seite **Einstellungen**.
+
 ### Die Seite SNMP-Anmeldedaten
 
 **Netzwerk → Einstellungen → SNMP-Anmeldedaten** enthält die Anmeldedatenprofile des Projekts. Ein Profil ist ein benannter Satz — ein v1- oder v2c-Community-String oder ein v3-Benutzer mit Sicherheitsstufe, Protokollen und Schlüsseln —, auf den beliebig viele Geräte und Standorte verweisen. Nichts wird auf die Geräte kopiert, das Rotieren eines Community-Strings ist also eine Bearbeitung hier, und jedes Gerät, das das Profil nutzt, übernimmt den neuen Wert bei seiner nächsten Abfrage.
@@ -263,7 +265,7 @@ Die Seite **Geräte** zeigt ein Banner, wenn das Projekt Geräte mit der Übersc
 
 ### SNMPv3-Kontexte
 
-Ein Agent kann mehrere Geräte unter einer Adresse beantworten, jedes in einem eigenen SNMPv3-Kontext: Ein Brocade-Chassis mit Virtual Fabrics beantwortet jeden logischen Switch im Kontext `VF:` und seiner Fabric-ID. Fügen Sie pro logischem Switch ein Gerät unter dieser Adresse mit SNMP v3 hinzu und setzen Sie für jedes den **SNMP-v3-Kontext** auf seiner Seite **Einstellungen**; ein Gerät ohne Kontext wird im Standardkontext des Agenten abgefragt. Der Kontext gehört zum Gerät, nicht zu seinen Zugangsdaten, und gilt daher mit jedem Zugangsdaten-Profil, das das Gerät verwendet.
+Ein Agent kann mehrere Geräte unter einer Adresse beantworten, jedes in einem eigenen SNMPv3-Kontext: Ein Brocade-Chassis mit Virtual Fabrics beantwortet jeden logischen Switch im Kontext `VF:` und seiner Fabric-ID. Fügen Sie pro logischem Switch ein Gerät unter dieser Adresse mit SNMP v3 hinzu und setzen Sie für jedes den **SNMP-v3-Kontext** auf seiner Seite **Einstellungen**; ein Gerät ohne Kontext wird im Standardkontext des Agenten abgefragt. Der Kontext gehört zum Gerät, nicht zu seinen Zugangsdaten, und gilt daher mit jedem Zugangsdaten-Profil, das das Gerät verwendet. Dasselbe gilt für seinen **SNMP-Port**, sofern dieser nicht auf 161 steht.
 
 Eine Sonde von vor den SNMPv3-Kontexten würde stattdessen den Standardkontext abfragen, daher pingt sie ein solches Gerät nur, bis sie aktualisiert ist. Auch jeder SNMPv3-Trap nennt seinen Kontext und wird nur auf dem Gerät ausgelöst, das in diesem Kontext abgefragt wird; ein Trap in einem Kontext, in dem kein Gerät abgefragt wird, wird als nicht zugeordnet protokolliert.
 

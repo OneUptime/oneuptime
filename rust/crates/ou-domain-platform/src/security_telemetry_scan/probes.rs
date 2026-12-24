@@ -8,6 +8,8 @@ use super::statements::{self, TelemetryScanWindow};
 use chrono::{DateTime, Duration, Utc};
 use futures::stream::{self, StreamExt};
 use ou_db_ch::ClickHouseClient;
+use ou_monitor::monitor_keys::KeySecrets;
+use ou_monitor::network_device_hydration::{load_snmp_devices, InheritedSnmpCredentials};
 use ou_security::log_parsers::client_address_trust::{
     get_security_address_scope, NetworkAddressBlock, SecurityAddressScope,
 };
@@ -25,6 +27,7 @@ use ou_security::telemetry_signals::probe_job::{
     is_discovery_scan_in_window, monitor_targets, ProbeJob, ProbeJobDiscoveryScan,
     PROBE_JOB_MONITOR_TYPES,
 };
+use ou_workers::ExecutorDeps;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeSet, HashMap};
@@ -300,6 +303,7 @@ pub async fn read_sources(
 /// What probes are set to do in a project (`ProbeJobReader.read`).
 async fn read_job(
     pool: &PgPool,
+    secrets: &KeySecrets,
     project_id: Uuid,
     probe_ids: &[Uuid],
     window: &FlowWindow,
@@ -308,8 +312,8 @@ async fn read_job(
     if probe_ids.is_empty() {
         return Ok(job);
     }
-    let devices = sqlx::query(
-        r#"SELECT "hostname", "snmpPort"::bigint AS "snmpPort" FROM "NetworkDevice"
+    let polled: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "NetworkDevice"
            WHERE "projectId" = $1 AND "probeId" = ANY($2) AND "isPollingEnabled" = true
              AND "hostname" IS NOT NULL AND "deletedAt" IS NULL
              AND COALESCE("monitoringMethod", 'Probe') <> 'Monitor'
@@ -320,10 +324,10 @@ async fn read_job(
     .bind(MAX_PROBE_JOB_DEVICES)
     .fetch_all(pool)
     .await?;
-    for device in &devices {
-        let hostname: Option<String> = device.try_get("hostname").ok().flatten();
-        let port: Option<i64> = device.try_get("snmpPort").ok().flatten();
-        if let Some(target) = device_poll_target(hostname.as_deref(), port) {
+    let devices = load_snmp_devices(pool, secrets, &polled).await?;
+    let credentials = InheritedSnmpCredentials::load(pool, secrets, devices.values()).await?;
+    for device in polled.iter().filter_map(|id| devices.get(id)) {
+        if let Some(target) = device_poll_target(&device.hostname, credentials.port_of(device)) {
             job.add_target(&target);
         }
     }
@@ -554,6 +558,7 @@ impl<R> Check<'_, R> {
 /// (`ProbeJobCache`).
 struct Jobs<'a> {
     pool: &'a PgPool,
+    secrets: KeySecrets,
     project_id: Uuid,
     window: FlowWindow,
     sources: &'a ProbeSources,
@@ -575,7 +580,14 @@ impl Jobs<'_> {
         };
         let ids = self.sources.job_probe_ids(&probes);
         if !self.read.contains_key(&ids) {
-            let job = match read_job(self.pool, self.project_id, &ids, &self.window).await {
+            let read = read_job(
+                self.pool,
+                &self.secrets,
+                self.project_id,
+                &ids,
+                &self.window,
+            );
+            let job = match read.await {
                 Ok(job) => Some(job),
                 Err(error) => {
                     tracing::warn!(project_id = %self.project_id, error = %error, "ProbeOwnTraffic: could not read what {} probe(s) are set to do; their scans and sweeps are reported as anyone's", ids.len());
@@ -643,7 +655,7 @@ fn split_sweep(
 /// The events of a window's port scans and sweeps (`ProbeOwnTraffic.examine`), and how many rows
 /// were read again for them.
 pub async fn examine(
-    pool: &PgPool,
+    deps: &ExecutorDeps,
     clickhouse: &ClickHouseClient,
     window: &TelemetryScanWindow,
     flow_window: &FlowWindow,
@@ -651,8 +663,10 @@ pub async fn examine(
     scans: &[PortScanRow],
     sweeps: &[NetworkSweepRow],
 ) -> (Vec<NormalizedEvent>, u64) {
+    let (secret, previous_secret) = deps.service.encryption_secrets();
     let mut jobs = Jobs {
-        pool,
+        pool: &deps.pool,
+        secrets: KeySecrets::new(secret, previous_secret.map(str::to_string)),
         project_id: window.project_id,
         window: *flow_window,
         sources,

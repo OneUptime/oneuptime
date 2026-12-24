@@ -123,7 +123,7 @@ Laissez-le replié et l'équipement est seulement pingué : la section repliée 
 | --- | --- | --- |
 | Version SNMP | V1, V2c ou V3. | Oui, commence sur V2c |
 | SNMP Community String | La communauté v1 ou v2c, comme `public`. | Non : vide signifie ping seulement |
-| SNMP Port | Le port UDP sur lequel écoute l'agent. | Non, 161 par défaut |
+| SNMP Port | Le port UDP sur lequel écoute l'agent. Laissé à 161, c'est le port du profil d'identifiants utilisé par l'équipement qui s'applique. | Non, 161 par défaut |
 | Profil d'identifiants SNMP | Un jeu d'identifiants enregistré, à utiliser au lieu de les saisir ici. | Non |
 @tab SNMPv3
 | Champ | Description | Obligatoire |
@@ -237,6 +237,8 @@ flowchart TB
 
 L'étape du site lit le site propre de l'équipement et pas au-delà : un équipement dans une unité ne reprend pas un profil défini sur la région au-dessus. La sonde par défaut d'un site, elle, descend l'arborescence, parce qu'une sonde est copiée une fois sur l'équipement alors que les identifiants sont relus à chaque interrogation ; [Sites réseau](/docs/monitor/network-sites#valeurs-par-défaut-de-surveillance) donne les détails.
 
+Le **SNMP Port** appartient à l'équipement, pas à ses identifiants : il vaut donc quels que soient ceux avec lesquels l'équipement est interrogé. Un équipement dont le port est laissé à 161 est interrogé sur le port du profil dont viennent ses identifiants, et sur 161 sans profil. Sa page **Paramètres** indique de quel port il s'agit.
+
 ### La page Identifiants SNMP
 
 **Réseau → Paramètres → Identifiants SNMP** contient les profils d'identifiants du projet. Un profil est un jeu nommé — une communauté v1 ou v2c, ou un utilisateur v3 avec son niveau de sécurité, ses protocoles et ses clés — vers lequel pointent autant d'équipements et de sites que vous voulez. Rien n'est copié sur les équipements : faire tourner une communauté est donc une seule modification ici, et chaque équipement qui utilise le profil prend la nouvelle valeur à sa prochaine interrogation.
@@ -263,7 +265,7 @@ La page **Appareils** affiche une bannière quand le projet contient des équipe
 
 ### Contextes SNMPv3
 
-Un agent peut répondre pour plusieurs appareils à une même adresse, chacun dans son propre contexte SNMPv3 : un châssis Brocade avec Virtual Fabrics répond pour chaque commutateur logique dans le contexte `VF:` suivi de son identifiant de fabric. Ajoutez un appareil par commutateur logique à cette adresse, en SNMP v3, et renseignez pour chacun le **Contexte SNMP v3** sur sa page **Paramètres** ; un appareil sans contexte est relevé dans le contexte par défaut de l'agent. Le contexte appartient à l'appareil, pas à ses identifiants, et vaut donc quel que soit le profil d'identifiants qu'il utilise.
+Un agent peut répondre pour plusieurs appareils à une même adresse, chacun dans son propre contexte SNMPv3 : un châssis Brocade avec Virtual Fabrics répond pour chaque commutateur logique dans le contexte `VF:` suivi de son identifiant de fabric. Ajoutez un appareil par commutateur logique à cette adresse, en SNMP v3, et renseignez pour chacun le **Contexte SNMP v3** sur sa page **Paramètres** ; un appareil sans contexte est relevé dans le contexte par défaut de l'agent. Le contexte appartient à l'appareil, pas à ses identifiants, et vaut donc quel que soit le profil d'identifiants qu'il utilise. Il en va de même de son **SNMP Port**, sauf s'il est laissé à 161.
 
 Une sonde antérieure aux contextes SNMPv3 relèverait le contexte par défaut à la place : tant qu'elle n'est pas mise à jour, elle ne fait que pinguer un tel appareil. Chaque trap SNMPv3 nomme aussi son contexte et ne se déclenche que sur l'appareil relevé dans ce contexte ; un trap dans un contexte où aucun appareil n'est relevé est journalisé comme non associé.
 

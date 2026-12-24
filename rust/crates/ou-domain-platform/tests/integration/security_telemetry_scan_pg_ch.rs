@@ -404,6 +404,47 @@ fn flow_row(project: Uuid, flow: &Flow<'_>, at: DateTime<Utc>) -> Value {
     })
 }
 
+/// A probe of the project that connects from 10.0.0.250.
+async fn seed_probe(pool: &PgPool, project: Uuid) -> TestResult<Uuid> {
+    let probe = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "projectId", "key", "name", "slug", "probeVersion",
+               "isGlobalProbe", "egressIpAddress", "lastAlive", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'Office probe', $3, '1', false, '10.0.0.250', NOW(), 'System', NOW(), NOW())"#,
+    )
+    .bind(probe)
+    .bind(project)
+    .bind(format!("probe-{}", probe.simple()))
+    .execute(pool)
+    .await?;
+    Ok(probe)
+}
+
+/// A device that `probe` polls, at `site` when there is one, with `port` as its own SNMP port.
+async fn seed_device(
+    pool: &PgPool,
+    probe: Uuid,
+    hostname: &str,
+    site: Option<Uuid>,
+    port: i32,
+) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "probeId", "name", "slug",
+               "hostname", "siteId", "snmpPort", "isPollingEnabled", "nextPollAt",
+               "createdByActorType", "createdAt", "updatedAt")
+           SELECT gen_random_uuid(), 1, "projectId", "_id", $2, $2, $2, $3, $4, true, NOW(),
+               'System', NOW(), NOW()
+           FROM "Probe" WHERE "_id" = $1"#,
+    )
+    .bind(probe)
+    .bind(hostname)
+    .bind(site)
+    .bind(port)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_scan_of_the_network_is_an_event_and_a_probe_polling_its_devices_is_set_aside(
 ) -> TestResult {
@@ -417,29 +458,10 @@ async fn a_scan_of_the_network_is_an_event_and_a_probe_polling_its_devices_is_se
     let source = turn_on(&pool, project, "network-flows", cursor).await?;
 
     // The project's probe polls forty devices over SNMP.
-    let probe = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "Probe" ("_id", "version", "projectId", "key", "name", "slug", "probeVersion",
-               "isGlobalProbe", "egressIpAddress", "lastAlive", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, 'Office probe', $3, '1', false, '10.0.0.250', NOW(), 'System', NOW(), NOW())"#,
-    )
-    .bind(probe)
-    .bind(project)
-    .bind(format!("probe-{}", probe.simple()))
-    .execute(&pool)
-    .await?;
+    let probe = seed_probe(&pool, project).await?;
     let devices: Vec<String> = (1..=40).map(|host| format!("10.0.1.{host}")).collect();
     for device in &devices {
-        sqlx::query(
-            r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "probeId", "name", "slug",
-                   "hostname", "isPollingEnabled", "nextPollAt", "createdByActorType", "createdAt", "updatedAt")
-               VALUES (gen_random_uuid(), 1, $1, $2, $3, $3, $3, true, NOW(), 'System', NOW(), NOW())"#,
-        )
-        .bind(project)
-        .bind(probe)
-        .bind(device)
-        .execute(&pool)
-        .await?;
+        seed_device(&pool, probe, device, None, 161).await?;
     }
 
     let mut flows: Vec<Value> = Vec::new();
@@ -542,6 +564,70 @@ async fn a_scan_of_the_network_is_an_event_and_a_probe_polling_its_devices_is_se
     read_again(&pool, source, cursor).await?;
     scan_telemetry_for_security_events(&deps, BUDGET).await?;
     assert_eq!(events_of(&ch, project).await?.len(), 4);
+    Ok(())
+}
+
+/// A probe reads a device on the device's own port, and on the port of its credentials where it
+/// has none. A sweep of either is the probe's own work.
+#[tokio::test]
+async fn a_probe_is_expected_on_the_port_each_of_its_devices_is_read_on() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let project = seed_project(&pool).await?;
+    let now = Utc::now().trunc_subsecs(3);
+    let at = now - Duration::minutes(5);
+    turn_on(&pool, project, "network-flows", now - Duration::minutes(7)).await?;
+
+    let probe = seed_probe(&pool, project).await?;
+    let profile: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "NetworkSnmpCredentialProfile" ("version", "projectId", "name",
+               "snmpVersion", "snmpCommunityString", "snmpPort")
+           VALUES (1, $1, 'Read only', 'V2c', 'read-only', 1161) RETURNING "_id""#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    let site: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "NetworkSite" ("version", "projectId", "name", "slug",
+               "snmpCredentialProfileId")
+           VALUES (1, $1, 'Office', 'office', $2) RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(profile)
+    .fetch_one(&pool)
+    .await?;
+    let mut flows: Vec<Value> = Vec::new();
+    for (network, own_port, read_on) in [("10.0.1", 161, 1161), ("10.0.2", 2161, 2161)] {
+        for host in 1..=40 {
+            let device = format!("{network}.{host}");
+            seed_device(&pool, probe, &device, Some(site), own_port).await?;
+            let poll = Flow {
+                src: "10.0.0.250",
+                dst: &device,
+                port: read_on,
+                protocol: 17,
+                octets: 120,
+            };
+            flows.push(flow_row(project, &poll, at));
+        }
+    }
+    store(&ch, "NetworkFlowV1", &flows).await?;
+
+    let summary = scan_telemetry_for_security_events(&deps(&pool, &ch), BUDGET).await?;
+    assert_eq!(
+        (summary.sources_failed, summary.events_found),
+        (0, 0),
+        "{summary:?}"
+    );
+    let events = events_of(&ch, project).await?;
+    let mut said: Vec<&str> = events.iter().map(|event| text(event, "message")).collect();
+    said.sort_unstable();
+    assert_eq!(
+        said,
+        [1161, 2161].map(|port| format!(
+            "OneUptime's own probe traffic: 10.0.0.250 (probe \"Office probe\") reached port {port} on 40 hosts, all of them its device polling"
+        ))
+    );
     Ok(())
 }
 
