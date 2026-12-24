@@ -863,6 +863,10 @@ pub struct LicenseSnapshot {
     pub source: LicenseTokenSource,
     /// Diagnostic reason code (e.g. `"declarative-read-error"`, `"instance-mismatch"`, `"marketplace-refused"`).
     pub reason: Option<String>,
+    /// What an administrator reads of it, where that is more than its `reason` tells: a cloud
+    /// marketplace's license names the marketplace, its answer and the dates.
+    #[serde(default)]
+    pub message: Option<String>,
     /// Licensed company name.
     pub company_name: Option<String>,
     /// Seat limit (`None` = unlimited or unenforced).
@@ -1011,6 +1015,7 @@ fn invalid_snapshot(
         verification,
         source,
         reason: Some(reason.to_string()),
+        message: None,
         company_name: None,
         user_limit: None,
         is_evaluation: false,
@@ -1078,6 +1083,7 @@ pub fn classify_license(
                 verification: LicenseVerification::Verified,
                 source,
                 reason: None,
+                message: None,
                 company_name: Some(claims.company_name),
                 user_limit: claims.user_limit,
                 is_evaluation: claims.is_evaluation,
@@ -1160,6 +1166,7 @@ fn classify_unverified(
         verification: LicenseVerification::UnverifiedLegacy,
         source,
         reason: Some("unverified".to_string()),
+        message: None,
         company_name: inputs.db_legacy_company_name.clone(),
         user_limit: inputs.db_legacy_user_limit,
         is_evaluation: inputs.db_legacy_is_evaluation,
@@ -1189,6 +1196,7 @@ fn classify_trial_or_missing(
                 verification: LicenseVerification::None,
                 source: LicenseTokenSource::None,
                 reason,
+                message: None,
                 company_name: None,
                 user_limit: None,
                 // A trial is no license at all, let alone an evaluation one.
@@ -1207,6 +1215,7 @@ fn classify_trial_or_missing(
             verification: LicenseVerification::None,
             source: LicenseTokenSource::None,
             reason,
+            message: None,
             company_name: None,
             user_limit: None,
             is_evaluation: false,
@@ -1224,6 +1233,7 @@ fn classify_trial_or_missing(
         verification: LicenseVerification::None,
         source: LicenseTokenSource::None,
         reason,
+        message: None,
         company_name: None,
         user_limit: None,
         is_evaluation: false,
@@ -1280,6 +1290,7 @@ mod tests {
             verification,
             source: LicenseTokenSource::Database,
             reason: None,
+            message: None,
             company_name: None,
             user_limit: None,
             is_evaluation: false,
@@ -1600,8 +1611,6 @@ mod tests {
             "unverified-not-accepted",
             "unverified",
             "unverified-without-expiry-unlicensed",
-            "marketplace",
-            "marketplace-refused",
             "custom-code",
         ] {
             assert!(license_reason_message(Some(code), LicenseStatus::Invalid).is_some());

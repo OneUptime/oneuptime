@@ -227,6 +227,7 @@ impl LicenseProvider {
                 verification: LicenseVerification::None,
                 source: LicenseTokenSource::None,
                 reason: Some("inputs-unavailable".to_string()),
+                message: None,
                 company_name: None,
                 user_limit: None,
                 is_evaluation: false,
@@ -547,10 +548,6 @@ pub fn license_reason_message(reason: Option<&str>, status: LicenseStatus) -> Op
         }
         Some("unverified-without-expiry-unlicensed") => {
             "This installation's legacy Enterprise license has no recorded expiry date."
-        }
-        Some("marketplace") => "Licensed through a cloud marketplace subscription.",
-        Some("marketplace-refused") => {
-            "The cloud marketplace refused usage reporting for this subscription."
         }
         Some(other) => other,
         None => match status {
