@@ -7,8 +7,7 @@ use crate::cloud_marketplace_adapters::{
     MarketplacePurchase, MarketplacePurchaseFacts, PurchaseStatus,
 };
 use crate::cloud_marketplace_usage::{
-    effective_status, purchase_of, resumes_billing, select_purchases,
-    set_marketplace_billing_status,
+    effective_status, purchase_of, resumes_billing, select_purchases, write_purchase,
 };
 use crate::marketplace::{
     purchase_cookies, CloudMarketplaceKind, PendingMarketplaceClaim, ResolvedMarketplacePurchase,
@@ -401,9 +400,9 @@ impl PgMarketplaceStore {
     }
 
     /// The purchase on record, if it is, given what the marketplace said: only what the
-    /// marketplace spoke of changes (`updatePurchase`), and a new status reaches the project it
-    /// pays for. Rows Rust builds wrote with a lowercase marketplace are repaired to Node's
-    /// spelling. Its ID and the project it pays for.
+    /// marketplace spoke of changes (`updatePurchase`), and the project it pays for takes a new
+    /// status with it. Rows Rust builds wrote with a lowercase marketplace are repaired to
+    /// Node's spelling. Its ID and the project it pays for.
     async fn refresh_purchase(
         &self,
         marketplace: CloudMarketplaceKind,
@@ -429,7 +428,7 @@ impl PgMarketplaceStore {
         let new_status = effective_status(current_status, purchase.status, project_id.is_some());
         let reset_usage_cursor = resumes_billing(current_status, new_status);
         let facts = &purchase.facts;
-        sqlx::query(
+        let update = sqlx::query(
             r#"UPDATE "MarketplaceSubscription"
                SET "marketplace" = $2,
                    "status" = COALESCE($3, "status"),
@@ -462,13 +461,15 @@ impl PgMarketplaceStore {
         .bind(facts.is_free_trial)
         .bind(facts.external_state.as_deref())
         .bind(facts.details.as_ref())
-        .bind(reset_usage_cursor)
-        .execute(&self.pool)
+        .bind(reset_usage_cursor);
+        write_purchase(
+            &self.pool,
+            &self.notices,
+            update,
+            project_id.zip(new_status),
+        )
         .await
         .map_err(mp_err_str)?;
-        if let (Some(status), Some(project_id)) = (new_status, project_id) {
-            set_marketplace_billing_status(&self.pool, &self.notices, project_id, status).await?;
-        }
         Ok(Some((id, project_id)))
     }
 
