@@ -255,12 +255,12 @@ impl DomainError {
     }
 }
 
-impl IntoResponse for DomainError {
-    /// `{"message": ...}` with the error's status, a refusal's details beside
+impl DomainError {
+    /// The answer with the error's status and its message in `field`, a refusal's details beside
     /// the message, and `Retry-After` when a rate limit carries one.
-    fn into_response(self) -> Response {
+    fn into_response_in(self, field: ErrorField) -> Response {
         let retry_after = match &self {
-            Self::Internal(why) => return answer_unexplained(why, ErrorField::Message),
+            Self::Internal(why) => return answer_unexplained(why, field),
             Self::TooManyRequestsWithRetryAfter {
                 retry_after_secs, ..
             } => Some((*retry_after_secs).max(1)),
@@ -272,8 +272,21 @@ impl IntoResponse for DomainError {
         };
         let message = self.to_string();
         let code = self.exception_code();
-        answer_error(code, &message, ErrorField::Message, details, retry_after)
+        answer_error(code, &message, field, details, retry_after)
     }
+}
+
+impl IntoResponse for DomainError {
+    /// The message is in `message`.
+    fn into_response(self) -> Response {
+        self.into_response_in(ErrorField::Message)
+    }
+}
+
+/// What a route answers whose own refusals have their message in `error`, as an error does that
+/// Node's handler passes on; the check of who asks, before it, answers in `message`.
+pub(crate) fn refused_in_error(answer: Result<Response, DomainError>) -> Response {
+    answer.unwrap_or_else(|refusal| refusal.into_response_in(ErrorField::Error))
 }
 
 /// Converts an `ou_auth::AuthError` (such as a `MessageLimits` refusal) into a
