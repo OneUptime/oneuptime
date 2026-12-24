@@ -23,7 +23,7 @@ Toda mudança segue os mesmos passos, nesta ordem:
 6. **Inicie, e verifique.** O OneUptime só inicia quando o `ENCRYPTION_SECRET` é a chave com que os dados dele foram criptografados. Entre, encontre os seus monitores, e abra **Integridade do OneUptime** no Admin Dashboard: ela não lista nada a corrigir.
 7. **Mude o DNS, e aponte as suas sondas para a nova instalação.** Mantenha a antiga parada: duas instalações com os mesmos dados acionam, ambas, a sua equipe.
 
-Onde um Valkey está em execução, como no Kubernetes, ele guarda caches, contadores, bloqueios e as aprovações de workflows que ninguém respondeu ainda, e nada nele é movido: faça com que essas aprovações sejam respondidas antes. Sem um, como no Docker Compose, as aprovações estão no PostgreSQL e são movidas com ele. Mantenha a instalação antiga, os volumes e os backups dela até que a nova tenha rodado como você espera por alguns dias.
+Onde um Valkey está em execução, como no Kubernetes, ele guarda caches, contadores e bloqueios, e nada nele é movido. Mantenha a instalação antiga, os volumes e os backups dela até que a nova tenha rodado como você espera por alguns dias.
 
 Na Enterprise Edition, os backups que o Admin Dashboard faz se restauram na nova instalação, no Docker Compose ou no Kubernetes, então eles também movem uma instalação do Docker Compose para o chart do Helm: veja [Mudar para um novo servidor](/docs/installation/backups#mudar-para-um-novo-servidor). O primeiro passo dele é o primeiro passo desta página: as chaves.
 

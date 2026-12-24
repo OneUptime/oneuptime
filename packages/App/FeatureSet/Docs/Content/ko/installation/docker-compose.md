@@ -55,7 +55,7 @@ flowchart TB
 
 새 설치는 `postgres:17`을 실행합니다. PostgreSQL이 처음 시작하기 전에 `npm start`가 `config.env`에 `POSTGRES_VERSION=17`을 설정하기 때문입니다. `config.env`에 `POSTGRES_VERSION`이 없는 설치는 [PostgreSQL을 더 새로운 메이저 버전으로 옮기기](#postgresql을-더-새로운-메이저-버전으로-옮기기)에 나온 대로 `npm run upgrade-postgres`가 PostgreSQL 17과 `postgres-17` 볼륨으로 옮길 때까지 `postgres:15`를 실행합니다. 독립 실행 빠른 시작은 `postgres:15`를 실행합니다.
 
-Valkey가 없으면 `app`은 Valkey가 보관할 것을 자신의 메모리에 보관합니다. 멈출 때 이를 PostgreSQL에 기록하므로 OneUptime을 재시작하거나 업데이트해도 아무것도 잃지 않습니다. 강제로 종료되거나 서버가 고장 나도 호출하려던 사람은 모두 호출됩니다. 몇몇 집계의 마지막 몇 초만 사라지고, 그 순간 로그인하던 사람은 처음부터 다시 합니다. 나중에 OneUptime에 Valkey를 마련하면, 다음에 시작할 때 보관하던 것을 그리로 옮깁니다.
+Valkey가 없으면 `app`은 Valkey가 보관할 것을 자신의 메모리에 보관합니다. 멈출 때 이를 PostgreSQL에 기록하므로 OneUptime을 재시작하거나 업데이트해도 아무것도 잃지 않습니다. 강제로 종료되거나 서버가 고장 나도 호출하려던 사람은 모두 호출됩니다. 몇몇 집계의 마지막 몇 초만 사라지고, 그 순간 로그인하던 사람은 처음부터 다시 합니다. 나중에 OneUptime에 Valkey를 마련하거나 다시 끄면 집계도 함께 옮겨지고, 잃어서는 안 되는 것은 PostgreSQL에 남습니다.
 
 > [!NOTE]
 > `valkey` 서비스를 실행하려면 `config.env`에서 `COMPOSE_PROFILES`에 `ha`를 추가하고 `VALKEY_HOST=valkey`로 설정하세요. 이 서비스는 Redis 7.2의 BSD 라이선스 포크인 [Valkey](https://valkey.io)를 실행하며, `VALKEY_*` 설정으로 구성합니다. Redis 프로토콜을 쓰는 서버라면 무엇이든 동작합니다. 원한다면 관리형 Redis로 `VALKEY_HOST`를 지정하세요. 이 설정들은 13.0.0까지 `REDIS_*`라는 이름이었습니다. 예전 이름도 계속 읽히고, 컨테이너는 여전히 호스트 이름 `redis`에도 응답합니다. 이전 `config.env`는 수정할 필요가 없습니다. 그 `VALKEY_HOST`나 `REDIS_HOST`가 `valkey` 서비스를 가리키는데 이를 시작하는 것이 없으면, `npm start`가 그 설정을 비우고 알려 줍니다.
@@ -1413,7 +1413,7 @@ DATABASE_PORT=6432
 
 | 프로필 | 추가되는 구성 | 일치하는 `config.env` 설정 |
 | --- | --- | --- |
-| `worker` | 전용 BullMQ 큐 워커(`WORKER_REPLICAS`, 기본값 `2`). | `app`이 API/UI/수집만 처리하도록 `DISABLE_QUEUE_WORKERS=true`를 설정합니다. |
+| `worker` | `app` 대신 백그라운드 작업을 실행하는 워커(`WORKER_REPLICAS`, 기본값 `2`). | `app`이 API/UI/수집만 처리하도록 `DISABLE_QUEUE_WORKERS=true`를 설정합니다. |
 | `critical-worker` | 온콜 호출과 에스컬레이션, 프로브의 결과, 텔레메트리 모니터의 평가, 새 인시던트의 후속 작업만 맡는 워커로, 텔레메트리가 몰려도 느려지지 않습니다(`CRITICAL_WORKER_REPLICAS`, 기본값 `2`). | `app`과 `worker`가 그 큐를 이 워커에 맡기도록 `WORKER_QUEUES=-critical`을 설정합니다. |
 | `telemetry-writer` | 고정 크기 ClickHouse 팬인 쓰기 계층(`TELEMETRY_WRITER_REPLICAS`, 기본값 `2`). | `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`를 설정합니다. |
 | `pgbouncer` | 내부 포트 `6432`의 PgBouncer 트랜잭션 커넥션 풀러. | `DATABASE_HOST=pgbouncer`와 `DATABASE_PORT=6432`를 설정합니다. |
@@ -1663,7 +1663,13 @@ docker compose -f compose.quickstart.yml up -d
 
 `npm run update`와 마찬가지로 새 릴리스의 데이터베이스 마이그레이션은 앱이 시작할 때 실행됩니다. `up -d`는 마이그레이션을 최대 20분까지 기다리며, 앱이 준비되면 `ingress`, `probe-1`, `global-runner`를 시작합니다. `docker compose -f compose.quickstart.yml logs app`이 아직 `Still applying`을 표시하는데 `dependency failed to start`로 멈추면, 마이그레이션이 끝나기를 기다린 다음 `docker compose -f compose.quickstart.yml up -d`를 다시 실행하세요.
 
-18.4.0 다음 릴리스부터 빠른 시작의 Valkey는 데이터를 `valkey` 볼륨에 보관하고, 전체 설치의 Valkey처럼 `.env`에서 `VALKEY_APPEND_ONLY`를 읽습니다. 지정하지 않으면 `no`가 적용되며, Valkey는 이전처럼 디스크에 아무것도 보관하지 않습니다. Valkey가 다시 시작되어도 아직 아무도 답하지 않은 워크플로 승인과 요청 제한 카운터 같은 카운터를 유지하려면 그곳에 `VALKEY_APPEND_ONLY=yes`를 설정하세요. 함께 제공되는 ClamAV는 `.env`에 `COMPOSE_PROFILES=clamav`가 있을 때만 시작되며, `CLAMAV_HOST=clamav`도 있으면 OneUptime이 업로드된 파일을 이 ClamAV로 검사합니다.
+18.7까지의 빠른 시작은 Valkey를 실행했고, 큐에 있는 작업과 아직 아무도 답하지 않은 워크플로 승인을 거기에 보관했습니다. 새 릴리스에는 Valkey가 필요 없습니다. 그런 릴리스에서 업데이트하면 이전 Valkey에 아직 남은 것을 새 릴리스가 스스로 넘겨받고, `up -d`는 이를 위해 그 컨테이너를 계속 실행해 둡니다. 한 시간 뒤에 컨테이너를 제거하세요:
+
+```bash
+docker compose -f compose.quickstart.yml rm --stop --force valkey
+```
+
+그래도 빠른 시작에서 Valkey를 실행하려면 `.env`에 `COMPOSE_PROFILES=ha`와 `VALKEY_HOST=valkey`를 설정하고, ClamAV도 실행한다면 `COMPOSE_PROFILES=clamav,ha`로 설정하세요. 이 Valkey는 디스크에 아무것도 보관하지 않으므로 다시 시작되면 요청 제한 카운터가 처음부터 다시 셉니다. `valkey` 볼륨에 유지하려면 그곳에 `VALKEY_APPEND_ONLY=yes`도 설정하세요. 함께 제공되는 ClamAV는 `.env`에 `COMPOSE_PROFILES=clamav`가 있을 때만 시작되며, `CLAMAV_HOST=clamav`도 있으면 OneUptime이 업로드된 파일을 이 ClamAV로 검사합니다.
 
 새 파일은 옆의 `certs` 폴더를 ingress에, `TRUSTED_CA_CERTIFICATES_FILE`이 가리키는 파일을 앱, ingress, 프로브, 글로벌 Runner, doctor에도 전체 설치와 같은 방식으로 마운트합니다. 따라서 직접 준비한 인증서와 자체 인증 기관을 `.env`에서 쓸 수 있습니다. `certs` 폴더가 없으면 Docker가 빈 폴더를 만듭니다. `.env`에 이미 `TRUSTED_CA_CERTIFICATES_FILE`을 설정해 두었다면(이전에는 어떤 컨테이너에도 전달되지 않았습니다), 업데이트하기 전에 그 파일을 제자리에 두세요. 파일이 없는 동안 `up -d`는 어떤 컨테이너도 교체하기 전에 Docker의 `bind source path does not exist`로 멈춥니다.
 
