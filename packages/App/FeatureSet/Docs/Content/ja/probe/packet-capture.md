@@ -51,7 +51,7 @@ sequenceDiagram
 | ホストネットワーク | プローブがホスト自身のインターフェースとミラーポートを見られるようにします。これがないと、プローブにはコンテナのネットワークしか見えません。 |
 | `NET_RAW` ケーパビリティ | tcpdump がキャプチャできるようにします。Docker はデフォルトで付与します。Kubernetes の Pod Security の restricted 標準では外されるので、追加してください。 |
 
-The official probe image runs as a user other than root (`65532`) and hands `NET_RAW` on to `tcpdump`, so the container needs no root. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
+公式のプローブイメージは root 以外のユーザー (`65532`) で実行され、`NET_RAW` を `tcpdump` に渡すので、コンテナに root は必要ありません。26 より前の Docker では `no-new-privileges` を外してください。これがあると、root 以外のユーザーはケーパビリティを使えません。
 
 :::tabs
 @tab Docker
@@ -212,7 +212,7 @@ spec:
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump がインターフェースを開けませんでした。プローブのコンテナに `NET_RAW` ケーパビリティを付与してください。Docker では `--cap-add NET_RAW`、Docker Compose では `cap_add`、Kubernetes では `securityContext.capabilities.add` を使います。
 
-If the container has the capability and the capture still fails, the capability does not reach the probe: its image is older than release 18.8, or `no-new-privileges` keeps it out with a Docker release before 26. Update the image and leave out `no-new-privileges`, or run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
+コンテナにケーパビリティがあるのにキャプチャが失敗する場合は、ケーパビリティがプローブに届いていません。イメージがリリース 18.8 より古いか、26 より前の Docker で `no-new-privileges` が妨げています。イメージを更新して `no-new-privileges` を外すか、コンテナも root で実行してください (Docker では `--user root`、Docker Compose では `user: root`、Kubernetes では `securityContext.runAsUser: 0`)。
 :::
 
 :::details "The interface does not exist on the probe"

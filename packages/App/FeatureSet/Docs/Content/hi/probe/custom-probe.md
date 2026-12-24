@@ -314,16 +314,16 @@ volumes:
 ```
 :::
 
-## What a probe needs to ping
+## प्रोब को Ping करने के लिए क्या चाहिए
 
-The probe's image runs as user `65532`, not as root. Docker, and Kubernetes with most container runtimes, give a container the `NET_RAW` capability, and the image hands it on to `ping`, network discovery and packet captures. A probe started with one of the commands above needs nothing more.
+प्रोब की इमेज उपयोगकर्ता `65532` के रूप में चलती है, root के रूप में नहीं। Docker, और ज़्यादातर कंटेनर रनटाइम के साथ Kubernetes, कंटेनर को `NET_RAW` क्षमता देते हैं, और इमेज उसे `ping`, नेटवर्क खोज और पैकेट कैप्चर को सौंपती है। ऊपर दी गई किसी कमांड से शुरू किए गए प्रोब को और कुछ नहीं चाहिए।
 
-A probe that cannot ping says so on its page, under **Self-Checks**, with the reason. It needs one of these:
+जो प्रोब Ping नहीं कर सकता, वह अपने पेज पर **स्व-जाँच** के अंतर्गत कारण के साथ यह बताता है। उसे इनमें से एक चाहिए:
 
-- **The `NET_RAW` capability.** Add it with `--cap-add NET_RAW` in Docker, `cap_add` in Docker Compose or `securityContext.capabilities.add` in Kubernetes. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
-- **A `net.ipv4.ping_group_range` that includes its user.** With host networking the host's value counts: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`. In Kubernetes, set it under `securityContext.sysctls` of the probe's pod. This is enough for Ping and IP monitors and for discovery, not for packet captures.
+- **`NET_RAW` क्षमता।** इसे Docker में `--cap-add NET_RAW`, Docker Compose में `cap_add` या Kubernetes में `securityContext.capabilities.add` से जोड़ें। 26 से पहले की Docker रिलीज़ के साथ `no-new-privileges` हटा दें: यह root के अलावा हर उपयोगकर्ता से क्षमता को दूर रखता है।
+- **ऐसा `net.ipv4.ping_group_range` जिसमें उसका उपयोगकर्ता शामिल हो।** होस्ट नेटवर्किंग में होस्ट का मान गिना जाता है: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`। Kubernetes में इसे प्रोब के पॉड के `securityContext.sysctls` में सेट करें। यह Ping और IP मॉनिटर और खोज के लिए काफ़ी है, पैकेट कैप्चर के लिए नहीं।
 
-A receiver on a port below 1024, such as UDP 162 for SNMP traps, needs the `NET_BIND_SERVICE` capability in the same way, or a `net.ipv4.ip_unprivileged_port_start` no higher than the port.
+1024 से नीचे के पोर्ट पर रिसीवर को, जैसे SNMP ट्रैप के लिए UDP 162, इसी तरह `NET_BIND_SERVICE` क्षमता चाहिए, या ऐसा `net.ipv4.ip_unprivileged_port_start` जो उस पोर्ट से बड़ा न हो।
 
 ## प्रोब अपडेट करें
 

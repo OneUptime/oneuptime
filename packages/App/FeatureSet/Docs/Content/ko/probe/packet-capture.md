@@ -51,7 +51,7 @@ sequenceDiagram
 | 호스트 네트워크 | 프로브가 호스트 자체의 인터페이스와 미러 포트를 볼 수 있게 합니다. 없으면 프로브는 자기 컨테이너의 네트워크만 봅니다. |
 | `NET_RAW` 권한(capability) | tcpdump가 캡처할 수 있게 합니다. Docker는 기본으로 부여합니다. Kubernetes의 Pod Security restricted 표준은 이를 제거하므로 추가하세요. |
 
-The official probe image runs as a user other than root (`65532`) and hands `NET_RAW` on to `tcpdump`, so the container needs no root. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
+공식 프로브 이미지는 root가 아닌 사용자(`65532`)로 실행되고 `NET_RAW`를 `tcpdump`에 넘겨주므로 컨테이너에 root가 필요하지 않습니다. 26 이전의 Docker 릴리스에서는 `no-new-privileges`를 빼세요. 이 옵션은 root가 아닌 모든 사용자에게서 이 권한을 막습니다.
 
 :::tabs
 @tab Docker
@@ -212,7 +212,7 @@ spec:
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump가 인터페이스를 열지 못했습니다. 프로브 컨테이너에 `NET_RAW` 권한을 주세요. Docker는 `--cap-add NET_RAW`, Docker Compose는 `cap_add`, Kubernetes는 `securityContext.capabilities.add`를 사용합니다.
 
-If the container has the capability and the capture still fails, the capability does not reach the probe: its image is older than release 18.8, or `no-new-privileges` keeps it out with a Docker release before 26. Update the image and leave out `no-new-privileges`, or run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
+컨테이너에 권한이 있는데도 캡처가 실패한다면 권한이 프로브까지 닿지 않는 것입니다. 이미지가 릴리스 18.8보다 오래되었거나, 26 이전의 Docker 릴리스에서 `no-new-privileges`가 막고 있습니다. 이미지를 업데이트하고 `no-new-privileges`를 빼거나, 컨테이너도 root로 실행하세요(Docker는 `--user root`, Docker Compose는 `user: root`, Kubernetes는 `securityContext.runAsUser: 0`).
 :::
 
 :::details "The interface does not exist on the probe"
