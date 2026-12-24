@@ -4,7 +4,7 @@ use super::*;
 use crate::dashboards_integrations::dashboard_pg_service;
 use crate::security_data_hooks::common::date_text;
 use crate::security_data_hooks::network_address_block::{
-    self, contains_block, parse as parse_address_block, AddressFamily, NetworkAddressBlock,
+    contains_block, parse as parse_address_block, AddressFamily, NetworkAddressBlock,
 };
 use crate::security_data_hooks::security_record_hooks::{
     blocklist_feed_secret_hint, generate_blocklist_feed_secret, revoke_blocklist_feed_secret,
@@ -33,7 +33,7 @@ use ou_security::{
 };
 use serde_json::json;
 use sha2::Sha256;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -172,46 +172,63 @@ fn entry_matches_family(entry: &BlocklistFeedEntry, family: Option<&str>) -> boo
     }
 }
 
-/// Drops entries already covered by an earlier broader CIDR range of the same family
-/// so `nftables` interval sets never fail on overlapping elements
-/// (`withoutCoveredSecurityBlocklistFeedEntries`).
-fn without_covered_entries<'a>(entries: &[&'a BlocklistFeedEntry]) -> Vec<&'a BlocklistFeedEntry> {
-    let mut parsed: Vec<(
-        &'a BlocklistFeedEntry,
-        Option<network_address_block::NetworkAddressBlock>,
-    )> = entries
-        .iter()
-        .copied()
-        .map(|e| (e, parse_address_block(&e.address)))
-        .collect();
-    // Sort broader prefixes before narrower ones within each family so covering check is O(n).
-    parsed.sort_by(|a, b| match (&a.1, &b.1) {
-        (Some(ba), Some(bb)) => {
-            let fa = matches!(ba.family, AddressFamily::V6);
-            let fb = matches!(bb.family, AddressFamily::V6);
-            fa.cmp(&fb)
-                .then_with(|| ba.groups.cmp(&bb.groups))
-                .then_with(|| ba.prefix_length.cmp(&bb.prefix_length))
-        }
-        _ => a.0.address.cmp(&b.0.address),
-    });
+/// How many entries a feed holds at most: the oldest blocks
+/// (`SECURITY_BLOCKLIST_MAX_ACTIVE_BLOCKS`).
+pub(crate) const BLOCKLIST_FEED_MAX_ENTRIES: i64 = 20_000;
 
-    let mut kept: Vec<(
-        &'a BlocklistFeedEntry,
-        Option<network_address_block::NetworkAddressBlock>,
-    )> = Vec::with_capacity(parsed.len());
-    for (entry, maybe_block) in parsed {
-        let covered = match &maybe_block {
-            Some(block) => kept
-                .iter()
-                .any(|(_, prev)| prev.as_ref().is_some_and(|pb| contains_block(pb, block))),
-            None => false,
-        };
-        if !covered {
-            kept.push((entry, maybe_block));
+/// What a feed serves of the blocks in force, each its address or range and what is said of it,
+/// the oldest first: each address or range once, in the order of the addresses, so that the same
+/// blocks always make the same file (`selectSecurityBlocklistFeedEntries`).
+pub(crate) fn blocklist_feed_entries(
+    blocks: impl IntoIterator<Item = (String, String)>,
+) -> Vec<BlocklistFeedEntry> {
+    let mut entries = BTreeMap::new();
+    for (value, comment) in blocks {
+        if let Some(block) = parse_address_block(&value) {
+            entries.entry(block).or_insert(comment);
         }
     }
-    kept.into_iter().map(|(e, _)| e).collect()
+    entries
+        .into_iter()
+        .map(|(block, comment)| BlocklistFeedEntry {
+            is_ipv6: block.family == AddressFamily::V6,
+            address: block.text,
+            comment: Some(comment),
+            active: true,
+        })
+        .collect()
+}
+
+/// `comment` on one line of printable text, as a firewall reads a line break in it as a line of
+/// the list (`toSecurityBlocklistFeedComment`).
+fn on_one_line(comment: &str) -> String {
+    let words = comment
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty());
+    let line = words.collect::<Vec<_>>().join(" ");
+    line.chars().take(200).collect()
+}
+
+/// Leaves out what a range of the list already holds: an nftables set refuses overlapping
+/// entries (`withoutCoveredSecurityBlocklistFeedEntries`).
+fn without_covered_entries<'a>(entries: &[&'a BlocklistFeedEntry]) -> Vec<&'a BlocklistFeedEntry> {
+    let mut blocks: Vec<(NetworkAddressBlock, &'a BlocklistFeedEntry)> = entries
+        .iter()
+        .filter_map(|entry| Some((parse_address_block(&entry.address)?, *entry)))
+        .collect();
+    blocks.sort_by(|(first, _), (second, _)| first.cmp(second));
+    let mut kept: Vec<(NetworkAddressBlock, &'a BlocklistFeedEntry)> = Vec::new();
+    for (block, entry) in blocks {
+        // Two ranges are apart, or one holds the other: in order, only the last one kept can
+        // hold this one.
+        let is_covered = kept
+            .last()
+            .is_some_and(|(last, _)| contains_block(last, &block));
+        if !is_covered {
+            kept.push((block, entry));
+        }
+    }
+    kept.into_iter().map(|(_, entry)| entry).collect()
 }
 
 /// Renders active, non-protected blocklist entries deterministically in the requested
@@ -253,9 +270,8 @@ pub fn render_blocklist_feed_for_family(
             }
             for entry in active {
                 if with_comments {
-                    if let Some(ref c) = entry.comment {
-                        let single_line = c.replace(['\r', '\n'], " ");
-                        out.push_str(&format!("# {single_line}\n"));
+                    if let Some(comment) = &entry.comment {
+                        out.push_str(&format!("# {}\n", on_one_line(comment)));
                     }
                 }
                 out.push_str(&entry.address);

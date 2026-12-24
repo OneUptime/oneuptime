@@ -514,6 +514,7 @@ mod case_routes;
 mod data_sources_and_guards;
 mod playbook_routes;
 
+pub(crate) use blocklist_feed::{blocklist_feed_entries, BLOCKLIST_FEED_MAX_ENTRIES};
 pub use blocklist_feed::{
     blocklist_source_ip_allows, hash_blocklist_secret, match_blocklist_secret, md5_hex,
     mint_blocklist_secret, parse_blocklist_feed_file, render_blocklist_feed,

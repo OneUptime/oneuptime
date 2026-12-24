@@ -2,9 +2,11 @@
 
 use super::*;
 use crate::pg_store::{failed, id_of, id_text, PgPlatformStore, SYSTEM_ACTOR};
+use crate::security_blocklist_reconciler::types::entry_comment;
+use crate::security_data::{blocklist_feed_entries, BLOCKLIST_FEED_MAX_ENTRIES};
 use crate::state::{
-    BlocklistFeedEntry, PlaybookRunStatus, PlaybookStepResult, PlaybookStepTarget,
-    SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord, StoreResult,
+    PlaybookRunStatus, PlaybookStepResult, PlaybookStepTarget, SecurityBlocklistFeedRecord,
+    SecurityCaseRecord, SecurityPlaybookRunRecord, StoreResult,
 };
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
@@ -1123,40 +1125,31 @@ impl PgPlatformStore {
             .map(ToString::to_string)
             .collect();
 
-        let block_rows = sqlx::query(
-            r#"SELECT "value", "reason"
-               FROM "SecurityBlock"
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-                 AND "state" = 'Active'
-                 AND "indicatorType" IN ('IpAddress', 'IpRange', 'Cidr')
-                 AND ("expiresAt" IS NULL OR "expiresAt" > now())
+        let blocks: Vec<(String, Option<String>, Option<DateTime<Utc>>)> = sqlx::query_as(
+            r#"SELECT b."value", c."caseNumberWithPrefix", b."expiresAt"
+               FROM "SecurityBlock" AS b
+               LEFT JOIN "SecurityCase" AS c ON c."_id" = b."securityCaseId" AND c."deletedAt" IS NULL
+               WHERE b."projectId" = $1
+                 AND b."deletedAt" IS NULL
+                 AND b."state" = 'Active'
+                 AND b."indicatorType" IN ('IpAddress', 'IpRange', 'Cidr')
+                 AND (b."expiresAt" IS NULL OR b."expiresAt" > now())
                  AND (
-                     "action" = 'Block'
-                     OR ("action" = 'Challenge' AND "challengeFallsBackToBlock" = true)
+                     b."action" = 'Block'
+                     OR (b."action" = 'Challenge' AND b."challengeFallsBackToBlock" = true)
                  )
-               ORDER BY "createdAt" ASC, "_id" ASC"#,
+               ORDER BY b."createdAt" ASC, b."_id" ASC
+               LIMIT $2"#,
         )
         .bind(project_uuid)
+        .bind(BLOCKLIST_FEED_MAX_ENTRIES)
         .fetch_all(self.pool())
         .await
         .map_err(failed)?;
-
-        let mut entries = Vec::with_capacity(block_rows.len());
-        for brow in &block_rows {
-            let address: String = brow.try_get("value").map_err(failed)?;
-            let comment: Option<String> = brow
-                .try_get::<Option<String>, _>("reason")
-                .map_err(failed)?
-                .filter(|s| !s.trim().is_empty());
-            let is_ipv6 = address.contains(':');
-            entries.push(BlocklistFeedEntry {
-                address,
-                is_ipv6,
-                comment,
-                active: true,
-            });
-        }
+        let entries =
+            blocklist_feed_entries(blocks.into_iter().map(|(value, case_number, expires_at)| {
+                (value, entry_comment(case_number.as_deref(), expires_at))
+            }));
 
         let fetch_count_i64: i64 = sqlx::query_scalar(
             r#"SELECT COUNT(*) FROM "SecurityBlocklistFeedFetch"

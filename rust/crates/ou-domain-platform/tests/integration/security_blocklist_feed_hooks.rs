@@ -587,10 +587,12 @@ async fn blocklist_feed_http_routes_cover_methods_formats_etag_checkpoint_rotati
     .await?;
     assert_eq!(plain.status, StatusCode::OK);
     let plain_text = String::from_utf8(plain.body.clone())?;
-    assert!(plain_text.contains("# broad range second line\n198.51.100.0/24\n"));
-    assert!(plain_text.contains("2001:db8:beef::1\n"));
-    assert!(!plain_text.contains("203.0.113.99"));
-    assert!(!plain_text.contains("198.51.100.200"));
+    assert_eq!(
+        plain_text,
+        "# OneUptime blocklist until lifted\n198.51.100.0/24\n\
+         # OneUptime blocklist until lifted\n198.51.100.7\n\
+         # OneUptime blocklist until lifted\n2001:db8:beef::1\n"
+    );
     let plain_etag = plain
         .header(header::ETAG.as_str())
         .ok_or("missing etag")?
@@ -886,5 +888,146 @@ async fn blocklist_feed_http_routes_cover_methods_formats_etag_checkpoint_rotati
         false,
     );
     assert_eq!(empty_v4, format!("{BLOCKLIST_EMPTY_IPV4_PLACEHOLDER}\n"));
+    Ok(())
+}
+
+/// What a firewall reads of blocks as the server stores them. The lines are those of the page
+/// "Blocklist Feeds for Firewalls and Proxies".
+#[tokio::test]
+async fn a_feed_says_a_blocks_case_and_until_when_and_lists_each_address_once_in_order(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let case: Uuid = sqlx::query_scalar(
+        r#"WITH "status" AS (
+               INSERT INTO "SecurityCaseStatus" ("version", "projectId", "name", "slug", "color", "isNewStatus", "order")
+               VALUES (1, $1, 'Open', 'open', '#3b82f6', TRUE, 1) RETURNING "_id"
+           ), "priority" AS (
+               INSERT INTO "SecurityCasePriority" ("version", "projectId", "name", "slug", "color", "order")
+               VALUES (1, $1, 'High', 'high', '#ef4444', 1) RETURNING "_id"
+           )
+           INSERT INTO "SecurityCase" (
+               "version", "projectId", "title", "caseNumberWithPrefix",
+               "securityCaseStatusId", "securityCasePriorityId"
+           )
+           SELECT 1, $1, 'Sign-ins from one address', 'CASE-42', "status"."_id", "priority"."_id"
+           FROM "status", "priority"
+           RETURNING "_id""#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    let of_the_case = "2099-11-21T10:42:31Z";
+    for (kind, value, reach, case, until, reason) in [
+        (
+            "IpAddress",
+            "203.0.113.7",
+            "Edge",
+            Some(case),
+            Some(of_the_case),
+            Some("The laptop Ada lost"),
+        ),
+        (
+            "IpAddress",
+            "203.0.113.7",
+            "Everywhere",
+            None,
+            None,
+            Some("Ada's laptop, on every machine"),
+        ),
+        ("IpAddress", "2001:db8:beef::1", "Edge", None, None, None),
+        ("IpRange", "198.51.100.0/24", "Edge", None, None, None),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "SecurityBlock" (
+                   "version", "projectId", "indicatorType", "value", "reach", "securityCaseId",
+                   "expiresAt", "reason"
+               ) VALUES (1, $1, $2, $3, $4, $5, $6::timestamptz, $7)"#,
+        )
+        .bind(project)
+        .bind(kind)
+        .bind(value)
+        .bind(reach)
+        .bind(case)
+        .bind(until)
+        .bind(reason)
+        .execute(&pool)
+        .await?;
+    }
+
+    let config = PlatformConfig {
+        encryption_secret: "blocklist-feed-lines-test-secret-0123456789".to_string(),
+        token_signing_key: "blocklist-feed-lines-test-secret-0123456789".to_string(),
+        ..PlatformConfig::default()
+    };
+    let feed_id = Uuid::new_v4().to_string();
+    let secret = "feed-lines-secret-abcdef0123456789";
+    let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    store
+        .upsert_blocklist_feed(SecurityBlocklistFeedRecord {
+            id: feed_id.clone(),
+            project_id: project.to_string(),
+            name: "FortiGate feed".to_string(),
+            secret_hash: Some(hash_blocklist_secret(secret, &config.encryption_secret)),
+            previous_secret_hash: None,
+            previous_secret_expires_at: None,
+            source_ip_allowlist: Vec::new(),
+            entries: Vec::new(),
+            protected_addresses: HashSet::new(),
+            protection_check_unavailable: false,
+            fetch_count: 0,
+            last_fetched_at: None,
+        })
+        .await?;
+    let app = common::router(Arc::new(PlatformDomainState::for_server(
+        config,
+        Arc::clone(&store) as Arc<dyn PlatformStore>,
+        Arc::new(InMemoryRateLimitStore::new()),
+        Arc::new(LocalCacheBackend::new(64)),
+        ModelEventEmitters::recording(),
+        &EnvSource::from_pairs([(SERVER_PRODUCTS_ENV_VAR, r#"{"securityEvents":true}"#)]),
+    )));
+    for (file, holds) in [
+        (
+            "blocklist.txt?comments=1",
+            "# OneUptime blocklist until lifted\n198.51.100.0/24\n\
+             # OneUptime case CASE-42 until 2099-11-21 10:42 UTC\n203.0.113.7\n\
+             # OneUptime blocklist until lifted\n2001:db8:beef::1\n",
+        ),
+        (
+            "blocklist.txt",
+            "198.51.100.0/24\n203.0.113.7\n2001:db8:beef::1\n",
+        ),
+        (
+            "nginx.conf",
+            "# OneUptime blocklist: 3 entries. Include it in an http, server or location block.\n\
+             deny 198.51.100.0/24;\ndeny 203.0.113.7;\ndeny 2001:db8:beef::1;\n",
+        ),
+    ] {
+        let uri = format!("/api/blocklist-feed/{feed_id}/{secret}/{file}");
+        let answer = common::send(&app, Method::GET, &uri, &[], None).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{file}");
+        assert_eq!(String::from_utf8(answer.body)?, holds, "{file}");
+    }
+    let counts: Vec<Option<i32>> =
+        sqlx::query_scalar(r#"SELECT DISTINCT "entryCount" FROM "SecurityBlocklistFeedFetch""#)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(counts, [Some(3)]);
+
+    // 20,001 blocks made the day before: a feed holds the 20,000 oldest.
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlock" ("version", "projectId", "indicatorType", "value", "createdAt")
+           SELECT 1, $1, 'IpAddress', host('1.0.0.0'::inet + n), now() - interval '1 day' + n * interval '1 second'
+           FROM generate_series(1, 20001) AS n"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let feed = store.get_blocklist_feed(&feed_id).await?.ok_or("no feed")?;
+    assert_eq!(feed.entries.len(), 20_000);
+    let ends = [feed.entries.first(), feed.entries.last()]
+        .map(|entry| entry.map(|entry| entry.address.as_str()));
+    assert_eq!(ends, [Some("1.0.0.1"), Some("1.0.78.32")]);
     Ok(())
 }
