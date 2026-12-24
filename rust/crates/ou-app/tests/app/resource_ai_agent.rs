@@ -21,6 +21,7 @@ use sqlx::PgPool;
 use tempfile::TempDir;
 use uuid::Uuid;
 
+use crate::ai_agents::{choose_fixes, how_to_turn_fixes_on};
 use crate::data_observability_agent::{ingestion_key, serve, CLUSTER_KEY, ENCRYPTION_SECRET};
 use crate::support::{
     compose, image, mounted, on_a_stack_of_its_own, post_json, signed_in_owner, Services,
@@ -239,6 +240,45 @@ fn an_agent_is_shown_as_unable_to_reach_its_host_only_when_it_says_so() -> TestR
         let status = world.ask("/api/resource-ai-access/status").await?;
         assert_eq!(cannot_reach(&status), None, "{status}");
         assert_eq!(status["agent"]["posture"]["reachable"], true, "{status}");
+        Ok(())
+    })
+}
+
+/// The agent of [`report`] was told nothing: its defaults hold until somebody chooses on the
+/// page, and what they chose is theirs to change there (#18563).
+#[test]
+fn a_hosts_page_keeps_the_choice_that_its_agent_was_not_told() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(world) = World::new().await? else {
+            return Ok(());
+        };
+        let page = "/api/resource-ai-access/status";
+        let status = world.ask(page).await?;
+        assert_eq!(status["aiSettingsSource"], "agent_defaults", "{status}");
+        assert!(
+            how_to_turn_fixes_on(&status).contains("ONEUPTIME_AI_FIXES"),
+            "{status}"
+        );
+
+        let project = world.project.to_string();
+        let owner = [
+            ("cookie", world.cookie.as_str()),
+            ("tenantid", project.as_str()),
+        ];
+        let host = format!("/api/host/{}", world.host);
+        for mode in ["Automatic", "Disabled"] {
+            let chosen = choose_fixes(&world.server.router, &host, mode, &owner).await?;
+            assert_eq!(chosen.status, StatusCode::OK, "{}", chosen.body);
+            world.beat(json!({})).await?;
+            let status = world.ask(page).await?;
+            assert_eq!(status["aiSettingsSource"], "oneuptime", "{status}");
+            assert_eq!(status["aiRemediationMode"], mode, "{status}");
+        }
+        let status = world.ask(page).await?;
+        assert!(
+            how_to_turn_fixes_on(&status).starts_with("Set \"Fixes\" to"),
+            "{status}"
+        );
         Ok(())
     })
 }
