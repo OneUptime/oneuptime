@@ -1115,8 +1115,6 @@ pub struct AppConfig {
     pub clickhouse_host: Option<String>,
     /// ClickHouse HTTP port (default `8123`).
     pub clickhouse_port: u16,
-    /// Whether ClickHouse connection failures at boot are non-fatal.
-    pub clickhouse_connect_non_fatal: bool,
     /// Optional Valkey/Redis host (when set, enables HA cache/lock/pubsub mode).
     pub valkey_host: Option<String>,
     /// Valkey/Redis port (default `6379`).
@@ -1231,9 +1229,6 @@ impl AppConfig {
 
         let clickhouse_host = env.get_non_empty("CLICKHOUSE_HOST");
         let clickhouse_port = env.parse_port("CLICKHOUSE_PORT", 8123, &mut warnings);
-        let clickhouse_connect_non_fatal =
-            env.parse_bool("CLICKHOUSE_CONNECT_NON_FATAL", false, false, &mut warnings)
-                || matches!(role, AppRole::Ingest | AppRole::StatusPage);
 
         let valkey_host = env
             .get_non_empty("VALKEY_HOST")
@@ -1288,7 +1283,6 @@ impl AppConfig {
             database_name,
             clickhouse_host,
             clickhouse_port,
-            clickhouse_connect_non_fatal,
             valkey_host,
             valkey_port,
             run_database_migrations_on_boot,
@@ -1991,7 +1985,6 @@ mod tests {
         assert!(!default_cfg.needs_notification_hooks());
         assert!(!default_cfg.needs_docs_reader());
         assert!(!default_cfg.needs_runbook_hooks());
-        assert!(!default_cfg.clickhouse_connect_non_fatal);
 
         // Home role uses HOME_PORT when PORT unset
         let home_env = EnvSource::from_pairs([
@@ -2023,10 +2016,6 @@ mod tests {
         assert!(worker_cfg.needs_docs_reader());
         assert!(worker_cfg.needs_runbook_hooks());
         assert!(worker_cfg.has_valkey_configured());
-
-        // Ingest role sets clickhouse_connect_non_fatal
-        let ingest_cfg = AppConfig::from_env(&EnvSource::new(), Some(AppRole::Ingest), None)?;
-        assert!(ingest_cfg.clickhouse_connect_non_fatal);
 
         // Unknown APP_ROLE warns and falls back to All
         let bad_role_env = EnvSource::from_pairs([("APP_ROLE", "bogus")]);

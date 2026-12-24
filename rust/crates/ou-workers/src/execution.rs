@@ -1732,9 +1732,6 @@ pub enum BootError {
     /// Required PostgreSQL datastore is not connected.
     #[error("worker boot blocked: PostgreSQL is not connected")]
     PostgresNotConnected,
-    /// Required ClickHouse datastore is not connected (when fatal).
-    #[error("worker boot blocked: ClickHouse is not connected")]
-    ClickHouseNotConnected,
     /// ClickHouse schema sync failed when `RUN_DATABASE_MIGRATIONS_ON_BOOT=true`.
     #[error("clickhouse schema sync failed: {0}")]
     ClickHouseSchemaSyncFailed(String),
@@ -1780,7 +1777,7 @@ impl BootMigrationHooks for NoopBootMigrationHooks {
 pub struct BootStatus {
     /// Whether Postgres connectivity check passed.
     pub postgres_ready: bool,
-    /// Whether ClickHouse connectivity check passed (or non-fatal mode allowed boot).
+    /// Whether ClickHouse connectivity check passed. The jobs run without it too.
     pub clickhouse_ready: bool,
     /// Whether `ClickhouseSchemaSync` ran on this boot.
     pub clickhouse_schema_synced: bool,
@@ -1816,20 +1813,16 @@ impl BootCoordinator {
         self.gate_open.load(Ordering::SeqCst)
     }
 
-    /// Opens the worker job-pulling gate after datastore readiness is confirmed,
-    /// for callers (such as `oneuptime` server startup) whose schema, data, and
-    /// startup migrations have already been executed externally before worker start.
+    /// Opens the worker job-pulling gate once PostgreSQL is there, where the jobs and all that
+    /// checks and paging need are, for callers (such as `oneuptime` server startup) whose schema,
+    /// data, and startup migrations have already been executed externally before worker start.
     pub fn open_after_external_migrations(
         &self,
         postgres_connected: bool,
         clickhouse_connected: bool,
-        clickhouse_connect_non_fatal: bool,
     ) -> Result<BootStatus, BootError> {
         if !postgres_connected {
             return Err(BootError::PostgresNotConnected);
-        }
-        if !clickhouse_connected && !clickhouse_connect_non_fatal {
-            return Err(BootError::ClickHouseNotConnected);
         }
 
         self.gate_open.store(true, Ordering::SeqCst);
@@ -1849,8 +1842,8 @@ impl BootCoordinator {
     /// Runs the complete worker boot sequence and opens the worker gate on success.
     ///
     /// Contract (`Workers/Index.ts`):
-    /// - Workers NEVER pull jobs until Postgres & ClickHouse are connected (unless
-    ///   `clickhouse_connect_non_fatal` is `true`) and boot migrations finish.
+    /// - Workers NEVER pull jobs until Postgres is connected and boot migrations finish.
+    ///   They do not wait for ClickHouse: checks and paging go on without it.
     /// - `ClickhouseSchemaSync` and `DataMigrations` run ONLY when
     ///   `run_database_migrations_on_boot == true`.
     /// - `StartupMigrations` ALWAYS run on every boot (idempotent, non-fatal per item).
@@ -1858,16 +1851,12 @@ impl BootCoordinator {
         &self,
         postgres_connected: bool,
         clickhouse_connected: bool,
-        clickhouse_connect_non_fatal: bool,
         run_database_migrations_on_boot: bool,
         migration_hooks: &dyn BootMigrationHooks,
         startup_migrations: &[Arc<dyn StartupMigration>],
     ) -> Result<BootStatus, BootError> {
         if !postgres_connected {
             return Err(BootError::PostgresNotConnected);
-        }
-        if !clickhouse_connected && !clickhouse_connect_non_fatal {
-            return Err(BootError::ClickHouseNotConnected);
         }
 
         let mut clickhouse_schema_synced = false;
