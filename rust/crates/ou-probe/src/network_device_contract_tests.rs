@@ -2,8 +2,10 @@
 //! answers of release 18.8.0 on Node, which `ou-ingest` holds the answers of this server against.
 
 use super::*;
-use crate::discovery::{sweep_subnet, DiscoverySnmpConfig, SubnetScanParams};
-use crate::monitors::snmp::{SnmpValue, SnmpVarbind, SnmpVersion};
+use crate::discovery::{
+    build_scan_status_message, sweep_subnet, DiscoverySnmpConfig, SubnetScanParams,
+};
+use crate::monitors::snmp::{SnmpV3PollAuth, SnmpValue, SnmpVarbind, SnmpVersion};
 use crate::test_support::{
     held, joined, loopback_ssrf_policy, spawn_mock_snmp_agent_silent_about,
     spawn_mock_snmp_walk_agent,
@@ -256,5 +258,36 @@ async fn a_host_is_found_though_it_does_not_say_all_of_its_hardware() -> TestRes
     );
     let _ = stop.send(());
     joined(serving).await?;
+    Ok(())
+}
+
+/// Issue #17361: a host that does not answer SNMPv3 did not reply with an error.
+#[tokio::test]
+async fn a_scan_counts_a_host_that_does_not_answer_snmpv3_as_silent() -> TestResult {
+    let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+    let port = silent.local_addr()?.port();
+    for level in [
+        SnmpSecurityLevel::NoAuthNoPriv,
+        SnmpSecurityLevel::AuthNoPriv,
+        SnmpSecurityLevel::AuthPriv,
+    ] {
+        let mut scan = scan_of(port, SnmpVersion::V3);
+        scan.snmp_timeout_ms = 100;
+        scan.snmp_configs[0].v3_auth = Some(SnmpV3PollAuth {
+            security_level: level,
+            username: "netops".to_string(),
+            auth_protocol: None,
+            auth_key: Some("a-password".to_string()),
+            priv_protocol: None,
+            priv_key: Some("a-password".to_string()),
+            context_name: String::new(),
+            engine_id: Vec::new(),
+        });
+        let found = sweep_subnet(&scan, Arc::default(), |_| {}).await?;
+        assert_eq!(found.snmp_error_host_count, 0, "{level:?}");
+        let said = build_scan_status_message(&found, &scan.snmp_configs);
+        let hint = format!("Nothing answered SNMP on port {port}.");
+        assert!(said.contains(&hint), "{level:?}: {said}");
+    }
     Ok(())
 }
