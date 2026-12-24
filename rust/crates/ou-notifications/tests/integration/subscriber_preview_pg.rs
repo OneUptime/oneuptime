@@ -753,11 +753,13 @@ async fn a_preview_is_the_email_a_subscriber_is_sent() -> TestResult {
         "Fixing [#INC-42]",
         "<strong>Fixed</strong>",
         "23 déc. 2026",
-        "<em>typo</em>",
+        // The postmortem is told when it is published, and by no other message.
+        "<div>{{postmortemNote}}{{incidentPostmortem}}</div>",
         &format!("https://status.shop.example/incidents/{declared}"),
     ] {
         assert!(own.contains(said), "{said:?} is not in {own}");
     }
+    assert!(!own.contains("typo"), "{own}");
     let halfway = page_of(&preview, shop.halfway)?;
     let (_, choice) = choice(
         shop.halfway,

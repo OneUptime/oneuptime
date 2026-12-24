@@ -492,6 +492,7 @@ struct EventNotificationPayload {
     state_name: Option<String>,
     state_color: Option<String>,
     note_markdown: Option<String>,
+    /// Only in the message that publishes it: see `postmortem_in`.
     postmortem_markdown: Option<String>,
     posted_at: Option<DateTime<Utc>>,
     starts_at: Option<DateTime<Utc>>,
@@ -512,6 +513,16 @@ struct EventNotificationPayload {
     episode_id: Option<Uuid>,
     scheduled_maintenance_id: Option<Uuid>,
     announcement_id: Option<Uuid>,
+}
+
+impl EventNotificationPayload {
+    /// The postmortem, for the message that publishes it. No other message about the incident
+    /// may hold it: nobody has said that it may leave the team.
+    fn postmortem_in(&self, kind: SubscriberNotificationJobKind) -> Option<&str> {
+        self.postmortem_markdown
+            .as_deref()
+            .filter(|_| kind == SubscriberNotificationJobKind::IncidentPostmortemPublished)
+    }
 }
 
 /// What decides which status pages one incident reaches (Node's

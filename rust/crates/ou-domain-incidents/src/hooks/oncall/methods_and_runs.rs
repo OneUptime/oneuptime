@@ -42,6 +42,8 @@ pub(super) struct NotificationMethodHooks {
     pub(super) postgres: Option<PgPool>,
     pub(super) encryption_secret: String,
     pub(super) billing_enabled: bool,
+    /// Where the words of a call that holds a code are kept for the provider that says them.
+    pub(super) cache: Option<Arc<dyn CacheBackend>>,
 }
 
 #[derive(Debug, Clone)]
@@ -198,16 +200,20 @@ impl NotificationMethodHooks {
         }
         let (mail_service, base_url) = self.build_verification_mail_service(pool, &env);
 
-        let dispatcher = ChannelDispatcher::new(
+        let mut dispatcher = ChannelDispatcher::new(
             pool.clone(),
             Some(mail_service),
             &env,
             self.billing_enabled,
             base_url,
         );
+        if let Some(cache) = &self.cache {
+            dispatcher = dispatcher.with_cache(Arc::clone(cache));
+        }
         let about = NotificationAbout {
             project_id,
             user_id,
+            is_sensitive: true,
             ..NotificationAbout::default()
         };
 
@@ -1132,6 +1138,7 @@ mod tests {
             postgres: Some(pool.clone()),
             encryption_secret: "secret".to_string(),
             billing_enabled: true,
+            cache: None,
         };
         let cloud_env = EnvSource::from_pairs([
             ("BILLING_ENABLED", "true"),
@@ -1179,6 +1186,7 @@ mod tests {
             postgres: Some(pool.clone()),
             encryption_secret: "secret".to_string(),
             billing_enabled: false,
+            cache: None,
         };
         let self_hosted_env = EnvSource::from_pairs([
             ("BILLING_ENABLED", "false"),
