@@ -397,6 +397,9 @@ async fn a_certificate_is_taken_or_refused_as_node_did() -> TestResult {
                 Some(reason) => {
                     let error = refusal(connected)?;
                     assert!(error.contains(reason), "{}, {speaks:?}: {error}", case.kind);
+                    // The server's log has to say whose certificate it is.
+                    let of_ca = "certificate has expired, the CA's (CERT_HAS_EXPIRED)";
+                    assert_eq!(error.contains(of_ca), case.kind == "under an expired CA");
                 }
             }
         }

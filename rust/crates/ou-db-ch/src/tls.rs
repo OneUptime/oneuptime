@@ -258,6 +258,9 @@ mod tests {
                 };
                 let expected = case.refused.unwrap_or("an answer");
                 assert!(came.contains(expected), "{}, {speaks:?}: {came}", case.kind);
+                // The server's log has to say whose certificate it is.
+                let of_ca = "certificate has expired, the CA's (CERT_HAS_EXPIRED)";
+                assert_eq!(came.contains(of_ca), case.kind == "under an expired CA");
             }
         }
         Ok(())
