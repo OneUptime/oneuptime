@@ -71,6 +71,8 @@ pub struct ScanOf {
     pub data_store_id: Uuid,
     /// When it started.
     pub started_at: DateTime<Utc>,
+    /// The probe that made it; none for one of OneUptime's own.
+    pub probe_id: Option<Uuid>,
 }
 
 /// What a data type is called, what it is about and how sensitive it is.
@@ -633,6 +635,9 @@ fn scan_row_with_kind<const N: usize>(
         ]
         .map(|(column, value)| (column.to_string(), value)),
     );
+    if let Some(probe_id) = scan.probe_id {
+        row.insert("probeId".to_string(), json!(probe_id.to_string()));
+    }
     row.extend(read.map(|(column, value)| (column.to_string(), value)));
     row
 }

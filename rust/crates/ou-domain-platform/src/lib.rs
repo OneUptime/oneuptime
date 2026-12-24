@@ -55,6 +55,7 @@ pub mod pg_store;
 mod pg_subscribers;
 mod pg_topology;
 pub mod privacy_erasure;
+pub mod probe_data_queues;
 pub mod production_health;
 pub mod production_review;
 pub mod public_dashboard;

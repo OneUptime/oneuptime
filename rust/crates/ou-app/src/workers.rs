@@ -847,6 +847,12 @@ pub(crate) async fn start_with(
     workflow_executor.register_on(&runtime);
     runbook_executor.register_on(&runtime);
     register_queue_consumers(&runtime, &deps);
+    // What custom probes report of the databases they read (#17693).
+    ou_domain_platform::probe_data_queues::register_probe_data_queues(
+        &runtime,
+        &deps,
+        crate::data_observability_desk::watched_table_billing(env, &composition.database),
+    );
 
     let ai_clickhouse =
         crate::features::ai_clickhouse_query_client(env, &composition.datastores.clickhouse);

@@ -1505,7 +1505,7 @@ async fn probe_ingest_raw_queue_consumers_persist_results_and_wipe_test_secrets(
     .execute(&pool)
     .await?;
     let host_test_consumer =
-        ProbeIngestQueueConsumer::new(worker_deps.clone(), ProbeIngestQueueKind::HostTest);
+        ProbeIngestQueueConsumer::new(worker_deps, ProbeIngestQueueKind::HostTest);
     host_test_consumer
         .process_payload(&json!({
             "probeId": probe_id.to_string(),
@@ -1532,45 +1532,6 @@ async fn probe_ingest_raw_queue_consumers_persist_results_and_wipe_test_secrets(
         "sshPrivateKey must be wiped on completion"
     );
 
-    // 4. Data security scan creates DataSecurityScan + DataStoreFinding + updates DataStore
-    let ds_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "DataStore" (
-               "_id", "projectId", "scanProbeId", "name", "storeKey", "kind",
-               "version", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, $3, 'Orders DB', $4, 'PostgreSQL', 1, NOW(), NOW())"#,
-    )
-    .bind(ds_id)
-    .bind(project_id)
-    .bind(probe_id)
-    .bind(format!("orders-{}", ds_id.simple()))
-    .execute(&pool)
-    .await?;
-    let sec_consumer =
-        ProbeIngestQueueConsumer::new(worker_deps, ProbeIngestQueueKind::DataSecurity);
-    sec_consumer
-        .process_payload(&json!({
-            "probeId": probe_id.to_string(),
-            "result": {
-                "dataStoreId": ds_id.to_string(),
-                "succeeded": true,
-                "findings": [{
-                    "schemaName": "public",
-                    "tableName": "users",
-                    "columnName": "email",
-                    "category": "Email"
-                }]
-            }
-        }))
-        .await?;
-    let ds_row: (Option<String>, Option<i32>) = sqlx::query_as(
-        r#"SELECT "contentScanStatus", "findingCount" FROM "DataStore" WHERE "_id" = $1"#,
-    )
-    .bind(ds_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(ds_row.0.as_deref(), Some("Succeeded"));
-    assert_eq!(ds_row.1, Some(1));
     Ok(())
 }
 

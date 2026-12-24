@@ -11,6 +11,7 @@ mod group_naming;
 mod grouping;
 mod owners;
 mod partial_jobs_live;
+mod probe_scans;
 mod production_review;
 mod pure_units;
 mod registry;
