@@ -43,6 +43,7 @@ use crate::llm::{LLMMessage, LLMProviderConfig, LlmType};
 use crate::pipelines::InvestigationTldr;
 use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 use crate::prompt_text::{field, MAX_PROMPT_FIELD_LENGTH};
+use crate::root_cause_post::post_root_cause;
 use crate::run_attempts::{fail_or_requeue, FailedAttemptOutcome};
 use crate::run_limits::AiRunLimitsSource;
 use crate::run_queue::hand_off_settled_investigation;
@@ -55,6 +56,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{announce_insert, PgService};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -1090,7 +1092,16 @@ async fn finalize_and_post_investigation_report(
         }
     }
     if let Some(subject) = subject {
-        post_root_cause_feed(pool, project_id, subject, run_id, &posted, completed_at).await;
+        // One whose check failed is told in the channels too: nobody knows that it found nothing.
+        post_root_cause(
+            pool,
+            &subject.record(project_id),
+            run_id,
+            &posted,
+            completed_at,
+            confidence.is_none_or(Confidence::is_told_in_channels),
+        )
+        .await;
         post_internal_note(pool, project_id, subject, &posted).await;
         if let InvestigationSubject::Alert(alert_id) = subject {
             crate::investigation_coverage::post_report_to_covered_alerts(
@@ -1488,8 +1499,17 @@ enum InvestigationSubject {
     Alert(Uuid),
 }
 
-/// Posts a run's report to its incident's or alert's feed as the root cause analysis
-/// (`createIncidentFeedItem` / `createAlertFeedItem` with `RootCause`, Blue500 and the run).
+impl InvestigationSubject {
+    /// The record, as its feed and its channels know it.
+    fn record(self, project_id: Uuid) -> WorkspaceRecord {
+        let (event_type, id) = match self {
+            Self::Incident(id) => (WorkspaceEventType::Incident, id),
+            Self::Alert(id) => (WorkspaceEventType::Alert, id),
+        };
+        WorkspaceRecord::new(project_id.to_string(), event_type, id.to_string())
+    }
+}
+
 /// How many times a run's recommendation is written before it is left as it is
 /// (`CODE_FIX_RECOMMENDATION_PERSIST_ATTEMPTS`).
 const CODE_FIX_RECOMMENDATION_PERSIST_ATTEMPTS: u32 = 3;
@@ -1545,48 +1565,6 @@ async fn finalize_code_fix_recommendation(
     }
     false
 }
-
-async fn post_root_cause_feed(
-    pool: &PgPool,
-    project_id: Uuid,
-    subject: InvestigationSubject,
-    run_id: Uuid,
-    markdown: &str,
-    now: DateTime<Utc>,
-) {
-    let (table, subject_column, type_column, subject_id) = match subject {
-        InvestigationSubject::Incident(id) => {
-            ("IncidentFeed", "incidentId", "incidentFeedEventType", id)
-        }
-        InvestigationSubject::Alert(id) => ("AlertFeed", "alertId", "alertFeedEventType", id),
-    };
-    let sql = format!(
-        r#"INSERT INTO "{table}" (
-               "_id", "createdAt", "updatedAt", "version", "projectId", "{subject_column}",
-               "feedInfoInMarkdown", "{type_column}", "displayColor", "postedAt", "aiRunId"
-           )
-           VALUES ($1, $2, $2, 1, $3, $4, $5, 'RootCause', '{ROOT_CAUSE_FEED_COLOR}', $2, $6)"#
-    );
-    let feed_id = Uuid::new_v4();
-    let posted = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(feed_id)
-        .bind(now)
-        .bind(project_id)
-        .bind(subject_id)
-        .bind(markdown)
-        .bind(run_id)
-        .execute(pool)
-        .await;
-    match posted {
-        Ok(_) => announce_insert(table, &[feed_id]).await,
-        Err(err) => {
-            tracing::error!("AI: failed to post the investigation report of run {run_id}: {err}");
-        }
-    }
-}
-
-/// The color of a root cause analysis on a feed (Node's `Blue500`).
-const ROOT_CAUSE_FEED_COLOR: &str = "#3b82f6";
 
 /// Extracts up to `max_items` ruled-out causes from a markdown investigation report.
 pub fn extract_ruled_out_causes(markdown: &str, max_items: usize) -> Vec<String> {
