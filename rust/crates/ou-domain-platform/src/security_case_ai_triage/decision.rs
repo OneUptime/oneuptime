@@ -59,8 +59,26 @@ impl AiVerdict {
 
     /// Whether this read would let a case go, which is the read text written to steer an AI is
     /// after (`isDismissingSecurityCaseAiVerdict`).
-    const fn is_dismissing(self) -> bool {
+    pub(crate) const fn is_dismissing(self) -> bool {
         matches!(self, Self::LikelyBenign | Self::LikelyFalsePositive)
+    }
+
+    /// The read a case keeps as `stored`.
+    pub(crate) fn parse(stored: &str) -> Option<Self> {
+        VERDICT_WORDS
+            .iter()
+            .find_map(|(_, verdict)| (verdict.as_str() == stored).then_some(*verdict))
+    }
+
+    /// The verdict a case of this read is closed with; none when a person has to settle it
+    /// (`getSecurityCaseAiClosingVerdict`).
+    pub(crate) const fn closing_verdict(self) -> Option<&'static str> {
+        match self {
+            Self::LikelyMalicious => Some("True Positive"),
+            Self::LikelyBenign => Some("Benign Positive"),
+            Self::LikelyFalsePositive => Some("False Positive"),
+            Self::Inconclusive => None,
+        }
     }
 }
 
