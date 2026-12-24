@@ -146,8 +146,10 @@ fn build_harness() -> TestResult<TestHarness> {
         exp: None,
     })?;
 
-    let (state, inc_store, _oncall_store, dispatcher, _transcripts, clock) =
+    let (state, inc_store, oncall_store, dispatcher, _transcripts, clock) =
         IncidentsDomainState::in_memory(resolver, SECRET);
+    oncall_store.add_project_member(PROJ_A, ALICE_ID);
+    oncall_store.add_project_member(PROJ_A, BOB_ID);
     inc_store.seed_project_severity(PROJ_A, "Incident", SEV_1, "Critical");
     inc_store.seed_project_severity(PROJ_A, "Alert", SEV_1, "Critical");
     clock.set(t0());
