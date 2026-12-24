@@ -9,6 +9,7 @@ mod calendar;
 mod delivery;
 mod loading;
 mod on_its_way;
+mod page_call;
 mod page_facts;
 mod waiting;
 mod without_rule;

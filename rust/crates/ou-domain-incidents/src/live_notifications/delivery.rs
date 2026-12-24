@@ -6,13 +6,12 @@ use super::{
     fit, page_facts::PageFacts, strip_duplicate_page_prefix, DispatchChannel, DispatchTargetMethod,
     LiveNotificationDispatcher, LoadedPageRow, PageContent, PushLogEntry, GLOBAL_CONFIG_ID,
 };
-use crate::call_keypad::{sign_keypad_token as sign_on_call_keypad_jwt, CallKeypadPrompt};
 use crate::custom_channel_actions::{
     CUSTOM_CHANNEL_ACTION_TOKEN_PARAM, CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE,
 };
 use crate::on_their_way;
 use crate::page_links::{
-    acknowledge_page_url, call_gather_input_url, pass_on_page_url, sign_page_link_token,
+    acknowledge_page_url, pass_on_page_url, sign_page_link_token,
     PAGE_LINK_TOKEN_EXPIRES_IN_SECONDS,
 };
 use crate::page_words::{sms::text_message, PageLinks};
@@ -25,7 +24,6 @@ use ou_db_pg::announce_insert;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecord};
 use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
 use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch, DeliveryProvider};
-use ou_i18n::DEFAULT_LANGUAGE;
 use ou_notifications::another_try::NotSent;
 use ou_notifications::custom_channel::{
     build_custom_channel_page_payload, build_custom_channel_test_payload,
@@ -45,7 +43,7 @@ use ou_notifications::rules::{
     OnCallRuleClaimInFlight, OnCallRuleClaimStore, UserOnCallPageStatus, UserRuleEvaluationPolicy,
 };
 use ou_notifications::sending_health::record_server_sending_outcome;
-use ou_notifications::voice_sms::{CallWords, GatewayActionLinks, TwimlStep};
+use ou_notifications::voice_sms::GatewayActionLinks;
 use ou_notifications::whatsapp_templates::{build_on_call_whatsapp_page, WhatsAppTemplateId};
 use ou_notifications::workspace_bot_posts::{slack_blocks_of, teams_card_of, PostBlock};
 use ou_runtime::app_metrics::notification::{PageStartKind, SendSchedule};
@@ -58,21 +56,21 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
-struct MethodDeliveryContext<'a> {
-    channel_dispatcher: &'a ChannelDispatcher,
-    page: &'a LoadedPageRow,
-    content: &'a PageContent,
+pub(super) struct MethodDeliveryContext<'a> {
+    pub(super) channel_dispatcher: &'a ChannelDispatcher,
+    pub(super) page: &'a LoadedPageRow,
+    pub(super) content: &'a PageContent,
     /// None for a test page and for a page about no record, whose words are their own.
-    facts: Option<&'a PageFacts>,
-    timeline_id_str: String,
-    signing_key: &'a str,
-    base_url: &'a str,
-    now: DateTime<Utc>,
+    pub(super) facts: Option<&'a PageFacts>,
+    pub(super) timeline_id_str: String,
+    pub(super) signing_key: &'a str,
+    pub(super) base_url: &'a str,
+    pub(super) now: DateTime<Utc>,
     ack_link: String,
     pass_on_link: String,
     view_link: String,
-    about: NotificationAbout,
-    clean_title: &'a str,
+    pub(super) about: NotificationAbout,
+    pub(super) clean_title: &'a str,
     message: &'a str,
 }
 
@@ -240,109 +238,6 @@ impl LiveNotificationDispatcher {
         let out = ctx
             .channel_dispatcher
             .send_sms(&target.destination, &sms_body, &ctx.about)
-            .await;
-        out.result()
-    }
-
-    async fn deliver_call_page(
-        &self,
-        ctx: &MethodDeliveryContext<'_>,
-        target: &DispatchTargetMethod,
-    ) -> Result<String, NotSent> {
-        let page = ctx.page;
-        let content = ctx.content;
-        let prompt_text = if page.is_test_page {
-            "Press 1 to acknowledge this test page.".to_string()
-        } else if content.is_observer_page {
-            "Press 1 to mark this page as seen.".to_string()
-        } else {
-            "Press 1 to acknowledge, or press 2 to escalate.".to_string()
-        };
-        let no_input_text = "No input received. Good bye.".to_string();
-        let mut answers = Map::new();
-        answers.insert(
-            "1".to_string(),
-            json!({
-                "sayMessage": if page.is_test_page {
-                    "Thank you. This test page has been acknowledged. Good bye."
-                } else if content.is_observer_page {
-                    "Thank you. This page has been marked as seen. Good bye."
-                } else {
-                    "Thank you. This page has been acknowledged. Good bye."
-                }
-            }),
-        );
-        if !page.is_test_page && !content.is_observer_page {
-            answers.insert(
-                "2".to_string(),
-                json!({
-                    "sayMessage": "This page has been escalated to the next responder. Good bye."
-                }),
-            );
-        }
-        answers.insert(
-            "default".to_string(),
-            json!({
-                "sayMessage": "Invalid input. Good bye."
-            }),
-        );
-        let prompt = CallKeypadPrompt {
-            say_message: prompt_text.clone(),
-            no_input_message: no_input_text.clone(),
-            timeout_in_seconds: 10,
-        };
-        let said = if page.is_test_page {
-            format!(
-                "This is a test on-call page from One Uptime for project {}. {}.",
-                content.project_name, ctx.clean_title
-            )
-        } else {
-            format!(
-                "This is an on-call page from One Uptime for project {}. {}.",
-                content.project_name, ctx.clean_title
-            )
-        };
-        let words = CallWords {
-            // The words are English whatever language the person reads.
-            language: DEFAULT_LANGUAGE,
-            write: &|_, voice| {
-                let signing_key = &ctx.signing_key;
-                let keypad_token = if signing_key.is_empty() {
-                    String::new()
-                } else {
-                    let timeline = Some(ctx.timeline_id_str.as_str());
-                    let question = Some(&prompt);
-                    sign_on_call_keypad_jwt(
-                        signing_key,
-                        timeline,
-                        &answers,
-                        question,
-                        voice,
-                        ctx.now,
-                    )
-                    .unwrap_or_default()
-                };
-                let steps = vec![
-                    TwimlStep::Gather {
-                        action_url: call_gather_input_url(
-                            ctx.base_url,
-                            &ctx.timeline_id_str,
-                            &keypad_token,
-                        ),
-                        num_digits: 1,
-                        timeout_seconds: 10,
-                        intro_message: format!("{said} {prompt_text}"),
-                        no_input_message: Some(no_input_text.clone()),
-                    },
-                    TwimlStep::Hangup,
-                ];
-                // Without the question, which a gateway asks in its own way.
-                (said.clone(), steps)
-            },
-        };
-        let out = ctx
-            .channel_dispatcher
-            .make_call_in_their_language(&target.destination, &words, &ctx.about)
             .await;
         out.result()
     }
