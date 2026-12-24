@@ -32,6 +32,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 
 mod blocked_project;
+mod chat_titles;
 mod failed_pages;
 mod secret_messages;
 mod senders;

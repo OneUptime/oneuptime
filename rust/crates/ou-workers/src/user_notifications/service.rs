@@ -5,6 +5,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ou_delivery_ledger::{
     CustomChannelIdentity, DeliveryChannel, DeliveryDispatch, DeliveryProvider,
 };
+use ou_markdown::FeedMarkdown;
 use ou_notifications::custom_channel::{
     build_custom_channel_notification_payload, record_custom_channel_health, send_custom_channel,
     CustomChannelNotificationInput, CustomChannelReference,
@@ -613,12 +614,18 @@ impl UserNotificationService {
     ) {
         // 7. Workspace Chat (Slack, Microsoft Teams, Mattermost)
         let md = req.workspace_markdown.clone().unwrap_or_else(|| {
-            let subj = if req.email_envelope.subject.trim().is_empty() {
-                "OneUptime notification"
-            } else {
-                req.email_envelope.subject.trim()
+            let subject = match req.email_envelope.subject.trim() {
+                "" => "OneUptime notification",
+                subject => subject,
             };
-            format!("🔔 **{subj}**\n\n{}", req.sms_message)
+            // Both name a record, and anybody can have put anything in its title.
+            FeedMarkdown::builder()
+                .lit("🔔 **")
+                .text(subject)
+                .lit("**\n\n")
+                .text(&req.sms_message)
+                .build()
+                .into_string()
         });
         let accounts = [
             ("Slack", &methods.slack_users),
