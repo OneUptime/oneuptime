@@ -9,6 +9,7 @@
 use super::refused_value;
 use ou_config::js;
 use regex_automata::meta::Regex;
+use std::net::Ipv4Addr;
 use std::sync::LazyLock;
 
 /// What comes before the first `separator` in `text`, or all of it
@@ -84,6 +85,16 @@ static IPV6: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(IPV6_PATTERN)
 /// Whether `value` is an IPv6 address to Node (`IP.isIP(value) && isIPv6()`).
 fn is_ipv6_address(value: &str) -> bool {
     IPV6.as_ref().is_some_and(|ipv6| ipv6.is_match(value))
+}
+
+/// The address `new IP(text)` holds, which is `text` as it is written: IPv4 in four parts
+/// with no leading zeros, or IPv6 without brackets; or the message it refuses `text` with.
+pub fn ip_from_text(text: &str) -> Result<String, String> {
+    if text.parse::<Ipv4Addr>().is_ok() || is_ipv6_address(text) {
+        Ok(text.to_string())
+    } else {
+        Err("IP is not a valid address".to_string())
+    }
 }
 
 /// An authority Node reads as IPv6 (`isIPv6Authority`): bracketed, or with more
@@ -509,6 +520,29 @@ mod tests {
             "::ffff:01.2.3.4",
         ] {
             assert!(!is_ipv6_address(not_one), "{not_one}");
+        }
+    }
+
+    #[test]
+    fn an_ip_address_is_kept_as_it_is_written() {
+        for address in ["0.0.0.0", "192.0.2.255", "2001:db8::1", "::ffff:192.0.2.1"] {
+            assert_eq!(ip_from_text(address).as_deref(), Ok(address));
+        }
+        for not_one in [
+            "",
+            " 192.0.2.1",
+            "192.0.2.300",
+            "192.0.2",
+            "192.0.2.01",
+            "192.0.2.1:80",
+            "[2001:db8::1]",
+            "db.example.com",
+        ] {
+            assert_eq!(
+                ip_from_text(not_one),
+                Err("IP is not a valid address".to_string()),
+                "{not_one}"
+            );
         }
     }
 

@@ -168,12 +168,25 @@ export default class Hostname extends DatabaseProperty {
     };
   }
 
+  /*
+   * Lenient for the reason URL.fromJSON is: this is how a host crosses the
+   * wire into the browser. One that is none keeps its text, so that a monitor
+   * saved with it can still be opened, and corrected.
+   */
   public static override fromJSON(json: JSONObject): Hostname {
-    if (json["_type"] === ObjectType.Hostname) {
-      return new Hostname((json["value"] as string) || "");
+    if (json["_type"] !== ObjectType.Hostname) {
+      throw new BadDataException("Invalid JSON: " + JSON.stringify(json));
     }
 
-    throw new BadDataException("Invalid JSON: " + JSON.stringify(json));
+    const value: string = String(json["value"] || "");
+
+    try {
+      return new Hostname(value);
+    } catch {
+      const hostname: Hostname = new Hostname("");
+      hostname._route = value;
+      return hostname;
+    }
   }
 
   /*
