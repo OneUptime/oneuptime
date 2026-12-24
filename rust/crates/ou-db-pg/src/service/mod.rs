@@ -46,6 +46,7 @@ mod events_and_diff;
 mod executor;
 #[cfg(any(test, feature = "testkit"))]
 mod in_memory;
+mod list_entries;
 mod media_and_files;
 mod read;
 mod slug_and_errors;
