@@ -272,7 +272,9 @@ async fn telemetry_usage_metrics_fails_without_clickhouse_and_counts_failed_page
     let project = seed_project(&pool, true).await?;
     let service = seed_service(&pool, project).await?;
     let bad_ch = unreachable_clickhouse()?;
-    let now = Utc::now();
+    // On a day of its own: a sweep reads what all projects counted in Valkey, and forgets the
+    // counts of those its PostgreSQL does not know. The other test's would forget these.
+    let now = Utc::now() + Duration::days(1 + i64::from(project.as_bytes()[0]));
     let buckets = [
         now - Duration::minutes(10),
         now - Duration::minutes(15),
