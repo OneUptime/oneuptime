@@ -504,7 +504,7 @@ async fn an_mqtt_client_is_heard_whatever_its_letters_are() -> TestResult {
     broker.handle_stream(server).await?;
     assert_eq!(missing(&stored), Vec::<String>::new());
     let rows = json!(stored.rows_for_table("MetricItemV3")).to_string();
-    for text in ["oneuptime/shop/caf\u{fffd}/telemetry", "\"caf\u{fffd}\""] {
+    for text in ["\"device.id\":\"caf\u{fffd}\"", "\"room\":\"caf\u{fffd}\""] {
         assert!(rows.contains(text), "{text} is not in {rows}");
     }
     Ok(())
