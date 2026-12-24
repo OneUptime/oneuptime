@@ -9,7 +9,7 @@ use crate::profile_frames::ProfileFrame;
 use chrono::{DateTime, Utc};
 use ou_db_ch::{
     de_u64_from_str_or_num, format_clickhouse_datetime64, ChParamType, ClickHouseClient,
-    ClickHouseError, ParamOptions, QuerySettings, SettingValue, Statement,
+    ClickHouseError, ParamOptions, QueryGuardrailTier, QuerySettings, SettingValue, Statement,
 };
 use serde::Deserialize;
 
@@ -165,6 +165,12 @@ impl<'a> ProfileWindow<'a> {
         }
     }
 
+    /// What a read of samples may cost: a limit of rows and bytes beside the time, since each
+    /// holds a whole stack.
+    pub fn settings() -> QuerySettings {
+        QuerySettings::interactive().with_tier(QueryGuardrailTier::Interactive)
+    }
+
     /// Leaves in it the samples taken from `start` to `end`, where they are given.
     pub fn taken_between(&mut self, start: Option<DateTime<Utc>>, end: Option<DateTime<Utc>>) {
         for (bound, time) in [(" AND time >= ", start), (" AND time <= ", end)] {
@@ -232,7 +238,7 @@ impl<'a> ProfileWindow<'a> {
         ));
         let rows: Vec<TypeRow> = self
             .client
-            .query_statement_rows(&statement, &QuerySettings::interactive())
+            .query_statement_rows(&statement, &Self::settings())
             .await?;
         Ok(rows
             .into_iter()
@@ -249,7 +255,7 @@ impl<'a> ProfileWindow<'a> {
     ) -> Result<WindowTotals, ClickHouseError> {
         // The rows are the frames of thousands of stacks, already in order: written by several
         // threads they take more memory there and no less time.
-        let settings = QuerySettings::interactive()
+        let settings = Self::settings()
             .with_bound_scan_memory(true)
             .with_additional("output_format_parallel_formatting", SettingValue::Int(0));
         let statement = self.heaviest_stacks(function);
@@ -278,7 +284,7 @@ impl<'a> ProfileWindow<'a> {
         &self,
         function: Option<&NamedFunction<'_>>,
     ) -> Result<TotalsRow, ClickHouseError> {
-        let settings = QuerySettings::interactive().with_bound_scan_memory(true);
+        let settings = Self::settings().with_bound_scan_memory(true);
         let rows: Vec<TotalsRow> = self
             .client
             .query_statement_rows(&self.totals(function), &settings)

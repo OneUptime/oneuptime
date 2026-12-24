@@ -23,23 +23,20 @@ pub(super) async fn logs_histogram(
         req.body.get("bucketSizeInMinutes").and_then(Value::as_u64),
     );
     let tz = bucket_timezone_opt(&req.body, bucket_mins);
-    let bucket_expr = bucket_sql_expr(SIG_LOG.ts_col, bucket_mins, tz.as_deref());
-
-    let mut stmt = Statement::from_sql(format!(
-        "SELECT {bucket_expr} AS {BUCKET}, severityText AS severity, count() AS count FROM "
-    ));
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".LogItemV3");
-    append_common_where(&mut stmt, SIG_LOG, &req)?;
-    append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
-    push_newest_points(&mut stmt, &["severity"]);
-
+    let stmt = bars_statement(
+        st.client.database(),
+        SIG_LOG,
+        &req,
+        bucket_mins,
+        tz.as_deref(),
+        ("severityText", "severity"),
+    )?;
+    let settings = QuerySettings::interactive()
+        .with_bound_scan_memory(true)
+        .with_projections(true);
     let rows = st
         .client
-        .query_statement_json_values(
-            &stmt,
-            &QuerySettings::interactive().with_bound_scan_memory(true),
-        )
+        .query_statement_json_values(&stmt, &settings)
         .await?;
 
     let buckets: Vec<Value> = points_as_drawn(rows)
@@ -611,7 +608,9 @@ pub(super) async fn logs_drop_filter_estimate(
     match_stmt.push_sql(" AND ");
     match_stmt.append(&matches);
 
-    let qs = QuerySettings::interactive().with_bound_scan_memory(true);
+    let qs = QuerySettings::interactive()
+        .with_tier(QueryGuardrailTier::Interactive)
+        .with_bound_scan_memory(true);
     let (total_rows, match_rows) = tokio::try_join!(
         st.client.query_statement_json_values(&total_stmt, &qs),
         st.client.query_statement_json_values(&match_stmt, &qs),

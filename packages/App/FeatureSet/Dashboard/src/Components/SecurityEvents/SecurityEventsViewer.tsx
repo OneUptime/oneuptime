@@ -470,6 +470,7 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
   >(undefined);
   // Facets the time limit stopped, and why the facets did not load at all.
   const [timedOutFacets, setTimedOutFacets] = useState<Array<string>>([]);
+  const [failedFacets, setFailedFacets] = useState<Record<string, string>>({});
   const [facetError, setFacetError] = useState<TelemetryLoadError | undefined>(
     undefined,
   );
@@ -794,7 +795,7 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
       const nextFacetData: FacetData = {};
 
       const stoppedFacets: Array<string> = [];
-      const failures: Array<unknown> = [];
+      const failures: Record<string, string> = {};
 
       SECURITY_EVENT_FACET_KEYS.forEach((facetKey: string, index: number) => {
         const result: PromiseSettledResult<Array<FacetValue>> | undefined =
@@ -804,26 +805,31 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
           result && result.status === "fulfilled" ? result.value : [];
 
         if (result && result.status === "rejected") {
-          failures.push(result.reason);
-
           if (TelemetryLoadErrorUtil.isTimedOut(result.reason)) {
             stoppedFacets.push(facetKey);
+          } else {
+            failures[facetKey] = TelemetryLoadErrorUtil.fromError(
+              result.reason,
+            ).message;
           }
         }
       });
 
       setFacetData(nextFacetData);
       /*
-       * A facet the time limit stopped is named, so the sidebar says so
-       * instead of "No values" (issue #4707). Every facet failing for
-       * another reason is the facets not loading at all.
+       * A facet the time limit stopped is named, and one that failed, so
+       * the sidebar says so instead of "No values" (issue #4707). Every
+       * facet failing for another reason than time is the facets not loading
+       * at all.
        */
+      const reasons: Array<string> = Object.values(failures);
+      const hasNone: boolean =
+        reasons.length === SECURITY_EVENT_FACET_KEYS.length;
       setTimedOutFacets(stoppedFacets);
+      setFailedFacets(hasNone ? {} : failures);
       setFacetError(
-        stoppedFacets.length === 0 &&
-          failures.length > 0 &&
-          failures.length === SECURITY_EVENT_FACET_KEYS.length
-          ? TelemetryLoadErrorUtil.fromError(failures[0])
+        hasNone
+          ? TelemetryLoadErrorUtil.fromMessage(reasons[0] || "")
           : undefined,
       );
       setFacetLoading(false);
@@ -1528,6 +1534,7 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
         facetConfigs={facetConfigs}
         facetLoading={facetLoading}
         timedOutFacets={timedOutFacets}
+        failedFacets={failedFacets}
         facetError={facetError}
         onRetryFacets={() => {
           void fetchFacets();

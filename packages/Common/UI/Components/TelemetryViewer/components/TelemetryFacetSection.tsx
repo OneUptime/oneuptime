@@ -93,11 +93,16 @@ export interface TelemetryFacetSectionProps {
    */
   emptyStateText?: string | undefined;
   /*
-   * The server stopped this facet's count at the query time limit (issue
-   * #4707). The section says so, and its values (a resource facet still
-   * lists its resources) are shown without counts.
+   * The server did not count this facet: it stopped at the query time limit
+   * (issue #4707) or failed. The section says so, and its values (a resource
+   * facet still lists its resources) are shown without counts.
    */
   isCountStopped?: boolean | undefined;
+  /*
+   * The counts are of the newest spans of the range alone, this many: the
+   * section says so, or its numbers would read as those of the whole range.
+   */
+  countedInNewest?: number | undefined;
 }
 
 const DEFAULT_VISIBLE_COUNT: number = 5;
@@ -262,6 +267,18 @@ const TelemetryFacetSection: FunctionComponent<TelemetryFacetSectionProps> = (
               data-testid="facet-count-stopped"
             >
               {translator.translateText("Not counted")}
+            </p>
+          )}
+
+          {props.countedInNewest !== undefined && !props.isCountStopped && (
+            <p
+              className="px-1.5 pb-1 text-xs text-gray-500"
+              data-testid="facet-count-sampled"
+            >
+              {translator.translateTemplate(
+                "Counted in the newest {{count}} spans",
+                { count: translator.formatNumber(props.countedInNewest) },
+              )}
             </p>
           )}
 
