@@ -1,7 +1,8 @@
 //! Live PostgreSQL + Valkey + ClickHouse integration tests for Wave 2D
 //! production telemetry gates:
-//! - `PgValkeyBudgetGate` (3-tier hierarchy, Valkey Lua accounting, reconciliation, fail-open)
-//! - `ValkeyRpmLimiter` (atomic INCRBY+EXPIRE Lua, window reset, fail-open)
+//! - `PgValkeyBudgetGate` (3-tier hierarchy, accounting in the server's cache, reconciliation,
+//!   fail-open), on Valkey and on a server without one
+//! - `ValkeyRpmLimiter` (counted for two minutes, window reset, fail-open), on both
 //! - `ValkeyQueueShedder` and ClickHouse's insert backpressure
 //! - `TelemetryInsertBackpressure` + `WalBatchWriter` (ClickHouse insert failure -> Valkey marker)
 //! - `PgBillingProjectAdmission` (`BILLING_ENABLED=true`: Free/Paid/Marketplace/Reseller/provider)
@@ -11,7 +12,6 @@ use async_trait::async_trait;
 use axum::body::Body;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use fred::interfaces::KeysInterface;
-use fred::prelude::Builder;
 use http::{Method, Request, StatusCode};
 use ou_billing::{
     BillingError, BillingProvider, BillingService, BillingSettings, BillingSubscription, Invoice,
@@ -19,7 +19,8 @@ use ou_billing::{
     NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
     SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
 };
-use ou_cache::{CacheBackend, CacheError, LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::testing::{each_server_cache, ValkeyAway};
+use ou_cache::{CacheBackend, CacheError, CacheStructures, LocalCacheBackend, ValkeyCacheBackend};
 use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, WalConfig};
 use ou_telemetry::auth::{
@@ -271,10 +272,14 @@ impl BillingProvider for MockBillingProvider {
 
 #[tokio::test]
 async fn pg_valkey_budget_gate_enforces_three_tier_hierarchy_and_rate_limits() -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let valkey = ou_testkit::or_skip!(valkey_backend().await?);
-    let client = valkey.client().clone();
+    for cache in each_server_cache().await? {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        budgets_and_rates_are_held(pool, cache).await?;
+    }
+    Ok(())
+}
 
+async fn budgets_and_rates_are_held(pool: PgPool, cache: Arc<dyn CacheBackend>) -> TestResult {
     let project_id = insert_project(&pool).await?;
     let key_id =
         insert_ingestion_key(&pool, project_id, &Uuid::new_v4().to_string(), "sec").await?;
@@ -288,16 +293,15 @@ async fn pg_valkey_budget_gate_enforces_three_tier_hierarchy_and_rate_limits() -
     let day = compute_budget_day(now, Some("00:00"), Some("UTC"));
     assert_eq!(day.id, "20261214T0000Z");
 
-    let gate = PgValkeyBudgetGate::new(pool.clone(), Some(client.clone()));
+    let gate = PgValkeyBudgetGate::new(pool.clone(), Arc::clone(&cache));
 
-    // 1. Unlimited project admits immediately without writing Valkey counters.
+    // 1. Unlimited project admits immediately without writing counters.
     assert!(gate
         .admit_at(&pid, &kid, BudgetSignal::Logs, 1024, now)
         .await
         .is_ok());
     let proj_log_key = budget_day_key(&day.id, "project", &pid, "logs");
-    let exists: i64 = client.exists(&proj_log_key).await?;
-    assert_eq!(exists, 0);
+    assert!(cache.hash_entries(&proj_log_key).await?.is_empty());
 
     // 2. Configure small per-signal daily limit on Project (~1 KiB = 1024 / 2^30 GiB)
     //    and a slightly tighter key limit (~512 B).
@@ -434,14 +438,14 @@ async fn pg_valkey_budget_gate_enforces_three_tier_hierarchy_and_rate_limits() -
     assert_eq!(rate_refusal.scope, BudgetScope::ProjectSignal);
     assert!(rate_refusal.retry_after_seconds.unwrap_or(0) >= 1);
 
-    // 7. Fail-open when Valkey is None or disconnected.
-    let fail_open_gate = PgValkeyBudgetGate::new(pool.clone(), None);
+    // 7. Fail-open while the cache is away.
+    let fail_open_gate = PgValkeyBudgetGate::new(pool.clone(), Arc::new(ValkeyAway));
     assert!(fail_open_gate
         .admit_at(&pid, &kid2, BudgetSignal::Metrics, 100_000, now)
         .await
         .is_ok());
 
-    // Cleanup Valkey keys created by this test.
+    // Cleanup keys created by this test.
     for k in [
         budget_day_key(&day.id, "project", &pid, "logs"),
         budget_day_key(&day.id, "project", &pid, "traces"),
@@ -455,16 +459,21 @@ async fn pg_valkey_budget_gate_enforces_three_tier_hierarchy_and_rate_limits() -
         budget_rate_key("ingestion-key", &kid, "logs"),
         budget_active_set_key(&day.id),
     ] {
-        let _: i64 = client.del(&k).await?;
+        cache.delete(&k).await?;
     }
     Ok(())
 }
 
 #[tokio::test]
 async fn valkey_rpm_limiter_counts_sets_ttl_and_fails_open() -> TestResult {
-    let valkey = ou_testkit::or_skip!(valkey_backend().await?);
-    let client = valkey.client().clone();
-    let limiter = ValkeyRpmLimiter::with_jitter(client.clone(), 0);
+    for cache in each_server_cache().await? {
+        requests_are_held_to_a_minutes_limit(cache).await?;
+    }
+    Ok(())
+}
+
+async fn requests_are_held_to_a_minutes_limit(cache: Arc<dyn CacheBackend>) -> TestResult {
+    let limiter = ValkeyRpmLimiter::with_jitter(Arc::clone(&cache), 0);
 
     let key_id = Uuid::new_v4().to_string();
     let now = Utc
@@ -474,13 +483,12 @@ async fn valkey_rpm_limiter_counts_sets_ttl_and_fails_open() -> TestResult {
     let bucket = now.timestamp_millis().div_euclid(60_000);
     let redis_key = rpm_rate_key(&key_id, bucket);
 
-    // 0 limit -> unlimited without touching Valkey.
+    // 0 limit -> unlimited without counting.
     assert_eq!(
         limiter.consume_at(&key_id, 0, now).await,
         RpmDecision::Allowed
     );
-    let exists: i64 = client.exists(&redis_key).await?;
-    assert_eq!(exists, 0);
+    assert_eq!(cache.get(&redis_key).await?, None);
 
     // Limit = 3: first 3 allowed, 4th rate-limited with retry_after = 40s.
     for _ in 0..3 {
@@ -504,18 +512,19 @@ async fn valkey_rpm_limiter_counts_sets_ttl_and_fails_open() -> TestResult {
         }
     );
 
-    let ttl: i64 = client.ttl(&redis_key).await?;
-    assert!(ttl > 60 && ttl <= 120, "unexpected TTL: {ttl}");
+    if let Some(valkey) = cache.as_valkey() {
+        let ttl: i64 = valkey.client().ttl(&redis_key).await?;
+        assert!(ttl > 60 && ttl <= 120, "unexpected TTL: {ttl}");
+    }
 
-    // Disconnected client fails open (`CounterUnavailable`).
-    let disconnected = Builder::default_centralized().build()?;
-    let offline_limiter = ValkeyRpmLimiter::with_jitter(disconnected, 0);
+    // A cache that is away fails open (`CounterUnavailable`).
+    let offline_limiter = ValkeyRpmLimiter::with_jitter(Arc::new(ValkeyAway), 0);
     assert_eq!(
         offline_limiter.consume_at(&key_id, 1, now).await,
         RpmDecision::CounterUnavailable
     );
 
-    let _: i64 = client.del(&redis_key).await?;
+    cache.delete(&redis_key).await?;
     Ok(())
 }
 

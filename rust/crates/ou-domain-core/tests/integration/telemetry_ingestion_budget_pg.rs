@@ -1,19 +1,19 @@
 //! A project's ingestion budgets today are read through
 //! `/api/telemetry-ingestion-budget/*` (#14411), as Node's
-//! `TelemetryIngestionBudgetAPI` read them, on a live PostgreSQL and Valkey:
-//! each signal's budget and rate and where it was set - the instance, the
-//! project's admin, the project's own share, a key, a team or a label - with
-//! what the day's counters in Valkey say of them, and what the telemetry
-//! queue refused in the past day. A counter that cannot be read is null,
-//! never 0.
+//! `TelemetryIngestionBudgetAPI` read them, on a live PostgreSQL, with a
+//! Valkey and without one: each signal's budget and rate and where it was
+//! set - the instance, the project's admin, the project's own share, a key,
+//! a team or a label - with what the day's counters say of them, and what
+//! the telemetry queue refused in the past day. A counter that cannot be
+//! read is null, never 0.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::{DateTime, Duration, SecondsFormat, Timelike, Utc};
-use fred::interfaces::{KeysInterface, LuaInterface};
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::testing::{each_server_cache, ValkeyAway};
+use ou_cache::{CacheStructures, ServerCache};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState};
@@ -29,7 +29,8 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const GB: i64 = 1024 * 1024 * 1024;
 const MB: i64 = 1024 * 1024;
 const TIMEZONE: &str = "Asia/Kolkata";
-const HSET_LUA: &str = "return redis.call('HSET', KEYS[1], unpack(ARGV))";
+/// How long the test's counters are kept.
+const KEPT: std::time::Duration = std::time::Duration::from_secs(600);
 
 async fn get(
     app: &axum::Router,
@@ -125,33 +126,17 @@ struct Fixture {
     owners: [Uuid; 2],
 }
 
-/// Sets a day hash's fields, as the ingest gate's script leaves them.
-async fn hset(
-    valkey: &ValkeyCacheBackend,
-    key: &str,
-    fields: &[(&str, String)],
-) -> Result<(), Box<dyn std::error::Error>> {
-    let mut arguments = Vec::new();
-    for (field, value) in fields {
-        arguments.push((*field).to_string());
-        arguments.push(value.clone());
-    }
-    let _: i64 = valkey
-        .client()
-        .eval(HSET_LUA, vec![key.to_string()], arguments)
-        .await?;
-    Ok(())
-}
-
 #[tokio::test]
 async fn a_projects_budgets_today_are_read_with_their_sources_counters_and_queue_refusals(
 ) -> TestResult {
+    for cache in each_server_cache().await? {
+        read_todays_budgets(cache).await?;
+    }
+    Ok(())
+}
+
+async fn read_todays_budgets(cache: Arc<dyn ServerCache>) -> TestResult {
     let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let valkey_url = match std::env::var("OU_TEST_VALKEY_URL") {
-        Ok(url) if !url.trim().is_empty() => url,
-        _ => return Ok(()),
-    };
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
 
     // The budget day resets half a day from now, so it does not turn over
     // while the test runs.
@@ -376,7 +361,9 @@ async fn a_projects_budgets_today_are_read_with_their_sources_counters_and_queue
         ),
     ];
     for (key, fields) in &counters {
-        hset(&valkey, key, fields).await?;
+        for (field, value) in fields {
+            cache.hash_set_with_expiry(key, field, value, KEPT).await?;
+        }
     }
 
     let fixture = Fixture {
@@ -389,16 +376,16 @@ async fn a_projects_budgets_today_are_read_with_their_sources_counters_and_queue
         keys: [beta, alpha],
         owners: [team, label],
     };
-    let outcome = check_status(&pool, &valkey, &fixture).await;
+    let outcome = check_status(&pool, &cache, &fixture).await;
     for (key, _) in &counters {
-        let _: Result<i64, _> = valkey.client().del(key.as_str()).await;
+        cache.delete(key).await?;
     }
     outcome
 }
 
 async fn check_status(
     pool: &sqlx::PgPool,
-    valkey: &Arc<ValkeyCacheBackend>,
+    cache: &Arc<dyn ServerCache>,
     fixture: &Fixture,
 ) -> TestResult {
     let Fixture {
@@ -472,14 +459,16 @@ async fn check_status(
         );
     }
     let jwt = |who: &str| jwts.get(who).cloned().unwrap_or_default();
-    let state = || {
-        CoreDomainState::with_in_memory_providers(
+    let app_on = |cache: Arc<dyn ServerCache>| {
+        let mut state = CoreDomainState::with_in_memory_providers(
             CoreDomainConfig::default(),
             resolver.clone(),
             Arc::new(PgCoreStore::new(pool.clone())),
-        )
+        );
+        state.cache = Some(cache);
+        build_router(Arc::new(state))
     };
-    let app = build_router(Arc::new(state().with_atomic_cache(Arc::clone(valkey))));
+    let app = app_on(Arc::clone(cache));
     let project_uri = "/api/telemetry-ingestion-budget/project";
 
     let zero = Counted::default();
@@ -567,7 +556,7 @@ async fn check_status(
         }
         figures
     };
-    // Team and label day counters are read from Valkey (#16557).
+    // Team and label day counters are read too (#16557).
     let owner_figures = |logs: Option<(i64, &'static str, i64, Value)>,
                          traces: Option<(i64, &'static str, i64, Value)>| {
         let budgeted =
@@ -666,15 +655,9 @@ async fn check_status(
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, expected);
 
-    // Without Valkey, no counter is read: none is told as 0.
-    let without_valkey = build_router(Arc::new(state()));
-    let (status, body) = get(
-        &without_valkey,
-        project_uri,
-        Some(&jwt("owner")),
-        Some(project),
-    )
-    .await?;
+    // While the counters cannot be read, none is told as 0.
+    let away = app_on(Arc::new(ValkeyAway));
+    let (status, body) = get(&away, project_uri, Some(&jwt("owner")), Some(project)).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["countersAvailable"], json!(false));
     assert_eq!(

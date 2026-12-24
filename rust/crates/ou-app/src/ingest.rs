@@ -1,10 +1,10 @@
 //! Telemetry and monitor ingestion routes (`ou_ingest` & `ou_telemetry`):
 //! - Production OTLP HTTP/gRPC (`ou_telemetry::build_production_otlp_router`):
 //!   `/otlp/v1/*` and `/telemetry/otlp/v1/*` backed by PostgreSQL ingestion keys,
-//!   `PgBillingProjectAdmission`, `PgValkeyBudgetGate`, `ValkeyRpmLimiter` (or
-//!   `InMemoryRpmLimiter` in single-node mode), `ValkeyQueueShedder`,
-//!   `PgScrubRuleStore`, `PgPipelineConfigProvider`, `LocalDiskWal`, and
-//!   ClickHouse insert backpressure (`TELEMETRY_INSERT_BACKPRESSURE_KEY`).
+//!   `PgBillingProjectAdmission`, `PgValkeyBudgetGate`, `ValkeyRpmLimiter`,
+//!   `ValkeyQueueShedder`, `PgScrubRuleStore`, `PgPipelineConfigProvider`,
+//!   `LocalDiskWal`, and ClickHouse insert backpressure
+//!   (`TELEMETRY_INSERT_BACKPRESSURE_KEY`).
 //! - Compatible observability protocols (`ou_ingest::compatible`): Prometheus
 //!   remote write, Loki, Splunk HEC, Datadog and Sentry under `/telemetry` and
 //!   the root, backed by Node's PostgreSQL ingestion keys, `PgBillingProjectAdmission`,
@@ -973,10 +973,10 @@ fn telemetry_key_store(context: &Context<'_>) -> Arc<PgTelemetryKeyStore> {
         ))),
         ClientIpResolver::from_env(env),
     );
-    let mut store = PgTelemetryKeyStore::new(keys, cache, pubsub, Arc::new(cluster_key));
-    if let Some(valkey) = &context.datastores.cache {
-        store = store.with_rate_limiter(Arc::new(ValkeyRpmLimiter::new(valkey.client().clone())));
-    }
+    let store = PgTelemetryKeyStore::new(keys, cache, pubsub, Arc::new(cluster_key))
+        .with_rate_limiter(Arc::new(ValkeyRpmLimiter::new(
+            context.datastores.cache_backend(),
+        )));
     Arc::new(store)
 }
 

@@ -181,6 +181,43 @@ async fn a_key_holds_one_kind_of_value() -> TestResult {
     Ok(())
 }
 
+/// `INCRBY KEYS[1] ARGV[1]`.
+static COUNT_ON: CacheScript = CacheScript::new(
+    "return redis.call('INCRBY', KEYS[1], ARGV[1])",
+    |own, input| {
+        let count = own.incrby(input.key(1), input.number(1))?;
+        Ok(ScriptAnswer::Integer(count))
+    },
+);
+
+/// A script counts on from what a counter is at, for as long as it was kept already, and not
+/// from a word.
+#[tokio::test]
+async fn a_script_counts_on_a_counter() -> TestResult {
+    for cache in each_server_cache().await? {
+        let key = a_key();
+        let count_on = |by: i64| {
+            let by = vec![by.to_string()];
+            cache.run_script(&COUNT_ON, vec![key.clone()], by)
+        };
+        assert_eq!(count_on(2).await?.as_i64(), Some(2));
+        assert_eq!(count_on(3).await?.as_i64(), Some(5));
+        assert_eq!(cache.get(&key).await?.as_deref(), Some("5"));
+
+        let second = Duration::from_secs(1);
+        cache.set(&key, "4".to_string(), second).await?;
+        assert_eq!(count_on(-7).await?.as_i64(), Some(-3));
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(cache.get(&key).await?, None);
+
+        cache.set(&key, "a word".to_string(), MINUTE).await?;
+        assert!(count_on(1).await.is_err());
+        assert_eq!(cache.get(&key).await?.as_deref(), Some("a word"));
+        cache.delete(&key).await?;
+    }
+    Ok(())
+}
+
 /// Counts `KEYS[1]` on by `ARGV[1]`, notes in the sorted set `KEYS[2]` at `ARGV[2]` that it did,
 /// and forgets what was noted before `ARGV[3]`: the count, and how many notes there are from
 /// `ARGV[2]` on.
