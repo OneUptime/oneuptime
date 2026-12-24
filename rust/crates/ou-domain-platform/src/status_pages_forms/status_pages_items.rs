@@ -20,8 +20,9 @@ use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_crypto::sign_hs256_jwt;
+use ou_database_agent::rows::js_date_parse;
 use ou_http_kit::request_host::{normalize_request_host, request_host};
 use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
 use serde_json::{json, Map, Value};
@@ -161,24 +162,20 @@ pub(super) async fn status_page_subscriber_resources(
     Ok((StatusCode::OK, headers, Json(payload)).into_response())
 }
 
+/// A date of the body as Node's `OneUptimeDate.fromString` reads it: with or without a time, in
+/// UTC when it names no zone, or a `Date` on the wire. None when it is left out or empty.
 pub(super) fn parse_uptime_date_param(
     raw: Option<&Value>,
 ) -> Result<Option<DateTime<Utc>>, PlatformError> {
-    let Some(val) = raw else {
+    let Some(raw) = raw.filter(|raw| !raw.is_null() && raw.as_str() != Some("")) else {
         return Ok(None);
     };
-    if val.is_null() {
-        return Ok(None);
-    }
-    let s = val
-        .as_str()
-        .or_else(|| val.get("value").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData("Invalid date format.".to_string()))?;
-    DateTime::parse_from_rfc3339(s)
-        .map(|d| Some(d.with_timezone(&Utc)))
-        .map_err(|_| PlatformError::BadData("Invalid date format.".to_string()))
+    raw.as_str()
+        .or_else(|| raw.get("value").and_then(Value::as_str))
+        .and_then(js_date_parse)
+        .and_then(DateTime::from_timestamp_millis)
+        .map(Some)
+        .ok_or_else(|| PlatformError::BadData("Invalid date format.".to_string()))
 }
 
 pub(super) async fn status_page_uptime(
@@ -195,8 +192,15 @@ pub(super) async fn status_page_uptime(
     };
     let now = state.config.now();
     let end_date = parse_uptime_date_param(parsed_body.get("endDate"))?.unwrap_or(now);
-    let start_date = parse_uptime_date_param(parsed_body.get("startDate"))?
-        .unwrap_or_else(|| end_date - Duration::days(14));
+    // Left out, it is 14 days ago; or, for an end before that, 14 days before the end.
+    let two_weeks = Duration::days(14);
+    let start_date = parse_uptime_date_param(parsed_body.get("startDate"))?.unwrap_or(
+        if end_date > now - two_weeks {
+            now - two_weeks
+        } else {
+            end_date - two_weeks
+        },
+    );
     if start_date > end_date {
         return Err(PlatformError::BadData(
             "Start date cannot be after end date".to_string(),
@@ -244,8 +248,8 @@ pub(super) async fn status_page_uptime(
     Ok(Json(json!({
         "statusPageResourceUptimes": resource_uptimes,
         "groupUptimes": [],
-        "startDate": start_date.to_rfc3339(),
-        "endDate": end_date.to_rfc3339(),
+        "startDate": start_date.to_rfc3339_opts(SecondsFormat::Millis, true),
+        "endDate": end_date.to_rfc3339_opts(SecondsFormat::Millis, true),
     })))
 }
 
