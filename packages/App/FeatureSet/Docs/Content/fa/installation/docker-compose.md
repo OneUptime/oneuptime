@@ -177,7 +177,7 @@ docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.soc
 mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
 ```
 
-در Unraid بخش Docker را باز کنید و روی Add Stack بزنید. محتوای `https://oneuptime.com/compose.quickstart.yml` را در زبانهٔ Compose بگذارید و بلوک `volumes:` را در انتهای فایل جایگزین کنید تا هر ولوم به همان پوشه‌ها متصل شود:
+در Unraid بخش Docker را باز کنید، روی Add Stack بزنید و نام استک را `oneuptime` بگذارید. محتوای `https://oneuptime.com/compose.quickstart.yml` را در زبانهٔ Compose بگذارید و بلوک `volumes:` در انتهای فایل را با این جایگزین کنید: داده‌ها و رازها به آن پوشه‌ها می‌روند و ولوم‌های دیگر در `docker.img` می‌مانند:
 
 ```yaml title="compose.quickstart.yml"
 volumes:
@@ -205,6 +205,16 @@ volumes:
       type: none
       o: bind
       device: /mnt/user/appdata/oneuptime/agent-secrets
+  valkey:
+  clamav:
+  browser-runner-key:
+  telemetry-wal:
+```
+
+استک به `compose.quickstart.seccomp.json`، پروفایل امنیتی مرورگرهای پراب، در کنار فایل Compose خود هم نیاز دارد: بدون آن چیزی شروع نمی‌شود. آن را در ترمینال Unraid در پوشهٔ استک دانلود کنید (این پوشهٔ استکی با نام `oneuptime` است؛ اگر نام یا پوشهٔ دیگری انتخاب کرده‌اید، همان را به کار ببرید):
+
+```bash
+curl -fsSL https://oneuptime.com/compose.quickstart.seccomp.json -o /boot/config/plugins/compose.manager/projects/oneuptime/compose.quickstart.seccomp.json
 ```
 
 رابط وب Unraid پورت‌های ۸۰ و ۴۴۳ را در اختیار دارد؛ بنابراین در زبانهٔ ENV پورت‌های دیگری برای OneUptime تعیین کنید و `HOST` را روی نشانی و پورت Unraid بگذارید (یا پراکسی معکوس خود را با `HOST=oneuptime.example.com`، `HTTP_PROTOCOL=https`، `PROVISION_SSL=false` و `TRUSTED_PROXY_HOPS=2` جلو آن قرار دهید):

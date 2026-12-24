@@ -177,7 +177,7 @@ Unraid के Apps टैब से Compose Manager (या Compose Manager Plus
 mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
 ```
 
-Unraid में Docker खोलें और Add Stack पर क्लिक करें। Compose टैब में `https://oneuptime.com/compose.quickstart.yml` पेस्ट करें और नीचे दिए गए `volumes:` ब्लॉक को बदलें ताकि हर वॉल्यूम उन फ़ोल्डरों से बाइंड हो:
+Unraid में Docker खोलें, Add Stack पर क्लिक करें और स्टैक का नाम `oneuptime` रखें। Compose टैब में `https://oneuptime.com/compose.quickstart.yml` पेस्ट करें और सबसे नीचे के `volumes:` ब्लॉक को इससे बदलें: डेटा और सीक्रेट उन फ़ोल्डरों में जाते हैं, और बाकी वॉल्यूम `docker.img` में रहते हैं:
 
 ```yaml title="compose.quickstart.yml"
 volumes:
@@ -205,6 +205,16 @@ volumes:
       type: none
       o: bind
       device: /mnt/user/appdata/oneuptime/agent-secrets
+  valkey:
+  clamav:
+  browser-runner-key:
+  telemetry-wal:
+```
+
+स्टैक को अपनी Compose फ़ाइल के पास `compose.quickstart.seccomp.json` भी चाहिए, जो प्रोब के ब्राउज़रों की सुरक्षा प्रोफ़ाइल है: इसके बिना कुछ भी शुरू नहीं होता। इसे Unraid के टर्मिनल में स्टैक के फ़ोल्डर में डाउनलोड करें (यह `oneuptime` नाम के स्टैक का फ़ोल्डर है; अगर आपने कोई और नाम या फ़ोल्डर चुना है, तो वही इस्तेमाल करें):
+
+```bash
+curl -fsSL https://oneuptime.com/compose.quickstart.seccomp.json -o /boot/config/plugins/compose.manager/projects/oneuptime/compose.quickstart.seccomp.json
 ```
 
 Unraid का WebGUI पोर्ट 80 और 443 का उपयोग करता है, इसलिए ENV टैब में OneUptime को अन्य पोर्ट पर ले जाएँ और `HOST` को अपने Unraid पते और पोर्ट पर सेट करें (या अपने रिवर्स प्रॉक्सी के पीछे `HOST=oneuptime.example.com`, `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` और `TRUSTED_PROXY_HOPS=2` के साथ चलाएँ):

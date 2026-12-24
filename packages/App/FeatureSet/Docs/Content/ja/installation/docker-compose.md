@@ -177,7 +177,7 @@ Unraid の Apps タブから Compose Manager（または Compose Manager Plus）
 mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
 ```
 
-Unraid で Docker を開き、Add Stack をクリックします。Compose タブに `https://oneuptime.com/compose.quickstart.yml` を貼り付け、末尾の `volumes:` ブロックを各ボリュームが作成したフォルダーへバインドされるように置き換えます。
+Unraid で Docker を開いて Add Stack をクリックし、スタックの名前を `oneuptime` にします。Compose タブに `https://oneuptime.com/compose.quickstart.yml` を貼り付け、末尾の `volumes:` ブロックを次のものに置き換えます。データとシークレットは作成したフォルダーに入り、ほかのボリュームは `docker.img` に残ります。
 
 ```yaml title="compose.quickstart.yml"
 volumes:
@@ -205,6 +205,16 @@ volumes:
       type: none
       o: bind
       device: /mnt/user/appdata/oneuptime/agent-secrets
+  valkey:
+  clamav:
+  browser-runner-key:
+  telemetry-wal:
+```
+
+スタックには、プローブのブラウザー用のセキュリティプロファイル `compose.quickstart.seccomp.json` も Compose ファイルの隣に必要です。これがないと何も起動しません。Unraid のターミナルで、スタックのフォルダーにダウンロードします（次は `oneuptime` という名前のスタックのフォルダーです。別の名前やフォルダーを選んだ場合は、そちらを使います）。
+
+```bash
+curl -fsSL https://oneuptime.com/compose.quickstart.seccomp.json -o /boot/config/plugins/compose.manager/projects/oneuptime/compose.quickstart.seccomp.json
 ```
 
 Unraid の WebGUI がポート 80 と 443 を使用しているため、ENV タブで OneUptime を別のポートへ移し、`HOST` に Unraid のアドレスとポートを設定します（リバースプロキシの背後に置く場合は `HOST=oneuptime.example.com`、`HTTP_PROTOCOL=https`、`PROVISION_SSL=false`、`TRUSTED_PROXY_HOPS=2` を設定します）。
