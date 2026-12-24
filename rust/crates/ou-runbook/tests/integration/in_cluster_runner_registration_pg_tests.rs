@@ -574,3 +574,53 @@ async fn a_clusters_ai_agent_waits_for_its_in_cluster_runner_and_no_other() -> T
     }
     Ok(())
 }
+
+/// What it is registered for: `kubectl` on its own cluster, however its chart wrote the
+/// cluster's name, and on no other.
+#[tokio::test]
+async fn a_registered_runner_is_handed_the_commands_of_its_own_cluster() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let server = Server::new(&pool);
+    let project = server.project().await?;
+    let own = cluster(&pool, &project, "prod-eu", &Value::Null, None).await?;
+    let other = cluster(&pool, &project, "prod-us", &Value::Null, None).await?;
+    let body = json!({ "clusterName": "PROD-EU" });
+    let (status, _, runner) = server.post(REGISTER, &project, &body).await?;
+    assert_eq!(status, StatusCode::OK, "{runner}");
+    assert_eq!(runner["clusterId"], json!(own));
+
+    let mut jobs = Vec::new();
+    for cluster in [other, own] {
+        let job: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "RunnerJob" (version, "projectId", "targetAgentId", "kubernetesClusterId",
+                 origin, "stepId", "stepType", status, script, payload, "timeoutInMs", "claimDeadlineAt")
+               VALUES (1, $1, $2::uuid, $3, 'AiInvestigation', 'step-1', 'Kubectl', 'Pending',
+                 '', '{"args": ["get", "pods"]}', 30000, now() + interval '5 minutes')
+               RETURNING _id"#,
+        )
+        .bind(project.id)
+        .bind(runner["runnerId"].as_str())
+        .bind(cluster)
+        .fetch_one(&pool)
+        .await?;
+        jobs.push(job);
+    }
+
+    let asks = json!({
+        "agentId": runner["runnerId"],
+        "agentKey": runner["runnerKey"],
+        "allowedOrigins": ["AiInvestigation", "AiRemediation"],
+        "stepTypes": ["Kubectl"],
+        "clusterIdentifier": "PROD-EU",
+    });
+    let mut claimed = Vec::new();
+    for _ in 0..2 {
+        let (status, _, answer) = server
+            .post("/runner-ingest/claim-next-job", &project, &asks)
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        claimed.push(answer["job"]["jobId"].clone());
+    }
+    assert_eq!(claimed, [json!(jobs[1]), Value::Null]);
+    Ok(())
+}
