@@ -1,6 +1,9 @@
 use super::domain_lookup::*;
 use super::*;
-use crate::test_support::{dns_reply, joined, loopback_ssrf_policy, FakeDns, DNS_FLAG_TC};
+use crate::monitors::website_api::GuardedHostResolver;
+use crate::test_support::{
+    dns_reply, joined, loopback_ssrf_policy, FakeDns, FakeResolver, DNS_FLAG_TC,
+};
 use async_trait::async_trait;
 use axum::{http::HeaderValue, response::IntoResponse, routing::get, Json, Router};
 use chrono::TimeZone;
@@ -916,8 +919,7 @@ async fn check_dnssec_records_unanswered_resolvers() -> TestResult {
         "example.com",
         &[primary, silent.local_addr()?],
         Duration::from_millis(80),
-        false,
-        &SystemResolver,
+        None,
     )
     .await;
     joined(server).await??;
@@ -1692,8 +1694,7 @@ async fn check_dnssec_verifies_authoritative_nameserver_consistency_and_overall_
         "example.com",
         &[primary_addr],
         Duration::from_secs(2),
-        true,
-        &MapNsResolver(ns_map),
+        Some(&MapNsResolver(ns_map)),
     )
     .await;
 
@@ -1743,6 +1744,81 @@ async fn check_dnssec_verifies_authoritative_nameserver_consistency_and_overall_
         "DNSSEC sweep must honor 3x overall budget instead of per-leg sum; took {elapsed:?}"
     );
     assert_eq!(timed_out.is_timeout, Some(true));
+    Ok(())
+}
+
+/// Issue #16889: who owns a domain chooses the names, and the addresses, of its nameservers. A
+/// probe that projects share neither asks one in its own network nor says whether it exists.
+#[tokio::test]
+async fn a_shared_probe_says_nothing_of_nameservers_in_its_own_network() -> TestResult {
+    let private = UdpSocket::bind("127.0.0.1:0").await?;
+    let private_addr = private.local_addr()?;
+    let named = |ip: [u8; 4]| FakeResolver::answering(&[ip.into()]);
+    let resolvers: [(&str, Arc<dyn HostResolver>); 5] = [
+        (
+            "a server of its own network",
+            Arc::new(MapNsResolver(BTreeMap::from([(
+                "ns1.example.com".to_string(),
+                private_addr,
+            )]))),
+        ),
+        (
+            "the metadata service",
+            Arc::new(named([169, 254, 169, 254])),
+        ),
+        (
+            "no such name",
+            Arc::new(FakeResolver::failing("no such host")),
+        ),
+        ("no addresses", Arc::new(FakeResolver::answering(&[]))),
+        ("no answer in time", Arc::new(FakeResolver::hanging())),
+    ];
+    let timeout = Duration::from_secs(1);
+    for (reason, resolver) in resolvers {
+        let guarded = GuardedHostResolver {
+            resolver,
+            policy: SsrfPolicy {
+                opaque_errors: true,
+                ..SsrfPolicy::default()
+            },
+            private_network_hint: " A hint.".to_string(),
+        };
+        let (primary, server) = start_udp_dns(5, |q| {
+            if query_type(q) == DnsRecordType::NS.wire_code() {
+                let id = u16::from_be_bytes([q[0], q[1]]);
+                build_ns_list_response(id, "example.com", &["ns1.example.com"])
+            } else {
+                respond_signed_zone(q)
+            }
+        })
+        .await?;
+        let checked =
+            check_dnssec_with_ns_resolver("example.com", &[primary], timeout, Some(&guarded)).await;
+        joined(server).await??;
+
+        assert_eq!(
+            checked.nameserver_checks,
+            [DnssecNameserverCheck {
+                name_server: "ns1.example.com".to_string(),
+                soa_serial: None,
+                rrsig_expiration: None,
+                error: Some("Target could not be reached.".to_string()),
+            }],
+            "{reason}"
+        );
+        assert!(!checked.is_nameserver_consistent, "{reason}");
+        assert_eq!(
+            checked.failure_cause, DNSSEC_NAMESERVER_INCONSISTENT,
+            "{reason}"
+        );
+        assert_eq!(checked.is_timeout, Some(false), "{reason}");
+        // Nor does the time the check took.
+        let took = checked.response_time_in_ms;
+        assert!(took < 1000.0, "{reason}: {took} ms");
+    }
+    let mut query = [0u8; 512];
+    let asked = private.try_recv(&mut query).map_err(|error| error.kind());
+    assert_eq!(asked, Err(std::io::ErrorKind::WouldBlock));
     Ok(())
 }
 
@@ -1876,14 +1952,9 @@ async fn dnssec_validates_apex_without_a_record_and_gates_nameserver_consistency
     }
     // Only 4 queries when check_nameserver_consistency is false: DNSKEY, DS, SOA, A (no NS!).
     let (addr, server) = start_udp_dns(4, respond_no_a_zone).await?;
-    let res = check_dnssec_with_ns_resolver(
-        "mailonly.example",
-        &[addr],
-        Duration::from_secs(5),
-        false,
-        &SystemResolver,
-    )
-    .await;
+    let res =
+        check_dnssec_with_ns_resolver("mailonly.example", &[addr], Duration::from_secs(5), None)
+            .await;
     assert!(res.is_chain_valid, "{}", res.failure_cause);
     assert!(res.is_zone_signed);
     assert_eq!(res.rrsigs.len(), 1);

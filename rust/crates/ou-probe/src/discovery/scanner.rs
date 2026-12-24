@@ -50,81 +50,6 @@ pub struct SubnetScanParams {
     pub fping_bin: String,
     /// Optional test override to skip spawning OS `fping`/`ping` when testing SNMP/progress logic.
     pub force_ping_unavailable_for_tests: bool,
-    /// SSRF policy enforced against every target address before any packet is sent.
-    pub ssrf_policy: SsrfPolicy,
-    /// Optional operator hint appended when private-tier targets are refused.
-    pub private_network_hint: Option<String>,
-}
-
-/// Validates a single IP address against `policy` for discovery sweeps.
-fn check_discovery_ip_ssrf(
-    ip: IpAddr,
-    policy: &SsrfPolicy,
-    private_network_hint: Option<&str>,
-) -> Result<(), String> {
-    if policy.allowlist.iter().any(|entry| entry.matches_ip(ip)) {
-        return Ok(());
-    }
-    match classify_ip(ip) {
-        AddressTier::Public => Ok(()),
-        AddressTier::Private if policy.allow_private_networks => Ok(()),
-        tier => {
-            let msg = format_literal_ip_refusal(
-                "Discovery scan target",
-                ip,
-                policy.allow_private_networks,
-                private_network_hint,
-            )
-            .unwrap_or_else(|| {
-                let hint = if tier == AddressTier::Private {
-                    private_network_hint.filter(|h| !h.is_empty()).unwrap_or("")
-                } else {
-                    ""
-                };
-                let reason = if tier == AddressTier::Private {
-                    "private network address"
-                } else {
-                    "forbidden address"
-                };
-                format!("Discovery scan target host {ip} is not allowed: {reason}.{hint}")
-            });
-            Err(msg)
-        }
-    }
-}
-
-/// Pre-validates raw IPv4/IPv6 CIDR or literal inputs (e.g. `fc00::/120`, `::ffff:127.0.0.1/128`)
-/// against `policy` before target expansion.
-fn validate_raw_scan_target_ssrf(
-    raw_cidr: &str,
-    policy: &SsrfPolicy,
-    private_network_hint: Option<&str>,
-) -> Result<(), String> {
-    let trimmed = raw_cidr.trim();
-    let addr_part = trimmed.split('/').next().unwrap_or(trimmed).trim();
-    let bare = addr_part
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(addr_part);
-    if let Ok(ip) = bare.parse::<IpAddr>() {
-        check_discovery_ip_ssrf(ip, policy, private_network_hint)?;
-    }
-    Ok(())
-}
-
-/// Validates every expanded discovery target IP against `policy`.
-fn validate_scan_targets_ssrf(
-    hosts: &[String],
-    policy: &SsrfPolicy,
-    private_network_hint: Option<&str>,
-) -> Result<(), String> {
-    for host in hosts {
-        let ip = host
-            .parse::<IpAddr>()
-            .map_err(|_| format!("Invalid discovery target IP address: {host}"))?;
-        check_discovery_ip_ssrf(ip, policy, private_network_hint)?;
-    }
-    Ok(())
 }
 
 pub(super) fn ip_sort_key(ip: &str) -> u32 {
@@ -434,11 +359,6 @@ pub async fn sweep_subnet<F>(
 where
     F: FnMut(SubnetScanProgress) + Send,
 {
-    validate_raw_scan_target_ssrf(
-        &params.cidr,
-        &params.ssrf_policy,
-        params.private_network_hint.as_deref(),
-    )?;
     let hosts = validate_and_expand_scan_target(&params.cidr, MAX_SCAN_HOSTS)?;
     if hosts.is_empty() {
         return Err(format!(
@@ -446,11 +366,6 @@ where
             params.cidr
         ));
     }
-    validate_scan_targets_ssrf(
-        &hosts,
-        &params.ssrf_policy,
-        params.private_network_hint.as_deref(),
-    )?;
     if params.is_snmp_enabled && params.snmp_configs.is_empty() {
         return Err(
             "This scan has no SNMP credentials to try. Edit the scan and add at least one set, or choose ICMP to run it as a ping sweep."
@@ -1071,11 +986,14 @@ pub struct DiscoveryRunOverrides {
     pub snmp_timeout_ms: Option<u64>,
     pub progress_interval_override: Option<Duration>,
     pub scan_timeout_override: Option<Duration>,
-    pub ssrf_policy: Option<SsrfPolicy>,
 }
 
 /// Executes one claimed discovery scan end-to-end (`FetchScans.runScan` parity) and reports
 /// partial progress plus final completion or failure to `POST /probe/discovery-scan/result`.
+///
+/// A scan is how a probe finds the machines of its own network, so it sweeps whatever range it
+/// is given, whatever `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` says. Only a probe OneUptime hosts,
+/// where projects that do not trust each other share that network, runs none at all.
 pub async fn execute_and_report_discovery_scan(
     config: &ProbeConfig,
     client: &ProbeApiClient,
@@ -1093,11 +1011,6 @@ pub async fn execute_and_report_discovery_scan(
         return;
     }
 
-    let ssrf_policy = overrides.ssrf_policy.clone().unwrap_or_else(|| SsrfPolicy {
-        allow_private_networks: config.allow_private_network_monitors,
-        opaque_errors: !config.allow_private_network_monitors,
-        ..SsrfPolicy::default()
-    });
     let progress_interval = overrides
         .progress_interval_override
         .unwrap_or_else(|| Duration::from_millis(config.discovery_progress_interval_ms));
@@ -1154,8 +1067,6 @@ pub async fn execute_and_report_discovery_scan(
             .clone()
             .unwrap_or_else(|| "fping".to_string()),
         force_ping_unavailable_for_tests: overrides.force_ping_unavailable,
-        ssrf_policy: ssrf_policy.clone(),
-        private_network_hint: Some(config.private_network_refusal_hint().to_string()),
     };
 
     let cancel = Arc::new(AtomicBool::new(false));
@@ -1185,22 +1096,16 @@ pub async fn execute_and_report_discovery_scan(
     };
 
     // Post-sweep Reverse DNS enrichment (outside sweep deadline, matching Node).
-    // Never read probe `/etc/hosts` or query internal PTR resolvers unless private-network
-    // discovery is permitted on this probe.
-    let mut rdns_outcome = if ssrf_policy.allow_private_networks {
-        let mut rdns_cfg = overrides.rdns_config.clone().unwrap_or_default();
-        if rdns_cfg.total_budget_override_ms.is_none() && config.discovery_reverse_dns_budget_ms > 0
-        {
-            rdns_cfg.total_budget_override_ms = Some(config.discovery_reverse_dns_budget_ms);
-        }
-        Some(attach_reverse_dns_hostnames(&mut result.discovered_hosts, &rdns_cfg).await)
-    } else {
-        None
-    };
+    let mut rdns_cfg = overrides.rdns_config.clone().unwrap_or_default();
+    if rdns_cfg.total_budget_override_ms.is_none() && config.discovery_reverse_dns_budget_ms > 0 {
+        rdns_cfg.total_budget_override_ms = Some(config.discovery_reverse_dns_budget_ms);
+    }
+    let mut rdns_outcome =
+        attach_reverse_dns_hostnames(&mut result.discovered_hosts, &rdns_cfg).await;
 
     // Post-sweep NetBIOS enrichment (opt-in, refused on global probes, private IPv4 only).
     if is_netbios_enabled {
-        if config.is_global_probe() || !ssrf_policy.allow_private_networks {
+        if config.is_global_probe() {
             let skipped = stamp_netbios_skipped_global_probe(&mut result.discovered_hosts);
             if skipped > 0 {
                 result.is_netbios_lookup_skipped_on_global_probe = true;
@@ -1216,15 +1121,13 @@ pub async fn execute_and_report_discovery_scan(
     }
 
     // Narrow reported reverse-DNS failure count to hosts still unnamed after NetBIOS (#3916).
-    if let Some(ref mut outcome) = rdns_outcome {
-        outcome.failed_address_count =
-            outcome
-                .failed_address_count
-                .min(count_unnamed_hosts_whose_rdns_failed(
-                    &result.discovered_hosts,
-                ));
-    }
-    result.reverse_dns_outcome = rdns_outcome;
+    rdns_outcome.failed_address_count =
+        rdns_outcome
+            .failed_address_count
+            .min(count_unnamed_hosts_whose_rdns_failed(
+                &result.discovered_hosts,
+            ));
+    result.reverse_dns_outcome = Some(rdns_outcome);
 
     let status_message = build_scan_status_message(&result, &snmp_configs);
     reporter.close(false).await;

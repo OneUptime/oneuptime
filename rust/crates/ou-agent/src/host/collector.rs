@@ -286,7 +286,12 @@ impl HostCollector {
         }
         if cfg.proxy_url.trim().is_empty() {
             if let Some(p) = &ctx.config.proxy_url {
+                // The environment's proxy is whole as it is: what config.json says about a
+                // proxy of its own (its port, its credentials) is not about this one.
                 cfg.proxy_url = p.clone();
+                cfg.proxy_port = String::new();
+                cfg.proxy_username = String::new();
+                cfg.proxy_password = String::new();
             }
         }
         cfg.validate().map_err(AgentError::Config)?;
@@ -311,12 +316,8 @@ impl Collector for HostCollector {
             oneuptime_url = %host_cfg.oneuptime_url,
             "starting native host collector"
         );
-        let proxy = if host_cfg.proxy_url.trim().is_empty() {
-            None
-        } else {
-            Some(host_cfg.proxy_url.as_str())
-        };
-        let client = build_http_client(proxy, Duration::from_secs(20), true)?;
+        let proxy = host_cfg.effective_proxy_url().map_err(AgentError::Config)?;
+        let client = build_http_client(proxy.as_deref(), Duration::from_secs(20), true)?;
 
         // Verify secret key with doubling backoff 5s -> 5m until accepted, refused, or shutdown.
         let mut retry_wait: Option<Duration> = None;
@@ -342,7 +343,7 @@ impl Collector for HostCollector {
                         reason = %reason,
                         "Secret key is invalid. If you are sure that the secret key is correct, please check the OneUptime URL ({}) and Proxy URL ({}) and try again.",
                         host_cfg.oneuptime_url,
-                        host_cfg.proxy_url
+                        host_cfg.proxy_url_for_log()
                     );
                     return Err(AgentError::Config(ConfigError::InvalidValue {
                         key: "secret_key".to_string(),

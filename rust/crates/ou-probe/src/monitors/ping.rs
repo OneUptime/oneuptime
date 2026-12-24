@@ -9,12 +9,14 @@
 //! the reference sites itself reports nothing.
 
 use crate::monitors::check_budget::cap_attempt_timeout;
+use crate::monitors::network::HostResolver;
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::sql::is_js_space;
 use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY_PAUSE};
 use crate::wire::{PingMonitorResponse, ProbeAttempt};
 use chrono::{DateTime, Utc};
 use futures::future::{BoxFuture, FutureExt};
+use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv6Addr};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -221,6 +223,10 @@ impl PingTarget {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PingCheck<'a> {
     pub(crate) program: &'a PingProgram,
+    /// Looks a target's name up before each attempt, which then pings the address it gave:
+    /// `ping` would look the name up by itself, and ping whatever address it found. `None`
+    /// leaves the lookup to `ping`, for a reference site.
+    pub(crate) resolver: Option<&'a dyn HostResolver>,
     pub(crate) timeout: Duration,
     pub(crate) retries: u32,
     pub(crate) monitor_id: Option<&'a str>,
@@ -274,8 +280,12 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
         tracing::debug!("{message}");
         let reply_wait_secs = reply_wait_secs(check.timeout);
         let attempted_at = Utc::now();
-        let (error, is_permanent) = match check.program.run(target, reply_wait_secs).await {
-            Some(output) => {
+        let ran = match address_to_ping(target, &check).await {
+            Ok(address) => Ok(check.program.run(&address, reply_wait_secs).await),
+            Err(dead) => Err(dead),
+        };
+        let dead = match ran {
+            Ok(Some(output)) => {
                 let reading = PingReading::of(&output);
                 if reading.numeric_host.is_some() {
                     last_resolved_address.clone_from(&reading.numeric_host);
@@ -319,17 +329,23 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
                     last_packets_sent = Some(PING_PACKET_COUNT);
                     last_packets_received = Some(reading.times.len() as u32);
                 }
-                let dead = describe_dead_host(target, &output);
-                let message = if dead.is_probe_side {
-                    format!("{} Monitor ID: {monitor_id}", dead.cause)
-                } else {
-                    format!(
-                        "Unable to reach host {host}. {} Monitor ID: {monitor_id}",
-                        dead.cause
-                    )
-                };
-                (message, dead.is_permanent)
+                Some(describe_dead_host(target, &output))
             }
+            Ok(None) => None,
+            Err(dead) => Some(dead),
+        };
+        let (error, is_permanent) = match dead {
+            Some(dead) if dead.is_probe_side => (
+                format!("{} Monitor ID: {monitor_id}", dead.cause),
+                dead.is_permanent,
+            ),
+            Some(dead) => (
+                format!(
+                    "Unable to reach host {host}. {} Monitor ID: {monitor_id}",
+                    dead.cause
+                ),
+                dead.is_permanent,
+            ),
             None => (PING_DID_NOT_RUN.to_string(), false),
         };
         // What the TS probe stores: the thrown error's name and its message.
@@ -391,6 +407,38 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
     }
 }
 
+/// What an attempt pings: `target`, or the address the check's resolver finds for its name.
+/// A name without one is the failure it is when `ping` cannot look the name up.
+async fn address_to_ping(
+    target: &PingTarget,
+    check: &PingCheck<'_>,
+) -> Result<PingTarget, DeadHost> {
+    let host = target.address.as_str();
+    let Some(resolver) = check.resolver.filter(|_| host.parse::<IpAddr>().is_err()) else {
+        return Ok(target.clone());
+    };
+    let unresolved = |why: &str| describe_dead_host(target, &format!("ping: {host}: {why}"));
+    match resolver.lookup_within(check.timeout, host, 0).await {
+        Ok(addrs) => addrs
+            .first()
+            .map(|addr| PingTarget::from_ip(addr.ip()))
+            .ok_or_else(|| unresolved("Name or service not known")),
+        Err(error) if error.kind() == ErrorKind::TimedOut => {
+            Err(unresolved("Temporary failure in name resolution"))
+        }
+        // An address this probe may not ping: that is not a name that does not exist.
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => Err(DeadHost {
+            cause: error.to_string(),
+            is_probe_side: false,
+            is_permanent: true,
+        }),
+        Err(error) => {
+            tracing::debug!("Could not look up {host}: {error}");
+            Err(unresolved("Name or service not known"))
+        }
+    }
+}
+
 /// Whether a reference site answers a ping (`OnlineCheck.canProbeMonitorPingMonitors`): the
 /// check a monitor's ping makes, for no monitor and asking no one.
 pub(crate) fn ping_reference_site(
@@ -405,6 +453,7 @@ pub(crate) fn ping_reference_site(
         };
         let check = PingCheck {
             program: &program,
+            resolver: None,
             timeout,
             retries,
             monitor_id: None,
@@ -862,6 +911,7 @@ mod tests {
     fn check(program: &PingProgram, retries: u32) -> PingCheck<'_> {
         PingCheck {
             program,
+            resolver: None,
             timeout: Duration::from_millis(1500),
             retries,
             monitor_id: Some("mon-1"),

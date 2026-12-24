@@ -127,6 +127,18 @@ pub(crate) async fn serve(app: axum::Router) -> std::io::Result<std::net::Socket
     Ok(addr)
 }
 
+/// This machine's address in the private network it is in, or, on a machine without a network,
+/// loopback, which a probe that refuses private addresses refuses as well.
+pub(crate) fn own_address() -> std::net::IpAddr {
+    crate::interface_addresses::list_local_interface_addresses()
+        .iter()
+        .filter_map(|address| address.parse::<std::net::IpAddr>().ok())
+        .find(|&ip| {
+            ip.is_ipv4() && ou_http_kit::classify_ip(ip) == ou_http_kit::AddressTier::Private
+        })
+        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+}
+
 /// SSRF policy that lets monitors reach local fakes on `127.0.0.1` and `::1`.
 pub(crate) fn loopback_ssrf_policy() -> ou_http_kit::SsrfPolicy {
     ou_http_kit::SsrfPolicy {
