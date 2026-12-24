@@ -118,5 +118,12 @@
     "to": "",
     "sentThrough": null,
     "message": "Push notifications are turned off under Settings > Push Notifications."
+  },
+  "push, no keys for a browser": {
+    "channel": "push",
+    "result": "not-set-up",
+    "to": "",
+    "sentThrough": null,
+    "message": "Your browsers cannot get a push from this server: it has no VAPID keys. Set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY, or register a phone with the OneUptime On-Call app."
   }
 }
