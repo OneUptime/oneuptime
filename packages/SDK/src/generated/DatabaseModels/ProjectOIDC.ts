@@ -25,8 +25,8 @@ export interface ProjectOIDC {
   description?: string;
   discoveryURL?: string;
   emailClaimName?: string;
-  isEnabled?: boolean | null;
-  isTested?: boolean | null;
+  isEnabled?: boolean;
+  isTested?: boolean;
   issuerURL?: string;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
@@ -36,7 +36,7 @@ export interface ProjectOIDC {
   nameClaimName?: string;
   projectId?: string;
   scopes?: string;
-  signOutOfIdentityProvider?: boolean | null;
+  signOutOfIdentityProvider?: boolean;
   updatedAt?: Date | null;
   version?: number | null;
   createdByUser?: User | null;
@@ -126,8 +126,8 @@ export const ProjectOIDCDescriptor: DatabaseModelDescriptor<
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectUser", "Public", "ProjectApiKey", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectOIDC"], update: TABLE_UPDATE } },
     discoveryURL: { type: "URL", sqlType: "text", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadProjectOIDC"], update: TABLE_UPDATE } },
     emailClaimName: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadProjectOIDC"], update: TABLE_UPDATE } },
-    isEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isTested: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectOIDC"] } },
+    isEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isTested: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectOIDC"] } },
     issuerURL: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadProjectOIDC"], update: TABLE_UPDATE } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectOIDC"] } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectOIDC"] } },
@@ -137,7 +137,7 @@ export const ProjectOIDCDescriptor: DatabaseModelDescriptor<
     nameClaimName: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadProjectOIDC"], update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectUser", "Public", "ProjectApiKey", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectOIDC"] } },
     scopes: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadProjectOIDC"], update: TABLE_UPDATE } },
-    signOutOfIdentityProvider: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectOIDC"], update: TABLE_UPDATE } },
+    signOutOfIdentityProvider: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectOIDC"], update: TABLE_UPDATE } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },

@@ -23,8 +23,8 @@ export interface UserPush {
   deviceName?: string | null;
   deviceToken?: string;
   deviceType?: string;
-  isCriticalAlertEnabled?: boolean | null;
-  isVerified?: boolean | null;
+  isCriticalAlertEnabled?: boolean;
+  isVerified?: boolean;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
@@ -114,8 +114,8 @@ export const UserPushDescriptor: DatabaseModelDescriptor<
     deviceName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ } },
     deviceToken: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, secret: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     deviceType: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ } },
-    isCriticalAlertEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
-    isVerified: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { read: TABLE_READ } },
+    isCriticalAlertEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    isVerified: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { read: TABLE_READ } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
