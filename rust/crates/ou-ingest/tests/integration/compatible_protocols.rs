@@ -1,3 +1,6 @@
+use crate::wave3b_live_clickhouse_protocols::{
+    build_datadog_sketch_proto, build_datadog_traces_agent_proto,
+};
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
@@ -515,9 +518,7 @@ async fn datadog_all_14_endpoints_and_root_dd_api_key_guard() -> TestResult {
         .method(Method::POST)
         .uri("/datadog/api/beta/sketches")
         .header("dd-api-key", "dd-key")
-        .body(Body::from(
-            r#"{"sketches":[{"metric":"req.latency","avg":42.0}]}"#,
-        ))?;
+        .body(Body::from(build_datadog_sketch_proto()))?;
     assert_eq!(send(&app, req).await?.0, StatusCode::ACCEPTED);
 
     let req = Request::builder()
@@ -581,7 +582,23 @@ async fn datadog_all_14_endpoints_and_root_dd_api_key_guard() -> TestResult {
     }
 
     // 6. Traces: agent v0.2 + tracer PUT/POST v0.3, v0.4, v0.5 (with Basic/Bearer)
-    let trace_body = r#"[[{"name":"http.request","service":"api","trace_id":101,"span_id":202,"duration":500000}]]"#;
+    let json_traces = r#"[[{"name":"http.request","service":"api","trace_id":101,"span_id":202,"duration":500000}]]"#;
+    // v0.5: a table of texts, and spans of twelve fields that name them by their place in it.
+    let v05_traces = [
+        &[0x92_u8, 0x93, 0xa0, 0xa3][..],
+        b"api",
+        &[0xac],
+        b"http.request",
+        &[
+            0x91, 0x91, 0x9c, 1, 2, 2, 101, 0xcc, 202, 0, 0, 0, 0, 0x80, 0x80, 0,
+        ],
+    ]
+    .concat();
+    let traces_for = |uri: &str| match uri {
+        "/datadog/api/v0.2/traces" => build_datadog_traces_agent_proto(),
+        "/datadog/v0.5/traces" => v05_traces.clone(),
+        _ => json_traces.as_bytes().to_vec(),
+    };
     let basic = format!("Basic {}", BASE64_STD.encode("dd:dd-key"));
     for (method, uri, auth_hdr, auth_val) in [
         (
@@ -611,7 +628,7 @@ async fn datadog_all_14_endpoints_and_root_dd_api_key_guard() -> TestResult {
             .method(method)
             .uri(uri)
             .header(auth_hdr, auth_val)
-            .body(Body::from(trace_body))?;
+            .body(Body::from(traces_for(uri)))?;
         // Node's answers: the Agent's 202, v0.3's "OK", and v0.4/v0.5's
         // sampling rates by service.
         let (status, _, answer) = send(&app, req).await?;
@@ -630,7 +647,7 @@ async fn datadog_all_14_endpoints_and_root_dd_api_key_guard() -> TestResult {
         .method(Method::POST)
         .uri("/datadog/api/v0.2/traces")
         .header("dd-api-key", "dd-key")
-        .body(Body::from(trace_body))?;
+        .body(Body::from(build_datadog_traces_agent_proto()))?;
     assert_eq!(send(&app, req).await?.0, StatusCode::TOO_MANY_REQUESTS);
     Ok(())
 }
@@ -1037,36 +1054,39 @@ async fn compatible_protocols_edge_cases_and_error_paths() -> TestResult {
         );
     }
     assert_eq!(buf.rows_for_table("LogItemV3").len() - logs_before, 3);
-    // Datadog traces: tracerPayloads object with spans[] using traceId/spanId, and single span object
-    assert_eq!(
-        send(
+    // The Agent's traces are protobuf and v0.5 is MessagePack: anything else is refused.
+    for (uri, body, error) in [
+        (
+            "/datadog/api/v0.2/traces",
+            r#"{"tracerPayloads":[{"spans":[{"traceId":"t1","spanId":"s1","name":"op"}]}]}"#,
+            "The body is not a Datadog AgentPayload protobuf.",
+        ),
+        (
+            "/datadog/v0.4/traces",
+            r#"{"name":"single-span"}"#,
+            "The body is not an array of traces, each an array of spans.",
+        ),
+        (
+            "/datadog/v0.5/traces",
+            r#"{"name":"single-span"}"#,
+            "The body is not a v0.5 payload: [strings, traces], each span an array of 12 fields.",
+        ),
+    ] {
+        let (status, _, answer) = send(
             &app,
             Request::builder()
                 .method(Method::POST)
-                .uri("/datadog/api/v0.2/traces")
+                .uri(uri)
                 .header("dd-api-key", "compat-edge-key")
-                .body(Body::from(
-                    json!({"tracerPayloads": [{"spans": [{"traceId": "t1", "spanId": "s1", "name": "op"}]}]})
-                        .to_string(),
-                ))?,
+                .body(Body::from(body))?,
         )
-        .await?
-        .0,
-        StatusCode::ACCEPTED
-    );
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/datadog/v0.5/traces")
-                .header("dd-api-key", "compat-edge-key")
-                .body(Body::from(json!({"name": "single-span"}).to_string()))?,
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
+        .await?;
+        assert_eq!(
+            (status, serde_json::from_slice::<Value>(&answer)?),
+            (StatusCode::BAD_REQUEST, json!({ "errors": [error] })),
+            "{uri}"
+        );
+    }
 
     // 5. Sentry edge cases: x-oneuptime-token fallback, auto event_id, malformed item header,
     //    truncated payload, unknown item type, trailing newline
@@ -1873,7 +1893,9 @@ async fn datadog_series_are_read_as_node_reads_them() -> TestResult {
         serde_json::from_slice::<Value>(&bytes)?,
         json!({"status": "ok"})
     );
-    let rows = buffer.rows_for_table("MetricItemV3");
+    let mut rows = buffer.rows_for_table("MetricItemV3");
+    // Each series keeps its order; which of the two comes first says nothing.
+    rows.sort_by_key(|row| row["name"].to_string());
     let points: Vec<(&str, f64)> = rows
         .iter()
         .filter_map(|r| Some((r["name"].as_str()?, r["value"].as_f64()?)))
@@ -1922,8 +1944,13 @@ async fn datadog_series_are_read_as_node_reads_them() -> TestResult {
     }
     assert_eq!(
         user_attrs(&rows[0]["attributes"]),
-        json!({"host.name": "h1", "env": "prod,dev", "team": "core", "datadog.tags": "bare,:x"})
+        json!({"env": "prod,dev", "team": "core", "datadog.tags": "bare,:x"})
     );
+    let from = |row: &Value| {
+        ["host.name", "deployment.environment.name"]
+            .map(|name| row["attributes"][format!("resource.{name}")].clone())
+    };
+    assert_eq!(from(&rows[0]), [json!("h1"), json!("prod")]);
     assert_eq!(
         user_attrs(&rows[6]["attributes"]),
         json!({"a": "1,2", "datadog.tags": "b"})
@@ -1957,8 +1984,9 @@ async fn datadog_series_are_read_as_node_reads_them() -> TestResult {
     );
     assert_eq!(
         user_attrs(&v2_rows[0]["attributes"]),
-        json!({"host.name": "h2", "tier": "web"})
+        json!({"device": "sda", "tier": "web"})
     );
+    assert_eq!(from(&v2_rows[0]), [json!("h2"), Value::Null]);
 
     // A bare array of series is read too; anything else is refused as Node
     // refuses it, with {"errors": [...]}.
@@ -1994,10 +2022,8 @@ async fn datadog_series_are_read_as_node_reads_them() -> TestResult {
 }
 
 #[tokio::test]
-async fn datadog_trace_batches_that_are_not_json_are_answered_and_not_stored() -> TestResult {
-    // Tracers send msgpack (here an array of one empty trace); Node decodes
-    // it, Rust does not yet (handle_datadog_traces says so): the batch is
-    // answered as taken, and nothing of it is stored.
+async fn a_datadog_trace_without_spans_is_answered_and_stores_nothing() -> TestResult {
+    // An array of one empty trace, in the MessagePack tracers send.
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "dd-key"));
     let app = compatible::router(state);
@@ -2017,24 +2043,27 @@ async fn datadog_trace_batches_that_are_not_json_are_answered_and_not_stored() -
 }
 
 #[tokio::test]
-async fn datadog_sketches_that_are_not_json_store_nothing() -> TestResult {
+async fn datadog_sketches_are_read_as_protobuf() -> TestResult {
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "dd-key"));
     let app = compatible::router(state);
 
-    // The Agent's sketches are protobuf, which is not read yet
-    // (datadog_sketches says so): answered as taken, nothing stored.
-    for body in [vec![0x0a_u8, 0x00], br#"{"other":[]}"#.to_vec()] {
+    // A sketch without a name is none; what is no protobuf is refused.
+    let refusal = r#"{"errors":["The body is not a Datadog SketchPayload protobuf."]}"#;
+    for (body, expected) in [
+        (vec![0x0a_u8, 0x00], (StatusCode::ACCEPTED, "{}")),
+        (
+            br#"{"sketches":[{"metric":"req.latency","avg":42.0}]}"#.to_vec(),
+            (StatusCode::BAD_REQUEST, refusal),
+        ),
+    ] {
         let req = Request::builder()
             .method(Method::POST)
             .uri("/datadog/api/beta/sketches")
             .header("dd-api-key", "dd-key")
             .body(Body::from(body))?;
         let (status, _, answer) = send(&app, req).await?;
-        assert_eq!(
-            (status, answer.as_slice()),
-            (StatusCode::ACCEPTED, &b"{}"[..])
-        );
+        assert_eq!((status, String::from_utf8(answer)?.as_str()), expected);
     }
     assert!(buffer.rows_for_table("MetricItemV3").is_empty());
     Ok(())

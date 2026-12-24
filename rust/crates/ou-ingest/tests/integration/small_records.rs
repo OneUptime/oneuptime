@@ -36,7 +36,7 @@ impl Records {
     }
 }
 
-fn metrics(records: &Records) -> [Sent; 7] {
+fn metrics(records: &Records) -> [Sent; 6] {
     let list = records.list();
     let json = |uri: &str, body: String| sent(uri, JSON, body.into_bytes(), "MetricItemV3");
     let protobuf = |uri: &str, content_type, number| {
@@ -48,10 +48,6 @@ fn metrics(records: &Records) -> [Sent; 7] {
         protobuf("/prometheus/api/v1/write", version_2, 5),
         json("/datadog/api/v1/series", format!(r#"{{"series":{list}}}"#)),
         protobuf("/datadog/api/v2/series", PROTOBUF, 1),
-        json(
-            "/datadog/api/beta/sketches",
-            format!(r#"{{"sketches":{list}}}"#),
-        ),
         protobuf("/datadog/api/beta/sketches", PROTOBUF, 1),
         json("/datadog/api/v1/check_run", list),
     ]
