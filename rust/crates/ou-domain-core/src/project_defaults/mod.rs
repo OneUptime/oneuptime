@@ -7,9 +7,10 @@
 //! `addDefaultSecurityCasePriorities`, `addDefaultSecurityCaseStatuses`,
 //! and `addDefaultProjectTeams`).
 //!
-//! Every seeder is idempotent: rows whose name (or built-in flag) already exists
-//! in the project are skipped so retries and partial fixtures never create
-//! duplicates.
+//! A new project is written together with them, in one transaction
+//! (`default_records_of_new_project`), so that it is never there without some of
+//! them. [`seed_project_defaults`] adds to a project that is there the ones it has
+//! none of the name (or kind) of.
 
 mod async_guards;
 mod leave_project;
@@ -28,9 +29,12 @@ pub(crate) use who_left::WhoLeft;
 use crate::set_up_with_record::CreatorSetUp;
 pub(super) use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 pub(super) use base64::Engine as _;
+use chrono::SecondsFormat;
 pub(super) use chrono::Utc;
+use futures::{stream, StreamExt};
 use ou_auth::member_set_up::NewMember;
 pub(super) use ou_db_pg::metadata::find_table;
+use ou_db_pg::record_rows::RowWithRecord;
 use ou_db_pg::writes_with_record::WritesWithRecord;
 pub(super) use ou_db_pg::{
     CreateBy, DbError, InteractionProps, PermissionRefreshRelay, PermissionRefresher, PgRow,
@@ -38,6 +42,7 @@ pub(super) use ou_db_pg::{
 };
 pub(super) use ou_schema_ir::PgTableDescriptor;
 use ou_security::telemetry_signals::SecurityTelemetrySourceKind;
+use parking_lot::Mutex;
 pub(super) use rand::RngCore;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sha2::{Digest, Sha256};
@@ -49,6 +54,9 @@ pub(super) use tracing::warn;
 pub(super) use uuid::Uuid;
 
 pub(super) const LIMIT_MAX: u32 = 10_000;
+
+/// How many of a new project's records are told of at once.
+const ANNOUNCED_AT_ONCE: usize = 8;
 
 // Brand colors matching `packages/Common/Types/BrandColors.ts`.
 pub(super) const COLOR_BLACK: &str = "#000000";
@@ -74,74 +82,113 @@ pub(super) fn root_no_hooks() -> InteractionProps {
     props
 }
 
-pub(super) async fn existing_names(
-    service: &PgService,
-    table_name: &str,
-    project_id: &str,
-) -> Result<HashSet<String>, DbError> {
-    let Some(table) = find_table(table_name) else {
-        return Ok(HashSet::new());
-    };
-    let mut query = Map::new();
-    query.insert(
-        "projectId".to_string(),
-        Value::String(project_id.to_string()),
-    );
-    let mut select = Map::new();
-    select.insert("name".to_string(), Value::Bool(true));
-    let found = service
-        .find_by(
-            table,
-            query,
-            Some(&select),
-            None,
-            0,
-            LIMIT_MAX,
-            &root_props(),
-            false,
-        )
-        .await?;
-    Ok(found
-        .rows
-        .into_iter()
-        .filter_map(|row| row.get("name").and_then(Value::as_str).map(str::to_string))
-        .collect())
+/// Whose write a default record is: OneUptime's. The hooks of its table run for it, but not for
+/// what a new team may do and who made the project, which take nothing from anybody.
+fn props_of_default(table_name: &str) -> InteractionProps {
+    match table_name {
+        "TeamPermission" | "TeamMember" => root_no_hooks(),
+        _ => root_props(),
+    }
 }
 
-pub(super) async fn create_row(
-    service: &PgService,
-    table_name: &str,
-    data: Value,
-    props: InteractionProps,
-) -> Result<Option<String>, DbError> {
-    create_row_with(service, table_name, data, props, Vec::new()).await
+/// What is written with a new project, in the transaction that writes it.
+#[derive(Default)]
+pub(crate) struct WrittenWithProject {
+    pub(crate) rows: Vec<RowWithRecord>,
+    pub(crate) writes: Vec<Arc<dyn WritesWithRecord>>,
 }
 
-/// [`create_row`], with `writes` in the transaction that writes the row.
-async fn create_row_with(
-    service: &PgService,
-    table_name: &str,
-    data: Value,
-    props: InteractionProps,
-    writes: Vec<Arc<dyn WritesWithRecord>>,
-) -> Result<Option<String>, DbError> {
-    let Some(table) = find_table(table_name) else {
-        return Ok(None);
-    };
-    let Some(map) = data.as_object().cloned() else {
-        return Ok(None);
-    };
-    let mut create_by = CreateBy::new(map, props);
-    create_by.writes = writes;
-    let created = service.create_with(table, create_by).await?.record;
-    Ok(created.get("_id").and_then(ou_db_pg::relation_id::read))
+/// Where the default records of a project go.
+pub(super) struct DefaultRecords<'a> {
+    service: &'a PgService,
+    /// Those of a new project. `None` for a project that is there: it is given the ones it has
+    /// none of the name of.
+    with_project: Option<Mutex<WrittenWithProject>>,
+}
+
+impl DefaultRecords<'_> {
+    /// The `columns` of what the project has in `table_name`: of a new one, nothing.
+    async fn existing(
+        &self,
+        table_name: &str,
+        project_id: &str,
+        columns: &[&str],
+    ) -> Result<Vec<PgRow>, DbError> {
+        let Some(table) = find_table(table_name).filter(|_| self.with_project.is_none()) else {
+            return Ok(Vec::new());
+        };
+        let query = Map::from_iter([("projectId".to_string(), json!(project_id))]);
+        let select: Map<String, Value> = columns
+            .iter()
+            .map(|name| ((*name).to_string(), Value::Bool(true)))
+            .collect();
+        let props = root_props();
+        let found = self
+            .service
+            .find_by(
+                table,
+                query,
+                Some(&select),
+                None,
+                0,
+                LIMIT_MAX,
+                &props,
+                false,
+            )
+            .await?;
+        Ok(found.rows)
+    }
+
+    async fn existing_names(
+        &self,
+        table_name: &str,
+        project_id: &str,
+    ) -> Result<HashSet<String>, DbError> {
+        let rows = self.existing(table_name, project_id, &["name"]).await?;
+        Ok(texts_in(&rows, "name"))
+    }
+
+    /// Makes a record, or has it written with the project, and answers its id.
+    async fn create(&self, table_name: &str, data: Value) -> Result<Option<String>, DbError> {
+        self.create_with(table_name, data, Vec::new()).await
+    }
+
+    /// [`Self::create`], with `writes` in the transaction that writes the record.
+    async fn create_with(
+        &self,
+        table_name: &str,
+        data: Value,
+        writes: Vec<Arc<dyn WritesWithRecord>>,
+    ) -> Result<Option<String>, DbError> {
+        let (Some(table), Value::Object(mut data)) = (find_table(table_name), data) else {
+            return Ok(None);
+        };
+        if let Some(with_project) = &self.with_project {
+            let id = Uuid::new_v4().to_string();
+            data.insert("_id".to_string(), Value::String(id.clone()));
+            let mut with_project = with_project.lock();
+            with_project.rows.push(RowWithRecord { table, data });
+            with_project.writes.extend(writes);
+            return Ok(Some(id));
+        }
+        let mut create_by = CreateBy::new(data, props_of_default(table_name));
+        create_by.writes = writes;
+        let created = self.service.create_with(table, create_by).await?.record;
+        Ok(created.get("_id").and_then(ou_db_pg::relation_id::read))
+    }
+}
+
+/// The texts that `rows` hold in `column`.
+fn texts_in(rows: &[PgRow], column: &str) -> HashSet<String> {
+    let texts = rows.iter().filter_map(|row| row.get(column)?.as_str());
+    texts.map(str::to_string).collect()
 }
 
 pub(super) async fn seed_monitor_statuses(
-    service: &PgService,
+    records: &DefaultRecords<'_>,
     project_id: &str,
 ) -> Result<(), DbError> {
-    let existing = existing_names(service, "MonitorStatus", project_id).await?;
+    let existing = records.existing_names("MonitorStatus", project_id).await?;
     let rows = [
         json!({
             "projectId": project_id,
@@ -170,17 +217,17 @@ pub(super) async fn seed_monitor_statuses(
     for row in rows {
         let name = row.get("name").and_then(Value::as_str).unwrap_or_default();
         if !existing.contains(name) {
-            create_row(service, "MonitorStatus", row, root_props()).await?;
+            records.create("MonitorStatus", row).await?;
         }
     }
     Ok(())
 }
 
 pub(super) async fn seed_incident_states(
-    service: &PgService,
+    records: &DefaultRecords<'_>,
     project_id: &str,
 ) -> Result<(), DbError> {
-    let existing = existing_names(service, "IncidentState", project_id).await?;
+    let existing = records.existing_names("IncidentState", project_id).await?;
     let rows = [
         json!({
             "projectId": project_id,
@@ -210,17 +257,19 @@ pub(super) async fn seed_incident_states(
     for row in rows {
         let name = row.get("name").and_then(Value::as_str).unwrap_or_default();
         if !existing.contains(name) {
-            create_row(service, "IncidentState", row, root_props()).await?;
+            records.create("IncidentState", row).await?;
         }
     }
     Ok(())
 }
 
 pub(super) async fn seed_incident_severities(
-    service: &PgService,
+    records: &DefaultRecords<'_>,
     project_id: &str,
 ) -> Result<(), DbError> {
-    let existing = existing_names(service, "IncidentSeverity", project_id).await?;
+    let existing = records
+        .existing_names("IncidentSeverity", project_id)
+        .await?;
     let rows = [
         json!({
             "projectId": project_id,
@@ -247,17 +296,17 @@ pub(super) async fn seed_incident_severities(
     for row in rows {
         let name = row.get("name").and_then(Value::as_str).unwrap_or_default();
         if !existing.contains(name) {
-            create_row(service, "IncidentSeverity", row, root_props()).await?;
+            records.create("IncidentSeverity", row).await?;
         }
     }
     Ok(())
 }
 
 pub(super) async fn seed_alert_states(
-    service: &PgService,
+    records: &DefaultRecords<'_>,
     project_id: &str,
 ) -> Result<(), DbError> {
-    let existing = existing_names(service, "AlertState", project_id).await?;
+    let existing = records.existing_names("AlertState", project_id).await?;
     let rows = [
         json!({
             "projectId": project_id,
@@ -287,17 +336,17 @@ pub(super) async fn seed_alert_states(
     for row in rows {
         let name = row.get("name").and_then(Value::as_str).unwrap_or_default();
         if !existing.contains(name) {
-            create_row(service, "AlertState", row, root_props()).await?;
+            records.create("AlertState", row).await?;
         }
     }
     Ok(())
 }
 
 pub(super) async fn seed_alert_severities(
-    service: &PgService,
+    records: &DefaultRecords<'_>,
     project_id: &str,
 ) -> Result<(), DbError> {
-    let existing = existing_names(service, "AlertSeverity", project_id).await?;
+    let existing = records.existing_names("AlertSeverity", project_id).await?;
     let rows = [
         json!({
             "projectId": project_id,
@@ -317,17 +366,19 @@ pub(super) async fn seed_alert_severities(
     for row in rows {
         let name = row.get("name").and_then(Value::as_str).unwrap_or_default();
         if !existing.contains(name) {
-            create_row(service, "AlertSeverity", row, root_props()).await?;
+            records.create("AlertSeverity", row).await?;
         }
     }
     Ok(())
 }
 
 pub(super) async fn seed_scheduled_maintenance_states(
-    service: &PgService,
+    records: &DefaultRecords<'_>,
     project_id: &str,
 ) -> Result<(), DbError> {
-    let existing = existing_names(service, "ScheduledMaintenanceState", project_id).await?;
+    let existing = records
+        .existing_names("ScheduledMaintenanceState", project_id)
+        .await?;
     let rows = [
         json!({
             "projectId": project_id,
@@ -365,17 +416,19 @@ pub(super) async fn seed_scheduled_maintenance_states(
     for row in rows {
         let name = row.get("name").and_then(Value::as_str).unwrap_or_default();
         if !existing.contains(name) {
-            create_row(service, "ScheduledMaintenanceState", row, root_props()).await?;
+            records.create("ScheduledMaintenanceState", row).await?;
         }
     }
     Ok(())
 }
 
 pub(super) async fn seed_postmortem_statuses(
-    service: &PgService,
+    records: &DefaultRecords<'_>,
     project_id: &str,
 ) -> Result<(), DbError> {
-    let existing = existing_names(service, "IncidentPostmortemStatus", project_id).await?;
+    let existing = records
+        .existing_names("IncidentPostmortemStatus", project_id)
+        .await?;
     let rows = [
         json!({
             "projectId": project_id,
@@ -421,42 +474,38 @@ pub(super) async fn seed_postmortem_statuses(
     for row in rows {
         let name = row.get("name").and_then(Value::as_str).unwrap_or_default();
         if !existing.contains(name) {
-            create_row(service, "IncidentPostmortemStatus", row, root_props()).await?;
+            records.create("IncidentPostmortemStatus", row).await?;
         }
     }
     Ok(())
 }
 
 pub(super) async fn seed_incident_roles(
-    service: &PgService,
+    records: &DefaultRecords<'_>,
     project_id: &str,
 ) -> Result<(), DbError> {
-    let existing = existing_names(service, "IncidentRole", project_id).await?;
+    let existing = records.existing_names("IncidentRole", project_id).await?;
     if !existing.contains("Incident Commander") {
-        create_row(
-            service,
-            "IncidentRole",
-            json!({
-                "projectId": project_id,
-                "name": "Incident Commander",
-                "description": "Primary decision maker during an incident. Responsible for coordinating the response and making final decisions.",
-                "color": COLOR_PURPLE_500,
-                "roleIcon": "ShieldCheck",
-                "isPrimaryRole": true,
-                "isDeleteable": false,
-            }),
-            root_props(),
-        )
-        .await?;
+        let role = json!({
+            "projectId": project_id,
+            "name": "Incident Commander",
+            "description": "Primary decision maker during an incident. Responsible for coordinating the response and making final decisions.",
+            "color": COLOR_PURPLE_500,
+            "roleIcon": "ShieldCheck",
+            "isPrimaryRole": true,
+            "isDeleteable": false,
+        });
+        records.create("IncidentRole", role).await?;
     }
     Ok(())
 }
 
 pub(super) async fn seed_security_case_priorities(
-    service: &PgService,
+    records: &DefaultRecords<'_>,
     project_id: &str,
 ) -> Result<(), DbError> {
-    let existing: HashSet<String> = existing_names(service, "SecurityCasePriority", project_id)
+    let existing: HashSet<String> = records
+        .existing_names("SecurityCasePriority", project_id)
         .await?
         .into_iter()
         .map(|s| s.to_ascii_lowercase())
@@ -518,17 +567,18 @@ pub(super) async fn seed_security_case_priorities(
             .unwrap_or_default()
             .to_ascii_lowercase();
         if !existing.contains(&name) {
-            create_row(service, "SecurityCasePriority", row, root_props()).await?;
+            records.create("SecurityCasePriority", row).await?;
         }
     }
     Ok(())
 }
 
 pub(super) async fn seed_security_case_statuses(
-    service: &PgService,
+    records: &DefaultRecords<'_>,
     project_id: &str,
 ) -> Result<(), DbError> {
-    let existing: HashSet<String> = existing_names(service, "SecurityCaseStatus", project_id)
+    let existing: HashSet<String> = records
+        .existing_names("SecurityCaseStatus", project_id)
         .await?
         .into_iter()
         .map(|s| s.to_ascii_lowercase())
@@ -574,7 +624,7 @@ pub(super) async fn seed_security_case_statuses(
             .unwrap_or_default()
             .to_ascii_lowercase();
         if !existing.contains(&name) {
-            create_row(service, "SecurityCaseStatus", row, root_props()).await?;
+            records.create("SecurityCaseStatus", row).await?;
         }
     }
     Ok(())
@@ -598,167 +648,114 @@ pub async fn set_up_creator(service: &PgService, project_id: &str, user_id: &str
 }
 
 pub(super) async fn seed_default_teams(
-    service: &PgService,
+    records: &DefaultRecords<'_>,
     project_id: &str,
     creator_user_id: Option<&str>,
-    permissions: &PermissionRefreshRelay,
 ) -> Result<(), DbError> {
-    let existing = existing_names(service, "Team", project_id).await?;
+    let existing = records.existing_names("Team", project_id).await?;
 
     if !existing.contains("Owners") {
-        if let Some(owner_team_id) = create_row(
-            service,
-            "Team",
-            json!({
+        let team = json!({
+            "projectId": project_id,
+            "name": "Owners",
+            "shouldHaveAtLeastOneMember": true,
+            "isPermissionsEditable": false,
+            "isTeamEditable": false,
+            "isTeamDeleteable": false,
+            "description": "This team is for Project Owners. Adding team members to this team will give them root level permissions.",
+        });
+        if let Some(owner_team_id) = records.create("Team", team).await? {
+            let permission = json!({
                 "projectId": project_id,
-                "name": "Owners",
-                "shouldHaveAtLeastOneMember": true,
-                "isPermissionsEditable": false,
-                "isTeamEditable": false,
-                "isTeamDeleteable": false,
-                "description": "This team is for Project Owners. Adding team members to this team will give them root level permissions.",
-            }),
-            root_props(),
-        )
-        .await?
-        {
-            create_row(
-                service,
-                "TeamPermission",
-                json!({
-                    "projectId": project_id,
-                    "teamId": owner_team_id,
-                    "permission": "ProjectOwner",
-                }),
-                root_no_hooks(),
-            )
-            .await?;
+                "teamId": owner_team_id,
+                "permission": "ProjectOwner",
+            });
+            records.create("TeamPermission", permission).await?;
 
             if let Some(uid) = creator_user_id {
+                let creator = json!({
+                    "projectId": project_id,
+                    "teamId": owner_team_id,
+                    "userId": uid,
+                    "hasAcceptedInvitation": true,
+                    "invitationAcceptedAt": Utc::now().to_rfc3339(),
+                });
                 let set_up = creator_of(project_id, uid)
                     .map(|creator| Arc::new(CreatorSetUp(creator)) as Arc<dyn WritesWithRecord>);
-                create_row_with(
-                    service,
-                    "TeamMember",
-                    json!({
-                        "projectId": project_id,
-                        "teamId": owner_team_id,
-                        "userId": uid,
-                        "hasAcceptedInvitation": true,
-                        "invitationAcceptedAt": Utc::now().to_rfc3339(),
-                    }),
-                    root_no_hooks(),
-                    Vec::from_iter(set_up),
-                )
-                .await?;
+                records
+                    .create_with("TeamMember", creator, Vec::from_iter(set_up))
+                    .await?;
             }
         }
     }
 
     if !existing.contains("Admin") {
-        if let Some(admin_team_id) = create_row(
-            service,
-            "Team",
-            json!({
+        let team = json!({
+            "projectId": project_id,
+            "name": "Admin",
+            "isPermissionsEditable": false,
+            "isTeamDeleteable": false,
+            "isTeamEditable": false,
+            "description": "This team is for Project Admins. Admins can invite members to any team and create project resources.",
+        });
+        if let Some(admin_team_id) = records.create("Team", team).await? {
+            let permission = json!({
                 "projectId": project_id,
-                "name": "Admin",
-                "isPermissionsEditable": false,
-                "isTeamDeleteable": false,
-                "isTeamEditable": false,
-                "description": "This team is for Project Admins. Admins can invite members to any team and create project resources.",
-            }),
-            root_props(),
-        )
-        .await?
-        {
-            create_row(
-                service,
-                "TeamPermission",
-                json!({
-                    "projectId": project_id,
-                    "teamId": admin_team_id,
-                    "permission": "ProjectAdmin",
-                }),
-                root_no_hooks(),
-            )
-            .await?;
+                "teamId": admin_team_id,
+                "permission": "ProjectAdmin",
+            });
+            records.create("TeamPermission", permission).await?;
         }
     }
 
     if !existing.contains("Members") {
-        if let Some(member_team_id) = create_row(
-            service,
-            "Team",
-            json!({
+        let team = json!({
+            "projectId": project_id,
+            "name": "Members",
+            "isPermissionsEditable": true,
+            "isTeamDeleteable": true,
+            "description": "This team is for project members. Members can interact with any project resources like monitors, incidents, etc.",
+        });
+        if let Some(member_team_id) = records.create("Team", team).await? {
+            let permission = json!({
                 "projectId": project_id,
-                "name": "Members",
-                "isPermissionsEditable": true,
-                "isTeamDeleteable": true,
-                "description": "This team is for project members. Members can interact with any project resources like monitors, incidents, etc.",
-            }),
-            root_props(),
-        )
-        .await?
-        {
-            create_row(
-                service,
-                "TeamPermission",
-                json!({
-                    "projectId": project_id,
-                    "teamId": member_team_id,
-                    "permission": "ProjectMember",
-                }),
-                root_no_hooks(),
-            )
-            .await?;
-        }
-    }
-
-    if let Some(uid) = creator_user_id {
-        if let Err(err) = permissions.refresh_all_permissions(uid).await {
-            warn!(
-                project_id = %project_id,
-                user_id = %uid,
-                error = %err,
-                "failed to refresh creator permissions after seeding default project teams"
-            );
+                "teamId": member_team_id,
+                "permission": "ProjectMember",
+            });
+            records.create("TeamPermission", permission).await?;
         }
     }
 
     Ok(())
 }
 
+/// Has the creator of a project see it at once: they are an owner of it now.
+pub(crate) async fn refresh_creator_permissions(
+    permissions: &PermissionRefreshRelay,
+    project_id: &str,
+    creator_user_id: &str,
+) {
+    if let Err(err) = permissions.refresh_all_permissions(creator_user_id).await {
+        warn!(
+            project_id = %project_id,
+            user_id = %creator_user_id,
+            error = %err,
+            "failed to refresh creator permissions after seeding default project teams"
+        );
+    }
+}
+
 /// Seeds the default `NetworkSiteType` hierarchy (parents before children),
 /// matching `ProjectService.addDefaultNetworkSiteTypes`. Idempotent by name.
 pub(super) async fn seed_network_site_types(
-    service: &PgService,
+    records: &DefaultRecords<'_>,
     project_id: &str,
 ) -> Result<(), DbError> {
-    let Some(table) = find_table("NetworkSiteType") else {
-        return Ok(());
-    };
-    let mut query = Map::new();
-    query.insert(
-        "projectId".to_string(),
-        Value::String(project_id.to_string()),
-    );
-    let mut select = Map::new();
-    select.insert("_id".to_string(), Value::Bool(true));
-    select.insert("name".to_string(), Value::Bool(true));
-    let found = service
-        .find_by(
-            table,
-            query,
-            Some(&select),
-            None,
-            0,
-            LIMIT_MAX,
-            &root_props(),
-            false,
-        )
+    let found = records
+        .existing("NetworkSiteType", project_id, &["_id", "name"])
         .await?;
     let mut by_name: HashMap<String, String> = HashMap::new();
-    for row in found.rows {
+    for row in found {
         if let (Some(name), Some(id)) = (
             row.get("name").and_then(Value::as_str),
             row.get("_id").and_then(ou_db_pg::relation_id::read),
@@ -846,9 +843,8 @@ pub(super) async fn seed_network_site_types(
                 Value::String(parent_id.clone()),
             );
         }
-        if let Some(created_id) =
-            create_row(service, "NetworkSiteType", Value::Object(row), root_props()).await?
-        {
+        let row = Value::Object(row);
+        if let Some(created_id) = records.create("NetworkSiteType", row).await? {
             by_name.insert(name.to_string(), created_id);
         }
     }
@@ -859,42 +855,14 @@ pub(super) async fn seed_network_site_types(
 /// `ProjectService.addDefaultNetworkDeviceRoles` & `DEFAULT_NETWORK_DEVICE_ROLES`.
 /// Idempotent by both `name` and `key`.
 pub(super) async fn seed_network_device_roles(
-    service: &PgService,
+    records: &DefaultRecords<'_>,
     project_id: &str,
 ) -> Result<(), DbError> {
-    let Some(table) = find_table("NetworkDeviceRole") else {
-        return Ok(());
-    };
-    let mut query = Map::new();
-    query.insert(
-        "projectId".to_string(),
-        Value::String(project_id.to_string()),
-    );
-    let mut select = Map::new();
-    select.insert("name".to_string(), Value::Bool(true));
-    select.insert("key".to_string(), Value::Bool(true));
-    let found = service
-        .find_by(
-            table,
-            query,
-            Some(&select),
-            None,
-            0,
-            LIMIT_MAX,
-            &root_props(),
-            false,
-        )
+    let found = records
+        .existing("NetworkDeviceRole", project_id, &["name", "key"])
         .await?;
-    let mut existing_names: HashSet<String> = HashSet::new();
-    let mut existing_keys: HashSet<String> = HashSet::new();
-    for row in found.rows {
-        if let Some(name) = row.get("name").and_then(Value::as_str) {
-            existing_names.insert(name.to_string());
-        }
-        if let Some(key) = row.get("key").and_then(Value::as_str) {
-            existing_keys.insert(key.to_string());
-        }
-    }
+    let existing_names = texts_in(&found, "name");
+    let existing_keys = texts_in(&found, "key");
 
     type DefaultDeviceRole<'a> = (
         &'a str,
@@ -1037,13 +1005,8 @@ pub(super) async fn seed_network_device_roles(
         row.insert("isCoreLayer".to_string(), Value::Bool(is_core_layer));
         row.insert("isSnmpWalkable".to_string(), Value::Bool(is_snmp_walkable));
         row.insert("order".to_string(), json!(index + 1));
-        create_row(
-            service,
-            "NetworkDeviceRole",
-            Value::Object(row),
-            root_props(),
-        )
-        .await?;
+        let row = Value::Object(row);
+        records.create("NetworkDeviceRole", row).await?;
     }
     Ok(())
 }
@@ -1051,9 +1014,9 @@ pub(super) async fn seed_network_device_roles(
 /// Seeds the default `SecurityLogSource` and `SecurityTelemetrySource` rows,
 /// matching `ProjectService.addDefaultSecuritySources` &
 /// `SecuritySourceDefaultValues.addDefaultSecuritySources`: a source of each
-/// kind, the audit log's only where the edition records one. Idempotent.
+/// kind, the audit log's only where the edition records one, read from now on. Idempotent.
 pub(super) async fn seed_security_sources(
-    service: &PgService,
+    records: &DefaultRecords<'_>,
     project_id: &str,
     reseller_id: Option<&str>,
     is_enterprise_edition: bool,
@@ -1064,7 +1027,8 @@ pub(super) async fn seed_security_sources(
                 ("_id".to_string(), Value::Bool(true)),
                 ("enableTelemetryFeatures".to_string(), Value::Bool(true)),
             ]);
-            if let Some(reseller) = service
+            if let Some(reseller) = records
+                .service
                 .find_one_by_id(
                     reseller_table,
                     reseller_uuid,
@@ -1080,70 +1044,30 @@ pub(super) async fn seed_security_sources(
         }
     }
 
-    if let Some(log_table) = find_table("SecurityLogSource") {
-        let mut q = Map::new();
-        q.insert(
-            "projectId".to_string(),
-            Value::String(project_id.to_string()),
-        );
-        let sel = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
-        let existing = service
-            .find_by(log_table, q, Some(&sel), None, 0, 1, &root_props(), false)
-            .await?;
-        if existing.rows.is_empty() {
-            create_row(
-                service,
-                "SecurityLogSource",
-                json!({
-                    "projectId": project_id,
-                    "isEnabled": true,
-                }),
-                root_props(),
-            )
-            .await?;
-        }
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let logs = records
+        .existing("SecurityLogSource", project_id, &["_id"])
+        .await?;
+    if logs.is_empty() {
+        let source = json!({ "projectId": project_id, "isEnabled": true, "cursor": now });
+        records.create("SecurityLogSource", source).await?;
     }
 
-    if let Some(telemetry_table) = find_table("SecurityTelemetrySource") {
-        let mut q = Map::new();
-        q.insert(
-            "projectId".to_string(),
-            Value::String(project_id.to_string()),
-        );
-        let sel = Map::from_iter([("kind".to_string(), Value::Bool(true))]);
-        let existing = service
-            .find_by(
-                telemetry_table,
-                q,
-                Some(&sel),
-                None,
-                0,
-                LIMIT_MAX,
-                &root_props(),
-                false,
-            )
-            .await?;
-        let existing_kinds: HashSet<String> = existing
-            .rows
-            .into_iter()
-            .filter_map(|r| r.get("kind").and_then(Value::as_str).map(str::to_string))
-            .collect();
-        for kind in SecurityTelemetrySourceKind::ALL {
-            let has_data = kind != SecurityTelemetrySourceKind::AuditLog || is_enterprise_edition;
-            let kind = kind.as_str();
-            if has_data && !existing_kinds.contains(kind) {
-                create_row(
-                    service,
-                    "SecurityTelemetrySource",
-                    json!({
-                        "projectId": project_id,
-                        "kind": kind,
-                        "isEnabled": true,
-                    }),
-                    root_props(),
-                )
-                .await?;
-            }
+    let telemetry = records
+        .existing("SecurityTelemetrySource", project_id, &["kind"])
+        .await?;
+    let existing_kinds = texts_in(&telemetry, "kind");
+    for kind in SecurityTelemetrySourceKind::ALL {
+        let has_data = kind != SecurityTelemetrySourceKind::AuditLog || is_enterprise_edition;
+        let kind = kind.as_str();
+        if has_data && !existing_kinds.contains(kind) {
+            let source = json!({
+                "projectId": project_id,
+                "kind": kind,
+                "isEnabled": true,
+                "cursor": now,
+            });
+            records.create("SecurityTelemetrySource", source).await?;
         }
     }
 
@@ -1257,52 +1181,101 @@ pub async fn apply_server_retention_defaults(
     patch
 }
 
-/// Seeds all default project lookup rows, teams, permissions, and creator
-/// membership after a `Project` row is inserted (`ProjectService.onCreateSuccess`).
+/// Gives a project that is there the default records it has none of: lookup rows, teams,
+/// permissions, and creator membership (`ProjectService.onCreateSuccess`).
 pub async fn seed_project_defaults(
     service: &PgService,
     project_id: &str,
     creator_user_id: Option<&str>,
     permissions: &PermissionRefreshRelay,
 ) -> Result<(), DbError> {
-    seed_project_defaults_with_reseller(
+    let missing = DefaultRecords {
         service,
-        project_id,
-        creator_user_id,
-        None,
-        false,
-        permissions,
-    )
-    .await
+        with_project: None,
+    };
+    let made = make_default_records(&missing, project_id, creator_user_id, None, false).await;
+    if let Some(creator) = creator_user_id {
+        refresh_creator_permissions(permissions, project_id, creator).await;
+    }
+    made
 }
 
-/// Seeds all default project lookup rows including network site types, device
-/// roles, security sources (respecting `reseller_id` and the edition), teams,
-/// permissions, and creator membership (`ProjectService.onCreateSuccess`).
-pub async fn seed_project_defaults_with_reseller(
+/// The default records of a new project, to be written with it: lookup rows including network
+/// site types, device roles, security sources (respecting `reseller_id` and the edition), teams,
+/// permissions, and creator membership.
+pub(crate) async fn default_records_of_new_project(
     service: &PgService,
     project_id: &str,
     creator_user_id: Option<&str>,
     reseller_id: Option<&str>,
     is_enterprise_edition: bool,
-    permissions: &PermissionRefreshRelay,
+) -> Result<WrittenWithProject, DbError> {
+    let records = DefaultRecords {
+        service,
+        with_project: Some(Mutex::default()),
+    };
+    make_default_records(
+        &records,
+        project_id,
+        creator_user_id,
+        reseller_id,
+        is_enterprise_edition,
+    )
+    .await?;
+    Ok(records
+        .with_project
+        .map(Mutex::into_inner)
+        .unwrap_or_default())
+}
+
+/// Tells of the records that a new project was written with, as a create of each would have. The
+/// project has them either way: what goes wrong is logged.
+pub(crate) async fn announce_default_records(service: &PgService, records: Vec<RowWithRecord>) {
+    stream::iter(records)
+        .for_each_concurrent(
+            ANNOUNCED_AT_ONCE,
+            |RowWithRecord { table, data }| async move {
+                let id = data.get("_id").and_then(ou_db_pg::relation_id::read);
+                let Some(id) = id.and_then(|id| Uuid::parse_str(&id).ok()) else {
+                    return;
+                };
+                let create_by = CreateBy::new(data, props_of_default(table.table_name));
+                if let Err(error) = service.announce_create(table, id, create_by).await {
+                    tracing::error!(
+                        table = table.table_name,
+                        record_id = %id,
+                        %error,
+                        "What follows a record that a new project starts with could not all be done"
+                    );
+                }
+            },
+        )
+        .await;
+}
+
+async fn make_default_records(
+    records: &DefaultRecords<'_>,
+    project_id: &str,
+    creator_user_id: Option<&str>,
+    reseller_id: Option<&str>,
+    is_enterprise_edition: bool,
 ) -> Result<(), DbError> {
     // Run independent table seeders concurrently just like Node's `Promise.all`.
     let (r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14) = tokio::join!(
-        seed_monitor_statuses(service, project_id),
-        seed_incident_states(service, project_id),
-        seed_incident_severities(service, project_id),
-        seed_alert_states(service, project_id),
-        seed_alert_severities(service, project_id),
-        seed_scheduled_maintenance_states(service, project_id),
-        seed_postmortem_statuses(service, project_id),
-        seed_incident_roles(service, project_id),
-        seed_security_case_priorities(service, project_id),
-        seed_security_case_statuses(service, project_id),
-        seed_network_site_types(service, project_id),
-        seed_network_device_roles(service, project_id),
-        seed_security_sources(service, project_id, reseller_id, is_enterprise_edition),
-        seed_default_teams(service, project_id, creator_user_id, permissions),
+        seed_monitor_statuses(records, project_id),
+        seed_incident_states(records, project_id),
+        seed_incident_severities(records, project_id),
+        seed_alert_states(records, project_id),
+        seed_alert_severities(records, project_id),
+        seed_scheduled_maintenance_states(records, project_id),
+        seed_postmortem_statuses(records, project_id),
+        seed_incident_roles(records, project_id),
+        seed_security_case_priorities(records, project_id),
+        seed_security_case_statuses(records, project_id),
+        seed_network_site_types(records, project_id),
+        seed_network_device_roles(records, project_id),
+        seed_security_sources(records, project_id, reseller_id, is_enterprise_edition),
+        seed_default_teams(records, project_id, creator_user_id),
     );
     r1?;
     r2?;
@@ -1374,15 +1347,20 @@ mod coverage_push_tests {
         seed_project_defaults(&service, &pid.to_string(), Some(&uid.to_string()), &relay).await?;
 
         // 2. Reseller with enableTelemetryFeatures = FALSE skips security sources
-        seed_project_defaults_with_reseller(
-            &service,
-            &pid_reseller.to_string(),
-            None,
-            Some(&reseller_id.to_string()),
-            true,
-            &relay,
-        )
-        .await?;
+        for (reseller, are_there) in [(None, true), (Some(reseller_id.to_string()), false)] {
+            let records = default_records_of_new_project(
+                &service,
+                &pid_reseller.to_string(),
+                None,
+                reseller.as_deref(),
+                true,
+            )
+            .await?;
+            let sources = ["SecurityLogSource", "SecurityTelemetrySource"];
+            let is_source = |record: &RowWithRecord| sources.contains(&record.table.table_name);
+            let has_sources = records.rows.iter().any(is_source);
+            assert_eq!(has_sources, are_there, "{reseller:?}");
+        }
 
         // 3. apply_server_retention_defaults applies capped retention onto project
         let project_table = find_table("Project").ok_or("Project table")?;

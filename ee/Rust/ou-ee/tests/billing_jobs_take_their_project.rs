@@ -17,14 +17,17 @@ mod stripe;
 use chrono::Utc;
 use fake_marketplace::FakeMarketplace;
 use logged::Logged;
-use ou_billing::{BillingProvider, BillingService, BillingSettings, ProductType};
+use ou_billing::{
+    BillingProvider, BillingService, BillingSettings, ProductType, SubscriptionPlans,
+};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_config::EnvSource;
 use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::{
-    find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
-    SqlxPgExecutor, UpdateBy,
+    find_table, AccessChangeRelay, CreateBy, DbError, DeleteBy, InteractionProps,
+    PermissionRefreshRelay, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UpdateBy,
 };
+use ou_domain_core::hooks::{register_model_hooks_with_billing, ProjectBillingConfig};
 use ou_ee::billing::StripeBillingProvider;
 use ou_ee::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
@@ -659,6 +662,124 @@ async fn a_monitor_change_reports_the_active_monitors_of_its_own_project_and_no_
     assert!(mock.calls().is_empty(), "{:?}", mock.routes());
     let (other_current, _) = counts(other).await?;
     assert_ne!(other_current, Some(1));
+    Ok(())
+}
+
+/// A new project is subscribed to its plan before it is written. Where it does not come about then,
+/// its subscriptions are ended, by a job that was queued as they were made; one that is there keeps
+/// them (#18868).
+#[tokio::test]
+async fn the_subscriptions_of_a_project_that_did_not_come_about_are_ended() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let mock = MockStripe::default();
+    let stripe = StripeBillingProvider::new("sk_test_seats", Some(mock.serve().await?))?;
+    let stripe = Arc::new(stripe.with_retry_scale_ms(1));
+    let url = "https://oneuptime.example.com";
+    let stripe = EnterpriseBillingProvider::new(stripe, pool.clone(), None, url);
+    let stripe: Arc<dyn BillingProvider> = Arc::new(stripe);
+    let config = ProjectBillingConfig {
+        billing_enabled: true,
+        billing_settings: BillingSettings::new(true, "sk_test_seats", ""),
+        subscription_plans: SubscriptionPlans::from_env(PLANS),
+        billing_provider: Some(Arc::clone(&stripe)),
+        ..ProjectBillingConfig::default()
+    };
+    let mut hooks = PgHookRegistry::new();
+    let (permissions, access) = (PermissionRefreshRelay::new(), AccessChangeRelay::new());
+    register_model_hooks_with_billing(&mut hooks, permissions, access, config)?;
+    let executor_of_writes = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+    let service = PgService::new(
+        executor_of_writes,
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let worker = executor(&pool, Some(stripe))?;
+    let table = find_table(PROJECT_TABLE).ok_or("no Project table")?;
+    let ada = insert_user(&pool).await?;
+    let create = async |name: &str| {
+        let project = [
+            ("name", json!(name)),
+            ("paymentProviderPlanId", json!("price_growth_m")),
+            ("createdByUserId", json!(ada)),
+        ];
+        let project = project.map(|(column, value)| (column.to_string(), value));
+        let create = CreateBy::new(Map::from_iter(project), InteractionProps::root());
+        service.create_with(table, create).await.map(|_| ())
+    };
+    let is_there = async |name: &str| {
+        let is_there = r#"SELECT EXISTS (SELECT 1 FROM "Project" WHERE "name" = $1)"#;
+        let is_there = sqlx::query_scalar::<_, bool>(is_there).bind(name);
+        is_there.fetch_one(&pool).await
+    };
+    let subscribed = |id: &str| reply(200, json!({ "id": id, "object": "subscription" }));
+    let subscribes = "POST /subscriptions";
+
+    // The database refuses one of its teams.
+    let refuses = r#"ALTER TABLE "Team" ADD CONSTRAINT "refuses" CHECK ("name" <> 'Members')"#;
+    sqlx::query(refuses).execute(&pool).await?;
+    mock.on(
+        subscribes,
+        vec![subscribed("sub_lost"), subscribed("sub_lost_metered")],
+    );
+    assert!(create("Lost").await.is_err());
+    assert!(!is_there("Lost").await?);
+    let (payload, tries, held) = the_ending_job(&pool).await?;
+    assert_eq!((tries, held), (5, 600.0));
+    mock.take_calls();
+    let done = run(&worker, END_SUBSCRIPTIONS_JOB, payload).await?;
+    assert_eq!(done.records_processed, 2, "{}", done.summary);
+    assert_eq!(
+        mock.routes(),
+        [
+            "DELETE /subscriptions/sub_lost",
+            "DELETE /subscriptions/sub_lost_metered"
+        ]
+    );
+
+    // One that is there names them.
+    let takes = r#"ALTER TABLE "Team" DROP CONSTRAINT "refuses";
+                   DELETE FROM "ou_jobs""#;
+    sqlx::raw_sql(takes).execute(&pool).await?;
+    mock.on(
+        subscribes,
+        vec![subscribed("sub_kept"), subscribed("sub_kept_metered")],
+    );
+    assert_eq!(create("Kept").await, Ok(()));
+    let (payload, ..) = the_ending_job(&pool).await?;
+    mock.take_calls();
+    let done = run(&worker, END_SUBSCRIPTIONS_JOB, payload).await?;
+    assert_eq!(done.records_processed, 0, "{}", done.summary);
+    assert!(mock.take_calls().is_empty());
+
+    // Stripe takes the plan and refuses what is metered.
+    let no_price = refusal(400, "invalid_request_error", None, "No such price.");
+    mock.on(subscribes, vec![subscribed("sub_half"), no_price]);
+    let refused = create("Half").await;
+    assert_eq!(refused, Err(DbError::BadData("No such price.".to_string())));
+    assert!(!is_there("Half").await?);
+    let last = mock.take_calls().pop().ok_or("Stripe was not asked")?;
+    assert_eq!(last.route(), "DELETE /subscriptions/sub_half");
+
+    // No job can be queued: nothing would end them later.
+    sqlx::query(r#"DROP TABLE "ou_jobs""#)
+        .execute(&pool)
+        .await?;
+    mock.on(
+        subscribes,
+        vec![subscribed("sub_out"), subscribed("sub_out_metered")],
+    );
+    let out = create("Out").await;
+    assert!(
+        matches!(out, Err(DbError::ServiceUnavailable(_))),
+        "{out:?}"
+    );
+    assert!(!is_there("Out").await?);
+    let asked = mock.routes();
+    let ended = ["sub_out", "sub_out_metered"].map(|id| format!("DELETE /subscriptions/{id}"));
+    assert!(asked.ends_with(&ended), "{asked:?}");
     Ok(())
 }
 

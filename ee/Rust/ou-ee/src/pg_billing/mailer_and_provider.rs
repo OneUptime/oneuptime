@@ -623,12 +623,16 @@ pub fn derive_marketing_event(
 // EnterpriseBillingProvider (Stripe + Cloud Marketplace + Invoice Emailing)
 // ============================================================================
 
+const PROJECT_NOT_CREATED: &str =
+    "The project could not be created just now. Please try again in a few minutes.";
+
 /// Enterprise [`BillingProvider`] composing [`StripeBillingProvider`], the record of what
 /// prepaid balances are recharged with by card, [`PgMarketplaceStore`] (for cloud marketplace
 /// balance recharges: AI & SMS/Call), and [`BillingMailer`] (for prepaid invoice emails when
 /// `sendInvoicesByEmail` is enabled).
 pub struct EnterpriseBillingProvider {
     stripe: Arc<StripeBillingProvider>,
+    pool: PgPool,
     recharges: BalanceRecharges,
     marketplace: Arc<PgMarketplaceStore>,
     mailer: Option<Arc<dyn BillingMailer>>,
@@ -654,7 +658,8 @@ impl EnterpriseBillingProvider {
         Self {
             stripe,
             recharges: BalanceRecharges::new(pool.clone(), None),
-            marketplace: Arc::new(PgMarketplaceStore::new(pool)),
+            marketplace: Arc::new(PgMarketplaceStore::new(pool.clone())),
+            pool,
             mailer,
             dashboard_url: dashboard_url.into(),
         }
@@ -665,6 +670,40 @@ impl EnterpriseBillingProvider {
     pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
         self.recharges.cache = Some(cache);
         self
+    }
+
+    /// Has the subscriptions made for a project ended soon, unless it names them by then: it is
+    /// written after them, and the server may stop in between, or the database refuse it. Where
+    /// that cannot be made sure of, they are ended at once and the project is not to be written.
+    async fn end_unless_named(
+        &self,
+        project_id: Uuid,
+        made: &PlanSubscription,
+    ) -> Result<(), BillingError> {
+        let to_end = SubscriptionsToEnd {
+            project_id,
+            subscription_ids: vec![
+                made.subscription_id.clone(),
+                made.metered_subscription_id.clone(),
+            ],
+            ended_by: EndedBy::NotCreated,
+        };
+        let queued = async {
+            let mut conn = self.pool.acquire().await?;
+            to_end.queue_on(&mut conn).await
+        };
+        let Err(error) = queued.await else {
+            return Ok(());
+        };
+        tracing::error!(%project_id, %error, "A project could not be created: nothing would end its subscriptions if it failed later");
+        for id in &to_end.subscription_ids {
+            if let Err(error) = self.stripe.cancel_subscription(id).await {
+                tracing::error!(%project_id, %error, "Subscription {id} is still open at the payment provider and has to be cancelled by hand");
+            }
+        }
+        Err(BillingError::ServiceUnavailable(
+            PROJECT_NOT_CREATED.to_string(),
+        ))
     }
 
     /// Emails a paid invoice to those who get the project's invoices.
@@ -717,7 +756,12 @@ impl BillingProvider for EnterpriseBillingProvider {
         &self,
         request: SubscribeToPlan<'_>,
     ) -> Result<PlanSubscription, BillingError> {
-        self.stripe.subscribe_to_plan(request).await
+        let project_id = Uuid::parse_str(request.project_id);
+        let made = self.stripe.subscribe_to_plan(request).await?;
+        if let Ok(project_id) = project_id {
+            self.end_unless_named(project_id, &made).await?;
+        }
+        Ok(made)
     }
 
     async fn subscribe_to_metered_plan(
