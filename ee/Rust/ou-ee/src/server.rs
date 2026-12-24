@@ -547,6 +547,26 @@ impl OneUptimeEnterprise {
         (current, previous)
     }
 
+    /// What answers Vercel and the people it sends here: the server's records, with every table's
+    /// hooks, make a resource's status page, and add and take out a project's members, as the
+    /// Dashboard does.
+    fn vercel_provider(&self, context: &EnterpriseContext<'_>) -> VercelProvider {
+        let cache = context.datastores.cache.as_ref();
+        let plan_changes = MarketplacePlanChanges::new(Arc::clone(&self.billing_hook_runtime));
+        VercelProvider::from_env(
+            context.datastores.postgres.clone(),
+            context.env,
+            Arc::new(Semaphore::from_backend(cache.map(Arc::as_ref))),
+            match cache {
+                Some(cache) => Arc::clone(cache) as Arc<dyn CacheBackend>,
+                None => Arc::new(LocalCacheBackend::new(64)),
+            },
+        )
+        .telling(self.subscription_notices(context.env, context.datastores))
+        .telling_plan_changes(Arc::new(plan_changes), context.database.saas_analytics())
+        .with_records(context.database.service(), context.database.permissions())
+    }
+
     /// Who hears here that a project's subscription changed.
     fn subscription_notices(
         &self,
@@ -879,13 +899,13 @@ impl EnterpriseModule for OneUptimeEnterprise {
                     Arc::clone(&marketplace_state),
                     auth.clone(),
                 )
-                .merge(build_vercel_marketplace_router(Arc::new(vercel_provider(
-                    context,
-                )))),
+                .merge(build_vercel_marketplace_router(Arc::new(
+                    self.vercel_provider(context),
+                ))),
                 // Sign-in from Vercel finds or makes the account and the session as the
                 // identity routes do.
                 EnterpriseRouterKind::CloudMarketplaceIdentity => build_vercel_sign_in_router(
-                    Arc::new(vercel_provider(context)),
+                    Arc::new(self.vercel_provider(context)),
                     context.identity.cloned(),
                 ),
             };
@@ -1068,23 +1088,6 @@ fn resolve_auth(context: &EnterpriseContext<'_>) -> Arc<dyn AuthResolver> {
             context.signing_key.active_key().to_string(),
         )),
     }
-}
-
-/// What answers Vercel and the people it sends here: the server's records, with every table's
-/// hooks, make a resource's status page, and add and take out a project's members, as the
-/// Dashboard does.
-fn vercel_provider(context: &EnterpriseContext<'_>) -> VercelProvider {
-    let cache = context.datastores.cache.as_ref();
-    VercelProvider::from_env(
-        context.datastores.postgres.clone(),
-        context.env,
-        Arc::new(Semaphore::from_backend(cache.map(Arc::as_ref))),
-        match cache {
-            Some(cache) => Arc::clone(cache) as Arc<dyn CacheBackend>,
-            None => Arc::new(LocalCacheBackend::new(64)),
-        },
-    )
-    .with_records(context.database.service(), context.database.permissions())
 }
 
 fn public_url_from_env(env: &EnvSource) -> String {
