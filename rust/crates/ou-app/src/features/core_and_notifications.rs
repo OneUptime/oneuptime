@@ -384,6 +384,7 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
         keypad_signing_secret: context.signing_key.active_key().to_string(),
         keypad_answers: context.database.keypad_answers(),
         on_call_duty: context.database.on_call_duty(),
+        on_call_pages: context.database.on_call_pages(),
         run_feed: context.database.on_call_run_feed(),
         telegram_client: Some(Arc::new(TelegramClient::default())),
         whatsapp_client: Some(Arc::new(WhatsAppClient::default())),

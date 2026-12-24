@@ -1,21 +1,14 @@
-//! Comprehensive live PostgreSQL, live Valkey, and mock Slack/Teams HTTP tests for `#14051`:
+//! Comprehensive live PostgreSQL and live Valkey tests for `#14051`:
 //! - `OnCallDutyPolicyExecutionLog:ExecutePendingExecutions` (users, teams, schedules, policy
 //!   repeats, waiting runs, handled/archived record stops, Valkey `OnCallLevelsInFlight`);
 //! - `OnCallDutyPolicyExecutionLog:PageAgainAfterAcknowledgementTimeout` (`PageAgainClaim` Valkey
 //!   claims, atomic clock CAS, crashed-worker clock recovery, re-paging acknowledger + current
-//!   on-call, resolved-record stop, max-5 cap);
-//! - `OnCallPolicyRunMessage.refresh` & `OnCallWorkspaceMessaging` (live Slack `chat.update` and
-//!   Microsoft Teams Adaptive Card v1.5 activity PUT, SHA-256 `contentHash` deduplication, and
-//!   `WorkspaceMessaging` trait background coalescing).
+//!   on-call, resolved-record stop, max-5 cap).
 
 use super::RecordingCache;
 use crate::common::{AnyError, TestResult};
-use axum::extract::State as AxumState;
-use axum::routing::{post, put};
-use axum::{Json, Router};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
-use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_domain_incidents::escalation::{
     EscalationEngine, OnCallDutyPolicyStatus, StartExecutionRequest, TriggeredRecordKind,
 };
@@ -29,9 +22,7 @@ use ou_domain_incidents::policy_runs::page_again::{
     clamp_ack_timeout_minutes, page_again_after_ack_timeout, PageAgainDeps,
     ON_CALL_ACKNOWLEDGEMENT_TIMEOUT_MAX_PAGES_AGAIN,
 };
-use ou_domain_incidents::policy_runs::run_message::{
-    message_key_for_run, OnCallWorkspaceMessaging, RunMessageConfig,
-};
+use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
 use ou_domain_incidents::schedule_math::{
     LayerConfig, RestrictionTimes, RotationInterval, RotationUnit,
 };
@@ -41,11 +32,8 @@ use ou_domain_incidents::state::{
     StateDefinition, StateTimelineRecordKind, StoredScheduleLayer, StoredScheduleLayerUser,
     TeamRecord,
 };
-use parking_lot::Mutex;
-use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
-use tokio::net::TcpListener;
 use uuid::Uuid;
 
 fn at(y: i32, m: u32, d: u32, h: u32, min: u32) -> Result<DateTime<Utc>, AnyError> {
@@ -686,246 +674,6 @@ async fn page_again_claims_clock_in_valkey_repaging_acknowledger_and_recovers_st
     let capped = page_again_after_ack_timeout(deps, t0 + Duration::hours(2), &|| false).await?;
     assert_eq!(capped.paged_again, 0);
     assert_eq!(capped.stopped, 1);
-    Ok(())
-}
-
-#[tokio::test]
-async fn live_workspace_message_refresh_updates_slack_and_teams_and_deduplicates_by_content_hash(
-) -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let t0 = at(2026, 6, 1, 10, 0)?;
-    let inc_store = PgIncidentsStore::new(pool.clone());
-    let oncall_store = Arc::new(PgOnCallStore::new(pool.clone(), "enc-secret", None));
-
-    // Spin up a local mock HTTP server for BOTH Slack `chat.update` and Teams Bot Framework PUT.
-    type RecordedCalls = Arc<Mutex<Vec<Value>>>;
-    type MockState = (RecordedCalls, RecordedCalls);
-    let slack_calls: RecordedCalls = Arc::new(Mutex::new(Vec::new()));
-    let teams_calls: RecordedCalls = Arc::new(Mutex::new(Vec::new()));
-    let app = Router::new()
-        .route(
-            "/chat.update",
-            post(
-                |AxumState((slack, _)): AxumState<MockState>, Json(body): Json<Value>| async move {
-                    slack.lock().push(body);
-                    Json(json!({ "ok": true }))
-                },
-            ),
-        )
-        .route(
-            "/v3/conversations/{channel}/activities/{activity}",
-            put(
-                |AxumState((_, teams)): AxumState<MockState>, Json(body): Json<Value>| async move {
-                    teams.lock().push(body);
-                    Json(json!({ "id": "updated" }))
-                },
-            ),
-        )
-        .with_state((Arc::clone(&slack_calls), Arc::clone(&teams_calls)));
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let server_handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    let base_url = format!("http://{addr}");
-
-    // Seed project, incident, policy, user, execution log, workspace auth tokens, and kept live messages.
-    let project_id = Uuid::new_v4();
-    let inc_id = Uuid::new_v4();
-    let st_created = Uuid::new_v4();
-    let st_ack = Uuid::new_v4();
-    let st_res = Uuid::new_v4();
-    seed_project_with_incident(
-        &pool, &inc_store, project_id, inc_id, st_created, st_ack, st_res, st_created, t0,
-    )
-    .await?;
-
-    let alice = Uuid::new_v4();
-    seed_user(&pool, alice, "Alice Responder", "alice@example.com").await?;
-
-    let policy_id = Uuid::new_v4();
-    oncall_store
-        .upsert_policy(OnCallPolicyRecord {
-            id: policy_id.to_string(),
-            project_id: project_id.to_string(),
-            name: "Checkout Policy".to_string(),
-            repeat_policy_if_no_one_acknowledges: false,
-            repeat_policy_if_no_one_acknowledges_no_of_times: 0,
-            owner_team_ids: Vec::new(),
-        })
-        .await?;
-
-    let run_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
-               "_id", "projectId", "onCallDutyPolicyId", "triggeredByIncidentId",
-               "status", "statusMessage", "userNotificationEventType",
-               "onCallPolicyExecutionRepeatCount",
-               "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, $3, $4, 'Executing', 'Paging Level 1', 'Incident Created', 1, 1, 'System', $5, $5)"#,
-    )
-    .bind(run_id)
-    .bind(project_id)
-    .bind(policy_id)
-    .bind(inc_id)
-    .bind(t0)
-    .execute(&pool)
-    .await?;
-
-    for (ws_type, token) in [
-        ("Slack", "xoxb-test-token"),
-        ("MicrosoftTeams", "teams-bot-token"),
-    ] {
-        sqlx::query(
-            r#"INSERT INTO "WorkspaceProjectAuthToken" (
-                   "_id", "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData",
-                   "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES ($1, $2, $3, 'ws-1', $4, '{}'::jsonb, 1, 'System', now(), now())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(ws_type)
-        .bind(token)
-        .execute(&pool)
-        .await?;
-    }
-
-    let msg_key = message_key_for_run(run_id);
-    for (ws_type, channel, msg_id) in [
-        ("Slack", "C12345", "1700000000.000100"),
-        ("MicrosoftTeams", "19:conv@thread.tacv2", "act-99"),
-    ] {
-        sqlx::query(
-            r#"INSERT INTO "WorkspaceLiveMessage" (
-                   "_id", "projectId", "workspaceType", "channelId", "messageId",
-                   "messageKey", "destinationType",
-                   "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES ($1, $2, $3, $4, $5, $6, 'Channel', 1, 'System', now(), now())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(ws_type)
-        .bind(channel)
-        .bind(msg_id)
-        .bind(&msg_key)
-        .execute(&pool)
-        .await?;
-    }
-
-    let cfg = RunMessageConfig {
-        slack_api_base_url: base_url.clone(),
-        enforce_slack_hosts: false,
-        teams_service_url_override: Some(base_url.clone()),
-        encryption_secret: "enc-secret".to_string(),
-        previous_encryption_secret: None,
-    };
-    let messaging = OnCallWorkspaceMessaging::new(pool.clone(), cfg);
-
-    // 1. Initial refresh edits BOTH Slack and Teams live messages!
-    let first = messaging.refresh_now(run_id).await?;
-    assert_eq!(first.updated, 2);
-    assert_eq!(first.unchanged, 0);
-    assert_eq!(first.failed, 0);
-    {
-        let sc = slack_calls.lock();
-        assert_eq!(sc.len(), 1);
-        assert_eq!(sc[0]["channel"], "C12345");
-        assert_eq!(sc[0]["ts"], "1700000000.000100");
-        assert!(
-            sc[0]["text"]
-                .as_str()
-                .unwrap_or("")
-                .contains("Checkout Policy is paging for Incident INC-42"),
-            "{}",
-            sc[0]
-        );
-    }
-    {
-        let tc = teams_calls.lock();
-        assert_eq!(tc.len(), 1);
-        assert!(
-            tc[0]["text"]
-                .as_str()
-                .unwrap_or("")
-                .contains("Checkout Policy is paging for Incident INC-42"),
-            "{}",
-            tc[0]
-        );
-        assert_eq!(
-            tc[0]["attachments"][0]["contentType"],
-            "application/vnd.microsoft.card.adaptive"
-        );
-    }
-
-    // 2. Immediate second refresh sees identical contentHash -> 0 HTTP requests!
-    let second = messaging.refresh_now(run_id).await?;
-    assert_eq!(second.updated, 0);
-    assert_eq!(second.unchanged, 2);
-    assert_eq!(slack_calls.lock().len(), 1);
-    assert_eq!(teams_calls.lock().len(), 1);
-
-    // 3. Acknowledge run and invoke the `WorkspaceMessaging` trait's coalesced background refresh!
-    sqlx::query(
-        r#"UPDATE "OnCallDutyPolicyExecutionLog"
-           SET "status" = 'Execution Completed', "acknowledgedByUserId" = $2, "acknowledgedAt" = now()
-           WHERE "_id" = $1"#,
-    )
-    .bind(run_id)
-    .bind(alice)
-    .execute(&pool)
-    .await?;
-
-    let trait_ref: &dyn WorkspaceMessaging = &messaging;
-    trait_ref.refresh_on_call_policy_run_message(&run_id.to_string());
-    // Wait briefly for the spawned background edit to land on our localhost mock.
-    for _ in 0..40 {
-        if slack_calls.lock().len() >= 2 && teams_calls.lock().len() >= 2 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    assert_eq!(slack_calls.lock().len(), 2);
-    assert_eq!(teams_calls.lock().len(), 2);
-    assert!(
-        slack_calls.lock()[1]["text"]
-            .as_str()
-            .unwrap_or("")
-            .contains("Alice Responder acknowledged Incident INC-42"),
-        "{:?}",
-        slack_calls.lock()[1]
-    );
-
-    // 4. A Teams live message whose stored Bot Framework address is not a Microsoft Teams host is
-    //    not sent the bot's token (Node's `MicrosoftTeamsServiceUrl.resolve`).
-    sqlx::query(
-        r#"INSERT INTO "WorkspaceLiveMessage" (
-               "_id", "projectId", "workspaceType", "channelId", "messageId",
-               "messageKey", "destinationType", "messageData",
-               "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, 'MicrosoftTeams', '19:other@thread.tacv2', 'act-100', $3, 'Channel',
-                     jsonb_build_object('serviceUrl', $4::text), 1, 'System', now(), now())"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(&msg_key)
-    .bind(&base_url)
-    .execute(&pool)
-    .await?;
-    let stored_address_only = OnCallWorkspaceMessaging::new(
-        pool.clone(),
-        RunMessageConfig {
-            slack_api_base_url: base_url.clone(),
-            enforce_slack_hosts: false,
-            teams_service_url_override: None,
-            encryption_secret: "enc-secret".to_string(),
-            previous_encryption_secret: None,
-        },
-    );
-    let refused = stored_address_only.refresh_now(run_id).await?;
-    assert_eq!(refused.failed, 1);
-    assert_eq!(teams_calls.lock().len(), 2);
-
-    server_handle.abort();
     Ok(())
 }
 

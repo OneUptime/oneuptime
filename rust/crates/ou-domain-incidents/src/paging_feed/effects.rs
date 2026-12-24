@@ -69,10 +69,8 @@ pub struct PagingFeedDeps<'a> {
     pub service: &'a PgService,
     /// Where the Dashboard is.
     pub dashboard_url: &'a DashboardUrl,
-    /// What draws the run's Slack and Microsoft Teams message again (`OnCallPolicyRun:<id>`).
-    pub run_messages: Option<&'a RunMessageRefresher>,
-    /// What posts or updates the run's live workspace message (`WorkspaceUpdateKind::Paging`).
-    pub workspace_messaging: Option<&'a dyn WorkspaceMessaging>,
+    /// The chats the run's message is posted and edited in.
+    pub workspace_messaging: Option<&'a Arc<dyn WorkspaceMessaging>>,
     /// Shared cache holding `OnCallRunStartedFeedPending` retry markers (`#13627`).
     pub cache: Option<&'a dyn CacheBackend>,
 }
@@ -81,7 +79,6 @@ impl std::fmt::Debug for PagingFeedDeps<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PagingFeedDeps")
             .field("dashboard_url", self.dashboard_url)
-            .field("run_messages", &self.run_messages.is_some())
             .field("workspace_messaging", &self.workspace_messaging.is_some())
             .finish_non_exhaustive()
     }
@@ -93,7 +90,6 @@ pub struct PagingFeed {
     pool: PgPool,
     service: Arc<PgService>,
     dashboard_url: DashboardUrl,
-    run_messages: Option<RunMessageRefresher>,
     workspace_messaging: Option<Arc<dyn WorkspaceMessaging>>,
     cache: Option<Arc<dyn CacheBackend>>,
 }
@@ -102,7 +98,6 @@ impl std::fmt::Debug for PagingFeed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PagingFeed")
             .field("dashboard_url", &self.dashboard_url)
-            .field("run_messages", &self.run_messages.is_some())
             .field("workspace_messaging", &self.workspace_messaging.is_some())
             .finish_non_exhaustive()
     }
@@ -110,28 +105,18 @@ impl std::fmt::Debug for PagingFeed {
 
 impl PagingFeed {
     /// The feed on `pool`, written through `service`, linking to `dashboard_url`; the run's
-    /// chat message is not drawn again until [`PagingFeed::with_run_messages`] or
-    /// [`PagingFeed::with_workspace_messaging`] says how.
+    /// chat message is not drawn again until [`PagingFeed::with_workspace_messaging`] says where.
     pub fn new(pool: PgPool, service: Arc<PgService>, dashboard_url: DashboardUrl) -> Self {
         Self {
             pool,
             service,
             dashboard_url,
-            run_messages: None,
             workspace_messaging: None,
             cache: None,
         }
     }
 
-    /// The same, drawing the run's chat message again as `config` says.
-    #[must_use]
-    pub fn with_run_messages(mut self, config: RunMessageConfig) -> Self {
-        self.run_messages = Some(RunMessageRefresher::new(self.pool.clone(), config));
-        self
-    }
-
-    /// The same, refreshing the run's live workspace message (`WorkspaceUpdateKind::Paging`)
-    /// through `messaging`.
+    /// The same, posting the run's message in the chats of `messaging` and editing it there.
     #[must_use]
     pub fn with_workspace_messaging(mut self, messaging: Arc<dyn WorkspaceMessaging>) -> Self {
         self.workspace_messaging = Some(messaging);
@@ -151,8 +136,7 @@ impl PagingFeed {
             pool: &self.pool,
             service: &self.service,
             dashboard_url: &self.dashboard_url,
-            run_messages: self.run_messages.as_ref(),
-            workspace_messaging: self.workspace_messaging.as_deref(),
+            workspace_messaging: self.workspace_messaging.as_ref(),
             cache: self.cache.as_deref(),
         }
     }
@@ -246,6 +230,10 @@ impl OnCallRunFeedTeller for PagingFeed {
     async fn recover_waiting_run(&self, run_id: Uuid) {
         recover_waiting_feed_entry(self.deps(), run_id).await;
     }
+
+    fn draw_run(&self, run_id: Uuid) {
+        refresh_run_message(self.deps(), Some(run_id));
+    }
 }
 
 /// The status the step `step_id` has now.
@@ -266,11 +254,12 @@ pub(crate) fn refresh_run_message(deps: PagingFeedDeps<'_>, run_id: Option<Uuid>
     let Some(run_id) = run_id else {
         return;
     };
-    if let Some(refresher) = deps.run_messages {
-        refresher.refresh(run_id);
-    }
     if let Some(messaging) = deps.workspace_messaging {
-        messaging.refresh_on_call_policy_run_message(&run_id.to_string());
+        let config = RunMessageConfig {
+            messaging: Some(Arc::clone(messaging)),
+            dashboard_url: deps.dashboard_url.clone(),
+        };
+        RunMessageRefresher::new(deps.pool.clone(), config).refresh(run_id);
     }
 }
 

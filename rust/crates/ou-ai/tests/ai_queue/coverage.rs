@@ -342,8 +342,6 @@ impl WorkspaceMessaging for RecordingWorkspaceMessaging {
 
     async fn refresh_announcement_card(&self, _record: &WorkspaceRecord) {}
 
-    fn refresh_on_call_policy_run_message(&self, _execution_log_id: &str) {}
-
     async fn post_playbook_approval(&self, _approval: &PlaybookApproval) -> usize {
         0
     }

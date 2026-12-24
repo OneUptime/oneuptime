@@ -483,6 +483,8 @@ pub(super) struct HookRelays {
     pub(super) keypad_answers: ou_notifications::on_call_answers::OnCallKeypadAnswersRelay,
     /// What works out who is on call for the notification routes (the incidents domain fills it).
     pub(super) on_call_duty: ou_notifications::on_call_duty::OnCallDutyRelay,
+    /// What pages people for somebody who asks for it in a chat (the incidents domain fills it).
+    pub(super) on_call_pages: ou_notifications::on_call_pages::OnCallPagesRelay,
     /// What tells a record's feed when an on-call run starts, leaves waiting, or ends from a
     /// crate outside `ou-domain-incidents` (`ou-notifications`, `ou-monitor`, `ou-ai`).
     pub(super) on_call_run_feed: OnCallRunFeedRelay,
@@ -1484,6 +1486,12 @@ impl AppDatabase {
         self.relays.on_call_duty.clone()
     }
 
+    /// What pages people for somebody who asks for it in a chat. The incidents domain fills it
+    /// once it is built.
+    pub fn on_call_pages(&self) -> ou_notifications::on_call_pages::OnCallPagesRelay {
+        self.relays.on_call_pages.clone()
+    }
+
     /// What tells a record's feed about an on-call run from crates outside `ou-domain-incidents`
     /// (`ou-notifications`, `ou-monitor`, `ou-ai`, and worker follow-ups), and starts a run they
     /// wrote or let go of: filled with the incidents domain's
@@ -1576,6 +1584,10 @@ impl AppDatabase {
             (
                 "knows_who_is_on_call",
                 self.relays.on_call_duty.get().is_some(),
+            ),
+            (
+                "pages_from_chats",
+                self.relays.on_call_pages.get().is_some(),
             ),
             (
                 "takes_back_call_transcripts",

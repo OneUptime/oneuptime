@@ -5,6 +5,7 @@ use axum::body::Body;
 use axum::http::StatusCode;
 use http_body_util::BodyExt;
 use ou_ai::ProjectLlm;
+use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
 use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::policy_runs::run_message::{RunMessageConfig, RunMessageRefresher};
 use ou_notifications::smpp_session::active_session_count;
@@ -555,7 +556,11 @@ async fn a_stop_waits_for_the_pages_on_their_way(
         let pool = PgPoolOptions::new()
             .acquire_timeout(gives_up_after)
             .connect_lazy(&database)?;
-        Ok(RunMessageRefresher::new(pool, RunMessageConfig::default()))
+        let config = RunMessageConfig {
+            messaging: Some(Arc::new(NotPortedWorkspaceMessaging)),
+            ..RunMessageConfig::default()
+        };
+        Ok(RunMessageRefresher::new(pool, config))
     };
     run_messages(Duration::from_millis(300))?.refresh(uuid::Uuid::new_v4());
     assert_eq!(on_their_way::left(), 1);

@@ -1,7 +1,7 @@
 //! Live PostgreSQL-backed [`WorkspaceMessaging`] engine (`#14450`):
 //! - What is said of a record in Slack, Microsoft Teams, Mattermost and Matrix, and the channels
 //!   opened for it ([`crate::record_channels`]).
-//! - Live on-call policy run messages (`WorkspaceLiveMessage`) with coalesced refreshes.
+//! - The message that follows an on-call run.
 //! - Security playbook approval messages and refreshes.
 //! - What was said in a record's channels, for Generate with AI ([`LiveWorkspaceMessaging::channel_messages`]).
 //! - Workspace app health checks. On-call user groups are kept in step by
@@ -9,7 +9,7 @@
 //!   [`crate::workspace_bot_posts`], and reactions become notes in
 //!   [`crate::microsoft_teams_reaction_notes`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +17,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, PlaybookApproval, PlaybookApprovalDirectMessage,
+    ChannelMembersNotAdded, OnCallRunReader, PlaybookApproval, PlaybookApprovalDirectMessage,
     PlaybookApprovalEmailEvidence, PlaybookApprovalRendered, WorkspaceAccount,
     WorkspaceChannelNameSource, WorkspaceChannelsCreated, WorkspaceEventType,
     WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessagesOfMany,
@@ -27,10 +27,8 @@ use ou_db_pg::workspace_messaging::{
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_http_kit::SsrfPolicy;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
-use ou_model_hooks::feed::{user_text, FEED_NOBODY_NAMED};
 use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
-use parking_lot::Mutex;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -42,8 +40,8 @@ use crate::playbook_approval::{
     ApprovalSigningKey, ApprovalSource, ApprovalTargetView, PlaybookApprovalEvidenceReader,
     Progress, RunApproval, Standing, StoredRun, APPROVE, BUTTON_OPEN_CASE, OPEN_CASE,
 };
-use crate::record_channels::live::{blocks_of, content_hash, find};
-use crate::record_channels::post::appended_blocks_drawn_in;
+use crate::record_channels::live::{blocks_json, blocks_of, content_hash, find};
+use crate::record_channels::post::{appended_blocks_drawn_in, LivePost};
 use crate::record_channels::record::channels_of;
 use crate::record_channels::RecordChannels;
 use crate::slack::SlackClient;
@@ -113,9 +111,6 @@ pub struct LiveWorkspaceMessaging {
     approval_signing_key: ApprovalSigningKey,
     /// Optional security-domain evidence reader for threat intel and not-own-address lines.
     approval_evidence: Option<Arc<dyn PlaybookApprovalEvidenceReader>>,
-    /// Tracks coalesced background refreshes of `OnCallDutyPolicyExecutionLog` live messages:
-    /// value is `true` when another refresh was requested while one was in flight.
-    on_call_refresh_state: Arc<Mutex<HashMap<String, bool>>>,
 }
 
 impl fmt::Debug for LiveWorkspaceMessaging {
@@ -134,7 +129,6 @@ impl LiveWorkspaceMessaging {
             records: RecordChannels::new(pool, service, posts, public_base_url),
             approval_signing_key: ApprovalSigningKey::default(),
             approval_evidence: None,
-            on_call_refresh_state: Arc::default(),
         }
     }
 
@@ -894,104 +888,6 @@ impl LiveWorkspaceMessaging {
         }
         (!auth.auth_token.trim().is_empty()).then(|| auth.auth_token.clone())
     }
-
-    /// Who an on-call policy run paged and what became of it, in the channels of the record it is
-    /// about: posted once, then edited as the run goes.
-    async fn refresh_on_call_run(&self, execution_log_id: &str) -> Result<(), sqlx::Error> {
-        let pool = &self.records.pool;
-        let Ok(run_id) = Uuid::try_parse(execution_log_id) else {
-            return Ok(());
-        };
-        let run = sqlx::query(
-            r#"SELECT "projectId", "status"::text AS "status", "statusMessage",
-                      "triggeredByIncidentId", "triggeredByAlertId",
-                      "triggeredByIncidentEpisodeId", "triggeredByAlertEpisodeId"
-               FROM "OnCallDutyPolicyExecutionLog" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(run_id)
-        .fetch_optional(pool)
-        .await?;
-        let Some(run) = run else {
-            return Ok(());
-        };
-        let project_id = run.try_get::<Uuid, _>("projectId")?.to_string();
-        let mut record = None;
-        for (column, event_type) in [
-            ("triggeredByIncidentId", WorkspaceEventType::Incident),
-            ("triggeredByAlertId", WorkspaceEventType::Alert),
-            (
-                "triggeredByIncidentEpisodeId",
-                WorkspaceEventType::IncidentEpisode,
-            ),
-            (
-                "triggeredByAlertEpisodeId",
-                WorkspaceEventType::AlertEpisode,
-            ),
-        ] {
-            if let Some(id) = run.try_get::<Option<Uuid>, _>(column)? {
-                record = Some(WorkspaceRecord::new(
-                    &project_id,
-                    event_type,
-                    id.to_string(),
-                ));
-                break;
-            }
-        }
-        let Some(record) = record else {
-            return Ok(());
-        };
-        let paged: Vec<(Option<Uuid>, Option<String>)> = sqlx::query_as(
-            r#"SELECT "userId", "status"::text FROM "UserOnCallLog"
-               WHERE "onCallDutyPolicyExecutionLogId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" LIMIT 25"#,
-        )
-        .bind(run_id)
-        .fetch_all(pool)
-        .await?;
-        let status: Option<String> = run.try_get("status")?;
-        let mut lines = vec![FeedMarkdown::template(
-            &["**On-Call Policy Run** — Status: **", "**"],
-            &[MarkdownArg::Text(status.as_deref().unwrap_or("Executing"))],
-        )
-        .into_string()];
-        let said: Option<String> = run.try_get("statusMessage")?;
-        if let Some(said) = said.filter(|said| !said.trim().is_empty()) {
-            lines.push(
-                FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(said.trim())]).into_string(),
-            );
-        }
-        for (user_id, status) in paged {
-            let user_id = user_id.map(|id| id.to_string()).unwrap_or_default();
-            let name = user_text(&self.records.service, &user_id, Some(&project_id))
-                .await
-                .ok()
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| FEED_NOBODY_NAMED.to_string());
-            lines.push(
-                FeedMarkdown::template(
-                    &["- ", ": ", ""],
-                    &[
-                        MarkdownArg::Text(&name),
-                        MarkdownArg::Text(status.as_deref().unwrap_or("Notified")),
-                    ],
-                )
-                .into_string(),
-            );
-        }
-        let blocks = [PostBlock::Markdown(lines.join("\n"))];
-        let key = format!("on-call-run:{run_id}");
-        if self
-            .records
-            .update_everywhere(&project_id, &key, &blocks)
-            .await?
-            == 0
-        {
-            self.records
-                .post_everywhere(&record, &[WorkspaceUpdateKind::Paging], &blocks, &key)
-                .await;
-        }
-        Ok(())
-    }
 }
 
 fn row_str(row: &PgRow, key: &str) -> Option<String> {
@@ -1122,38 +1018,15 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         self.records.refresh_card_soon(record);
     }
 
-    fn refresh_on_call_policy_run_message(&self, execution_log_id: &str) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let key = execution_log_id.to_owned();
-        {
-            let mut state = self.on_call_refresh_state.lock();
-            if let Some(pending_again) = state.get_mut(&key) {
-                *pending_again = true;
-                return;
-            }
-            state.insert(key.clone(), false);
-        }
-        let engine = self.clone();
-        runtime.spawn(async move {
-            loop {
-                if let Err(error) = engine.refresh_on_call_run(&key).await {
-                    tracing::error!(
-                        execution_log_id = %key,
-                        error = %error,
-                        "an on-call policy run's message could not be updated"
-                    );
-                }
-                let mut state = engine.on_call_refresh_state.lock();
-                if state.get(&key).copied().unwrap_or(false) {
-                    state.insert(key.clone(), false);
-                } else {
-                    state.remove(&key);
-                    break;
-                }
-            }
-        });
+    async fn draw_on_call_run(
+        &self,
+        project_id: &str,
+        run_id: &str,
+        reader: &dyn OnCallRunReader,
+    ) -> Result<(), String> {
+        self.records
+            .draw_on_call_run(project_id, run_id, reader)
+            .await
     }
 
     async fn post_playbook_approval(&self, approval: &PlaybookApproval) -> usize {
@@ -1174,18 +1047,25 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
             WorkspaceEventType::SecurityCase,
             message.case_id.to_string(),
         );
+        let blocks = message.blocks();
         self.records
             .post_everywhere(
                 &record,
                 &[WorkspaceUpdateKind::ApprovalRequested],
-                &message.blocks(),
-                &format!(
-                    "{}{}",
-                    playbook_approvals_key(&approval.run_id),
-                    approval.step_index
-                ),
+                false,
+                &LivePost {
+                    key: &format!(
+                        "{}{}",
+                        playbook_approvals_key(&approval.run_id),
+                        approval.step_index
+                    ),
+                    blocks: &blocks,
+                    text: None,
+                    data: json!({ "leadBlocks": blocks_json(&blocks) }),
+                },
             )
             .await
+            .len()
     }
 
     async fn render_playbook_approval(
@@ -1282,7 +1162,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                 };
                 if let Err(error) = self
                     .records
-                    .update_kept(pid, connection, copy, &blocks, &copy.data)
+                    .update_kept(pid, connection, copy, &blocks, None, &copy.data)
                     .await
                 {
                     tracing::error!(
@@ -1342,7 +1222,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
             full.extend(appended);
             if let Err(error) = self
                 .records
-                .update_kept(pid, connection, copy, &full, &copy.data)
+                .update_kept(pid, connection, copy, &full, None, &copy.data)
                 .await
             {
                 tracing::error!(
@@ -1526,7 +1406,6 @@ mod workspace_messaging_unit_tests {
             records: RecordChannels::new(pool.clone(), svc, posts, "https://app.test"),
             approval_signing_key: ApprovalSigningKey::default(),
             approval_evidence: Some(Arc::new(StubEvidenceReader)),
-            on_call_refresh_state: Arc::default(),
         };
 
         let project_id = Uuid::new_v4();

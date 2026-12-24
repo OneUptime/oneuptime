@@ -20,8 +20,8 @@ pub(super) use super::{
     SYSTEM_ACTOR,
 };
 pub(super) use crate::escalation::{
-    ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, RunPlace,
-    TriggeredRecordKind, UserNotificationExecutionStatus, UserOnCallLogRecord,
+    DirectPageAsk, ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus,
+    RunPlace, TriggeredRecordKind, UserNotificationExecutionStatus, UserOnCallLogRecord,
     UserOnCallLogTimelineRecord,
 };
 pub(super) use crate::paging_feed::{PagingFeed, RunFeedNews};
@@ -888,7 +888,16 @@ impl OnCallStore for PgOnCallStore {
     }
 
     async fn upsert_execution_log(&self, log: ExecutionLogRecord) -> Result<(), DomainError> {
-        self.upsert_execution_log_impl(log).await
+        self.upsert_execution_log_impl(log, &DirectPageAsk::default())
+            .await
+    }
+
+    async fn start_direct_page_run(
+        &self,
+        run: ExecutionLogRecord,
+        asked: &DirectPageAsk,
+    ) -> Result<(), DomainError> {
+        self.upsert_execution_log_impl(run, asked).await
     }
 
     async fn tell_run_feed(&self, run_id: &str, news: RunFeedNews) {

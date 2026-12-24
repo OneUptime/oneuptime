@@ -3,6 +3,7 @@
 
 use super::retries::FailedTries;
 use super::*;
+use crate::paging_feed::run_text::PAGE_NAMES_NO_RECORD_MESSAGE;
 
 /// The title of a test page: it is about no record.
 const TEST_PAGE_TITLE: &str = "OneUptime On-Call Test Page";
@@ -42,8 +43,7 @@ async fn resolve_active_record(
     report: &mut UserOnCallPendingReport,
 ) -> Result<Option<(PendingRecordKind, Uuid)>, sqlx::Error> {
     let Some((record_kind, record_id)) = ctx.record_ref() else {
-        let message = "Execution completed because this page names no incident, alert or episode.";
-        complete_pending_log(deps, ctx, message, report).await?;
+        complete_pending_log(deps, ctx, PAGE_NAMES_NO_RECORD_MESSAGE, report).await?;
         return Ok(None);
     };
     let lifecycle =

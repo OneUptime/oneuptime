@@ -311,6 +311,15 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         &self,
         log: crate::escalation::ExecutionLogRecord,
     ) -> Result<(), DomainError>;
+    /// Writes a direct page's run as it starts, with who asked for it and what they wrote to the
+    /// people it pages. A store that keeps neither writes the run alone.
+    async fn start_direct_page_run(
+        &self,
+        run: crate::escalation::ExecutionLogRecord,
+        _asked: &crate::escalation::DirectPageAsk,
+    ) -> Result<(), DomainError> {
+        self.upsert_execution_log(run).await
+    }
     /// Tells the feed of the record the run `run_id` pages about what became of it, as Node's
     /// `OnCallDutyPolicyExecutionLogService` did ([`crate::paging_feed::runs`]): for whoever
     /// wrote the run without this store. A store that keeps no feed tells nothing.
