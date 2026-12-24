@@ -616,9 +616,9 @@ impl PgClickHouseToolExecutor {
             }
             "find_workflow_components" => self.tool_find_workflow_components(args).await,
             "check_workflow_draft" => Ok(Self::tool_check_workflow_draft(args)),
-            "search_docs" | "read_docs" | "find_dashboard_page" => {
-                self.tool_help_navigation(tool_name, args).await
-            }
+            "search_docs" => self.search_docs(args).await,
+            "read_docs" => self.read_docs(args).await,
+            "find_dashboard_page" => Ok(self.find_dashboard_page(args).await),
             _ => return None,
         })
     }

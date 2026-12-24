@@ -8,6 +8,8 @@ use chrono::Utc;
 use ou_ai::agentic::LlmCompletionBackend;
 use ou_ai::ask_ai::actions::PermissionMode;
 use ou_ai::ask_ai::prompt::{build_system_prompt, PromptInputs};
+use ou_ai::dashboard_record_pages::{record_kind, record_kinds};
+use ou_ai::docs_tool_reads::find_dashboard_pages;
 use ou_ai::llm::{
     LLMCompletionRequest, LLMMessage, LLMProviderConfig, LLMToolCall, LLMToolDefinition,
     MessageRole,
@@ -344,7 +346,7 @@ fn docs_language_argument(args: &Map<String, Value>) -> &'static str {
     if raw.is_empty() {
         return DEFAULT_DOCS_LANGUAGE;
     }
-    for &(code, _, _) in DOCS_NOT_COVERED_SENTENCES {
+    for (code, _) in docs_not_covered_sentences() {
         if code == raw && is_supported_docs_language(code) {
             return code;
         }
@@ -357,7 +359,7 @@ fn docs_language_argument(args: &Map<String, Value>) -> &'static str {
         return "zh-TW";
     }
     let base = lowered.split(['-', '_']).next().unwrap_or("");
-    for &(code, _, _) in DOCS_NOT_COVERED_SENTENCES {
+    for (code, _) in docs_not_covered_sentences() {
         if code == base && is_supported_docs_language(code) {
             return code;
         }
@@ -420,12 +422,11 @@ async fn execute_docs_or_project_read(
     args: &Map<String, Value>,
     project: &AskAiEvalProject,
     docs_reader: Option<&DocsAiReader>,
-    catalog: &DashboardCatalog,
 ) -> ReadToolOutput {
     match tool_name {
         "search_docs" => execute_search_docs_tool(args, docs_reader).await,
         "read_docs" => execute_read_docs_tool(args, docs_reader).await,
-        "find_dashboard_page" => execute_find_dashboard_page_tool(args, project, catalog),
+        "find_dashboard_page" => execute_find_dashboard_page_tool(args, project),
         other => {
             let text = read_project_tool(project, other);
             ReadToolOutput {
@@ -611,10 +612,17 @@ async fn execute_read_docs_tool(
     }
 }
 
+/// The kinds of record whose own pages `find_dashboard_page` finds.
+fn record_kind_names() -> Vec<&'static str> {
+    record_kinds()
+        .iter()
+        .map(|kind| kind.kind.as_str())
+        .collect()
+}
+
 fn execute_find_dashboard_page_tool(
     args: &Map<String, Value>,
     project: &AskAiEvalProject,
-    catalog: &DashboardCatalog,
 ) -> ReadToolOutput {
     let query: String = args
         .get("query")
@@ -640,17 +648,18 @@ fn execute_find_dashboard_page_tool(
         .filter(|s| !s.is_empty());
 
     if record_type.is_some() || record_id.is_some() {
-        let Some(rt) = record_type.filter(|t| ASK_AI_RECORD_KINDS.contains(t)) else {
+        let Some(kind) = record_type.and_then(record_kind) else {
             return ReadToolOutput {
                 text_for_llm: format!(
                     "Error: recordType must be one of {}, with recordId. Adjust the arguments and try again, or call without them for the project's pages.",
-                    ASK_AI_RECORD_KINDS.join(", ")
+                    record_kind_names().join(", ")
                 ),
                 row_count: 0,
                 citation_label: format!("Dashboard page: {query}"),
                 citation_target: None,
             };
         };
+        let rt = kind.kind.as_str();
         let Some(rid) = record_id.filter(|id| Uuid::parse_str(id).is_ok()) else {
             return ReadToolOutput {
                 text_for_llm: "Error: recordId must be the record's ID, as the page context or a tool that read the record gave it. Never guess one: call without recordType and recordId for the project's pages.".to_string(),
@@ -659,18 +668,7 @@ fn execute_find_dashboard_page_tool(
                 citation_target: None,
             };
         };
-        let Some((kind, pages)) =
-            catalog.find_record_pages(rt, &query, DASHBOARD_PAGE_LIMIT, place)
-        else {
-            return ReadToolOutput {
-                text_for_llm:
-                    "No page of such a record can be opened. End the answer without a page."
-                        .to_string(),
-                row_count: 0,
-                citation_label: format!("Dashboard page: {query}"),
-                citation_target: None,
-            };
-        };
+        let pages = kind.find(&query, place, DASHBOARD_PAGE_LIMIT);
         let Some(record_name) = project.record_name(rt, rid) else {
             return ReadToolOutput {
                 text_for_llm: format!(
@@ -724,7 +722,7 @@ fn execute_find_dashboard_page_tool(
         };
     }
 
-    let found = catalog.find_pages(&query, DASHBOARD_PAGE_LIMIT, true, place);
+    let found = find_dashboard_pages(&query, place, DASHBOARD_PAGE_LIMIT, true);
     let Some(first) = found.first().copied() else {
         return ReadToolOutput {
             text_for_llm: if let Some(p) = place {
@@ -806,7 +804,7 @@ fn build_ask_ai_eval_tools() -> Vec<LLMToolDefinition> {
                 "properties": {
                     "query": { "type": "string", "description": "The page's or setting's name in English." },
                     "place": { "type": "string", "description": "Optional breadcrumb or record menu section." },
-                    "recordType": { "type": "string", "enum": ASK_AI_RECORD_KINDS },
+                    "recordType": { "type": "string", "enum": record_kind_names() },
                     "recordId": { "type": "string", "description": "The record's UUID, from page context or a read tool." }
                 },
                 "required": ["query"]
@@ -962,8 +960,6 @@ pub struct AskAiEvalTurnRequest<'a> {
     pub raw_page_context: Option<&'a RawPageContext>,
     /// Real docs reader backed by repository docs (when available).
     pub docs_reader: Option<&'a DocsAiReader>,
-    /// Dashboard route catalog for `find_dashboard_page`.
-    pub catalog: &'a DashboardCatalog,
 }
 
 impl std::fmt::Debug for AskAiEvalTurnRequest<'_> {
@@ -988,7 +984,6 @@ pub async fn run_ask_ai_turn(request: AskAiEvalTurnRequest<'_>) -> AskAiEvalTurn
         language,
         raw_page_context,
         docs_reader,
-        catalog,
     } = request;
     let started = Instant::now();
     let tools = build_ask_ai_eval_tools();
@@ -1004,7 +999,7 @@ pub async fn run_ask_ai_turn(request: AskAiEvalTurnRequest<'_>) -> AskAiEvalTurn
         .collect();
 
     let page_ctx = raw_page_context.map(RawPageContext::to_page_context);
-    let mut system_prompt = build_system_prompt(&PromptInputs {
+    let system_prompt = build_system_prompt(&PromptInputs {
         now: Utc::now(),
         page_context: page_ctx.as_ref(),
         offered_tools: &offered_tools,
@@ -1014,32 +1009,6 @@ pub async fn run_ask_ai_turn(request: AskAiEvalTurnRequest<'_>) -> AskAiEvalTurn
         offered_actions: &offered_actions,
         chat_app: None,
     });
-
-    if let Some(raw_ctx) = raw_page_context {
-        if let Some(page_route) = raw_ctx.page.as_deref() {
-            if let Some(menu_path) =
-                catalog.describe_page_context_route(page_route, raw_ctx.kind == "CreateForm")
-            {
-                system_prompt.push_str(&format!(
-                    "\n\nThe person currently has Dashboard page \"{menu_path}\" open."
-                ));
-            }
-        }
-        if let (Some(rt), Some(eid)) = (
-            record_kind_of_page_context(&raw_ctx.kind),
-            raw_ctx.entity_id.as_deref(),
-        ) {
-            system_prompt.push_str(&format!(
-                "\nWhen calling find_dashboard_page for this record, pass recordType=\"{rt}\" and recordId=\"{eid}\"."
-            ));
-        }
-    }
-
-    system_prompt.push_str("\n\n");
-    system_prompt.push_str(ONEUPTIME_QUESTIONS_SECTION);
-    system_prompt.push_str(&build_docs_not_covered_in_language(language));
-    system_prompt.push_str("\n\n");
-    system_prompt.push_str(DATA_SECURITY_ACTIONS_SECTION);
 
     let mut messages = vec![
         LLMMessage::system(system_prompt),
@@ -1128,14 +1097,8 @@ pub async fn run_ask_ai_turn(request: AskAiEvalTurnRequest<'_>) -> AskAiEvalTurn
                 }
             } else {
                 tool_calls_made += 1;
-                let out = execute_docs_or_project_read(
-                    &tc.name,
-                    &args_map,
-                    project,
-                    docs_reader,
-                    catalog,
-                )
-                .await;
+                let out =
+                    execute_docs_or_project_read(&tc.name, &args_map, project, docs_reader).await;
                 let cid = format!("C{}", citations.len() + 1);
                 citations.push(EvalCitation {
                     id: cid.clone(),
@@ -1404,7 +1367,6 @@ mod tests {
     #[tokio::test]
     async fn docs_and_dashboard_page_tools_cover_missing_reader_errors_and_record_pages(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let catalog = DashboardCatalog::load().map_err(|e| e.to_string())?;
         let project = AskAiEvalProject::for_kind(AskAiEvalProjectKind::PagesPeople);
 
         // No docs reader
@@ -1484,7 +1446,6 @@ mod tests {
         let bad_rt = execute_find_dashboard_page_tool(
             &map_of(json!({ "query": "Settings", "recordType": "invalid" })),
             &project,
-            &catalog,
         );
         assert!(bad_rt.text_for_llm.contains("recordType must be one of"));
 
@@ -1493,7 +1454,6 @@ mod tests {
                 json!({ "query": "Settings", "recordType": "monitors", "recordId": "not-uuid" }),
             ),
             &project,
-            &catalog,
         );
         assert!(bad_id.text_for_llm.contains("recordId must be"));
 
@@ -1504,7 +1464,6 @@ mod tests {
                 "recordId": Uuid::new_v4().to_string()
             })),
             &project,
-            &catalog,
         );
         assert!(unowned.text_for_llm.contains("cannot open"));
 
@@ -1516,7 +1475,6 @@ mod tests {
                 "recordId": mon_id
             })),
             &project,
-            &catalog,
         );
         assert!(no_rec_page.text_for_llm.contains("No page of a"));
 
@@ -1527,29 +1485,21 @@ mod tests {
                 "recordId": mon_id
             })),
             &project,
-            &catalog,
         );
         assert!(good_rec.citation_target.is_some());
 
         let miss_place = execute_find_dashboard_page_tool(
             &map_of(json!({ "query": "zzzznope", "place": "Settings" })),
             &project,
-            &catalog,
         );
         assert!(miss_place.text_for_llm.contains("is in \"Settings\""));
 
-        let miss_global = execute_find_dashboard_page_tool(
-            &map_of(json!({ "query": "zzzznope" })),
-            &project,
-            &catalog,
-        );
+        let miss_global =
+            execute_find_dashboard_page_tool(&map_of(json!({ "query": "zzzznope" })), &project);
         assert!(miss_global.text_for_llm.contains("Try the name"));
 
-        let hit_global = execute_find_dashboard_page_tool(
-            &map_of(json!({ "query": "Monitors" })),
-            &project,
-            &catalog,
-        );
+        let hit_global =
+            execute_find_dashboard_page_tool(&map_of(json!({ "query": "Monitors" })), &project);
         assert!(hit_global.citation_target.is_some());
 
         Ok(())
@@ -1558,7 +1508,6 @@ mod tests {
     #[tokio::test]
     async fn run_ask_ai_turn_covers_multi_turn_refusal_card_error_and_tool_limit(
     ) -> Result<(), String> {
-        let catalog = DashboardCatalog::load()?;
         let project = AskAiEvalProject::for_kind(AskAiEvalProjectKind::PagesPeople);
         let raw_ctx = RawPageContext {
             kind: "Monitor".into(),
@@ -1622,7 +1571,6 @@ mod tests {
             language: "de",
             raw_page_context: Some(&raw_ctx),
             docs_reader: None,
-            catalog: &catalog,
         };
         assert!(format!("{req:?}").contains("AskAiEvalTurnRequest"));
         let turn = run_ask_ai_turn(req).await;
@@ -1644,7 +1592,6 @@ mod tests {
             language: "en",
             raw_page_context: None,
             docs_reader: None,
-            catalog: &catalog,
         })
         .await;
         assert!(err_turn
@@ -1680,7 +1627,6 @@ mod tests {
             language: "en",
             raw_page_context: None,
             docs_reader: None,
-            catalog: &catalog,
         })
         .await;
         assert_eq!(limit_turn.error.as_deref(), Some("Reached tool call limit"));

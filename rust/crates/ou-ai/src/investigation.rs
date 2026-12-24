@@ -14,7 +14,7 @@ use crate::ai_rules::{
 };
 use crate::analysis_metrics::incident_analysed;
 use crate::ask_ai::history::strip_fabricated_citation_markers;
-use crate::ask_ai::prompt::build_run_system_prompt;
+use crate::ask_ai::prompt::{build_run_system_prompt, RunActs};
 use crate::ask_ai::tools::all_tools;
 use crate::auto_remediation::{mcp_fix_runner, plan_runner, RemediationServices};
 use crate::code_fix::fix_from_incident::{auto_enqueue_from_recommended_investigation, FixSubject};
@@ -574,7 +574,7 @@ async fn brief(
             .collect();
     let mut system = format!(
         "{}\n\n{INVESTIGATION_PERSONA}",
-        build_run_system_prompt(prompt_time, &offered_tools)
+        build_run_system_prompt(prompt_time, &offered_tools, RunActs::Never)
     );
     let mut addenda = instructions;
     // The external MCP servers last: what the run may do with them.
