@@ -23,13 +23,13 @@
 //! A table's rows due go [`PURGE_BATCH_SIZE`] at a time, from the first one due (no order), until
 //! a batch removes nothing. A batch's rows are chosen as Node's query chose them: the age, the
 //! rows the table lets the purge take (Node's `getRowsPurgedByAge`, [`rows_purged_by_age`]) and,
-//! for a state timeline, the rows a delete by query never takes (Node's
-//! `keepRowsOnDeleteByQuery`, [`ROWS_KEPT`]), left out before the batch is counted, so a table
-//! whose first rows always stay still reaches every row it may take. They are then deleted for
-//! good by the records' service ([`PgService::hard_delete_by`], hooks and all), as Node's
-//! `hardDeleteBy` deleted them, as OneUptime: the database's `ON DELETE` rules take what the rows
-//! carry, the service lets go of what they showed and held (published images, attached and
-//! custom field files), and nobody is notified. A hard delete finds the rows soft deleted before
+//! for a state timeline, the rows a delete by query never takes ([`ou_db_pg::rows_kept`]), left
+//! out before the batch is counted, so a table whose first rows always stay still reaches every
+//! row it may take. They are then deleted for good by the records' service
+//! ([`PgService::hard_delete_by`], hooks and all), as Node's `hardDeleteBy` deleted them, as
+//! OneUptime: the database's `ON DELETE` rules take what the rows carry, the service lets go of
+//! what they showed and held (published images, attached and custom field files), and nobody is
+//! notified. A hard delete finds the rows soft deleted before
 //! too (`DeleteBy::finds_deleted_rows`).
 //!
 //! # How much, how often
@@ -47,6 +47,7 @@ pub use tables::*;
 use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, Utc};
+use ou_db_pg::rows_kept::{rows_kept, KEPT_STATUS_HISTORY_DAYS};
 use ou_db_pg::{find_table, DeleteBy, InteractionProps, PgService};
 use serde_json::{json, Map};
 use uuid::Uuid;
@@ -67,10 +68,6 @@ pub const PURGE_BATCH_SIZE: u32 = 1000;
 /// `OLDER_ROWS_PURGE_TIME_BUDGET_MS`). Once it is spent, each table left gets one batch; the
 /// jobs' time limit is ten minutes longer, so those batches, and the one in flight, finish.
 pub const PURGE_TIME_BUDGET: Duration = Duration::from_secs(20 * 60);
-
-/// How far back a status timeline keeps every row in effect (Node's `KEPT_STATUS_HISTORY_DAYS`):
-/// the longest history a status page, a monitor's overview or a network site's page draws.
-pub const KEPT_STATUS_HISTORY_DAYS: i64 = 90;
 
 /// `getServerEmailLogRetentionInDays`: how long the emails the server sends its own people are
 /// logged, where billing is on.
@@ -158,58 +155,6 @@ pub enum LogKind {
     MonitorStatusHistory,
 }
 
-/// A state timeline's rows a delete by query never takes (Node's `ROWS_KEPT_ON_DELETE_BY_QUERY`):
-/// each record's current row and, for a status timeline, every row that still covers part of the
-/// last [`KEPT_STATUS_HISTORY_DAYS`] days.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RowsKept {
-    /// The timeline's table.
-    pub table: &'static str,
-    /// The column naming the record each row is a state of.
-    pub parent_column: &'static str,
-    /// Whether every row covering part of the last [`KEPT_STATUS_HISTORY_DAYS`] days stays too.
-    pub keeps_history_in_effect: bool,
-}
-
-/// Every state timeline, and what a delete by query of it leaves.
-pub const ROWS_KEPT: [RowsKept; 7] = [
-    RowsKept {
-        table: "MonitorStatusTimeline",
-        parent_column: "monitorId",
-        keeps_history_in_effect: true,
-    },
-    RowsKept {
-        table: "NetworkSiteStatusTimeline",
-        parent_column: "siteId",
-        keeps_history_in_effect: true,
-    },
-    RowsKept {
-        table: "IncidentStateTimeline",
-        parent_column: "incidentId",
-        keeps_history_in_effect: false,
-    },
-    RowsKept {
-        table: "AlertStateTimeline",
-        parent_column: "alertId",
-        keeps_history_in_effect: false,
-    },
-    RowsKept {
-        table: "ScheduledMaintenanceStateTimeline",
-        parent_column: "scheduledMaintenanceId",
-        keeps_history_in_effect: false,
-    },
-    RowsKept {
-        table: "IncidentEpisodeStateTimeline",
-        parent_column: "incidentEpisodeId",
-        keeps_history_in_effect: false,
-    },
-    RowsKept {
-        table: "AlertEpisodeStateTimeline",
-        parent_column: "alertEpisodeId",
-        keeps_history_in_effect: false,
-    },
-];
-
 /// The tables whose service refuses deletes (Node's `doNotAllowDelete`): their rows soft deleted
 /// long ago stay.
 pub const DO_NOT_ALLOW_DELETE: [&str; 1] = ["BillingInvoice"];
@@ -261,39 +206,6 @@ pub(super) const AI_RUN_PURGED_BY_AGE: &str = concat!(
     r#" AND ("pullRequest"."pullRequestState" = 'open' OR "pullRequest"."productionStatus" IN ('AwaitingDeploy', 'Watching'))"#,
     r#" AND "pullRequest"."deletedAt" IS NULL))))"#,
 );
-
-/// SQL true for a row of `kept`'s timeline that a delete by query leaves (Node's
-/// `StateTimelineRowsKept.sqlForRowKept`), the row's table going by its own name.
-/// `history_from` names the bound oldest moment of the history a status timeline keeps in full.
-pub fn row_kept_sql(kept: &RowsKept, history_from: &str) -> String {
-    let table = kept.table;
-    let parent = kept.parent_column;
-    let row = format!(r#""{table}""#);
-    let later = r#""rowKeptOnDeleteLater""#;
-    // Postgres sorts an open row (no end) after every row that ends.
-    let end_of =
-        |alias: &str| format!(r#"COALESCE({alias}."endsAt", CAST('infinity' AS timestamptz))"#);
-    // A live row of the same record that comes after this one, meeting `also_that` too.
-    let a_later_row = |also_that: &str| {
-        format!(
-            r#"EXISTS (SELECT 1 FROM "{table}" AS {later} WHERE {later}."{parent}" = {row}."{parent}" AND {later}."deletedAt" IS NULL AND {later}."startsAt" >= {row}."startsAt" AND ({later}."startsAt", {later_end}, {later}."_id") > ({row}."startsAt", {row_end}, {row}."_id"){also_that})"#,
-            later_end = end_of(later),
-            row_end = end_of(&row),
-        )
-    };
-    if !kept.keeps_history_in_effect {
-        // The current row: none comes after it.
-        return format!(r#"({row}."deletedAt" IS NULL AND NOT {})"#, a_later_row(""));
-    }
-    // A row that is over: a later row exists, and the row ended by the oldest moment kept - or,
-    // open, the row after it started by then.
-    let over = format!(
-        r#"(CASE WHEN {row}."endsAt" IS NOT NULL THEN ({row}."endsAt" <= {history_from} AND {}) ELSE {} END)"#,
-        a_later_row(""),
-        a_later_row(&format!(r#" AND {later}."startsAt" <= {history_from}"#)),
-    );
-    format!(r#"({row}."deletedAt" IS NULL AND NOT {over})"#)
-}
 
 /// How long a self-hosted server keeps each kind of log, as its master admin set it in
 /// `GlobalConfig` (Node's `ServerLogRetention.read`): a number of days, or `0` to keep every log
@@ -481,10 +393,10 @@ impl TablePurge {
             condition.push_str(" AND ");
             condition.push_str(purged);
         }
-        let kept = ROWS_KEPT.iter().find(|kept| kept.table == table);
+        let kept = rows_kept(table);
         if let Some(kept) = kept {
             condition.push_str(" AND NOT ");
-            condition.push_str(&row_kept_sql(kept, "$3"));
+            condition.push_str(&kept.sql(&format!(r#""{table}""#), "$3"));
         }
         Self {
             table,

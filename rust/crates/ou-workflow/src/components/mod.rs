@@ -424,14 +424,27 @@ pub trait BaseModelStore: Send + Sync + Debug {
         limit: usize,
     ) -> Result<usize, WorkflowError>;
 
-    /// Deletes matching records in `table_name` in the run's project, as the run's caller.
+    /// Deletes up to `limit` of the records in `table_name` that match `query`, after the first
+    /// `skip`, in the run's project, as the run's caller, all in one delete. Returns how many went.
     async fn delete_many(
         &self,
         table_name: &str,
         principal: &RunPrincipal,
         query: &Map<String, Value>,
+        skip: usize,
         limit: usize,
     ) -> Result<usize, WorkflowError>;
+
+    /// How many of the records that match `query` a delete by it leaves, whatever its limit: a
+    /// timeline always keeps some (`ou_db_pg::rows_kept`).
+    async fn count_kept_on_delete(
+        &self,
+        _table_name: &str,
+        _principal: &RunPrincipal,
+        _query: &Map<String, Value>,
+    ) -> Result<u64, WorkflowError> {
+        Ok(0)
+    }
 
     /// Lists `IncidentSeverity` records in `project_id` ordered by `order` ascending
     /// (as root, matching `HuntressWorkflowTrigger.getIncidentSeverityId`).
