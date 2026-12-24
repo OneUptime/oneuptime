@@ -677,6 +677,8 @@ async fn incident_create_alert_links() -> TestResult {
         "AlertOwnerTeam must carry over to IncidentOwnerTeam"
     );
 
+    // It is acknowledged behind the request.
+    ou_domain_incidents::on_their_way::finish().await;
     let alert_state = column(&pool, "Alert", "currentAlertStateId", &alert_id).await?;
     assert_eq!(
         alert_state.as_deref(),

@@ -23,9 +23,9 @@ use crate::consumers::marketing_event::{MarketingEventConsumer, MARKETING_EVENT_
 use crate::consumers::probe_ingest_queues::register_probe_ingest_queue_consumers;
 use crate::consumers::probe_offline::{ProbeOfflineReportConsumer, PROBE_OFFLINE_REPORT_QUEUE};
 use crate::consumers::record_created_follow_up::{
-    FollowUpHandlerKind, RecordCreatedFollowUpConsumer, EPISODE_MEMBERS_ADDED_POST_JOB,
-    RECORD_CHANGED_PAGING_JOB, RECORD_CREATED_FOLLOW_UP_JOB, RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
-    RECORD_STATE_CHANGE_STEPS_JOB,
+    FollowUpHandlerKind, RecordCreatedFollowUpConsumer, DECLARED_ALERTS_FOLLOW_UP_JOB,
+    EPISODE_MEMBERS_ADDED_POST_JOB, RECORD_CHANGED_PAGING_JOB, RECORD_CREATED_FOLLOW_UP_JOB,
+    RECORD_STATE_CHANGE_FOLLOW_UP_JOB, RECORD_STATE_CHANGE_STEPS_JOB,
 };
 use crate::consumers::telemetry::{
     TelemetryConsumer, PROCESS_TELEMETRY_JOB_NAME, TELEMETRY_HANDLER_NAME,
@@ -88,7 +88,7 @@ pub fn register_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
     );
     runtime.also_work(QueueName::AuditLogWrite);
 
-    // 3. RecordCreatedFollowUp (4 job types on one queue)
+    // 3. RecordCreatedFollowUp (several job types on one queue)
     let follow_up_timeout = Some(RECORD_FOLLOW_UP_TIMEOUT_MS);
     // And, beside those, the workflows that wait for a change of a record.
     dict.register_handler(
@@ -134,6 +134,14 @@ pub fn register_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
         Arc::new(RecordCreatedFollowUpConsumer::new(
             deps.clone(),
             FollowUpHandlerKind::RecordChanged,
+        )),
+    );
+    dict.register_handler(
+        DECLARED_ALERTS_FOLLOW_UP_JOB,
+        follow_up_timeout,
+        Arc::new(RecordCreatedFollowUpConsumer::new(
+            deps.clone(),
+            FollowUpHandlerKind::DeclaredAlerts,
         )),
     );
     runtime.also_work(QueueName::RecordCreatedFollowUp);

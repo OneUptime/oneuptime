@@ -23,6 +23,7 @@ mod timelines;
 
 use data_alert::write_down_data_alert;
 use declared_from_alerts::apply_carried_incident_alerts;
+pub(crate) use declared_from_alerts::DeclaredAlerts;
 use episodes::*;
 use helpers::*;
 pub(super) use helpers::{add_owners, status_page_ids, written_by_api_key};
