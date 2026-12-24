@@ -24,7 +24,7 @@ pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>
 
 /// A server whose license covers every Enterprise feature.
 #[derive(Debug)]
-struct EveryFeature;
+pub(crate) struct EveryFeature;
 
 impl EnterpriseFeatures for EveryFeature {
     fn is_feature_active(&self, _feature: &str) -> bool {
