@@ -3,7 +3,7 @@
 //! RFC 8291 + RFC 8188 `aes128gcm` encryption/decryption, and DNS-pinned
 //! Outgoing Signed Webhooks.
 
-use crate::voice_sms::provider_tries::{tried, NoAnswer, Tries};
+use crate::tries::{tried, NoAnswer, Tries, WayOut};
 use ou_runtime::job_places::WaitsOutside;
 
 pub(super) use crate::rules::is_js_truthy;
@@ -279,7 +279,7 @@ impl TelegramClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
             base_url: base_url.into(),
-            tries: Tries::OF_A_MESSAGE,
+            tries: WayOut::Message.tries(),
             client: non_redirecting_client(Duration::from_secs(20)),
         }
     }
@@ -809,7 +809,7 @@ impl WhatsAppClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
             base_url: base_url.into(),
-            tries: Tries::OF_A_MESSAGE,
+            tries: WayOut::Message.tries(),
             client: non_redirecting_client(Duration::from_secs(20)),
         }
     }

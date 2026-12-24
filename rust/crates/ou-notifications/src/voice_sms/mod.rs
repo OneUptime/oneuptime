@@ -3,7 +3,8 @@
 //! (`version: 1`, `3` attempts `[1s, 4s]`), Alternative Telephony Provider
 //! Dispatcher (all 10 alternative providers), and PhoneNumber lifecycle service.
 
-use crate::voice_sms::provider_tries::{tried, NoAnswer};
+use crate::messaging_push::OWN_SERVICE_RETRY_DELAYS;
+use crate::tries::{tried, NoAnswer};
 use crate::webhook_target::RefusedTarget;
 use aws_lc_rs::hmac;
 use base64::Engine as _;
@@ -59,8 +60,7 @@ const CALL_AND_SMS_GATEWAY_NAME: &str = "the SMS and call gateway";
 const CALL_AND_SMS_GATEWAY_TEST_MESSAGE: &str =
     "This is a test of your SMS and call gateway from OneUptime. Answer 2xx and send nothing.";
 /// Waits before the gateway's second and third attempt (Node `SIGNED_WEBHOOK_RETRY_DELAYS_MS`).
-const CALL_AND_SMS_GATEWAY_RETRY_DELAYS: [Duration; 2] =
-    [Duration::from_secs(1), Duration::from_secs(4)];
+const CALL_AND_SMS_GATEWAY_RETRY_DELAYS: [Duration; 2] = OWN_SERVICE_RETRY_DELAYS;
 
 /// Errors returned by voice, SMS, telephony gateway, and phone number operations. As text, each
 /// is what the people of a project read of it: in a test's answer, the message's log and the
@@ -175,7 +175,6 @@ mod provider_address;
 mod provider_check;
 mod provider_config;
 mod provider_settings;
-pub(crate) mod provider_tries;
 mod provider_words;
 mod providers;
 mod sender;
@@ -206,7 +205,6 @@ pub use provider_config::{
 };
 pub use provider_settings::ProviderSettings;
 pub(crate) use provider_settings::{parse_secrets_object, read_json_str};
-pub use provider_tries::Tries;
 pub(crate) use provider_words::{scrubbed_provider_text, unanswered};
 pub(crate) use providers::azure::{hang_up as hang_up_azure_call, PlacedCall as PlacedAzureCall};
 pub(crate) use providers::plivo::answer_of_log as plivo_answer_of_log;

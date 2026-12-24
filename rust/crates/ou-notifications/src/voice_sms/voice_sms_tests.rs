@@ -7,6 +7,7 @@ use super::twilio_client::twilio_http_client;
 ))]
 use super::twilio_client::NODE_ERRNO_WORDS;
 use super::*;
+use crate::tries::Tries;
 use ou_http_kit::testing::{run_again, TestCa, TestError};
 use parking_lot::Mutex;
 #[cfg(unix)]

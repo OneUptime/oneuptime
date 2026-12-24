@@ -195,7 +195,7 @@ impl ChannelMembers {
         body: Option<&Value>,
     ) -> Result<Value, ServerError> {
         self.posts
-            .call_server(
+            .call_server_once(
                 WorkspaceType::Mattermost,
                 method,
                 &connection.server_url,

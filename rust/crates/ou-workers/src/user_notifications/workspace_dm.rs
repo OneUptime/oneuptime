@@ -13,6 +13,7 @@ use ou_notifications::slack::{
     build_slack_blocks, slack_failure_reason, BuiltSlackBlocks, SlackBlockInput, SlackError,
 };
 use ou_notifications::teams::TeamsError;
+use ou_notifications::tries::{NotDone, WayOut};
 use ou_notifications::webhook_target::RefusedTarget;
 use ou_notifications::workspace_bot_posts::{cannot_post_as_bot_reason, CheckedMattermostServer};
 use ou_notifications::workspace_connection::ProjectAuth;
@@ -554,13 +555,18 @@ impl ChannelDispatcher {
     /// The addresses of the server at `url`, which the outbound policy lets OneUptime call: every
     /// request of a message goes to these, wherever the server's name leads meanwhile.
     pub(super) async fn checked_addresses(&self, url: &str) -> Result<Vec<IpAddr>, RefusedTarget> {
-        let checked = allowed_webhook_target(
-            &self.webhook_ssrf_policy,
-            self.host_resolver.as_ref(),
-            MATTERMOST_SERVER_ADDRESS,
-            url,
-        );
-        checked.outside().await.map(|(_, addresses)| addresses)
+        let look_up = || async {
+            let checked = allowed_webhook_target(
+                &self.webhook_ssrf_policy,
+                self.host_resolver.as_ref(),
+                MATTERMOST_SERVER_ADDRESS,
+                url,
+            );
+            let (_, addresses) = checked.outside().await.map_err(NotDone::from)?;
+            Ok(addresses)
+        };
+        let looked_up = WayOut::OwnChatRequest.tries().run(look_up).await;
+        looked_up.map_err(|not_done| not_done.error)
     }
 
     async fn dispatch_mattermost_dm(

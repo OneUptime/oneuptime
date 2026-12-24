@@ -1,8 +1,8 @@
 //! Twilio webhook signature verification, HTTP client with CA bundle & retries, and phone number lifecycle.
 
 use super::*;
+use crate::tries::{tried, NoAnswer, Tries, WayOut};
 use crate::twilio_errors::describe_twilio_code;
-use crate::voice_sms::provider_tries::{tried, NoAnswer};
 use aws_lc_rs::hmac;
 use base64::engine::general_purpose::STANDARD;
 use http::StatusCode;
@@ -127,7 +127,7 @@ impl Default for TwilioRetryPolicy {
         Self {
             max_retries_on_too_many_requests: 5,
             max_retry_delay: Duration::from_secs(3),
-            tries: Tries::OF_A_MESSAGE,
+            tries: WayOut::Message.tries(),
         }
     }
 }

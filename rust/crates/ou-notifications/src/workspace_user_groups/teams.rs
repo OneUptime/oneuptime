@@ -40,6 +40,7 @@ use super::{
     MICROSOFT_TEAMS_TAG_MAX_MEMBERS_ON_CREATE, MICROSOFT_TEAMS_TAG_NAME_MAX_LENGTH,
 };
 use crate::teams::MicrosoftTeamsClient;
+use crate::tries::WayOut;
 
 /// JavaScript's `encodeURIComponent`: what it leaves as it is.
 const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -576,18 +577,21 @@ impl MicrosoftTeamsTags {
             encode(tenant_id)
         );
         let scope = format!("{}/.default", self.teams.cloud.hosts().graph_origin);
+        let form = [
+            ("client_id", client_id),
+            ("client_secret", client_secret),
+            ("grant_type", "client_credentials"),
+            ("scope", scope.as_str()),
+        ];
         let response = self
-            .http
-            .post(&url)
-            .header(reqwest::header::ACCEPT, "application/json")
-            .form(&[
-                ("client_id", client_id),
-                ("client_secret", client_secret),
-                ("grant_type", "client_credentials"),
-                ("scope", scope.as_str()),
-            ])
-            .send()
-            .outside()
+            .teams
+            .tries(WayOut::ChatRequest)
+            .response(|| {
+                self.http
+                    .post(&url)
+                    .header(reqwest::header::ACCEPT, "application/json")
+                    .form(&form)
+            })
             .await
             .map_err(|err| tracing::error!(error = %err, "Could not refresh the Microsoft Teams access token."))
             .ok()?;
@@ -692,11 +696,9 @@ impl MicrosoftTeamsTags {
                 url.push_str(&format!("&continuationToken={}", encode(token)));
             }
             let response = self
-                .http
-                .get(&url)
-                .bearer_auth(&bot_token)
-                .send()
-                .outside()
+                .teams
+                .tries(WayOut::ChatRequest)
+                .response(|| self.http.get(&url).bearer_auth(&bot_token))
                 .await
                 .map_err(|_| no_answer)?;
             let status = response.status();

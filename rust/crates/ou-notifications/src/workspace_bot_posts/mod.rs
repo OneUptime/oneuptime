@@ -76,6 +76,7 @@ pub(super) use crate::slack::{
 pub(super) use crate::teams::{
     validate_graph_next_link, MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError,
 };
+use crate::tries::Failure;
 pub(super) use crate::workspace_broken_state::{
     destination_of, record_posts, BrokenNotice, PayloadRule, PostOutcome, Refused,
 };
@@ -993,6 +994,12 @@ impl ServerError {
             code: String::new(),
             message,
         }
+    }
+
+    /// Whether the same call may be answered another time.
+    fn passes(&self) -> bool {
+        self.status
+            .is_none_or(|status| Failure::of_status(status).is_some())
     }
 
     /// Whether the server has no such post or event (`isMessageGoneError`).
