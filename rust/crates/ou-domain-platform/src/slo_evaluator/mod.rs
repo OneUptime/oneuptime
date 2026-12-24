@@ -65,7 +65,7 @@ use crate::state::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use futures::future::join_all;
+use futures::stream::{self, StreamExt};
 use ou_config::EnvSource;
 use ou_markdown::MarkdownText;
 use ou_model_hooks::DashboardUrl;
@@ -75,6 +75,7 @@ use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
+use std::time::Instant;
 use uuid::Uuid;
 
 /// How far ahead an evaluation schedules the next, in minutes (`SLO_EVALUATION_CADENCE_MINUTES`).
@@ -175,9 +176,7 @@ pub fn slo_evaluation_concurrency_from_env(env: &EnvSource) -> usize {
         .max(1)
 }
 
-/// Evaluates all enabled, non-archived, due SLOs (`nextEvaluationAt IS NULL OR nextEvaluationAt <= now`)
-/// of active projects (`getDueSlos`: `ProjectService.getActiveProjectStatusQuery`), processing
-/// due SLOs in parallel chunks sized by `SLO_EVALUATION_CONCURRENCY` (default `10`, `#14693`).
+/// Evaluates every SLO that is due at `now`: see [`evaluate_due_slos_until`].
 pub async fn evaluate_due_slos(
     deps: &ExecutorDeps,
     now: DateTime<Utc>,
@@ -185,24 +184,57 @@ pub async fn evaluate_due_slos(
     evaluate_due_slos_until(deps, now, &ou_workers::execution::JobDeadline::none()).await
 }
 
-/// Same as [`evaluate_due_slos`], stopping cleanly between concurrency chunks once `deadline`
-/// has passed.
+/// Evaluates every SLO that is due at `now`, the longest overdue first,
+/// `SLO_EVALUATION_CONCURRENCY` (default `10`, `#14693`) at a time. The next one starts as soon
+/// as one is ready, so a slow one holds up no other, and none starts once `deadline` has passed:
+/// those not reached are still due, so they lead the next run.
 pub async fn evaluate_due_slos_until(
     deps: &ExecutorDeps,
     now: DateTime<Utc>,
     deadline: &ou_workers::execution::JobDeadline,
 ) -> Result<SloEvaluationSummary, String> {
-    if deadline.has_passed() {
-        return Ok(SloEvaluationSummary::default());
-    }
+    let started = Instant::now();
     let mut summary = SloEvaluationSummary::default();
-    let concurrency = slo_evaluation_concurrency_from_env(&deps.env);
+    let due = due_slos(&deps.pool, now).await?;
+    let mut evaluations = stream::iter(due.into_iter().take_while(|_| !deadline.has_passed()))
+        .map(|(project_id, slo_id)| async move {
+            // A run lasts minutes: each SLO is measured up to its own turn.
+            let now = now + started.elapsed();
+            let outcome = evaluate_single_slo(deps, project_id, slo_id, now).await;
+            (project_id, slo_id, outcome)
+        })
+        .buffer_unordered(slo_evaluation_concurrency_from_env(&deps.env));
+    while let Some((project_id, slo_id, outcome)) = evaluations.next().await {
+        match outcome {
+            Ok(one) => {
+                summary.evaluated += 1;
+                summary.burn_rate_actions += one.burn_rate_actions;
+                summary.policy_tier_actions += one.policy_tier_actions;
+                summary.misconfigured += one.misconfigured;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    slo_id = %slo_id,
+                    project_id = %project_id,
+                    error = %err,
+                    "SLO evaluation failed for single SLO"
+                );
+            }
+        }
+    }
+    Ok(summary)
+}
+
+/// The project and id of each enabled, unarchived SLO of an active project
+/// (`ProjectService.getActiveProjectStatusQuery`) that is due at `now`, the longest overdue
+/// first (`getDueSlos`).
+async fn due_slos(pool: &PgPool, now: DateTime<Utc>) -> Result<Vec<(Uuid, Uuid)>, String> {
     let active_statuses: Vec<String> = ACTIVE_SUBSCRIPTION_STATUSES
         .iter()
         .map(|status| (*status).to_string())
         .collect();
-    let rows = sqlx::query(
-        r#"SELECT s."_id", s."projectId"
+    sqlx::query_as(
+        r#"SELECT s."projectId", s."_id"
            FROM "ServiceLevelObjective" s
            JOIN "Project" p ON p."_id" = s."projectId" AND p."deletedAt" IS NULL
            WHERE s."deletedAt" IS NULL
@@ -214,59 +246,13 @@ pub async fn evaluate_due_slos_until(
                   OR p."paymentProviderSubscriptionStatus" = ANY($2::text[]))
              AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL
                   OR p."paymentProviderMeteredSubscriptionStatus" = ANY($2::text[]))
-           ORDER BY s."nextEvaluationAt" ASC NULLS FIRST, s."_id" ASC
-           LIMIT 200"#,
+           ORDER BY s."nextEvaluationAt" ASC NULLS FIRST, s."_id" ASC"#,
     )
     .bind(now)
     .bind(&active_statuses)
-    .fetch_all(&deps.pool)
+    .fetch_all(pool)
     .await
-    .map_err(|err| format!("Failed to query due SLOs: {err}"))?;
-
-    let mut targets = Vec::with_capacity(rows.len());
-    for row in rows {
-        let slo_id: Uuid = row
-            .try_get("_id")
-            .map_err(|err| format!("SLO _id decode: {err}"))?;
-        let project_id: Uuid = row
-            .try_get("projectId")
-            .map_err(|err| format!("SLO projectId decode: {err}"))?;
-        targets.push((project_id, slo_id));
-    }
-
-    for chunk in targets.chunks(concurrency) {
-        if deadline.has_passed() {
-            break;
-        }
-        let results = join_all(chunk.iter().map(|&(project_id, slo_id)| async move {
-            (
-                project_id,
-                slo_id,
-                evaluate_single_slo(deps, project_id, slo_id, now).await,
-            )
-        }))
-        .await;
-        for (project_id, slo_id, outcome) in results {
-            match outcome {
-                Ok(one) => {
-                    summary.evaluated += 1;
-                    summary.burn_rate_actions += one.burn_rate_actions;
-                    summary.policy_tier_actions += one.policy_tier_actions;
-                    summary.misconfigured += one.misconfigured;
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        slo_id = %slo_id,
-                        project_id = %project_id,
-                        error = %err,
-                        "SLO evaluation failed for single SLO"
-                    );
-                }
-            }
-        }
-    }
-
-    Ok(summary)
+    .map_err(|err| format!("Failed to query due SLOs: {err}"))
 }
 
 struct LoadedSloRow {
