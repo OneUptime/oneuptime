@@ -1567,7 +1567,8 @@ async fn live_pg_ch_evaluator_incoming_jobs_email_sweep_traps_syslog_and_probe_s
     let gate = SecretGate::new(pool.clone(), secrets.clone(), None);
     let keys_store = MonitorKeys::new(pool.clone(), secrets.clone());
     let received_store = IncomingRequestReceivedAtStore::in_memory();
-    let pending_store = IncomingRequestPendingStore::in_memory(PendingRequestLimits::default());
+    let pending_store =
+        IncomingRequestPendingStore::postgres(pool.clone(), PendingRequestLimits::default());
     let failing_queue: Arc<dyn MonitorIngestQueueSink> = Arc::new(FailingQueueSink {
         calls: AtomicUsize::new(0),
     });

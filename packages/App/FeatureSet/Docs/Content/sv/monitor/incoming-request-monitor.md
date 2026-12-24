@@ -562,7 +562,7 @@ Förfrågan säger `Content-Type: application/json`, men kroppen är inte ett JS
 
 ## Anteckningar om egen drift
 
-En monitor som grupperar efter ett fält i innehållet håller varje förfrågan i Valkey tills det är dess tur. På en installation med egen drift begränsar tre inställningar det. Med Docker Compose anger du dem i `config.env`; med Helm under `incomingRequests` i chartets värden, som ger app- och worker-poddarna samma:
+En monitor som grupperar efter ett fält i innehållet håller varje förfrågan i Valkey tills det är dess tur, eller i PostgreSQL på en server utan Valkey. På en installation med egen drift begränsar tre inställningar det. Med Docker Compose anger du dem i `config.env`; med Helm under `incomingRequests` i chartets värden, som ger app- och worker-poddarna samma:
 
 | Inställning | Helm-värde | Standard | Intervall | Vad den begränsar |
 | --- | --- | --- | --- | --- |

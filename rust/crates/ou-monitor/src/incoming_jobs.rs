@@ -746,6 +746,35 @@ impl IngestJob for IncomingRequestPendingJob {
     }
 }
 
+/// Queues a job for the monitors whose requests wait in PostgreSQL with none to work through them
+/// (#17510): as the server starts, and every minute.
+pub async fn queue_jobs_of_left_waiting(
+    store: &IncomingRequestPendingStore,
+    pool: &PgPool,
+    queue: &dyn MonitorIngestQueueSink,
+) -> Result<(), String> {
+    queue_pending_jobs(&store.left_waiting(pool).await?, queue).await
+}
+
+async fn queue_pending_jobs(
+    monitors: &[String],
+    queue: &dyn MonitorIngestQueueSink,
+) -> Result<(), String> {
+    if monitors.is_empty() {
+        return Ok(());
+    }
+    let jobs: Vec<EnqueueJob> = monitors
+        .iter()
+        .map(|hash| incoming_request_pending_job(hash, Duration::ZERO))
+        .collect();
+    queue.enqueue_many(&jobs).await?;
+    tracing::info!(
+        monitors = monitors.len(),
+        "Incoming requests waited with no job to evaluate them. They are evaluated now."
+    );
+    Ok(())
+}
+
 // ============================================================================
 // 3. MonitorSweepEvaluationJob (`processMonitorSweepEvaluationFromQueue`)
 // ============================================================================
@@ -980,6 +1009,8 @@ pub struct CheckHeartbeat {
     known_keys: Option<(KnownKeys, KeySecrets)>,
     /// Edge arrival timestamp store (`IncomingRequestReceivedAtStore`).
     received_at_store: Option<IncomingRequestReceivedAtStore>,
+    /// Where requests wait for their turn, so that none is left there without a job.
+    pending_store: Option<IncomingRequestPendingStore>,
     /// Optional `MonitorIngest` queue sink for horizontal sweep fan-out.
     sweep_queue: Option<Arc<dyn MonitorIngestQueueSink>>,
     /// When `true` (`MONITOR_SWEEP_INLINE_ONLY=true`), evaluate inline instead of dispatching to queue.
@@ -1059,6 +1090,7 @@ impl CheckHeartbeat {
             lock_renewer,
             known_keys: None,
             received_at_store: None,
+            pending_store: None,
             sweep_queue: None,
             inline_only: false,
             inline_concurrency: MONITOR_SWEEP_CONCURRENCY,
@@ -1076,6 +1108,13 @@ impl CheckHeartbeat {
     /// pipelined `track_batch` and honors `get_keeping_since` restart grace.
     pub fn with_received_at_store(mut self, store: IncomingRequestReceivedAtStore) -> Self {
         self.received_at_store = Some(store);
+        self
+    }
+
+    /// Has the sweep queue a job for the monitors whose requests wait in `store` without one
+    /// ([`queue_jobs_of_left_waiting`]), on the queue of [`Self::with_sweep_queue`].
+    pub fn with_pending_store(mut self, store: IncomingRequestPendingStore) -> Self {
+        self.pending_store = Some(store);
         self
     }
 
@@ -1129,6 +1168,7 @@ impl CheckHeartbeat {
             guard: &guard,
             has_renewer: self.lock_renewer.is_some(),
         };
+        self.queue_jobs_of_left_waiting(None).await;
         let swept = self.sweep_pages(ctx, &clock).await;
         guard.release().await;
         swept.map(|(judged, dispatched_to_queue)| SweepOutcome {
@@ -1136,6 +1176,33 @@ impl CheckHeartbeat {
             judged,
             dispatched_to_queue,
         })
+    }
+
+    /// Has the requests that wait without a job evaluated: those in PostgreSQL, or those the
+    /// monitors of a `page` have in Valkey.
+    async fn queue_jobs_of_left_waiting(&self, page: Option<&[SweptMonitor]>) {
+        let (Some(store), Some(queue)) = (&self.pending_store, &self.sweep_queue) else {
+            return;
+        };
+        let queued = match page {
+            None => queue_jobs_of_left_waiting(store, &self.pool, queue.as_ref()).await,
+            Some(page) => {
+                let keys = page.iter().filter_map(|monitor| self.reveal_key(monitor));
+                let hashes: Vec<String> = keys
+                    .map(|key| IncomingRequestPendingStore::get_secret_key_hash(&key))
+                    .collect();
+                match store.left_waiting_in_valkey(&hashes, &self.pool).await {
+                    Ok(monitors) => queue_pending_jobs(&monitors, queue.as_ref()).await,
+                    Err(error) => Err(error),
+                }
+            }
+        };
+        if let Err(error) = queued {
+            tracing::error!(
+                %error,
+                "Could not look for incoming requests that wait without a job. The next sweep looks again."
+            );
+        }
     }
 
     async fn sweep_pages(
@@ -1184,6 +1251,7 @@ impl CheckHeartbeat {
             };
             cursor = Some(last.monitor_id);
             self.remember_keys(&page, clock).await;
+            self.queue_jobs_of_left_waiting(Some(&page)).await;
             let (page_judged, page_dispatched) = self.check_page(ctx, &page, clock).await;
             judged += page_judged;
             dispatched += page_dispatched;

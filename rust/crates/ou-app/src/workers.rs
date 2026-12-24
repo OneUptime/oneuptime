@@ -361,6 +361,7 @@ async fn build_monitor_stack(inputs: MonitorStackInputs<'_>) -> MonitorStack {
     let check_heartbeat = CheckHeartbeat::new(pool.clone(), evaluator.clone(), cache, lock)
         .with_known_keys(known_keys, key_secrets)
         .with_received_at_store(ir_stores.received_at)
+        .with_pending_store(ir_stores.pending)
         .with_sweep_queue(monitor_ingest_sink)
         .with_inline_only(sweep_inline_only);
 

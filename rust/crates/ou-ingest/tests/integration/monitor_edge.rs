@@ -15,18 +15,23 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fred::interfaces::KeysInterface;
 use fred::types::Builder;
 use http_body_util::BodyExt;
-use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::testing::each_server_cache;
+use ou_cache::{
+    CacheBackend, DistributedLock, LocalCacheBackend, LockLease, ServerCache, ValkeyCacheBackend,
+};
 use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_db_pg::testing::fresh_pool;
 use ou_ingest::auth::MemoryJobEnqueuer;
 use ou_ingest::monitor_ingest::{
     self, refusal_message, IncomingMonitorAtEdge, IncomingRequestMonitorPolicy, LookupError,
-    MonitorIngestState, MonitorKeyLookup, ServerMonitorRecord, WrongIncomingRequestSecretLimit,
+    MonitorIngestState, MonitorKeyLookup, PgMonitorKeys, ServerMonitorRecord,
+    WrongIncomingRequestSecretLimit, INCOMING_REQUEST_NOT_QUEUED_MESSAGE,
     INCOMING_REQUEST_SECRET_MISSING_MESSAGE, INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE,
     INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE, INCOMING_REQUEST_SIGNATURE_REPLAYED_MESSAGE,
     MONITOR_NOT_FOUND_MESSAGE, WRONG_INCOMING_REQUEST_SECRETS_MESSAGE,
 };
 use ou_ingest::wire::UNEXPLAINED_SERVER_ERROR_MESSAGE;
+use ou_monitor::edge::{EdgeKeys, SignatureMemory};
 use ou_monitor::incoming_request_stores::{
     IncomingRequestPendingStore, IncomingRequestReceivedAtStore, PendingRequestLimits,
 };
@@ -208,14 +213,19 @@ impl MonitorKeyLookup for ScenarioKeys {
         ])
     }
 
-    async fn remember_accepted(&self, signature: &MatchedSignature) -> bool {
+    async fn remember_accepted(&self, signature: &MatchedSignature) -> SignatureMemory {
         self.calls.lock().remembered = Some(json!({
             "scheme": signature.scheme.as_str(),
             "digest": signature.digest,
             "hasTimestamp": signature.has_timestamp,
         }));
-        self.case["replayed"] != true
+        if self.case["replayed"] == true {
+            return SignatureMemory::SeenBefore;
+        }
+        SignatureMemory::NotKept
     }
+
+    async fn forget_accepted(&self, _remembered: &LockLease) {}
 
     async fn record_refusal(&self, monitor: &IncomingMonitorAtEdge, decision: &SecretDecision) {
         self.calls.lock().recorded.push(json!({
@@ -1397,5 +1407,168 @@ async fn a_request_that_comes_while_valkey_is_away_is_queued_on_its_own() -> Tes
     let own_job = json!(jobs::INCOMING_REQUEST_INGEST);
     let (first, second) = (json!(r#"{"seq":1}"#), json!(r#"{"seq":2}"#));
     assert_eq!(queued, [(&own_job, &first), (&own_job, &second)]);
+    Ok(())
+}
+
+/// A project that requires a secret, and what its senders sign with.
+struct SignedProject {
+    pool: PgPool,
+    secret: String,
+    secrets: KeySecrets,
+    project: Uuid,
+}
+
+const SIGNED_WITH: &str = concat!("project", "-secret-", "right");
+
+/// The four kinds of signature OneUptime checks, and the header of each.
+const SIGNATURES: [(SignatureScheme, &str); 4] = [
+    (SignatureScheme::OneUptime, "x-oneuptime-signature"),
+    (SignatureScheme::GitHub, "x-hub-signature-256"),
+    (SignatureScheme::Slack, "x-slack-signature"),
+    (SignatureScheme::Stripe, "stripe-signature"),
+];
+
+impl SignedProject {
+    async fn new(pool: PgPool) -> Result<Self, sqlx::Error> {
+        let (secret, secrets) = key_secrets();
+        let project = seed_project(&pool, true).await?;
+        seed_secret(&pool, &secret, project, SIGNED_WITH).await?;
+        Ok(Self {
+            pool,
+            secret,
+            secrets,
+            project,
+        })
+    }
+
+    /// The key of a new monitor of it.
+    async fn monitor(&self) -> Result<String, sqlx::Error> {
+        let (_, key) = seed_monitor(
+            &self.pool,
+            &self.secret,
+            self.project,
+            "Incoming Request",
+            "incomingRequestSecretKey",
+        )
+        .await?;
+        Ok(key)
+    }
+
+    /// The endpoint of a server with the cache `server` that reads its monitors in `database`.
+    fn endpoint(
+        &self,
+        database: PgPool,
+        server: &Arc<dyn ServerCache>,
+        jobs: &Arc<MemoryJobEnqueuer>,
+    ) -> MonitorIngestState {
+        let edge = EdgeKeys::new(
+            database,
+            self.secrets.clone(),
+            Some(Arc::clone(server) as Arc<dyn CacheBackend>),
+            Some(Arc::clone(server) as Arc<dyn DistributedLock>),
+        );
+        let keys = Arc::new(PgMonitorKeys::new(edge));
+        let mut state = MonitorIngestState::with_lookup(keys, jobs.clone());
+        state.clock = node_now;
+        state
+    }
+}
+
+/// A script signs its alert once and sends it again when it is told to. The alert is taken then,
+/// and once, also when two of them come in the same moment, or through a probe (#17511).
+#[tokio::test]
+async fn a_signed_request_that_was_not_taken_is_taken_when_it_is_sent_again() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let signed = SignedProject::new(pool.clone()).await?;
+    let now = NOW.to_string();
+    for server in each_server_cache().await? {
+        let key = signed.monitor().await?;
+        let jobs = Arc::new(MemoryJobEnqueuer::new());
+        let app = monitor_ingest::router(signed.endpoint(pool.clone(), &server, &jobs));
+        for (scheme, header) in SIGNATURES {
+            for probe in ["", "0a1b2c3d-0000-4000-8000-000000000001"] {
+                let case = format!("{scheme:?} {probe} {server:?}");
+                let body = json!({ "alert": Uuid::new_v4() }).to_string();
+                let signature = sign(scheme, SIGNED_WITH, body.as_bytes(), Some(NOW));
+                let headers = [
+                    (header, signature.as_str()),
+                    ("x-slack-request-timestamp", now.as_str()),
+                    ("oneuptime-probe-id", probe),
+                ];
+                let sent =
+                    || async { send(&app, post(&key, "198.51.100.50", &headers, &body)?).await };
+
+                jobs.clear();
+                jobs.set_fail_enqueue(true);
+                for _ in 0..2 {
+                    let (status, _, answer) = sent().await?;
+                    let not_queued = json!({ "error": INCOMING_REQUEST_NOT_QUEUED_MESSAGE });
+                    assert_eq!(
+                        (status, answer),
+                        (StatusCode::SERVICE_UNAVAILABLE, not_queued)
+                    );
+                }
+                jobs.set_fail_enqueue(false);
+                let (one, other) = tokio::join!(sent(), sent());
+                let (one, other) = (one?, other?);
+                let refused = if one.0 == StatusCode::OK { other } else { one };
+                let replayed = json!({ "error": INCOMING_REQUEST_SIGNATURE_REPLAYED_MESSAGE });
+                assert_eq!(
+                    (refused.0, refused.2),
+                    (StatusCode::UNAUTHORIZED, replayed),
+                    "{case}"
+                );
+                assert_eq!(sent().await?.0, StatusCode::UNAUTHORIZED, "{case}");
+                assert_eq!(jobs.snapshot().len(), 1, "{case}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// No job can be queued as an alert comes, and the alert is kept: it is taken, as Node took it.
+/// The sweep of the heartbeats queues its job (#17511).
+#[tokio::test]
+async fn a_request_that_is_kept_is_taken_while_no_job_can_be_queued() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let signed = SignedProject::new(pool.clone()).await?;
+    let limits = PendingRequestLimits::default();
+    for server in each_server_cache().await? {
+        let waiting = match server.as_valkey() {
+            Some(valkey) => IncomingRequestPendingStore::valkey(valkey.client().clone(), limits),
+            None => IncomingRequestPendingStore::postgres(pool.clone(), limits),
+        };
+        let key = signed.monitor().await?;
+        let hash = IncomingRequestPendingStore::get_secret_key_hash(&key);
+        let jobs = Arc::new(MemoryJobEnqueuer::new());
+        jobs.set_fail_enqueue(true);
+        let state = signed.endpoint(pool.clone(), &server, &jobs);
+        let app = monitor_ingest::router(state.with_pending_store(waiting.clone(), true, limits));
+        // An alert of this run's own: a Valkey that outlives the run knows the signatures of others.
+        let body = json!({ "alert": Uuid::new_v4() }).to_string();
+        let body = body.as_str();
+        let signature = sign(SignatureScheme::GitHub, SIGNED_WITH, body.as_bytes(), None);
+        let headers = [("x-hub-signature-256", signature.as_str())];
+        for status in [StatusCode::OK, StatusCode::UNAUTHORIZED] {
+            let answer = send(&app, post(&key, "198.51.100.51", &headers, body)?).await?;
+            assert_eq!(answer.0, status, "{server:?}");
+        }
+        let kept = waiting.peek_newest(&hash).await?.ok_or("the alert waits")?;
+        assert_eq!(kept.waiting, 1);
+
+        // Nobody could check the signature of this one, so its job would refuse it.
+        let away = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+        let state = signed.endpoint(away, &server, &jobs);
+        let app = monitor_ingest::router(state.with_pending_store(waiting.clone(), true, limits));
+        let other_key = signed.monitor().await?;
+        let answer = send(&app, post(&other_key, "198.51.100.51", &headers, body)?).await?;
+        assert_eq!(answer.0, StatusCode::SERVICE_UNAVAILABLE, "{server:?}");
+        let other_hash = IncomingRequestPendingStore::get_secret_key_hash(&other_key);
+        assert!(!waiting.has_pending(&other_hash).await?, "{server:?}");
+
+        waiting.remove(&hash, &kept.request_id).await?;
+    }
     Ok(())
 }
