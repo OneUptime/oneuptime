@@ -21,6 +21,7 @@ use crate::owner_dispatch::{
     InMemoryOwnerProbeRunner, OwnerDispatchError, OwnerJobEnqueuer, OwnerNotificationDispatcher,
     OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME,
 };
+use crate::queue_clock::QueueClock;
 use crate::queues::{read_worker_queues, QueueName, QueuePolicy, WorkerQueuesSetting, ALL_QUEUES};
 use async_trait::async_trait;
 use axum::extract::State;
@@ -389,6 +390,7 @@ pub struct WorkerRuntime {
     pub(crate) config: WorkerConfig,
     pub(crate) dictionary: Arc<JobDictionary>,
     pub(crate) queue_backend: Arc<dyn WorkerQueueBackend>,
+    pub(crate) queue_clock: QueueClock,
     pub(crate) lease_store: Arc<dyn CronLeaseStore>,
     pub(crate) cache: Arc<dyn CacheBackend>,
     pub(crate) process_registry: Arc<dyn ProcessRegistry>,
@@ -430,6 +432,7 @@ impl WorkerRuntime {
             config,
             dictionary: Arc::new(JobDictionary::new()),
             queue_backend,
+            queue_clock: QueueClock::default(),
             lease_store,
             cache,
             process_registry,
@@ -443,6 +446,13 @@ impl WorkerRuntime {
             named_queues: Mutex::new(Vec::new()),
             shutdown_begun: tokio::sync::watch::Sender::new(false),
         }
+    }
+
+    /// This runtime on a server whose own clock is `clock`, which may be wrong.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>) -> Self {
+        self.queue_clock = QueueClock::beside(clock);
+        self
     }
 
     /// Whether the server has begun to shut down: `true` from when the

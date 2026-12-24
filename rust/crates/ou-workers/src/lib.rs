@@ -31,6 +31,7 @@ pub mod not_ported;
 pub mod owner_dispatch;
 pub mod owner_words;
 mod pg_queue;
+mod queue_clock;
 /// Whether a probe is behind, read by OneUptime Health too: kept in ou-admin,
 /// which the checks are in, and named here as the jobs have always named it.
 pub use ou_admin::probe_behind;
