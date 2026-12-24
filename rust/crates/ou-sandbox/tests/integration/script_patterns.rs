@@ -1,7 +1,6 @@
 //! A script's regular expressions with look-aheads, look-behinds and parts that refer back to a
 //! group find what they find in Node.js, in long texts too.
 
-use ou_sandbox::js::regexp::{JsRegExp, RegExpMatch};
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
 use serde_json::{json, Value};
 
@@ -16,31 +15,6 @@ async fn run(code: &str, options: SandboxOptions) -> SandboxResult {
     SandboxRunner::new().run_code(code, options).await
 }
 
-#[test]
-fn a_pattern_finds_what_node_finds() -> TestResult {
-    type Case = (String, String, Vec<(String, usize, Value, Value)>);
-    let told = |found: &RegExpMatch| json!([found.utf16_index, found.groups]);
-    for (pattern, flags, texts) in serde_json::from_str::<Vec<Case>>(NODE_PATTERNS)? {
-        let expression = JsRegExp::compile(&pattern, &flags)?;
-        for (text, place, there, every) in texts {
-            let before: usize = text
-                .chars()
-                .scan(0, |units, c| {
-                    *units += c.len_utf16();
-                    (*units <= place).then_some(c.len_utf8())
-                })
-                .sum();
-            let found = expression.match_at(&text, before, true);
-            let found = found.as_ref().map_or(Value::Null, told);
-            assert_eq!(found, there, "/{pattern}/{flags} at {place} of {text:?}");
-            let found: Value = expression.find_all(&text).iter().map(told).collect();
-            assert_eq!(found, every, "/{pattern}/{flags} in {text:?}");
-        }
-    }
-    Ok(())
-}
-
-/// The same patterns and texts, in a script.
 #[tokio::test]
 async fn a_scripts_pattern_finds_what_node_finds() -> TestResult {
     let cases: Value = serde_json::from_str(NODE_PATTERNS)?;

@@ -19,20 +19,16 @@ encoding_rs.workspace = true
 hex.workspace = true
 hmac.workspace = true
 http.workspace = true
-# `\p{...}` in a script's regular expressions.
-icu_properties.workspace = true
 md-5.workspace = true
 ou-http-kit.workspace = true
 # `Intl` and the `toLocale…` methods.
 ou-intl.workspace = true
 # QuickJS, which runs the scripts.
 ou-js-engine.workspace = true
+ou-js-regexp.workspace = true
 ou-js-values.workspace = true
 parking_lot.workspace = true
-percent-encoding.workspace = true
 rand.workspace = true
-regex-automata.workspace = true
-regex-syntax.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true

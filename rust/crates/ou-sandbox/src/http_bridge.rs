@@ -2,19 +2,19 @@
 //! matching `VMHttpBridge.ts` and ADR-004 invariants.
 
 use crate::error::SandboxError;
-use crate::js::eval::parse_int;
-use crate::js::value::JsValue;
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
-use ou_config::js_json;
+use ou_config::js::parse_int;
+use ou_config::js_json::{self, js_to_string};
 use ou_http_kit::{
     given_up_after, script_fields, BodyBudget, BodyMemory, CertificateCheck, FormTooLarge,
     MultipartForm, OutboundTarget, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy,
     TlsOptions, TrustRoots,
 };
+use ou_js_values::number::number_to_js_string;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -815,8 +815,8 @@ pub fn validate_and_strip_config(
     // no number fails there, a negative one fails Node's `setTimeout`, and 0
     // sets none.
     if let Some(given) = map.get("timeout").filter(|given| json_is_truthy(given)) {
-        let text = JsValue::from_json(&given.into()).to_js_string();
-        let ms = parse_int(&text, Some(&JsValue::Number(10.0)));
+        let text = js_to_string(&given.into());
+        let ms = parse_int(&text, Some(10));
         if ms.is_nan() {
             return Err(SandboxError::HttpError(
                 "error trying to parse `config.timeout` to int".to_string(),
@@ -1021,7 +1021,7 @@ pub(crate) fn query_of_params(
 /// A number as Node's range errors print it: an integer past 2^32 with its
 /// digits in threes (`addNumericSeparator`), any other as `String()` does.
 fn node_received(number: f64) -> String {
-    let text = JsValue::Number(number).to_js_string();
+    let text = number_to_js_string(number);
     if number.fract() != 0.0 || number.abs() <= 4_294_967_296.0 {
         return text;
     }

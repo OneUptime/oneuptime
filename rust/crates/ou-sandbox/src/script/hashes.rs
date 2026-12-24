@@ -6,11 +6,11 @@ use crate::crypto_host::{
     HashAlgorithm, MAX_CRYPTO_INPUT_CHARS, MAX_RANDOM_BYTES,
 };
 use crate::error::SandboxError;
-use crate::js::value::number_to_js_string;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use encoding_rs::Encoding;
 use ou_js_engine::Answer;
+use ou_js_values::number::number_to_js_string;
 
 fn error(message: String) -> SandboxError {
     SandboxError::RuntimeError(message)

@@ -7,7 +7,6 @@ use ou_sandbox::{
     DEFAULT_SCRIPT_TIMEOUT_MS,
 };
 use serde_json::json;
-use std::time::Duration;
 
 #[test]
 fn the_log_buffer_reports_the_bytes_it_keeps() {
@@ -100,11 +99,11 @@ async fn a_hash_takes_every_chunk_in_turn() {
 fn the_timer_manager_counts_its_active_timers() -> Result<(), SandboxError> {
     // A run holds all 3: the run's own deadline is none of them (#13960).
     let timers = TimerManager::new(3);
-    let first = timers.register(Duration::from_millis(5))?;
-    timers.register(Duration::from_millis(5))?;
-    timers.register(Duration::from_millis(5))?;
+    let first = timers.register()?;
+    timers.register()?;
+    timers.register()?;
     assert_eq!(timers.active_count(), 3);
-    assert!(timers.register(Duration::from_millis(5)).is_err());
+    assert!(timers.register().is_err());
     timers.finish(first);
     assert_eq!(timers.active_count(), 2);
     assert_eq!(timers.cancel_all(), 2);

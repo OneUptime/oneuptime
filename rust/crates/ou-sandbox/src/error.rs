@@ -62,10 +62,6 @@ pub enum SandboxError {
     /// script did.
     #[error("The script stopped without a result")]
     EngineStopped,
-    /// A generator was told to `return`: ends its body, through its `finally`
-    /// blocks. No run fails with it.
-    #[error("The generator returned")]
-    GeneratorReturned,
 }
 
 impl SandboxError {
@@ -81,10 +77,7 @@ impl SandboxError {
             | Self::NotStarted(_)
             | Self::InvalidConfiguration(_)
             | Self::EngineStopped => true,
-            Self::SyntaxError(_)
-            | Self::RuntimeError(_)
-            | Self::HttpError(_)
-            | Self::GeneratorReturned => false,
+            Self::SyntaxError(_) | Self::RuntimeError(_) | Self::HttpError(_) => false,
         }
     }
 }

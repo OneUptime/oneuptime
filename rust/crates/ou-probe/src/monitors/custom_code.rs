@@ -16,7 +16,7 @@ use crate::wire::{CapturedMetric, CustomCodeMonitorResponse};
 use ou_http_kit::{SsrfPolicy, TrustRoots};
 use ou_sandbox::{
     SandboxError, SandboxOptions, SandboxRunner, TotpProvider, DEFAULT_MEMORY_LIMIT_BYTES,
-    MAX_CAPTURED_METRICS, MAX_LOG_MESSAGES, MAX_RECURSION_DEPTH,
+    MAX_CAPTURED_METRICS, MAX_LOG_MESSAGES,
 };
 use parking_lot::Mutex;
 use serde_json::Map;
@@ -26,8 +26,6 @@ use std::time::{Duration, Instant};
 
 /// Default maximum allocated heap memory bytes inside sandbox (`128 MiB`, ADR-004).
 pub const DEFAULT_SANDBOX_MAX_MEMORY_BYTES: usize = DEFAULT_MEMORY_LIMIT_BYTES;
-/// Default maximum expression/statement recursion depth (`ou-sandbox`'s `MAX_RECURSION_DEPTH`).
-pub const DEFAULT_SANDBOX_MAX_DEPTH: usize = MAX_RECURSION_DEPTH;
 /// Maximum captured `console.log` lines per script run (`VMRunner`'s 1,000 cap).
 pub const DEFAULT_MAX_LOG_MESSAGES: usize = MAX_LOG_MESSAGES;
 /// Maximum captured metrics per script run (`VMRunner`'s 100 cap).

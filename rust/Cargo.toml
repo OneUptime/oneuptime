@@ -12,6 +12,7 @@ members = [
     "crates/ou-ical",
     "crates/ou-intl",
     "crates/ou-js-engine",
+    "crates/ou-js-regexp",
     "crates/ou-js-values",
     "crates/ou-tz",
     "crates/ou-network-events",
@@ -186,7 +187,7 @@ rayon = "1"
 # Certificates made at test time (the TLS fixtures of ou-db-ch and ou-cache), never committed keys.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "crypto"] }
 regex-automata = "0.4"
-# The JavaScript sandbox reads an expression's syntax tree to fold case as JavaScript does (ou-sandbox).
+# What a class or a case matches, as JavaScript has it, handed to regex-automata (ou-js-regexp).
 regex-syntax = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "deflate"] }
 resvg = { version = "0.51", default-features = false, features = ["raster-images"] }
@@ -292,6 +293,7 @@ ou-ingress = { version = "18.8.0", path = "crates/ou-ingress" }
 ou-intl = { version = "18.8.0", path = "crates/ou-intl" }
 ou-jobs = { version = "18.8.0", path = "crates/ou-jobs" }
 ou-js-engine = { version = "18.8.0", path = "crates/ou-js-engine" }
+ou-js-regexp = { version = "18.8.0", path = "crates/ou-js-regexp" }
 ou-js-values = { version = "18.8.0", path = "crates/ou-js-values" }
 ou-kubectl-policy = { version = "18.8.0", path = "crates/ou-kubectl-policy" }
 ou-resource-policy = { version = "18.8.0", path = "crates/ou-resource-policy" }

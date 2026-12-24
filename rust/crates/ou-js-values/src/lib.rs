@@ -2,5 +2,6 @@
 
 pub mod date;
 mod date_text;
+pub mod fixed;
 pub mod number;
 pub mod utf16;

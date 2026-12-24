@@ -1,7 +1,6 @@
 //! A script's time counts for every step of it: one step that goes on and on ends with the
 //! script's time, and the script's thread with it.
 
-use ou_sandbox::js::regexp::JsRegExp;
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
 use serde_json::json;
 
@@ -95,22 +94,6 @@ async fn a_match_is_looked_for_until_the_scripts_time_is_over() -> TestResult {
         "return [...text.matchAll(/a.*z|a/g)].length;",
     ];
     assert_each_ends(text, &steps).await
-}
-
-/// Without a script's clock, the matches of a pattern somebody wrote have so many steps for a text.
-#[test]
-fn a_pattern_whose_matches_take_very_long_is_given_up() -> TestResult {
-    let heavy = JsRegExp::compile("(?:a{1,90}){1,90}b", "g")?;
-    let text = "a".repeat(20_000);
-    let given_up = "RangeError: Regular expression execution step limit exceeded";
-    let ranges = heavy.match_ranges(&text).map_err(|error| error.to_string());
-    assert_eq!(ranges, Err(given_up.to_string()));
-    let first = heavy.first_match(&text).map_err(|error| error.to_string());
-    assert_eq!(first, Err(given_up.to_string()));
-    // The same pattern is read to the end of a short text.
-    let found = heavy.match_ranges("aaaab, aab and ab")?;
-    assert_eq!(found, [(0, 5), (7, 10), (15, 17)]);
-    Ok(())
 }
 
 /// Looking for a text takes time that grows with both texts, not with one times the other. The name

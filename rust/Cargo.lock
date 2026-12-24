@@ -5051,6 +5051,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-js-regexp"
+version = "18.8.0"
+dependencies = [
+ "icu_properties",
+ "ou-config",
+ "ou-js-values",
+ "parking_lot",
+ "regex-automata",
+ "regex-syntax",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "ou-js-step-sandbox"
 version = "18.8.0"
 dependencies = [
@@ -5707,20 +5721,17 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "http",
- "icu_properties",
  "md-5 0.10.6",
  "ou-config",
  "ou-http-kit",
  "ou-intl",
  "ou-js-engine",
+ "ou-js-regexp",
  "ou-js-values",
  "ou-testkit",
  "parking_lot",
- "percent-encoding",
  "rand 0.8.8",
  "rcgen",
- "regex-automata",
- "regex-syntax",
  "rustls",
  "serde",
  "serde_json",
