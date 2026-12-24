@@ -220,7 +220,10 @@ pub(super) fn tell_owner_of_backup_code_used(
     after_answer.run(async move {
         match state.store.count_unused_backup_codes(&user.id).await {
             Ok(remaining) => {
-                let event = AccountSecurityEvent::BackupCodeUsed { remaining };
+                let event = AccountSecurityEvent::BackupCodeUsed {
+                    remaining,
+                    used_for: BackupCodeUse::SignIn,
+                };
                 tell_owner(&state, &user, event, &origin);
             }
             Err(error) => {

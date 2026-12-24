@@ -9,18 +9,22 @@ use crate::common::{
 };
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use chrono::{Duration, Utc};
-use ou_auth::account_mail::AccountMailKind;
+use ou_auth::account_mail::{AccountMailKind, ExtendedAccountMailKind};
 use ou_auth::crypto_tokens::JsonWebToken;
 use ou_auth::passkeys::{FailingChallengeStore, InMemoryChallengeStore};
 use ou_auth::project_sso_confirmation::{
     check_link, confirmation_signature, request_confirmation, request_confirmation_for_new_account,
     spend_and_join, ProjectSsoConfirmationOutcome,
 };
+use ou_auth::request_origin::RequestOrigin;
 use ou_auth::router::{
     build_identity_router, EmailVerificationTokenRecord, IdentityAppState, IdentityStore,
     InMemoryIdentityStore, OidcProviderConfig,
 };
+use ou_auth::saml::SamlServiceProvider;
 use ou_auth::{AuthConfig, HttpProtocol};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -207,10 +211,10 @@ async fn a_cloud_sign_in_mails_the_link_and_never_answers_it() -> TestResult {
     assert!(html.contains("Check your email."));
     assert!(html.contains("If this address can sign in through this project&#39;s single sign-on, we have emailed it a link to finish signing in. You only need to do this once for this project. Please do not forget to check spam."));
 
-    let outbox = app.outbox().await?;
+    let outbox = app.extended_outbox().await?;
     assert_eq!(outbox.len(), 1);
     let mail = &outbox[0];
-    assert_eq!(mail.kind, AccountMailKind::ConfirmProjectSsoSignIn);
+    assert_eq!(mail.kind, ExtendedAccountMailKind::ConfirmProjectSsoSignIn);
     assert_eq!(mail.to, "ada@example.com");
     assert_eq!(
         mail.subject,
@@ -298,7 +302,63 @@ async fn blocked_and_administrator_accounts_get_the_answer_and_no_email() -> Tes
         let html = String::from_utf8(body)?;
         assert!(html.contains("Check your email."));
     }
-    assert!(app.outbox().await?.is_empty());
+    assert!(app.extended_outbox().await?.is_empty());
+    Ok(())
+}
+
+/// Whoever administers a project can name any address there: the email says which project asks,
+/// and when, from where and on which device its sign-in came, on the clock of the account's
+/// person - in UTC for an address with no account, which is told that confirming sets one up.
+async fn the_email_names_the_project_and_where_its_sign_in_came_from() -> TestResult {
+    let app = App::cloud()?;
+    let idp = Idp::new()?;
+    app.seed_project_saml(&idp, 10);
+    app.store.name_project(PROJECT, "Acme");
+    let mut ada = user("ada@example.com", "Ada-Password-1")?;
+    ada.timezone = Some("Asia/Kolkata".to_string());
+    app.store.upsert_user(ada).await?;
+    let sp = SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, PROJECT, PROVIDER);
+    for email in ["ada@example.com", "new@example.com"] {
+        let answer = STANDARD.encode(idp.response(&sp, email)?);
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("SAMLResponse", &answer)
+            .finish();
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/identity/idp-login/{PROJECT}/{PROVIDER}"))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header("x-forwarded-for", "203.0.113.24")
+            .header(header::USER_AGENT, "curl/8.5.0")
+            .body(Body::from(form))?;
+        assert_eq!(app.send(request).await?.0, StatusCode::OK);
+    }
+    let mut outbox = app.extended_outbox().await?;
+    outbox.sort_by(|one, other| one.to.cmp(&other.to));
+    let [ada, new] = &outbox[..] else {
+        return Err(format!("{outbox:?}").into());
+    };
+    for (mail, kind, zone) in [
+        (ada, ExtendedAccountMailKind::ConfirmProjectSsoSignIn, "IST"),
+        (
+            new,
+            ExtendedAccountMailKind::ConfirmProjectSsoNewAccount,
+            "UTC",
+        ),
+    ] {
+        assert_eq!(
+            (mail.kind, mail.resource_name.as_deref()),
+            (kind, Some("Acme"))
+        );
+        let origin = mail.origin.as_ref().ok_or("no origin")?;
+        assert!(origin.requested_at.ends_with(zone), "{origin:?}");
+        assert_eq!(
+            (
+                origin.request_ip_address.as_str(),
+                origin.request_device.as_str()
+            ),
+            ("203.0.113.24", "curl")
+        );
+    }
     Ok(())
 }
 
@@ -321,7 +381,8 @@ async fn one_email_per_account_and_project_in_five_minutes() -> TestResult {
         assert_eq!(status, StatusCode::OK);
     }
     // The emails are sent after the answers, in no set order.
-    let mut sent: Vec<String> = app.outbox().await?.into_iter().map(|m| m.to).collect();
+    let sent = app.extended_outbox().await?.into_iter();
+    let mut sent: Vec<String> = sent.map(|mail| mail.to).collect();
     sent.sort();
     assert_eq!(sent, vec!["ada@example.com", "new@example.com"]);
     Ok(())
@@ -334,7 +395,8 @@ async fn a_failure_while_asking_sends_nothing() -> TestResult {
     config.is_billing_enabled = true;
     let app = App::with_challenges(config, Arc::new(FailingChallengeStore))?;
     let ada = user("ada@example.com", "Ada-Password-1")?;
-    request_confirmation(&app.state, &ada, "saml", PROJECT, PROVIDER).await;
+    let origin = RequestOrigin::default();
+    request_confirmation(&app.state, &ada, "saml", PROJECT, PROVIDER, &origin).await;
     request_confirmation_for_new_account(
         &app.state,
         "new@example.com",
@@ -342,9 +404,10 @@ async fn a_failure_while_asking_sends_nothing() -> TestResult {
         "saml",
         PROJECT,
         PROVIDER,
+        &origin,
     )
     .await;
-    assert!(app.outbox().await?.is_empty());
+    assert!(app.extended_outbox().await?.is_empty());
     Ok(())
 }
 
@@ -547,7 +610,7 @@ async fn an_address_with_no_account_confirms_with_a_signed_claim() -> TestResult
     app.seed_project_saml(&idp, 10);
     let (status, _, _) = app.saml_sign_in(&idp, "grace@example.com").await?;
     assert_eq!(status, StatusCode::OK);
-    let outbox = app.outbox().await?;
+    let outbox = app.extended_outbox().await?;
     let link = outbox
         .iter()
         .find(|mail| mail.to == "grace@example.com")
@@ -687,7 +750,8 @@ async fn a_server_that_cannot_email_sends_nothing() -> TestResult {
     let ada = store
         .upsert_user(user("ada@example.com", "Ada-Password-1")?)
         .await?;
-    request_confirmation(&state, &ada, "saml", PROJECT, PROVIDER).await;
+    let origin = RequestOrigin::default();
+    request_confirmation(&state, &ada, "saml", PROJECT, PROVIDER, &origin).await;
 
     let record = EmailVerificationTokenRecord {
         token: "c0ffee00-0000-4000-8000-000000000001".to_string(),
@@ -825,6 +889,7 @@ ou_auth::twin_tests!(
     a_cloud_sign_in_mails_the_link_and_never_answers_it,
     a_links_page_is_nodes_html_and_names_the_project,
     blocked_and_administrator_accounts_get_the_answer_and_no_email,
+    the_email_names_the_project_and_where_its_sign_in_came_from,
     one_email_per_account_and_project_in_five_minutes,
     a_failure_while_asking_sends_nothing,
     an_accounts_link_is_checked_as_node_checks_it,

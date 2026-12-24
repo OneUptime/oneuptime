@@ -529,6 +529,7 @@ pub(super) async fn create_account(
         name: account.name.clone(),
         timezone: None,
         clock_format: None,
+        language: None,
         profile_pic_id: None,
         password_hash: hash,
         password_salt: Some(salt),
@@ -1207,29 +1208,16 @@ fn tell_address_left(
 ) {
     let ConfirmedEmailChange {
         previous_email,
-        language,
         user,
     } = change;
     if previous_email.is_empty() || previous_email.eq_ignore_ascii_case(&user.email) {
         return;
     }
-    let reader = EmailReader {
-        language: language.as_deref(),
-        ..user.email_reader()
+    let event = AccountSecurityEvent::EmailAddressChanged {
+        changed_by: EmailAddressChanger::AccountOwner,
+        masked_address: mask_email_address(&user.email),
     };
-    let mail = AccountSecurityMail {
-        to: previous_email,
-        event: AccountSecurityEvent::EmailAddressChanged {
-            changed_by: EmailAddressChanger::AccountOwner,
-            masked_address: mask_email_address(&user.email),
-        },
-        origin: RequestOriginEmailVars::written_for(reader, Some(origin), Utc::now()),
-        language,
-    };
-    let mailer = Arc::clone(&state.mailer);
-    state
-        .after_answer
-        .run(async move { mailer.send_security(mail).await });
+    tell_address(state, &previous_email, &user, event, origin);
 }
 
 /// Node's `/resend-verification-email`: another verification email for the
