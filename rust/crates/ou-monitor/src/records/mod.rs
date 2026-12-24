@@ -63,6 +63,8 @@ pub struct RecordEvidence<'a> {
     pub evaluation_details: Option<Value>,
     pub telemetry_query: Option<Value>,
     pub probe_name: Option<&'a str>,
+    /// Why the record opens, when more is known than which conditions were met.
+    pub root_cause: Option<String>,
 }
 
 impl Default for RecordEvidence<'_> {
@@ -74,6 +76,7 @@ impl Default for RecordEvidence<'_> {
             evaluation_details: None,
             telemetry_query: None,
             probe_name: None,
+            root_cause: None,
         }
     }
 }

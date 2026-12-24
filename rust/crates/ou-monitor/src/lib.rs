@@ -83,6 +83,7 @@ pub mod receiving_coverage;
 pub mod receiving_heartbeat;
 pub mod records;
 pub mod retry_hints;
+mod root_cause;
 pub mod schedule;
 pub mod server_process_watch;
 mod silent_series;

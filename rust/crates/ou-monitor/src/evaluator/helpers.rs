@@ -177,6 +177,7 @@ pub(super) fn build_record_evidence<'a>(
             judged.check,
         ),
         probe_name: judged.probe_name.as_deref(),
+        root_cause: None,
     }
 }
 
@@ -828,6 +829,7 @@ mod helpers_unit_tests {
                 default_status: None,
                 hold_status: false,
                 keeping_status: None,
+                reasons: ReasonsOfCheck::default(),
                 resources: MonitorRecordResources::for_evaluation(None),
                 acted_on: HashSet::new(),
                 is_event: false,

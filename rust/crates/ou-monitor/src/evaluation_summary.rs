@@ -52,6 +52,13 @@ pub struct MonitorEvaluationCriteriaResult {
     pub filters: Vec<MonitorEvaluationFilterResult>,
 }
 
+impl MonitorEvaluationCriteriaResult {
+    /// Which of its conditions were met, in their order.
+    pub(crate) fn conditions_met(&self) -> Vec<bool> {
+        self.filters.iter().map(|condition| condition.met).collect()
+    }
+}
+
 /// Reason code string matching Node's `MonitorEvaluationNotEvaluatedReason`
 /// (`"Archived" | "Disabled" | "ManualIncident" | "ScheduledMaintenance"`).
 pub type MonitorEvaluationNotEvaluatedReason = String;
