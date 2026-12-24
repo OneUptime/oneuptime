@@ -24,6 +24,7 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 mod assigned_exceptions;
+mod finished_sessions;
 mod rule_minutes;
 mod waiting_sessions;
 
