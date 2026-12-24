@@ -2,6 +2,7 @@
 //! and its environment sets it, for each of the two on its own (#17193, #17416, #17458). The app
 //! and the workers read it each in their own way.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD;
@@ -559,4 +560,70 @@ async fn each_channel_goes_through_what_was_chosen_for_it() -> TestResult {
         },
     ];
     check(&pool, installations).await
+}
+
+/// What a page of the docs shows to set for `channel`: in Docker Compose's file, and in the
+/// chart's values, whose secrets stand elsewhere.
+fn shown_in(page: &str, channel: &str) -> [Vec<(String, String)>; 2] {
+    let variable = format!("GLOBAL_{channel}_PROVIDER");
+    let unquoted = |value: &str| value.trim().trim_matches(['\'', '"']).to_owned();
+    let compose: Vec<(String, String)> = page
+        .lines()
+        .filter(|line| line.starts_with(&variable))
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, value)| (name.to_owned(), unquoted(value)))
+        .collect();
+    let values = format!("\n{}Provider:\n", channel.to_lowercase());
+    let values = page.split_once(&values).map_or("", |(_, values)| values);
+    let mut chart: Vec<(String, String)> = Vec::new();
+    for line in values.lines().take_while(|line| line.starts_with("  ")) {
+        for (name, end) in [("  provider: ", ""), ("  configJson: ", "_CONFIG_JSON")] {
+            if let Some(value) = line.strip_prefix(name) {
+                chart.push((format!("{variable}{end}"), unquoted(value)));
+            }
+        }
+    }
+    let secrets = compose
+        .iter()
+        .filter(|(name, _)| name.ends_with("_SECRETS_JSON"));
+    chart.extend(secrets.cloned());
+    [compose, chart]
+}
+
+/// Whoever takes an example from the docs, in any language, has a provider that can send (#17547).
+#[tokio::test]
+async fn the_examples_in_the_docs_can_send() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let docs = "../../../packages/App/FeatureSet/Docs/Content";
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join(docs);
+    let mut languages = 0;
+    for language in std::fs::read_dir(docs)? {
+        languages += 1;
+        let pages = language?.path().join("self-hosted");
+        for (page, channels) in [
+            ("sms-and-call-providers.md", vec!["SMS", "CALL"]),
+            ("air-gapped-sms-and-calls.md", vec!["CALL"]),
+        ] {
+            let page = pages.join(page);
+            let text = std::fs::read_to_string(&page)?;
+            for channel in channels {
+                for example in shown_in(&text, channel) {
+                    let environment: Vec<(&str, &str)> = example
+                        .iter()
+                        .map(|(name, value)| (name.as_str(), value.as_str()))
+                        .collect();
+                    let is_call = channel == "CALL";
+                    for settings in read_both_ways(&pool, &environment).await? {
+                        let problem = settings.set_up_problem(is_call);
+                        assert_eq!(problem, None, "{}: {example:?}", page.display());
+                        assert!(settings.channel(is_call).other().is_some());
+                    }
+                }
+            }
+        }
+    }
+    assert!(languages > 1, "the docs are there in {languages} languages");
+    Ok(())
 }
