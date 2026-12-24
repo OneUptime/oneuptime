@@ -24,6 +24,7 @@ use crate::js::value::{
     PromiseReaction,
 };
 use parking_lot::{Mutex, MutexGuard};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -806,6 +807,16 @@ impl JsObjectData {
         dropped
     }
 
+    /// The own properties, enumerable or not, in ES2015 `[[OwnPropertyKeys]]` order.
+    pub fn properties(&self) -> impl Iterator<Item = (Cow<'_, str>, &PropEntry)> + '_ {
+        let by_index = self
+            .index_props
+            .iter()
+            .map(|(index, entry)| (Cow::Owned(index.to_string()), entry));
+        let named = self.string_props.iter().flatten();
+        by_index.chain(named.map(|(key, entry)| (Cow::Borrowed(key.as_str()), entry)))
+    }
+
     /// Enumerable own `(key, value)` pairs in ES2015 `[[OwnPropertyKeys]]` order.
     pub fn enumerable_entries_cloned(&self) -> Vec<(String, JsValue)> {
         let mut out = Vec::with_capacity(self.len());
@@ -849,7 +860,7 @@ impl JsObjectData {
         }
         if let Some(acc) = &self.accessors {
             for k in acc.keys() {
-                if !out.contains(k) {
+                if self.get(k).is_none() {
                     out.push(k.clone());
                 }
             }

@@ -13,6 +13,9 @@ use crate::js::value::{
     is_symbol_property_key, nesting_too_deep, number_to_js_string, JsValue, NativeHandle,
     MAX_VALUE_DEPTH,
 };
+use std::borrow::Cow;
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
 use std::mem::size_of;
 
 /// Why [`stringify_into`] stopped before finishing.
@@ -58,12 +61,53 @@ pub fn stringify_into(
     stringify_with_whitelist(out, value, None, gap, limit)
 }
 
+/// The only names that a `JSON.stringify` writes of an object, each once and in their order.
+#[derive(Debug)]
+pub struct Whitelist<'a> {
+    names: Vec<&'a str>,
+    places: HashMap<&'a str, usize>,
+}
+
+impl<'a> Whitelist<'a> {
+    /// The names of a list, of which one may be there again and again.
+    pub fn new(given: impl Iterator<Item = &'a str>) -> Self {
+        let (mut names, mut places) = (Vec::new(), HashMap::new());
+        for name in given {
+            if let Entry::Vacant(place) = places.entry(name) {
+                place.insert(names.len());
+                names.push(name);
+            }
+        }
+        Self { names, places }
+    }
+
+    /// What `object` has under these names. The shorter of the two is gone through: there may be
+    /// as many names as there are objects.
+    pub fn entries_of<'o>(&self, object: &'o JsObjectData) -> Vec<(&'a str, &'o JsValue)> {
+        if self.names.len() <= object.len() {
+            let named = self.names.iter();
+            return named
+                .filter_map(|name| Some((*name, object.get(name)?)))
+                .collect();
+        }
+        let mut found: Vec<(usize, &JsValue)> = object
+            .properties()
+            .filter_map(|(key, entry)| Some((*self.places.get(key.as_ref())?, &entry.value)))
+            .collect();
+        found.sort_unstable_by_key(|(place, _)| *place);
+        let found = found.into_iter();
+        found
+            .filter_map(|(place, value)| Some((*self.names.get(place)?, value)))
+            .collect()
+    }
+}
+
 /// `JSON.stringify(value, whitelist, gap)` written into `out`, optionally
 /// restricting object property keys to `whitelist` (in whitelist order).
 pub fn stringify_with_whitelist(
     out: &mut String,
     value: &JsValue,
-    whitelist: Option<&[String]>,
+    whitelist: Option<&Whitelist<'_>>,
     gap: &str,
     limit: usize,
 ) -> Result<bool, StringifyError> {
@@ -101,7 +145,7 @@ fn has_json_text(value: &JsValue) -> bool {
 
 struct Writer<'a> {
     out: &'a mut String,
-    whitelist: Option<&'a [String]>,
+    whitelist: Option<&'a Whitelist<'a>>,
     gap: &'a str,
     indent: String,
     limit: usize,
@@ -231,18 +275,21 @@ impl Writer<'_> {
                     return Err(StringifyError::Circular);
                 }
                 self.visited.push(addr);
-                let entries: Vec<(String, JsValue)> = if let Some(whitelist) = self.whitelist {
-                    let guard = cell.lock();
-                    whitelist
-                        .iter()
-                        .filter_map(|k| guard.get(k).map(|v| (k.clone(), v.clone())))
-                        .collect()
-                } else {
-                    cell.lock()
-                        .enumerable_entries_cloned()
-                        .into_iter()
-                        .filter(|(k, _)| !is_symbol_property_key(k))
-                        .collect()
+                // Nothing in it locks it again: a value it is part of itself is circular.
+                let object = cell.lock();
+                let entries: Vec<(Cow<'_, str>, &JsValue)> = match self.whitelist {
+                    Some(names) => {
+                        let entries = names.entries_of(&object).into_iter();
+                        entries
+                            .map(|(name, item)| (Cow::Borrowed(name), item))
+                            .collect()
+                    }
+                    None => {
+                        let entries = object.properties().filter(|(key, entry)| {
+                            entry.enumerable && !is_symbol_property_key(key)
+                        });
+                        entries.map(|(key, entry)| (key, &entry.value)).collect()
+                    }
                 };
                 let outer = self.indent.len();
                 self.indent.push_str(self.gap);
