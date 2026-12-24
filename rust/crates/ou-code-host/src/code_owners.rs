@@ -388,6 +388,56 @@ fn normalized_path(path: &str) -> String {
     parts.collect::<Vec<_>>().join("/")
 }
 
+/// Who owns some files, as [`owners_of_paths`] reads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PathOwners<'a> {
+    /// Each owner once, as first written: those of the most files first, then in the order the
+    /// files name them.
+    pub owners: Vec<&'a str>,
+    /// The files somebody owns, each with its owners.
+    pub files: Vec<(String, Vec<&'a str>)>,
+}
+
+/// Who owns `paths` (`resolveCodeOwnersFromFile`): people, teams and email addresses, each one
+/// whatever case it is written in. A bot's account is nobody to turn to, and is left out.
+pub fn owners_of_paths<'a>(file: &'a CodeOwnersFile, paths: &[String]) -> PathOwners<'a> {
+    let is_same = |one: &str, other: &str| one.to_lowercase() == other.to_lowercase();
+    let mut seen_paths = HashSet::new();
+    // Each owner, as first written, and how many of the files are theirs.
+    let mut owned: Vec<(&'a str, usize)> = Vec::new();
+    let mut files = Vec::new();
+    for path in paths.iter().map(|path| normalized_path(path)) {
+        if path.is_empty() || !seen_paths.insert(path.clone()) {
+            continue;
+        }
+        let mut owners: Vec<&'a str> = Vec::new();
+        for owner in code_owners_of_path(file, &path) {
+            if is_bot_handle(owner) || owners.iter().any(|known| is_same(known, owner)) {
+                continue;
+            }
+            match owned.iter_mut().find(|(known, _)| is_same(known, owner)) {
+                Some((known, count)) => {
+                    *count += 1;
+                    owners.push(*known);
+                }
+                None => {
+                    owned.push((owner, 1));
+                    owners.push(owner);
+                }
+            }
+        }
+        if !owners.is_empty() {
+            files.push((path, owners));
+        }
+    }
+    // Stable: owners of as many files stay in the order they were named.
+    owned.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    PathOwners {
+        owners: owned.into_iter().map(|(owner, _)| owner).collect(),
+        files,
+    }
+}
+
 /// Who owns the files a pull request changes and can be asked to review it, as many as it
 /// asks for by itself (`resolveCodeOwnersFromFile`): those who own the most of them first,
 /// then in the order the files name them; never who opened it, nor a bot.
@@ -397,34 +447,8 @@ pub fn reviewers_of_paths(file: &CodeOwnersFile, ask: &ReviewersAsk<'_>) -> Code
         .map(|login| login.trim().trim_start_matches('@').to_lowercase())
         .filter(|login| !login.is_empty());
     let organization = ask.organization_name.trim().to_lowercase();
-    let mut seen_paths = HashSet::new();
-    // Each owner, as first written, and how many of the files are theirs.
-    let mut owned: Vec<(&str, usize)> = Vec::new();
-    for path in ask.file_paths.iter().map(|path| normalized_path(path)) {
-        if path.is_empty() || !seen_paths.insert(path.clone()) {
-            continue;
-        }
-        let mut seen: Vec<String> = Vec::new();
-        for owner in code_owners_of_path(file, &path) {
-            let key = owner.to_lowercase();
-            if seen.contains(&key) {
-                continue;
-            }
-            match owned
-                .iter_mut()
-                .find(|(known, _)| known.to_lowercase() == key)
-            {
-                Some((_, files)) => *files += 1,
-                None => owned.push((owner, 1)),
-            }
-            seen.push(key);
-        }
-    }
-    // Stable: owners of as many files stay in the order they were named.
-    owned.sort_by_key(|(_, files)| std::cmp::Reverse(*files));
-
     let mut asked = CodeOwnerReviewers::default();
-    for (owner, _) in owned {
+    for owner in owners_of_paths(file, ask.file_paths).owners {
         // An email address is nobody a host can be asked for.
         let Some(handle) = owner.strip_prefix('@') else {
             continue;
@@ -434,7 +458,7 @@ pub fn reviewers_of_paths(file: &CodeOwnersFile, ask: &ReviewersAsk<'_>) -> Code
         }
         let Some((team_of, team)) = handle.split_once('/') else {
             let is_author = author.as_deref() == Some(handle.to_lowercase().as_str());
-            if !is_author && !is_bot_handle(handle) {
+            if !is_author {
                 asked.reviewers.push(handle.to_string());
             }
             continue;
@@ -536,6 +560,38 @@ mod tests {
             assert!(!is_code_owner(other), "{other}");
         }
         assert!(!is_code_owner(&format!("@{}", "a".repeat(254))));
+    }
+
+    #[test]
+    fn files_are_told_with_their_owners_and_an_owner_of_several_once() {
+        let file = parse_code_owners(
+            "* @acme/core\n/src/ @alice ops@example.com @ALICE @dependabot[bot]\n/docs/ @bob @Acme/Core\n/gen/ @project_12_bot_ab34\n/top.md\n",
+        );
+        let paths = [
+            "docs/x.md",
+            "./src/a.ts",
+            "src/a.ts",
+            "src\\b.ts",
+            "gen/c.ts",
+            "top.md",
+            "",
+        ];
+        let paths: Vec<String> = paths.iter().map(ToString::to_string).collect();
+        let named = owners_of_paths(&file, &paths);
+        assert_eq!(
+            named.owners,
+            ["@alice", "ops@example.com", "@bob", "@Acme/Core"]
+        );
+        // A bot's files and those a rule leaves to nobody are not among them.
+        assert_eq!(
+            named.files,
+            [
+                ("docs/x.md".to_string(), vec!["@bob", "@Acme/Core"]),
+                ("src/a.ts".to_string(), vec!["@alice", "ops@example.com"]),
+                ("src/b.ts".to_string(), vec!["@alice", "ops@example.com"]),
+            ]
+        );
+        assert_eq!(owners_of_paths(&file, &[]), PathOwners::default());
     }
 
     #[test]
