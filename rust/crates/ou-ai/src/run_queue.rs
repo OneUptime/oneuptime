@@ -8,16 +8,22 @@
 //!   is reached.
 //!
 //! A run that may not start yet stays `Queued`. The queue's poller sends it again, and expires
-//! what never fits ([`process_queued_runs`]). One whose server went silent is queued again or
-//! ended ([`settle_stale_runs`]). Once an incident's or alert's investigation is over, whatever
-//! came of it, the rules that fix it go on ([`hand_off_settled_investigation`]).
+//! what never fits ([`process_queued_runs`]); a run that waits only for a free worker is taken at
+//! its turn ([`send_to_workers`]). One whose server went silent is queued again or ended
+//! ([`settle_stale_runs`]). Once an incident's or alert's investigation is over, whatever came of
+//! it, the rules that fix it go on ([`hand_off_settled_investigation`]).
+
+mod turns;
+
+pub use turns::{move_up, send_to_workers};
 
 use std::future::Future;
 
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use serde_json::{json, Value};
-use sqlx::{PgPool, Row};
+use sqlx::postgres::PgRow;
+use sqlx::{AssertSqlSafe, PgPool, Row};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -25,7 +31,6 @@ use crate::fix_rules::{
     evaluate_rules_for_alert, evaluate_rules_for_incident, RuleEvaluationOutcome,
 };
 use crate::investigation_coverage::parse_covered_alert_ids;
-use crate::remediation::enqueue_ou_job;
 use crate::run_attempts::{record_attempt_end, MAX_ATTEMPTS};
 use crate::service::ProjectLlm;
 use crate::usage::AutonomousBudgetStatus;
@@ -140,27 +145,34 @@ pub struct QueuedAiRun {
     pub code_task_id: Option<Uuid>,
     /// The repository it opens a pull request in.
     pub code_repository_id: Option<Uuid>,
+    /// How many times a worker claimed it.
+    pub claims: i32,
 }
+
+/// The columns [`QueuedAiRun::of_row`] reads, of `"AIRun" run`.
+const QUEUED_RUN_COLUMNS: &str = r#"run."_id", run."projectId", run."runType",
+    run."triggeredByIncidentId", run."triggeredByAlertId", run."followUpForAlertId",
+    run."triggeredByTelemetryExceptionId", run."triggeredByAiInsightId",
+    run."triggeredBySecurityCaseId", run."triggeredByDataSecurityIssueId",
+    run."codeTaskId", run."codeRepositoryId", COALESCE(run."attemptCount", 0) AS "claims""#;
 
 impl QueuedAiRun {
     /// The run `id`, or `None` when there is no such run.
     pub async fn load(pool: &PgPool, id: Uuid) -> Result<Option<Self>, sqlx::Error> {
-        let row = sqlx::query(
-            r#"SELECT "_id", "projectId", "runType",
-                      "triggeredByIncidentId", "triggeredByAlertId", "followUpForAlertId",
-                      "triggeredByTelemetryExceptionId", "triggeredByAiInsightId",
-                      "triggeredBySecurityCaseId", "triggeredByDataSecurityIssueId",
-                      "codeTaskId", "codeRepositoryId"
-                 FROM "AIRun"
-                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
+        sqlx::query(AssertSqlSafe(format!(
+            r#"SELECT {QUEUED_RUN_COLUMNS} FROM "AIRun" run
+                WHERE run."_id" = $1 AND run."deletedAt" IS NULL"#
+        )))
         .bind(id)
         .fetch_optional(pool)
-        .await?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        Ok(Some(Self {
+        .await?
+        .map(|row| Self::of_row(&row))
+        .transpose()
+    }
+
+    /// A row of [`QUEUED_RUN_COLUMNS`].
+    fn of_row(row: &PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
             id: row.try_get("_id")?,
             project_id: row.try_get("projectId")?,
             run_type: row
@@ -175,7 +187,8 @@ impl QueuedAiRun {
             data_security_issue_id: row.try_get("triggeredByDataSecurityIssueId")?,
             code_task_id: row.try_get("codeTaskId")?,
             code_repository_id: row.try_get("codeRepositoryId")?,
-        }))
+            claims: row.try_get("claims")?,
+        })
     }
 
     /// The products the run works on (`getProductsOfAIRun`): a switched-off product's data
@@ -237,67 +250,21 @@ const QUEUED_RUN_TYPES: [&str; 4] = [
     "SecurityCaseResponse",
 ];
 
-/// Sends a new run to the workers (`sendToWorkers`): one whose job is still waiting is not
-/// sent twice, and a run is claimed by one worker however often it is sent.
-/// Enqueues an `AIInvestigation` job for an already-created `AIRun` row.
-pub async fn send_to_workers(
-    pool: &PgPool,
-    run_id: Uuid,
-    project_id: Uuid,
-    run_type: &str,
-) -> Result<(), String> {
-    send_after_claims(pool, run_id, project_id, run_type, 0).await
-}
-
-/// The same for a queued run that was claimed `claims` times before. The job of the last claim may
-/// still be at work, on a server that shuts down, so each claim has a job of its own.
-async fn send_after_claims(
-    pool: &PgPool,
-    run_id: Uuid,
-    project_id: Uuid,
-    run_type: &str,
-    claims: i32,
-) -> Result<(), String> {
-    let mut key = format!("ai-investigation:{run_id}");
-    if claims > 0 {
-        key = format!("{key}:{claims}");
-    }
-    enqueue_ou_job(
-        pool,
-        "AIInvestigation",
-        &key,
-        json!({
-            "jobName": "RunAIInvestigation",
-            "runId": run_id.to_string(),
-            "aiRunId": run_id.to_string(),
-            "projectId": project_id.to_string(),
-            "runType": run_type,
-        }),
-    )
-    .await
-}
-
-/// Lets another server begin the run `run_id` anew at once, which this one handed back at its
-/// attempt `attempt` as it shuts down (`handBack`). Called once nothing of that attempt is at work
-/// any more: the activity then says why it ended, and its open steps with it, after all it wrote.
-pub async fn begin_elsewhere(
-    pool: &PgPool,
-    run_id: Uuid,
-    project_id: Uuid,
-    run_type: &str,
-    attempt: i32,
-) {
+/// Lets another server begin `run` anew at once, which this one claimed and handed back as it shuts
+/// down (`handBack`). Called once nothing of that attempt is at work any more: the activity then
+/// says why it ended, and its open steps with it, after all it wrote.
+pub async fn begin_elsewhere(pool: &PgPool, run: &QueuedAiRun) {
     record_attempt_end(
         pool,
-        project_id,
-        run_id,
+        run.project_id,
+        run.id,
         "AttemptEnded",
         json!({ "outcome": "HandedBack", "failureKind": "ServerStopped" }),
     )
     .await;
     // Unsent, it is sent within a minute, as every run that waits is.
-    if let Err(error) = send_after_claims(pool, run_id, project_id, run_type, attempt).await {
-        tracing::error!(%run_id, "AI: could not send a run that was handed back to the workers: {error}");
+    if let Err(error) = send_to_workers(pool, run).await {
+        tracing::error!(run_id = %run.id, "AI: could not send a run that was handed back to the workers: {error}");
     }
 }
 
@@ -351,25 +318,28 @@ pub async fn hand_off_settled_investigation(
 
 /// Expires the runs queued past their use, and sends every run that is due to the workers again
 /// (`processQueuedRuns`): one whose job was lost, one a cap or a budget held back, a later
-/// attempt. How many were expired or sent.
+/// attempt. A run whose job still waits for a worker is left to its turn, however long it waits:
+/// nothing but the server holds it back. How many were expired or sent.
 pub async fn process_queued_runs(pool: &PgPool) -> Result<u64, String> {
     let failed = |error: sqlx::Error| format!("could not read the queued AI runs: {error}");
     let now = Utc::now();
+    let has_job = turns::has_job();
     // A run that went back to the queue counts its time there from then.
-    let expired: Vec<Uuid> = sqlx::query_scalar(
+    let expired: Vec<Uuid> = sqlx::query_scalar(AssertSqlSafe(format!(
         r#"UPDATE "AIRun"
               SET "status" = 'Cancelled', "codeFixRecommendation" = 'NotRecommended',
                   "completedAt" = now(), "updatedAt" = now(), "version" = "version" + 1,
                   "errorMessage" = $3
             WHERE "_id" IN (
-                      SELECT "_id" FROM "AIRun"
-                       WHERE "status" = 'Queued' AND "runType" = ANY($1)
-                         AND "createdAt" < $2 AND ("retryAt" IS NULL OR "retryAt" < $2)
-                         AND "deletedAt" IS NULL
-                       ORDER BY "createdAt" ASC, "_id" ASC LIMIT $4)
+                      SELECT run."_id" FROM "AIRun" run
+                       WHERE run."status" = 'Queued' AND run."runType" = ANY($1)
+                         AND run."createdAt" < $2
+                         AND (run."retryAt" IS NULL OR run."retryAt" < $2)
+                         AND run."deletedAt" IS NULL AND NOT {has_job}
+                       ORDER BY run."createdAt" ASC, run."_id" ASC LIMIT $4)
               AND "status" = 'Queued'
-        RETURNING "_id""#,
-    )
+        RETURNING "_id""#
+    )))
     .bind(&QUEUED_RUN_TYPES[..])
     .bind(now - Duration::minutes(QUEUE_TTL_MINUTES))
     .bind(format!("Expired in the investigation queue after {QUEUE_TTL_MINUTES} minutes — a first-pass analysis this late would no longer be useful. The project may have been at a concurrency cap or daily token limit it set."))
@@ -380,19 +350,21 @@ pub async fn process_queued_runs(pool: &PgPool) -> Result<u64, String> {
     for run_id in &expired {
         hand_off_settled_investigation(pool, *run_id).await;
     }
+    move_up(pool, None).await;
 
     // The oldest runs first, then the oldest of the projects no batch has reached yet: one
     // project's backlog never hides another's runs.
     let mut sent = 0;
     let mut projects_reached: Vec<Uuid> = Vec::new();
     for _ in 0..POLLER_BATCHES_PER_TICK {
-        let due = sqlx::query(
-            r#"SELECT "_id", "projectId", "runType", COALESCE("attemptCount", 0) AS "claims"
-                 FROM "AIRun"
-                WHERE "status" = 'Queued' AND "runType" = ANY($1) AND "deletedAt" IS NULL
-                  AND ("retryAt" IS NULL OR "retryAt" <= $2) AND "projectId" <> ALL($3)
-                ORDER BY "createdAt" ASC, "_id" ASC LIMIT $4"#,
-        )
+        let due = sqlx::query(AssertSqlSafe(format!(
+            r#"SELECT {QUEUED_RUN_COLUMNS} FROM "AIRun" run
+                WHERE run."status" = 'Queued' AND run."runType" = ANY($1)
+                  AND run."deletedAt" IS NULL
+                  AND (run."retryAt" IS NULL OR run."retryAt" <= $2)
+                  AND run."projectId" <> ALL($3) AND NOT {has_job}
+                ORDER BY run."createdAt" ASC, run."_id" ASC LIMIT $4"#
+        )))
         .bind(&QUEUED_RUN_TYPES[..])
         .bind(now)
         .bind(&projects_reached)
@@ -401,18 +373,15 @@ pub async fn process_queued_runs(pool: &PgPool) -> Result<u64, String> {
         .await
         .map_err(failed)?;
         let is_last = due.len() < usize::try_from(POLLER_BATCH_SIZE).unwrap_or(usize::MAX);
-        for row in due {
-            let run_id: Uuid = row.try_get("_id").map_err(failed)?;
-            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-            let run_type: String = row.try_get("runType").map_err(failed)?;
-            let claims: i32 = row.try_get("claims").map_err(failed)?;
-            match send_after_claims(pool, run_id, project_id, &run_type, claims).await {
+        for row in &due {
+            let run = QueuedAiRun::of_row(row).map_err(failed)?;
+            match send_to_workers(pool, &run).await {
                 Ok(()) => sent += 1,
                 Err(error) => {
-                    tracing::error!(%run_id, "AI: could not send a queued run to the workers: {error}");
+                    tracing::error!(run_id = %run.id, "AI: could not send a queued run to the workers: {error}");
                 }
             }
-            projects_reached.push(project_id);
+            projects_reached.push(run.project_id);
         }
         if is_last {
             break;

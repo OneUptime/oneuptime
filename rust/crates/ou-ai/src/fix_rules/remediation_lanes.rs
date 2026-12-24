@@ -14,6 +14,7 @@ use crate::policy_gateway::types::{
 };
 use crate::policy_gateway::PolicyGateway;
 use crate::remediation::DEFAULT_VERIFICATION_WINDOW_MINUTES;
+use crate::run_queue::{send_to_workers, QueuedAiRun};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -581,9 +582,15 @@ impl Subject<'_> {
         tx.commit().await.map_err(|e| e.to_string())?;
         // A free worker claims it within seconds; one that cannot be sent is sent again by the
         // queue's poller.
-        if let Err(error) =
-            crate::run_queue::send_to_workers(self.pool, run_id, self.project_id, run_type).await
-        {
+        let run = QueuedAiRun {
+            id: run_id,
+            project_id: self.project_id,
+            run_type: run_type.to_string(),
+            incident_id: self.incident_id(),
+            alert_id: self.alert_id(),
+            ..QueuedAiRun::default()
+        };
+        if let Err(error) = send_to_workers(self.pool, &run).await {
             tracing::error!(%run_id, "AI: could not send a fix's run to the workers; the poller sends it again: {error}");
         }
         Ok(run_id)
