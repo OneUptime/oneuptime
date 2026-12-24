@@ -18,6 +18,7 @@ use crate::compose::compose;
 use crate::console::{listed, Console, WARN};
 use crate::doctor::finding::Finding;
 use crate::install::{compare_semver_strings, parse_release_version, Install};
+use crate::release_migrations::{pending_migration_count, ReleaseMigrations};
 use crate::runner::{Command, Input, Runner};
 use crate::settings::{
     is_comment_line, last_assignment_of, split_line_ending, with_value_kept_quoted, Environment,
@@ -993,12 +994,6 @@ const POLL_INTERVAL_MS: u64 = 5 * 1000;
 const LOG_INTERVAL_MS: i64 = 30 * 1000;
 const READ_FAILURE_TOLERANCE_MS: i64 = 60 * 1000;
 
-const MIGRATIONS_INDEX_FILES: [&str; 3] = [
-    "rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv",
-    "packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts",
-    "Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts",
-];
-
 const PSQL_SCRIPT: &str = "IFS= read -r PGPASSWORD\nexport PGPASSWORD\nexport PGCONNECT_TIMEOUT=5\nexec psql -X -w -q -t -A -v ON_ERROR_STOP=1 -h \"$1\" -p \"$2\" -U \"$3\" -d \"$4\"";
 
 const RUN_FIELDS_SQL: &str = "'id', r.\"_id\", 'status', r.\"status\", 'error', r.\"error\", 'steps', r.\"steps\", 'createdAtMs', floor(extract(epoch FROM r.\"createdAt\") * 1000), 'startedAtMs', floor(extract(epoch FROM r.\"startedAt\") * 1000), 'heartbeatAtMs', floor(extract(epoch FROM r.\"heartbeatAt\") * 1000), 'finishedAtMs', floor(extract(epoch FROM r.\"finishedAt\") * 1000), 'lastMigration', r.\"manifest\" -> 'postgres' ->> 'lastMigration'";
@@ -1007,10 +1002,14 @@ const RUN_FIELDS_SQL: &str = "'id', r.\"_id\", 'status', r.\"status\", 'error', 
 pub fn read_facts_sql() -> String {
     format!(
         "SELECT '{PRE_UPGRADE_MARK}now:' || floor(extract(epoch FROM now()) * 1000);\n\
-         SELECT to_regclass('\"BackupSetting\"') IS NOT NULL AND to_regclass('\"BackupRun\"') IS NOT NULL AS has_backups, to_regclass('public.migrations') IS NOT NULL AS has_migrations \\gset\n\
+         SELECT to_regclass('\"BackupSetting\"') IS NOT NULL AND to_regclass('\"BackupRun\"') IS NOT NULL AS has_backups, to_regclass('public.migrations') IS NOT NULL AS has_migrations, to_regclass('public.ou_schema_migrations') IS NOT NULL AS has_own_migrations \\gset\n\
          \\if :has_migrations\n\
          SELECT '{PRE_UPGRADE_MARK}applied:' || coalesce(string_agg(\"timestamp\"::text, ','), '') FROM public.migrations;\n\
          SELECT '{PRE_UPGRADE_MARK}newest:' || name FROM public.migrations ORDER BY \"timestamp\" DESC, id DESC LIMIT 1;\n\
+         \\endif\n\
+         \\if :has_own_migrations\n\
+         SELECT '{PRE_UPGRADE_MARK}own-applied:' || coalesce(string_agg(name, ','), '') FROM public.ou_schema_migrations;\n\
+         SELECT '{PRE_UPGRADE_MARK}own-applied-at:' || floor(extract(epoch FROM max(\"appliedAt\")) * 1000) FROM public.ou_schema_migrations;\n\
          \\endif\n\
          \\if :has_backups\n\
          SELECT '{PRE_UPGRADE_MARK}setting:' || json_build_object('isEnabled', \"isEnabled\")::text FROM \"BackupSetting\" WHERE \"deletedAt\" IS NULL ORDER BY \"createdAt\" DESC LIMIT 1;\n\
@@ -1136,6 +1135,10 @@ pub struct PreUpgradeFacts {
     pub applied: Option<Vec<i64>>,
     /// Newest applied migration name.
     pub newest_migration: Option<String>,
+    /// The server's own migrations it ran, by name; none without `ou_schema_migrations`.
+    pub own_applied: Vec<String>,
+    /// When the last of those ran, in ms.
+    pub own_applied_at_ms: Option<i64>,
     /// `BackupSetting.isEnabled` when a row exists.
     pub setting_enabled: Option<bool>,
     /// Recent `before-upgrade` backup runs.
@@ -1211,6 +1214,15 @@ pub fn facts_of_psql_output(output: &str) -> PreUpgradeFacts {
     let newest_migration = values_of_mark(output, "newest")
         .into_iter()
         .find(|s| !s.is_empty());
+    let own_applied = values_of_mark(output, "own-applied")
+        .iter()
+        .flat_map(|raw| raw.split(','))
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect();
+    let own_applied_at_ms = values_of_mark(output, "own-applied-at")
+        .first()
+        .and_then(|raw| raw.parse().ok());
     let setting_enabled = values_of_mark(output, "setting")
         .first()
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
@@ -1224,90 +1236,30 @@ pub fn facts_of_psql_output(output: &str) -> PreUpgradeFacts {
         now_ms,
         applied,
         newest_migration,
+        own_applied,
+        own_applied_at_ms,
         setting_enabled,
         runs,
     }
 }
 
-/// Extracts 13-digit migration timestamps from `typeorm_migrations.tsv` or `SchemaMigrations/Index.ts`.
-pub fn migration_timestamps_of(source: &str) -> Option<Vec<i64>> {
-    if let Some(start) = source.find("export default [") {
-        let rest = &source[start + "export default [".len()..];
-        let body = rest.split(']').next().unwrap_or(rest);
-        let mut timestamps = Vec::new();
-        for token in body.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$')) {
-            if token.len() >= 13 {
-                let tail = &token[token.len() - 13..];
-                if tail.bytes().all(|b| b.is_ascii_digit()) {
-                    if let Ok(ts) = tail.parse::<i64>() {
-                        timestamps.push(ts);
-                    }
-                }
-            }
-        }
-        return (!timestamps.is_empty()).then_some(timestamps);
-    }
-
-    let mut tsv = Vec::new();
-    for line in source.lines() {
-        let trimmed = line.trim();
-        if let Some((ts_str, name)) = trimmed.split_once('\t') {
-            if ts_str.len() == 13
-                && ts_str.bytes().all(|b| b.is_ascii_digit())
-                && !name.trim().is_empty()
-            {
-                if let Ok(ts) = ts_str.parse::<i64>() {
-                    tsv.push(ts);
-                }
-            }
-        }
-    }
-    (!tsv.is_empty()).then_some(tsv)
-}
-
-/// Counts target migrations not present in `applied`.
-pub fn pending_migration_count(
-    target_timestamps: Option<&[i64]>,
-    applied: Option<&[i64]>,
-) -> Option<usize> {
-    let target = target_timestamps?;
-    let ran: HashSet<i64> = applied?.iter().copied().collect();
-    Some(target.iter().filter(|ts| !ran.contains(ts)).count())
-}
-
-/// Reads migration timestamps of the target release from `git show` or the workspace.
-pub fn target_migrations_of(
-    runner: &dyn Runner,
-    folder: &Path,
-    git_ref: Option<&str>,
-) -> Option<Vec<i64>> {
-    for file in MIGRATIONS_INDEX_FILES {
-        let source = if let Some(ref_name) = git_ref {
-            let shown = runner.run(
-                &Command::new("git", ["show", &format!("{ref_name}:{file}")])
-                    .cwd(folder.to_path_buf()),
-            );
-            shown.succeeded().then_some(shown.stdout)
-        } else {
-            fs::read_to_string(folder.join(file)).ok()
-        };
-        if let Some(text) = source {
-            return migration_timestamps_of(&text);
-        }
-    }
-    None
-}
-
-/// Whether `run` covers the database as it stands (`PreUpgradeBackup.js::isCovering`).
-pub fn is_covering_backup(run: &BackupRunRow, newest_migration: Option<&str>, now_ms: i64) -> bool {
-    let Some(newest) = newest_migration.filter(|s| !s.is_empty()) else {
+/// Whether `run` covers the database as it is (`PreUpgradeBackup.js::isCovering`),
+/// as the server judges it (`ou_setup::pre_upgrade_backup::covers_this_release`):
+/// no migration ran after it. Its manifest names the last one of the releases
+/// before 18.8; the server's own say when they ran.
+pub fn is_covering_backup(run: &BackupRunRow, facts: &PreUpgradeFacts, now_ms: i64) -> bool {
+    let Some(newest) = facts.newest_migration.as_deref().filter(|s| !s.is_empty()) else {
         return false;
     };
     let Some(finished) = run.finished_at_ms else {
         return false;
     };
+    let started = run.started_at_ms.unwrap_or(run.created_at_ms);
     run.status == "succeeded"
         && run.last_migration.as_deref() == Some(newest)
+        && facts
+            .own_applied_at_ms
+            .is_none_or(|applied| applied < started)
         && now_ms - finished <= COVERS_FOR_MS
 }
 
@@ -1603,7 +1555,7 @@ pub fn take_pre_upgrade_backup(
     install: &Install,
     runner: &dyn Runner,
     pause: &dyn Fn(Duration),
-    target_migrations: Option<&[i64]>,
+    release: Option<&ReleaseMigrations>,
     force: bool,
     to_version: &str,
     command: &str,
@@ -1617,7 +1569,7 @@ pub fn take_pre_upgrade_backup(
         Err(err) => return PreUpgradeOutcome::Unreachable(err),
     };
     let facts = facts_of_psql_output(&facts_raw);
-    let pending = pending_migration_count(target_migrations, facts.applied.as_deref());
+    let pending = pending_migration_count(release, facts.applied.as_deref(), &facts.own_applied);
 
     if pending == Some(0) && !force {
         return PreUpgradeOutcome::NotNeeded;
@@ -1635,7 +1587,7 @@ pub fn take_pre_upgrade_backup(
     if let Some(covering) = facts
         .runs
         .iter()
-        .find(|run| is_covering_backup(run, facts.newest_migration.as_deref(), facts_now_ms))
+        .find(|run| is_covering_backup(run, &facts, facts_now_ms))
     {
         return PreUpgradeOutcome::AlreadyTaken {
             id: covering.id.clone(),

@@ -2,10 +2,9 @@
 // Compose by `npm run update` while the release that runs is still up
 // (#12908).
 
-const fs = require("fs");
 const os = require("os");
-const path = require("path");
 const { databaseOf } = require("./DoctorInContainers");
+const { pendingCountOf } = require("./ReleaseMigrations");
 
 /*
  * WHY
@@ -27,9 +26,10 @@ const { databaseOf } = require("./DoctorInContainers");
  * HOW
  *
  * - Only migrations make the backup needed: those the release updated to
- *   lists (SchemaMigrations/Index.ts, at the commit the checkout moves to)
- *   that the database has not run (public.migrations). With none, none is
- *   taken - unless `--run-backup` asks for one.
+ *   runs (ReleaseMigrations.js, at the commit the checkout moves to) that the
+ *   database has not run (public.migrations, and public.ou_schema_migrations
+ *   for the server's own). With none, none is taken - unless `--run-backup`
+ *   asks for one.
  * - psql runs in the postgres container, as the doctor's checks do
  *   (DoctorInContainers.js): DATABASE_PASSWORD on standard input, never on a
  *   command line, and the SQL after it.
@@ -67,13 +67,6 @@ const READ_FAILURE_TOLERANCE_MS = 60 * 1000;
 // How long one psql may take.
 const PSQL_TIMEOUT_MS = 60 * 1000;
 
-// Where a release lists its schema migrations: Rust baseline TSV first, then historical TypeScript paths.
-const MIGRATIONS_INDEX_FILES = [
-  "rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv",
-  "packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts",
-  "Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts",
-];
-
 /*
  * Run by sh in the postgres container. DATABASE_PASSWORD is the first line
  * of standard input, the SQL the rest; host, port, user and database are its
@@ -107,16 +100,20 @@ const RUN_FIELDS = [
 
 /*
  * What the database has, in one psql run: its clock, the migrations it ran,
- * the newest of them (as a backup's manifest records it), the backup
- * setting, and the last backups taken before an upgrade. A table that is not
- * there yet is read as nothing.
+ * the newest of them (as a backup's manifest records it), the server's own
+ * and when the last of those ran, the backup setting, and the last backups
+ * taken before an upgrade. A table that is not there yet is read as nothing.
  */
 const READ_FACTS_SQL = [
   `SELECT '${MARK}now:' || ${msOf("now()")};`,
-  `SELECT to_regclass('"BackupSetting"') IS NOT NULL AND to_regclass('"BackupRun"') IS NOT NULL AS has_backups, to_regclass('public.migrations') IS NOT NULL AS has_migrations \\gset`,
+  `SELECT to_regclass('"BackupSetting"') IS NOT NULL AND to_regclass('"BackupRun"') IS NOT NULL AS has_backups, to_regclass('public.migrations') IS NOT NULL AS has_migrations, to_regclass('public.ou_schema_migrations') IS NOT NULL AS has_own_migrations \\gset`,
   "\\if :has_migrations",
   `SELECT '${MARK}applied:' || coalesce(string_agg("timestamp"::text, ','), '') FROM public.migrations;`,
   `SELECT '${MARK}newest:' || name FROM public.migrations ORDER BY "timestamp" DESC, id DESC LIMIT 1;`,
+  "\\endif",
+  "\\if :has_own_migrations",
+  `SELECT '${MARK}own-applied:' || coalesce(string_agg(name, ','), '') FROM public.ou_schema_migrations;`,
+  `SELECT '${MARK}own-applied-at:' || ${msOf('max("appliedAt")')} FROM public.ou_schema_migrations;`,
   "\\endif",
   "\\if :has_backups",
   `SELECT '${MARK}setting:' || json_build_object('isEnabled', "isEnabled")::text FROM "BackupSetting" WHERE "deletedAt" IS NULL ORDER BY "createdAt" DESC LIMIT 1;`,
@@ -231,6 +228,7 @@ const runOf = (row) => {
 // Pure: what READ_FACTS_SQL printed.
 const factsOf = (output) => {
   const applied = valuesOf(output, "applied")[0];
+  const ownApplied = valuesOf(output, "own-applied")[0] || "";
 
   return {
     nowMs: numberOf(valuesOf(output, "now")[0]),
@@ -245,106 +243,16 @@ const factsOf = (output) => {
               return Number(timestamp);
             }),
     newestMigration: valuesOf(output, "newest")[0] || null,
+    // None before the first release whose server has migrations of its own.
+    ownApplied: ownApplied.split(",").filter(Boolean),
+    ownAppliedAtMs: numberOf(valuesOf(output, "own-applied-at")[0]),
     setting: jsonOf(valuesOf(output, "setting")[0] || ""),
     runs: valuesOf(output, "run").map(jsonOf).filter(Boolean).map(runOf),
   };
 };
 
-/*
- * Pure: the timestamps of the migrations a release lists, either in
- * rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv (`<13 digits>\t<name>`)
- * or a historical release's SchemaMigrations/Index.ts (`export default [ ... ]`);
- * null when it lists none either way.
- */
-const migrationTimestampsOf = (source) => {
-  const raw = String(source || "");
-  const text = raw
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/\/\/[^\n]*/g, " ");
-  const start = text.indexOf("export default [");
-
-  if (start !== -1) {
-    const end = text.indexOf("]", start);
-    const list = text.slice(
-      start + "export default [".length,
-      end === -1 ? text.length : end,
-    );
-    const timestamps = [];
-
-    for (const name of list.match(/[A-Za-z_$][\w$]*/g) || []) {
-      const timestamp = /(\d{13})$/.exec(name);
-
-      if (timestamp) {
-        timestamps.push(Number(timestamp[1]));
-      }
-    }
-
-    return timestamps.length > 0 ? timestamps : null;
-  }
-
-  // Rust baseline TSV: `<13-digit-timestamp>\t<MigrationName>` per line.
-  const tsvTimestamps = [];
-  for (const line of raw.split(/\r?\n/)) {
-    const match = /^(\d{13})\t\S+/.exec(line.trim());
-    if (match) {
-      tsvTimestamps.push(Number(match[1]));
-    }
-  }
-
-  return tsvTimestamps.length > 0 ? tsvTimestamps : null;
-};
-
-// Pure: how many of a release's migrations the database has not run; null when either is unknown.
-const pendingCountOf = (timestamps, applied) => {
-  if (!Array.isArray(timestamps) || !Array.isArray(applied)) {
-    return null;
-  }
-
-  const ran = {};
-
-  for (const timestamp of applied) {
-    ran[timestamp] = true;
-  }
-
-  return timestamps.filter((timestamp) => {
-    return !ran[timestamp];
-  }).length;
-};
-
 const succeeded = (result) => {
   return Boolean(result) && !result.error && result.status === 0;
-};
-
-/*
- * The migrations of the release at `commit` (the working tree's when null),
- * by their timestamps; null when it lists none that can be read.
- */
-const targetMigrationsOf = (options) => {
-  const fileSystem = options.fileSystem || fs;
-
-  for (const file of MIGRATIONS_INDEX_FILES) {
-    let source = null;
-
-    if (options.commit) {
-      const shown = options.runGit(["show", `${options.commit}:${file}`], {
-        cwd: options.cwd,
-      });
-
-      source = succeeded(shown) ? String(shown.stdout || "") : null;
-    } else {
-      try {
-        source = fileSystem.readFileSync(path.join(options.cwd, file), "utf8");
-      } catch (_error) {
-        source = null;
-      }
-    }
-
-    if (source !== null) {
-      return migrationTimestampsOf(source);
-    }
-  }
-
-  return null;
 };
 
 // Why psql did not answer, in a few words: its own, as a rule.
@@ -407,12 +315,21 @@ const runSqlWith = (runCommand, settings) => {
   };
 };
 
-// Pure: whether a backup taken before an upgrade covers the database as it is (Common's isCoveringPreUpgradeBackup).
-const isCovering = (run, newestMigration, nowMs) => {
+/*
+ * Pure: whether a backup taken before an upgrade covers the database as it
+ * is, as the server judges it (ou-setup's covers_this_release): no migration
+ * ran after it. Its manifest names the last one of the releases before 18.8;
+ * the server's own say when they ran.
+ */
+const isCovering = (run, facts, nowMs) => {
+  const startedAtMs =
+    run.startedAtMs === null ? run.createdAtMs : run.startedAtMs;
+
   return (
     run.status === "succeeded" &&
-    Boolean(newestMigration) &&
-    run.lastMigration === newestMigration &&
+    Boolean(facts.newestMigration) &&
+    run.lastMigration === facts.newestMigration &&
+    (facts.ownAppliedAtMs === null || facts.ownAppliedAtMs < startedAtMs) &&
     run.finishedAtMs !== null &&
     nowMs - run.finishedAtMs <= COVERS_FOR_MS
   );
@@ -581,8 +498,8 @@ const defaultSleep = (ms) => {
 
 /*
  * Has the backup taken before the release updated to migrates, or says why
- * none is. Options: runSql (runSqlWith's), targetMigrations (the release's
- * timestamps, or null), force (back up with no migration to run: npm run
+ * none is. Options: runSql (runSqlWith's), targetMigrations (the release's,
+ * from releaseMigrationsOf), force (back up with no migration to run: npm run
  * update's --run-backup), toVersion, timeoutMinutes, log, command (the one
  * the person ran: npm run update, or npm run upgrade), and for the tests
  * now, sleep, pollIntervalInMs, logIntervalInMs. Resolves { outcome,
@@ -621,7 +538,7 @@ const takeBackupBeforeUpdate = async (options) => {
   }
 
   const facts = factsOf(read.output);
-  const pending = pendingCountOf(given.targetMigrations, facts.applied);
+  const pending = pendingCountOf(given.targetMigrations, facts);
   const result = (outcome, extra) => {
     return Object.assign({ outcome: outcome, pending: pending }, extra || {});
   };
@@ -640,7 +557,7 @@ const takeBackupBeforeUpdate = async (options) => {
 
   const factsNowMs = facts.nowMs === null ? now() : facts.nowMs;
   const covering = facts.runs.filter((run) => {
-    return isCovering(run, facts.newestMigration, factsNowMs);
+    return isCovering(run, facts, factsNowMs);
   })[0];
 
   if (covering) {
@@ -813,7 +730,6 @@ module.exports = {
   TIMEOUT_SETTING,
   SKIP_SETTING,
   STATE_KEY,
-  MIGRATIONS_INDEX_FILES,
   PSQL_SCRIPT,
   READ_FACTS_SQL,
   readRunSql,
@@ -821,9 +737,6 @@ module.exports = {
   withdrawRunSql,
   cancelRunSql,
   factsOf,
-  migrationTimestampsOf,
-  pendingCountOf,
-  targetMigrationsOf,
   runSqlWith,
   isCovering,
   isUnderWay,
