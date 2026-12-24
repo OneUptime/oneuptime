@@ -5,8 +5,8 @@
 //! `"ExternalMcpServer"`, `"TelemetryIngestionKey"`, and `"RunbookSecret"`.
 
 use crate::engine::{
-    DefaultWorkerStepExecutor, PgRunbookQueueDispatcher, Runbook, RunbookExecution,
-    RunbookExecutionEngine, RunbookExecutionStatus, RunbookStep, RunbookStepExecutionState,
+    read_runbook_steps, DefaultWorkerStepExecutor, PgRunbookQueueDispatcher, Runbook,
+    RunbookExecution, RunbookExecutionEngine, RunbookExecutionStatus, RunbookStepExecutionState,
     RunbookTriggerType, RunnerConnectionStatus, WorkerStepExecutor, DEFAULT_CLAIM_TIMEOUT_MS,
 };
 use crate::governance::{
@@ -274,18 +274,6 @@ fn execution_status_from_str(raw: &str) -> RunbookExecutionStatus {
     RunbookExecutionStatus::from_wire_str(raw).unwrap_or(RunbookExecutionStatus::Scheduled)
 }
 
-fn trigger_type_from_str(raw: Option<&str>) -> RunbookTriggerType {
-    match raw.unwrap_or("Manual") {
-        "Webhook" => RunbookTriggerType::Webhook,
-        "Schedule" => RunbookTriggerType::Schedule,
-        "Incident" => RunbookTriggerType::Incident,
-        "Alert" => RunbookTriggerType::Alert,
-        "ScheduledMaintenance" => RunbookTriggerType::ScheduledMaintenance,
-        "Workflow" => RunbookTriggerType::Workflow,
-        _ => RunbookTriggerType::Manual,
-    }
-}
-
 fn connection_status_to_str(status: RunnerConnectionStatus) -> &'static str {
     match status {
         RunnerConnectionStatus::Connected => "connected",
@@ -297,21 +285,6 @@ fn connection_status_from_str(raw: Option<&str>) -> RunnerConnectionStatus {
     match raw.map(str::to_ascii_lowercase).as_deref() {
         Some("connected") => RunnerConnectionStatus::Connected,
         _ => RunnerConnectionStatus::Disconnected,
-    }
-}
-
-fn step_type_to_str(step_type: RunbookStepType) -> &'static str {
-    match step_type {
-        RunbookStepType::Manual => "Manual",
-        RunbookStepType::HttpRequest => "HttpRequest",
-        RunbookStepType::Ai => "AI",
-        RunbookStepType::JavaScript => "JavaScript",
-        RunbookStepType::Bash => "Bash",
-        RunbookStepType::Ssh => "SSH",
-        RunbookStepType::Kubernetes => "Kubernetes",
-        RunbookStepType::Kubectl => "Kubectl",
-        RunbookStepType::McpProxy => "McpProxy",
-        RunbookStepType::ResourceCommand => "ResourceCommand",
     }
 }
 
@@ -556,26 +529,6 @@ impl PgRunbookStore {
             return Ok(None);
         };
         let steps_json: Option<Value> = row.try_get("steps")?;
-        let steps: Vec<RunbookStep> = match steps_json {
-            Some(Value::Array(arr)) => {
-                serde_json::from_value(Value::Array(arr)).map_err(|err| {
-                    tracing::error!(
-                        runbook_id = %id,
-                        error = %err,
-                        "failed to deserialize Runbook.steps JSON from PostgreSQL"
-                    );
-                    PgRunbookStoreError::Json(err)
-                })?
-            }
-            Some(Value::Null) | None => Vec::new(),
-            Some(other) => {
-                tracing::error!(
-                    runbook_id = %id,
-                    "unexpected non-array JSON in Runbook.steps column"
-                );
-                serde_json::from_value(other)?
-            }
-        };
         Ok(Some(Runbook {
             id: row.try_get("_id")?,
             project_id: row.try_get("projectId")?,
@@ -583,7 +536,7 @@ impl PgRunbookStore {
             is_enabled: row.try_get("isEnabled")?,
             is_webhook_enabled: row.try_get("isWebhookEnabled")?,
             webhook_secret_key: self.decrypt_secret_column(row.try_get("webhookSecretKey")?),
-            steps,
+            steps: read_runbook_steps(steps_json.as_ref()),
             next_scheduled_run_at: row.try_get("scheduleNextRunAt")?,
             schedule_interval_secs: None,
         }))
@@ -717,8 +670,10 @@ impl PgRunbookStore {
         let version_i32: i32 = row.try_get("version")?;
         let step_execs_json: Option<Value> = row.try_get("stepExecutions")?;
         let step_executions: Vec<RunbookStepExecutionState> = match step_execs_json {
-            Some(Value::Array(arr)) => {
-                serde_json::from_value(Value::Array(arr)).map_err(|err| {
+            Some(Value::Array(mut states)) => {
+                // What was no object in the runbook was no step there, nor is it one here.
+                states.retain(|state| state.get("step").is_some_and(Value::is_object));
+                serde_json::from_value(Value::Array(states)).map_err(|err| {
                     tracing::error!(
                         execution_id = %exec_id,
                         error = %err,
@@ -742,22 +697,9 @@ impl PgRunbookStore {
             _ => Map::new(),
         };
         let trigger_type_raw: Option<String> = row.try_get("triggerType")?;
-        let trigger_details_json: Option<Value> = row.try_get("triggerDetails")?;
-        let (trigger_details, next_look_at) = match trigger_details_json {
-            Some(Value::String(s)) => (Some(s), None),
-            Some(Value::Object(ref obj)) => {
-                let text = obj
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned);
-                let next_look = obj
-                    .get("nextLookAt")
-                    .and_then(Value::as_str)
-                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                    .map(|dt| dt.with_timezone(&Utc));
-                (text, next_look)
-            }
-            _ => (None, None),
+        let trigger_details = match row.try_get("triggerDetails")? {
+            Some(Value::Object(details)) => Some(details),
+            _ => None,
         };
 
         Ok(RunbookExecution {
@@ -769,7 +711,9 @@ impl PgRunbookStore {
             version: u64::try_from(version_i32.max(1)).unwrap_or(1),
             step_executions,
             inputs,
-            trigger_type: trigger_type_from_str(trigger_type_raw.as_deref()),
+            trigger_type: trigger_type_raw
+                .filter(|value| !value.is_empty())
+                .map(RunbookTriggerType::from),
             trigger_details,
             incident_id: row.try_get("incidentId")?,
             alert_id: row.try_get("alertId")?,
@@ -778,7 +722,7 @@ impl PgRunbookStore {
             created_at: row.try_get("createdAt")?,
             started_at: row.try_get("startedAt")?,
             completed_at: row.try_get("completedAt")?,
-            next_look_at,
+            next_look_at: None,
             stuck_after: row.try_get("stuckAfter")?,
             status_message: row.try_get("failureReason")?,
         })
@@ -796,22 +740,7 @@ impl PgRunbookStore {
     ) -> Result<bool, PgRunbookStoreError> {
         let step_executions_json = serde_json::to_value(&exec.step_executions)?;
         let inputs_json = Value::Object(exec.inputs.clone());
-        let trigger_details_json = if exec.trigger_details.is_some() || exec.next_look_at.is_some()
-        {
-            let mut obj = Map::new();
-            if let Some(ref text) = exec.trigger_details {
-                obj.insert("text".to_string(), Value::String(text.clone()));
-            }
-            if let Some(next_look) = exec.next_look_at {
-                obj.insert(
-                    "nextLookAt".to_string(),
-                    Value::String(next_look.to_rfc3339()),
-                );
-            }
-            Some(Value::Object(obj))
-        } else {
-            None
-        };
+        let trigger_details_json = exec.trigger_details.clone().map(Value::Object);
         let version_i32 = i32::try_from(exec.version).unwrap_or(i32::MAX);
         let name_snap: String = exec.runbook_name_snapshot.chars().take(100).collect();
 
@@ -842,7 +771,6 @@ impl PgRunbookStore {
                 "startedAt" = COALESCE("RunbookExecution"."startedAt", EXCLUDED."startedAt"),
                 "completedAt" = EXCLUDED."completedAt",
                 "failureReason" = EXCLUDED."failureReason",
-                "triggerDetails" = EXCLUDED."triggerDetails",
                 "stuckAfter" = EXCLUDED."stuckAfter"
             WHERE "RunbookExecution"."status" NOT IN ('Cancelled', 'Completed', 'Failed')
             "#,
@@ -862,7 +790,7 @@ impl PgRunbookStore {
         .bind(exec.incident_id)
         .bind(exec.alert_id)
         .bind(exec.scheduled_maintenance_id)
-        .bind(exec.trigger_type.as_str())
+        .bind(exec.trigger_type.as_ref().map(RunbookTriggerType::as_str))
         .bind(&trigger_details_json)
         .bind(&inputs_json)
         .bind(exec.stuck_after)
@@ -879,6 +807,46 @@ impl PgRunbookStore {
     ) -> Result<(), PgRunbookStoreError> {
         let _ = self.upsert_execution_if_active(exec).await?;
         Ok(())
+    }
+
+    /// Writes how far a run is, and answers the version it has now. Answers `None` and writes
+    /// nothing when the run has ended or is gone, and when it was written since `read_at`, the
+    /// version it was read at. What started the run and what it was given is never written again.
+    pub async fn save_execution(
+        &self,
+        run: &RunbookExecution,
+        read_at: Option<u64>,
+    ) -> Result<Option<u64>, PgRunbookStoreError> {
+        let read_at = read_at.map(|version| i64::try_from(version).unwrap_or(i64::MAX));
+        let version: Option<i32> = sqlx::query_scalar(
+            r#"
+            UPDATE "RunbookExecution"
+            SET "status" = $2,
+                "stepExecutions" = $3,
+                "startedAt" = $4,
+                "completedAt" = $5,
+                "failureReason" = $6,
+                "stuckAfter" = $7,
+                "updatedAt" = NOW(),
+                "version" = "version" + 1
+            WHERE "_id" = $1
+              AND "deletedAt" IS NULL
+              AND "status" NOT IN ('Cancelled', 'Completed', 'Failed')
+              AND ($8::bigint IS NULL OR GREATEST("version", 1) = $8)
+            RETURNING GREATEST("version", 1)
+            "#,
+        )
+        .bind(run.id)
+        .bind(execution_status_to_str(run.status))
+        .bind(serde_json::to_value(&run.step_executions)?)
+        .bind(run.started_at)
+        .bind(run.completed_at)
+        .bind(run.status_message.as_deref())
+        .bind(run.stuck_after)
+        .bind(read_at)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(version.and_then(|version| u64::try_from(version).ok()))
     }
 
     /// Counts active webhook-started executions for `runbook_id` in PostgreSQL.

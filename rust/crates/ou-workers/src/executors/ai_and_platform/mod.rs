@@ -23,7 +23,7 @@ use runbooks::*;
 pub(super) use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
 };
-pub(super) use crate::cron::{CronExpression, HandlerError, WorkerJobContext};
+pub(super) use crate::cron::{HandlerError, WorkerJobContext};
 pub(super) use crate::execution::JobDeadline;
 pub(super) use crate::executors::ai_agent_status;
 pub(super) use crate::executors::code_fix_queue;
@@ -42,7 +42,7 @@ pub(super) use ou_admin::ingress_certificates::strip_port;
 pub(super) use ou_crypto::{
     decrypt_with_rotation, encrypt, legacy_hash_bare, ENCRYPTED_VALUE_PREFIX,
 };
-pub(super) use ou_jobs::{EnqueueJob, PgJobQueue};
+pub(super) use ou_jobs::PgJobQueue;
 pub(super) use ou_tz::Tz;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::Row;

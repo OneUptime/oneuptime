@@ -114,7 +114,6 @@ mod tests {
             script: String::new(),
             payload,
             secret_variable_names: Vec::new(),
-            external_mcp_server_id: None,
             inputs: json!({}),
             trigger: None,
             timeout_in_ms: 30_000,

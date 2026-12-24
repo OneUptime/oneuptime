@@ -633,14 +633,10 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
     let mut step = RunbookStep {
         id: "s1".to_string(),
         name: "echo".to_string(),
-        step_type: RunbookStepType::Bash,
+        step_type: RunbookStepType::Bash.into(),
         script: "echo hello-live-$ONEUPTIME_INPUT_TARGET".to_string(),
         payload: json!({}),
         runner_id: Some(live_runner_id),
-        resource_ai_agent_id: None,
-        cluster_identifier: None,
-        resource_identifier: None,
-        external_mcp_server_id: None,
         secret_variable_names: Vec::new(),
         claim_timeout_ms: Some(30_000),
         timeout_in_ms: 10_000,
@@ -788,7 +784,9 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
         .await?
         .ok_or("claimed")?;
     // Cancel execution right after claim so pre-spawn heartbeat gets 404 (cancelled) -> LeaseLost!
-    engine.cancel_execution(cancel_exec.id, project_id, None, Utc::now())?;
+    engine
+        .cancel_execution(cancel_exec.id, project_id, None, Utc::now())
+        .await?;
     assert_eq!(
         client
             .heartbeat_job(claimed.job_id, Duration::from_secs(2))

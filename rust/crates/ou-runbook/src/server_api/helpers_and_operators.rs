@@ -1,9 +1,7 @@
 //! Helper extractors, error mapping, and `/runbook/*` operator/webhook handlers.
 
 use super::*;
-use crate::engine::{
-    EngineError, ManualStepAction, RunbookExecution, RunbookExecutionStatus, StartRunbookRequest,
-};
+use crate::engine::{EngineError, ManualStepAction, RunbookExecution, StartRunbookRequest};
 use crate::governance::{
     generate_webhook_secret_key, is_webhook_secret_key_shape, validate_runbook_inputs,
     RunbookInputsRefusal, RUNBOOK_INPUTS_MAX_BYTES,
@@ -25,10 +23,12 @@ use ou_base_api::{resolve_user_middleware, AuthRequestInput};
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::props::{DbError, InteractionProps, UserType};
 use ou_db_pg::{AuditEvent, AuditUpdate};
+use ou_model_hooks::cloud_cost_report::holds_any_of;
+use ou_model_hooks::runbook::RUNBOOK_RUN_PERMISSIONS;
 use ou_security::RateLimitGranularity;
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Read as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -37,16 +37,6 @@ use uuid::Uuid;
 // ============================================================================
 // Helper Extractors & Error Mapping
 // ============================================================================
-
-/// Permissions that grant starting runbook executions (Node's `RUNBOOK_RUN_PERMISSIONS`).
-pub(super) const RUNBOOK_RUN_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "CreateRunbookExecution",
-    "ProjectMember",
-    "RunbookAdmin",
-    "RunbookMember",
-];
 
 /// Permissions that grant advancing/cancelling runbook executions (`RUNBOOK_ADVANCE_PERMISSIONS`).
 pub(super) const RUNBOOK_ADVANCE_PERMISSIONS: &[&str] = &[
@@ -180,33 +170,15 @@ pub(super) fn principal_from_interaction_props(
         });
     }
 
-    let project_id_str = project_id.to_string();
-    let (can_execute, can_advance, can_manage_webhook) = if let Some(tp) = props
-        .user_tenant_access_permission
-        .get(&project_id_str)
-        .filter(|tp| !tp.is_sso_sign_in_awaited)
-    {
-        let blocked_wide: HashSet<&str> = tp
-            .permissions
-            .iter()
-            .filter(|p| p.is_block_permission && p.label_ids.is_empty())
-            .map(|p| p.permission.as_str())
-            .collect();
-        let allowed: HashSet<&str> = tp
-            .permissions
-            .iter()
-            .filter(|p| !p.is_block_permission && !blocked_wide.contains(p.permission.as_str()))
-            .map(|p| p.permission.as_str())
-            .collect();
-        let has_any = |list: &[&str]| list.iter().any(|p| allowed.contains(*p));
-        let can_write = !props.is_read_only_credential;
-        let execute = can_write && has_any(RUNBOOK_RUN_PERMISSIONS);
-        let advance = can_write && has_any(RUNBOOK_ADVANCE_PERMISSIONS);
-        let manage_webhook = execute && has_any(RUNBOOK_EDIT_PERMISSIONS);
-        (execute, advance, manage_webhook)
-    } else {
-        (false, false, false)
+    // A block on any permission of a list refuses whoever else the caller is
+    // (`assertCanExecuteRunbooks`, `assertCanAdvanceRunbookExecutions`).
+    let project = project_id.to_string();
+    let holds = |accepted: &[&str]| {
+        !props.is_read_only_credential && holds_any_of(props, &project, accepted)
     };
+    let can_execute = holds(RUNBOOK_RUN_PERMISSIONS);
+    let can_advance = holds(RUNBOOK_ADVANCE_PERMISSIONS);
+    let can_manage_webhook = can_execute && holds(RUNBOOK_EDIT_PERMISSIONS);
 
     Ok(OperatorPrincipal {
         user_id,
@@ -765,7 +737,7 @@ pub(super) async fn handle_operator_run_runbook(
                 runbook_id,
                 project_id: principal.project_id,
                 trigger_type: crate::engine::RunbookTriggerType::Manual,
-                trigger_details: Some(format!("user:{}", principal.user_id)),
+                trigger_details: None,
                 inputs_body,
                 raw_body_len: Some(body.len()),
                 incident_id,
@@ -919,74 +891,33 @@ pub(super) async fn handle_cancel_execution(
     let Ok(execution_id) = Uuid::parse_str(&execution_id_str) else {
         return json_error(StatusCode::BAD_REQUEST, "Invalid executionId UUID.");
     };
-    let prior_exec = match state.load_execution(execution_id).await {
-        Ok(exec) => exec,
+    let run = match state.load_execution(execution_id).await {
+        Ok(run) => run,
         Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     };
-    if let Err(refused) = check_may_advance(&state, &principal, prior_exec.as_ref()).await {
+    if let Err(refused) = check_may_advance(&state, &principal, run.as_ref()).await {
         return refused;
     }
-    let now = Utc::now();
 
-    // Node's cancelExecution answers the status the run is left in: a run
-    // that already ended (the engine's only conflict here) is left as it is.
-    match state.engine.cancel_execution(
-        execution_id,
-        principal.project_id,
-        principal.person_id,
-        now,
-    ) {
-        Ok(exec) => {
-            if let Some(ref store) = state.pg_store {
-                let applied = match store.upsert_execution_if_active(&exec).await {
-                    Ok(applied) => applied,
-                    Err(err) => {
-                        if let Some(prev) = prior_exec {
-                            state.engine.upsert_execution(prev);
-                        }
-                        tracing::error!(
-                            execution_id = %execution_id,
-                            error = %err,
-                            "failed to persist cancelled RunbookExecution to PostgreSQL"
-                        );
-                        return json_error(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "Failed to persist runbook execution cancellation.",
-                        );
-                    }
-                };
-                if let Err(err) = store.cancel_jobs_for_execution(execution_id, now).await {
-                    tracing::error!(
-                        execution_id = %execution_id,
-                        error = %err,
-                        "failed to cancel RunnerJobs for cancelled RunbookExecution in PostgreSQL"
-                    );
-                    return json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Failed to cancel runner jobs for runbook execution.",
-                    );
-                }
-                if !applied {
-                    let status = match store.get_execution(execution_id).await {
-                        Ok(Some(pg_exec)) => {
-                            let st = pg_exec.status;
-                            state.engine.upsert_execution(pg_exec);
-                            st
-                        }
-                        _ => exec.status,
-                    };
-                    return (StatusCode::OK, Json(json!({ "status": status }))).into_response();
-                }
+    match state
+        .engine
+        .cancel_execution(
+            execution_id,
+            principal.project_id,
+            principal.person_id,
+            Utc::now(),
+        )
+        .await
+    {
+        Ok(run) => (StatusCode::OK, Json(json!({ "status": run.status }))).into_response(),
+        // A run that ended first is left as it is, and the answer says how it ended.
+        Err(EngineError::Conflict(message)) => match state.load_execution(execution_id).await {
+            Ok(Some(run)) if run.status.is_terminal() => {
+                (StatusCode::OK, Json(json!({ "status": run.status }))).into_response()
             }
-            (StatusCode::OK, Json(json!({ "status": exec.status }))).into_response()
-        }
-        Err(EngineError::Conflict(_)) => {
-            let status = state
-                .engine
-                .get_execution(execution_id)
-                .map_or(RunbookExecutionStatus::Cancelled, |exec| exec.status);
-            (StatusCode::OK, Json(json!({ "status": status }))).into_response()
-        }
+            Ok(_) => map_engine_error(EngineError::Conflict(message)),
+            Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        },
         Err(EngineError::ExecutionNotFound) => json_error(
             StatusCode::NOT_FOUND,
             "OneUptime could not find this runbook run. It may have been deleted.",
@@ -1131,10 +1062,10 @@ pub(super) async fn handle_webhook_post(
 
     // Step 7: Concurrency cap (`RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS`).
     let active_runs = match &state.pg_store {
-        Some(store) => store
-            .count_active_webhook_runs(runbook.id)
-            .await
-            .unwrap_or_else(|_| state.engine.count_active_webhook_runs(runbook.id)),
+        Some(store) => match store.count_active_webhook_runs(runbook.id).await {
+            Ok(count) => count,
+            Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        },
         None => state.engine.count_active_webhook_runs(runbook.id),
     };
     if active_runs >= state.security.webhook_max_active_runs {
@@ -1152,7 +1083,10 @@ pub(super) async fn handle_webhook_post(
                 runbook_id: runbook.id,
                 project_id: runbook.project_id,
                 trigger_type: crate::engine::RunbookTriggerType::Webhook,
-                trigger_details: client.0.as_deref().map(|ip| format!("webhook:{ip}")),
+                trigger_details: client
+                    .0
+                    .as_ref()
+                    .map(|ip| Map::from_iter([("callerIp".to_string(), json!(ip))])),
                 inputs_body: parsed_inputs,
                 raw_body_len: Some(body.len()),
                 incident_id: None,

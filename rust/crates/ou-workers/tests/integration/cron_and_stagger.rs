@@ -1,4 +1,4 @@
-use chrono::{TimeZone, Timelike, Utc};
+use chrono::{DateTime, TimeZone, Timelike, Utc};
 use ou_workers::cron::{
     cron_time, effective_cron_schedule, hash_cron_job_name, is_critical_cron_job_name,
     is_notification_cron_job_name, resolve_cron_queue_name, run_server_alerts_standby,
@@ -9,6 +9,7 @@ use ou_workers::cron::{
     SERVER_ALERTS_STANDBY_JOB_NAME,
 };
 use ou_workers::queues::{read_worker_queues, QueueName};
+use serde_json::Value;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -284,6 +285,55 @@ fn cron_expression_parser_matches_next_after_and_intervals(
         Err(CronParseError::InvalidField { .. })
     ));
 
+    Ok(())
+}
+
+/// Node's words for the schedules it did not read, and when its jobs ran the others: recorded
+/// from `CronTab.ts`, and from cron-parser 4.9.0, by which BullMQ ran them.
+#[test]
+fn schedules_are_read_and_run_as_on_node() -> Result<(), Box<dyn std::error::Error>> {
+    let recorded: Value = serde_json::from_str(include_str!("../fixtures/cron_readings.json"))?;
+    let time = |time: &Value| time.as_str().unwrap_or_default().parse::<DateTime<Utc>>();
+    for case in recorded["schedules"].as_array().ok_or("no schedules")? {
+        let schedule = case["schedule"].as_str().ok_or("no schedule")?;
+        let cron = match CronExpression::parse(schedule) {
+            Ok(cron) => cron,
+            Err(why) => {
+                assert_eq!(case["error"], why.to_string(), "{schedule}");
+                continue;
+            }
+        };
+        let mut after = time(&recorded["from"])?;
+        for run in case["runs"].as_array().ok_or(schedule)? {
+            let run = time(run)?;
+            assert_eq!(
+                cron.next_after(after),
+                Some(run),
+                "{schedule} after {after}"
+            );
+            assert!(cron.matches(run), "{schedule} at {run}");
+            after = run;
+        }
+    }
+    Ok(())
+}
+
+/// A longer name is one for the Dashboard, which goes by its first three letters, and none for
+/// cron-parser, which read the interval of a monitor.
+#[test]
+fn longer_names_are_read_where_the_dashboard_reads_them() -> Result<(), Box<dyn std::error::Error>>
+{
+    let from = "2026-12-23T10:07:20Z".parse()?;
+    let named = CronExpression::parse("0 9 * JAN MON-FRI")?;
+    let shown = CronExpression::parse_as_shown("0 9 * january MONDAY-Friday")?;
+    assert_eq!(
+        shown.next_after(from),
+        Some("2027-01-01T09:00:00Z".parse()?)
+    );
+    assert_eq!(shown.next_after(from), named.next_after(from));
+    let refused = CronExpression::parse("0 9 * * MONDAY").map_err(|why| why.to_string());
+    let why = "\"MONDAY\" is not a recognized value.".to_string();
+    assert_eq!(refused, Err(why));
     Ok(())
 }
 

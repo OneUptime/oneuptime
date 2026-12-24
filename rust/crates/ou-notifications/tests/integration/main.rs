@@ -24,6 +24,7 @@ mod condition_match_goldens;
 mod coverage_saturation;
 mod custom_channel_video_push_and_hooks_pg;
 mod delivery_report_checks_pg;
+mod email_address_lists;
 mod email_addresses;
 mod email_body;
 mod email_branding_license_pg;

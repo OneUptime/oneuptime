@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use thiserror::Error;
@@ -535,15 +535,11 @@ pub struct IncidentSeveritySummary {
     pub is_archived: bool,
 }
 
-/// Record of an error-port transition whose `error` output port had no outgoing edge
-/// (`UnhandledStepFailure`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// A step that left by its Error output with nothing connected to it (`UnhandledStepFailure`).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnhandledStepFailure {
-    /// Node instance ID that routed to an unconnected `error` port.
+    /// The step's id.
     pub node_id: String,
-    /// Component ID of the step.
-    pub component_id: String,
     /// The title of the step's component ("Text to JSON"), as Node names it.
     pub title: String,
 }
@@ -620,15 +616,17 @@ impl WorkflowStepTraceWarning {
     }
 }
 
-/// Durable execution state stored in `WorkflowLog.resumeData` when suspended by `Sleep`
-/// or `RequestApproval`.
+/// What a run that waits (`Sleep`, `RequestApproval`) goes on with. `WorkflowLog.resumeData` holds
+/// it as Node's runner writes it: each step's values under `returnValues`, and a step that failed
+/// by its own id.
 ///
 /// **CRITICAL SECURITY INVARIANT:** This struct MUST NEVER contain workflow variables,
 /// secrets, or OAuth tokens — variables are always re-read fresh from storage on resume.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Value", into = "Value")]
 pub struct ResumeState {
-    /// Remaining FIFO BFS queue of node IDs to execute upon wakeup.
+    /// Remaining FIFO BFS queue of node IDs to execute upon wakeup. A step that waits to run again
+    /// (`RequestApproval`) stands first in it.
     pub pending_stack: VecDeque<String>,
     /// Node IDs already executed prior to suspension.
     pub executed_components: Vec<String>,
@@ -636,18 +634,79 @@ pub struct ResumeState {
     pub component_return_values: BTreeMap<String, Value>,
     /// Unhandled error-port failures recorded prior to suspension.
     pub unhandled_step_failures: Vec<UnhandledStepFailure>,
-    /// When `RequestApproval` suspends with `reenterCurrentComponentOnResume = true`,
-    /// identifies the exact node allowed to re-enter once on resume without triggering
-    /// cycle detection.
-    pub reenter_node_id: Option<String>,
+}
+
+impl From<ResumeState> for Value {
+    fn from(state: ResumeState) -> Self {
+        let values: Map<String, Value> = state
+            .component_return_values
+            .into_iter()
+            .map(|(step, values)| (step, json!({ "returnValues": values })))
+            .collect();
+        let failures: Vec<Value> = state
+            .unhandled_step_failures
+            .into_iter()
+            .map(|failure| json!({ "componentId": failure.node_id, "title": failure.title }))
+            .collect();
+        json!({
+            "pendingStack": state.pending_stack,
+            "executedComponents": state.executed_components,
+            "componentReturnValues": values,
+            "unhandledStepFailures": failures,
+        })
+    }
+}
+
+impl TryFrom<Value> for ResumeState {
+    type Error = serde_json::Error;
+
+    /// Reads what Node's runner saved, and what this server saved before it wrote the same: the
+    /// values without `returnValues` around them, a failed step under `nodeId`, and always a
+    /// `reenterNodeId`, which Node never wrote.
+    fn try_from(stored: Value) -> Result<Self, Self::Error> {
+        let mut stored: Map<String, Value> = serde_json::from_value(stored)?;
+        let has_bare_values = stored.contains_key("reenterNodeId");
+        let mut part = |key: &str| stored.remove(key).filter(|value| !value.is_null());
+        // Without it there is no telling which steps are left to run.
+        let pending_stack = serde_json::from_value(part("pendingStack").unwrap_or_default())?;
+        let executed_components =
+            part("executedComponents").map_or_else(|| Ok(Vec::new()), serde_json::from_value)?;
+        let values: Map<String, Value> =
+            part("componentReturnValues").map_or_else(|| Ok(Map::new()), serde_json::from_value)?;
+        let component_return_values = values
+            .into_iter()
+            .map(|(step, mut values)| match values.get_mut("returnValues") {
+                Some(inner) if !has_bare_values => (step, inner.take()),
+                _ => (step, values),
+            })
+            .collect();
+        let unhandled_step_failures = part("unhandledStepFailures")
+            .as_ref()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|failure| {
+                let text = |key: &str| failure.get(key)?.as_str().map(str::to_string);
+                Some(UnhandledStepFailure {
+                    node_id: text("nodeId").or_else(|| text("componentId"))?,
+                    title: text("title")?,
+                })
+            })
+            .collect();
+        Ok(Self {
+            pending_stack,
+            executed_components,
+            component_return_values,
+            unhandled_step_failures,
+        })
+    }
 }
 
 impl ResumeState {
-    /// Serializes this `ResumeState` and enforces the hard `1 MiB` (`WORKFLOW_MAX_RESUME_DATA_BYTES`) cap
-    /// on its JSON's size in bytes (`assertResumeDataWithinLimit`).
+    /// This state as `WorkflowLog.resumeData` holds it, refused when its JSON is longer than
+    /// `max_bytes` (`assertResumeDataWithinLimit`).
     pub fn to_bounded_json(&self, max_bytes: usize) -> Result<Value, WorkflowError> {
-        // Text and JSON values only, so it always serializes.
-        let value = serde_json::to_value(self).unwrap_or_default();
+        let value = Value::from(self.clone());
         let byte_length = value.to_string().len();
         if byte_length > max_bytes {
             return Err(WorkflowError::BadData(format!(

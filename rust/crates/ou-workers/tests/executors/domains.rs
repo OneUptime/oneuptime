@@ -1685,7 +1685,7 @@ async fn runbook_start_scheduled_runs_plans_creates_execution_enqueues_and_reque
         .await?;
     sqlx::query(
         r#"UPDATE "RunbookExecution"
-           SET "createdAt" = NOW() - INTERVAL '10 minutes'
+           SET "updatedAt" = NOW() - INTERVAL '10 minutes'
            WHERE "_id" = $1"#,
     )
     .bind(exec_row.0)

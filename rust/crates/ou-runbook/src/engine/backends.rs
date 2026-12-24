@@ -26,28 +26,7 @@ impl PgRunbookQueueDispatcher {
 
     /// Converts a `QueuedRunbookJob` into an `ou_jobs::EnqueueJob` targeting the `"Runbook"` queue.
     pub fn to_enqueue_job(job: &QueuedRunbookJob) -> ou_jobs::EnqueueJob {
-        let exec_id = job.runbook_execution_id.to_string();
-        let mut enq = ou_jobs::EnqueueJob::new(
-            RUNBOOK_QUEUE_NAME,
-            json!({
-                "jobName": RUNBOOK_EXECUTION_JOB_NAME,
-                "isScheduledRun": false,
-                "dueAt": job.enqueued_at,
-                "runbookExecutionId": exec_id,
-                "enqueuedAt": job.enqueued_at,
-                "data": {
-                    "runbookExecutionId": exec_id,
-                    "enqueuedAt": job.enqueued_at,
-                },
-            }),
-        );
-        enq.delay = job.delay;
-        enq.idempotency_key = job.idempotency_key.clone();
-        // Tried once, as Node's `attempts: 1` (RunbookExecutionJob.ts) and the
-        // Runbook queue's no-retry policy: the execution is queued again by
-        // its Runner's result, its next look or the stuck-execution sweep.
-        enq.max_attempts = 1;
-        enq
+        ou_jobs::runbook_execution_job(job.runbook_execution_id, job.enqueued_at, job.delay)
     }
 }
 
@@ -176,13 +155,13 @@ pub trait WorkerStepExecutor: Send + Sync + std::fmt::Debug {
     ) -> RunnerJobResult {
         self.execute_ai_step(step, inputs).await
     }
-    /// Executes an agentic AI step with full execution context plus trigger type and trigger
-    /// metadata (`AIStepExecutor.ts`, `A4-T6-11`).
+    /// Executes an agentic AI step with full execution context, and with what started the run
+    /// (`AIStepExecutor.ts`, `A4-T6-11`).
     async fn execute_ai_step_with_trigger(
         &self,
         ctx: &AiStepExecutionContext<'_>,
-        _trigger_type: RunbookTriggerType,
-        _trigger_details: Option<&str>,
+        _trigger_type: Option<&RunbookTriggerType>,
+        _trigger_details: Option<&Map<String, Value>>,
         step: &RunbookStep,
         inputs: &Map<String, Value>,
     ) -> RunnerJobResult {
