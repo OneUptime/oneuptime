@@ -8,6 +8,8 @@ use super::recommended_rules::{
     add_recommended_rules_handler, bulk_add_recommended_rules_handler,
     bulk_recommended_rules_handler, recommended_rules_handler,
 };
+use super::report_reading::ReportSource;
+use super::setup::{Span, Unmeasurable};
 use super::*;
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::pg_slo::measure_live_event_release_check;
@@ -352,6 +354,40 @@ struct JudgedMonthlyFigures {
     verdict: &'static str,
 }
 
+impl From<EventSliResult> for MonthlyFigures {
+    fn from(counted: EventSliResult) -> Self {
+        Self {
+            total: counted.total_count as f64,
+            bad: counted.total_count.saturating_sub(counted.good_count) as f64,
+            sli_percentage: counted.sli_percentage,
+        }
+    }
+}
+
+/// How long `monitor_ids`, monitors of `slo`, were measured and down in a month.
+fn uptime_figures(
+    slo: &SloRecord,
+    monitor_ids: &[String],
+    (window_start, window_end): Span,
+    now: DateTime<Utc>,
+) -> MonthlyFigures {
+    let measured = compute_time_sli(TimeSliInput {
+        monitor_ids,
+        timelines: &slo.monitor_timelines,
+        downtime_status_ids: &slo.downtime_status_ids,
+        first_measured_at: &slo.monitor_first_measured_at,
+        window_start,
+        window_end,
+        now,
+        mode: slo.multi_monitor_mode,
+    });
+    MonthlyFigures {
+        total: measured.total_seconds,
+        bad: measured.bad_seconds,
+        sli_percentage: (measured.total_seconds > 0.0).then_some(measured.sli_percentage),
+    }
+}
+
 fn monthly_report_unit(sli_type: SliType) -> &'static str {
     match sli_type {
         SliType::RequestSuccess | SliType::RequestLatency => "Requests",
@@ -547,11 +583,30 @@ pub(super) async fn monthly_report_handler(
                 "Service Level Objective not found. Check the SLO's ID, and that it belongs to the project you are signed in to.".to_string(),
             )
         })?;
-    validate_target_percentage(slo.target_percentage)?;
+    let databases = (state.store.pg_pool(), state.store.clickhouse_client());
+    let source = ReportSource::read(databases.0, &slo).await?;
 
     let tz = report_timezone(slo.timezone.as_deref());
-    let tz_name = tz.name();
     let unit = monthly_report_unit(slo.sli_type);
+    let mut report = json!({
+        "sloId": slo.id,
+        "sloName": slo.name,
+        "sliType": source.sli_type,
+        "unit": unit,
+        "timezone": tz.name(),
+        "period": match period {
+            ReportPeriod::LastMonths(m) => json!({ "kind": "LastMonths", "months": m }),
+            ReportPeriod::Year(y) => json!({ "kind": "Year", "year": y }),
+        },
+        "generatedAt": iso_utc(now),
+    });
+    // `report` is an object literal, so indexing it inserts.
+    if validate_target_percentage(slo.target_percentage).is_ok() {
+        report["targetPercentage"] = json!(slo.target_percentage);
+    }
+    if let Some(reason) = source.no_report {
+        return Ok(Json(with_nothing_to_report(report, reason)));
+    }
     let months = report_months(period, tz, now);
 
     let month_windows: Vec<(DateTime<Utc>, DateTime<Utc>, bool, f64)> = months
@@ -575,45 +630,34 @@ pub(super) async fn monthly_report_handler(
         .find(|(_, _, is_mtd, _)| *is_mtd)
         .map_or(0.0, |(_, _, _, left)| *left);
 
-    let mut aggregate_figures = Vec::with_capacity(month_windows.len());
-    let mut months_json = Vec::with_capacity(month_windows.len());
-
-    for &(start_utc, end_utc, is_mtd, seconds_left) in &month_windows {
-        let figures = if slo.sli_type.is_event_sli() {
-            let ev = compute_event_sli(&slo.event_buckets, start_utc, end_utc, None);
-            let total = ev.total_count as f64;
-            let bad = ev.total_count.saturating_sub(ev.good_count) as f64;
-            MonthlyFigures {
-                total,
-                bad,
-                sli_percentage: ev.sli_percentage,
-            }
-        } else {
-            let res = compute_time_sli(TimeSliInput {
-                monitor_ids: &slo.monitor_ids,
-                timelines: &slo.monitor_timelines,
-                downtime_status_ids: &slo.downtime_status_ids,
-                first_measured_at: &slo.monitor_first_measured_at,
-                window_start: start_utc,
-                window_end: end_utc,
-                now,
-                mode: slo.multi_monitor_mode,
-            });
-            MonthlyFigures {
-                total: res.total_seconds,
-                bad: res.bad_seconds,
-                sli_percentage: (res.total_seconds > 0.0).then_some(res.sli_percentage),
-            }
-        };
-        aggregate_figures.push(figures);
-        let judged =
-            judge_monthly_figures(figures, slo.target_percentage, unit, is_mtd, seconds_left);
-        let mut row = figures_to_json(judged);
-        row.insert("monthStart".to_string(), json!(iso_utc(start_utc)));
-        row.insert("monthEnd".to_string(), json!(iso_utc(end_utc)));
-        row.insert("isMonthToDate".to_string(), json!(is_mtd));
-        months_json.push(Value::Object(row));
-    }
+    let aggregate_figures: Vec<MonthlyFigures> = if slo.sli_type.is_event_sli() {
+        let spans: Vec<Span> = month_windows
+            .iter()
+            .map(|&(start_utc, end_utc, _, _)| (start_utc, end_utc))
+            .collect();
+        let counted = source.months(databases, &slo, &spans).await?;
+        counted.into_iter().map(MonthlyFigures::from).collect()
+    } else {
+        month_windows
+            .iter()
+            .map(|&(start_utc, end_utc, _, _)| {
+                uptime_figures(&slo, &slo.monitor_ids, (start_utc, end_utc), now)
+            })
+            .collect()
+    };
+    let months_json: Vec<Value> = month_windows
+        .iter()
+        .zip(&aggregate_figures)
+        .map(|(&(start_utc, end_utc, is_mtd, seconds_left), &figures)| {
+            let judged =
+                judge_monthly_figures(figures, slo.target_percentage, unit, is_mtd, seconds_left);
+            let mut row = figures_to_json(judged);
+            row.insert("monthStart".to_string(), json!(iso_utc(start_utc)));
+            row.insert("monthEnd".to_string(), json!(iso_utc(end_utc)));
+            row.insert("isMonthToDate".to_string(), json!(is_mtd));
+            Value::Object(row)
+        })
+        .collect();
 
     let judged_total = judge_monthly_figures(
         sum_monthly_figures(&aggregate_figures),
@@ -647,21 +691,7 @@ pub(super) async fn monthly_report_handler(
             let mut per_month_figs = Vec::with_capacity(month_windows.len());
             let mut per_month_json = Vec::with_capacity(month_windows.len());
             for &(start_utc, end_utc, is_mtd, seconds_left) in &month_windows {
-                let res = compute_time_sli(TimeSliInput {
-                    monitor_ids: &single_id,
-                    timelines: &slo.monitor_timelines,
-                    downtime_status_ids: &slo.downtime_status_ids,
-                    first_measured_at: &slo.monitor_first_measured_at,
-                    window_start: start_utc,
-                    window_end: end_utc,
-                    now,
-                    mode: slo.multi_monitor_mode,
-                });
-                let figs = MonthlyFigures {
-                    total: res.total_seconds,
-                    bad: res.bad_seconds,
-                    sli_percentage: (res.total_seconds > 0.0).then_some(res.sli_percentage),
-                };
+                let figs = uptime_figures(&slo, &single_id, (start_utc, end_utc), now);
                 per_month_figs.push(figs);
                 let judged =
                     judge_monthly_figures(figs, slo.target_percentage, unit, is_mtd, seconds_left);
@@ -695,24 +725,26 @@ pub(super) async fn monthly_report_handler(
         monitor_entries.into_iter().map(|(_, _, val)| val).collect()
     };
 
-    let period_json = match period {
-        ReportPeriod::LastMonths(m) => json!({ "kind": "LastMonths", "months": m }),
-        ReportPeriod::Year(y) => json!({ "kind": "Year", "year": y }),
-    };
+    report["months"] = Value::Array(months_json);
+    report["total"] = Value::Object(total_obj);
+    report["monitors"] = Value::Array(monitors_json);
+    Ok(Json(report))
+}
 
-    Ok(Json(json!({
-        "sloId": slo.id,
-        "sloName": slo.name,
-        "sliType": slo.sli_type,
-        "unit": unit,
-        "targetPercentage": slo.target_percentage,
-        "timezone": tz_name,
-        "period": period_json,
-        "generatedAt": iso_utc(now),
-        "months": months_json,
-        "total": Value::Object(total_obj),
-        "monitors": monitors_json,
-    })))
+/// The report of an SLO that measures nothing to report on, with why
+/// (`buildUnavailableSloMonthlyReport`).
+fn with_nothing_to_report(mut report: Value, reason: Unmeasurable) -> Value {
+    report["months"] = json!([]);
+    report["total"] = json!({
+        "includesMonthToDate": false,
+        "total": 0,
+        "bad": 0,
+        "verdict": "NoData",
+    });
+    report["monitors"] = json!([]);
+    report["unavailableReason"] = json!(reason.name());
+    report["unavailableMessage"] = json!(reason.report_message());
+    report
 }
 
 pub(super) const SLO_TABLE: &str = "ServiceLevelObjective";
