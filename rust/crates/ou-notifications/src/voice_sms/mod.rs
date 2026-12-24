@@ -3,6 +3,7 @@
 //! (`version: 1`, `3` attempts `[1s, 4s]`), Alternative Telephony Provider
 //! Dispatcher (all 10 alternative providers), and PhoneNumber lifecycle service.
 
+use crate::messaging_push::OWN_SERVICE_RETRY_DELAYS;
 use aws_lc_rs::hmac;
 use base64::Engine as _;
 use ou_delivery_ledger::reason::ReasonSource;
@@ -49,8 +50,7 @@ const CALL_AND_SMS_GATEWAY_NAME: &str = "the SMS and call gateway";
 const CALL_AND_SMS_GATEWAY_TEST_MESSAGE: &str =
     "This is a test of your SMS and call gateway from OneUptime. Answer 2xx and send nothing.";
 /// Waits before the gateway's second and third attempt (Node `SIGNED_WEBHOOK_RETRY_DELAYS_MS`).
-const CALL_AND_SMS_GATEWAY_RETRY_DELAYS: [Duration; 2] =
-    [Duration::from_secs(1), Duration::from_secs(4)];
+const CALL_AND_SMS_GATEWAY_RETRY_DELAYS: [Duration; 2] = OWN_SERVICE_RETRY_DELAYS;
 
 /// Errors returned by voice, SMS, telephony gateway, and phone number operations. As text, each
 /// is what the people of a project read of it: in a test's answer, the message's log and the

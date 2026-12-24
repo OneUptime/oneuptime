@@ -70,7 +70,6 @@ use sqlx::{PgPool, Row};
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
 use url::Url;
 use uuid::Uuid;
 
@@ -806,7 +805,7 @@ impl ChannelDispatcher {
             &cfg,
             event_type.unwrap_or("on-call.page"),
             payload,
-            Some([Duration::from_millis(50), Duration::from_millis(100)]),
+            None,
         )
         .await;
 

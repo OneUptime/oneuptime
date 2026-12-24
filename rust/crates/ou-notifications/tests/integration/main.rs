@@ -26,6 +26,7 @@ mod chat_actions_as_member;
 mod condition_match_goldens;
 mod coverage_saturation;
 mod custom_channel_video_push_and_hooks_pg;
+mod custom_channel_waits;
 mod delivery_report_checks_pg;
 mod email_address_lists;
 mod email_addresses;
