@@ -1,6 +1,7 @@
 //! Record creation pipeline, create permission checks, and private-parent guards.
 
 use super::*;
+use crate::column_lengths::refuse_longer_texts;
 use crate::creator_owner::is_owned_by_creator_first;
 use crate::empty_values::read_empty_lists;
 use crate::file_references;
@@ -394,7 +395,9 @@ impl PgService {
                 .await?;
             hooks.on_create_permitted(ctx, on_create).await?;
         }
-        store_typed_values(table, &mut on_create.create_by.data, false)?;
+        let create_by = &mut on_create.create_by;
+        refuse_longer_texts(table, &create_by.data, &create_by.props)?;
+        store_typed_values(table, &mut create_by.data, false)?;
 
         // Enforce @UniqueColumnBy, @UniqueColumnsTogether, and Project.requireUniqueNames
         // (#14405 Finding 1). A name OneUptime picked for the person is numbered first, when
