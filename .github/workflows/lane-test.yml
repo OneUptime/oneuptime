@@ -1,0 +1,296 @@
+name: Lane Test
+on:
+  push:
+    branches: ["lane-test/**"]
+concurrency:
+  group: lane-test-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  RUSTFLAGS: "-D warnings -C link-arg=-fuse-ld=mold"
+  OU_TEST_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+  OU_TEST_CLICKHOUSE_URL: http://default:password@127.0.0.1:8123
+  OU_TEST_VALKEY_URL: redis://127.0.0.1:6379
+  OU_TEST_REQUIRE_SERVICES: "1"
+  RUST_MIN_STACK: "8388608"
+jobs:
+  test-0:
+    name: "ou-model-hooks ou-db-pg ou-base-api ou-billing ou-telemetry ou-monitor-text ou-message-queues"
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start PostgreSQL, ClickHouse and Valkey
+        run: |
+          docker run -d --name ou-test-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=postgres \
+            mirror.gcr.io/library/postgres:15 -c max_connections=400 -c authentication_timeout=10s \
+            -c fsync=off -c full_page_writes=off -c synchronous_commit=off
+          docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
+            -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
+            -v "$GITHUB_WORKSPACE/Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro" \
+            mirror.gcr.io/clickhouse/clickhouse-server:26.7.38.18
+          docker run -d --name ou-test-valkey -p 127.0.0.1:6379:6379 mirror.gcr.io/valkey/valkey:9.1-alpine
+
+      - name: Install the linker and Rust
+        run: |
+          sudo fallocate -l 16G /swapfile-build && sudo chmod 600 /swapfile-build && sudo mkswap /swapfile-build && sudo swapon /swapfile-build
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold pkg-config libssl-dev
+          rustup toolchain install stable 
+          rustup default stable
+      - name: The downloaded crates
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-cargo-test-none
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-
+
+      - name: Install cargo-nextest
+        run: |
+          mkdir -p "$HOME/.cargo/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/n.tar.gz" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz
+          echo "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  $RUNNER_TEMP/n.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/n.tar.gz" -C "$HOME/.cargo/bin" cargo-nextest
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          t="$RUNNER_TEMP/postgres-tools"; mkdir -p "$t"
+          for tool in pg_dump pg_restore psql; do
+            printf '#!/bin/sh\nexec docker run --rm --net=host --user "$(id -u):$(id -g)" -e PGPASSWORD --volume=/tmp:/tmp mirror.gcr.io/library/postgres:15 /usr/bin/%s "$@"\n' "$tool" > "$t/$tool"; chmod +x "$t/$tool"
+          done
+          echo "OU_TEST_PG_TOOLS=$t" >> "$GITHUB_ENV"
+
+      - name: Wait for PostgreSQL, ClickHouse and its Keeper, and Valkey
+        run: |
+          for attempt in $(seq 1 60); do
+            if docker exec ou-test-postgres pg_isready -h 127.0.0.1 -U postgres >/dev/null \
+              && docker exec ou-test-clickhouse wget -q -O /dev/null http://127.0.0.1:8123/ping http://127.0.0.1:9182/ready \
+              && docker exec ou-test-valkey valkey-cli ping >/dev/null; then
+              docker exec ou-test-clickhouse clickhouse-client --password password -q 'CREATE DATABASE IF NOT EXISTS oneuptime'; exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Test
+        working-directory: rust
+        run: |
+          for name in $(compgen -e | grep '^GITHUB_'); do unset "$name"; done
+          for info in /proc/$$/fdinfo/*; do
+            fd="${info##*/}"
+            flags="$(sed -n 's/^flags:[[:space:]]*//p' "$info" 2>/dev/null || true)"
+            if [ "$fd" -gt 2 ] && [ -n "$flags" ] && [ $(( 8#$flags & 8#2000000 )) -eq 0 ]; then eval "exec $fd>&-"; fi
+          done
+          cargo nextest run -p ou-model-hooks -p ou-db-pg -p ou-base-api -p ou-billing -p ou-telemetry -p ou-monitor-text -p ou-message-queues --all-features --no-fail-fast -E 'package(ou-model-hooks) | (package(ou-db-pg) & test(/(^|::)(every_list_a_rule_can_be_limited_to_has_its_join_table|exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding|required_fields_validation_returns_400_naming_missing_column)$/)) | (package(ou-base-api) & test(/(^|::)(a_create_takes_no_value_for_a_column_only_the_server_sets|a_field_no_record_has_is_left_out_of_a_create_and_refused_in_a_read|base_api_error_envelopes_validation_hooks_and_default_resolvers|the_answer_of_a_create_holds_no_column_nobody_may_read)$/)) | (package(ou-billing) & test(/(^|::)(a_status_reads_and_writes_the_providers_word)$/)) | (package(ou-telemetry) & test(/(^|::)(a_keys_budgets_are_within_its_projects)$/)) | (package(ou-monitor-text) & test(/(^|::)(a_key_and_a_link_are_read_as_an_app_reads_them|what_is_stored_already_is_read_when_it_is_short_too|what_no_code_can_be_made_from_is_refused_with_the_reason)$/)) | (package(ou-message-queues) & test(/(^|::)(a_queue_typed_by_hand_gets_the_identity_its_traces_have|what_is_no_queue_is_refused_with_what_to_enter)$/))'
+  test-1:
+    name: "ou-domain-core ou-domain-incidents ou-notifications ou-ai ou-workers ou-workflow ou-mcp ou-runbook"
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start PostgreSQL, ClickHouse and Valkey
+        run: |
+          docker run -d --name ou-test-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=postgres \
+            mirror.gcr.io/library/postgres:15 -c max_connections=400 -c authentication_timeout=10s \
+            -c fsync=off -c full_page_writes=off -c synchronous_commit=off
+          docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
+            -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
+            -v "$GITHUB_WORKSPACE/Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro" \
+            mirror.gcr.io/clickhouse/clickhouse-server:26.7.38.18
+          docker run -d --name ou-test-valkey -p 127.0.0.1:6379:6379 mirror.gcr.io/valkey/valkey:9.1-alpine
+
+      - name: Install the linker and Rust
+        run: |
+          sudo fallocate -l 16G /swapfile-build && sudo chmod 600 /swapfile-build && sudo mkswap /swapfile-build && sudo swapon /swapfile-build
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold pkg-config libssl-dev
+          rustup toolchain install stable 
+          rustup default stable
+      - name: The downloaded crates
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-cargo-test-none
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-
+
+      - name: Install cargo-nextest
+        run: |
+          mkdir -p "$HOME/.cargo/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/n.tar.gz" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz
+          echo "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  $RUNNER_TEMP/n.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/n.tar.gz" -C "$HOME/.cargo/bin" cargo-nextest
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          t="$RUNNER_TEMP/postgres-tools"; mkdir -p "$t"
+          for tool in pg_dump pg_restore psql; do
+            printf '#!/bin/sh\nexec docker run --rm --net=host --user "$(id -u):$(id -g)" -e PGPASSWORD --volume=/tmp:/tmp mirror.gcr.io/library/postgres:15 /usr/bin/%s "$@"\n' "$tool" > "$t/$tool"; chmod +x "$t/$tool"
+          done
+          echo "OU_TEST_PG_TOOLS=$t" >> "$GITHUB_ENV"
+
+      - name: Wait for PostgreSQL, ClickHouse and its Keeper, and Valkey
+        run: |
+          for attempt in $(seq 1 60); do
+            if docker exec ou-test-postgres pg_isready -h 127.0.0.1 -U postgres >/dev/null \
+              && docker exec ou-test-clickhouse wget -q -O /dev/null http://127.0.0.1:8123/ping http://127.0.0.1:9182/ready \
+              && docker exec ou-test-valkey valkey-cli ping >/dev/null; then
+              docker exec ou-test-clickhouse clickhouse-client --password password -q 'CREATE DATABASE IF NOT EXISTS oneuptime'; exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Test
+        working-directory: rust
+        run: |
+          for name in $(compgen -e | grep '^GITHUB_'); do unset "$name"; done
+          for info in /proc/$$/fdinfo/*; do
+            fd="${info##*/}"
+            flags="$(sed -n 's/^flags:[[:space:]]*//p' "$info" 2>/dev/null || true)"
+            if [ "$fd" -gt 2 ] && [ -n "$flags" ] && [ $(( 8#$flags & 8#2000000 )) -eq 0 ]; then eval "exec $fd>&-"; fi
+          done
+          cargo nextest run -p ou-domain-core -p ou-domain-incidents -p ou-notifications -p ou-ai -p ou-workers -p ou-workflow -p ou-mcp -p ou-runbook --all-features --no-fail-fast -E '(package(ou-domain-core) & test(/(^|::)(a4_t2_09_monitor_lifecycle_and_team_member_hooks_honor_updated_ids|a_body_that_is_not_a_json_object_is_refused_first|a_change_during_a_rollup_of_its_site_is_not_missed|a_change_is_held_to_the_same_checks|a_change_that_takes_away_what_a_provider_needs_is_refused_and_changes_nothing|a_completed_captures_file_is_downloaded_and_audited|a_config_names_a_server_that_can_be_one|a_config_signs_in_to_amazon_ses_in_a_way_that_can_work|a_connection_says_how_it_signs_in|a_device_is_given_only_addresses_it_can_be_matched_by|a_field_left_out_is_gone_and_a_credential_left_out_stays|a_groups_events_are_answered_as_the_api_lists_status_events|a_groups_timeline_merges_its_monitors_events|a_job_that_meets_another_rollup_of_its_project_comes_again|a_machine_can_be_placed_at_any_site_of_the_project|a_monitor_made_for_a_device_keeps_checking_it|a_policy_covers_only_sites_roles_and_labels_the_project_has|a_policy_takes_no_template_that_something_else_makes_monitors_from|a_project_principal_converts_a_query_with_ai|a_project_with_no_network_counts_nothing|a_projects_first_pager_leaves_its_calls_on_the_servers_own_account|a_provider_is_used_for_what_it_can_do_when_nothing_is_said|a_signals_share_is_within_what_its_project_is_given|a_site_rolls_up_from_its_subtree_and_its_alert_opens_and_resolves|a_status_oneuptime_sets_is_no_ones_change_of_the_monitor|a_template_keeps_only_steps_a_check_can_judge|a_test_notification_goes_out_as_a_page_would|an_accounts_owner_is_emailed_what_was_done_with_its_sign_in|an_accounts_person_is_emailed_what_changed_of_it|an_email_that_warns_an_owner_says_when_and_from_where|baseline_alerts_are_active_once_they_are_enabled|cloud_parity_connection_and_notification_hooks_reconcile_secrets_and_defaults_on_pg|finding3_and_4_hooks_preserve_secrets_and_enforce_defaults_and_flags|group_c_network_sites_usage_latency_hosts_imports_and_clickhouse_parity|monitor_status_hooks_pg_lifecycle_past_insert_switch_and_lock_errors|monitor_template_hooks_reject_unsupported_do_not_sync_fields|moving_monitors_names_another_probe_to_move_them_to|network_import_routes_runner_naming_and_site_rollups_work_end_to_end_on_pg|network_inventory_devices_sites_alert_policies_auto_import_and_vmware_overrides_pg|network_parity_hooks_and_backfill_enforce_hierarchy_device_policy_invariants_on_pg|r3_t2_09_connection_hooks_block_cross_tenant_and_cross_label_oracles|r3_t2_17_call_and_sms_gateway_test_returns_response_status_code|recommendation_coverage_needs_questions_and_somebody_of_the_project|settings_a_provider_can_never_send_with_are_refused_with_what_is_missing|the_hooks_of_files_projects_and_views_register_once|the_maintenance_windows_are_those_of_one_site|wave2_network_devices_sites_discovery_hosts_cloud_and_resource_ai|wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecycle_pg|wave4g_shared_names_unique_names_used_by_and_oss_check_in|whoever_gives_a_policy_its_template_may_create_monitors_and_read_it)$/)) | (package(ou-domain-incidents) & test(/(^|::)(a4_t2_01_non_root_scheduled_maintenance_and_holiday_calendar_updates_pg|a_comment_mentions_people_by_their_ids|a_maintenance_template_is_in_a_time_zone_there_is_pg|a_template_whose_first_event_ends_before_it_starts_still_makes_its_events_pg|an_action_item_has_a_status_there_is|an_escalation_rule_is_the_policy_s_next_level_unless_placed|an_incident_that_is_opened_again_is_told_of_when_it_takes_too_long|no_record_is_there_without_the_job_that_finishes_it|plivo_reads_a_page_out_twice_and_waits_for_a_key|rules_sent_together_leave_a_free_plans_policy_with_one|user_overrides_hooks_team_global_overlap_edit_feed_add_access_and_end_now_pg|wave5_lifecycle_postmortem_episode_roles_and_maintenance_hooks_pg|wave8_hooks_oncall_postmortem_public_notes_paging_timing_and_carried_alerts_pg|what_a_node_release_did_not_finish_is_finished_once)$/)) | (package(ou-notifications) & test(/(^|::)(a4_t3_15_and_16_server_gateway_atomic_cas_timeline_and_plivo_test_answer_url|a_bought_number_is_attached_for_whoever_bought_it|a_callback_signed_as_sinch_signs_it_is_taken|a_gateway_reports_on_a_message_where_that_is_switched_on|a_look_up_is_refused_in_nodes_order|a_page_asks_for_a_key_and_the_call_goes_on_with_what_the_key_did|a_policy_whose_number_cannot_be_released_is_not_deleted|call_and_sms_gateway_retries_signing_and_all_ten_alternative_providers|complete_axum_notification_router_both_prefixes_and_workspace_routes|custom_channel_payloads_mqtt_tls_http_and_health_pg|email_events_senders_and_settings_end_to_end|live_pg_a_call_through_the_rust_gateway_is_answered_and_its_keypad_1_acknowledges_the_page|live_pg_a_call_whose_pbx_cannot_be_reached_is_reported_failed_to_the_app|messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg|notification_data_store_trait_default_methods_behave_safely|push_support_vapid_transports_dead_device_and_receipts_pg|router_unconfigured_503_and_error_paths|sending_health_and_all_model_hooks_pg|telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks|wave3_model_hooks_validate_hotline_workspace_and_incoming_call_numbers)$/)) | (package(ou-ai) & test(/(^|::)(a4_t8_07_ask_ai_turn_persists_records_seen_and_blocks_auto_run_on_unseen_workflow_or_code|a_changed_connection_is_checked_with_what_it_keeps|a_new_connection_has_what_it_reads_with|an_outside_pull_request_is_registered_for_its_production_verdict_and_updated_again|the_runner_is_told_of_a_minified_exception_a_fix_is_about_as_its_source_maps_name_it)$/)) | (package(ou-workers) & test(/(^|::)(a_gateway_is_told_that_a_code_is_a_secret|live_pg_a_persons_roll_out_goes_by_the_projects_subscriptions|queued_jobs_are_heard_of_again_after_postgres_fell_silent|the_creator_of_a_record_is_whom_its_row_names)$/)) | (package(ou-workflow) & test(/(^|::)(a_kind_that_cannot_be_read_is_named_and_the_rest_is_linked|a_list_an_earlier_step_returned_names_what_it_lists|a_notice_that_cannot_be_sent_is_logged_and_the_change_kept|a_rename_never_takes_another_variables_name|a_request_that_cannot_be_sent_takes_the_error_port|a_resource_is_found_among_any_number_of_others|a_run_creates_as_its_caller|a_setting_names_each_entry_once_in_the_order_written|a_step_links_fifty_resources_at_most_and_says_how_many_it_left_out|a_step_links_what_node_links_and_logs_what_it_logs|a_step_of_another_table_links_nothing|a_version_says_which_cards_were_moved|a_workflow_built_anew_has_its_changes_counted|a_workflows_incident_or_alert_is_linked_to_what_node_links_it_to|answers_are_read_as_nodes_http_response_reads_them|get_by_id_puts_the_id_where_the_url_says|the_kinds_and_what_each_is_known_by_are_nodes|the_live_schedules_that_name_a_variable_move|what_cannot_be_read_is_an_empty_graph|what_fails_after_a_variable_is_written_is_logged|what_is_wrong_before_sending_fails_the_workflow)$/)) | (package(ou-mcp) & test(/(^|::)(http_routes_enforce_caps_filters_heartbeats_rbac_blocked_plan_and_tenant_isolation|mcp_events_and_webhooks_routes_cover_auth_limits_and_store_errors|mcp_webhook_create_enforces_bounded_body_and_gzip_limits|pg_mcp_backend_updates_from_top_level_fields_and_hands_owners_to_the_create|sse_and_webhook_deliveries_redact_truncated_pem_private_keys|webhook_delivery_retries_4xx_ssrf_store_errors_and_publish_helpers_cover_branches)$/)) | (package(ou-runbook) & test(/(^|::)(a_clusters_ai_agent_waits_for_its_in_cluster_runner_and_no_other|a_registered_runner_is_handed_the_commands_of_its_own_cluster|a_registration_does_what_it_did_on_node|a_runner_this_server_named_otherwise_before_is_still_its_clusters|gzip_ingest_body_inflation_across_runner_and_ai_agent_routes|of_two_registrations_at_once_one_makes_the_clusters_runner|the_in_cluster_runner_is_answered_its_identity_in_nodes_fields)$/))'
+  test-2:
+    name: "ou-domain-platform ou-app ou-cli"
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start PostgreSQL, ClickHouse and Valkey
+        run: |
+          docker run -d --name ou-test-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=postgres \
+            mirror.gcr.io/library/postgres:15 -c max_connections=400 -c authentication_timeout=10s \
+            -c fsync=off -c full_page_writes=off -c synchronous_commit=off
+          docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
+            -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
+            -v "$GITHUB_WORKSPACE/Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro" \
+            mirror.gcr.io/clickhouse/clickhouse-server:26.7.38.18
+          docker run -d --name ou-test-valkey -p 127.0.0.1:6379:6379 mirror.gcr.io/valkey/valkey:9.1-alpine
+
+      - name: Install the linker and Rust
+        run: |
+          sudo fallocate -l 16G /swapfile-build && sudo chmod 600 /swapfile-build && sudo mkswap /swapfile-build && sudo swapon /swapfile-build
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold pkg-config libssl-dev
+          rustup toolchain install stable 
+          rustup default stable
+      - name: The downloaded crates
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-cargo-test-none
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-
+
+      - name: Install cargo-nextest
+        run: |
+          mkdir -p "$HOME/.cargo/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/n.tar.gz" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz
+          echo "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  $RUNNER_TEMP/n.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/n.tar.gz" -C "$HOME/.cargo/bin" cargo-nextest
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          t="$RUNNER_TEMP/postgres-tools"; mkdir -p "$t"
+          for tool in pg_dump pg_restore psql; do
+            printf '#!/bin/sh\nexec docker run --rm --net=host --user "$(id -u):$(id -g)" -e PGPASSWORD --volume=/tmp:/tmp mirror.gcr.io/library/postgres:15 /usr/bin/%s "$@"\n' "$tool" > "$t/$tool"; chmod +x "$t/$tool"
+          done
+          echo "OU_TEST_PG_TOOLS=$t" >> "$GITHUB_ENV"
+
+      - name: Wait for PostgreSQL, ClickHouse and its Keeper, and Valkey
+        run: |
+          for attempt in $(seq 1 60); do
+            if docker exec ou-test-postgres pg_isready -h 127.0.0.1 -U postgres >/dev/null \
+              && docker exec ou-test-clickhouse wget -q -O /dev/null http://127.0.0.1:8123/ping http://127.0.0.1:9182/ready \
+              && docker exec ou-test-valkey valkey-cli ping >/dev/null; then
+              docker exec ou-test-clickhouse clickhouse-client --password password -q 'CREATE DATABASE IF NOT EXISTS oneuptime'; exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Test
+        working-directory: rust
+        run: |
+          for name in $(compgen -e | grep '^GITHUB_'); do unset "$name"; done
+          for info in /proc/$$/fdinfo/*; do
+            fd="${info##*/}"
+            flags="$(sed -n 's/^flags:[[:space:]]*//p' "$info" 2>/dev/null || true)"
+            if [ "$fd" -gt 2 ] && [ -n "$flags" ] && [ $(( 8#$flags & 8#2000000 )) -eq 0 ]; then eval "exec $fd>&-"; fi
+          done
+          cargo nextest run -p ou-domain-platform -p ou-app -p ou-cli --all-features --no-fail-fast -E '(package(ou-domain-platform) & test(/(^|::)(a_block_made_while_a_pass_runs_reaches_its_destination_right_after_it|a_block_reaches_its_destination_and_leaves_it_when_it_is_lifted|a_check_turned_off_while_the_project_is_judged_is_taken_up_right_after|a_destination_in_use_is_told_of_a_block_a_minute_later|a_detection_on_its_open_case_is_counted_up_however_many_closed_cases_there_are|a_forms_follower_is_emailed_their_own_link|a_message_to_a_request_is_stored_as_node_stored_it|a_postgresql_store_is_claimed_collected_and_checked_as_node_did|a_project_s_playbooks_are_all_looked_at_when_a_detection_is_added|a_template_answers_only_what_its_forms_questions_take|a_visitors_points_come_in_the_teams_order_and_with_its_top_series|an_address_s_blocks_are_found_among_hundreds_of_ranges|an_exception_finds_the_api_keys_it_names_among_hundreds|each_recommended_tier_is_created_as_one_added_by_hand_is|email_webhook_effects_and_public_follow_up_lifecycle_cover_all_branches|live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_calls|pg_calendar_feed_evaluates_real_project_plan_and_subscription_status|pg_form_follow_ups_round_trip_with_fk_safety_and_encryption|pg_forms_follow_up_lookup_covers_all_target_types_and_missing_session|platform_store_and_oauth_provider_default_trait_methods_work|public_dashboard_retention_attribute_allowlist_error_propagation_and_table_shaping|r2_t3_08_public_and_embedded_forms_enforce_growth_plan_and_reject_blocked_or_deleted_projects|settings_that_cannot_be_saved_never_reach_the_provider|state_builders_wiring_products_shutdown_and_for_server_work|text_message_per_ip_ipv6_fail_closed_and_form_follow_up_limits|the_blocks_that_hold_one_are_named_by_their_texts|the_links_in_a_new_subscribers_emails_work|visitors_who_sign_up_together_do_not_pass_the_free_plans_limit)$/)) | (package(ou-app) & test(/(^|::)(a_clusters_page_shows_what_its_agent_was_told_and_leaves_the_choice_to_the_agent|a_device_and_its_site_show_what_their_monitor_shows|a_monitor_a_workflows_incident_paused_is_checked_again_once_it_is_resolved|a_ping_that_a_probe_posts_is_judged_by_how_long_it_took|a_site_follows_its_devices_down_and_back|a_webhooks_body_is_read_no_further_than_node_read_it|a_workflow_saved_without_its_signing_secret_still_starts_on_a_signed_event|no_budget_inside_a_project_is_more_than_the_projects|no_rule_is_saved_with_conditions_that_are_none|the_history_of_a_workflow_says_what_each_save_changed|the_hooks_deps_are_read_from_the_env_on_the_apps_datastores|the_registry_holds_every_crates_hooks_once|what_can_never_work_is_refused_in_nodes_words)$/)) | (package(ou-cli) & test(/(^|::)(calls_without_an_id_go_to_the_collection_path|create_and_update_read_file_and_data_as_node_reads_them|what_the_server_refuses_or_leaves_out_points_at_fields)$/))'
+  test-3:
+    name: "ee"
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start PostgreSQL, ClickHouse and Valkey
+        run: |
+          docker run -d --name ou-test-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=postgres \
+            mirror.gcr.io/library/postgres:15 -c max_connections=400 -c authentication_timeout=10s \
+            -c fsync=off -c full_page_writes=off -c synchronous_commit=off
+          docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
+            -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
+            -v "$GITHUB_WORKSPACE/Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro" \
+            mirror.gcr.io/clickhouse/clickhouse-server:26.7.38.18
+          docker run -d --name ou-test-valkey -p 127.0.0.1:6379:6379 mirror.gcr.io/valkey/valkey:9.1-alpine
+
+      - name: Install the linker and Rust
+        run: |
+          sudo fallocate -l 16G /swapfile-build && sudo chmod 600 /swapfile-build && sudo mkswap /swapfile-build && sudo swapon /swapfile-build
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold pkg-config libssl-dev
+          rustup toolchain install stable 
+          rustup default stable
+      - name: The downloaded crates
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-cargo-test-none
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-
+
+      - name: Install cargo-nextest
+        run: |
+          mkdir -p "$HOME/.cargo/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/n.tar.gz" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz
+          echo "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  $RUNNER_TEMP/n.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/n.tar.gz" -C "$HOME/.cargo/bin" cargo-nextest
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          t="$RUNNER_TEMP/postgres-tools"; mkdir -p "$t"
+          for tool in pg_dump pg_restore psql; do
+            printf '#!/bin/sh\nexec docker run --rm --net=host --user "$(id -u):$(id -g)" -e PGPASSWORD --volume=/tmp:/tmp mirror.gcr.io/library/postgres:15 /usr/bin/%s "$@"\n' "$tool" > "$t/$tool"; chmod +x "$t/$tool"
+          done
+          echo "OU_TEST_PG_TOOLS=$t" >> "$GITHUB_ENV"
+
+      - name: Wait for PostgreSQL, ClickHouse and its Keeper, and Valkey
+        run: |
+          for attempt in $(seq 1 60); do
+            if docker exec ou-test-postgres pg_isready -h 127.0.0.1 -U postgres >/dev/null \
+              && docker exec ou-test-clickhouse wget -q -O /dev/null http://127.0.0.1:8123/ping http://127.0.0.1:9182/ready \
+              && docker exec ou-test-valkey valkey-cli ping >/dev/null; then
+              docker exec ou-test-clickhouse clickhouse-client --password password -q 'CREATE DATABASE IF NOT EXISTS oneuptime'; exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Test
+        working-directory: ee/Rust
+        run: |
+          for name in $(compgen -e | grep '^GITHUB_'); do unset "$name"; done
+          for info in /proc/$$/fdinfo/*; do
+            fd="${info##*/}"
+            flags="$(sed -n 's/^flags:[[:space:]]*//p' "$info" 2>/dev/null || true)"
+            if [ "$fd" -gt 2 ] && [ -n "$flags" ] && [ $(( 8#$flags & 8#2000000 )) -eq 0 ]; then eval "exec $fd>&-"; fi
+          done
+          cargo nextest run --workspace --all-features --no-fail-fast -E 'test(/(^|::)a_project_adds_until_its_subscription_has_ended$/)'
