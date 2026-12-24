@@ -1,5 +1,6 @@
 //! Runbook feature-set mount and AI-backed runbook step executor.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -124,43 +125,41 @@ impl ExternalMcpToolExecutor for RunbookMcpExecutor {
                 "Runbook AI step deadline reached before MCP tool call could complete.".to_owned(),
             ));
         }
-        let deadline_sleep = tokio::time::sleep(Duration::from_millis(
-            u64::try_from(remaining_ms).unwrap_or(1),
-        ));
-        let tool_name = tool.definition.name.clone();
-        let exec_fut = self.toolkit.execute(&tool_name, arguments);
-        tokio::pin!(exec_fut);
-        tokio::pin!(deadline_sleep);
+        let remaining = Duration::from_millis(u64::try_from(remaining_ms).unwrap_or(1));
+        let call = self.toolkit.execute(&tool.definition.name, arguments);
+        unless_cancelled(call, self.cancellation.as_deref(), remaining).await
+    }
+}
 
-        if let Some(probe) = &self.cancellation {
-            let mut poll = tokio::time::interval(RUNBOOK_AI_CANCEL_POLL_INTERVAL);
-            poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            // Skip immediate first tick since we already checked above.
-            let _ = poll.tick().await;
-            loop {
-                tokio::select! {
-                    outcome = &mut exec_fut => return Ok(outcome),
-                    _ = &mut deadline_sleep => {
-                        return Err(ToolCallInterruption::Failed(
-                            "Runbook AI step deadline reached while waiting on MCP tool call."
-                                .to_owned(),
-                        ));
-                    }
-                    _ = poll.tick() => {
-                        if matches!(probe.is_cancelled().await, Ok(true)) {
-                            return Err(ToolCallInterruption::Cancelled);
-                        }
-                    }
-                }
-            }
-        } else {
-            tokio::select! {
-                outcome = &mut exec_fut => Ok(outcome),
-                _ = &mut deadline_sleep => Err(ToolCallInterruption::Failed(
-                    "Runbook AI step deadline reached while waiting on MCP tool call.".to_owned(),
-                )),
+/// What a tool's `call` comes to, unless the run is cancelled or `remaining` is over before that.
+/// The look whether it was cancelled goes on beside the call: while its answer is waited for, the
+/// call goes on too.
+async fn unless_cancelled<T>(
+    call: impl Future<Output = T>,
+    cancellation: Option<&dyn CancellationProbe>,
+    remaining: Duration,
+) -> Result<T, ToolCallInterruption> {
+    let cancelled = async {
+        let Some(probe) = cancellation else {
+            return std::future::pending().await;
+        };
+        let mut looks = tokio::time::interval(RUNBOOK_AI_CANCEL_POLL_INTERVAL);
+        looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // The caller looked just now.
+        looks.tick().await;
+        loop {
+            looks.tick().await;
+            if matches!(probe.is_cancelled().await, Ok(true)) {
+                return;
             }
         }
+    };
+    tokio::select! {
+        outcome = call => Ok(outcome),
+        () = tokio::time::sleep(remaining) => Err(ToolCallInterruption::Failed(
+            "Runbook AI step deadline reached while waiting on MCP tool call.".to_owned(),
+        )),
+        () = cancelled => Err(ToolCallInterruption::Cancelled),
     }
 }
 
@@ -1689,6 +1688,41 @@ mod tests {
         async fn is_cancelled(&self) -> Result<bool, String> {
             Ok(self.0)
         }
+    }
+
+    /// A database that has no connection to spare: its answer does not come.
+    #[derive(Debug)]
+    struct SilentCancellationProbe;
+
+    #[async_trait::async_trait]
+    impl CancellationProbe for SilentCancellationProbe {
+        async fn is_cancelled(&self) -> Result<bool, String> {
+            std::future::pending().await
+        }
+    }
+
+    /// The call of a tool goes on while somebody looks whether the run was cancelled (#17591);
+    /// a run that was ends it at once.
+    #[tokio::test]
+    async fn a_tool_call_goes_on_while_the_run_is_looked_up(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let call = |takes: Duration| async move {
+            tokio::time::sleep(takes).await;
+            "answered"
+        };
+        let within = Duration::from_secs(30);
+        let two_looks = RUNBOOK_AI_CANCEL_POLL_INTERVAL * 2;
+        let answered = unless_cancelled(call(two_looks), Some(&SilentCancellationProbe), within);
+        let answered = tokio::time::timeout(within, answered).await?;
+        assert!(matches!(answered, Ok("answered")), "{answered:?}");
+
+        let probe = StaticCancellationProbe(true);
+        let cancelled = unless_cancelled(call(within), Some(&probe), within).await;
+        assert!(
+            matches!(cancelled, Err(ToolCallInterruption::Cancelled)),
+            "{cancelled:?}"
+        );
+        Ok(())
     }
 
     /// Regression test for `A4-T6-11`: validates `outputSchema` before calling LLM, populates

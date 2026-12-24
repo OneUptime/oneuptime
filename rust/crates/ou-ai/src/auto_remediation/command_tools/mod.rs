@@ -19,6 +19,7 @@ mod rollback_rules;
 mod validation_and_exec;
 
 use std::collections::{HashMap, HashSet};
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -850,30 +851,32 @@ impl RemediationCommandToolkit {
     }
 }
 
-/// Waits for a `RunnerJob` while touching `AIRun.lastHeartbeatAt` periodically so long-running
-/// commands do not trip stale-run recovery.
+/// Waits for a `RunnerJob`, touching `AIRun.lastHeartbeatAt` at every `touch_every` beside it so
+/// that a long-running command does not trip stale-run recovery.
 pub(super) async fn wait_with_heartbeat(
     pool: &PgPool,
     run_id: Uuid,
+    touch_every: Duration,
     job_id: Uuid,
     command: &PlanCommand,
 ) -> Result<AgentJob, sqlx::Error> {
-    let wait_fut = agent_job::wait_until_ended(pool, job_id, command);
-    tokio::pin!(wait_fut);
-    let mut ticker = tokio::time::interval(HEARTBEAT_TOUCH_EVERY);
+    tokio::select! {
+        ended = agent_job::wait_until_ended(pool, job_id, command) => ended,
+        never = keep_run_alive(pool, run_id, touch_every) => match never {},
+    }
+}
+
+async fn keep_run_alive(pool: &PgPool, run_id: Uuid, touch_every: Duration) -> Infallible {
+    let mut ticker = tokio::time::interval(touch_every);
     ticker.tick().await; // consume immediate tick
     loop {
-        tokio::select! {
-            res = &mut wait_fut => return res,
-            _ = ticker.tick() => {
-                let _ = sqlx::query(
-                    r#"UPDATE "AIRun" SET "lastHeartbeatAt" = now() WHERE "_id" = $1 AND "status" = 'Running'"#,
-                )
-                .bind(run_id)
-                .execute(pool)
-                .await;
-            }
-        }
+        ticker.tick().await;
+        let _ = sqlx::query(
+            r#"UPDATE "AIRun" SET "lastHeartbeatAt" = now() WHERE "_id" = $1 AND "status" = 'Running'"#,
+        )
+        .bind(run_id)
+        .execute(pool)
+        .await;
     }
 }
 
