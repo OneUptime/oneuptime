@@ -354,9 +354,15 @@ impl ModelHooks for RecordHooks {
             add_member_roles(ctx, &record_id, &project_id, create_by).await;
         }
         if let Some(alerts) = carried_alerts {
-            let caller = &create_by.props;
-            apply_carried_incident_alerts(ctx, &self.feeds, &created, caller, &alerts, is_resumed)
-                .await;
+            apply_carried_incident_alerts(
+                ctx,
+                &self.feeds,
+                &created,
+                create_by,
+                &alerts,
+                is_resumed,
+            )
+            .await;
         }
         // Told of it as owners added only when OneUptime's own write asks (`notifyOwners`).
         let misc = &create_by.misc_data_props;
@@ -414,21 +420,14 @@ impl ModelHooks for RecordHooks {
                 .await;
         }
 
-        let effective_secret = if self.encryption_secret.is_empty() {
-            ctx.service.encryption_secret()
-        } else {
-            self.encryption_secret.as_str()
-        };
-
         if let Some(alert) = &new_alert {
             alert.rules_read_owners();
         }
         let is_quiet = if let Some((pool, proj_uuid, rec_uuid)) = parsed_uuids {
-            self.dispatch_post_create_paging_grouping_and_ai(
+            self.page_and_group_created(
                 ctx,
                 pool,
                 names,
-                effective_secret,
                 &project_id,
                 proj_uuid,
                 rec_uuid,
@@ -437,7 +436,7 @@ impl ModelHooks for RecordHooks {
                 starting_stage,
                 is_resumed,
             )
-            .await?
+            .await
         } else {
             release_created_notification(self.postgres.as_ref(), names, &created).await;
             false
@@ -449,19 +448,49 @@ impl ModelHooks for RecordHooks {
             let runs = alert_owners_changed(feed, proj_uuid, rec_uuid).await;
             self.run_starter.start_in_background(runs);
         }
-        on_create.carry_forward = CarryForward::new(StepsDone { kept, is_quiet });
+        // What was queued and decided before the server stopped stands.
+        let begun = match parsed_uuids {
+            Some((pool, _, rec_uuid))
+                if is_resumed && starting_stage != StartingStage::Resolved =>
+            {
+                AiBegun::of(pool, self.record, rec_uuid).await?
+            }
+            _ => AiBegun::default(),
+        };
+        on_create.carry_forward = CarryForward::new(CreatedRecord {
+            stage: starting_stage,
+            begun,
+            done: StepsDone { kept, is_quiet },
+        });
         Ok(created)
     }
 
+    /// The rest of a create, which waits until the creator owns the record as Node's does: an
+    /// incident that a rule declares from an alert takes the alert's owners, and the notification
+    /// rules its channels are opened by may ask who owns the record.
     async fn after_create_owners(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_create: &mut OnCreate,
         created: &PgRow,
     ) {
-        let record = self
-            .record
-            .workspace(&id_of(created, "projectId"), &id_of(created, "_id"));
+        let Some(CreatedRecord { stage, begun, done }) = on_create.carry_forward.take() else {
+            return;
+        };
+        let (project_id, record_id) = (id_of(created, "projectId"), id_of(created, "_id"));
+        // One created resolved is over.
+        if stage != StartingStage::Resolved {
+            if let (Some(pool), Ok(project_uuid), Ok(record_uuid)) = (
+                self.postgres.as_ref(),
+                Uuid::parse_str(&project_id),
+                Uuid::parse_str(&record_id),
+            ) {
+                self.run_rules_that_follow_up(ctx, pool, (project_uuid, record_uuid), begun)
+                    .await;
+            }
+        }
+        let record = self.record.workspace(&project_id, &record_id);
+        on_create.carry_forward = CarryForward::new(done);
         record_follow_up::let_go_when_done(self.postgres.as_ref(), &record, on_create).await;
     }
 
@@ -1122,13 +1151,23 @@ impl RecordHooks {
         Ok(())
     }
 
+    /// The secret private records' grouping keys are made with.
+    fn grouping_secret<'a>(&'a self, ctx: &HookContext<'a>) -> &'a str {
+        if self.encryption_secret.is_empty() {
+            ctx.service.encryption_secret()
+        } else {
+            self.encryption_secret.as_str()
+        }
+    }
+
+    /// Pages the on-call policies of a record just created and groups it into an episode. Whether
+    /// it is quiet: an alert whose grouping rule tells of its episode instead.
     #[allow(clippy::too_many_arguments)]
-    async fn dispatch_post_create_paging_grouping_and_ai(
+    async fn page_and_group_created(
         &self,
         ctx: HookContext<'_>,
         pool: &PgPool,
         names: &Names,
-        effective_secret: &str,
         project_id: &str,
         proj_uuid: Uuid,
         rec_uuid: Uuid,
@@ -1136,8 +1175,9 @@ impl RecordHooks {
         created: &PgRow,
         stage: StartingStage,
         is_resumed: bool,
-    ) -> Result<bool, DbError> {
+    ) -> bool {
         let is_ongoing = stage != StartingStage::Resolved;
+        let effective_secret = self.grouping_secret(&ctx);
         let grouping_options = PgGroupingOptions {
             may_open_episode: stage == StartingStage::Open,
             is_resumed,
@@ -1203,12 +1243,6 @@ impl RecordHooks {
                         )
                         .await;
                     }
-                    or_logged(
-                        apply_runbook_rules(pool, RuleRecordKind::Incident, proj_uuid, rec_uuid)
-                            .await,
-                        0,
-                        "Runbook rules failed in IncidentService.onCreateSuccess",
-                    );
                 }
             }
             Record::Alert => {
@@ -1298,83 +1332,110 @@ impl RecordHooks {
                         "On-call policy scheduling failed in AlertService.onCreateSuccess",
                     );
                 }
-                if is_ongoing {
-                    or_logged(
-                        evaluate_alert_incident_rules(
-                            pool,
-                            ctx.service,
-                            effective_secret,
-                            proj_uuid,
-                            rec_uuid,
-                            Utc::now(),
-                        )
-                        .await,
-                        AlertIncidentRuleResult::NoRuleMatched,
-                        "Alert-to-incident rules failed in AlertService.onCreateSuccess",
-                    );
-                    or_logged(
-                        apply_runbook_rules(pool, RuleRecordKind::Alert, proj_uuid, rec_uuid).await,
-                        0,
-                        "Runbook rules failed in AlertService.onCreateSuccess",
-                    );
-                }
             }
         }
+        is_quiet
+    }
 
-        // Fail-safe AI investigation & auto-remediation rule triggers (`#14463` #1/#5,
-        // `A4-T2-06`): skipped when declared already resolved (`StartingStageUtil.isOngoing`).
-        if is_ongoing {
-            let entity = self.record.rule_entity();
-            let admission = self.project_llm.get();
-            let investigation = ou_ai::trigger_investigation_on_create(
-                pool,
-                admission.as_deref(),
-                proj_uuid,
-                entity.name(),
-                rec_uuid,
-            )
-            .await;
-            let mut is_investigation_queued = or_logged(
-                investigation.map(|outcome| outcome.is_queued()),
-                false,
-                &format!(
-                    "AI investigation trigger failed in {}.onCreateSuccess",
-                    names.service
-                ),
+    /// The rules that act on a record once its owners are known: those that declare an incident
+    /// from an alert, those that run a runbook, and those that investigate it with AI and fix it.
+    /// Each is on its own: one that fails is logged. What AI has `begun` is not begun again.
+    async fn run_rules_that_follow_up(
+        &self,
+        ctx: HookContext<'_>,
+        pool: &PgPool,
+        (project_id, record_id): (Uuid, Uuid),
+        begun: AiBegun,
+    ) {
+        let service = self.record.names().service;
+        let rule_kind = match self.record {
+            Record::Incident => RuleRecordKind::Incident,
+            Record::Alert => RuleRecordKind::Alert,
+        };
+        if self.record == Record::Alert {
+            or_logged(
+                evaluate_alert_incident_rules(
+                    pool,
+                    ctx.service,
+                    self.grouping_secret(&ctx),
+                    &self.feeds.dashboard_url,
+                    project_id,
+                    record_id,
+                    Utc::now(),
+                )
+                .await,
+                AlertIncidentRuleResult::NoRuleMatched,
+                "Alert-to-incident rules failed in AlertService.onCreateSuccess",
             );
-            let mut is_decided = false;
-            if is_resumed {
-                // What was queued and decided before its server stopped stands.
-                let store = PgAiPipelinesStore::new(pool.clone());
-                let kind = entity.name().to_ascii_lowercase();
-                let id = rec_uuid.to_string();
-                is_investigation_queued |= store.has_active_investigation(&kind, &id).await?;
-                is_decided = store
-                    .find_latest_remediation_decision_for_subject(&kind, &id)
-                    .await?
-                    .is_some();
-            }
-
-            // The rules that fix it wait for its investigation, when one was queued.
-            if !is_decided {
-                or_logged(
-                    ou_ai::apply_rules_to_new_record(
-                        pool,
-                        proj_uuid,
-                        entity,
-                        rec_uuid,
-                        is_investigation_queued,
-                    )
-                    .await,
-                    (),
-                    &format!(
-                        "Auto-remediation rule evaluation failed in {}.onCreateSuccess",
-                        names.service
-                    ),
-                );
-            }
         }
-        Ok(is_quiet)
+        or_logged(
+            apply_runbook_rules(pool, rule_kind, project_id, record_id).await,
+            0,
+            &format!("Runbook rules failed in {service}.onCreateSuccess"),
+        );
+
+        let entity = self.record.rule_entity();
+        let admission = self.project_llm.get();
+        let investigation = ou_ai::trigger_investigation_on_create(
+            pool,
+            admission.as_deref(),
+            project_id,
+            entity.name(),
+            record_id,
+        )
+        .await;
+        let is_investigation_queued = or_logged(
+            investigation.map(|outcome| outcome.is_queued()),
+            false,
+            &format!("AI investigation trigger failed in {service}.onCreateSuccess"),
+        );
+        if begun.is_decided {
+            return;
+        }
+        // The rules that fix it wait for its investigation, when one was queued.
+        or_logged(
+            ou_ai::apply_rules_to_new_record(
+                pool,
+                project_id,
+                entity,
+                record_id,
+                is_investigation_queued || begun.is_investigation_queued,
+            )
+            .await,
+            (),
+            &format!("Auto-remediation rule evaluation failed in {service}.onCreateSuccess"),
+        );
+    }
+}
+
+/// What a create hands to [`ModelHooks::after_create_owners`].
+struct CreatedRecord {
+    stage: StartingStage,
+    begun: AiBegun,
+    done: StepsDone,
+}
+
+/// What OneUptime AI had begun for a record before the server that created it stopped.
+#[derive(Default)]
+struct AiBegun {
+    /// An investigation of it waits or runs.
+    is_investigation_queued: bool,
+    /// The rules that fix it have decided.
+    is_decided: bool,
+}
+
+impl AiBegun {
+    async fn of(pool: &PgPool, record: Record, id: Uuid) -> Result<Self, DbError> {
+        let store = PgAiPipelinesStore::new(pool.clone());
+        let kind = record.rule_entity().name().to_ascii_lowercase();
+        let id = id.to_string();
+        let decision = store
+            .find_latest_remediation_decision_for_subject(&kind, &id)
+            .await?;
+        Ok(Self {
+            is_investigation_queued: store.has_active_investigation(&kind, &id).await?,
+            is_decided: decision.is_some(),
+        })
     }
 }
 
