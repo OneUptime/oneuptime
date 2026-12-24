@@ -12,8 +12,8 @@ use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
     PgService, PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
+use ou_mcp::api_calls::suggestion_for_status;
 use ou_mcp::closed_loop_tools::TRIGGER_RUNBOOK_TOOL_NAME;
-use ou_mcp::telemetry_tools::suggestion_for_status;
 use ou_mcp::*;
 use ou_runbook::{PgRunbookStore, RunbookExecutionEngine, RunbookServerState};
 use serde_json::{json, Value};
@@ -27,45 +27,6 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const SECRET: &str = "trigger-runbook-tool-secret";
 const DASHBOARD: &str = "https://oneuptime.test/dashboard";
 const RUN_REFUSED: &str = "You do not have permission to start runbook executions in this project.";
-
-/// The app's routes as the MCP server calls them in process: here, the runbook routes.
-#[derive(Debug, Clone)]
-struct Routes(Router);
-
-#[async_trait::async_trait]
-impl McpApiClient for Routes {
-    async fn post_json(
-        &self,
-        path: &str,
-        body: Value,
-        headers: &[(String, String)],
-    ) -> Result<McpApiResponse, String> {
-        let mut request = Request::builder()
-            .method(Method::POST)
-            .uri(path)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "application/json");
-        for (name, value) in headers {
-            request = request.header(name.as_str(), value.as_str());
-        }
-        let request = request
-            .body(Body::from(body.to_string()))
-            .map_err(|e| e.to_string())?;
-        let response = match self.0.clone().oneshot(request).await {
-            Ok(response) => response,
-            Err(never) => match never {},
-        };
-        let status = response.status().as_u16();
-        let bytes = response
-            .into_body()
-            .collect()
-            .await
-            .map_err(|e| e.to_string())?
-            .to_bytes();
-        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        Ok(McpApiResponse { status, body })
-    }
-}
 
 /// The API keys the tests call with.
 struct Keys {
@@ -170,7 +131,7 @@ async fn world() -> Result<Option<(ou_testkit::TestPgDatabase, World)>, Box<dyn 
         },
     ));
     let backend = PgMcpBackend::with_auth_resolver(service, resolver.clone())
-        .with_api_client(Arc::new(Routes(routes)))
+        .with_api_client(Arc::new(RouterApiClient::over(routes)))
         .with_dashboard_base_url(DASHBOARD);
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
     let oauth = Arc::new(McpOAuthServer::new(
