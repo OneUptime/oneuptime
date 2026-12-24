@@ -5,9 +5,9 @@ use super::RecordingCache;
 use crate::common::TestResult;
 use chrono::{TimeZone, Utc};
 use ou_domain_incidents::policy_runs::in_flight::{
-    cache_key, keep_level_in_flight, level_in_flight, pages_again_in_flight, remember_started_feed,
-    LevelInFlight, PageAgainClaim, PageAgainInFlight, PageStart, ScheduledSend, StartedFeedKind,
-    StartedFeedPending, KEPT_FOR,
+    cache_key, forget_page_again_claim, keep_level_in_flight, keep_page_again_claim,
+    level_in_flight, pages_again_in_flight, remember_started_feed, LevelInFlight, PageAgainClaim,
+    PageAgainInFlight, PageStart, ScheduledSend, StartedFeedKind, StartedFeedPending, KEPT_FOR,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -126,6 +126,22 @@ async fn no_page_again_is_in_flight_when_valkey_holds_none_or_cannot_be_read() {
     let down = RecordingCache::holding(CLAIMS_KEY, &json!({RUN: kept_claim()}).to_string());
     down.fail_reads();
     assert!(pages_again_in_flight(&down).await.is_empty());
+}
+
+/// The pages again in flight are kept together: while they cannot be read, another one is not
+/// written over them.
+#[tokio::test]
+async fn no_page_again_is_lost_while_valkey_cannot_be_read() {
+    let kept = json!({ RUN: kept_claim() }).to_string();
+    let cache = RecordingCache::holding(CLAIMS_KEY, &kept);
+    let claims = pages_again_in_flight(&cache).await;
+    assert_eq!(claims.len(), 1);
+    cache.fail_reads();
+    for (_, claim) in claims {
+        keep_page_again_claim(&cache, "7a11000a-0000-4000-8000-00000000000a", &claim).await;
+    }
+    forget_page_again_claim(&cache, RUN).await;
+    assert_eq!(cache.kept(CLAIMS_KEY).map(|(value, _)| value), Some(kept));
 }
 
 /// A level with every part a level may have.

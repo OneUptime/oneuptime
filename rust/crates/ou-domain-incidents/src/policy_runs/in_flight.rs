@@ -14,7 +14,7 @@
 
 use chrono::{DateTime, TimeZone, Utc};
 use futures::future::{join_all, BoxFuture};
-use ou_cache::CacheBackend;
+use ou_cache::{CacheBackend, CacheError};
 use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -198,67 +198,81 @@ impl PageAgainClaim {
 /// names them (`OnCallPageAgainClaims.readAll`). None when Valkey cannot be read, and none of
 /// what it holds that is not a claim.
 pub async fn pages_again_in_flight(cache: &dyn CacheBackend) -> Vec<(String, PageAgainClaim)> {
+    read_pages_again(cache).await.unwrap_or_else(|error| {
+        tracing::debug!(%error, "Could not read the pages again in flight; reading none");
+        Vec::new()
+    })
+}
+
+/// What Valkey holds of them (`OnCallPageAgainClaims.readKept`); an error when it cannot be read.
+async fn read_pages_again(
+    cache: &dyn CacheBackend,
+) -> Result<Vec<(String, PageAgainClaim)>, CacheError> {
     let key = cache_key(PAGES_AGAIN_IN_FLIGHT_NAMESPACE, PAGES_AGAIN_IN_FLIGHT_KEY);
-    let Some(value) = read_kept(cache, &key, "the pages again in flight").await else {
-        return Vec::new();
-    };
+    let value = cache.get(&key).await?.unwrap_or_default();
     let Ok(Entries(kept)) = serde_json::from_str::<Entries>(&value) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    kept.into_iter()
+    Ok(kept
+        .into_iter()
         .filter_map(|(run, entry)| Some((run, PageAgainClaim::from_kept(&entry)?)))
-        .collect()
+        .collect())
 }
 
-/// Records or updates `claim` for `run_id` in Valkey (`OnCallPageAgainClaims.keep`).
-pub async fn keep_page_again_claim(cache: &dyn CacheBackend, run_id: &str, claim: &PageAgainClaim) {
-    let key = cache_key(PAGES_AGAIN_IN_FLIGHT_NAMESPACE, PAGES_AGAIN_IN_FLIGHT_KEY);
-    let mut all = pages_again_in_flight(cache).await;
-    match all
-        .iter_mut()
-        .find(|(id, _)| id.eq_ignore_ascii_case(run_id))
-    {
-        Some(existing) => existing.1 = claim.clone(),
-        None => all.push((run_id.to_string(), claim.clone())),
-    }
-    let mut map = Map::new();
-    for (id, c) in all {
-        map.insert(id, c.to_json());
-    }
-    keep(
-        cache,
-        &key,
-        Value::Object(map).to_string(),
-        "the pages again in flight",
-    )
-    .await;
-}
-
-/// Removes `run_id` from the pages-again-in-flight map (`OnCallPageAgainClaims.forget`).
-pub async fn forget_page_again_claim(cache: &dyn CacheBackend, run_id: &str) {
-    let key = cache_key(PAGES_AGAIN_IN_FLIGHT_NAMESPACE, PAGES_AGAIN_IN_FLIGHT_KEY);
-    let mut all = pages_again_in_flight(cache).await;
-    let before = all.len();
-    all.retain(|(id, _)| !id.eq_ignore_ascii_case(run_id));
-    if all.len() == before {
+/// Changes what Valkey holds of them, when `change` says that it changed something
+/// (`OnCallPageAgainClaims.write`). A read that fails writes nothing: written over what could not
+/// be read, the other pages again in flight would be lost, and nobody reminded.
+async fn change_pages_again(
+    cache: &dyn CacheBackend,
+    change: impl FnOnce(&mut Vec<(String, PageAgainClaim)>) -> bool,
+) {
+    let mut all = match read_pages_again(cache).await {
+        Ok(all) => all,
+        Err(error) => {
+            tracing::debug!(%error, "Could not read the pages again in flight; changing none");
+            return;
+        }
+    };
+    if !change(&mut all) {
         return;
     }
+    let key = cache_key(PAGES_AGAIN_IN_FLIGHT_NAMESPACE, PAGES_AGAIN_IN_FLIGHT_KEY);
     if all.is_empty() {
         if let Err(err) = cache.delete(&key).await {
             tracing::debug!(error = %err, "Could not delete empty pages-again-in-flight key");
         }
         return;
     }
-    let mut map = Map::new();
-    for (id, c) in all {
-        map.insert(id, c.to_json());
-    }
-    keep(
-        cache,
-        &key,
-        Value::Object(map).to_string(),
-        "the pages again in flight",
-    )
+    let kept: Map<String, Value> = all
+        .into_iter()
+        .map(|(run, claim)| (run, claim.to_json()))
+        .collect();
+    let kept = Value::Object(kept).to_string();
+    keep(cache, &key, kept, "the pages again in flight").await;
+}
+
+/// Records or updates `claim` for `run_id` in Valkey (`OnCallPageAgainClaims.keep`).
+pub async fn keep_page_again_claim(cache: &dyn CacheBackend, run_id: &str, claim: &PageAgainClaim) {
+    change_pages_again(cache, |all| {
+        let kept = all
+            .iter_mut()
+            .find(|(id, _)| id.eq_ignore_ascii_case(run_id));
+        match kept {
+            Some((_, kept)) => *kept = claim.clone(),
+            None => all.push((run_id.to_string(), claim.clone())),
+        }
+        true
+    })
+    .await;
+}
+
+/// Removes `run_id` from the pages-again-in-flight map (`OnCallPageAgainClaims.forget`).
+pub async fn forget_page_again_claim(cache: &dyn CacheBackend, run_id: &str) {
+    change_pages_again(cache, |all| {
+        let before = all.len();
+        all.retain(|(id, _)| !id.eq_ignore_ascii_case(run_id));
+        all.len() < before
+    })
     .await;
 }
 

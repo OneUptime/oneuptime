@@ -50,8 +50,7 @@ use crate::escalation::{
     pass_on_result_sentence, ExecutionLogRecord, ExecutionLogTimelineRecord,
     OnCallDutyPolicyStatus, PassOnOutcome, PassOnRefusal, StartExecutionRequest,
     TriggeredRecordKind, UserNotificationExecutionStatus, UserOnCallLogRecord,
-    UserOnCallLogTimelineRecord, ON_CALL_PAGE_SENT_STATUS_MESSAGE, PAGE_SCHEDULED_MESSAGE,
-    SENDING_NOTIFICATION_TO_USER_MESSAGE,
+    UserOnCallLogTimelineRecord, PAGE_SCHEDULED_MESSAGE, SENDING_NOTIFICATION_TO_USER_MESSAGE,
 };
 use crate::fire_drill::{
     build_who_is_told_from_monitor, failure_to_preview, failure_to_start, fire_drill_event,

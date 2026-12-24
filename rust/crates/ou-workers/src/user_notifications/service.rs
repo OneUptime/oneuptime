@@ -8,13 +8,14 @@ use ou_delivery_ledger::{
 use ou_notifications::custom_channel::{
     build_custom_channel_notification_payload, build_personal_webhook_payload,
     record_custom_channel_health, send_custom_channel, CustomChannelNotificationInput,
-    CustomChannelPerson, CustomChannelReference, PersonalWebhookRecord,
+    CustomChannelReference, PersonalWebhookRecord,
 };
 use ou_notifications::email::EmailFileAttachment;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::{ExpoPlatform, ExpoPushTarget, PushDeliveryLevel};
 // A project's paid messaging - its channel switches, its balance and what each message costs -
 // which the Notification service's internal send routes and the workflows check too.
+use super::methods::NoticeMethods;
 use super::*;
 use ou_notifications::telephony_config::{
     fit_notification_sms_for_sending, record_or_defer_owner_email, EmailRollupDecision,
@@ -355,47 +356,34 @@ impl UserNotificationService {
         about.project_id = Some(req.project_id);
         about.user_id = Some(req.user_id);
 
-        let allow_non_chat = req.channels != NotificationChannelsScope::ChatOnly;
-        let allow_chat = req.channels != NotificationChannelsScope::AllButChat;
+        let active = self.dispatcher.custom_channels_are_active();
+        let methods = NoticeMethods::read(pool, req, &setting, active).await?;
 
-        if allow_non_chat {
-            self.deliver_user_email_notifications(
-                req,
-                &setting,
-                &about,
-                attachments,
-                at_once,
-                &mut summary,
-            )
+        self.deliver_user_email_notifications(
+            req,
+            &methods,
+            &about,
+            attachments,
+            at_once,
+            &mut summary,
+        )
+        .await;
+        self.deliver_user_sms_and_call_notifications(req, &methods, &about, &mut summary)
             .await;
-            self.deliver_user_sms_and_call_notifications(req, &setting, &about, &mut summary)
-                .await;
-            self.deliver_user_push_whatsapp_telegram_notifications(
-                req,
-                &setting,
-                &about,
-                &mut summary,
-            )
+        self.deliver_user_push_whatsapp_telegram_notifications(req, &methods, &about, &mut summary)
             .await;
-        }
-
-        if allow_chat {
-            self.deliver_user_workspace_chat_notifications(
-                req,
-                &setting,
-                &about,
-                options.workspace_dm_blocks.as_ref(),
-                &mut summary,
-            )
+        self.deliver_user_workspace_chat_notifications(
+            req,
+            &methods,
+            &about,
+            options.workspace_dm_blocks.as_ref(),
+            &mut summary,
+        )
+        .await;
+        self.deliver_user_webhook_notifications(req, &methods, &about, &mut summary)
             .await;
-        }
-
-        if allow_non_chat {
-            self.deliver_user_webhook_notifications(req, &setting, &about, &mut summary)
-                .await;
-            self.deliver_user_custom_channel_notifications(req, &setting, &about, &mut summary)
-                .await;
-        }
+        self.deliver_user_custom_channel_notifications(req, &methods, &about, &mut summary)
+            .await;
 
         Ok(summary)
     }
@@ -415,36 +403,21 @@ impl UserNotificationService {
     async fn deliver_user_email_notifications(
         &self,
         req: &SendUserNotificationRequest,
-        setting: &sqlx::postgres::PgRow,
+        methods: &NoticeMethods,
         about: &NotificationAbout,
         attachments: &[EmailFileAttachment],
         at_once: bool,
         summary: &mut SendUserNotificationSummary,
     ) {
         // 1. Email (with EmailRollupWriter burst bundling for eligible owner notices, #14422 Finding 4)
-        if !setting.try_get::<bool, _>("alertByEmail").unwrap_or(false) {
-            return;
-        }
         let pool = self.dispatcher.pool();
-        let emails: Vec<String> = sqlx::query_scalar(
-            r#"SELECT "email" FROM "UserEmail"
-               WHERE "projectId" = $1 AND "userId" = $2
-                 AND "isVerified" = TRUE AND "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC"#,
-        )
-        .bind(req.project_id)
-        .bind(req.user_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-
         let prefs_url = format!(
             "{}/dashboard/{}/user-settings/notification-settings",
             self.dispatcher.public_base_url(),
             req.project_id
         );
 
-        for to_email in emails {
+        for to_email in &methods.emails {
             let mut env = req.email_envelope.clone();
             env.vars
                 .entry("notificationPreferencesUrl".to_string())
@@ -456,7 +429,7 @@ impl UserNotificationService {
                     pool,
                     req.project_id,
                     req.user_id,
-                    &to_email,
+                    to_email,
                     &req.event_type,
                     &env,
                     Utc::now(),
@@ -479,7 +452,7 @@ impl UserNotificationService {
 
             let out = self
                 .dispatcher
-                .send_email_with_attachments(&to_email, env, attachments.to_vec(), about, None)
+                .send_email_with_attachments(to_email, env, attachments.to_vec(), about, None)
                 .await;
             Self::record_summary_outcome(summary, &out);
         }
@@ -488,197 +461,122 @@ impl UserNotificationService {
     async fn deliver_user_sms_and_call_notifications(
         &self,
         req: &SendUserNotificationRequest,
-        setting: &sqlx::postgres::PgRow,
+        methods: &NoticeMethods,
         about: &NotificationAbout,
         summary: &mut SendUserNotificationSummary,
     ) {
-        let pool = self.dispatcher.pool();
         // 2. SMS (shortened via GSM-7 NotificationSms to keep long owner texts within SMS budget, #14422 Finding 4)
-        if setting.try_get::<bool, _>("alertBySMS").unwrap_or(false) {
-            let phones: Vec<String> = sqlx::query_scalar(
-                r#"SELECT "phone" FROM "UserSMS"
-                   WHERE "projectId" = $1 AND "userId" = $2
-                     AND "isVerified" = TRUE AND "deletedAt" IS NULL
-                   ORDER BY "createdAt" ASC"#,
-            )
-            .bind(req.project_id)
-            .bind(req.user_id)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-            let fitted_sms = fit_notification_sms_for_sending(&req.sms_message);
-            for phone in phones {
-                let out = self.dispatcher.send_sms(&phone, &fitted_sms, about).await;
-                Self::record_summary_outcome(summary, &out);
-            }
+        let fitted_sms = fit_notification_sms_for_sending(&req.sms_message);
+        for phone in &methods.sms_phones {
+            let out = self.dispatcher.send_sms(phone, &fitted_sms, about).await;
+            Self::record_summary_outcome(summary, &out);
         }
 
         // 3. Call
-        if setting.try_get::<bool, _>("alertByCall").unwrap_or(false) {
-            let phones: Vec<String> = sqlx::query_scalar(
-                r#"SELECT "phone" FROM "UserCall"
-                   WHERE "projectId" = $1 AND "userId" = $2
-                     AND "isVerified" = TRUE AND "deletedAt" IS NULL
-                   ORDER BY "createdAt" ASC"#,
-            )
-            .bind(req.project_id)
-            .bind(req.user_id)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-            let steps = [TwimlStep::Say {
-                message: req.call_message.clone(),
-            }];
-            for phone in phones {
-                let out = self
-                    .dispatcher
-                    .make_call(&phone, &req.call_message, &steps, "en", None, about)
-                    .await;
-                Self::record_summary_outcome(summary, &out);
-            }
+        let steps = [TwimlStep::Say {
+            message: req.call_message.clone(),
+        }];
+        for phone in &methods.call_phones {
+            let out = self
+                .dispatcher
+                .make_call(phone, &req.call_message, &steps, "en", None, about)
+                .await;
+            Self::record_summary_outcome(summary, &out);
         }
     }
 
     async fn deliver_user_push_whatsapp_telegram_notifications(
         &self,
         req: &SendUserNotificationRequest,
-        setting: &sqlx::postgres::PgRow,
+        methods: &NoticeMethods,
         about: &NotificationAbout,
         summary: &mut SendUserNotificationSummary,
     ) {
-        let pool = self.dispatcher.pool();
         // 4. Push (never Critical for UserNotificationSetting; DND bypass is exclusive to on-call paging;
         //    includes entityType / entityId / projectId in data for mobile/web navigation, #14422 Finding 2)
-        if setting.try_get::<bool, _>("alertByPush").unwrap_or(false) {
-            let devices: Vec<(String, String, Option<String>)> = sqlx::query_as(
-                r#"SELECT "deviceToken", "deviceType", "deviceName"
-                   FROM "UserPush"
-                   WHERE "projectId" = $1 AND "userId" = $2
-                     AND "isVerified" = TRUE AND "deletedAt" IS NULL
-                   ORDER BY "createdAt" ASC"#,
-            )
-            .bind(req.project_id)
-            .bind(req.user_id)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-            let push_data = derive_push_entity_data(req, about);
-            let push_presentation = PushPresentation::from_email_vars(&req.email_envelope.vars);
-            for (token, device_type, device_name) in devices {
-                let platform = if device_type.eq_ignore_ascii_case("ios") {
-                    ExpoPlatform::Ios
-                } else {
-                    ExpoPlatform::Android
-                };
-                let target = ExpoPushTarget {
-                    to: token,
-                    title: req.push_title.clone(),
-                    body: req.push_body.clone(),
-                    url: req.push_url.clone(),
-                    level: PushDeliveryLevel::Standard,
-                    sound_name: None,
-                    volume: None,
-                    platform,
-                    category_id: None,
-                    data: push_data.clone(),
-                };
+        let push_data = derive_push_entity_data(req, about);
+        let push_presentation = PushPresentation::from_email_vars(&req.email_envelope.vars);
+        for (token, device_type, device_name) in &methods.devices {
+            let platform = if device_type.eq_ignore_ascii_case("ios") {
+                ExpoPlatform::Ios
+            } else {
+                ExpoPlatform::Android
+            };
+            let target = ExpoPushTarget {
+                to: token.clone(),
+                title: req.push_title.clone(),
+                body: req.push_body.clone(),
+                url: req.push_url.clone(),
+                level: PushDeliveryLevel::Standard,
+                sound_name: None,
+                volume: None,
+                platform,
+                category_id: None,
+                data: push_data.clone(),
+            };
+            let out = self
+                .dispatcher
+                .send_push_with_presentation(
+                    target,
+                    Some(device_type),
+                    device_name.as_deref(),
+                    about,
+                    &push_presentation,
+                )
+                .await;
+            Self::record_summary_outcome(summary, &out);
+        }
+
+        // 5. WhatsApp (only when a Meta-approved template payload is provided)
+        if let Some(ref wa) = req.whatsapp {
+            for phone in &methods.whatsapp_phones {
                 let out = self
                     .dispatcher
-                    .send_push_with_presentation(
-                        target,
-                        Some(&device_type),
-                        device_name.as_deref(),
+                    .send_whatsapp(
+                        phone,
+                        &wa.template_key,
+                        "en",
+                        &wa.body_template,
+                        &wa.var_order,
+                        &wa.vars,
+                        &wa.preview_text,
                         about,
-                        &push_presentation,
                     )
                     .await;
                 Self::record_summary_outcome(summary, &out);
             }
         }
 
-        // 5. WhatsApp (only when a Meta-approved template payload is provided)
-        if setting
-            .try_get::<bool, _>("alertByWhatsApp")
-            .unwrap_or(false)
-        {
-            if let Some(ref wa) = req.whatsapp {
-                let phones: Vec<String> = sqlx::query_scalar(
-                    r#"SELECT "phone" FROM "UserWhatsApp"
-                       WHERE "projectId" = $1 AND "userId" = $2
-                         AND "isVerified" = TRUE AND "deletedAt" IS NULL
-                       ORDER BY "createdAt" ASC"#,
-                )
-                .bind(req.project_id)
-                .bind(req.user_id)
-                .fetch_all(pool)
-                .await
-                .unwrap_or_default();
-                for phone in phones {
-                    let out = self
-                        .dispatcher
-                        .send_whatsapp(
-                            &phone,
-                            &wa.template_key,
-                            "en",
-                            &wa.body_template,
-                            &wa.var_order,
-                            &wa.vars,
-                            &wa.preview_text,
-                            about,
-                        )
-                        .await;
-                    Self::record_summary_outcome(summary, &out);
-                }
-            }
-        }
-
         // 6. Telegram
-        if setting
-            .try_get::<bool, _>("alertByTelegram")
-            .unwrap_or(false)
-        {
-            let chats: Vec<String> = sqlx::query_scalar(
-                r#"SELECT "telegramChatId" FROM "UserTelegram"
-                   WHERE "projectId" = $1 AND "userId" = $2
-                     AND "isVerified" = TRUE AND "deletedAt" IS NULL
-                     AND "telegramChatId" IS NOT NULL"#,
+        let html = req.telegram_html.clone().unwrap_or_else(|| {
+            let subj = if req.email_envelope.subject.trim().is_empty() {
+                "OneUptime notification"
+            } else {
+                req.email_envelope.subject.trim()
+            };
+            format!(
+                "🔔 <b>{}</b>\n\n{}",
+                escape_html_basic(subj),
+                escape_html_basic(&req.sms_message)
             )
-            .bind(req.project_id)
-            .bind(req.user_id)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-            let html = req.telegram_html.clone().unwrap_or_else(|| {
-                let subj = if req.email_envelope.subject.trim().is_empty() {
-                    "OneUptime notification"
-                } else {
-                    req.email_envelope.subject.trim()
-                };
-                format!(
-                    "🔔 <b>{}</b>\n\n{}",
-                    escape_html_basic(subj),
-                    escape_html_basic(&req.sms_message)
-                )
-            });
-            for chat_id in chats {
-                let out = self
-                    .dispatcher
-                    .send_telegram(&chat_id, &html, Some("HTML"), about)
-                    .await;
-                Self::record_summary_outcome(summary, &out);
-            }
+        });
+        for chat_id in &methods.telegram_chats {
+            let out = self
+                .dispatcher
+                .send_telegram(chat_id, &html, Some("HTML"), about)
+                .await;
+            Self::record_summary_outcome(summary, &out);
         }
     }
 
     async fn deliver_user_workspace_chat_notifications(
         &self,
         req: &SendUserNotificationRequest,
-        setting: &sqlx::postgres::PgRow,
+        methods: &NoticeMethods,
         about: &NotificationAbout,
         workspace_dm_blocks: Option<&WorkspaceDirectMessageBlocks>,
         summary: &mut SendUserNotificationSummary,
     ) {
-        let pool = self.dispatcher.pool();
         // 7. Workspace Chat (Slack, Microsoft Teams, Mattermost)
         let md = req.workspace_markdown.clone().unwrap_or_else(|| {
             let subj = if req.email_envelope.subject.trim().is_empty() {
@@ -688,24 +586,17 @@ impl UserNotificationService {
             };
             format!("🔔 **{subj}**\n\n{}", req.sms_message)
         });
-        if setting.try_get::<bool, _>("alertBySlack").unwrap_or(false) {
-            let ids: Vec<String> = sqlx::query_scalar(
-                r#"SELECT "slackUserId" FROM "UserSlack"
-                   WHERE "projectId" = $1 AND "userId" = $2
-                     AND "isVerified" = TRUE AND "deletedAt" IS NULL
-                     AND "slackUserId" IS NOT NULL"#,
-            )
-            .bind(req.project_id)
-            .bind(req.user_id)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-            for slack_uid in ids {
+        let accounts = [
+            ("Slack", &methods.slack_users),
+            ("MicrosoftTeams", &methods.teams_users),
+        ];
+        for (workspace, users) in accounts {
+            for user in users {
                 let out = self
                     .dispatcher
                     .send_workspace_dm_with_blocks(
-                        "Slack",
-                        &slack_uid,
+                        workspace,
+                        user,
                         &req.push_title,
                         &md,
                         workspace_dm_blocks,
@@ -715,86 +606,27 @@ impl UserNotificationService {
                 Self::record_summary_outcome(summary, &out);
             }
         }
-        if setting
-            .try_get::<bool, _>("alertByMicrosoftTeams")
-            .unwrap_or(false)
-        {
-            let ids: Vec<String> = sqlx::query_scalar(
-                r#"SELECT "microsoftTeamsUserId" FROM "UserMicrosoftTeams"
-                   WHERE "projectId" = $1 AND "userId" = $2
-                     AND "isVerified" = TRUE AND "deletedAt" IS NULL
-                     AND "microsoftTeamsUserId" IS NOT NULL"#,
-            )
-            .bind(req.project_id)
-            .bind(req.user_id)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-            for teams_uid in ids {
-                let out = self
-                    .dispatcher
-                    .send_workspace_dm_with_blocks(
-                        "MicrosoftTeams",
-                        &teams_uid,
-                        &req.push_title,
-                        &md,
-                        workspace_dm_blocks,
-                        about,
-                    )
-                    .await;
-                Self::record_summary_outcome(summary, &out);
-            }
-        }
-        if setting
-            .try_get::<bool, _>("alertByMattermost")
-            .unwrap_or(false)
-        {
-            let ids: Vec<String> = sqlx::query_scalar(
-                r#"SELECT "mattermostUserId" FROM "UserMattermost"
-                   WHERE "projectId" = $1 AND "userId" = $2
-                     AND "isVerified" = TRUE AND "deletedAt" IS NULL
-                     AND "mattermostUserId" IS NOT NULL"#,
-            )
-            .bind(req.project_id)
-            .bind(req.user_id)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-            for mm_uid in ids {
-                let out = self
-                    .dispatcher
-                    .send_workspace_dm("Mattermost", &mm_uid, &req.push_title, &md, about)
-                    .await;
-                Self::record_summary_outcome(summary, &out);
-            }
+        for user in &methods.mattermost_users {
+            let out = self
+                .dispatcher
+                .send_workspace_dm("Mattermost", user, &req.push_title, &md, about)
+                .await;
+            Self::record_summary_outcome(summary, &out);
         }
     }
 
     async fn deliver_user_webhook_notifications(
         &self,
         req: &SendUserNotificationRequest,
-        setting: &sqlx::postgres::PgRow,
+        methods: &NoticeMethods,
         about: &NotificationAbout,
         summary: &mut SendUserNotificationSummary,
     ) {
         // 8. User Webhooks (no isVerified column — always eligible)
-        if !setting
-            .try_get::<bool, _>("alertByWebhook")
-            .unwrap_or(false)
-        {
+        if methods.webhooks.is_empty() {
             return;
         }
-        let pool = self.dispatcher.pool();
-        let webhooks: Vec<(String, Option<String>)> = sqlx::query_as(
-            r#"SELECT "webhookUrl", "secret" FROM "UserWebhook"
-               WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(req.project_id)
-        .bind(req.user_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-        let record = load_personal_webhook_record(pool, about).await;
+        let record = load_personal_webhook_record(self.dispatcher.pool(), about).await;
         let policy_id_str = about.on_call_duty_policy_id.map(|id| id.to_string());
         let rule_id_str = about
             .on_call_duty_policy_escalation_rule_id
@@ -816,9 +648,9 @@ impl UserNotificationService {
                 Value::String(case_id.to_string()),
             );
         }
-        for (stored_url, raw_secret) in webhooks {
+        for (stored_url, raw_secret) in &methods.webhooks {
             // The address is kept encrypted at rest, as the secret is.
-            let Some(url) = self.dispatcher.decrypt_secret(Some(stored_url)) else {
+            let Some(url) = self.dispatcher.decrypt_secret(Some(stored_url.clone())) else {
                 tracing::error!(
                     user_id = %req.user_id,
                     project_id = %req.project_id,
@@ -826,7 +658,7 @@ impl UserNotificationService {
                 );
                 continue;
             };
-            let secret = self.dispatcher.decrypt_secret(raw_secret);
+            let secret = self.dispatcher.decrypt_secret(raw_secret.clone());
             let out = self
                 .dispatcher
                 .send_webhook(
@@ -844,82 +676,21 @@ impl UserNotificationService {
     async fn deliver_user_custom_channel_notifications(
         &self,
         req: &SendUserNotificationRequest,
-        setting: &sqlx::postgres::PgRow,
+        methods: &NoticeMethods,
         about: &NotificationAbout,
         summary: &mut SendUserNotificationSummary,
     ) {
         // 9. Custom Notification Channels (server-scoped, HTTP + MQTT, v1 payload, deliveryHealth;
         //    NEVER writes the channel's private URL into project-visible WebhookLog — #14456 F1/F2)
-        //    Nothing while custom channels are not active (Node's `getChannelsThatAreOn`,
-        //    which reads none then).
-        if !setting
-            .try_get::<bool, _>("alertByCustomChannel")
-            .unwrap_or(false)
-            || !self.dispatcher.custom_channels_are_active()
-        {
+        let Some(channels) = &methods.custom_channels else {
             return;
-        }
+        };
         let pool = self.dispatcher.pool();
-        let rows = match sqlx::query(
-            r#"SELECT "_id", "name", "webhookUrl", "secret", "transport", "deliveryHealth",
-                      "mqttBrokerUrl", "mqttTopicTemplate", "mqttQos", "mqttRetain",
-                      "mqttClientIdPrefix", "mqttUsername", "mqttPassword",
-                      "mqttCaCertPem", "mqttClientCertPem", "mqttClientKeyPem"
-               FROM "CustomNotificationChannel"
-               WHERE "isEnabled" = TRUE
-                 AND "deletedAt" IS NULL
-               ORDER BY "name" ASC"#,
-        )
-        .fetch_all(pool)
-        .await
-        {
-            Ok(rows) => rows,
-            Err(err) => {
-                tracing::warn!(
-                    error = %err,
-                    user_id = %req.user_id,
-                    project_id = %req.project_id,
-                    "Failed to load enabled CustomNotificationChannel rows"
-                );
-                Vec::new()
-            }
-        };
-        if rows.is_empty() {
-            return;
-        }
-        let project_name: String = sqlx::query_scalar(
-            r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(req.project_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-        let user_row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-            r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(req.user_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-        let person = CustomChannelPerson {
-            id: req.user_id.to_string(),
-            name: user_row
-                .as_ref()
-                .and_then(|r| r.0.clone())
-                .unwrap_or_default(),
-            email: user_row
-                .as_ref()
-                .and_then(|r| r.1.clone())
-                .unwrap_or_default(),
-        };
-        for row in rows {
+        for row in &channels.rows {
             let Ok(cid) = row.try_get::<Uuid, _>("_id") else {
                 continue;
             };
-            let cfg = self.dispatcher.custom_channel_config_from_row(cid, &row);
+            let cfg = self.dispatcher.custom_channel_config_from_row(cid, row);
             let identity = CustomChannelIdentity::of(cid.to_string(), Some(cfg.name.as_str()));
             let about_channel = NotificationAbout {
                 custom_channel: identity.clone(),
@@ -944,9 +715,9 @@ impl UserNotificationService {
                     message: req.push_body.clone(),
                     project: Some(CustomChannelReference {
                         id: req.project_id.to_string(),
-                        name: project_name.clone(),
+                        name: channels.project_name.clone(),
                     }),
-                    user: person.clone(),
+                    user: channels.person.clone(),
                     notification_type: req.event_type.clone(),
                     url: req.push_url.clone(),
                 });
