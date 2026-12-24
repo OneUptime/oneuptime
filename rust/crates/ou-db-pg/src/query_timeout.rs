@@ -1,32 +1,14 @@
-//! Client-side PostgreSQL statement timeout with server-side backend cancellation
-//! (Node's `CancelOnTimeoutClient.ts`, `#15434`).
+//! The connections the services' statements run on, and how long a statement may take
+//! (`DATABASE_QUERY_TIMEOUT_MS`, Node's `CancelOnTimeoutClient.ts`, #15434).
 //!
-//! PostgreSQL's `statement_timeout` (`DATABASE_STATEMENT_TIMEOUT_MS`, 30 s default)
-//! is requested at connect, but behind a pooler that drops startup parameters
-//! (PgBouncer in transaction mode, managed pooled endpoints) with no timeout on the
-//! role — or on a connection that went silent — nothing bounds a statement on the
-//! server side.
+//! PostgreSQL's own limit (`DATABASE_STATEMENT_TIMEOUT_MS`) is asked for when a connection is
+//! opened. A pooler may leave that out (PgBouncer does), and it is of no use over a connection
+//! that went silent. So the connection has a limit too ([`PgConnection::answer_within`]): past
+//! it the statement is stopped on the server, and the connection is closed. PostgreSQL rolls
+//! back what was begun over it, and no other request gets it.
 //!
-//! [`CancelOnTimeoutPool`] enforces `DATABASE_QUERY_TIMEOUT_MS` (default
-//! `statement_timeout_ms + 5000` = 35 s; `0` disables client-side timeouts) on the
-//! app's side:
-//!
-//! 1. Each connection's `pg_backend_pid()` is asked once when checked out fresh and
-//!    remembered while that connection is reused from a small bounded idle cache
-//!    (which drains immediately on `PgPool::close()` via `close_event()` so closing
-//!    a pool never hangs).
-//! 2. Each statement runs under `tokio::time::timeout(query_timeout, ...)`.
-//! 3. When a statement outruns its deadline:
-//!    - PostgreSQL is sent `SELECT pg_cancel_backend($1)` on a second connection;
-//!    - the caller waits up to [`CANCEL_ANSWER_WAIT`] (5 s) for the database's answer
-//!      (normally SQLSTATE `57014`, or the finished result if it settled just before
-//!      the cancel arrived);
-//!    - if no answer arrives within [`CANCEL_ANSWER_WAIT`], the caller receives an
-//!      `io::ErrorKind::TimedOut` error with [`QUERY_READ_TIMEOUT_MESSAGE`]
-//!      (`"Query read timeout"`);
-//!    - either way, the timed-out connection is marked `close_on_drop()` and closed
-//!      rather than returned to the pool, so PostgreSQL automatically rolls back any
-//!      open transaction and no later request ever inherits a wedged or dirty session.
+//! [`CancelOnTimeoutPool`] also keeps a few connections for its next statements, so that
+//! whoever works through many of them does not have the pool test one before each.
 
 use crate::metrics::PgPoolWaiters;
 use ou_runtime::app_metrics::database::DbPoolRole;
@@ -41,28 +23,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// How long a caller waits for PostgreSQL's answer once its statement is being
-/// cancelled (`CANCEL_ANSWER_WAIT_IN_MS`).
-pub const CANCEL_ANSWER_WAIT_MS: u64 = 5_000;
-
-/// [`CANCEL_ANSWER_WAIT_MS`] as a [`Duration`].
-pub const CANCEL_ANSWER_WAIT: Duration = Duration::from_millis(CANCEL_ANSWER_WAIT_MS);
-
-/// Error text returned when a timed-out statement receives no answer after
-/// [`CANCEL_ANSWER_WAIT`] (`QUERY_READ_TIMEOUT_MESSAGE`).
-pub const QUERY_READ_TIMEOUT_MESSAGE: &str = sqlx::QUERY_READ_TIMEOUT_MESSAGE;
-
-/// Maximum duration a connection stays in the local PID-cached idle queue before
-/// the background reaper releases it back to `sqlx::PgPool` so the pool's own
-/// idle/lifetime policies and other pool callers are never starved.
+/// Maximum duration a connection stays in the local idle queue before the background reaper
+/// releases it back to `sqlx::PgPool` so the pool's own idle/lifetime policies and other pool
+/// callers are never starved.
 const LOCAL_IDLE_HOLD_MAX: Duration = Duration::from_secs(2);
 
 /// How often the active reaper checks locally cached idle connections for expiry
 /// or `PgPool` pressure while any wrapper holds an idle connection.
 const LOCAL_IDLE_REAPER_POLL: Duration = Duration::from_millis(100);
 
-/// Upper bound on how many PID-cached connections may be held locally across
-/// wrappers sharing the same `PgPool`.
+/// Upper bound on how many idle connections may be held locally across wrappers sharing the
+/// same `PgPool`.
 const MAX_LOCAL_IDLE_CONNECTIONS: usize = 8;
 
 /// Process-wide client-side query timeout in milliseconds (`0` = disabled/unset).
@@ -88,24 +59,13 @@ pub fn default_query_timeout() -> Option<Duration> {
     }
 }
 
-/// The longest a caller waits for one statement: `query_timeout_ms` plus
-/// [`CANCEL_ANSWER_WAIT_MS`], or `0` when client-side timeouts are disabled
-/// (`getLongestStatementWaitInMs`).
-pub fn longest_statement_wait_ms(query_timeout_ms: u64) -> u64 {
-    if query_timeout_ms == 0 {
-        0
-    } else {
-        query_timeout_ms.saturating_add(CANCEL_ANSWER_WAIT_MS)
-    }
-}
-
 /// Returns `true` when `error` is a client-side `Query read timeout`: PostgreSQL answered
 /// neither the statement nor the request to stop it, whichever pool asked.
 pub fn is_query_read_timeout(error: &sqlx::Error) -> bool {
     match error {
         sqlx::Error::Io(io) => {
             io.kind() == std::io::ErrorKind::TimedOut
-                && io.to_string().contains(QUERY_READ_TIMEOUT_MESSAGE)
+                && io.to_string().contains(sqlx::QUERY_READ_TIMEOUT_MESSAGE)
         }
         _ => false,
     }
@@ -126,63 +86,52 @@ fn is_connection_reusable<T>(result: &Result<T, sqlx::Error>) -> bool {
     }
 }
 
-/// A pooled PostgreSQL connection paired with its `pg_backend_pid()`, asked once
-/// when checked out from `PgPool`.
-pub struct CheckedConnection {
+/// Why a transaction sends nothing more once its connection was closed.
+fn not_sent() -> sqlx::Error {
+    sqlx::Error::Io(std::io::Error::other(
+        "The statement was not sent: PostgreSQL did not answer an earlier one of its transaction, whose connection was closed.",
+    ))
+}
+
+/// A connection of the pool, and how long it is held and idle.
+#[derive(Debug)]
+pub(crate) struct CheckedConnection {
     conn: PoolConnection<Postgres>,
-    backend_pid: i32,
     acquired_at: Instant,
     last_used_at: Instant,
 }
 
 impl CheckedConnection {
-    /// Returns the PostgreSQL backend process ID cached for this connection.
-    pub fn backend_pid(&self) -> i32 {
-        self.backend_pid
-    }
-
-    /// Borrows the underlying [`PgConnection`].
-    pub fn connection_mut(&mut self) -> &mut PgConnection {
+    pub(crate) fn connection_mut(&mut self) -> &mut PgConnection {
         &mut self.conn
     }
 
-    /// Marks the connection to close on drop and drops it without returning it to
-    /// the pool.
-    pub fn close_and_drop(mut self) {
-        self.conn.close_on_drop();
-        drop(self.conn);
+    /// Whether PostgreSQL did not answer over it in time.
+    pub(crate) fn is_given_up(&self) -> bool {
+        self.conn.is_given_up()
     }
 
-    /// Gracefully closes the connection (bounded by 2 s) so its backend terminates
-    /// immediately and its pool slot is freed for a fresh connection.
-    pub async fn close_now(mut self) {
+    /// Whether another statement may be sent over it after one that ended with `result`.
+    fn is_well_after<T>(&self, result: &Result<T, sqlx::Error>) -> bool {
+        !self.is_given_up() && is_connection_reusable(result)
+    }
+
+    /// Closes it instead of giving it back.
+    fn close(mut self) {
         self.conn.close_on_drop();
-        let _ = tokio::time::timeout(Duration::from_secs(2), self.conn.close()).await;
     }
 }
 
-impl fmt::Debug for CheckedConnection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CheckedConnection")
-            .field("backend_pid", &self.backend_pid)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Wrapper over a [`PgPool`] that enforces `DATABASE_QUERY_TIMEOUT_MS` per statement,
-/// cancels runaway statements via `pg_cancel_backend($1)` from a second connection,
-/// waits up to [`CANCEL_ANSWER_WAIT`] for PostgreSQL's answer, and closes any
-/// timed-out connection instead of returning it to the pool.
+/// Wrapper over a [`PgPool`] that enforces `DATABASE_QUERY_TIMEOUT_MS` per statement and closes
+/// the connection of one that outran it instead of returning it to the pool.
 #[derive(Clone)]
 pub struct CancelOnTimeoutPool {
     pool: PgPool,
     /// `Some(explicit)` overrides process default (`Some(None)` explicitly disables);
     /// `None` reads [`default_query_timeout`] dynamically.
     explicit_query_timeout: Option<Option<Duration>>,
-    cancel_answer_wait: Duration,
     idle: Arc<Mutex<VecDeque<CheckedConnection>>>,
     reaper_running: Arc<AtomicBool>,
-    pid_lookups: Arc<AtomicU64>,
     waiters: PgPoolWaiters,
     role: DbPoolRole,
 }
@@ -191,7 +140,6 @@ impl fmt::Debug for CancelOnTimeoutPool {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CancelOnTimeoutPool")
             .field("query_timeout", &self.effective_query_timeout())
-            .field("cancel_answer_wait", &self.cancel_answer_wait)
             .finish_non_exhaustive()
     }
 }
@@ -203,10 +151,8 @@ impl CancelOnTimeoutPool {
         Self {
             pool,
             explicit_query_timeout: Some(normalized),
-            cancel_answer_wait: CANCEL_ANSWER_WAIT,
             idle: Arc::new(Mutex::new(VecDeque::new())),
             reaper_running: Arc::new(AtomicBool::new(false)),
-            pid_lookups: Arc::new(AtomicU64::new(0)),
             waiters: PgPoolWaiters::new(),
             role: DbPoolRole::Primary,
         }
@@ -218,10 +164,8 @@ impl CancelOnTimeoutPool {
         Self {
             pool,
             explicit_query_timeout: None,
-            cancel_answer_wait: CANCEL_ANSWER_WAIT,
             idle: Arc::new(Mutex::new(VecDeque::new())),
             reaper_running: Arc::new(AtomicBool::new(false)),
-            pid_lookups: Arc::new(AtomicU64::new(0)),
             waiters: PgPoolWaiters::new(),
             role: DbPoolRole::Primary,
         }
@@ -241,13 +185,6 @@ impl CancelOnTimeoutPool {
         self
     }
 
-    /// Overrides how long the wrapper waits for PostgreSQL's answer after sending
-    /// `pg_cancel_backend` (defaults to [`CANCEL_ANSWER_WAIT`] = 5 s).
-    pub fn with_cancel_answer_wait(mut self, wait: Duration) -> Self {
-        self.cancel_answer_wait = wait;
-        self
-    }
-
     /// Returns the underlying [`PgPool`].
     pub fn pool(&self) -> &PgPool {
         &self.pool
@@ -261,13 +198,8 @@ impl CancelOnTimeoutPool {
         }
     }
 
-    /// Number of `SELECT pg_backend_pid()` lookups performed on fresh connections.
-    pub fn pid_lookups(&self) -> u64 {
-        self.pid_lookups.load(Ordering::Relaxed)
-    }
-
-    /// Releases all locally PID-cached idle connections back to `PgPool`.
-    pub fn clear_idle(&self) {
+    /// Releases all locally cached idle connections back to `PgPool`, which tests them.
+    fn clear_idle(&self) {
         let drained: Vec<CheckedConnection> = {
             let mut guard = self.idle.lock();
             guard.drain(..).collect()
@@ -408,45 +340,44 @@ impl CancelOnTimeoutPool {
         found
     }
 
-    /// Checks out a connection with its `pg_backend_pid()` already known, asking
-    /// PostgreSQL once for newly acquired connections.
-    pub async fn checkout(&self) -> Result<CheckedConnection, sqlx::Error> {
-        if let Some(cached) = self.pop_fresh_idle() {
-            return Ok(cached);
-        }
-        let mut conn = self.waiters.acquire(&self.pool, self.role).await?;
-        // `run_on_checked` has the limit, and stops the statement by its process.
-        conn.answer_within(None);
-        let pid_query =
-            sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()").fetch_one(&mut *conn);
-        let backend_pid = match self.effective_query_timeout() {
-            Some(limit) => match tokio::time::timeout(limit, pid_query).await {
-                Ok(Ok(pid)) => pid,
-                Ok(Err(err)) => {
-                    conn.close_on_drop();
-                    return Err(err);
+    /// Checks out a connection, with the limit of this wrapper.
+    pub(crate) async fn checkout(&self) -> Result<CheckedConnection, sqlx::Error> {
+        let mut checked = match self.pop_fresh_idle() {
+            Some(cached) => cached,
+            None => {
+                let conn = self.waiters.acquire(&self.pool, self.role).await?;
+                let now = Instant::now();
+                CheckedConnection {
+                    conn,
+                    acquired_at: now,
+                    last_used_at: now,
                 }
-                Err(_) => {
-                    conn.close_on_drop();
-                    return Err(sqlx::query_read_timeout());
-                }
-            },
-            None => pid_query.await?,
+            }
         };
-        self.pid_lookups.fetch_add(1, Ordering::Relaxed);
-        let now = Instant::now();
-        Ok(CheckedConnection {
-            conn,
-            backend_pid,
-            acquired_at: now,
-            last_used_at: now,
-        })
+        if let Some(limit) = self.explicit_query_timeout {
+            checked.conn.answer_within(limit);
+        } else if let Some(limit) = default_query_timeout() {
+            checked.conn.answer_within(Some(limit));
+        }
+        Ok(checked)
     }
 
-    /// Returns a healthy, non-timed-out connection to the bounded local PID cache
-    /// (or releases it directly back to `PgPool` when the pool-wide checked-out
-    /// budget is full, the local cache is full, or the pool is closing).
-    pub fn checkin(&self, mut checked: CheckedConnection) {
+    /// Returns `checked` after a statement that ended with `result`, or closes it when nothing
+    /// more can be sent over it. The others cached here may be dead by then as well: the pool
+    /// tests them.
+    pub(crate) fn give_back<T>(&self, checked: CheckedConnection, result: &Result<T, sqlx::Error>) {
+        if checked.is_well_after(result) {
+            self.checkin(checked);
+        } else {
+            checked.close();
+            self.clear_idle();
+        }
+    }
+
+    /// Returns a healthy, non-timed-out connection to the bounded local cache (or releases it
+    /// directly back to `PgPool` when the pool-wide checked-out budget is full, the local cache
+    /// is full, or the pool is closing).
+    fn checkin(&self, mut checked: CheckedConnection) {
         let cap = self.max_local_idle();
         // `checked` is still checked out of `self.pool` right now, so
         // `pool_checked_out()` includes it as well as every active query and
@@ -483,314 +414,103 @@ impl CancelOnTimeoutPool {
         }
     }
 
-    /// Sends `SELECT pg_cancel_backend($1)` for `backend_pid` from a second
-    /// connection, bounded by `self.cancel_answer_wait`. Best-effort; never panics.
-    pub async fn cancel_backend(&self, backend_pid: i32) {
-        if backend_pid <= 0 {
-            return;
-        }
-        // Prefer an already-open idle connection so a small pool (even 2 connections)
-        // never deadlocks waiting for a free slot to send the cancel request.
-        if let Some(mut idle_conn) = self.pop_fresh_idle() {
-            let res = tokio::time::timeout(
-                self.cancel_answer_wait,
-                sqlx::query("SELECT pg_cancel_backend($1)")
-                    .bind(backend_pid)
-                    .execute(&mut *idle_conn.conn),
-            )
-            .await;
-            match res {
-                Ok(Ok(_)) => self.checkin(idle_conn),
-                Ok(Err(err)) => {
-                    tracing::warn!(
-                        backend_pid,
-                        error = %err,
-                        "pg_cancel_backend failed on idle connection"
-                    );
-                    idle_conn.close_and_drop();
-                }
-                Err(_) => {
-                    tracing::warn!(
-                        backend_pid,
-                        wait_ms =
-                            u64::try_from(self.cancel_answer_wait.as_millis()).unwrap_or(u64::MAX),
-                        "pg_cancel_backend timed out on idle connection"
-                    );
-                    idle_conn.close_and_drop();
-                }
-            }
-            return;
-        }
-
-        let acquired = tokio::time::timeout(self.cancel_answer_wait, self.pool.acquire()).await;
-        let Ok(Ok(mut conn)) = acquired else {
-            tracing::warn!(
-                backend_pid,
-                "Could not acquire a second PostgreSQL connection to cancel timed-out backend"
-            );
-            return;
-        };
-        let res = tokio::time::timeout(
-            self.cancel_answer_wait,
-            sqlx::query("SELECT pg_cancel_backend($1)")
-                .bind(backend_pid)
-                .execute(&mut *conn),
-        )
-        .await;
-        match res {
-            Ok(Ok(_)) => {}
-            Ok(Err(err)) => {
-                tracing::warn!(backend_pid, error = %err, "pg_cancel_backend failed");
-                conn.close_on_drop();
-            }
-            Err(_) => {
-                tracing::warn!(
-                    backend_pid,
-                    wait_ms =
-                        u64::try_from(self.cancel_answer_wait.as_millis()).unwrap_or(u64::MAX),
-                    "pg_cancel_backend timed out"
-                );
-                conn.close_on_drop();
-            }
-        }
-    }
-
-    /// Runs one statement (or operation) on `checked`, enforcing `limit`:
-    /// returns `Ok((result, false))` on normal completion, or `Ok((settled_or_timeout, true))`
-    /// when the statement timed out (in which case the caller MUST close `checked` and
-    /// never return it to the pool).
-    pub async fn run_on_checked<T, F>(
-        &self,
-        checked: &mut CheckedConnection,
-        op: F,
-    ) -> (Result<T, sqlx::Error>, bool)
-    where
-        F: for<'c> FnOnce(&'c mut PgConnection) -> PgConnFuture<'c, T>,
-    {
-        let Some(limit) = self.effective_query_timeout() else {
-            return (op(&mut checked.conn).await, false);
-        };
-        let backend_pid = checked.backend_pid;
-        let mut fut = op(&mut checked.conn);
-        match tokio::time::timeout(limit, &mut fut).await {
-            Ok(res) => (res, false),
-            Err(_) => {
-                tracing::warn!(
-                    backend_pid,
-                    timeout_ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX),
-                    "PostgreSQL statement outran DATABASE_QUERY_TIMEOUT_MS; cancelling backend and closing connection"
-                );
-                let cancel_pool = self.clone();
-                tokio::spawn(async move {
-                    cancel_pool.cancel_backend(backend_pid).await;
-                });
-                match tokio::time::timeout(self.cancel_answer_wait, &mut fut).await {
-                    Ok(settled) => (settled, true),
-                    Err(_) => (Err(sqlx::query_read_timeout()), true),
-                }
-            }
-        }
-    }
-
-    /// Checks out a connection, executes `op` under `DATABASE_QUERY_TIMEOUT_MS`, cancels
-    /// on PostgreSQL and closes the connection if it times out, and returns healthy
-    /// connections to the local PID cache.
+    /// Runs `op` on a connection of its own, each of its statements under
+    /// `DATABASE_QUERY_TIMEOUT_MS`.
     pub async fn execute_with<T, F>(&self, op: F) -> Result<T, sqlx::Error>
     where
         F: for<'c> FnOnce(&'c mut PgConnection) -> PgConnFuture<'c, T>,
     {
-        if self.effective_query_timeout().is_none() {
-            let mut conn = self.waiters.acquire(&self.pool, self.role).await?;
-            return op(&mut conn).await;
-        }
         let mut checked = self.checkout().await?;
-        let (result, timed_out) = self.run_on_checked(&mut checked, op).await;
-        if timed_out {
-            if result.is_timeout_err() {
-                checked.close_and_drop();
-            } else {
-                checked.close_now().await;
-            }
-            return result;
-        }
-        if is_connection_reusable(&result) {
-            self.checkin(checked);
-        } else {
-            checked.close_and_drop();
-        }
+        let result = op(&mut checked.conn).await;
+        self.give_back(checked, &result);
         result
     }
 
-    /// Starts an explicit transaction on a [`CheckedConnection`], bounding `BEGIN`
-    /// and every statement run through the returned [`TimedTransaction`] by
-    /// `DATABASE_QUERY_TIMEOUT_MS`. If any statement times out, the connection is
-    /// closed rather than returned to the pool so PostgreSQL rolls back the
-    /// transaction automatically.
+    /// Starts an explicit transaction on a connection of its own, bounding `BEGIN` and every
+    /// statement run through the returned [`TimedTransaction`] by `DATABASE_QUERY_TIMEOUT_MS`.
     pub async fn begin(&self) -> Result<TimedTransaction, sqlx::Error> {
-        let mut checked = self.checkout().await?;
-        let (begun, timed_out) = self
-            .run_on_checked(&mut checked, |conn| {
-                Box::pin(async move { sqlx::query("BEGIN").execute(conn).await.map(|_| ()) })
-            })
-            .await;
-        if timed_out {
-            if begun.as_ref().is_err_and(is_query_read_timeout) {
-                checked.close_and_drop();
-            } else {
-                checked.close_now().await;
-            }
-            return Err(begun.err().unwrap_or_else(sqlx::query_read_timeout));
-        }
-        if let Err(err) = begun {
-            checked.close_and_drop();
-            return Err(err);
-        }
-        Ok(TimedTransaction {
+        let mut transaction = TimedTransaction {
             pool: self.clone(),
-            checked: Some(checked),
-            poisoned: false,
-            finished: false,
-        })
+            checked: Some(self.checkout().await?),
+        };
+        transaction
+            .run(|conn| Box::pin(async move { run_command(conn, "BEGIN").await }))
+            .await?;
+        Ok(transaction)
     }
 }
 
-trait ResultErrHelper {
-    fn is_timeout_err(&self) -> bool;
-}
-
-impl<T> ResultErrHelper for Result<T, sqlx::Error> {
-    fn is_timeout_err(&self) -> bool {
-        self.as_ref().is_err_and(is_query_read_timeout)
-    }
+async fn run_command(conn: &mut PgConnection, command: &'static str) -> Result<(), sqlx::Error> {
+    sqlx::query(command).execute(conn).await.map(|_| ())
 }
 
 /// An explicit PostgreSQL transaction whose statements are each bounded by
 /// `DATABASE_QUERY_TIMEOUT_MS` on a [`CancelOnTimeoutPool`].
 ///
-/// Dropping a `TimedTransaction` without calling [`Self::commit`] or
-/// [`Self::rollback`] closes the underlying connection (`close_on_drop()`) rather
-/// than returning an open transaction to the pool.
+/// Dropping a `TimedTransaction` without calling [`Self::commit`] or [`Self::rollback`] closes
+/// the underlying connection rather than returning an open transaction to the pool.
 pub struct TimedTransaction {
     pool: CancelOnTimeoutPool,
+    /// `None` once a statement was not answered: PostgreSQL rolls back what a closed connection
+    /// had begun.
     checked: Option<CheckedConnection>,
-    poisoned: bool,
-    finished: bool,
 }
 
 impl fmt::Debug for TimedTransaction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TimedTransaction")
-            .field("backend_pid", &self.backend_pid())
-            .field("poisoned", &self.poisoned)
-            .field("finished", &self.finished)
-            .finish()
+            .field("is_open", &self.checked.is_some())
+            .finish_non_exhaustive()
     }
 }
 
 impl TimedTransaction {
-    /// Returns the PostgreSQL backend process ID of this transaction's connection.
-    pub fn backend_pid(&self) -> Option<i32> {
-        self.checked.as_ref().map(CheckedConnection::backend_pid)
-    }
-
-    /// Runs one statement inside the transaction under `DATABASE_QUERY_TIMEOUT_MS`.
-    /// If a previous statement timed out, refuses without sending (Node's
-    /// `StatementNotSentError`).
+    /// Runs one statement inside the transaction under `DATABASE_QUERY_TIMEOUT_MS`. After one
+    /// that was not answered it is refused without being sent (Node's `StatementNotSentError`).
     pub async fn run<T, F>(&mut self, op: F) -> Result<T, sqlx::Error>
     where
         F: for<'c> FnOnce(&'c mut PgConnection) -> PgConnFuture<'c, T>,
     {
-        if self.poisoned {
-            return Err(sqlx::Error::Io(std::io::Error::other(
-                "The statement was not sent: its database connection is being closed because an earlier statement on it ran past its timeout.",
-            )));
-        }
-        let Some(checked) = self.checked.as_mut() else {
-            return Err(sqlx::Error::PoolClosed);
-        };
-        let (result, timed_out) = self.pool.run_on_checked(checked, op).await;
-        if timed_out {
-            self.poisoned = true;
-            if let Some(conn) = self.checked.take() {
-                if result.is_timeout_err() {
-                    conn.close_and_drop();
-                } else {
-                    conn.close_now().await;
-                }
-            }
-        } else if !is_connection_reusable(&result) {
-            self.poisoned = true;
-            if let Some(conn) = self.checked.take() {
-                conn.close_and_drop();
+        // It stays here meanwhile: a caller who goes away drops the transaction, which closes it.
+        let checked = self.checked.as_mut().ok_or_else(not_sent)?;
+        let result = op(&mut checked.conn).await;
+        if !checked.is_well_after(&result) {
+            if let Some(checked) = self.checked.take() {
+                self.pool.give_back(checked, &result);
             }
         }
         result
     }
 
-    /// Commits the transaction under `DATABASE_QUERY_TIMEOUT_MS` and returns the
-    /// healthy connection to the pool.
+    /// Commits the transaction under `DATABASE_QUERY_TIMEOUT_MS` and returns the healthy
+    /// connection to the pool.
     pub async fn commit(mut self) -> Result<(), sqlx::Error> {
-        if self.poisoned {
-            self.finished = true;
-            if let Some(conn) = self.checked.take() {
-                conn.close_and_drop();
-            }
-            return Err(sqlx::Error::Io(std::io::Error::other(
-                "The statement was not sent: its database connection is being closed because an earlier statement on it ran past its timeout.",
-            )));
+        self.run(|conn| Box::pin(async move { run_command(conn, "COMMIT").await }))
+            .await?;
+        if let Some(checked) = self.checked.take() {
+            self.pool.checkin(checked);
         }
-        let res = self
-            .run(|conn| {
-                Box::pin(async move { sqlx::query("COMMIT").execute(conn).await.map(|_| ()) })
-            })
-            .await;
-        self.finished = true;
-        if let Some(conn) = self.checked.take() {
-            if res.is_ok() && !self.poisoned {
-                self.pool.checkin(conn);
-            } else {
-                conn.close_and_drop();
-            }
-        }
-        res
+        Ok(())
     }
 
-    /// Rolls back the transaction (closing the connection if rollback fails or a
-    /// prior statement timed out).
+    /// Rolls back the transaction (closing the connection if rollback fails).
     pub async fn rollback(mut self) -> Result<(), sqlx::Error> {
-        self.finished = true;
-        if self.poisoned {
-            if let Some(conn) = self.checked.take() {
-                conn.close_and_drop();
-            }
+        if self.checked.is_none() {
             return Ok(());
         }
-        let Some(mut checked) = self.checked.take() else {
-            return Ok(());
-        };
-        let (res, timed_out) = self
-            .pool
-            .run_on_checked(&mut checked, |conn| {
-                Box::pin(async move { sqlx::query("ROLLBACK").execute(conn).await.map(|_| ()) })
-            })
-            .await;
-        if timed_out || res.is_err() {
-            checked.close_and_drop();
-            res
-        } else {
+        self.run(|conn| Box::pin(async move { run_command(conn, "ROLLBACK").await }))
+            .await?;
+        if let Some(checked) = self.checked.take() {
             self.pool.checkin(checked);
-            Ok(())
         }
+        Ok(())
     }
 }
 
 impl Drop for TimedTransaction {
     fn drop(&mut self) {
-        if !self.finished {
-            if let Some(conn) = self.checked.take() {
-                // Never return an uncommitted or poisoned transaction to the pool.
-                conn.close_and_drop();
-            }
+        if let Some(checked) = self.checked.take() {
+            checked.close();
         }
     }
 }
@@ -800,20 +520,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn longest_statement_wait_adds_cancel_answer_wait_only_when_positive() {
-        assert_eq!(longest_statement_wait_ms(0), 0);
-        assert_eq!(longest_statement_wait_ms(35_000), 40_000);
-        assert_eq!(
-            longest_statement_wait_ms(1_000),
-            1_000 + CANCEL_ANSWER_WAIT_MS
-        );
-    }
-
-    #[test]
     fn query_read_timeout_error_matches_nodes_message() {
         let err = sqlx::query_read_timeout();
         assert!(is_query_read_timeout(&err));
-        assert!(err.to_string().contains(QUERY_READ_TIMEOUT_MESSAGE));
+        assert!(err.to_string().contains(sqlx::QUERY_READ_TIMEOUT_MESSAGE));
         assert!(!is_query_read_timeout(&sqlx::Error::RowNotFound));
     }
 

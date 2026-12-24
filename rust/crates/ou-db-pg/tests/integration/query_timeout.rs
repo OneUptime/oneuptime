@@ -1,12 +1,80 @@
-//! Real PostgreSQL proof for client-side statement timeout + `pg_cancel_backend`
-//! + connection closure (`CancelOnTimeoutPool`, `#15434`).
+//! What the services' connections do (`CancelOnTimeoutPool`) with a statement that takes too
+//! long (#15434) and with a connection that died, on a real PostgreSQL.
 
 use ou_db_pg::{CancelOnTimeoutPool, SqlxPgExecutor};
-use ou_testkit::TestPgDatabase;
-use sqlx::postgres::PgPoolOptions;
+use ou_testkit::{SilentRelay, TestPgDatabase};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::PgPool;
 use std::time::{Duration, Instant};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// How long a statement may take here.
+const LIMIT: Duration = Duration::from_secs(2);
+
+/// Longer than anything here may take: the limit, what comes after it, and a busy machine.
+const SOON: Duration = Duration::from_secs(20);
+
+/// The process that serves the statement which asks for it.
+async fn backend_pid(timed: &CancelOnTimeoutPool) -> Result<i32, sqlx::Error> {
+    timed
+        .execute_with(|conn| {
+            Box::pin(async move {
+                sqlx::query_scalar("SELECT pg_catalog.pg_backend_pid()")
+                    .fetch_one(conn)
+                    .await
+            })
+        })
+        .await
+}
+
+async fn sleep_for_a_minute(timed: &CancelOnTimeoutPool) -> Result<(), sqlx::Error> {
+    timed
+        .execute_with(|conn| {
+            Box::pin(async move {
+                sqlx::query("SELECT pg_sleep(60)")
+                    .execute(conn)
+                    .await
+                    .map(|_| ())
+            })
+        })
+        .await
+}
+
+fn sqlstate(error: &sqlx::Error) -> Option<String> {
+    let code = error.as_database_error()?.code()?;
+    Some(code.into_owned())
+}
+
+/// Waits until `question` is answered with true.
+async fn until(pool: &PgPool, question: &'static str, pid: i32) -> TestResult {
+    let give_up_at = Instant::now() + SOON;
+    while !sqlx::query_scalar::<_, bool>(question)
+        .bind(pid)
+        .fetch_one(pool)
+        .await?
+    {
+        if Instant::now() > give_up_at {
+            return Err(format!("not so: {question}").into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(())
+}
+
+/// Waits until all of `pool`'s connections are idle.
+async fn until_idle(pool: &PgPool) -> TestResult {
+    let give_up_at = Instant::now() + SOON;
+    while pool.size() == 0 || pool.size() as usize != pool.num_idle() {
+        if Instant::now() > give_up_at {
+            return Err("a connection did not come back".into());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
+const IS_GONE: &str = "SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1)";
 
 #[tokio::test]
 async fn statement_outrunning_query_timeout_is_cancelled_on_postgres_and_closes_connection(
@@ -17,87 +85,93 @@ async fn statement_outrunning_query_timeout_is_cancelled_on_postgres_and_closes_
         .max_connections(3)
         .connect(db.url())
         .await?;
-    let timed = CancelOnTimeoutPool::new(pool.clone(), Some(Duration::from_millis(200)));
+    let timed = CancelOnTimeoutPool::new(pool.clone(), Some(LIMIT));
 
-    // First two fast statements reuse the same connection and ask `pg_backend_pid()` only once.
-    let pid_first: i32 = timed
-        .execute_with(|conn| {
-            Box::pin(async move {
-                sqlx::query_scalar("SELECT pg_backend_pid()")
-                    .fetch_one(conn)
-                    .await
-            })
-        })
-        .await?;
-    let pid_second: i32 = timed
-        .execute_with(|conn| {
-            Box::pin(async move {
-                sqlx::query_scalar("SELECT pg_backend_pid()")
-                    .fetch_one(conn)
-                    .await
-            })
-        })
-        .await?;
-    assert_eq!(pid_first, pid_second);
-    assert_eq!(
-        timed.pid_lookups(),
-        1,
-        "pg_backend_pid() must be asked once per connection"
-    );
+    // Two fast statements after each other run on the same connection.
+    let pid_first = backend_pid(&timed).await?;
+    assert_eq!(backend_pid(&timed).await?, pid_first);
 
-    // Run a 10-second statement past the 200 ms client timeout.
     let started = Instant::now();
-    let slow = timed
-        .execute_with(|conn| {
-            Box::pin(async move {
-                sqlx::query("SELECT pg_sleep(10)").execute(conn).await?;
-                Ok(())
-            })
-        })
-        .await;
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed < Duration::from_secs(3),
-        "timed-out statement should cancel promptly, took {elapsed:?}"
-    );
-    let err = slow.err().ok_or("expected pg_sleep(10) to be cancelled")?;
-    let sqlstate = err
-        .as_database_error()
-        .and_then(|e| e.code())
-        .map(|c| c.to_string());
-    assert_eq!(
-        sqlstate.as_deref(),
-        Some("57014"),
-        "expected PostgreSQL query_canceled (57014), got: {err}"
-    );
+    let error = sleep_for_a_minute(&timed)
+        .await
+        .err()
+        .ok_or("the statement was not stopped")?;
+    assert!(started.elapsed() < SOON, "{:?}", started.elapsed());
+    assert_eq!(sqlstate(&error).as_deref(), Some("57014"), "{error}");
 
-    // The timed-out connection must have been closed, so the next query gets a new backend PID.
-    let pid_after: i32 = timed
-        .execute_with(|conn| {
-            Box::pin(async move {
-                sqlx::query_scalar("SELECT pg_backend_pid()")
-                    .fetch_one(conn)
-                    .await
-            })
-        })
-        .await?;
-    assert_ne!(
-        pid_after, pid_first,
-        "timed-out connection must be closed and never returned to the pool"
-    );
-
-    // Confirm no lingering pg_sleep query remains active on the cancelled backend.
-    let lingering: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pg_stat_activity WHERE pid = $1 AND state = 'active' AND query LIKE '%pg_sleep%'",
-    )
-    .bind(pid_first)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(lingering, 0, "cancelled backend must not keep running");
+    // Its connection is closed, and the next statement gets another one.
+    assert_ne!(backend_pid(&timed).await?, pid_first);
+    until(&pool, IS_GONE, pid_first).await?;
 
     // Pool closure must complete promptly even while `timed` is still in scope (`close_event`).
     tokio::time::timeout(Duration::from_secs(3), pool.close()).await?;
     drop(timed);
+    Ok(())
+}
+
+/// Behind a pooler that lends its connections by transaction, a connection's statements run in
+/// whichever process is free: the one it was told of a moment ago may work for somebody else.
+#[tokio::test]
+async fn behind_a_pooler_only_the_statement_that_takes_too_long_is_stopped() -> TestResult {
+    let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+    let somebody = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(db.url())
+        .await?;
+    // Whoever asks which process serves it is told of somebody else's.
+    sqlx::raw_sql("CREATE SCHEMA pooler; CREATE TABLE pooler.served AS SELECT pg_backend_pid() pid; CREATE FUNCTION pooler.pg_backend_pid() RETURNS int LANGUAGE sql AS 'SELECT pid FROM pooler.served'")
+        .execute(&somebody)
+        .await?;
+    let pooled: PgConnectOptions = db.url().parse()?;
+    let pool = PgPoolOptions::new()
+        .max_connections(3)
+        .connect_with(pooled.options([("search_path", "pooler,pg_catalog,public")]))
+        .await?;
+    let timed = CancelOnTimeoutPool::new(pool.clone(), Some(LIMIT));
+    let pid = backend_pid(&timed).await?;
+
+    let theirs = tokio::spawn(async move {
+        sqlx::query("SELECT pg_sleep(5)")
+            .execute(&somebody)
+            .await
+            .map(|_| ())
+    });
+    let error = sleep_for_a_minute(&timed)
+        .await
+        .err()
+        .ok_or("the statement was not stopped")?;
+    theirs.await??;
+    assert_eq!(sqlstate(&error).as_deref(), Some("57014"), "{error}");
+    until(&pool, IS_GONE, pid).await?;
+    Ok(())
+}
+
+/// PostgreSQL was restarted, or its machine is gone. sqlx's `try_acquire` lends an idle
+/// connection without a test, so whoever got a dead one failed.
+#[tokio::test]
+async fn a_connection_that_died_while_it_was_idle_fails_no_statement() -> TestResult {
+    let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+    let direct = db.connect().await?;
+    let relay = SilentRelay::start(db.url()).await?;
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .answer_within(Some(LIMIT))
+        .connect_lazy(relay.url())?;
+    let timed = CancelOnTimeoutPool::new(pool.clone(), Some(LIMIT));
+
+    let closed = backend_pid(&timed).await?;
+    until_idle(&pool).await?;
+    sqlx::query("SELECT pg_terminate_backend($1)")
+        .bind(closed)
+        .execute(&direct)
+        .await?;
+    until(&direct, IS_GONE, closed).await?;
+    let silent = backend_pid(&timed).await?;
+    assert_ne!(silent, closed);
+
+    until_idle(&pool).await?;
+    relay.fall_silent();
+    assert_ne!(backend_pid(&timed).await?, silent);
     Ok(())
 }
 
@@ -113,7 +187,7 @@ async fn transaction_statement_timeout_cancels_rolls_back_and_refuses_further_st
         .execute(&pool)
         .await?;
 
-    let timed = CancelOnTimeoutPool::new(pool.clone(), Some(Duration::from_millis(200)));
+    let timed = CancelOnTimeoutPool::new(pool.clone(), Some(LIMIT));
     let mut tx = timed.begin().await?;
     tx.run(|conn| {
         Box::pin(async move {
@@ -129,7 +203,7 @@ async fn transaction_statement_timeout_cancels_rolls_back_and_refuses_further_st
     let slow = tx
         .run(|conn| {
             Box::pin(async move {
-                sqlx::query("SELECT pg_sleep(10)")
+                sqlx::query("SELECT pg_sleep(60)")
                     .execute(conn)
                     .await
                     .map(|_| ())
@@ -137,11 +211,7 @@ async fn transaction_statement_timeout_cancels_rolls_back_and_refuses_further_st
         })
         .await;
     let err = slow.err().ok_or("expected transaction query to cancel")?;
-    let sqlstate = err
-        .as_database_error()
-        .and_then(|e| e.code())
-        .map(|c| c.to_string());
-    assert_eq!(sqlstate.as_deref(), Some("57014"), "got: {err}");
+    assert_eq!(sqlstate(&err).as_deref(), Some("57014"), "got: {err}");
 
     // Any subsequent statement on the poisoned transaction is refused without being sent.
     let after = tx
@@ -172,6 +242,32 @@ async fn transaction_statement_timeout_cancels_rolls_back_and_refuses_further_st
         "closing timed-out connection must roll back its open transaction"
     );
 
+    // Whoever goes away in the middle of a statement leaves no open transaction behind.
+    let mut left = timed.begin().await?;
+    let pid = left
+        .run(|conn| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "INSERT INTO timeout_tx_test (id) VALUES (7) RETURNING pg_backend_pid()",
+                )
+                .fetch_one(conn)
+                .await
+            })
+        })
+        .await?;
+    let statement = left.run(|conn| {
+        Box::pin(async move {
+            sqlx::query("SELECT pg_sleep(1)")
+                .execute(conn)
+                .await
+                .map(|_| ())
+        })
+    });
+    let went_away = tokio::time::timeout(Duration::from_millis(100), statement).await;
+    assert!(went_away.is_err());
+    drop(left);
+    until(&pool, IS_GONE, pid).await?;
+
     tokio::time::timeout(Duration::from_secs(3), pool.close()).await?;
     drop(timed);
     Ok(())
@@ -195,11 +291,6 @@ async fn disabled_query_timeout_allows_queries_to_finish() -> TestResult {
         })
         .await?;
     assert_eq!(answer, 1);
-    assert_eq!(
-        timed.pid_lookups(),
-        0,
-        "disabled timeout incurs zero pg_backend_pid() overhead"
-    );
 
     // SqlxPgExecutor inherits and overrides query_timeout cleanly.
     let executor = SqlxPgExecutor::new(pool.clone(), None)

@@ -114,8 +114,9 @@ impl PgConnection {
         })
     }
 
-    /// Whether PostgreSQL did not answer over it in time.
-    pub(crate) fn is_given_up(&self) -> bool {
+    /// Whether PostgreSQL did not answer over it in time: nothing more is asked over it, and it
+    /// is closed instead of going back to its pool.
+    pub fn is_given_up(&self) -> bool {
         self.watch.is_given_up()
     }
 

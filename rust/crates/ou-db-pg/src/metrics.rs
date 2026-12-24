@@ -42,24 +42,28 @@ impl PgPoolWaiters {
         u64::try_from(self.waiting.load(Ordering::Acquire)).unwrap_or(0)
     }
 
+    /// Counts a caller as waiting when `pool` has no connection to lend and opens no more.
+    fn wait_for(&self, pool: &PgPool) -> Option<WaiterGuard<'_>> {
+        let is_full = pool.size() >= pool.options().get_max_connections();
+        (is_full && pool.num_idle() == 0).then(|| {
+            self.waiting.fetch_add(1, Ordering::AcqRel);
+            WaiterGuard {
+                counter: &self.waiting,
+            }
+        })
+    }
+
     /// Acquires a connection from `pool`, incrementing `pending` while blocked if the pool is
     /// already at capacity, and recording `acquire_timeout` / pool errors if acquire fails.
+    ///
+    /// Always through `acquire`: `try_acquire` lends a connection without the pool's test, also
+    /// one that PostgreSQL closed or stopped answering on while it was idle.
     pub async fn acquire(
         &self,
         pool: &PgPool,
         role: DbPoolRole,
     ) -> Result<PoolConnection<Postgres>, sqlx::Error> {
-        if let Some(conn) = pool.try_acquire() {
-            return Ok(conn);
-        }
-        let _guard = if pool.size() >= pool.options().get_max_connections() {
-            self.waiting.fetch_add(1, Ordering::AcqRel);
-            Some(WaiterGuard {
-                counter: &self.waiting,
-            })
-        } else {
-            None
-        };
+        let _guard = self.wait_for(pool);
         let acquired = pool.acquire().await;
         if let Err(ref err) = acquired {
             record_pool_acquire_error(role, err);
@@ -74,15 +78,7 @@ impl PgPoolWaiters {
         pool: &PgPool,
         role: DbPoolRole,
     ) -> Result<Transaction<'c, Postgres>, sqlx::Error> {
-        let _guard = if pool.num_idle() == 0 && pool.size() >= pool.options().get_max_connections()
-        {
-            self.waiting.fetch_add(1, Ordering::AcqRel);
-            Some(WaiterGuard {
-                counter: &self.waiting,
-            })
-        } else {
-            None
-        };
+        let _guard = self.wait_for(pool);
         let tx = pool.begin().await;
         if let Err(ref err) = tx {
             record_pool_acquire_error(role, err);
