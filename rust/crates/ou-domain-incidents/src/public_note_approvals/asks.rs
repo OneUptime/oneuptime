@@ -2,8 +2,8 @@
 //! `PublicNoteApprovalNotifications.askApprovers` and `WorkspacePublicNoteApproval.getAskMessage`).
 //!
 //! Each of them is told as their notification settings say: by email and push unless they chose
-//! otherwise. In Slack and Microsoft Teams they get the note itself with Approve and Reject on
-//! it; in Mattermost, whose messages carry no buttons here, the note and a link to it.
+//! otherwise. In Slack, Microsoft Teams and Mattermost they get the note itself with Approve and
+//! Reject on it; without a key to sign those with, the note and a link to it.
 
 use super::requests::{AskedBy, RequestKey};
 use super::waiting::{Note, Record};
@@ -63,7 +63,7 @@ struct Ask<'a> {
     step_label: String,
 }
 
-/// The message in Slack and Microsoft Teams, and what its buttons carry.
+/// The message in a chat, and what its buttons carry.
 struct ChatAsk {
     value: PublicNoteApprovalValue,
     blocks: Vec<PostBlock>,
@@ -425,13 +425,7 @@ impl PublicNoteAsks {
         let message_key = format!("PublicNoteApproval:{}", Uuid::new_v4());
         let request = ask.request(user_id, is_named, channels, chat);
         let options = UserNotificationDeliveryOptions {
-            workspace_dm_blocks: chat.map(|chat| WorkspaceDirectMessageBlocks {
-                slack_blocks: slack_blocks_of(&chat.blocks),
-                teams_card: teams_card_of(&chat.blocks),
-                notification_text: chat.text.clone(),
-                live_message_key: Some(message_key.clone()),
-                content_hash: Some(chat.value.text_digest.clone()),
-            }),
+            workspace_dm_blocks: chat.map(|chat| self.as_sent(chat, &message_key)),
             ..UserNotificationDeliveryOptions::default()
         };
         if let Err(error) = self.send(&request, &options).await {
@@ -512,6 +506,24 @@ impl PublicNoteAsks {
         }
     }
 
+    /// `chat` as each workspace takes it, kept where it lands under `message_key`.
+    fn as_sent(&self, chat: &ChatAsk, message_key: &str) -> WorkspaceDirectMessageBlocks {
+        let key = self.0.token_signing_key.read();
+        WorkspaceDirectMessageBlocks {
+            slack_blocks: slack_blocks_of(&chat.blocks),
+            teams_card: teams_card_of(&chat.blocks),
+            mattermost: key.as_deref().map(|key| {
+                let blocks = chat.blocks.clone();
+                self.0
+                    .posts
+                    .mattermost_direct_message(blocks, &chat.text, key)
+            }),
+            notification_text: chat.text.clone(),
+            live_message_key: Some(message_key.to_string()),
+            content_hash: Some(chat.value.text_digest.clone()),
+        }
+    }
+
     /// `value`, and what a button carries for it; none without a key to sign it with.
     fn signed(&self, value: PublicNoteApprovalValue) -> Option<(PublicNoteApprovalValue, String)> {
         let signed = {
@@ -554,6 +566,9 @@ mod tests {
             },
             is_edit,
             text: "Checkout is **slow**.".to_string(),
+            pending: None,
+            version: None,
+            created_by_user_id: None,
             round: None,
             waiting: None,
             columns: ApprovalColumns::default(),
