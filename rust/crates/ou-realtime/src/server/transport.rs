@@ -544,7 +544,25 @@ impl RealtimeServer {
             .lock()
             .insert(sock.socket_id.clone(), sock.clone());
         self.start_heartbeat(sock.clone());
+        self.close_oldest_without_room(sock.socket_id.clone());
         sock
+    }
+
+    /// Closes the session that now has too many newer ones behind it, when it is in no room.
+    fn close_oldest_without_room(&self, opened: String) {
+        let oldest = {
+            let mut newest = self.newest_sessions.lock();
+            newest.push_back(opened);
+            if newest.len() <= self.limits.max_sessions_without_room {
+                return;
+            }
+            newest.pop_front()
+        };
+        if let Some(sock) = oldest.and_then(|sid| self.get_socket(&sid)) {
+            if self.rooms.socket_room_count(&sock.socket_id) == 0 {
+                self.close_socket(&sock);
+            }
+        }
     }
 
     /// Pings the socket's page every ping interval, closing the socket when a ping goes

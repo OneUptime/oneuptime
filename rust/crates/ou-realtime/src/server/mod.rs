@@ -81,6 +81,9 @@ pub const DEFAULT_MAX_OUTBOUND_QUEUE_LEN: usize = 1_024;
 /// Default maximum distinct rooms a single socket may join simultaneously.
 pub const DEFAULT_MAX_ROOMS_PER_SOCKET: usize = 1_000;
 
+/// Default of [`SocketLimits::max_sessions_without_room`].
+const DEFAULT_MAX_SESSIONS_WITHOUT_ROOM: usize = 10_000;
+
 /// Per-socket payload, outbound queue, and room membership caps enforced by
 /// [`RealtimeServer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +94,9 @@ pub struct SocketLimits {
     pub max_outbound_queue_len: usize,
     /// Maximum distinct rooms a single socket may subscribe to simultaneously.
     pub max_rooms_per_socket: usize,
+    /// How many of the newest sessions are kept that are in no room. An older one is closed, and
+    /// its page connects again.
+    pub max_sessions_without_room: usize,
 }
 
 impl Default for SocketLimits {
@@ -99,6 +105,7 @@ impl Default for SocketLimits {
             max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
             max_outbound_queue_len: DEFAULT_MAX_OUTBOUND_QUEUE_LEN,
             max_rooms_per_socket: DEFAULT_MAX_ROOMS_PER_SOCKET,
+            max_sessions_without_room: DEFAULT_MAX_SESSIONS_WITHOUT_ROOM,
         }
     }
 }
@@ -434,6 +441,8 @@ pub struct RealtimeServer {
     batcher: Arc<ModelEventBatcher>,
     bus: RealtimeBus,
     sockets: Mutex<HashMap<String, Arc<ConnectedSocket>>>,
+    /// The ids of the newest sessions, in the order they were opened in.
+    newest_sessions: Mutex<VecDeque<String>>,
     timings: EngineTimings,
     limits: SocketLimits,
     postmortem_timings: PostmortemWriteBackTimings,
@@ -680,6 +689,7 @@ impl RealtimeServer {
             batcher: Arc::new(ModelEventBatcher::new()),
             bus,
             sockets: Mutex::new(HashMap::new()),
+            newest_sessions: Mutex::new(VecDeque::new()),
             timings,
             limits,
             postmortem_timings,
