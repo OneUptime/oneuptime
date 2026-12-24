@@ -9,6 +9,7 @@
 
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::ping::js_prefix;
+use crate::packet_capture::runner::{current_process_privileges, ProcessPrivilegeInfo};
 use crate::wire::{PingFallback, PingFallbackCause};
 use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
@@ -91,12 +92,27 @@ pub(crate) struct IcmpCapability {
     candidates: Arc<[PathBuf]>,
     /// The port a check connects to instead (another in tests).
     fallback_port: u16,
+    /// What this process may do, so that a `ping` without a right to its socket is told apart
+    /// from a container without the capability.
+    privileges: Option<ProcessPrivilegeInfo>,
     known: Arc<Mutex<Known>>,
 }
 
 impl Default for IcmpCapability {
     fn default() -> Self {
-        Self::looking_at(UNIX_PING_CANDIDATES.iter().map(PathBuf::from).collect())
+        Self {
+            privileges: current_process_privileges(),
+            ..Self::looking_at(UNIX_PING_CANDIDATES.iter().map(PathBuf::from).collect())
+        }
+    }
+}
+
+/// What lets a `ping` that has no right to its socket ping again, for a probe with `privileges`.
+fn what_lets_it_ping(privileges: Option<ProcessPrivilegeInfo>) -> &'static str {
+    if privileges.is_some_and(|own| own.no_new_privs && own.is_net_raw_out_of_reach()) {
+        "The container has CAP_NET_RAW, but no-new-privileges keeps it from the probe: start the container without no-new-privileges, or configure net.ipv4.ping_group_range to enable native ICMP monitoring."
+    } else {
+        "Grant CAP_NET_RAW or configure net.ipv4.ping_group_range to enable native ICMP monitoring."
     }
 }
 
@@ -116,6 +132,7 @@ impl IcmpCapability {
         Self {
             candidates: candidates.into(),
             fallback_port: PING_FALLBACK_PORT,
+            privileges: None,
             known: Arc::new(Mutex::new(Known {
                 status: IcmpStatus::healthy(),
                 outbound_blocked: false,
@@ -249,7 +266,10 @@ impl IcmpCapability {
                 .any(|marker| lower.contains(marker))
         {
             let detail = js_prefix(combined, MAX_DETAIL_LENGTH);
-            return self.mark_incapable(format!("ICMP ping lacks CAP_NET_RAW / raw socket privileges ({detail}). Grant CAP_NET_RAW or configure net.ipv4.ping_group_range to enable native ICMP monitoring."));
+            let fix = what_lets_it_ping(self.privileges);
+            return self.mark_incapable(format!(
+                "ICMP ping lacks CAP_NET_RAW / raw socket privileges ({detail}). {fix}"
+            ));
         }
         if !run.ok {
             let detail = Some(combined)
@@ -525,6 +545,39 @@ mod tests {
             error,
             format!("ICMP ping lacks CAP_NET_RAW / raw socket privileges (ping: socket: Operation not permitted\n Command failed: {command}\nping: socket: Operation not permitted). Grant CAP_NET_RAW or configure net.ipv4.ping_group_range to enable native ICMP monitoring.")
         );
+
+        // The container has the capability, and no-new-privileges keeps it from the probe.
+        let held_back = ProcessPrivilegeInfo {
+            effective_uid: 65532,
+            cap_eff: Some(0),
+            cap_bnd: Some(1 << 13),
+            no_new_privs: true,
+        };
+        let capability = IcmpCapability {
+            privileges: Some(held_back),
+            ..IcmpCapability::looking_at(vec![ping.clone()])
+        };
+        let error = capability.check().await.icmp_error.ok_or("no error")?;
+        assert!(
+            error.ends_with(" The container has CAP_NET_RAW, but no-new-privileges keeps it from the probe: start the container without no-new-privileges, or configure net.ipv4.ping_group_range to enable native ICMP monitoring."),
+            "{error}"
+        );
+        for elsewhere in [
+            ProcessPrivilegeInfo {
+                no_new_privs: false,
+                ..held_back
+            },
+            ProcessPrivilegeInfo {
+                cap_bnd: Some(0),
+                ..held_back
+            },
+            ProcessPrivilegeInfo {
+                effective_uid: 0,
+                ..held_back
+            },
+        ] {
+            assert!(what_lets_it_ping(Some(elsewhere)).starts_with("Grant CAP_NET_RAW or "));
+        }
 
         let missing = "ping: error while loading shared libraries: libcap.so.2: cannot open shared object file: No such file or directory\n";
         let (error, _) = checked(dir.path(), "", missing, 127).await?;

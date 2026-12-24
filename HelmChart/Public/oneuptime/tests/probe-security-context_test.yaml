@@ -1,7 +1,10 @@
-# The Probe supervisor intentionally remains root: it forks each untrusted
-# synthetic execution with a fresh, low-privilege UID/GID. These assertions
-# prevent chart changes from either breaking that UID drop or silently restoring
-# the broad default container capability set.
+# The probe runs as its image's user, 65532, and pings, captures packets and
+# takes SNMP traps on UDP 162 all the same (#17751): the capabilities reach it
+# through the program its image starts with, and where the container runtime
+# gives a user other than root none, the pod's sysctls open pings and low ports
+# to it. These assertions keep both, and keep the chart from restoring the broad
+# default set of capabilities. Tests/Ops/ProbeImageRuntime.test.js runs the
+# image with what the chart gives it.
 suite: probe security context
 templates:
   - templates/probe.yaml
@@ -9,7 +12,7 @@ release:
   name: oneuptime
   namespace: oneuptime
 tests:
-  - it: applies the safe operational defaults without forcing the supervisor non-root
+  - it: applies the safe operational defaults and leaves the user to the image
     documentSelector:
       path: kind
       value: Deployment
@@ -30,6 +33,7 @@ tests:
             - CHOWN
             - DAC_OVERRIDE
             - KILL
+            - NET_BIND_SERVICE
             - NET_RAW
             - SETGID
             - SETUID
@@ -65,6 +69,82 @@ tests:
       - equal:
           path: spec.template.spec.volumes[0].emptyDir.sizeLimit
           value: 2Gi
+
+  - it: opens pings and the ports below 1024 to the probe's user
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            sysctls:
+              - name: net.ipv4.ping_group_range
+                value: "0 2147483647"
+              - name: net.ipv4.ip_unprivileged_port_start
+                value: "0"
+
+  # A node refuses a pod with a sysctl it does not count as safe, and can be two
+  # versions older than its cluster: 1.18 knows the first one, 1.22 the second.
+  - it: leaves the ports' sysctl out where a node could refuse the pod for it
+    capabilities:
+      majorVersion: "1"
+      minorVersion: "23"
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            sysctls:
+              - name: net.ipv4.ping_group_range
+                value: "0 2147483647"
+
+  - it: leaves both sysctls out where a node could refuse the pod for them
+    capabilities:
+      majorVersion: "1"
+      minorVersion: "19"
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notExists:
+          path: spec.template.spec.securityContext
+
+  - it: adds them to a pod security context of the probe's own
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      podSecurityContext.runAsUser: 1234
+      probes.one.podSecurityContext.fsGroup: 2000
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            fsGroup: 2000
+            sysctls:
+              - name: net.ipv4.ping_group_range
+                value: "0 2147483647"
+              - name: net.ipv4.ip_unprivileged_port_start
+                value: "0"
+
+  - it: takes the sysctls a pod security context names in their place
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.podSecurityContext.sysctls:
+        - name: net.ipv4.ping_group_range
+          value: "65532 65532"
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            sysctls:
+              - name: net.ipv4.ping_group_range
+                value: "65532 65532"
 
   - it: renders custom per-run and pod-wide disk ceilings
     documentSelector:

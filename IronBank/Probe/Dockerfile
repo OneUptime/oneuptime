@@ -6,16 +6,16 @@
 # build reads is a resource the manifest pins by digest or checksum. So the
 # probe is not built here. hardening_manifest.yaml pins the probe image of a
 # OneUptime release (rust/Dockerfile.probe), and this copies out of it the
-# compiled `oneuptime`, `oneuptime-healthcheck` and `oneuptime-open-port`
+# compiled `oneuptime`, `oneuptime-healthcheck` and `oneuptime-network-rights`
 # binaries and custom CA certificates onto Iron Bank's Debian 12 slim image,
 # with zero Node.js, Playwright, or Chromium.
 #
 # A COPY --from brings files and nothing else, so everything else the
 # release's Dockerfile sets is set again here: its Debian network packages,
-# the file capabilities of ping (cap_net_raw) and oneuptime-open-port
-# (cap_net_bind_service, for SNMP traps on UDP 162), nonroot user 65532:65532,
-# the labels the manifest cannot carry, the environment, the healthcheck, the
-# entrypoint, and the default CMD. Tests/Ops/IronBankProjects.test.js holds
+# the file capabilities of ping (cap_net_raw) and oneuptime-network-rights
+# (cap_net_raw, and cap_net_bind_service for SNMP traps on UDP 162), nonroot
+# user 65532:65532, the labels the manifest cannot carry, the environment, the
+# healthcheck, the entrypoint, and the default CMD. Tests/Ops/IronBankProjects.test.js holds
 # them to rust/Dockerfile.probe, and Scripts/IronBank/PinRelease.js moves the
 # release, its version and its commit together. IronBank/README.md describes
 # the whole process.
@@ -35,20 +35,20 @@ USER root
 COPY --from=release /usr/local/share/ca-certificates /usr/local/share/ca-certificates
 COPY --from=release /usr/local/bin/oneuptime /usr/local/bin/oneuptime
 COPY --from=release /usr/local/bin/oneuptime-healthcheck /usr/local/bin/oneuptime-healthcheck
-COPY --from=release /usr/local/bin/oneuptime-open-port /usr/local/bin/oneuptime-open-port
+COPY --from=release /usr/local/bin/oneuptime-network-rights /usr/local/bin/oneuptime-network-rights
 COPY --from=release /usr/src/DataSecurityModel /usr/src/DataSecurityModel
 
-# iputils-ping carries cap_net_raw+p (permitted, not effective) so ping works
-# both with unprivileged ICMP sockets and raw sockets without failing under
-# Kubernetes Pod Security `restricted` where effective file capabilities are rejected.
-# tcpdump runs the packet captures started from the dashboard, with no
-# privilege of its own.
+# oneuptime-network-rights starts the probe with the rights to ping and to open
+# ports below 1024. No program keeps the rights of another user or group (su,
+# mount and the like). tcpdump runs the packet captures started from the
+# dashboard.
 RUN apt-get update \
     && apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates dnsutils fping iputils-ping krb5-user libcap2-bin libgssapi-krb5-2 tcpdump traceroute \
     && update-ca-certificates \
     && setcap cap_net_raw+p /usr/bin/ping \
-    && setcap cap_net_bind_service=ep /usr/local/bin/oneuptime-open-port \
+    && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
+    && setcap cap_net_raw,cap_net_bind_service+p /usr/local/bin/oneuptime-network-rights \
     && groupadd --gid 65532 --system nonroot \
     && useradd --uid 65532 --gid 65532 --system --no-create-home --shell /usr/sbin/nologin nonroot \
     && apt-get clean \
@@ -73,5 +73,5 @@ USER 65532:65532
 HEALTHCHECK --interval=15s --timeout=5s --start-period=45s --retries=5 \
     CMD ["/usr/local/bin/oneuptime-healthcheck"]
 
-ENTRYPOINT ["/usr/local/bin/oneuptime"]
+ENTRYPOINT ["/usr/local/bin/oneuptime-network-rights", "/usr/local/bin/oneuptime"]
 CMD ["--role", "probe"]
