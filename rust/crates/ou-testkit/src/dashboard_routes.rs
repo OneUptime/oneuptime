@@ -63,7 +63,7 @@ impl DashboardRoutes {
 const PARAMETER: &str = "\u{0}";
 
 /// The first string of `source`, without its quotes.
-fn first_literal(source: &str) -> Option<&str> {
+pub(crate) fn first_literal(source: &str) -> Option<&str> {
     let start = source.find(['"', '`'])?;
     let quote = source[start..].chars().next()?;
     let rest = &source[start + 1..];
