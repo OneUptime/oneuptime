@@ -1,12 +1,11 @@
 //! 2FA handlers, notification settings, admin methods, and custom channels.
 
 use super::*;
-use crate::account_emails::tell_owner;
+use crate::account_emails::change_account_and_tell;
 use ou_auth::authenticator_codes::{use_authenticator_code, EnteredCode, USED_CODE_MESSAGE};
 use ou_db_pg::{find_table, AuditEvent, DeleteBy, UpdateBy};
-use ou_notifications::email_log::EmailAbout;
-use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::owed_emails::OwedEmail;
 use ou_notifications::paging_methods::Reachability;
 use ou_workers::user_notifications::DeliveryChannel;
 
@@ -78,16 +77,13 @@ pub(super) async fn validate_totp(
             made_at_ms: state.now_ms(),
         },
     };
-    if !state.store.change_account(&user.id, confirmed).await? {
+    let origin = state.request_origins.read(&headers, peer);
+    let count = backup_codes.len();
+    let told = (count > 0).then_some(AccountSecurityEvent::BackupCodesCreated { count });
+    if !change_account_and_tell(&state, &user, confirmed, (told, Some(&origin))).await? {
         return Err(DomainError::BadData(
             TOTP_AUTH_NOT_FOUND_MESSAGE.to_string(),
         ));
-    }
-    if !backup_codes.is_empty() {
-        let count = backup_codes.len();
-        let origin = state.request_origins.read(&headers, peer);
-        let event = AccountSecurityEvent::BackupCodesCreated { count };
-        tell_owner(&state, &user, event, Some(&origin));
     }
     Ok(Json(json!({ "backupCodes": backup_codes })))
 }
@@ -135,11 +131,12 @@ pub(super) async fn generate_user_backup_codes(
         hashes: &hashes,
         made_at_ms: state.now_ms(),
     });
-    change_account(&state, &user.id, codes).await?;
     let count = plain_codes.len();
     let origin = state.request_origins.read(&headers, peer);
-    let event = AccountSecurityEvent::BackupCodesReplaced { count };
-    tell_owner(&state, &user, event, Some(&origin));
+    let told = Some(AccountSecurityEvent::BackupCodesReplaced { count });
+    if !change_account_and_tell(&state, &user, codes, (told, Some(&origin))).await? {
+        return Err(user_not_found());
+    }
     Ok(no_store_json(
         StatusCode::OK,
         json!({
@@ -459,15 +456,24 @@ struct AdminMethodOwnerNotice<'a> {
     is_usable_unverified: bool,
 }
 
-async fn notify_owner_of_admin_method_change(
+/// Whom an admin's change of a notification method is told to, and in whose name. It is read
+/// before the change, which is not made without: nobody would hear of it.
+struct ToldOwner {
+    mail: Arc<MailService>,
+    email: String,
+    actor: String,
+    project: String,
+}
+
+/// `None` for an admin's change of their own method, and for somebody without an address.
+async fn owner_to_tell(
     state: &CoreDomainState,
-    notice: &AdminMethodOwnerNotice<'_>,
-) {
-    if notice
-        .actor_uid
-        .is_some_and(|actor| actor.eq_ignore_ascii_case(notice.target_uid))
-    {
-        return;
+    actor_uid: Option<&str>,
+    target_uid: &str,
+    project_id: &str,
+) -> Result<Option<ToldOwner>, DomainError> {
+    if actor_uid.is_some_and(|actor| actor.eq_ignore_ascii_case(target_uid)) {
+        return Ok(None);
     }
     let mail: Option<Arc<MailService>> = state.mail.clone().or_else(|| {
         state.store.pg_pool().map(|pool| {
@@ -477,18 +483,16 @@ async fn notify_owner_of_admin_method_change(
         })
     });
     let Some(mail) = mail else {
-        return;
+        return Ok(None);
     };
-    let Ok(Some(owner)) = state.store.get_user(notice.target_uid).await else {
-        return;
+    let owner = state.store.get_user(target_uid).await?;
+    let email = owner.map(|owner| owner.email.trim().to_string());
+    let Some(email) = email.filter(|email| !email.is_empty()) else {
+        return Ok(None);
     };
-    let owner_email = owner.email.trim().to_string();
-    if owner_email.is_empty() {
-        return;
-    }
-    let actor_description = match notice.actor_uid {
-        Some(actor_id) => match state.store.get_user(actor_id).await {
-            Ok(Some(actor)) => {
+    let actor = match actor_uid {
+        Some(actor_id) => match state.store.get_user(actor_id).await? {
+            Some(actor) => {
                 let name = if actor.name.trim().is_empty() {
                     "A Project Admin"
                 } else {
@@ -501,20 +505,29 @@ async fn notify_owner_of_admin_method_change(
                 };
                 format!("{name} ({id_or_email})")
             }
-            _ => format!("A Project Admin ({actor_id})"),
+            None => format!("A Project Admin ({actor_id})"),
         },
         None => "A Project Admin".to_string(),
     };
-    let project_name = state
-        .store
-        .get_project(notice.project_id)
-        .await
-        .ok()
-        .flatten()
-        .map(|p| p.name)
-        .filter(|n| !n.trim().is_empty())
+    let project = state.store.get_project(project_id).await?;
+    let project = project
+        .map(|project| project.name)
+        .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| "your project".to_string());
+    Ok(Some(ToldOwner {
+        mail,
+        email,
+        actor,
+        project,
+    }))
+}
 
+/// What tells `owner` of an admin's change to one of their notification methods.
+fn admin_method_email(
+    state: &CoreDomainState,
+    owner: &ToldOwner,
+    notice: &AdminMethodOwnerNotice<'_>,
+) -> OwedEmail {
     let is_add = notice.action == "create";
     let is_replace = notice.replaced_masked_identifier.is_some();
     let subject = if is_replace {
@@ -536,11 +549,11 @@ async fn notify_owner_of_admin_method_change(
     let body_html = if let Some(old_masked) = notice.replaced_masked_identifier {
         format!(
             "{} updated your {} notification method from ({}) to ({}) in {}.<br/><br/>{}",
-            escape_html_text(&actor_description),
+            escape_html_text(&owner.actor),
             escape_html_text(notice.meta.label),
             escape_html_text(old_masked),
             escape_html_text(notice.masked_identifier),
-            escape_html_text(&project_name),
+            escape_html_text(&owner.project),
             consequence
         )
     } else {
@@ -551,10 +564,10 @@ async fn notify_owner_of_admin_method_change(
         };
         format!(
             "{} {verb} a {} notification method ({}) {prep} your account in {}.<br/><br/>{}",
-            escape_html_text(&actor_description),
+            escape_html_text(&owner.actor),
             escape_html_text(notice.meta.label),
             escape_html_text(notice.masked_identifier),
-            escape_html_text(&project_name),
+            escape_html_text(&owner.project),
             consequence
         )
     };
@@ -572,41 +585,34 @@ async fn notify_owner_of_admin_method_change(
             escape_html_text(&settings_link)
         )),
     );
-    let outgoing = OutgoingEmail {
-        to_email: owner_email,
-        envelope: EmailEnvelope {
-            subject: subject.to_string(),
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_string()),
-            vars,
-            body: Some(String::new()),
-            language: None,
-        },
-        ..OutgoingEmail::default()
+    let envelope = EmailEnvelope {
+        subject: subject.to_string(),
+        is_subject_literal: true,
+        template_type: Some("SimpleMessage.hbs".to_string()),
+        vars,
+        body: Some(String::new()),
+        language: None,
     };
-    let options = EmailSendOptions {
+    OwedEmail {
         project_id: Some(notice.project_id.to_string()),
-        about: EmailAbout {
-            user_id: Some(notice.target_uid.to_string()),
-            ..EmailAbout::default()
-        },
-        ..EmailSendOptions::default()
-    };
-    if let Err(err) = mail.send(&outgoing, &options).await {
-        tracing::error!(
-            "UserNotificationMethodAdmin: failed to notify user {} of admin method change: {err}",
-            notice.target_uid
-        );
+        user_id: Some(notice.target_uid.to_string()),
+        ..OwedEmail::new(&owner.email, envelope)
     }
 }
 
+/// Records a method an admin added or changed, and tells `owner`: only now is it known that its
+/// code went out, without which there is no change.
 async fn record_admin_method_change(
     state: &CoreDomainState,
     notice: AdminMethodOwnerNotice<'_>,
     props: &InteractionProps,
+    owner: Option<&ToldOwner>,
 ) {
     emit_admin_method_audit_log(state, &notice, props).await;
-    notify_owner_of_admin_method_change(state, &notice).await;
+    if let Some(owner) = owner {
+        let email = admin_method_email(state, owner, &notice);
+        owner.mail.send_or_owe(&email).await;
+    }
 }
 
 type ExtraAdminMethodRow = (String, Uuid, String, bool, Option<DateTime<Utc>>);
@@ -949,6 +955,8 @@ pub(super) async fn admin_add_notification_method(
         user_id: &target_uid,
     };
     let value = read_new_address(&state, &payload, method_type, meta.label, person, None).await?;
+    let actor = props.user_id.as_deref();
+    let owner = owner_to_tell(&state, actor, &target_uid, &project_id).await?;
     let is_added_by_admin = !props
         .user_id
         .as_deref()
@@ -1046,6 +1054,7 @@ pub(super) async fn admin_add_notification_method(
             is_usable_unverified,
         },
         &props,
+        owner.as_ref(),
     )
     .await;
     Ok(Json(view))
@@ -1266,6 +1275,8 @@ pub(super) async fn admin_update_notification_method(
         user_id: &target_uid,
     };
     let address = read_new_address(&state, &payload, kind, meta.label, person, Some(&mid)).await?;
+    let actor = props.user_id.as_deref();
+    let owner = owner_to_tell(&state, actor, &target_uid, &project_id).await?;
     let allow_unverified = allow_unverified_admin_phone_for_server(&state).await;
     channel.address = address;
     channel.is_verified = false;
@@ -1363,6 +1374,7 @@ pub(super) async fn admin_update_notification_method(
             is_usable_unverified,
         },
         &props,
+        owner.as_ref(),
     )
     .await;
     Ok(Json(view))
@@ -1418,6 +1430,23 @@ pub(super) async fn admin_delete_notification_method(
         ));
     };
 
+    let notice = AdminMethodOwnerNotice {
+        meta,
+        action: "delete",
+        record_id: &mid,
+        actor_uid: props.user_id.as_deref(),
+        target_uid: &target_uid,
+        project_id: &project_id,
+        masked_identifier: &before_masked,
+        replaced_masked_identifier: None,
+        removed_was_verified: Some(was_verified),
+        is_usable_unverified: false,
+    };
+    let owner = owner_to_tell(&state, notice.actor_uid, &target_uid, &project_id).await?;
+    let told = owner.map(|owner| (admin_method_email(&state, &owner, &notice), owner.mail));
+    let job = told
+        .as_ref()
+        .and_then(|(email, mail)| mail.job_of_owed(email));
     if let (Some(records), Some(table), Ok(mid_uuid)) = (
         state.records.as_ref(),
         find_table(meta.table),
@@ -1436,8 +1465,10 @@ pub(super) async fn admin_delete_notification_method(
                 )
                 .await;
         }
+        let mut delete_by = DeleteBy::by_id(mid_uuid, InteractionProps::root());
+        delete_by.jobs.extend(job.clone());
         records
-            .delete_one_by_id(table, mid_uuid, false, &InteractionProps::root())
+            .delete_by(table, delete_by)
             .await
             .map_err(DomainError::from)?;
     } else if let Some(pool) = state.store.pg_pool() {
@@ -1456,34 +1487,27 @@ pub(super) async fn admin_delete_notification_method(
                 .execute(pool)
                 .await;
         }
-        sqlx::query(meta.soft_delete_sql)
+        let failed = |error: sqlx::Error| DomainError::Internal(error.to_string());
+        let mut write = pool.begin().await.map_err(failed)?;
+        let removed = sqlx::query(meta.soft_delete_sql)
             .bind(mid_uuid)
             .bind(pid)
             .bind(uid)
-            .execute(pool)
+            .execute(&mut *write)
             .await
-            .map_err(|err| DomainError::Internal(err.to_string()))?;
+            .map_err(failed)?;
+        if let Some(job) = job.as_ref().filter(|_| removed.rows_affected() > 0) {
+            job.queue_on(&mut write).await.map_err(failed)?;
+        }
+        write.commit().await.map_err(failed)?;
     } else if let Some(vkind) = meta.verifiable {
         state.store.delete_notification_channel(vkind, &mid).await?;
     }
 
-    record_admin_method_change(
-        &state,
-        AdminMethodOwnerNotice {
-            meta,
-            action: "delete",
-            record_id: &mid,
-            actor_uid: props.user_id.as_deref(),
-            target_uid: &target_uid,
-            project_id: &project_id,
-            masked_identifier: &before_masked,
-            replaced_masked_identifier: None,
-            removed_was_verified: Some(was_verified),
-            is_usable_unverified: false,
-        },
-        &props,
-    )
-    .await;
+    emit_admin_method_audit_log(&state, &notice, &props).await;
+    if let Some((email, mail)) = told.filter(|_| job.is_none()) {
+        mail.send_or_owe(&email).await;
+    }
     Ok(Json(json!({})))
 }
 
