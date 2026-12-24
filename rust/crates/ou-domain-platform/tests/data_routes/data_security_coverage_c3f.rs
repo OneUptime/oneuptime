@@ -1881,6 +1881,7 @@ async fn telemetry_fixes_open_pr_cap_actions_rules_stores_proposals_and_linked_f
             force: false,
             llm_provider_id: "",
             namer: None,
+            code_tasks: None,
             now,
         },
     )
@@ -1898,6 +1899,7 @@ async fn telemetry_fixes_open_pr_cap_actions_rules_stores_proposals_and_linked_f
             force: true,
             llm_provider_id: "",
             namer: None,
+            code_tasks: None,
             now,
         },
     )
@@ -1930,6 +1932,7 @@ async fn telemetry_fixes_open_pr_cap_actions_rules_stores_proposals_and_linked_f
             force: true,
             llm_provider_id: "",
             namer: None,
+            code_tasks: None,
             now,
         },
     )
