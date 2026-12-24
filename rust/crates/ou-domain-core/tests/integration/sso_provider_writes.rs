@@ -345,15 +345,21 @@ async fn change(
     id: &str,
     data: Value,
 ) -> TestResult<Answer> {
+    change_with(world, token, path, id, json!({ "data": data })).await
+}
+
+/// `PUT /api/<path>/<id>` of `body`, as `token`'s person: lists changed by their entries stand
+/// beside its `data`.
+async fn change_with(
+    world: &World,
+    token: &str,
+    path: &str,
+    id: &str,
+    body: Value,
+) -> TestResult<Answer> {
     let (name, value) = signed_in(token);
-    ask(
-        world,
-        Method::PUT,
-        &format!("/api/{path}/{id}"),
-        (name, &value),
-        json!({ "data": data }),
-    )
-    .await
+    let uri = format!("/api/{path}/{id}");
+    ask(world, Method::PUT, &uri, (name, &value), body).await
 }
 
 async fn a_dashboard_providers_sign_ins_end_when_it_is_turned_off(world: &World) -> TestResult {
@@ -532,6 +538,109 @@ async fn a_project_provider_hands_people_only_to_teams_its_saver_could_invite_th
     Ok(())
 }
 
+/// The names of the teams the provider `id` adds people to, by `teams`: their join table and its
+/// column for the provider.
+async fn teams_of(
+    world: &World,
+    (table, provider): (&str, &str),
+    id: &str,
+) -> TestResult<Vec<String>> {
+    let sql = format!(
+        r#"SELECT t."name" FROM "{table}" j JOIN "Team" t ON t."_id" = j."teamId" WHERE j."{provider}" = $1::uuid ORDER BY t."name""#
+    );
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_all(&world.pool)
+        .await?)
+}
+
+/// A team put on a provider by its entry (`addToList`) is weighed as the whole list it leaves is
+/// (#17647): somebody who is no Project Owner puts Owners on it neither way, and puts on it, and
+/// takes off, a team they could invite someone to.
+async fn a_team_put_on_a_provider_by_its_entry_is_weighed_like_the_whole_list(
+    world: &World,
+) -> TestResult {
+    let owners = team(world, "Owners", &[allow("ProjectOwner")]).await?;
+    let owner = person(world, &[allow("ProjectOwner")]).await?;
+    let saml = json!({
+        "signatureMethod": "RSA-SHA256", "digestMethod": "SHA256",
+        "signOnURL": "https://idp.example.com/sso", "publicCertificate": "certificate",
+    });
+    let oidc = json!({
+        "discoveryURL": "https://idp.example.com/.well-known/openid-configuration",
+        "clientId": "client", "clientSecret": "secret", "scopes": "openid email",
+        "emailClaimName": "email", "nameClaimName": "name",
+    });
+    let kinds = [
+        (
+            "project-sso",
+            "SSO",
+            "EditProjectSSO",
+            saml,
+            ("ProjectSsoTeam", "projectSsoId"),
+        ),
+        (
+            "project-oidc",
+            "OIDC",
+            "EditProjectOIDC",
+            oidc,
+            ("ProjectOidcTeam", "projectOidcId"),
+        ),
+    ];
+    for (path, kind, edits_providers, made_of, joined) in kinds {
+        for held in ["ProjectAdmin", "ProjectMember"] {
+            let caller = person(world, &[allow(held), allow(edits_providers)]).await?;
+            let name = |which: &str| format!("{which} of {kind} and {held}");
+            let first = team(world, &name("First"), &[allow(held)]).await?;
+            let second = team(world, &name("Second"), &[allow(held)]).await?;
+            let mut provider = json!({
+                "name": name("Provider"), "description": kind, "isEnabled": false,
+                "issuerURL": "https://idp.example.com", "teams": [{ "_id": first }],
+            });
+            for (field, value) in made_of.as_object().into_iter().flatten() {
+                provider[field] = value.clone();
+            }
+            let created = create(world, &owner, path, provider).await?;
+            assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+            let id = created.body["_id"]
+                .as_str()
+                .or_else(|| created.body["data"]["_id"].as_str())
+                .unwrap_or_default();
+            let changed = |token: &str, body: Value| {
+                let token = token.to_string();
+                async move { change_with(world, &token, path, id, body).await }
+            };
+
+            let refusal = format!("You can't save this {kind} provider while it adds people to Owners, because Owners gives more access than you have. Choose teams you could invite someone to, or ask a Project Owner to save it.");
+            for adds_owners in [
+                json!({ "data": { "teams": [{ "_id": first }, { "_id": owners }] } }),
+                json!({ "addToList": { "teams": [owners] } }),
+                json!({ "addToList": { "teams": [owners] }, "removeFromList": { "teams": [first] } }),
+            ] {
+                let refused = changed(&caller, adds_owners).await?;
+                assert_refused(&refused, StatusCode::UNPROCESSABLE_ENTITY, &refusal);
+                assert_eq!(teams_of(world, joined, id).await?, [name("First")]);
+            }
+
+            let added = changed(&caller, json!({ "addToList": { "teams": [second] } })).await?;
+            assert_eq!(added.status, StatusCode::OK, "{}", added.body);
+            let both = [name("First"), name("Second")];
+            assert_eq!(teams_of(world, joined, id).await?, both);
+            let taken_off =
+                changed(&caller, json!({ "removeFromList": { "teams": [first] } })).await?;
+            assert_eq!(taken_off.status, StatusCode::OK, "{}", taken_off.body);
+            assert_eq!(teams_of(world, joined, id).await?, [name("Second")]);
+
+            // A Project Owner puts any team on it.
+            let by_owner = changed(&owner, json!({ "addToList": { "teams": [owners] } })).await?;
+            assert_eq!(by_owner.status, StatusCode::OK, "{}", by_owner.body);
+            let with_owners = ["Owners".to_string(), name("Second")];
+            assert_eq!(teams_of(world, joined, id).await?, with_owners);
+        }
+    }
+    Ok(())
+}
+
 /// The cookies of a sign-in `provider` (of kind `kind`) gives `user` now: to `project`, or - the
 /// server's own provider - to every project.
 fn signed_in_with(
@@ -664,5 +773,7 @@ async fn saving_a_provider_ends_its_sign_ins_and_hands_people_only_to_teams_its_
         &scene(&shared).await?,
     )
     .await?;
+    a_team_put_on_a_provider_by_its_entry_is_weighed_like_the_whole_list(&scene(&shared).await?)
+        .await?;
     a_provider_turned_off_or_deleted_is_heard_of_at_once(&shared).await
 }
