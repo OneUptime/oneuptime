@@ -34,6 +34,7 @@ mod ingest_loss_ledger;
 mod inventory_item_after_a_refresh;
 mod metric_formulas;
 mod metric_groups;
+mod metric_list;
 mod metric_trends_and_percentiles;
 mod metric_window_coverage;
 mod named_series;
