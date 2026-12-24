@@ -1051,6 +1051,11 @@ fn deep_operator_scope_attribute_filter_and_edge_case_coverage(
     let sec_where = sgen.to_where_statement(&sec_full, Some("se"))?;
     assert!(sec_where.sql.contains("hasAny("));
     assert!(sec_where.sql.contains("toIntervalSecond(86400)"));
+    // ClickHouse's own log of its queries holds none of a resource's names and addresses.
+    for value in ["10.0.0.1", "evil.example.com", "root", "admin"] {
+        let mut sent = sec_where.params.values().chain([&sec_where.sql]);
+        assert!(!sent.any(|sent| sent.contains(value)), "{value}");
+    }
 
     // What arrived is Node's three terms (`isDetectionArrivalCandidate`), with no bound on when
     // it happened: a source's clock may run ahead of its arrival. Both ends whole seconds.

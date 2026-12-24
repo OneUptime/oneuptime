@@ -1263,8 +1263,10 @@ async fn count_events_naming(
 
     let mut wrote_any = false;
     if !dedup_values.is_empty() {
+        // The resource's names and addresses: no record ClickHouse keeps of the query may hold
+        // them.
         stmt.push_sql("hasAny(observables, ")
-            .push_text_array_param(&dedup_values, ParamOptions::plain())
+            .push_text_array_param(&dedup_values, ParamOptions::read_by_index())
             .push_sql(")");
         wrote_any = true;
     }
@@ -1291,13 +1293,13 @@ async fn count_events_naming(
                 .push_sql(") AND attributes[")
                 .push_param(ChParamType::String, attr_key)
                 .push_sql("] = ")
-                .push_param(ChParamType::String, attr_vals[0].clone())
+                .push_text_param(&attr_vals[0], ParamOptions::keep_out_of_plan())
                 .push_sql(")");
         } else {
             stmt.push_sql("(has(attributeKeys, ")
                 .push_param(ChParamType::String, attr_key)
                 .push_sql(") AND has(")
-                .push_text_array_param(&attr_vals, ParamOptions::plain())
+                .push_text_array_param(&attr_vals, ParamOptions::keep_out_of_plan())
                 .push_sql(", attributes[")
                 .push_param(ChParamType::String, attr_key)
                 .push_sql("]))");
