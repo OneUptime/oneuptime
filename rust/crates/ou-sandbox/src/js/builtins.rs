@@ -981,16 +981,8 @@ fn stringify_body_js(
     memory: &MemoryTracker,
 ) -> Result<bool, SandboxError> {
     let room = memory.room();
-    match json::stringify_into(out, value, "", room) {
-        Ok(written) => Ok(written),
-        Err(json::StringifyError::TooLong) => Err(memory.out_of_room(room.saturating_add(1))),
-        Err(json::StringifyError::Circular) => Err(SandboxError::RuntimeError(
-            "TypeError: Converting circular structure to JSON".to_string(),
-        )),
-        Err(json::StringifyError::BigInt) => Err(SandboxError::RuntimeError(
-            "TypeError: Do not know how to serialize a BigInt".to_string(),
-        )),
-    }
+    json::stringify_into(out, value, "", room)
+        .map_err(|error| error.into_sandbox_error(memory, room))
 }
 
 /// Adds the values of `value` to `form`, each under `name` and its own way in `value`. Counted in

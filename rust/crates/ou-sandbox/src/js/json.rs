@@ -7,6 +7,7 @@
 
 use crate::error::SandboxError;
 use crate::host::MemoryTracker;
+use crate::js::clock;
 use crate::js::date;
 use crate::js::heap::{self, JsObjectData, OBJECT_ENTRY_BYTES};
 use crate::js::value::{
@@ -19,7 +20,7 @@ use std::collections::HashMap;
 use std::mem::size_of;
 
 /// Why [`stringify_into`] stopped before finishing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StringifyError {
     /// The text was cut at its byte limit.
     TooLong,
@@ -27,6 +28,25 @@ pub enum StringifyError {
     Circular,
     /// A BigInt value cannot be serialized to JSON.
     BigInt,
+    /// The script's time is over.
+    Over(SandboxError),
+}
+
+impl StringifyError {
+    /// The error `JSON.stringify` fails with, whose text had `room` bytes of
+    /// the memory of `memory`.
+    pub fn into_sandbox_error(self, memory: &MemoryTracker, room: usize) -> SandboxError {
+        match self {
+            Self::TooLong => memory.out_of_room(room.saturating_add(1)),
+            Self::Circular => SandboxError::RuntimeError(
+                "TypeError: Converting circular structure to JSON".to_string(),
+            ),
+            Self::BigInt => SandboxError::RuntimeError(
+                "TypeError: Do not know how to serialize a BigInt".to_string(),
+            ),
+            Self::Over(error) => error,
+        }
+    }
 }
 
 /// `JSON.stringify(value, null, space)`'s gap: up to 10 spaces for a number,
@@ -70,35 +90,44 @@ pub struct Whitelist<'a> {
 
 impl<'a> Whitelist<'a> {
     /// The names of a list, of which one may be there again and again.
-    pub fn new(given: impl Iterator<Item = &'a str>) -> Self {
+    pub fn new(given: impl Iterator<Item = &'a str>) -> Result<Self, SandboxError> {
         let (mut names, mut places) = (Vec::new(), HashMap::new());
         for name in given {
+            clock::read(name.len())?;
             if let Entry::Vacant(place) = places.entry(name) {
                 place.insert(names.len());
                 names.push(name);
             }
         }
-        Self { names, places }
+        Ok(Self { names, places })
     }
 
     /// What `object` has under these names. The shorter of the two is gone through: there may be
     /// as many names as there are objects.
-    pub fn entries_of<'o>(&self, object: &'o JsObjectData) -> Vec<(&'a str, &'o JsValue)> {
+    pub fn entries_of<'o>(
+        &self,
+        object: &'o JsObjectData,
+    ) -> Result<Vec<(&'a str, &'o JsValue)>, SandboxError> {
         if self.names.len() <= object.len() {
-            let named = self.names.iter();
-            return named
-                .filter_map(|name| Some((*name, object.get(name)?)))
-                .collect();
+            let mut entries = Vec::new();
+            for name in &self.names {
+                clock::read(name.len())?;
+                entries.extend(object.get(name).map(|value| (*name, value)));
+            }
+            return Ok(entries);
         }
-        let mut found: Vec<(usize, &JsValue)> = object
-            .properties()
-            .filter_map(|(key, entry)| Some((*self.places.get(key.as_ref())?, &entry.value)))
-            .collect();
+        let mut found = Vec::new();
+        for (key, entry) in object.properties() {
+            clock::read(key.len())?;
+            if let Some(place) = self.places.get(key.as_ref()) {
+                found.push((*place, &entry.value));
+            }
+        }
         found.sort_unstable_by_key(|(place, _)| *place);
         let found = found.into_iter();
-        found
+        Ok(found
             .filter_map(|(place, value)| Some((*self.names.get(place)?, value)))
-            .collect()
+            .collect())
     }
 }
 
@@ -171,7 +200,13 @@ impl Writer<'_> {
         Err(StringifyError::TooLong)
     }
 
+    /// Counts so many items or properties that are walked through.
+    fn walk(&self, parts: usize) -> Result<(), StringifyError> {
+        clock::walk(parts).map_err(StringifyError::Over)
+    }
+
     fn value(&mut self, value: &JsValue) -> Result<bool, StringifyError> {
+        self.walk(1)?;
         match value {
             JsValue::Undefined | JsValue::Symbol(_) | JsValue::Function(_) | JsValue::Class(_) => {
                 return Ok(false)
@@ -279,8 +314,9 @@ impl Writer<'_> {
                 let object = cell.lock();
                 let entries: Vec<(Cow<'_, str>, &JsValue)> = match self.whitelist {
                     Some(names) => {
-                        let entries = names.entries_of(&object).into_iter();
+                        let entries = names.entries_of(&object).map_err(StringifyError::Over)?;
                         entries
+                            .into_iter()
                             .map(|(name, item)| (Cow::Borrowed(name), item))
                             .collect()
                     }
@@ -291,6 +327,7 @@ impl Writer<'_> {
                         entries.map(|(key, entry)| (key, &entry.value)).collect()
                     }
                 };
+                self.walk(entries.len())?;
                 let outer = self.indent.len();
                 self.indent.push_str(self.gap);
                 let mut written = 0;
