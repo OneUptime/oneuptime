@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey does not answer
 
-Valkey holds OneUptime's cache, its rate limit counters and its locks, and carries the live updates. While it does not answer, live updates stop, and so does what needs a counter or a lock. The usual causes: its container or pod stopped, it ran out of memory, or the password OneUptime connects with is not Valkey's.
+Valkey holds OneUptime's cache, its rate limit counters and its locks, and carries the live updates. While it does not answer, live updates stop, and nobody can sign in, as the attempts cannot be counted. Monitors, on-call paging and the other background jobs go on. The usual causes: its container or pod stopped, it ran out of memory, or the password OneUptime connects with is not Valkey's.
 
 :::tabs
 @tab Docker Compose
@@ -462,7 +462,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of Post
 
 ### Valkey eviction policy
 
-Valkey drops keys to make room when its `maxmemory-policy` is not `noeviction`. The background job queues and their locks live in Valkey, so it can drop a job or a lock without a word.
+Valkey drops keys to make room when its `maxmemory-policy` is not `noeviction`. OneUptime's locks and counts live in Valkey, so it can drop a lock or a count without a word.
 
 :::tabs
 @tab Docker Compose
@@ -481,7 +481,7 @@ The chart's Valkey starts with `noeviction`: keep it if you set `valkey.commonCo
 
 ### Valkey memory
 
-Valkey is close to its `maxmemory`, or has none. Once full it refuses writes: background jobs cannot be queued, and telemetry is refused.
+Valkey is close to its `maxmemory`, or has none. Once full it refuses writes: nobody can sign in, and telemetry is refused.
 
 OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
 
@@ -491,7 +491,7 @@ OneUptime Health judges it by one rule in its findings, on **Health > Capacity**
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Raise `VALKEY_MAX_MEMORY` in `config.env` (`2gb` when empty), then run `npm start`. If the queues keep growing, the workers are behind: see [When no server works the queues](/docs/self-hosted/architecture#when-no-server-works-the-queues).
+Raise `VALKEY_MAX_MEMORY` in `config.env` (`2gb` when empty), then run `npm start`. OneUptime keeps no telemetry and no background jobs there, so find what fills it, such as another program that uses the same Valkey.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
@@ -502,7 +502,7 @@ Raise `valkey.master.resources.limits.memory` (Valkey's `maxmemory` is a share o
 
 ### Valkey key evictions
 
-Valkey has dropped keys to make room, and with them background jobs, rate limit counters or locks. It happens when the eviction policy is not `noeviction` and memory is full. Fix both, as in [Valkey eviction policy](#valkey-eviction-policy) and [Valkey memory](#valkey-memory).
+Valkey has dropped keys to make room, and with them rate limit counters, locks or cached data. It happens when the eviction policy is not `noeviction` and memory is full. Fix both, as in [Valkey eviction policy](#valkey-eviction-policy) and [Valkey memory](#valkey-memory).
 
 Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the outage notification, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
 
@@ -519,7 +519,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 ### Valkey rejected connections
 
-Valkey refused connections because it reached `maxclients`. Each app, worker and probe connection counts.
+Valkey refused connections because it reached `maxclients`. Each app and worker connection counts.
 
 As with evicted keys, OneUptime Health tells you how many it refused in the last 30 minutes, and the finding goes away half an hour after the last one. From 100 in that time it is something to fix.
 
@@ -733,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### Telemetry refused
 
-OneUptime refuses telemetry it cannot keep up with, and tells senders to retry later. It refuses every project's telemetry while Valkey is using more than `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` of its memory, and one project's kind of telemetry while more than `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` batches of it wait. Monitors keep checking either way.
+OneUptime refuses telemetry it cannot keep up with, and tells senders to retry later. It refuses every project's telemetry while Valkey is using more than `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` of its memory. The buffer where telemetry waits for ClickHouse has limits of its own: see [Telemetry buffer nearly full](#telemetry-buffer-nearly-full). Monitors keep checking either way.
 
 :::tabs
 @tab Docker Compose
@@ -742,14 +742,14 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- app
 ```
 
-For every project: give Valkey more memory with `VALKEY_MAX_MEMORY` in `config.env`, then find why the queue holds so much: workers that are behind, or ClickHouse refusing what they store. For one project: set its budgets on its **Ingestion Budgets** page, or raise `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` in `config.env`. Then run `npm start`.
+For every project: give Valkey more memory with `VALKEY_MAX_MEMORY` in `config.env`. OneUptime keeps no telemetry and no background jobs there, so find what fills it, such as another program that uses the same Valkey. For one project: set its budgets on its **Ingestion Budgets** page. Then run `npm start`.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-For every project: raise `valkey.master.resources.limits.memory`, then find why the queue holds so much: workers that are behind, or ClickHouse refusing what they store. For one project: set its budgets on its **Ingestion Budgets** page, or raise `telemetry.projectQueueLimit`. Then run `helm upgrade`.
+For every project: raise `valkey.master.resources.limits.memory`. OneUptime keeps no telemetry and no background jobs there, so find what fills it, such as another program that uses the same Valkey. For one project: set its budgets on its **Ingestion Budgets** page. Then run `helm upgrade`.
 :::
 
 ### Telemetry buffer nearly full

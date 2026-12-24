@@ -31,15 +31,15 @@ OneUptime trenger tre datalagre i produksjon. Hvert vokser med noe forskjellig, 
 ```mermaid title="Hva hvert datalager vokser med"
 flowchart TB
     Tel["Logger,<br/>målinger,<br/>traces"] -->|"inntakshastighet<br/>× oppbevaring"| CH[("ClickHouse")]
-    State["Monitorer,<br/>hendelser,<br/>brukere"] -->|"antall<br/>objekter og<br/>historikk"| PG[("PostgreSQL")]
-    Work["Køer, cache, økter"] -->|"kødybde"| VK[("Valkey")]
+    State["Monitorer,<br/>hendelser,<br/>brukere,<br/>jobbkøer"] -->|"antall<br/>objekter,<br/>historikk<br/>og jobber"| PG[("PostgreSQL")]
+    Work["Cache, tellere,<br/>låser"] -->|"aktivitet"| VK[("Valkey")]
 ```
 
 | Datalager | Hva det lagrer | Hva som bestemmer størrelsen |
 | --- | --- | --- |
 | **ClickHouse** | All telemetri – logger, målinger, traces, exceptions, profiler | Telemetri: **inntakshastighet × oppbevaring**. Dette er ~95 % av lagringen din og den største kostnaden. |
-| **PostgreSQL** | Konfigurasjon og tilstand – monitorer, hendelser, varsler, brukere, team, prosjekter, arbeidsflyter, statussider, dashbord | **Antall objekter og historikk**, ikke telemetrimengden. Vokser sakte. |
-| **Valkey** | Cache, arbeidskøer og økter | **Kødybde og aktive økter**. Minnebundet og beskjedent. Ikke en autoritativ datakilde. |
+| **PostgreSQL** | Konfigurasjon og tilstand – monitorer, hendelser, varsler, brukere, team, prosjekter, arbeidsflyter, statussider, dashbord. Køene til bakgrunnsjobbene | **Antall objekter og historikk**, ikke telemetrimengden. Vokser sakte. Skrivingene vokser med jobbene. |
+| **Valkey** | Cache, tellere, låser og direkteoppdateringer | **Aktivitet**: samtidige forespørsler, innlogginger og åpne sider. Minnebundet og beskjedent. Ikke en autoritativ datakilde. |
 
 OneUptime trenger aldri objektlagring (S3, MinIO) for å kjøre. Med Helm-chartet kan ClickHouse beholde eldre telemetri i en S3-, GCS- eller Azure-bøtte du eier, som sitt kalde lag: se [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering). Sikkerhetskopier til objektlagring trenger også en bøtte: Barman Cloud-pluginen for CloudNativePG, eller [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) for ClickHouse. Chartets egen CloudNativePG-sikkerhetskopi (`postgresOperator.cnpg.backup`) tar volum-snapshots og trenger ingen objektlagring. CloudNativePG sletter aldri gamle snapshots: Rydd dem selv, ellers fortsetter de å vokse.
 
@@ -84,13 +84,15 @@ Når serveren kjører, viser **Admin Dashboard → OneUptime-tilstand → Kapasi
 
 PostgreSQL lagrer konfigurasjonen og driftstilstanden din, ikke telemetri, så det vokser sakte og forblir lite ved siden av ClickHouse. Selv store installasjoner ligger vanligvis på noen titalls GB. Standardvolumet på **25 Gi** holder for små installasjoner; planlegg 50–100 GB for større, med plass til historikken for hendelser og varsler.
 
+Det inneholder også køene til OneUptimes bakgrunnsjobber: resultatene fra sondene, vakttilkallinger, varslinger, arbeidsflyter og de planlagte jobbene. Hver jobb er en rad som skrives når den legges i kø, endres når en worker tar den og når den er ferdig, og slettes senere. Skrivingene til PostgreSQL vokser derfor med hvor mange sjekker monitorene dine kjører: Legg det på en SSD. Hver server som tar jobbene i køene, holder også én tilkobling åpen, der den får vite om nye jobber. Så lenge workerne holder følge, tar køene liten plass, siden hver bare beholder de siste ferdige jobbene sine. Når de kommer på etterskudd, eller ingen server tar en kø, hoper jobbene i den seg opp på disken til PostgreSQL til de kjører: se [Når ingen server tar køene](/docs/self-hosted/architecture#når-ingen-server-tar-køene).
+
 Løste hendelser og varsler blir værende til hvert prosjekt velger hvor lenge de skal beholdes. For å holde alle prosjekter til en grense setter du **Behold i høyst** under **Admin Dashboard → Innstillinger → Server → Dataoppbevaring**: Se [En grense for hele serveren](/docs/incidents/settings#en-grense-for-hele-serveren).
 
 Med mange replikaer av app, workere og sonder kan databasetilkoblingene ta slutt før lagringen. Hver pod åpner som standard opptil 50 tilkoblinger, og den medfølgende PostgreSQL-en tillater 500. Nettopp for dette inneholder chartet en valgfri connection pooler, **PgBouncer** (`pgbouncer.enabled`): Slå den på for installasjoner med mange replikaer.
 
-## Valkey – cache, køer og økter
+## Valkey – cache, tellere og låser
 
-Cachelaget kjører [Valkey](https://valkey.io), den BSD-lisensierte forken av Redis 7.2, som cache, arbeidskø og øktlager. Enhver server med Redis-protokollen kan erstatte det, og dimensjoneringen nedenfor gjelder uansett. Det er **minnebundet**, og persistens er **av som standard**: Det er ikke en autoritativ datakilde og kan bygges opp på nytt. Dimensjoner det etter kødybde og samtidige økter; 2–8 GB minne dekker de fleste installasjoner. Chartet gir det en minnegrense på 4 Gi og begrenser dataene til 75 % av den, 3 GiB (`valkey.maxmemory`), der det avviser skrivinger. Eviction-policyen er `noeviction`, så følg med på minnet hvis køer hoper seg opp under vedvarende last.
+Cachelaget kjører [Valkey](https://valkey.io), den BSD-lisensierte forken av Redis 7.2, som cache og til tellere som dem for hastighetsgrensene, låser og direkteoppdateringer. Enhver server med Redis-protokollen kan erstatte det, og dimensjoneringen nedenfor gjelder uansett. Det er **minnebundet**, og persistens er **av som standard**: Det er ikke en autoritativ datakilde og kan bygges opp på nytt. Bakgrunnsjobber venter i PostgreSQL, så et etterslep av dem fyller det ikke opp; 2–8 GB minne dekker de fleste installasjoner. Chartet gir det en minnegrense på 4 Gi og begrenser dataene til 75 % av den, 3 GiB (`valkey.maxmemory`), der det avviser skrivinger. Eviction-policyen er `noeviction`, så følg med på minnet: Når det er fullt, kan ingen logge inn.
 
 ## Applikasjonens regnekraft
 

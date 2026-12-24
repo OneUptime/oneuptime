@@ -979,12 +979,12 @@ fn valkey_pressure_is_told_with_why() {
         valkey_pressure_text(true, "s", signals.valkey_pressure.as_ref()),
         (
             "Valkey on s is under pressure".to_string(),
-            "Valkey on s is under pressure (memory is at 91% of its limit), risking lost background jobs and locks. See OneUptime Health in the Admin Dashboard.".to_string()
+            "Valkey on s is under pressure (memory is at 91% of its limit), risking lost locks, counts and cached data. See OneUptime Health in the Admin Dashboard.".to_string()
         )
     );
     assert_eq!(
         valkey_pressure_text(true, "s", None).1,
-        "Valkey on s is under memory or eviction pressure, risking lost background jobs and locks. See OneUptime Health in the Admin Dashboard."
+        "Valkey on s is under memory or eviction pressure, risking lost locks, counts and cached data. See OneUptime Health in the Admin Dashboard."
     );
     signals.valkey_pressure = Some(pressure(None));
     assert_eq!(

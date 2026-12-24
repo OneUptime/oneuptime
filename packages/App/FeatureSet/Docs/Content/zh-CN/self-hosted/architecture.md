@@ -15,9 +15,9 @@ flowchart TB
         Probe["探测器"]
         subgraph Data["数据存储"]
             direction LR
-            Postgres[("PostgreSQL<br/>配置<br/>和状态")]
+            Postgres[("PostgreSQL<br/>配置、状态<br/>和队列")]
             ClickHouse[("ClickHouse<br/>日志、指标、<br/>链路追踪")]
-            Valkey[("Valkey<br/>缓存和<br/>队列")]
+            Valkey[("Valkey<br/>缓存、计数器<br/>和锁")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,11 +35,11 @@ flowchart TB
 ## 图中展示了什么
 
 - 用户通过 **ingress** 访问 OneUptime。ingress 终止 TLS，并把每个请求路由到应用：Dashboard、状态页、API，以及接收遥测数据的每个采集端点。
-- **应用** 在 PostgreSQL 中读写自己的状态，把遥测数据保存在 ClickHouse 中，并使用 Valkey（Redis 7.2 的 BSD 许可分支）作为缓存，以及承载其后台任务所处理的队列。
+- **应用** 把自己的状态和后台任务的队列保存在 PostgreSQL 中，把遥测数据保存在 ClickHouse 中，把缓存、计数器和锁保存在 Valkey（Redis 7.2 的 BSD 许可分支）中。Valkey 还传递实时更新。
 - **探测器** 可以运行在你的集群内（推荐），也可以运行在你网络中的其他位置。它们可以监控：
   - 防火墙后面的内部/私有服务。
   - 互联网上的外部/公开资源。
-- 探测器的结果发送到应用，在 Valkey 中排队，再由后台任务处理并写入你的数据存储。位于你网络中其他位置的探测器，通过 ingress 以你的 OneUptime URL 访问应用。
+- 探测器的结果发送到应用，在 PostgreSQL 中排队，再由后台任务处理并写入你的数据存储。位于你网络中其他位置的探测器，通过 ingress 以你的 OneUptime URL 访问应用。
 - 遥测数据（指标、链路追踪、日志等）由同一个应用采集，并存储在 ClickHouse 中。
 
 > [!NOTE]
@@ -57,9 +57,9 @@ flowchart TB
 | 探测器 | `probe-1` | `probes` | 运行监视器检查并把结果发回。每个内置探测器都是所有项目都能使用的全局探测器。 |
 | Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
 | 全局 Runner | `global-runner` | `globalRunner` | 一个[全局 Runner](/docs/runbooks/agents#全局-runner)：它运行所有未选择自己 Runner 的项目的 JavaScript 步骤，每个步骤都在只能访问互联网的沙箱中运行，并在每个未选择 Runner 的代码存储库中运行 OneUptime AI 的代码修复。它持有自己的密钥，不持有服务器的任何其他东西。Bash、SSH 和 kubectl 步骤运行在你安装到相应位置的 [Runner](/docs/runbooks/agents) 上。 |
-| PostgreSQL | `postgres` | `postgresql`，或 `postgresOperator.cnpg` | 项目、监视器、事件、用户以及其他所有设置和状态。 |
+| PostgreSQL | `postgres` | `postgresql`，或 `postgresOperator.cnpg` | 项目、监视器、事件、用户以及其他所有设置和状态。后台任务的队列。 |
 | ClickHouse | `clickhouse` | `clickhouse`，或 `clickhouseOperator.altinity` | 日志、指标、链路追踪、异常、性能剖析和监视器日志。 |
-| Valkey | `valkey` | `valkey` | 缓存、任务队列，以及待处理的推送回执之类的短期状态。 |
+| Valkey | `valkey` | `valkey` | 缓存、计数器、锁，以及待处理的推送回执之类的短期状态。 |
 | ClamAV | `clamav` | `clamav`（默认关闭） | 在存储之前扫描人们发送的文件是否含有恶意软件。仅在你开启时运行：Docker Compose 用 `COMPOSE_PROFILES=clamav`，Helm 用 `clamav.enabled`。 |
 | SIP 语音网关 | `sip-voice-gateway` | `sipVoiceGateway`（默认关闭） | 通过你自己的 SIP 电话系统拨打 OneUptime 的电话，语音在服务器上生成，供无法连接电话服务商的安装使用（参见 [离线隔离网络短信与语音通话](/docs/self-hosted/air-gapped-sms-and-calls)）。仅在你开启时运行：Docker Compose 用 `COMPOSE_PROFILES=sip-voice-gateway`，Helm 用 `sipVoiceGateway.enabled`。 |
 
@@ -67,7 +67,7 @@ flowchart TB
 
 ## 后台任务
 
-OneUptime 自行完成的大部分工作都作为后台任务，通过 Valkey 中的队列运行：值班呼叫和升级、心跳检查、订阅者通知、探测器结果、遥测、工作流、运行手册，以及 OneUptime 就自身情况发给主管理员的警报。
+OneUptime 自行完成的大部分工作都作为后台任务，通过 PostgreSQL 中的队列运行：值班呼叫和升级、心跳检查、订阅者通知、探测器结果、工作流、运行手册，以及 OneUptime 就自身情况发给主管理员的警报。
 
 除非服务器以 `DISABLE_QUEUE_WORKERS=true` 运行，否则它会处理队列：
 
@@ -80,7 +80,7 @@ OneUptime 自行完成的大部分工作都作为后台任务，通过 Valkey �
 
 ### 没有服务器处理队列时
 
-当没有服务器从某个队列获取任务时，它的任务会一直等待，一个也不会运行，但队列看起来却很平静：计划任务会留在队列的延迟集合中，直到有 worker 请求它，因此没有任何任务被计为等待中。**OneUptime 健康状况** 的顶部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 会指出这样的队列，当其中包括值班呼叫或通知时，会将其列为需要修复的问题。当有 worker 已连接但某个队列的计划任务延迟超过五分钟时，以及当 OneUptime 自己的检查（负责向主管理员发送警报和容量电子邮件）已有 15 分钟没有运行时，它们也会指出。
+当没有服务器从某个队列获取任务时，它的任务会一直等待，一个也不会运行，但队列看起来却很平静：每个计划任务只有一次运行（即下一次）在那里等待，因此几乎没有任务被计为等待中。**OneUptime 健康状况** 的顶部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 会指出这样的队列，当其中包括值班呼叫或通知时，会将其列为需要修复的问题。当有 worker 已连接但某个队列的计划任务延迟超过五分钟时，以及当 OneUptime 自己的检查（负责向主管理员发送警报和容量电子邮件）已有 15 分钟没有运行时，它们也会指出。
 
 要让服务器重新处理队列：
 
@@ -96,34 +96,34 @@ OneUptime 自行完成的大部分工作都作为后台任务，通过 Valkey �
 
 当这些队列是 `WORKER_QUEUES=-critical` 留给 critical worker 的那些队列（`WorkerCritical`、`MonitorIngest`、`TelemetryMonitorEvaluation` 和 `RecordCreatedFollowUp`）时，修复方法会改为指向 critical worker。在 Docker Compose 上，检查 `COMPOSE_PROFILES` 是否包含 `critical-worker`，运行 `npm start`，并用 `npm run logs -- critical-worker` 读取它们的日志：这些队列的任务会在其中说明失败的原因。在 Kubernetes 上，用同样的方法查看 `<release>-critical-worker` Pod 为什么不获取任务，并在它们的日志中查看这些队列的任务为什么失败；对于反复重启的 Pod，请调高 `criticalWorker.resources`。当 critical worker 处理不过来时，OneUptime 健康状况会在 Docker Compose 上指出 `CRITICAL_WORKER_REPLICAS`，在 Kubernetes 上指出 `criticalWorker.keda.maxReplicas` 或 `criticalWorker.replicaCount`。
 
-有些托管的 Valkey 和 Redis 服务不响应 `CLIENT LIST`。在这些服务上，OneUptime 无法统计 worker 的数量，它会如实说明，而不是把队列报告为正常：**OneUptime 健康状况** 的顶部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 会把 **队列工作进程** 列为一项无法运行的检查，后台队列页面会把它们的 worker 显示为未知。计划任务延迟的队列仍会被指出。
+OneUptime 在 PostgreSQL 中统计 worker 的数量，每个 worker 每 30 秒在那里登记一次自己正在获取某个队列的任务。当无法读取这些登记时，OneUptime 会如实说明，而不是把队列报告为正常：**OneUptime 健康状况** 的顶部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 会把 **队列工作进程** 列为一项无法运行的检查，后台队列页面会把它们的 worker 显示为未知。
 
 ### 计划任务停止或持续失败时
 
-OneUptime 在这些队列上运行约 280 个计划任务：值班升级、心跳检查、数据保留、证书续期，以及企业版上的备份。每次运行都会在 Valkey 中记录它何时开始、耗时多久以及如何结束，无论你是否把 OneUptime 自身的遥测发送到任何地方。无论社区版还是企业版，**Admin Dashboard > OneUptime 健康状况 > 计划任务** 都会列出每个任务，以及它的计划、上次运行、运行结果和连续失败的次数。
+OneUptime 在这些队列上运行约 240 个计划任务：值班升级、心跳检查、数据保留、证书续期，以及企业版上的备份。每次运行都会在 Valkey 中（没有 Valkey 时在 PostgreSQL 中）记录它何时开始、耗时多久以及如何结束，无论你是否把 OneUptime 自身的遥测发送到任何地方。无论社区版还是企业版，**Admin Dashboard > OneUptime 健康状况 > 计划任务** 都会列出每个任务，以及它的计划、上次运行、运行结果和连续失败的次数。
 
 **OneUptime 健康状况** 的顶部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 会指出：
 
-- 已有三个间隔没有启动的任务：它的计划可能已从 Valkey 中丢失。位于无服务器处理的队列上的任务，交由上面关于该队列的发现处理。
+- 已有三个间隔没有启动的任务：它的下一次运行可能没有排入队列。位于无服务器处理的队列上的任务，交由上面关于该队列的发现处理。
 - 最近三次运行都失败或超时的任务，并附上它最后的错误。失败的运行不会重新运行：任务的下一次计划运行就是重试。
 - 最近三次运行都因上一次运行仍在进行而被跳过的任务：一次运行花费的时间超过了任务计划所允许的时间，因此该任务的运行频率低于其计划。
 
 未启动或持续失败的任务，如果是值班、升级或心跳任务，就是需要修复的问题，否则值得查看。被跳过的任务值得查看。只在有工作时才由其调度器运行的任务（例如所有者通知任务）永远不会被报告为没有运行：被报告的是它的调度器。在新安装上，或在 Valkey 重启并丢失数据之后，没有运行记录的任务要等过了它的三个间隔之后才会被指出。
 
-停止的任务在其计划恢复后会再次运行：每个处理队列的服务器都会在启动时、在它与 Valkey 的连接恢复时，以及在 Valkey 运行期间丢失某个计划后的两分钟内把计划放回去，丢失的原因可能是 `FLUSHALL`、在 `maxmemory-policy` 不是 `noeviction` 时被驱逐，或在队列面板中被删除。它会把放回的每个计划记录为一条错误，带有 `was missing from Valkey and was added again`。要查看任务为什么失败，请在这些服务器的日志中查找该任务的名称：
+停止的任务在其下一次运行排入队列后会再次运行：每个处理队列的服务器都会在启动时把每个任务的下一次运行排入队列，并在消失的运行到期后的几秒内重新排入。它会把无法排入队列的每次运行记录为一条错误，带有 `Could not queue the run of`。要查看任务为什么失败，请在这些服务器的日志中查找该任务的名称：
 
 - **Docker Compose：** `npm run logs -- app`，或在由 `worker` 容器处理队列时使用 `npm run logs -- worker`。
 - **Kubernetes：** `kubectl logs deploy/<release>-app`，或在设置了 `worker.enabled` 时使用 `kubectl logs deploy/<release>-worker`。
 
 ### 后台任务持续失败时
 
-每个在最后一次尝试后最终失败的后台任务，都会按其队列和名称在 Valkey 中计数，并附上其最后一个错误的第一行（已隐去密钥）。完成后会自行删除的任务（例如监视器状态变化的后续处理）不会留下失败的任务，它也会被计数。任务的数据从不保留。在时间限制处停止并在宽限期内返回的运行不算失败。
+每个在最后一次尝试后最终失败的后台任务，都会按其队列保存在 PostgreSQL 中，附带它的数据、最后一个错误和它最后记录的日志行（两者都已隐去密钥）。每个队列保留其最近 100 个失败的任务，`MonitorIngest` 和 `TelemetryMonitorEvaluation` 保留最近 50 个，审计日志保留得更多，见下文。在时间限制处停止并在宽限期内返回的运行不算失败。
 
-无论社区版还是企业版，**Admin Dashboard > OneUptime 健康状况 > 后台队列** 都会列出最近一小时内失败的后台任务：每个任务在最近 15 分钟和最近一小时内失败了多少次、首次和最后一次失败的时间，以及最后一次失败的原因。当某个队列在最近 15 分钟内有 10 个或更多任务失败时，**OneUptime 健康状况** 的顶部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 会指出该队列、最后失败的任务及其错误，并将其列为值得查看。在企业版上，**Admin Dashboard > OneUptime 健康状况 > 后台队列** 会把该队列显示为失败，并为最近一小时内失败较少的队列显示失败次数。队列保留的失败任务无论多旧，都不再让它显示为红色。
+无论社区版还是企业版，**Admin Dashboard > OneUptime 健康状况 > 后台队列** 都会列出最近一小时内失败的后台任务：每个任务在最近 15 分钟和最近一小时内失败了多少次、首次和最后一次失败的时间，以及最后一次失败的原因。只统计队列保留的失败任务。当某个队列在最近 15 分钟内有 10 个或更多任务失败时，**OneUptime 健康状况** 的顶部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 会指出该队列、最后失败的任务及其错误，并将其列为值得查看。在企业版上，**Admin Dashboard > OneUptime 健康状况 > 后台队列** 会把该队列显示为失败，并为最近一小时内失败较少的队列显示失败次数。队列保留的失败任务无论多旧，都不再让它显示为红色。
 
 要查看任务为什么失败，请先阅读列表显示的错误，再用上面的命令读取处理队列的服务器的日志：每次失败都会记录为 `Queue job failed`，并带有任务的名称。修复错误指出的问题，通常是拒绝 OneUptime 的邮件服务器、Webhook 或其他服务。任务不再失败后，随着这一小时过去，计数会逐渐下降。
 
-修复之后，请重新运行失败的任务。列表中的任务如果其队列保留失败的任务，就会有 **重试**（把它的每个失败任务再运行一次）和 **舍弃**（在你确认后连同数据一起删除它们）。两者都作用于队列保留的该任务的所有失败任务，无论多旧。完成后会自行删除的任务不保留失败的任务，因此两者都没有。在企业版上，**后台队列** 中队列旁边的 **查看失败** 会显示它的失败任务，并提供 **全部重试** 和 **全部舍弃**。只有主管理员可以使用它们，**Admin Dashboard > OneUptime 健康状况 > 实例日志** 会记录每次使用：谁、哪个队列和任务，以及多少个任务。你不再需要为此使用队列面板（`ENABLE_QUEUE_DASHBOARD`）。
+修复之后，请重新运行失败的任务。列表中的每个任务都有 **重试**（把它的每个失败任务再运行一次）和 **舍弃**（在你确认后连同数据一起删除它们）。两者都作用于队列保留的该任务的所有失败任务，无论多旧。在企业版上，**后台队列** 中队列旁边的 **查看失败** 会显示它的失败任务，并提供 **全部重试** 和 **全部舍弃**。只有主管理员可以使用它们，**Admin Dashboard > OneUptime 健康状况 > 实例日志** 会记录每次使用：谁、哪个队列和任务，以及多少个任务。你不再需要为此使用队列面板（`ENABLE_QUEUE_DASHBOARD`）。
 
 ### 审计日志条目无法存储时
 

@@ -305,7 +305,7 @@ pub fn datastore_findings_of(stores: &Datastores, answers: &DatastoreAnswers) ->
             "valkey",
             Level::Fix,
             format!(
-                "Valkey does not answer at {} ({}), so background jobs and live updates stop.",
+                "Valkey does not answer at {} ({}), so nobody can sign in, and open pages no longer update by themselves.",
                 stores.valkey.where_at(),
                 reason_of(error, &stores.valkey.host, stores.valkey.port)
             ),

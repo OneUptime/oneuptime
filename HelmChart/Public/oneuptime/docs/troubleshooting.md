@@ -23,10 +23,9 @@ with its fix, then checks that the chart's ingress gateway serves OneUptime
 for your `host`. It asks from inside the cluster, so it needs no `kubectl
 exec` permission, and it fails on anything to fix. The server's setup steps
 still open, such as email and HTTPS, are listed and do not fail it. So are
-OneUptime's checks that could not run, such as whether a server takes jobs
-from the queues where Valkey does not list its connections: while one could
-not run, it says how many found nothing instead of that they pass. A test
-that passes looks like:
+OneUptime's checks that could not run, such as one whose database took too
+long to answer: while one could not run, it says how many found nothing
+instead of that they pass. A test that passes looks like:
 
 ```console
 Checking OneUptime from inside the cluster: release my-oneuptime, namespace oneuptime.

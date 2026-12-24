@@ -12,7 +12,7 @@
 
 ## 每個磁碟區保存什麼
 
-OneUptime 把資料保存在三個資料存放區中。PostgreSQL 保存你設定的一切：在沒有備份的情況下失去它，你就得從零開始。ClickHouse 保存遙測資料，OneUptime 沒有它也能執行。Valkey 保存進行中的工作。
+OneUptime 把資料保存在三個資料存放區中。PostgreSQL 保存你設定的一切：在沒有備份的情況下失去它，你就得從零開始。ClickHouse 保存遙測資料，OneUptime 沒有它也能執行。Valkey 保存快取、計數器和鎖定，OneUptime 會重新產生它們。
 
 ### Docker Compose 上的磁碟區
 
@@ -23,7 +23,7 @@ Docker Compose 把每個資料存放區保存在以專案命名的 Docker 磁碟
 | `oneuptime_postgres` | 你設定的一切：專案、監測器、事件、待命策略、狀態頁面、使用者、上傳的檔案，以及伺服器自己的設定。 | 一切。OneUptime 會以沒有任何帳號的新伺服器重新開始。 | 用 `npm run restore` 還原最近一次備份（請參閱 [備份與還原](/docs/installation/docker-compose#備份與還原)），或還原 Enterprise Edition 的備份（請參閱 [還原備份](/docs/installation/backups#還原備份)）。 | 不會：它會像新伺服器一樣顯示註冊頁面。PostgreSQL 沒有回應期間，**OneUptime 健康狀態** 會列出 **PostgreSQL**（`postgres`）。 |
 | `oneuptime_postgres-17` | PostgreSQL 17 的資料，在 `npm run upgrade-postgres` 把 `oneuptime_postgres` 保存的一切移到這裡之後：此時 `config.env` 中為 `POSTGRES_VOLUME=postgres-17`。 | 一切，就像移動之前失去 `oneuptime_postgres` 一樣。在你移除 `oneuptime_postgres` 之前，它保留著移動之前的資料，但沒有之後寫入的內容。 | 與 `oneuptime_postgres` 相同，用 `npm run restore` 還原最近一次備份。 | 不會，與 `oneuptime_postgres` 相同。 |
 | `oneuptime_clickhouse` | 日誌、指標、追蹤、例外和監測器日誌，以及 ClickHouse Keeper 對資料表的紀錄，ClickHouse 需要這些紀錄才能寫入資料表。 | 遙測資料的歷史。OneUptime 啟動時會建立空的資料表，並從此保留新的遙測資料。 | 還原 ClickHouse 備份（請參閱 [在新伺服器上還原 ClickHouse](/docs/installation/move#在新伺服器上還原-clickhouse)），或從空的資料表開始。 | 不會。ClickHouse 沒有回應期間：**ClickHouse**（`clickhouse`）。它的磁碟快滿時：**ClickHouse 磁碟**（`clickhouse-disk`）。 |
-| `oneuptime_valkey` | 什麼都沒有，除非設定了 `VALKEY_APPEND_ONLY=yes`：此時是 OneUptime 的快取。 | 沒有必須保留的內容：等待執行的工作存放在 PostgreSQL 中。 | 無需還原。OneUptime 會重新填滿快取。 | 不會。Valkey 沒有回應期間：**Valkey**（`valkey`）。它無法寫入磁碟區時：**Valkey 持久化**（`valkey-persistence-failed`）。 |
+| `oneuptime_valkey` | 什麼都沒有，除非設定了 `VALKEY_APPEND_ONLY=yes`：此時是 OneUptime 的快取。 | 最多只有還沒有人答覆的工作流程核准：等待執行的工作存放在 PostgreSQL 中。 | 無需還原。OneUptime 會重新填滿快取。 | 不會。Valkey 沒有回應期間：**Valkey**（`valkey`）。它無法寫入磁碟區時：**Valkey 持久化**（`valkey-persistence-failed`）。 |
 | `oneuptime_clamav` | ClamAV 的惡意軟體特徵碼，在 `COMPOSE_PROFILES=clamav` 執行它時。 | 重新下載特徵碼。在 ClamAV 回應之前，上傳會被拒絕。 | 沒有需要還原的東西：ClamAV 啟動時會下載它們。 | 不會。 |
 | `oneuptime_sip-voice-gateway-voices` | 為 SIP 語音閘道放入其中的 Piper 語音，在 `COMPOSE_PROFILES=sip-voice-gateway` 執行它時。 | 這些語音。在重新放入之前，閘道會用其映像檔內建的 eSpeak-NG 播報通話。 | 重新放入 Piper 的 `.onnx` 檔案及對應的 `.onnx.json` 檔案（參見 [離線隔離網路簡訊與語音通話](/docs/self-hosted/air-gapped-sms-and-calls)）。 | 不會。 |
 | `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
@@ -41,7 +41,7 @@ chart 把每個資料存放區保存在一個 PersistentVolumeClaim 上，其中
 | --- | --- | --- | --- | --- |
 | `data-<release>-postgresql-0` | 內建的 PostgreSQL：你設定的一切，與 Docker Compose 上相同。 | 一切。OneUptime 會以沒有任何帳號的新伺服器重新開始。 | 還原最近一次備份：你的雲端的磁碟區快照、傾印（請參閱 [從傾印還原內建的 PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)），或 Enterprise Edition 的備份（請參閱 [還原備份](/docs/installation/backups#還原備份)）。 | 不會，與 Docker Compose 上相同。PostgreSQL 沒有回應期間：**PostgreSQL**（`postgres`）。 |
 | `data-<release>-clickhouse-shard0-0` | 內建的 ClickHouse：遙測資料，以及其 Keeper 對資料表的紀錄。 | 遙測資料的歷史。 | 還原 ClickHouse 備份：Enterprise Edition 的備份，或 ClickHouse 自己的備份（請參閱 [在 Kubernetes 上還原 ClickHouse](/docs/installation/move#在-kubernetes-上還原-clickhouse)）。或者從空的資料表開始，migrate Job 會在下一次 `helm upgrade` 時建立它們。 | 不會。ClickHouse 沒有回應期間：**ClickHouse**（`clickhouse`）。它的磁碟快滿時：**ClickHouse 磁碟**（`clickhouse-disk`）。 |
-| `data-<release>-valkey-0` | 僅在設定 `valkey.master.persistence.enabled` 時：OneUptime 的快取。 | 沒有必須保留的內容：等待執行的工作存放在 PostgreSQL 中。 | 沒有需要還原的東西。 | 不會。它沒有回應期間：**Valkey**（`valkey`）。 |
+| `data-<release>-valkey-0` | 僅在設定 `valkey.master.persistence.enabled` 時：OneUptime 的快取。 | 最多只有還沒有人答覆的工作流程核准：等待執行的工作存放在 PostgreSQL 中。 | 沒有需要還原的東西。 | 不會。它沒有回應期間：**Valkey**（`valkey`）。 |
 | `<release>-postgresql-cnpg-1`、`-2`、`-3` | 使用 CloudNativePG 時：每個執行個體各一份 PostgreSQL 副本。 | 一個：沒有損失，因為其他副本保存著相同的資料。失去主要執行個體的磁碟區，可能會遺失備援執行個體尚未收到的最後幾筆寫入。全部：一切。 | 一個：CloudNativePG 會從其他執行個體重新建立該執行個體。全部：還原磁碟區快照（請參閱 [從磁碟區快照還原 CloudNativePG 叢集](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)）。 | 不會。PostgreSQL 沒有回應期間：**PostgreSQL**（`postgres`）。 |
 | `data-volume-template-chi-…`，每個 ClickHouse 副本一個 | 使用 Altinity operator 時：每個副本各一份遙測資料。 | 一個：只要另一個副本保存著相同的資料，就沒有損失。全部：遙測資料的歷史。 | 一個：副本在新的磁碟區上執行之後，請在 **OneUptime 健康狀態 > ClickHouse** 確認它已趕上進度。全部：與內建的 ClickHouse 相同。 | **OneUptime 健康狀態 > ClickHouse** 會列出落後或遺失的副本（Enterprise Edition）。 |
 | `data-<release>-clickhouse-keeper-0`、`-1`、`-2` | 使用 Altinity operator 時：ClickHouse Keeper，保存複寫資料表的紀錄。 | 一個：沒有損失，因為另外兩個仍然一致。超過一個：ClickHouse 的資料表可能變成唯讀，新的遙測資料不會被儲存。 | 一個：新的 Keeper 會從另外兩個趕上進度。超過一個：Keeper 執行之後，對每個唯讀的資料表執行 [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica)。 | **OneUptime 健康狀態 > ClickHouse** 會顯示唯讀的副本和 Keeper 連線（Enterprise Edition）。 |
@@ -172,7 +172,7 @@ An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), 
 
 很少需要。Valkey 存放 OneUptime 的快取，以及存在時間很短的計數器和鎖定。預設情況下，它不會在磁碟上保存任何內容，因此伺服器重新開機、映像檔更新或當機造成的重新啟動會清空它，OneUptime 會在運作中重新填入。等待執行的工作存放在 PostgreSQL 中，所以一個也不會遺失。
 
-如果希望計數器（例如速率限制的計數器）在重新啟動後保留，請啟用它。使用 Docker Compose 時，在 `config.env` 中設定它，然後執行 `npm start`：
+如果希望還沒有人答覆的工作流程核准和計數器（例如速率限制的計數器）在重新啟動後保留，請啟用它。使用 Docker Compose 時，在 `config.env` 中設定它，然後執行 `npm start`：
 
 ```bash title="config.env"
 VALKEY_APPEND_ONLY=yes

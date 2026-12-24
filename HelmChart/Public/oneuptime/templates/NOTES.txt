@@ -156,7 +156,7 @@ To start fresh instead, with new keys and empty databases, uninstall, then delet
 
 DEPRECATED VALUES: {{ join ", " $legacyCacheKeys }}
 
-The cache and queue tier runs Valkey, and its values moved from `redis:` /
+The cache runs Valkey, and its values moved from `redis:` /
 `externalRedis:` to `valkey:` / `externalValkey:`. Your values file still uses
 the old keys. They still work -- anything you set under them is layered on top
 of the new defaults, and the legacy name WINS where you have set the same

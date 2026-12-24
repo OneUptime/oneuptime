@@ -365,7 +365,7 @@ OneUptime 在 PostgreSQL 中排入佇列並在背景執行的工作：遙測擷�
 | `worker.job.retry.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 嘗試失敗後重新開始的工作 |
 | `worker.job.stalled.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name` | worker 在完成之前就停止續約其鎖定的工作 |
 | `worker.error.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name` | 佇列的 worker 本身的錯誤，例如與 PostgreSQL 的連線中斷 |
-| `queue.enqueue.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | 加入佇列的工作，依 `outcome` 區分：`enqueued`、`deduplicated`，或無法加入的工作為 `error`，例如佇列 Valkey 不在時被拒絕的工作 |
+| `queue.enqueue.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | 加入佇列的工作，依 `outcome` 區分：`enqueued`、`deduplicated`，或無法加入的工作為 `error`，例如 PostgreSQL 沒有接受的工作 |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | 目前每個佇列中的工作，依 `state` 區分：`waiting`、`active`、`delayed`、`failed` 等 |
 
 ### 排程工作
@@ -401,7 +401,7 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指出
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | 計數器 | `1` | `redis.client` | 與 Valkey 的重新連線，依 `redis.client` 區分：`primary`、佇列使用的 `bullmq`、在佇列工作之外新增的工作所使用的 `bullmq-fail-fast`（佇列 Valkey 無法使用時，這些工作會被拒絕），或佇列中的工作從另一個佇列 Valkey 讀取資料時使用的 `job-data` |
+| `oneuptime.redis.reconnect.count` | 計數器 | `1` | `redis.client` | 與 Valkey 的重新連線。`redis.client` 一律為 `primary` |
 | `oneuptime.redis.connected` | Gauge | `1` | `redis.client` | 用戶端連線到 Valkey 時為 `1`，未連線時為 `0` |
 | `oneuptime.cache.request.count` | 計數器 | `1` | `cache.tier`, `outcome` | 快取查詢，依 `cache.tier` 和 `outcome` 區分：`hit`、`miss` 或 `error` |
 | `oneuptime.cache.eviction.count` | 計數器 | `1` | `cache.tier`, `reason` | 記憶體內快取捨棄或拒絕的項目，依 `reason` 區分 |

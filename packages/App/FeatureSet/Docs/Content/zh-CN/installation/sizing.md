@@ -31,15 +31,15 @@ OneUptime 在生产环境中需要三个数据存储。它们各自随不同的�
 ```mermaid title="每个数据存储随什么增长"
 flowchart TB
     Tel["日志、指标、追踪"] -->|"摄取速率<br/>× 保留期"| CH[("ClickHouse")]
-    State["监视器、<br/>事件、用户"] -->|"实体数量和历史"| PG[("PostgreSQL")]
-    Work["队列、缓存、会话"] -->|"队列深度"| VK[("Valkey")]
+    State["监视器、<br/>事件、用户、<br/>任务队列"] -->|"实体数量、<br/>历史和任务"| PG[("PostgreSQL")]
+    Work["缓存、<br/>计数器、锁"] -->|"活动量"| VK[("Valkey")]
 ```
 
 | 数据存储 | 存储的内容 | 决定其大小的因素 |
 | --- | --- | --- |
 | **ClickHouse** | 所有遥测数据（日志、指标、追踪、异常、性能剖析） | 遥测的 **摄取速率 × 保留期**。这约占您存储的 95%，是最主要的成本。 |
-| **PostgreSQL** | 配置和状态（监视器、事件、警报、用户、团队、项目、工作流、状态页面、仪表板） | **实体数量和历史**，而不是遥测数据量。增长缓慢。 |
-| **Valkey** | 缓存、工作队列和会话 | **队列深度和活跃会话**。受内存限制，规模不大。不是权威数据源。 |
+| **PostgreSQL** | 配置和状态（监视器、事件、警报、用户、团队、项目、工作流、状态页面、仪表板）。后台任务的队列 | **实体数量和历史**，而不是遥测数据量。增长缓慢。写入量随任务增长。 |
+| **Valkey** | 缓存、计数器、锁和实时更新 | **活动量**：同时进行的请求、登录和打开的页面。受内存限制，规模不大。不是权威数据源。 |
 
 OneUptime 运行时从不需要对象存储（S3、MinIO）。使用 Helm chart 时，ClickHouse 可以把较旧的遥测数据保存在您自己的 S3、GCS 或 Azure 存储桶中，作为它的冷存储层：请参阅 [S3 / GCS / Azure 冷存储分层](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering)。备份到对象存储也需要一个存储桶：CloudNativePG 的 Barman Cloud 插件，或 ClickHouse 的 [clickhouse-backup](https://github.com/Altinity/clickhouse-backup)。Chart 自带的 CloudNativePG 备份（`postgresOperator.cnpg.backup`）会创建卷快照，不需要对象存储。CloudNativePG 从不删除旧快照：请自行清理，否则它们会不断增加。
 
@@ -84,13 +84,15 @@ ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × (retention days +
 
 PostgreSQL 存储的是您的配置和运行状态，而不是遥测数据，因此增长缓慢，与 ClickHouse 相比始终很小。即使是大型部署，通常也只有几十 GB。默认的 **25 Gi** 卷适合小型安装；较大的安装请规划 50–100 GB，并为事件和警报历史留出余量。
 
+OneUptime 后台任务的队列也保存在 PostgreSQL 中：探测器的结果、值班呼叫、通知、工作流和计划任务。每个任务是一行：入队时写入，worker 领取时和任务结束时更改，之后删除。因此 PostgreSQL 的写入量随监视器执行的检查数量增长：请把它放在 SSD 上。每台处理队列的服务器还会保持一个连接打开，用来得知新任务。只要 worker 跟得上，队列占用的空间就很少，因为每个队列只保留最近完成的任务。当 worker 落后，或没有服务器处理某个队列时，它的任务会堆积在 PostgreSQL 的磁盘上，直到运行为止：参见 [没有服务器处理队列时](/docs/self-hosted/architecture#没有服务器处理队列时)。
+
 已解决的事件和警报会一直保留，直到每个项目选择保留多久。要为每个项目设置上限，请在 **Admin Dashboard → 设置 → 服务器 → 数据保留** 中设置 **最长保留时间**：参见 [整个服务器的上限](/docs/incidents/settings#整个服务器的上限)。
 
 当应用、worker 和探测器的副本很多时，数据库连接可能会先于存储耗尽。每个 Pod 默认最多打开 50 个连接，而内置的 PostgreSQL 允许 500 个。Chart 正是为此提供了可选的连接池 **PgBouncer**（`pgbouncer.enabled`）：副本很多的部署请开启它。
 
-## Valkey：缓存、队列与会话
+## Valkey：缓存、计数器与锁
 
-缓存层运行 [Valkey](https://valkey.io)（Redis 7.2 的 BSD 许可分支），用作缓存、工作队列和会话存储。任何支持 Redis 协议的服务器都可以替代它，下面的规模建议同样适用。它 **受内存限制**，持久化 **默认关闭**：它不是权威数据源，可以重建。请按队列深度和并发会话数确定规模；大多数部署有 2–8 GB 内存就够了。Chart 为它设置 4 Gi 的内存限制，并把它的数据上限定为其中的 75%，即 3 GiB（`valkey.maxmemory`），达到上限后它会拒绝写入。它的驱逐策略是 `noeviction`，因此在持续负载下队列积压时要留意它的内存。
+缓存层运行 [Valkey](https://valkey.io)（Redis 7.2 的 BSD 许可分支），用作缓存，并用于速率限制等计数器、锁和实时更新。任何支持 Redis 协议的服务器都可以替代它，下面的规模建议同样适用。它 **受内存限制**，持久化 **默认关闭**：它不是权威数据源，可以重建。后台任务在 PostgreSQL 中等待，因此积压的任务不会占满它；大多数部署有 2–8 GB 内存就够了。Chart 为它设置 4 Gi 的内存限制，并把它的数据上限定为其中的 75%，即 3 GiB（`valkey.maxmemory`），达到上限后它会拒绝写入。它的驱逐策略是 `noeviction`，因此要留意它的内存：内存写满后，谁也无法登录。
 
 ## 应用的计算资源
 

@@ -31,15 +31,15 @@ OneUptime a besoin de trois bases de données en production. Chacune grossit ave
 ```mermaid title="Ce qui fait grossir chaque base"
 flowchart TB
     Tel["Journaux,<br/>métriques,<br/>traces"] -->|"débit d'ingestion<br/>× rétention"| CH[("ClickHouse")]
-    State["Moniteurs,<br/>incidents,<br/>utilisateurs"] -->|"nombre<br/>d'entités et<br/>historique"| PG[("PostgreSQL")]
-    Work["Files d'attente,<br/>cache, sessions"] -->|"profondeur<br/>des files"| VK[("Valkey")]
+    State["Moniteurs,<br/>incidents,<br/>utilisateurs,<br/>files de tâches"] -->|"nombre<br/>d'entités,<br/>historique<br/>et tâches"| PG[("PostgreSQL")]
+    Work["Cache,<br/>compteurs,<br/>verrous"] -->|"activité"| VK[("Valkey")]
 ```
 
 | Base | Ce qu'elle stocke | Ce qui détermine sa taille |
 | --- | --- | --- |
 | **ClickHouse** | Toute la télémétrie – journaux, métriques, traces, exceptions, profils | La télémétrie : **débit d'ingestion × rétention**. C'est environ 95 % de votre stockage et le coût principal. |
-| **PostgreSQL** | La configuration et l'état – moniteurs, incidents, alertes, utilisateurs, équipes, projets, flux de travail, pages de statut, tableaux de bord | **Le nombre d'entités et l'historique**, pas le volume de télémétrie. Croît lentement. |
-| **Valkey** | Cache, files de travail et sessions | **La profondeur des files et les sessions actives**. Limité par la mémoire et modeste. Pas une source de vérité. |
+| **PostgreSQL** | La configuration et l'état – moniteurs, incidents, alertes, utilisateurs, équipes, projets, flux de travail, pages de statut, tableaux de bord. Les files des tâches en arrière-plan | **Le nombre d'entités et l'historique**, pas le volume de télémétrie. Croît lentement. Ses écritures croissent avec les tâches. |
+| **Valkey** | Cache, compteurs, verrous et mises à jour en direct | **L'activité** : requêtes, connexions et pages ouvertes en même temps. Limité par la mémoire et modeste. Pas une source de vérité. |
 
 OneUptime n'a jamais besoin d'un stockage objet (S3, MinIO) pour fonctionner. Avec le chart Helm, ClickHouse peut garder l'ancienne télémétrie dans un bucket S3, GCS ou Azure à vous, comme niveau froid : voir [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering). Les sauvegardes vers un stockage objet ont aussi besoin d'un bucket : le plugin Barman Cloud pour CloudNativePG, ou [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) pour ClickHouse. La sauvegarde CloudNativePG propre au chart (`postgresOperator.cnpg.backup`) prend des instantanés de volume et ne nécessite aucun stockage objet. CloudNativePG ne supprime jamais les anciens instantanés : nettoyez-les vous-même, sinon ils ne cessent de s'accumuler.
 
@@ -84,13 +84,15 @@ Une fois le serveur en marche, **Admin Dashboard → Santé OneUptime → Capaci
 
 PostgreSQL stocke votre configuration et votre état opérationnel, pas la télémétrie : il croît lentement et reste petit à côté de ClickHouse. Même les grandes installations se situent généralement dans les dizaines de Go. Le volume par défaut de **25 Gi** suffit pour les petites installations ; prévoyez 50 à 100 Go pour les plus grandes, avec de la marge pour l'historique des incidents et des alertes.
 
+Il contient aussi les files des tâches en arrière-plan de OneUptime : les résultats des sondes, les alertes d'astreinte, les notifications, les flux de travail et les tâches planifiées. Chaque tâche est une ligne écrite quand elle est mise en file, modifiée quand un worker la prend et quand elle se termine, puis supprimée plus tard. Les écritures de PostgreSQL croissent donc avec le nombre de vérifications que font vos moniteurs : placez-le sur un SSD. Chaque serveur qui traite les files garde aussi une connexion ouverte, par laquelle il apprend l'arrivée de nouvelles tâches. Tant que les workers suivent, les files prennent peu de place, car chacune ne garde que ses dernières tâches terminées. Quand ils prennent du retard, ou qu'aucun serveur ne traite une file, ses tâches s'accumulent sur le disque de PostgreSQL jusqu'à leur exécution : voir [Quand aucun serveur ne traite les files d'attente](/docs/self-hosted/architecture#quand-aucun-serveur-ne-traite-les-files-dattente).
+
 Les incidents et les alertes résolus restent jusqu'à ce que chaque projet choisisse combien de temps les conserver. Pour soumettre tous les projets à une limite, réglez **Conserver au maximum** dans **Admin Dashboard → Paramètres → Serveur → Rétention des données** : voir [Une limite pour tout le serveur](/docs/incidents/settings#une-limite-pour-tout-le-serveur).
 
 Avec de nombreux réplicas d'app, de workers et de sondes, les connexions à la base peuvent manquer avant le stockage. Chaque pod ouvre jusqu'à 50 connexions par défaut, et le PostgreSQL fourni en accepte 500. Le chart inclut justement pour cela un pooler de connexions **PgBouncer** facultatif (`pgbouncer.enabled`) : activez-le pour les installations avec de nombreux réplicas.
 
-## Valkey – cache, files d'attente et sessions
+## Valkey – cache, compteurs et verrous
 
-La couche de cache exécute [Valkey](https://valkey.io), le fork de Redis 7.2 sous licence BSD, comme cache, file de travail et magasin de sessions. N'importe quel serveur compatible avec le protocole Redis peut le remplacer, et le dimensionnement ci-dessous s'applique dans les deux cas. Il est **limité par la mémoire**, et la persistance est **désactivée par défaut** : ce n'est pas une source de vérité et il peut être reconstruit. Dimensionnez-le selon la profondeur des files et les sessions simultanées ; 2 à 8 Go de mémoire suffisent pour la plupart des installations. Le chart lui donne une limite de mémoire de 4 Gi et plafonne ses données à 75 % de celle-ci, soit 3 GiB (`valkey.maxmemory`), où il refuse les écritures. Sa politique d'éviction est `noeviction` : surveillez sa mémoire si les files s'engorgent sous une charge soutenue.
+La couche de cache exécute [Valkey](https://valkey.io), le fork de Redis 7.2 sous licence BSD, comme cache, et pour des compteurs comme ceux des limites de débit, des verrous et les mises à jour en direct. N'importe quel serveur compatible avec le protocole Redis peut le remplacer, et le dimensionnement ci-dessous s'applique dans les deux cas. Il est **limité par la mémoire**, et la persistance est **désactivée par défaut** : ce n'est pas une source de vérité et il peut être reconstruit. Les tâches en arrière-plan attendent dans PostgreSQL, donc leur accumulation ne le remplit pas ; 2 à 8 Go de mémoire suffisent pour la plupart des installations. Le chart lui donne une limite de mémoire de 4 Gi et plafonne ses données à 75 % de celle-ci, soit 3 GiB (`valkey.maxmemory`), où il refuse les écritures. Sa politique d'éviction est `noeviction` : surveillez sa mémoire, car une fois qu'elle est pleine, personne ne peut se connecter.
 
 ## Calcul de l'application
 

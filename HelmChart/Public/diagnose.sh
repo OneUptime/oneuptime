@@ -1297,7 +1297,7 @@ check_pod_signals() {
         crit "$pod is Running but not Ready for $since: $probe"
         add_finding "CRIT" "pod-not-ready" "$pod" \
           "Running but not Ready for $since: $probe" \
-          "It gets no traffic until its readiness probe passes. Its log says why: kubectl -n $NAMESPACE logs $pod. OneUptime's pods are not ready while PostgreSQL, ClickHouse or Valkey cannot be reached."
+          "It gets no traffic until its readiness probe passes. Its log says why: kubectl -n $NAMESPACE logs $pod. OneUptime's pods are not ready until PostgreSQL, ClickHouse and Valkey answer them as they start, and later while PostgreSQL cannot be reached."
         ;;
     esac
   done <<< "$signals"
@@ -2378,7 +2378,7 @@ check_clickhouse() {
 }
 
 # ---------------------------------------------------------------------------
-# 5. Valkey (cache and queues)
+# 5. Valkey (cache and locks)
 # ---------------------------------------------------------------------------
 
 # Literal environment variables of a pod's first container, read from its
@@ -2428,12 +2428,15 @@ pod_env_value() {
 }
 
 check_valkey() {
-  section "Valkey (cache and queues)"
+  section "Valkey (cache and locks)"
   local pod
 
-  # Detect split Queue Valkey (VALKEY_QUEUE_HOST / VALKEY_QUEUE_SENTINELS or
-  # legacy REDIS_QUEUE_*) from the running app or worker pod so operators know
-  # when BullMQ queues live on a dedicated Valkey separate from the primary cache.
+  # OneUptime keeps its background jobs in PostgreSQL. The Node.js releases
+  # before 18.8.0 keep them in Valkey (BullMQ), maybe in one of their own
+  # (VALKEY_QUEUE_HOST / VALKEY_QUEUE_SENTINELS or legacy REDIS_QUEUE_*), which
+  # their app or worker pod names. What such a release left in Valkey is
+  # nobody's work once a later one runs, so the queues are looked for only
+  # where the app pod runs Node.js.
   # Empty, not unset: with no app or worker pod running they are never
   # assigned, and set -u stops the script at the first one read.
   local queue_env_pod="" queue_valkey_host="" queue_valkey_port="" queue_valkey_sentinels=""
@@ -2441,7 +2444,7 @@ check_valkey() {
   if [ -z "$queue_env_pod" ]; then
     queue_env_pod=$(first_ready_pod "app=${RELEASE}-worker")
   fi
-  if [ -n "$queue_env_pod" ]; then
+  if [ "$APP_POD_RUNTIME" = "node" ] && [ -n "$queue_env_pod" ]; then
     load_pod_env "$queue_env_pod"
     queue_valkey_host=$(pod_env_value "$queue_env_pod" VALKEY_QUEUE_HOST)
     [ -z "$queue_valkey_host" ] && queue_valkey_host=$(pod_env_value "$queue_env_pod" REDIS_QUEUE_HOST)
@@ -2567,11 +2570,15 @@ check_valkey() {
       if [ -n "$valkey_uptime" ] && [ "$valkey_uptime" -ge 0 ] 2>/dev/null; then
         since=" since it started $(span_words "$valkey_uptime") ago"
       fi
-      crit "Valkey has evicted ${evicted} keys${since} — cache or queue data is being lost"
+      crit "Valkey has evicted ${evicted} keys${since} — locks, counts or cached data are being lost"
       add_finding "CRIT" "valkey-evictions" "valkey" \
         "Valkey has evicted ${evicted} keys${since}" \
-        "Increase Valkey memory immediately (values.yaml: valkey.master.resources.limits.memory). If used as a queue (BullMQ), eviction loses jobs — switch maxmemory-policy to 'noeviction' so the app fails fast instead, then size up."
+        "Increase Valkey memory immediately (values.yaml: valkey.master.resources.limits.memory), and set maxmemory-policy to 'noeviction': OneUptime keeps its locks and counts in Valkey, and an evicted one is lost."
     fi
+  fi
+
+  if [ "$APP_POD_RUNTIME" != "node" ]; then
+    return
   fi
 
   # Queue backlog (BullMQ uses bull:* keys). When split Queue Valkey is enabled,

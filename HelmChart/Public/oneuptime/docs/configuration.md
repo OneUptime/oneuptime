@@ -1173,7 +1173,7 @@ every boot.
 
 | Parameter                | Description                                                                                                        | Default |
 |--------------------------|--------------------------------------------------------------------------------------------------------------------|---------|
-| `queueDashboard.enabled` | Mount the BullMQ (Bull Board) queue inspector UI at `/worker/inspect/queue/<queueDashboard.secret>`. Requires a non-empty `secret`. | `false` |
+| `queueDashboard.enabled` | Mount the queue inspector, a page of the background jobs in PostgreSQL, at `/worker/inspect/queue/<queueDashboard.secret>`. Requires a non-empty `secret`. | `false` |
 | `queueDashboard.secret`  | URL path segment used to reach the queue dashboard. Set to a long random string. Not mounted while empty. Kept in the Secret `<release>-integrations`, which the pods read. | `nil`   |
 | `queueDashboard.existingSecret.name` | A Secret of yours that holds it instead, under `existingSecret.secretKey` (empty: `secret`). Takes the place of `secret`. See [Integration credentials](#integration-credentials). | `nil`   |
 

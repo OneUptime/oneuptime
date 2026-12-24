@@ -87,11 +87,11 @@ For how roles and granular permissions combine, see [Users, Teams & Permissions]
 
 ## Queue & worker
 
-Runbook executions run on the `Runbook` BullMQ queue. Each Worker process runs up to 25 executions at once by default; set `RUNBOOK_CONCURRENCY` to raise or lower it.
+Runbook executions run on the `Runbook` queue in PostgreSQL. Each Worker process runs up to 25 executions at once by default; set `RUNBOOK_CONCURRENCY` to raise or lower it.
 
 When a manual step is ticked off via the API, the execution is re-enqueued to continue from the next step. It waits as `Scheduled` until a Worker picks it up again, and a queued execution is never failed for waiting.
 
-A queued execution's job can be lost before a Worker takes it: Valkey restarted without keeping its data, or the job failed before the execution was marked Running. Every five minutes, OneUptime looks for the job of each execution that has waited five minutes or more. When the job is gone, the execution is queued again, so it starts within ten minutes, and its page says when. One whose job is lost again after it was queued again three times, or that had waited a day by then, is failed with the reason, so it no longer holds up its runbook's schedule. An execution whose job is still in the queue is left alone, however long it waits.
+A queued execution's job can be lost before a Worker takes it, as when the job failed before the execution was marked Running. Every five minutes, OneUptime looks for the job of each execution that has waited five minutes or more. When the job is gone, the execution is queued again, so it starts within ten minutes, and its page says when. One whose job is lost again after it was queued again three times, or that had waited a day by then, is failed with the reason, so it no longer holds up its runbook's schedule. An execution whose job is still in the queue is left alone, however long it waits.
 
 ## Hardening notes
 

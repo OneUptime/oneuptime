@@ -856,7 +856,7 @@ describe("the Valkey check, run by sh in the valkey container", () => {
       finding(
         "valkey-memory",
         "fix",
-        "Valkey is full: it holds 1.94G of the 2.00G it may use (VALKEY_MAX_MEMORY), so it refuses new jobs and telemetry.",
+        "Valkey is full: it holds 1.94G of the 2.00G it may use (VALKEY_MAX_MEMORY), so OneUptime refuses telemetry, and nobody can sign in once the rest is used.",
         "If the server has memory to spare, raise VALKEY_MAX_MEMORY in config.env, then run npm start.",
       ),
     ]);
@@ -902,7 +902,7 @@ describe("the Valkey check, run by sh in the valkey container", () => {
       finding(
         "valkey",
         "fix",
-        "Valkey does not answer inside its container, so OneUptime cannot queue its work.",
+        "Valkey does not answer inside its container, so nobody can sign in, and open pages no longer update by themselves.",
         "Read its log with npm run logs -- valkey.",
         ["refused"],
       ),

@@ -87,11 +87,11 @@ Hur roller och detaljerade behörigheter samverkar beskrivs under [Användare, t
 
 ## Kö och worker
 
-Runbook-körningar körs i BullMQ-kön `Runbook`. Varje Worker-process kör som standard upp till 25 körningar samtidigt; sätt `RUNBOOK_CONCURRENCY` för att höja eller sänka antalet.
+Runbook-körningar körs i kön `Runbook` i PostgreSQL. Varje Worker-process kör som standard upp till 25 körningar samtidigt; sätt `RUNBOOK_CONCURRENCY` för att höja eller sänka antalet.
 
 När ett manuellt steg bockas av via API:et köas körningen igen för att fortsätta från nästa steg. Den väntar som `Scheduled` tills en Worker tar den igen, och en köad körning misslyckas aldrig för att den väntar.
 
-En köad körnings jobb kan gå förlorat innan en Worker tar det: Valkey startade om utan att behålla sina data, eller jobbet misslyckades innan körningen markerades som Running. Var femte minut letar OneUptime efter jobbet för varje körning som har väntat i fem minuter eller mer. När jobbet är borta köas körningen igen, så att den startar inom tio minuter, och dess sida säger när. En körning vars jobb går förlorat igen efter att den har köats om tre gånger, eller som då hade väntat i ett dygn, misslyckas med orsaken, så att den inte längre håller upp sin runbooks schema. En körning vars jobb fortfarande finns i kön lämnas i fred, hur länge den än väntar.
+En köad körnings jobb kan gå förlorat innan en Worker tar det, till exempel om jobbet misslyckades innan körningen markerades som Running. Var femte minut letar OneUptime efter jobbet för varje körning som har väntat i fem minuter eller mer. När jobbet är borta köas körningen igen, så att den startar inom tio minuter, och dess sida säger när. En körning vars jobb går förlorat igen efter att den har köats om tre gånger, eller som då hade väntat i ett dygn, misslyckas med orsaken, så att den inte längre håller upp sin runbooks schema. En körning vars jobb fortfarande finns i kön lämnas i fred, hur länge den än väntar.
 
 ## Härdningsanteckningar
 

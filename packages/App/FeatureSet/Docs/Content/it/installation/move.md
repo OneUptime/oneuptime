@@ -23,7 +23,7 @@ Ogni trasferimento segue gli stessi passaggi, in quest'ordine:
 6. **Avvia, e controlla.** OneUptime si avvia solo quando `ENCRYPTION_SECRET` è la chiave con cui sono stati cifrati i suoi dati. Accedi, trova i tuoi monitor e apri **Integrità di OneUptime** nell'Admin Dashboard: non elenca nulla da correggere.
 7. **Cambia il DNS, e punta le tue sonde alla nuova installazione.** Tieni ferma quella vecchia: due installazioni degli stessi dati avvisano entrambe il tuo team.
 
-Valkey contiene solo cache e code: nulla di ciò che contiene viene trasferito. Conserva la vecchia installazione, i suoi volumi e i suoi backup finché la nuova non ha funzionato come ti aspetti per qualche giorno.
+Valkey contiene cache, contatori, lock e le approvazioni dei flussi di lavoro a cui nessuno ha ancora risposto: nulla di ciò che contiene viene trasferito. Conserva la vecchia installazione, i suoi volumi e i suoi backup finché la nuova non ha funzionato come ti aspetti per qualche giorno.
 
 Nell'Enterprise Edition, i backup creati dall'Admin Dashboard si ripristinano sulla nuova installazione, su Docker Compose o su Kubernetes, quindi trasferiscono un'installazione anche da Docker Compose al chart Helm: vedi [Passare a un nuovo server](/docs/installation/backups#passare-a-un-nuovo-server). Il suo primo passaggio è il primo passaggio di questa pagina: le chiavi.
 

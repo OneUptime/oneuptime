@@ -87,11 +87,11 @@ Wie Rollen und granulare Berechtigungen zusammenwirken, lesen Sie unter [Benutze
 
 ## Warteschlange & Worker
 
-Runbook-Ausführungen laufen in der BullMQ-Warteschlange `Runbook`. Jeder Worker-Prozess führt standardmäßig bis zu 25 Ausführungen gleichzeitig aus; setzen Sie `RUNBOOK_CONCURRENCY`, um diesen Wert zu erhöhen oder zu senken.
+Runbook-Ausführungen laufen über die Warteschlange `Runbook` in PostgreSQL. Jeder Worker-Prozess führt standardmäßig bis zu 25 Ausführungen gleichzeitig aus; setzen Sie `RUNBOOK_CONCURRENCY`, um diesen Wert zu erhöhen oder zu senken.
 
 Wenn ein manueller Schritt über die API abgehakt wird, wird die Ausführung erneut eingereiht, um mit dem nächsten Schritt fortzufahren. Sie wartet als `Scheduled`, bis ein Worker sie wieder übernimmt, und eine eingereihte Ausführung schlägt nie wegen Wartens fehl.
 
-Der Job einer eingereihten Ausführung kann verloren gehen, bevor ein Worker ihn übernimmt: Valkey wurde neu gestartet, ohne seine Daten zu behalten, oder der Job schlug fehl, bevor die Ausführung als „Wird ausgeführt“ markiert wurde. Alle fünf Minuten sucht OneUptime nach dem Job jeder Ausführung, die fünf Minuten oder länger gewartet hat. Ist der Job verschwunden, wird die Ausführung erneut eingereiht, sodass sie innerhalb von zehn Minuten startet, und ihre Seite sagt, wann. Eine Ausführung, deren Job erneut verloren geht, nachdem sie dreimal erneut eingereiht wurde, oder die bis dahin einen Tag gewartet hat, schlägt mit dem Grund fehl, sodass sie den Zeitplan ihres Runbooks nicht mehr aufhält. Eine Ausführung, deren Job noch in der Warteschlange ist, bleibt unangetastet, wie lange sie auch wartet.
+Der Job einer eingereihten Ausführung kann verloren gehen, bevor ein Worker ihn übernimmt, etwa wenn der Job fehlschlug, bevor die Ausführung als „Wird ausgeführt“ markiert wurde. Alle fünf Minuten sucht OneUptime nach dem Job jeder Ausführung, die fünf Minuten oder länger gewartet hat. Ist der Job verschwunden, wird die Ausführung erneut eingereiht, sodass sie innerhalb von zehn Minuten startet, und ihre Seite sagt, wann. Eine Ausführung, deren Job erneut verloren geht, nachdem sie dreimal erneut eingereiht wurde, oder die bis dahin einen Tag gewartet hat, schlägt mit dem Grund fehl, sodass sie den Zeitplan ihres Runbooks nicht mehr aufhält. Eine Ausführung, deren Job noch in der Warteschlange ist, bleibt unangetastet, wie lange sie auch wartet.
 
 ## Härtungshinweise
 

@@ -194,7 +194,7 @@ export const INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX: Readonly<{
     "WORKER_QUEUES leaves these queues to critical workers of their own, and none of them takes jobs. Start them, such as the critical-worker containers (COMPOSE_PROFILES=critical-worker) or the critical worker pods (criticalWorker.enabled in the Helm values), and read their log for why they stopped.",
   ),
   worksHere: translationKey(
-    'This server works these queues itself, yet none of its workers is connected to Valkey. Restart OneUptime, and read its log for "Queue worker error".',
+    "This server works these queues itself, yet none of its workers takes jobs. Restart OneUptime, and read its log for why.",
   ),
   unknown: translationKey(
     "Start a server that works the queues: one without DISABLE_QUEUE_WORKERS=true, such as the worker containers (COMPOSE_PROFILES=worker) or the worker pods (worker.enabled in the Helm values), and read its log for why it stopped.",

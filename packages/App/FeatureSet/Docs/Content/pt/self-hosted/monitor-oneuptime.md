@@ -365,7 +365,7 @@ As tarefas que o OneUptime enfileira no PostgreSQL e roda em segundo plano: inge
 | `worker.job.retry.count` | Contador | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Tarefas iniciadas de novo depois de uma tentativa que falhou |
 | `worker.job.stalled.count` | Contador | `1` | `messaging.system`, `messaging.destination.name` | Tarefas cujo worker parou de renovar o bloqueio delas antes que terminassem |
 | `worker.error.count` | Contador | `1` | `messaging.system`, `messaging.destination.name` | Erros do próprio worker de uma fila, como uma conexão perdida com o PostgreSQL |
-| `queue.enqueue.count` | Contador | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Tarefas adicionadas a uma fila, por `outcome`: `enqueued`, `deduplicated`, ou `error` para uma que não pôde ser adicionada, como uma recusada enquanto o Valkey de filas está fora do ar |
+| `queue.enqueue.count` | Contador | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Tarefas adicionadas a uma fila, por `outcome`: `enqueued`, `deduplicated`, ou `error` para uma que não pôde ser adicionada, como uma que o PostgreSQL não aceitou |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Tarefas em cada fila agora, por `state`: `waiting`, `active`, `delayed`, `failed` e o resto |
 
 ### Tarefas agendadas
@@ -401,7 +401,7 @@ O próprio PostgreSQL, ClickHouse e Valkey do OneUptime. `db.system.name` indica
 
 | Métrica | Tipo | Unidade | Atributos | O que mede |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Contador | `1` | `redis.client` | Reconexões ao Valkey, por `redis.client`: `primary`, `bullmq` para as filas, `bullmq-fail-fast` para as tarefas adicionadas fora de uma tarefa de fila, que são recusadas enquanto o Valkey de filas está fora do ar, ou `job-data` para os dados que as tarefas enfileiradas leem de um Valkey de filas separado |
+| `oneuptime.redis.reconnect.count` | Contador | `1` | `redis.client` | Reconexões ao Valkey. `redis.client` é sempre `primary` |
 | `oneuptime.redis.connected` | Gauge | `1` | `redis.client` | `1` enquanto o cliente está conectado ao Valkey, `0` enquanto não está |
 | `oneuptime.cache.request.count` | Contador | `1` | `cache.tier`, `outcome` | Consultas ao cache, por `cache.tier` e `outcome`: `hit`, `miss` ou `error` |
 | `oneuptime.cache.eviction.count` | Contador | `1` | `cache.tier`, `reason` | Entradas que um cache em memória descartou ou recusou, por `reason` |

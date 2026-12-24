@@ -3142,6 +3142,7 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       expect(finding.level).toBe(InstallationHealthLevel.Fix);
       expect(finding.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.redis);
       expect(finding.sentence).toContain("Queue Valkey does not answer");
+      expect(finding.sentence).toContain("background jobs in PostgreSQL");
       expect(finding.fixSentence).toContain("VALKEY_QUEUE_HOST");
     });
 

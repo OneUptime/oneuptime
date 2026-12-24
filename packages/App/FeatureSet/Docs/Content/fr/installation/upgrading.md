@@ -199,7 +199,7 @@ Ce qu'un tel changement de version implique pour une mise à niveau, et pour un 
 
 - PostgreSQL ne démarre pas sur des données qu'une autre version majeure a produites, plus ancienne ou plus récente. Changer sa version majeure demande un dump et une restauration, qu'aucune version ne fait pour vous : revenir en arrière par-delà un tel changement demande donc la sauvegarde d'avant celui-ci. Docker Compose fait tourner la 15 depuis la 7.0.738.
 - ClickHouse lit ce qu'un ClickHouse plus ancien a écrit, mais un plus ancien peut ne pas lire ce qu'un plus récent a écrit. Revenir en arrière par-delà un passage à une version plus récente, comme de la 11.6.1 à une version antérieure, peut demander la sauvegarde ClickHouse d'avant la mise à niveau. Revenir de `26.7.38.18` à `26.7` reste dans une même version.
-- Valkey contient des files d'attente et des valeurs en cache, pas des enregistrements, et démarre vide quand son moteur change, comme le décrit [Mise à niveau de OneUptime 12 → 13](#mise-à-niveau-de-oneuptime-12-13). Revenir à un moteur plus ancien coûte les tâches qu'il contenait, rien de plus.
+- Valkey contient des valeurs en cache et, dans les versions antérieures à 18.8.0, les files de tâches, pas des enregistrements, et démarre vide quand son moteur change, comme le décrit [Mise à niveau de OneUptime 12 → 13](#mise-à-niveau-de-oneuptime-12-13). Revenir à un moteur plus ancien coûte les tâches qu'il contenait, rien de plus.
 
 `npm run rollback` et `helm rollback` ramènent les images des magasins de données avec le reste : revenir en arrière par-delà une ligne du tableau démarre donc l'image plus ancienne sur les données que la plus récente a laissées.
 

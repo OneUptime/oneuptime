@@ -23,7 +23,7 @@ Elke verhuizing zet dezelfde stappen, in deze volgorde:
 6. **Starten en controleren.** OneUptime start alleen wanneer `ENCRYPTION_SECRET` de sleutel is waarmee de gegevens zijn versleuteld. Meld u aan, zoek uw monitors op en open **OneUptime-gezondheid** in het Admin Dashboard: die noemt niets om op te lossen.
 7. **DNS omzetten en uw sondes naar de nieuwe installatie laten wijzen.** Houd de oude gestopt: twee installaties met dezelfde gegevens roepen allebei uw team op.
 
-Valkey bevat alleen caches en wachtrijen: daaruit verhuist niets. Bewaar de oude installatie, haar volumes en haar back-ups totdat de nieuwe een paar dagen naar verwachting heeft gedraaid.
+Valkey bevat caches, tellers, locks en de workflowgoedkeuringen waarop nog niemand heeft geantwoord: daaruit verhuist niets. Bewaar de oude installatie, haar volumes en haar back-ups totdat de nieuwe een paar dagen naar verwachting heeft gedraaid.
 
 Bij de Enterprise Edition zijn de back-ups die het Admin Dashboard maakt op de nieuwe installatie terug te zetten, op Docker Compose of op Kubernetes, dus verhuizen ze ook een installatie van Docker Compose naar de Helm-chart: zie [Naar een nieuwe server verhuizen](/docs/installation/backups#naar-een-nieuwe-server-verhuizen). De eerste stap daarvan is de eerste stap van deze pagina: de sleutels.
 
