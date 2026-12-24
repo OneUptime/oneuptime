@@ -10,19 +10,14 @@ use crate::auth::{
     ingestion_disabled_ok_response, refused_key, shed_refusal_with_message, stamp_key_use,
     IngestSignal, TelemetryIngestSurface, TelemetryKeyPolicy, TelemetryState,
 };
-use crate::compatible_decoders::{
-    decode_prometheus_remote_write, is_prometheus_v2_content_type, normalize_hex_id,
-    translate_sentry_check_in, translate_sentry_event_value, translate_sentry_feedback,
-    translate_sentry_log_item, translate_sentry_profile_item, translate_sentry_span_item,
-    DecodedSentryPayload,
-};
+use crate::compatible_decoders::{decode_prometheus_remote_write, is_prometheus_v2_content_type};
 use crate::otlp_bridge::{
     budget_gate, count_batch, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_metrics,
     ingest_otlp_profiles, ingest_otlp_traces, kv_str, materialize_otlp_logs_to_json,
     materialize_otlp_metrics_to_json, service_name_header, OverBudget,
     DEFAULT_TELEMETRY_RETENTION_DAYS, UNKNOWN_SERVICE_NAME,
 };
-use crate::otlp_fields::severity_from_word;
+use crate::otlp_fields::{normalize_hex_id, severity_from_word};
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
     capture_request_id, header_str, hold_share, log_requests_too_large, read_body_http, read_json,
@@ -64,7 +59,6 @@ use ou_telemetry::special_logs::apply_special_log_parsers;
 use ou_telemetry::unpacked::{attributes_bytes, texts_bytes, Unpacked, UnpackedTooLarge};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use splunk_and_sentry::*;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -1197,12 +1191,12 @@ fn read_label_hex_escape(chars: &[char], pos: usize, digits: usize) -> Option<(c
 }
 
 mod datadog;
+mod sentry;
 mod splunk;
 
 use datadog::*;
+use sentry::*;
 use splunk::*;
-
-mod splunk_and_sentry;
 
 #[cfg(test)]
 mod tests {
