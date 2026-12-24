@@ -123,6 +123,7 @@ pub async fn acquire_advisory_lock(
             None => {
                 let holder = describe_holder(conn, lock_id).await;
                 tracing::info!(
+                    operator_notice = true,
                     lock_id,
                     holder = holder.as_deref().unwrap_or("unknown"),
                     wait_timeout_s = policy.wait_timeout.as_secs(),
@@ -132,6 +133,7 @@ pub async fn acquire_advisory_lock(
             }
             Some(at) if at.elapsed() >= policy.log_interval => {
                 tracing::info!(
+                    operator_notice = true,
                     lock_id,
                     waited_s = waited.as_secs(),
                     wait_timeout_s = policy.wait_timeout.as_secs(),

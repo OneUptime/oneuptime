@@ -417,7 +417,10 @@ async fn run_pending(
             if executed.contains(*name) {
                 return Ok(None);
             }
-            tracing::info!("Applying data migration {name} {place}.");
+            tracing::info!(
+                operator_notice = true,
+                "Applying data migration {name} {place}."
+            );
             recorder
                 .migration_started(name, index + 1, pending.len())
                 .await;
@@ -430,6 +433,7 @@ async fn run_pending(
             Ok(None) => tracing::debug!("Skipping Database Migration:{name}"),
             Ok(Some(took)) => {
                 tracing::info!(
+                    operator_notice = true,
                     "Applied data migration {name} {place} in {}.",
                     format_migration_duration(took)
                 );
