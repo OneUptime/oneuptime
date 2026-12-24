@@ -145,3 +145,22 @@ async fn a_node_server_that_comes_back_does_not_take_its_old_schedules_for_the_c
     client.quit().await?;
     Ok(())
 }
+
+/// What only a Node server's own queue knows of is looked for when that server is gone, however
+/// long it runs (#18853).
+#[tokio::test]
+async fn whoever_waits_for_a_node_server_hears_when_it_is_gone() -> TestResult {
+    let valkey = ou_testkit::or_skip!(std::env::var("OU_TEST_VALKEY_URL").ok());
+    let valkey = format!("{valkey}/12");
+    let beside = NodeWorkers::on(ValkeyCacheBackend::connect(&valkey).await?)
+        .waited_for(Duration::from_millis(50), Duration::ZERO);
+    assert!(!beside.gone().await);
+
+    let node = node_worker(&valkey).await?;
+    let waits = tokio::spawn(async move { beside.gone().await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!waits.is_finished());
+    node.quit().await?;
+    assert!(tokio::time::timeout(WITHIN, waits).await??);
+    Ok(())
+}
