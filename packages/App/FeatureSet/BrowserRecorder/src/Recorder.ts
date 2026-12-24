@@ -92,7 +92,11 @@ import CustomSignalDetector, { CustomSignalHit } from "./CustomSignalDetector";
 import Masking, { MaskInputOptionsShape } from "./Masking";
 import NetworkRecorder, { RecordedRequest } from "./NetworkRecorder";
 import OfflineStore from "./OfflineStore";
-import { applyPageMasking, readPageMaskingOptions } from "./PageMasking";
+import {
+  applyPageMasking,
+  applyUsableSelectors,
+  readPageMaskingOptions,
+} from "./PageMasking";
 import PerformanceRecorder, { PerformanceIssue } from "./PerformanceRecorder";
 import RollingBuffer, { BufferedEvent } from "./RollingBuffer";
 import RouteRecorder, { RecordedRoute } from "./RouteRecorder";
@@ -718,11 +722,10 @@ export default class Recorder {
      * The page may ask for more masking than the policy gives - MaskAllText,
      * more blocked elements - never for less (PageMasking.ts). Applied to
      * the config itself, so everything downstream reads the masking that is
-     * actually in force.
+     * actually in force. So is what a selector this browser cannot read hides.
      */
-    this.config = applyPageMasking(
-      options.config,
-      readPageMaskingOptions(this.windowRef),
+    this.config = applyUsableSelectors(
+      applyPageMasking(options.config, readPageMaskingOptions(this.windowRef)),
     );
     this.sessionChangeListener = options.onSessionChange || null;
 
