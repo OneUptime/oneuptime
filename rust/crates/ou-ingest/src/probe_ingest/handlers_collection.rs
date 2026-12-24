@@ -576,7 +576,11 @@ pub(super) async fn probe_syslog(
                     project_id = %log.project_id,
                     "A probe's syslog batch was refused: {unreadable}"
                 );
-                telemetry_ingest::count_rejected("logs", "probe-syslog", "scrub_rules_unreadable");
+                let reason = match unreadable {
+                    IngestProcessError::ScrubUnavailable(_) => "scrub_rules_unreadable",
+                    _ => "settings_unreadable",
+                };
+                telemetry_ingest::count_rejected("logs", "probe-syslog", reason);
                 return Err(syslog_storage_unavailable());
             }
         }

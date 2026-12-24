@@ -506,13 +506,13 @@ fn refused_records_response(
             "Telemetry scrub rules temporarily unavailable. Please retry.",
             Some(SERVICE_UNAVAILABLE_RETRY_AFTER_SECS),
         ),
-        IngestProcessError::Wal(_) | IngestProcessError::ServiceUnresolved(_) => {
-            grpc_error_response(
-                GRPC_STATUS_UNAVAILABLE,
-                SERVICE_UNRESOLVED_MESSAGE,
-                Some(SERVICE_UNAVAILABLE_RETRY_AFTER_SECS),
-            )
-        }
+        IngestProcessError::Wal(_)
+        | IngestProcessError::ServiceUnresolved(_)
+        | IngestProcessError::SettingsUnavailable(_) => grpc_error_response(
+            GRPC_STATUS_UNAVAILABLE,
+            SERVICE_UNRESOLVED_MESSAGE,
+            Some(SERVICE_UNAVAILABLE_RETRY_AFTER_SECS),
+        ),
     }
 }
 
