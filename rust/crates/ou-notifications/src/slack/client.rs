@@ -1296,6 +1296,22 @@ impl SlackClient {
         .await
     }
 
+    /// Shows a window that is open with another `view` (`views.update`), as a form in the place
+    /// of a question.
+    pub async fn views_update(
+        &self,
+        auth_token: &str,
+        view_id: &str,
+        view: &Value,
+    ) -> Result<Value, SlackError> {
+        self.post_json_api(
+            "views.update",
+            auth_token,
+            &json!({ "view_id": view_id, "view": view }),
+        )
+        .await
+    }
+
     /// Publishes a Slack App Home tab via `views.publish`. With the `hash` of the view it takes
     /// the place of, Slack refuses it (`hash_conflict`) once another was published since.
     pub async fn views_publish(
