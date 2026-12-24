@@ -41,6 +41,7 @@ use crate::push_support::{
     build_expo_push_client, push_failure_reason, push_provider, send_push_to_device,
     DevicePushMessage, DEFAULT_VAPID_SUBJECT,
 };
+use crate::push_switch::is_push_turned_off;
 use crate::sending_health::{
     ServerSendingChannel, ServerSendingFailureScope, ServerSendingOutcome,
 };
@@ -73,6 +74,9 @@ const SERVER_TEST_CALL_TEXT: &str =
 const SERVER_TEST_PUSH_TITLE: &str = "Test push from OneUptime";
 const SERVER_TEST_PUSH_TEXT: &str =
     "This is a test push from your OneUptime server. Push notifications from this server reach this device.";
+/// The Admin Dashboard says this one in every language (`SERVER_TEST_PUSH_REASONS`).
+const SERVER_TEST_PUSH_TURNED_OFF: &str =
+    "Push notifications are turned off under Settings > Push Notifications.";
 
 /// Computes a project's Amazon SES IAM role external ID (`getAwsSesExternalIdForProject`):
 /// `"oneuptime-"` followed by the first 32 hex chars of SHA-256(`"amazon-ses-aws-external-id:<projectId>"`).
@@ -704,6 +708,16 @@ pub(crate) async fn handle_server_test_push(
         Ok(a) => a,
         Err(refusal) => return refusal,
     };
+    if let Some(pool) = state.data_store.as_ref().and_then(|store| store.pg_pool()) {
+        match is_push_turned_off(pool).await {
+            Ok(false) => {}
+            Ok(true) => {
+                let why = Some(SERVER_TEST_PUSH_TURNED_OFF);
+                return server_test_answer("Push", "not-set-up", "", None, why);
+            }
+            Err(error) => return answers::db_error_answer(&error, &request_id),
+        }
+    }
     let devices = match (&admin.user_id, &state.data_store) {
         (Some(uid), Some(store)) => store.list_user_push_devices(uid).await.unwrap_or_default(),
         _ => Vec::new(),

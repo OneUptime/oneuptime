@@ -1141,6 +1141,53 @@ async fn the_send_test_texts_emails_and_says_what_each_way_did() -> TestResult {
     Ok(())
 }
 
+/// No alert to the server's admins is pushed while push is turned off for the whole server
+/// (#17958): nobody asks the push relay.
+#[tokio::test]
+async fn admins_are_not_told_by_push_while_push_is_turned_off() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (relay, base) = stand_in().await?;
+    relay.answer_with(|_| {
+        (
+            StatusCode::OK,
+            json!({ "data": [{ "status": "ok", "id": "ticket-1" }] }),
+        )
+    });
+    let url = format!("{base}/push/send");
+    let deps = server(&pool, &Arc::new(Mailbox::default())).with_env(EnvSource::from_pairs([
+        ("HOST", "status.example.com"),
+        ("PUSH_NOTIFICATION_RELAY_URL", url.as_str()),
+    ]));
+    server_email(&pool).await?;
+    let ada = create_master_admin(&pool, "ada@example.com").await?;
+    sqlx::query(
+        r#"WITH project AS (
+             INSERT INTO "Project" (version, name, slug) VALUES (1, 'Phones', 'phones')
+             RETURNING _id
+           )
+           INSERT INTO "UserPush" ("projectId", "userId", "deviceToken", "deviceType",
+               "deviceName", "isVerified", "version")
+           SELECT _id, $1, 'ExponentPushToken[ada]', 'ios', 'Phone', TRUE, 1 FROM project"#,
+    )
+    .bind(ada)
+    .execute(&pool)
+    .await?;
+    let senders = ServerSenders::new(&deps);
+    let mut told = Vec::new();
+    for is_off in [true, false] {
+        sqlx::query(r#"UPDATE "GlobalConfig" SET "disablePushNotifications" = $1"#)
+            .bind(is_off)
+            .execute(&pool)
+            .await?;
+        let took = senders
+            .push("ClickHouse is down", "It does not answer.", "/admin/health")
+            .await;
+        told.push((took, relay.take().len()));
+    }
+    assert_eq!(told, [(false, 0), (true, 1)]);
+    Ok(())
+}
+
 // ============================================================================
 // The Outage Notifications card
 // ============================================================================
