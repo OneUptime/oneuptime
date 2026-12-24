@@ -165,6 +165,10 @@ pub struct SandboxResult {
     /// nothing of the script.
     #[serde(default)]
     pub has_engine_stopped: bool,
+    /// Whether the script did not get to its end: it passed a limit, got no
+    /// memory, or the engine failed. What it would have come to, nobody knows.
+    #[serde(default)]
+    pub was_cut_short: bool,
     /// Total fuel steps consumed during execution.
     pub fuel_consumed: u64,
     /// Peak tracked memory footprint in bytes.
@@ -247,6 +251,7 @@ impl ScriptEngineDriver for BoundedJsDriver {
                 captured_metrics,
                 script_error: None,
                 has_engine_stopped: false,
+                was_cut_short: false,
                 fuel_consumed,
                 peak_memory_bytes,
                 elapsed_ms,
@@ -259,6 +264,7 @@ impl ScriptEngineDriver for BoundedJsDriver {
                 captured_metrics,
                 script_error: Some(sanitize_error_message(&script_error_message(&err))),
                 has_engine_stopped: err == SandboxError::EngineStopped,
+                was_cut_short: err.has_cut_the_script_short(),
                 fuel_consumed,
                 peak_memory_bytes,
                 elapsed_ms,
@@ -310,6 +316,7 @@ impl SandboxRunner {
                 captured_metrics: Vec::new(),
                 script_error: Some(sanitize_error_message(&script_error_message(&err))),
                 has_engine_stopped: err == SandboxError::EngineStopped,
+                was_cut_short: err.has_cut_the_script_short(),
                 fuel_consumed: 0,
                 peak_memory_bytes: 0,
                 elapsed_ms: 0,

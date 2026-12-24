@@ -148,7 +148,9 @@ Drei Dinge, auf die Sie achten sollten:
 
 ## Grenzen
 
-Ein Ausdruck hat 5 Sekunden Zeit zum Ausführen. Einer, der länger braucht oder einen Fehler wirft, trifft nicht zu, und der Fehler wird in das Serverprotokoll von OneUptime geschrieben.
+Ein Ausdruck, der einen Fehler wirft, trifft nicht zu, und der Fehler wird in das Serverprotokoll von OneUptime geschrieben.
+
+Ein Ausdruck hat 5 Sekunden Zeit zum Ausführen und 128 MB Speicher, und mit eingesetzten Werten darf er 16 MB Text lang sein. Einer, der mehr braucht, liefert keine Antwort, daher wird sein Kriterium bei dieser Prüfung nicht bewertet, außer seine anderen Filter entscheiden es: Es öffnet nichts, was es geöffnet hat, bleibt offen, und ein Status, den es gesetzt hat, bleibt bestehen. Die **Überwachungsprotokolle** sagen, warum. Dauert das eine Stunde, werden die Eigentümer des Monitors einmal benachrichtigt.
 
 ## Fehlerbehebung
 

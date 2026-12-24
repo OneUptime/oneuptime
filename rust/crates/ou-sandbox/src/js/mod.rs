@@ -174,9 +174,8 @@ async fn run_script(
     outcome
 }
 
-/// The script's thread or its runtime could not be started.
 fn interpreter_unavailable(err: std::io::Error) -> SandboxError {
-    SandboxError::RuntimeError(format!("The script could not be started: {err}"))
+    SandboxError::NotStarted(err.to_string())
 }
 
 /// The script's thread ended without an answer (it can only have panicked).
@@ -207,10 +206,12 @@ mod tests {
         // No system gives a thread a stack of a pebibyte.
         let refused =
             execute_js_on_stack("return 1;", &js_json::JsValue::Null, host(1_000), 1 << 50).await;
-        assert!(matches!(
-            refused,
-            Err(SandboxError::RuntimeError(ref message)) if message.starts_with("The script could not be started: ")
-        ));
+        let refused = refused.err().filter(SandboxError::has_cut_the_script_short);
+        let says = refused.map(|error| error.to_string()).unwrap_or_default();
+        assert!(
+            says.starts_with("The script could not be started: "),
+            "{says}"
+        );
         let started =
             execute_js_on_stack("return 1;", &js_json::JsValue::Null, host(1_000), 1 << 20).await;
         assert_eq!(started, Ok(Some(js_json::JsValue::Number(1.0))));
