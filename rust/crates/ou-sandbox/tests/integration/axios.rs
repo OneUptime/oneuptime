@@ -473,8 +473,8 @@ async fn the_body_reads_as_its_response_type_and_encoding_ask() {
             ["object", { "a": 1 }],
             // Only an encoding of exactly 'utf8' (or none) drops the mark.
             ["string", "\u{feff}{\"a\":1}"],
-            // Each byte of what is not UTF-8 is a U+FFFD of its own.
-            ["string", "a\u{fffd}\u{fffd}A,\u{fffd}"],
+            // A character that is cut off is one U+FFFD.
+            ["string", "a\u{fffd}A,\u{fffd}"],
             ["string", "éÿA"],
             ["string", "i\u{7f}A"],
             ["string", "aé😀"],

@@ -231,6 +231,8 @@ Aggiungete un filtro per ogni campo da controllare; ognuno può avere la propria
 | `oneuptime.getTotpCode` | Genera il codice attuale di un segreto di tipo codice monouso: `await oneuptime.getTotpCode("NAME")`. Consultate [Usare i segreti del monitor](#usare-i-segreti-del-monitor). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Attendere all'interno dello script. Un'attesa non supera mai il tempo limite dello script. |
 
+Il linguaggio in sé è completo: tutto ciò che ha il JavaScript attuale, e `Intl` con tutte le lingue e tutti i fusi orari. Mancano di proposito `Temporal`, `WebAssembly`, `Atomics` e i moduli (`import`). `Intl.Segmenter` divide in parole i testi in cinese, giapponese, thailandese, lao, khmer e birmano con un proprio dizionario, quindi una parola rara può essere divisa in un punto diverso rispetto a un browser.
+
 ## Aspetti da considerare
 
 - **Tempo limite.** Uno script che dura più di 60 secondi viene fermato e il controllo fallisce con "Script execution timed out". Su una sonda self-hosted, `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` modifica il limite.

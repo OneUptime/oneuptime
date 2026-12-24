@@ -68,10 +68,8 @@ fn the_memory_tracker_refuses_what_does_not_fit() {
 }
 
 #[tokio::test]
-async fn a_hash_takes_every_chunk_and_holds_none() {
-    // VMRunner's host hashes every chunk `update` was given, in turn
-    // (#13960). Each goes into the hasher as it comes, so hashing in a loop
-    // holds none of them, here eight times the memory the run may use.
+async fn a_hash_takes_every_chunk_in_turn() {
+    // The chunks are the script's until `digest` hashes them, in turn (#13960).
     let result = SandboxRunner::new()
         .run_code(
             "const hash = crypto.createHash('sha256');
@@ -82,8 +80,7 @@ async fn a_hash_takes_every_chunk_and_holds_none() {
              }
              return hash.digest('hex');",
             SandboxOptions {
-                // The chunk, and the copies of it each call is given.
-                memory_limit_bytes: 2 * 1024 * 1024,
+                memory_limit_bytes: 32 * 1024 * 1024,
                 ..SandboxOptions::default()
             },
         )

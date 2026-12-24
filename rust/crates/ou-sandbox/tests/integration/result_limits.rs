@@ -212,9 +212,10 @@ async fn an_array_held_in_many_places_is_walked_once_and_its_copy_held_to_memory
     assert!(took < Duration::from_secs(60), "{took:?}");
 
     // Without one, its copy as the body stops at the memory limit, unsent.
-    let (body, took) = run_with(
+    let (body, took) = run_within(
         &format!("{SHARED} await axios.post('http://example.com/', a); return 'sent';"),
         Some(Arc::clone(&bridge)),
+        16 * 1024 * 1024,
     )
     .await;
     assert!(ran_out_of_memory(&body), "{:?}", body.script_error);

@@ -43,6 +43,7 @@ async fn keeps_to_its_memory(
         async move { SandboxRunner::new().run_code(&code, options).await }
     };
     assert_eq!(run(little).await.script_error, None);
+    ou_testkit::forget_most_memory()?;
     let before = ou_testkit::most_memory_kb()?;
     let error = run(much).await.script_error.unwrap_or_default();
     let took = ou_testkit::most_memory_kb()? - before;
@@ -111,23 +112,15 @@ async fn a_list_inside_itself() -> TestResult {
     Ok(())
 }
 
-/// Calls inside each other count for the stack they need.
+/// Calls inside each other are on a stack of their own, which has an end.
 #[tokio::test]
-async fn calls_inside_each_other() {
-    let count = |times: u32| {
-        let code = format!("const f = (n) => n ? 1 + f(n - 1) : 0; return f({times});");
-        let options = SandboxOptions {
-            memory_limit_bytes: 4 * 1024 * 1024,
-            ..SandboxOptions::default()
-        };
-        async move { SandboxRunner::new().run_code(&code, options).await }
+async fn calls_inside_each_other() -> TestResult {
+    let calls = |times: &str| {
+        format!("const f = (n) => n ? 1 + f(n - 1) : 0; try {{ f({times}); }} catch {{}}")
     };
-    assert_eq!(count(50).await.return_value, serde_json::json!(50));
-    let error = count(400).await.script_error.unwrap_or_default();
-    assert!(
-        error.starts_with("Script memory limit exceeded ("),
-        "{error}"
-    );
+    let error = keeps_to_its_memory(&calls("50"), &calls("Infinity")).await?;
+    assert_eq!(error, "");
+    Ok(())
 }
 
 /// What a script returns is copied for whoever ran it.

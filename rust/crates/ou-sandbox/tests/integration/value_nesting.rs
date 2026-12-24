@@ -1,9 +1,10 @@
-//! A variable cannot hold a value nested deeper than `MAX_VALUE_DEPTH`: every
-//! walk over values (copying, printing, dropping) recurses on the native stack.
+//! Values nest as deep as a script's memory holds them. What goes through all their levels at
+//! once may go too deep: then the script fails, and never the server.
 
-use ou_sandbox::js::value::MAX_VALUE_DEPTH;
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
 use serde_json::json;
+
+const TOO_DEEP: &str = "Maximum call stack size exceeded";
 
 async fn run_unbounded(code: &str) -> SandboxResult {
     SandboxRunner::new()
@@ -20,52 +21,165 @@ async fn run_unbounded(code: &str) -> SandboxResult {
 }
 
 #[tokio::test]
-async fn nesting_values_without_end_fails_the_script_instead_of_the_process() {
-    // Each `a = [a]` nests one level deeper. Given the time, this used to
-    // overflow the interpreter's stack, aborting the whole process.
+async fn values_nest_as_deep_as_the_memory_holds() {
     let result = run_unbounded(
-        "let a = []; for (let i = 0; i < 1000000; i++) { a = [a]; } return 'unreachable';",
-    )
-    .await;
-    assert_eq!(
-        result.script_error.as_deref(),
-        Some("Value nesting exceeds the maximum depth (1000)")
-    );
-    assert_eq!(MAX_VALUE_DEPTH, 1_000);
-}
-
-#[tokio::test]
-async fn values_nested_up_to_the_limit_work_and_the_error_can_be_caught() {
-    let result = run_unbounded(
-        "let a = 0; for (let i = 0; i < 1000; i++) { a = [a]; }
-         let depth = 0; let probe = a; while (Array.isArray(probe)) { probe = probe[0]; depth++; }
-         let caught = '';
-         try { const deeper = [a]; } catch (e) { caught = e.message; }
-         let o = {}; let objects = 0;
-         try { for (let i = 0; i < 2000; i++) { o = { o }; objects++; } } catch (e) { caught += ' / ' + objects; }
-         return [depth, caught];",
+        "let a = []; for (let i = 0; i < 100000; i++) a = [a];
+         let depth = 0; for (let b = a; b.length; b = b[0]) depth++;
+         const made = { deep: JSON.parse('['.repeat(5000) + ']'.repeat(5000)) };
+         return [depth, JSON.stringify(made).length];",
     )
     .await;
     assert_eq!(result.script_error, None);
-    assert_eq!(
-        result.return_value,
-        json!([1000, "Value nesting exceeds the maximum depth (1000) / 999"])
-    );
+    assert_eq!(result.return_value, json!([100_000, 10_009]));
+}
+
+/// A script can catch what goes too deep in its own functions and in most built-in ones.
+#[tokio::test]
+async fn going_too_deep_can_be_caught() {
+    for walk in [
+        "JSON.stringify(a)",
+        "String(a)",
+        "(function down() { return down() + 1; })()",
+    ] {
+        let result = run_unbounded(&format!(
+            "let a = []; for (let i = 0; i < 100000; i++) a = [a];
+             try {{ {walk}; }} catch (error) {{ return [error.name, error.message]; }}"
+        ))
+        .await;
+        assert_eq!(result.script_error, None, "{walk}");
+        assert_eq!(
+            result.return_value,
+            json!(["RangeError", TOO_DEEP]),
+            "{walk}"
+        );
+    }
 }
 
 #[tokio::test]
-async fn a_value_made_in_one_go_is_walked_to_see_how_deep_it_nests() {
-    // JSON.parse makes a value nested 1,000 deep at once. One level down, in
-    // a property, it is past the limit, as an `a = [a]` loop's value would
-    // be. V8 keeps it ("kept").
-    let result = run_unbounded(
-        "const text = '['.repeat(1000) + ']'.repeat(1000); const o = {};
-         try { o.deep = JSON.parse(text); } catch (e) { return e.message; } return 'kept';",
-    )
-    .await;
-    assert_eq!(result.script_error, None);
-    assert_eq!(
-        result.return_value,
-        json!("Value nesting exceeds the maximum depth (1000)")
+async fn whatever_goes_too_deep_ends_the_script_and_not_the_process() {
+    for code in [
+        "const a = []; a.push(a); return a.flat(Infinity);",
+        "return JSON.parse('['.repeat(3000000) + ']'.repeat(3000000)).length;",
+        "return new Function('return ' + '('.repeat(500000) + '1' + ')'.repeat(500000))();",
+        "const down = () => down() + 1; return down();",
+    ] {
+        let result = run_unbounded(code).await;
+        assert_eq!(result.script_error.as_deref(), Some(TOO_DEEP), "{code}");
+        assert!(!result.has_engine_stopped, "{code}");
+    }
+}
+
+/// What a script catches when it runs `code` after `given`, or what ended the run.
+async fn caught(given: &str, code: &str) -> String {
+    let code = format!(
+        "{given} try {{ {code}; return 'nothing'; }} catch (e) {{ return e.name + ': ' + e.message; }}"
     );
+    let ran = SandboxRunner::new()
+        .run_code(&code, SandboxOptions::default())
+        .await;
+    match ran.script_error {
+        Some(error) => format!("the run ended: {error}"),
+        None => ran.return_value.as_str().unwrap_or_default().to_string(),
+    }
+}
+
+/// What the engine reads by calling itself, 50,000 levels deep.
+#[tokio::test]
+async fn what_is_too_deep_to_read_is_an_error_the_script_can_catch() {
+    let given = "const nested = (around, value) => {
+             for (let n = 0; n < 50_000; n++) value = around(value);
+             return value;
+         };
+         const proxy = () => nested((of) => new Proxy(of, {}), function () {});
+         const source = (before, after, start = 'return ') =>
+             new Function(start + before.repeat(50_000) + '1' + after.repeat(50_000));";
+    let mut others = Vec::new();
+    for read in [
+        "nested((of) => [of], []).flat(Infinity)",
+        "String(nested((of) => [of], []))",
+        "JSON.stringify(nested((of) => [of], []))",
+        "JSON.parse('['.repeat(50_000) + ']'.repeat(50_000), (key, value) => value)",
+        "proxy().x",
+        "proxy().x = 1",
+        "'x' in proxy()",
+        "delete proxy().x",
+        "Object.keys(proxy())",
+        "Object.getPrototypeOf(proxy())",
+        "Object.setPrototypeOf(proxy(), null)",
+        "Object.getOwnPropertyDescriptor(proxy(), 'x')",
+        "Object.defineProperty(proxy(), 'x', { value: 1 })",
+        "proxy()()",
+        "new (proxy())()",
+        "source('[', ']')",
+        "source('(', ')')",
+        "source('f(', ')')",
+        "source('{ a: ', '}')",
+        "source('`${', '}`')",
+        "source('class { static a = ', '}')",
+        "source('x => ', '')",
+        "source('function () { return ', '}')",
+        "source('1 ? 1 : ', '')",
+        "source('a = ', '')",
+        "source('new ', '')",
+        "source('if (1) ', ';', '')",
+        "source('{', '}', '')",
+        "new Function('return ' + '2 ** '.repeat(70_000) + '1')",
+    ] {
+        let caught = caught(given, read).await;
+        if caught != format!("RangeError: {TOO_DEEP}") {
+            others.push((read, caught));
+        }
+    }
+    // The engine reads these as deep as they are.
+    for read in [
+        "nested((of) => ({ of }), {})",
+        "JSON.parse('['.repeat(50_000) + ']'.repeat(50_000))",
+        "source('typeof ', '')",
+        "source('!', '')",
+        "source('- ', '')",
+    ] {
+        let caught = caught(given, read).await;
+        if caught != "nothing" {
+            others.push((read, caught));
+        }
+    }
+    assert_eq!(others, []);
+}
+
+/// A function that calls itself through what calls it back.
+#[tokio::test]
+async fn going_too_deep_through_a_built_in_can_be_caught() {
+    let mut others = Vec::new();
+    for call in [
+        "[1].map(f)",
+        "[1].reduce(f, 0)",
+        "[2, 1].sort(f)",
+        "[[1]].flatMap(f)",
+        "Array.from([1], f)",
+        "new Map([[1, 1]]).forEach(f)",
+        "'a'.replace('a', f)",
+        "'a'.replace(/a/g, f)",
+        "JSON.parse('[1]', f)",
+        "JSON.stringify([1], f)",
+        "JSON.stringify({ toJSON: f })",
+        "f.call()",
+        "f.apply(null, [1])",
+        "Reflect.apply(f, null, [])",
+        "f.bind(null)()",
+        "`${{ toString: f }}`",
+        "+{ valueOf: f }",
+        "({ get x() { return f(); } }).x",
+        "new Proxy({}, { get: f }).x",
+        "[...{ [Symbol.iterator]: f }]",
+        "new (class { constructor() { f(); } })()",
+        "(function* () { f(); })().next()",
+        "({}) instanceof { [Symbol.hasInstance]: f }",
+        "new Function('f', 'f()')(f)",
+    ] {
+        let caught = caught(&format!("const f = () => {call};"), "f()").await;
+        if caught != format!("RangeError: {TOO_DEEP}") {
+            others.push((call, caught));
+        }
+    }
+    assert_eq!(others, []);
 }

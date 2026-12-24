@@ -231,6 +231,8 @@ Lägg till ett filter per fält som du vill kontrollera; varje filter kan ha sit
 | `oneuptime.getTotpCode` | Genererar den aktuella koden för en engångskodshemlighet: `await oneuptime.getTotpCode("NAME")`. Se [Använda övervakningshemligheter](#använda-övervakningshemligheter). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Vänta inne i skriptet. En fördröjning varar aldrig längre än skriptets tidsgräns. |
 
+Själva språket är komplett: allt som dagens JavaScript har, och `Intl` med alla språk och tidszoner. Med avsikt utelämnade är `Temporal`, `WebAssembly`, `Atomics` och moduler (`import`). `Intl.Segmenter` delar in kinesiska, japanska, thailändska, laotiska, khmeriska och burmesiska texter i ord med en egen ordbok, så ett ovanligt ord kan delas på ett annat ställe än i en webbläsare.
+
 ## Saker att tänka på
 
 - **Tidsgräns.** Ett skript som kör längre än 60 sekunder stoppas och kontrollen misslyckas med "Script execution timed out". På en självhostad sond ändrar `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` gränsen.

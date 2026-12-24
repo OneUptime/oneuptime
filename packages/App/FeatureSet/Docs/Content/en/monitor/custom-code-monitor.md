@@ -231,6 +231,8 @@ Add one filter per field you want to check; each can have its own condition and 
 | `oneuptime.getTotpCode` | Makes the current code of a one-time code secret: `await oneuptime.getTotpCode("NAME")`. See [Using Monitor Secrets](#using-monitor-secrets). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Wait inside the script. A delay never runs past the script's timeout. |
 
+The language itself is complete: everything that current JavaScript has, and `Intl` with all languages and time zones. Left out on purpose are `Temporal`, `WebAssembly`, `Atomics` and modules (`import`). `Intl.Segmenter` cuts Chinese, Japanese, Thai, Lao, Khmer and Burmese texts into words with a dictionary of its own, so a rare word can be cut in another place than in a browser.
+
 ## Things to consider
 
 - **Timeout.** A script that runs longer than 60 seconds is stopped and the check fails with "Script execution timed out". On a self-hosted probe, `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` changes the limit.

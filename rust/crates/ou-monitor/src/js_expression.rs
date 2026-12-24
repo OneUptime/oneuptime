@@ -2,7 +2,7 @@
 //! + `MonitorCriteriaEvaluator.ts` backed by `ou-sandbox`).
 //!
 //! Renders `{{path}}` placeholders from the check's storage map, evaluates
-//! `return Boolean(<expression>);` inside `ou_sandbox::BoundedJsDriver` under
+//! `return Boolean(<expression>);` inside `ou_sandbox::QuickJsDriver` under
 //! ADR-004 bounds, and formats met findings with redacted reference values
 //! (omitting values when `Monitor.keepResponseContent` is `false`).
 
@@ -229,7 +229,7 @@ fn as_json(values: &impl Serialize) -> Result<String, NotEvaluated> {
 pub struct NotEvaluated(String);
 
 /// Evaluates a `JavaScript Expression` filter of the project's monitor using `ou-sandbox`
-/// (`BoundedJsDriver`) and returns `Some(finding_sentence)` when truthy, or `None` when falsy and
+/// (`QuickJsDriver`) and returns `Some(finding_sentence)` when truthy, or `None` when falsy and
 /// when the expression throws.
 ///
 /// # Errors
