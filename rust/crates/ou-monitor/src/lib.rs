@@ -59,6 +59,7 @@ pub mod metric_zero_fill;
 pub mod monitor_keys;
 pub mod monitor_log;
 pub mod monitor_metrics;
+mod monitor_sweep;
 pub mod network_device_hydration;
 pub mod network_device_stale;
 pub mod network_device_walk;

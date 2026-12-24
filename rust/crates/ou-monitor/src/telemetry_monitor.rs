@@ -50,10 +50,15 @@ mod openstack_machines;
 mod queries;
 mod resource_heartbeat;
 mod security_events;
+mod silent_servers;
 mod span_groups;
 mod workflow_email;
 
 pub use extra_monitors::*;
+pub use silent_servers::{
+    register_server_monitor_executor, should_process_server_monitor,
+    CheckServerOnlineStatusExecutor,
+};
 use span_groups::KeptGroups;
 pub use workflow_email::build_workflow_trigger_email;
 

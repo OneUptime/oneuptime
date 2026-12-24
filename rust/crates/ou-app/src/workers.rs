@@ -297,10 +297,6 @@ async fn build_monitor_stack(inputs: MonitorStackInputs<'_>) -> MonitorStack {
         pool.clone(),
         evaluator.clone(),
     ));
-    let server_monitor_executor = Arc::new(CheckServerOnlineStatusExecutor::new(
-        pool.clone(),
-        evaluator.clone(),
-    ));
     let incoming_email_online_executor = Arc::new(IncomingEmailOnlineStatusExecutor::new(
         pool.clone(),
         evaluator.clone(),
@@ -316,6 +312,16 @@ async fn build_monitor_stack(inputs: MonitorStackInputs<'_>) -> MonitorStack {
     let ir_stores = composition.incoming_request_stores().await;
     let monitor_ingest_sink: Arc<dyn MonitorIngestQueueSink> =
         Arc::new(PgMonitorIngestQueueSink::new(pool.clone()));
+    let server_monitor_executor = Arc::new(
+        CheckServerOnlineStatusExecutor::new(
+            pool.clone(),
+            evaluator.clone(),
+            Arc::clone(&cache),
+            Arc::clone(&lock),
+        )
+        .with_sweep_queue(Arc::clone(&monitor_ingest_sink))
+        .with_inline_only(sweep_inline_only),
+    );
     let probe_check_job: Arc<dyn IngestJob> = Arc::new(ProbeCheckJob::new(evaluator.clone()));
     let incoming_request_job_concrete = IncomingRequestJob::new(
         evaluator.clone(),

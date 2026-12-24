@@ -3498,13 +3498,17 @@ async fn telemetry_evaluator_and_extra_monitors_live_pg_ch() -> TestResult {
     .await?;
 
     let online_exec = Arc::new(
-        CheckServerOnlineStatusExecutor::new(pool.clone(), evaluator.clone())
-            .with_stale_cutoff_minutes(2),
+        CheckServerOnlineStatusExecutor::new(
+            pool.clone(),
+            evaluator.clone(),
+            Arc::new(LocalCacheBackend::new(1024)),
+            Arc::new(LocalCacheBackend::new(1024)),
+        )
+        .with_stale_cutoff_minutes(2),
     );
     register_server_monitor_executor(&mut reg, Arc::clone(&online_exec));
-    let checked = online_exec.check_due_monitors(now, 50).await?;
-    assert!(checked >= 1);
-    let _ = online_exec.execute(&DUMMY_SPEC, &ctx_sweep).await?;
+    let checked = online_exec.execute(&DUMMY_SPEC, &ctx_sweep).await?;
+    assert_eq!(checked.records_processed, 1, "{}", checked.summary);
 
     // Pause server monitor and verify ingest records not_evaluated
     sqlx::query(r#"UPDATE "Monitor" SET "disableActiveMonitoring" = true WHERE "_id" = $1"#)
