@@ -729,6 +729,12 @@ async fn each_list_names_what_its_reader_reaches() -> TestResult {
             ],
             "limited to {limit}"
         );
+        // A page of the buckets holds and counts only those.
+        let page = platform
+            .ask(&caller, "/storage-paths", json!({ "limit": 1 }))
+            .await?;
+        assert_eq!(texts(&page["stores"], "name"), ["reached exports"]);
+        assert_eq!(page["count"], 1, "limited to {limit}");
     }
     Ok(())
 }

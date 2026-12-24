@@ -11,7 +11,9 @@
 use crate::data_observability::attention::{
     read_attention, read_late_tables, Attention, AttentionItem, AttentionKind, LateTable,
 };
-use crate::data_observability::read_scope::{any_of, db, iso, query, row, table, ReadScope};
+use crate::data_observability::read_scope::{
+    any_of, db, iso, page_asked_for, query, row, table, ReadScope,
+};
 use crate::data_observability::stores::{compare_names, store_summaries, StoreSummary};
 use chrono::{DateTime, Duration, Utc};
 use ou_database_agent::js::is_js_uuid;
@@ -320,19 +322,14 @@ impl IssuesRequest {
             Some(Some("none")) => Some(false),
             Some(_) => return refuse("Say whether an alert is open: \"open\" or \"none\"."),
         };
-        let whole = |name: &str| {
-            body.get(name)
-                .and_then(Value::as_f64)
-                .filter(|value| value.fract() == 0.0 && *value > 0.0)
-                .map(|value| value as usize)
-        };
+        let (skip, limit) = page_asked_for(body, DEFAULT_ISSUES_PAGE, MAX_ISSUES_PAGE);
         Ok(Self {
             kinds,
             data_store_id,
             owner,
             has_alert,
-            skip: whole("skip").unwrap_or(0),
-            limit: whole("limit").map_or(DEFAULT_ISSUES_PAGE, |limit| limit.min(MAX_ISSUES_PAGE)),
+            skip,
+            limit,
         })
     }
 
