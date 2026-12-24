@@ -183,7 +183,7 @@ RDAP går via sondens proxyinställningar, WHOIS gör det inte. Tillåt utgåend
 :::
 
 :::details Utgångsdatumet är tomt, och utgångskriterierna utlöses aldrig
-Registret publicerar inget utgångsdatum, eller ett i en form som inte kan tolkas. Utgångskriterier kan inte avgöra något utan ett datum, så de förblir tysta. **Är online** berättar fortfarande om posten kan läsas.
+Registret publicerar inget utgångsdatum, eller ett i en form som inte kan tolkas. Registren för `.at`, `.be`, `.de` och `.eu` publicerar till exempel inget. Utgångskriterier kan inte avgöra något utan ett datum, så de förblir tysta. **Är online** berättar fortfarande om posten kan läsas.
 :::
 
 ## Nästa steg
