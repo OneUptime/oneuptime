@@ -1114,6 +1114,7 @@ async fn repository_of_candidates(
 /// one whose files on its main branch `stack_trace` names - read with `readers`, the files of
 /// `frames` first when the release's source maps resolved some of them - else the project's
 /// only one. No service's name is matched, as the tool names none. None when nothing resolves.
+/// Only what `readers` are held to is a candidate, and has its files read.
 ///
 /// What it names is read as OneUptime: whoever asked may not read that repository, so the
 /// answer is held to what they may read before they are told it.
@@ -1130,7 +1131,8 @@ pub async fn resolve_repository_for_exception(
                 .to_string(),
         )
     })?;
-    let resolvable = resolvable_repositories(db, pool, project_id).await?;
+    let mut resolvable = resolvable_repositories(db, pool, project_id).await?;
+    resolvable.retain(|repository| readers.may_read(repository.id));
     let reported = candidate_paths(stack_trace);
     let candidates = match frames.iter().any(|frame| frame.resolved) {
         true => merge_candidate_paths(&candidate_paths_of_frames(frames), &reported),

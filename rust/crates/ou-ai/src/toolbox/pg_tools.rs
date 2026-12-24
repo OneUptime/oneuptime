@@ -520,7 +520,7 @@ impl PgClickHouseToolExecutor {
 
     /// `find_code_for_exception`, `search_code`, and `read_code_file`, reading connected code
     /// repositories as the viewer when `viewer_resource_access` is set, or as OneUptime for
-    /// autonomous runs ([`crate::code_reads`]).
+    /// autonomous runs ([`crate::code_reads`]), of those the run's AI rules name.
     pub(super) async fn tool_code_read(
         &self,
         tool_name: &str,
@@ -535,7 +535,7 @@ impl PgClickHouseToolExecutor {
             });
         let map = args.as_object().cloned().unwrap_or_default();
         crate::code_reads::run(
-            self.code_readers.clone(),
+            self.repository_readers(),
             self.caller.project_id,
             &props,
             tool_name,

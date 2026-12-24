@@ -623,13 +623,14 @@ pub struct ChangeCodeLookup<'a> {
 impl ChangeCodeLookup<'_> {
     /// `findChangeRepository`: the repository a change's commit lives in - the one its
     /// repository URL names, else the one its service's name resolves to - of those the caller
-    /// may read.
+    /// may read, and `commits` too.
     async fn find_repository(
         &self,
         fields: &ChangeCodeFields,
         service_name: Option<&str>,
     ) -> Result<Option<CodeToolRepository>, DbError> {
-        let readable = readable_code_repositories(self.db, self.project_id, self.props).await?;
+        let mut readable = readable_code_repositories(self.db, self.project_id, self.props).await?;
+        readable.retain(|repository| self.commits.may_read(repository.id));
         if readable.is_empty() {
             return Ok(None);
         }

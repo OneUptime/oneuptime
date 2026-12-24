@@ -783,8 +783,23 @@ pub struct TelemetryWork {
     pub wait_minutes: i32,
     /// The LLM provider picked.
     pub llm_provider_id: Option<Uuid>,
+    /// What an investigation may read: the investigating rules' repositories.
+    pub investigation_repositories: CodeRepositoryAllowance,
     /// Where a fix's pull request may open: the fixing rules' repositories.
     pub repositories: CodeRepositoryAllowance,
+}
+
+/// The repositories that rules allow together, given what each of them names
+/// (`getCodeRepositoryAllowance`): every connected one where a rule names none, and none
+/// without a rule.
+fn repositories_named<'r>(
+    rules: impl IntoIterator<Item = &'r Vec<String>>,
+) -> CodeRepositoryAllowance {
+    let named: Vec<Value> = rules
+        .into_iter()
+        .map(|ids| Value::from(ids.clone()))
+        .collect();
+    get_code_repository_allowance(true, &named.iter().map(Some).collect::<Vec<_>>())
 }
 
 /// The project's enabled rules about `trigger`'s problems (`Exception`, `Log`, ...), by name.
@@ -849,7 +864,8 @@ pub async fn telemetry_rules(
 /// fixed without asking in any repository while the product's fix switch is on (`is_fix_on`).
 /// Otherwise the matching rules decide: one that investigates has them investigated, and -
 /// only while the switch is on - those that fix have them fixed, asking first when one of them
-/// asks, in the repositories they name.
+/// asks. An investigation reads the repositories that the investigating rules name, and a fix
+/// opens in those that the fixing ones name.
 pub fn telemetry_work(
     rules: &[TelemetryRule],
     service: &RuleService,
@@ -865,6 +881,7 @@ pub fn telemetry_work(
             },
             wait_minutes: 0,
             llm_provider_id: None,
+            investigation_repositories: EVERY_CODE_REPOSITORY,
             repositories: if is_fix_on {
                 EVERY_CODE_REPOSITORY
             } else {
@@ -885,21 +902,16 @@ pub fn telemetry_work(
     } else {
         RuleFix::WithoutAsking
     };
-    let repositories = if fixing.is_empty() {
-        NO_CODE_REPOSITORY
-    } else {
-        let named: Vec<Value> = fixing
-            .iter()
-            .map(|rule| Value::from(rule.code_repository_ids.clone()))
-            .collect();
-        get_code_repository_allowance(true, &named.iter().map(Some).collect::<Vec<_>>())
-    };
+    let investigating = matching.iter().filter(|rule| rule.investigates);
     Some(TelemetryWork {
         wait_minutes: matching.iter().map(|rule| rule.wait_minutes).min()?,
         investigate: matching.iter().any(|rule| rule.investigates),
         fix,
         llm_provider_id: matching.iter().find_map(|rule| rule.llm_provider_id),
-        repositories,
+        investigation_repositories: repositories_named(
+            investigating.map(|rule| &rule.code_repository_ids),
+        ),
+        repositories: repositories_named(fixing.iter().map(|rule| &rule.code_repository_ids)),
     })
 }
 
@@ -920,6 +932,8 @@ pub struct InvestigationRule {
     pub ai_context: Option<String>,
     /// The external MCP servers it names; none for all of the project's.
     pub external_mcp_server_ids: HashSet<Uuid>,
+    /// The code repositories it names, as lower-case ids; none for every connected one.
+    pub code_repository_ids: Vec<String>,
 }
 
 /// What a project's AI rules that investigate say of one incident or alert
@@ -972,6 +986,10 @@ pub async fn investigation_rules(
                   r."aiContext",
                   ARRAY(SELECT "externalMcpServerId" FROM "AutoRemediationRuleExternalMcpServer"
                          WHERE "autoRemediationRuleId" = r."_id") AS "externalMcpServerIds",
+                  ARRAY(SELECT c."_id" FROM "AutoRemediationRuleCodeRepository" j
+                          JOIN "CodeRepository" c ON c."_id" = j."codeRepositoryId"
+                         WHERE j."autoRemediationRuleId" = r."_id" AND c."deletedAt" IS NULL
+                         ORDER BY c."_id") AS "codeRepositoryIds",
                   {}
              FROM "AutoRemediationRule" r
             WHERE r."projectId" = $1 AND r."triggerEntityType" = $2
@@ -1004,6 +1022,11 @@ pub async fn investigation_rules(
                 external_mcp_server_ids: row
                     .try_get::<Vec<Uuid>, _>("externalMcpServerIds")?
                     .into_iter()
+                    .collect(),
+                code_repository_ids: row
+                    .try_get::<Vec<Uuid>, _>("codeRepositoryIds")?
+                    .iter()
+                    .map(ToString::to_string)
                     .collect(),
             })
         })
@@ -1137,6 +1160,47 @@ pub async fn mcp_server_allowance(
         Err(error) => {
             tracing::error!(%project_id, "AI: could not read which MCP servers the AI rules allow; the investigation uses none: {error}");
             McpServerAllowance::Only(HashSet::new())
+        }
+    }
+}
+
+/// The code repositories an investigation of the incident or alert may read
+/// (`getIncidentCodeRepositoryAllowance`): those the matching rules name, or every connected one
+/// where one of them names none. With no rule, and with none that matches - a person started the
+/// investigation - every connected one too.
+fn code_repositories_of(
+    rules: &[InvestigationRule],
+    subject: &RuleSubject,
+) -> CodeRepositoryAllowance {
+    let mut matching = rules
+        .iter()
+        .filter(|rule| rule.conditions.matches(subject))
+        .peekable();
+    if matching.peek().is_none() {
+        return EVERY_CODE_REPOSITORY;
+    }
+    repositories_named(matching.map(|rule| &rule.code_repository_ids))
+}
+
+/// [`code_repositories_of`] the project's rules, for an incident or alert
+/// (`InvestigationCodeRepositories`). None when it or the rules cannot be read: one of them
+/// might have kept a repository out.
+pub async fn code_repository_allowance(
+    pool: &PgPool,
+    project_id: Uuid,
+    entity: RuleEntity,
+    subject_id: Uuid,
+) -> CodeRepositoryAllowance {
+    let read = async {
+        let subject = RuleSubject::load(pool, project_id, entity, subject_id).await?;
+        let rules = investigation_rules(pool, project_id, entity).await?;
+        Ok::<_, sqlx::Error>(subject.map(|subject| code_repositories_of(&rules, &subject)))
+    };
+    match read.await {
+        Ok(allowance) => allowance.unwrap_or(NO_CODE_REPOSITORY),
+        Err(error) => {
+            tracing::error!(%project_id, %subject_id, "AI: could not read which code repositories the AI rules allow; investigating without code: {error}");
+            NO_CODE_REPOSITORY
         }
     }
 }
@@ -1522,6 +1586,7 @@ mod tests {
                 llm_provider_id: provider.map(id),
                 ai_context: None,
                 external_mcp_server_ids: HashSet::new(),
+                code_repository_ids: Vec::new(),
             }
         };
         assert_eq!(
@@ -1589,6 +1654,45 @@ mod tests {
     }
 
     #[test]
+    fn the_matching_rules_name_the_code_repositories() {
+        let subject = incident();
+        let rule = |title: &str, repositories: &[&str]| InvestigationRule {
+            conditions: RuleConditions {
+                title_pattern: Some(title.to_string()),
+                ..RuleConditions::default()
+            },
+            code_repository_ids: repositories.iter().map(ToString::to_string).collect(),
+            ..InvestigationRule::default()
+        };
+        // No rule, or none that matches: only a person starts that investigation.
+        assert_eq!(code_repositories_of(&[], &subject), EVERY_CODE_REPOSITORY);
+        assert_eq!(
+            code_repositories_of(&[rule("payments", &["billing"])], &subject),
+            EVERY_CODE_REPOSITORY
+        );
+        // Those that any matching rule names, each once.
+        assert_eq!(
+            code_repositories_of(
+                &[
+                    rule("payments", &["billing"]),
+                    rule("checkout", &["shop", "search"]),
+                    rule("down", &["shop", "website"]),
+                ],
+                &subject
+            ),
+            CodeRepositoryAllowance {
+                is_every_repository: false,
+                repository_ids: ["shop", "search", "website"].map(String::from).to_vec(),
+            }
+        );
+        // One that names none allows them all.
+        assert_eq!(
+            code_repositories_of(&[rule("checkout", &["shop"]), rule("down", &[])], &subject),
+            EVERY_CODE_REPOSITORY
+        );
+    }
+
+    #[test]
     fn a_stored_wait_is_held_to_a_day() {
         assert_eq!(wait_minutes_of(None), 0);
         assert_eq!(wait_minutes_of(Some(-5)), 0);
@@ -1621,24 +1725,34 @@ mod tests {
             name: "checkout".to_string(),
             label_ids: HashSet::new(),
         };
-        let work = |investigate: bool, fix: RuleFix, repositories: CodeRepositoryAllowance| {
-            Some(TelemetryWork {
-                investigate,
-                fix,
-                wait_minutes: 0,
-                llm_provider_id: None,
-                repositories,
-            })
+        let only = |repositories: &[&str]| CodeRepositoryAllowance {
+            is_every_repository: false,
+            repository_ids: repositories.iter().map(ToString::to_string).collect(),
         };
+        let work =
+            |read: CodeRepositoryAllowance, fix: RuleFix, repositories: CodeRepositoryAllowance| {
+                Some(TelemetryWork {
+                    investigate: read != NO_CODE_REPOSITORY,
+                    fix,
+                    wait_minutes: 0,
+                    llm_provider_id: None,
+                    investigation_repositories: read,
+                    repositories,
+                })
+            };
         // No rule: investigated at once, and fixed without asking anywhere while the switch is
         // on.
         assert_eq!(
             telemetry_work(&[], &service, true),
-            work(true, RuleFix::WithoutAsking, EVERY_CODE_REPOSITORY)
+            work(
+                EVERY_CODE_REPOSITORY,
+                RuleFix::WithoutAsking,
+                EVERY_CODE_REPOSITORY
+            )
         );
         assert_eq!(
             telemetry_work(&[], &service, false),
-            work(true, RuleFix::DoNotFix, NO_CODE_REPOSITORY)
+            work(EVERY_CODE_REPOSITORY, RuleFix::DoNotFix, NO_CODE_REPOSITORY)
         );
         let rule = |fix: RuleFix, investigates: bool, repositories: &[&str]| TelemetryRule {
             investigates,
@@ -1654,12 +1768,9 @@ mod tests {
         assert_eq!(
             telemetry_work(&fixing, &service, true),
             work(
-                false,
+                NO_CODE_REPOSITORY,
                 RuleFix::WithoutAsking,
-                CodeRepositoryAllowance {
-                    is_every_repository: false,
-                    repository_ids: vec!["a".to_string(), "b".to_string()],
-                }
+                only(&["a", "b"])
             )
         );
         // One of them asking first has every fix wait for a person; one naming none allows all.
@@ -1669,12 +1780,23 @@ mod tests {
         ];
         assert_eq!(
             telemetry_work(&asking, &service, true),
-            work(true, RuleFix::AskFirst, EVERY_CODE_REPOSITORY)
+            work(only(&["a"]), RuleFix::AskFirst, EVERY_CODE_REPOSITORY)
+        );
+        // An investigation reads what the investigating rules name together, and a fix opens
+        // where the fixing ones do.
+        let apart = [
+            rule(RuleFix::DoNotFix, true, &["a"]),
+            rule(RuleFix::DoNotFix, true, &["b"]),
+            rule(RuleFix::WithoutAsking, false, &["c"]),
+        ];
+        assert_eq!(
+            telemetry_work(&apart, &service, true),
+            work(only(&["a", "b"]), RuleFix::WithoutAsking, only(&["c"]))
         );
         // The switch off, the same rules fix nothing.
         assert_eq!(
             telemetry_work(&fixing, &service, false),
-            work(false, RuleFix::DoNotFix, NO_CODE_REPOSITORY)
+            work(NO_CODE_REPOSITORY, RuleFix::DoNotFix, NO_CODE_REPOSITORY)
         );
         // Rules set up, none that matches: nothing at all.
         let elsewhere = TelemetryRule {

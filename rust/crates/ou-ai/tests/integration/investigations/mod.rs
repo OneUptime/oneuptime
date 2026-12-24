@@ -3,6 +3,7 @@
 //! with a model that follows a script.
 
 mod chat_products;
+mod code_repositories;
 mod covered_alerts;
 mod in_chat;
 mod in_the_team_s_language;

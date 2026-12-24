@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_code_host::allowance::CodeRepositoryAllowance;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -76,6 +77,8 @@ pub(crate) struct FixRun {
     pub(crate) mcp_call_tool: Option<LLMToolDefinition>,
     /// The LLM provider its rule picked (`AIRun.llmProviderId`).
     pub(crate) preferred_provider: Option<Uuid>,
+    /// The code repositories its tools read: those its rule names.
+    pub(crate) code_repositories: CodeRepositoryAllowance,
 }
 
 /// How a fix's run ended.
@@ -123,6 +126,7 @@ async fn prepare_fix_step_request(
         mcp,
         mcp_call_tool,
         preferred_provider,
+        code_repositories,
     } = run;
 
     // The provider its rule picked, or what it falls back to: which, first in its activity.
@@ -199,23 +203,20 @@ async fn prepare_fix_step_request(
     let subject_id = match subject {
         Subject::Incident(id) | Subject::Alert(id) => id,
     };
+    let executor = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        services.clickhouse.clone(),
+        ToolCallerContext {
+            project_id,
+            user_id: None,
+            ai_run_id: Some(run_id),
+            allow_mutations: false,
+            shared_report_of: Some(subject_id),
+        },
+    )
+    .with_code_repositories(code_repositories);
     let tools = Arc::new(
-        EngineTools::new(
-            Arc::clone(activity),
-            Arc::new(PgClickHouseToolExecutor::new(
-                pool.clone(),
-                services.clickhouse.clone(),
-                ToolCallerContext {
-                    project_id,
-                    user_id: None,
-                    ai_run_id: Some(run_id),
-                    allow_mutations: false,
-                    shared_report_of: Some(subject_id),
-                },
-            )),
-            mcp,
-        )
-        .with_run_tools(run_tools),
+        EngineTools::new(Arc::clone(activity), Arc::new(executor), mcp).with_run_tools(run_tools),
     );
 
     let mut context = ProjectLlmCallContext::new(project_id, feature);
