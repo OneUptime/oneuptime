@@ -12,12 +12,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::time::{sleep, Instant};
+use tokio::time::sleep;
 use uuid::Uuid;
 
-/// Well above what the pages of these tests take, and well below what they would take one after
-/// the other: a webhook that does not answer is waited for ten seconds.
-const SOON: Duration = Duration::from_secs(20);
+/// Well above what the pages of these tests take on a slow machine, and well below what they would
+/// take one after the other: a webhook that does not answer is waited for ten seconds.
+const SOON: Duration = Duration::from_secs(60);
 
 /// How many incidents page the same person in a storm.
 const STORM: usize = 30;
@@ -163,12 +163,22 @@ async fn later_notifications_do_not_wait_for_each_other() -> TestResult {
     all_called(&calls).await
 }
 
-/// A mail server that needs two seconds for a message: neither thirty people of one level nor
-/// the pages of thirty incidents are emailed one after the other.
+/// Waits until the mail server has a message for each page of a storm in hand.
+async fn all_in_hand(w: &OnCallWorld) -> TestResult {
+    within(SOON, "handing the mail server a storm's messages", async {
+        while w.mail.in_hand() < STORM {
+            sleep(Duration::from_millis(10)).await;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A mail server that answers nobody before it has thirty messages in hand: neither thirty people
+/// of one level nor the pages of thirty incidents are emailed one after the other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_slow_mail_server_does_not_add_up() -> TestResult {
     let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
-    w.mail.needs(Duration::from_secs(2));
     webhook_that_never_answers(&w, ADA, 0).await?;
     let mut level = vec![ADA];
     for number in 1..STORM {
@@ -177,22 +187,24 @@ async fn a_slow_mail_server_does_not_add_up() -> TestResult {
     let everybody = w.policy("Everybody", &[(&level, 60)]).await?;
     let payments = w.policy("Payments", &[(&[BOB], 5), (&[DAN], 5)]).await?;
 
+    let no_answers = w.mail.mail_service.write().await;
     let incident = open(&w, 1, everybody).await?[0];
-    within(SOON, "a level of thirty people", async {
-        w.wait_for_people(Kind::Incident, incident, STORM).await
-    })
-    .await?;
+    all_in_hand(&w).await?;
+    drop(no_answers);
+    w.wait_for_people(Kind::Incident, incident, STORM).await?;
 
+    let no_answers = w.mail.mail_service.write().await;
     let incidents = open(&w, STORM, payments).await?;
-    let opened = Instant::now();
+    all_in_hand(&w).await?;
+    drop(no_answers);
     all_notified(&w, &incidents, &["Bob"]).await?;
-    assert!(opened.elapsed() < SOON / 2, "{:?}", opened.elapsed());
-    let began = Instant::now();
+
+    let no_answers = w.mail.mail_service.write().await;
     w.run_job_until(Utc::now() + chrono::Duration::minutes(6), &|| false)
         .await?;
-    all_notified(&w, &incidents, &["Bob", "Dan"]).await?;
-    assert!(began.elapsed() < SOON / 2, "{:?}", began.elapsed());
-    Ok(())
+    all_in_hand(&w).await?;
+    drop(no_answers);
+    all_notified(&w, &incidents, &["Bob", "Dan"]).await
 }
 
 /// Somebody new in the project, who is emailed at once about every page.
