@@ -2,7 +2,7 @@
 //! that it collects: how the collection went is kept with the record, and what it read is stored
 //! as an agent's telemetry is.
 
-use super::readings::{decoded, Names};
+use super::readings::{decoded, room_for, Names};
 use super::*;
 use crate::executors::support::TelemetryImporter;
 use ou_telemetry::correlation::canonicalize_entity_value;
@@ -191,6 +191,7 @@ impl ProbeIngestQueueConsumer {
         let Some(id) = parse_uuid_field(report, target.id_field) else {
             return Ok(());
         };
+        let _room = room_for(report).await?;
         let outcome = Outcome::of(self.kind, target, report);
         let mut collected = self.record_outcome(probe_id, id, target, &outcome).await?;
         if collected.is_none() {
@@ -334,8 +335,16 @@ impl ProbeIngestQueueConsumer {
         report: &Value,
         (project_id, name, os_type): Collected,
     ) -> Result<(), HandlerError> {
-        let (mut metrics, metrics_bytes) = decoded(report, "resourceMetrics", decode_metrics_json)?;
-        let (mut logs, logs_bytes) = decoded(report, "resourceLogs", decode_logs_json)?;
+        let (mut metrics, metrics_bytes) = decoded(
+            report,
+            "resourceMetrics",
+            decode_metrics_json,
+            |all, one| all.resource_metrics.extend(one.resource_metrics),
+        )?;
+        let (mut logs, logs_bytes) =
+            decoded(report, "resourceLogs", decode_logs_json, |all, one| {
+                all.resource_logs.extend(one.resource_logs);
+            })?;
         let names = match self.kind {
             ProbeIngestQueueKind::HostCollection => Names::Host {
                 name: canonicalize_entity_value(&name),
