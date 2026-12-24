@@ -4,6 +4,7 @@
 use super::*;
 use crate::discovery::{
     build_scan_status_message, sweep_subnet, DiscoverySnmpConfig, SubnetScanParams,
+    SubnetScanProgress,
 };
 use crate::monitors::ping::PingProgram;
 use crate::monitors::snmp::{SnmpV3PollAuth, SnmpValue, SnmpVarbind, SnmpVersion};
@@ -235,17 +236,27 @@ async fn a_device_says_of_its_hardware_what_it_says_to_nodes_probe() -> TestResu
     Ok(())
 }
 
-/// A device that does not answer when it is asked for its table of parts.
+/// A device that does not answer when it is asked for its table of parts. While the scan waits for
+/// that, no report lists the host yet: a rule names what it imports from a report once, by the MAC
+/// address for example.
 #[tokio::test]
 async fn a_host_is_found_though_it_does_not_say_all_of_its_hardware() -> TestResult {
     let recorded: Value = serde_json::from_str(DEVICES)?;
     let tree = held(&recorded["a FortiGate"]["holds"]).ok_or("a device")?;
     let parts = "1.3.6.1.2.1.47";
     let (agent, serving, stop) = spawn_mock_snmp_agent_silent_about(tree, Some(parts)).await?;
-    let scan = scan_of(agent.port(), SnmpVersion::V2c);
-    let found = sweep_subnet(&scan, Arc::default(), |_| {}).await?;
+    let mut scan = scan_of(agent.port(), SnmpVersion::V2c);
+    scan.snmp_timeout_ms = 1_500;
+    let mut told = Vec::new();
+    let found = sweep_subnet(&scan, Arc::default(), |progress| told.push(progress)).await?;
     assert_eq!(found.responder_count_by_config_id.get("a-set"), Some(&1));
     let host = found.discovered_hosts.first().ok_or("a host")?;
+    let counts_it_alone = |report: &SubnetScanProgress| {
+        report.snmp_responder_count == 1 && report.discovered_hosts.is_empty()
+    };
+    assert!(told.iter().any(counts_it_alone), "{told:?}");
+    let mut listed = told.iter().flat_map(|report| &report.discovered_hosts);
+    assert!(listed.all(|listed| listed.hardware == host.hardware));
     assert_eq!(host.sys_name.as_deref(), Some("fw-branch-12"));
     assert_eq!(
         serde_json::to_value(&host.hardware)?,
