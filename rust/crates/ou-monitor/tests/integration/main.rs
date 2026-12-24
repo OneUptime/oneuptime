@@ -62,6 +62,7 @@ mod probe_syslog_line_read_again;
 mod promql_monitors;
 mod receiving_heartbeat;
 mod record_text;
+mod recorded_histograms;
 mod records;
 mod renamed_resources;
 mod resource_parts;

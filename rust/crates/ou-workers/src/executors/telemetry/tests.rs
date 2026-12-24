@@ -1,3 +1,4 @@
+use super::minute_values::MinuteValues;
 use super::pinned_sessions::*;
 use super::product_analytics_and_rum::*;
 use super::recording_rules::*;
@@ -225,11 +226,20 @@ fn recording_rule_concurrency_defaults_to_8_and_enforces_min_1() {
         vec!["a".to_string(), "b".to_string(), "c".to_string()]
     );
     assert_eq!(text_array(Some(&json!(["x", 1, "y"]))), vec!["x", "y"]);
-    assert_eq!(ch_metric_agg_expr("Avg"), "toFloat64(avg(value))");
-    assert_eq!(ch_metric_agg_expr("Count"), "toFloat64(count())");
-    assert_eq!(ch_metric_agg_expr("Min"), "toFloat64(min(value))");
-    assert_eq!(ch_metric_agg_expr("Max"), "toFloat64(max(value))");
-    assert_eq!(ch_metric_agg_expr("other"), "toFloat64(sum(value))");
+    let minutes = MinuteValues {
+        database: "oneuptime",
+        group_by: None,
+    };
+    for (aggregation, of_values) in [
+        ("Avg", "avg(value)"),
+        ("Count", "count()"),
+        ("Min", "min(value)"),
+        ("Max", "max(value)"),
+        ("other", "sum(value)"),
+    ] {
+        let read = minutes.of_metric("orders", aggregation, &[]).sql;
+        assert!(read.contains(of_values), "{aggregation}: {read}");
+    }
     for agg in [
         "Count",
         "ErrorCount",
