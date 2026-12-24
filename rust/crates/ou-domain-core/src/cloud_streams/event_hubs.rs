@@ -17,8 +17,12 @@
 //!    caller - before the partition's offset moves past them, so what was not queued is read
 //!    again.
 //!
-//! A read takes at most `max_bytes` of events and stops at its deadline; what is left waits for
-//! the next read, and Event Hubs keeps it. An answer is at most
+//! A few namespaces are read at once, and each gets its share of the read's time, so a busy
+//! region keeps no other one waiting for ever. What is left when the time is over, or once
+//! `max_bytes` of an event hub were read, waits for the next read, and Event Hubs keeps it for as
+//! long as it is told to ([`EventHubsStream::retention`]). A namespace that asks to be read more
+//! slowly is waited for. What an event hub let go of before it was read is told
+//! ([`EventHubsDelivery::on_lost`]). An answer is at most
 //! [`CLOUD_STREAM_EVENT_HUB_MAX_FETCH_BYTES`] and a little more, and an event past
 //! [`CLOUD_STREAM_EVENT_HUB_MAX_EVENT_BYTES`] is left out. Trouble is said per namespace:
 //! [`EventHubsProblem::NoAccess`] when the token or the role is refused (Azure can take
@@ -33,17 +37,19 @@ use super::azure::{
 };
 use super::kafka_client::{KafkaClient, KafkaClientError};
 use super::kafka_protocol::{
-    FetchPartitionRequest, KafkaRecord, EARLIEST_OFFSET, KAFKA_ERROR_NONE,
+    FetchPartitionRequest, KafkaFetchedPartition, KafkaRecord, EARLIEST_OFFSET, KAFKA_ERROR_NONE,
     KAFKA_ERROR_OFFSET_OUT_OF_RANGE, KAFKA_ERROR_TOPIC_AUTHORIZATION_FAILED, LATEST_OFFSET,
 };
 use crate::cloud_savings::azure::{sign_in, sign_in_for};
 use crate::cloud_savings::cloud::{scrub, CloudError, ConnectionSettings, URI_COMPONENT};
 use crate::cloud_savings::clouds::Clouds;
 use async_trait::async_trait;
+use futures::stream::{FuturesUnordered, StreamExt};
 use percent_encoding::utf8_percent_encode;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -51,6 +57,11 @@ use tokio::time::Instant;
 
 /// The Event Hubs API version namespaces are listed with.
 pub const AZURE_EVENT_HUBS_API_VERSION: &str = "2021-11-01";
+/// The one an event hub is asked with, which says how many hours it keeps its events.
+pub const AZURE_EVENT_HUB_API_VERSION: &str = "2024-01-01";
+/// How many namespaces are read at once: each gives about 2 MB a second for each of its
+/// throughput units, twice what it takes in.
+pub const AZURE_EVENT_HUBS_AT_ONCE: usize = 4;
 /// The client id OneUptime names itself with.
 pub const AZURE_EVENT_HUBS_KAFKA_CLIENT_ID: &str = "oneuptime";
 /// The longest one request to a namespace waits.
@@ -119,6 +130,19 @@ pub struct NamespaceRead {
     pub message: Option<String>,
     /// The event hub is not made yet: waited for, not a problem.
     pub is_waiting: bool,
+    /// The events it still holds that were not read, if any.
+    pub left: Option<EventsLeft>,
+    /// Its turn was over before it was read to its end: how long until it can be read on - at
+    /// once, or after the time it asked for.
+    pub read_on_after: Option<Duration>,
+}
+
+/// Events an event hub holds that were not read yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventsLeft {
+    /// When the last event read before them came, in epoch milliseconds; `None` when this read
+    /// took none.
+    pub since_ms: Option<i64>,
 }
 
 /// What a read did.
@@ -132,8 +156,13 @@ pub struct EventHubsRead {
     pub events: usize,
     /// Their bytes.
     pub bytes: i64,
-    /// The read stopped at its bytes or its deadline.
-    pub is_budget_spent: bool,
+    /// The read ended before every event hub was read to its end: how long until the next one
+    /// can go on.
+    pub read_on_after: Option<Duration>,
+    /// The namespaces it had no time for: the next read begins with them.
+    pub read_first: Vec<String>,
+    /// Events that were read could not be handed on.
+    pub failed: Option<DeliveryFailed>,
 }
 
 /// Events read that could not be handed on - the queue could not take them
@@ -158,6 +187,10 @@ pub trait EventHubsDelivery: Send + Sync {
 
     /// A partition was read to `offset`: its events before it were handed on.
     async fn on_offset(&self, namespace: &str, partition: i32, offset: i64);
+
+    /// The event hub let go of `events` of a partition before they were read, and holds what
+    /// comes from `first` on.
+    async fn on_lost(&self, namespace: &EventHubNamespace, partition: i32, events: i64, first: i64);
 }
 
 /// A stream a Kafka client talks on.
@@ -380,9 +413,32 @@ impl EventHubsStream<'_> {
         Ok(namespaces)
     }
 
-    /// Every namespace's events from where they were read to, within `max_bytes` and the
-    /// deadline: each fetch's events handed on before its offsets move, and the offsets reached
-    /// (`read`). Fails only when events could not be handed on.
+    /// How long a namespace's event hub keeps its events, from Resource Manager; `None` when it
+    /// does not say.
+    pub async fn retention(
+        &self,
+        connection_id: &str,
+        host_subscription_id: &str,
+        namespace: &str,
+    ) -> Result<Option<Duration>, CloudError> {
+        let group = azure_cloud_stream_names(connection_id).resource_group;
+        let url = format!(
+            "{}/subscriptions/{}/resourceGroups/{}/providers/Microsoft.EventHub/namespaces/{}/eventhubs/{AZURE_CLOUD_STREAM_EVENT_HUB}?api-version={AZURE_EVENT_HUB_API_VERSION}",
+            self.clouds.endpoints.azure_management(self.us_government),
+            utf8_percent_encode(host_subscription_id, URI_COMPONENT),
+            utf8_percent_encode(&group, URI_COMPONENT),
+            utf8_percent_encode(namespace, URI_COMPONENT),
+        );
+        let token = sign_in(self.clouds, self.settings, self.us_government).await?;
+        let secret = self.settings.secret_text("clientSecret");
+        let body = get_json(self.clouds, &url, &token, &secret, "event hub request").await?;
+        Ok(read_retention(&body))
+    }
+
+    /// Every namespace's events from where they were read to, [`AZURE_EVENT_HUBS_AT_ONCE`] at a
+    /// time and in the order given: each gets its share of the time until `deadline` and gives at
+    /// most `max_bytes`, so none waits until the others are read whole. Each fetch's events are
+    /// handed on before its offsets move. Once some could not be handed on, the read stops.
     pub async fn read(
         &self,
         namespaces: &[EventHubNamespace],
@@ -390,66 +446,126 @@ impl EventHubsStream<'_> {
         max_bytes: i64,
         deadline: Instant,
         delivery: &dyn EventHubsDelivery,
-    ) -> Result<EventHubsRead, DeliveryFailed> {
+    ) -> EventHubsRead {
+        let is_stopped = AtomicBool::new(false);
         let mut result = EventHubsRead::default();
-        for namespace in namespaces {
-            let mut kept = offsets.get(&namespace.name).cloned().unwrap_or_default();
-            if result.bytes >= max_bytes || Instant::now() >= deadline {
-                result.is_budget_spent = true;
-                result.offsets.insert(namespace.name.clone(), kept);
-                continue;
-            }
-            let mut read = NamespaceRead {
-                namespace: namespace.clone(),
-                events: 0,
-                bytes: 0,
-                problem: None,
-                message: None,
-                is_waiting: false,
-            };
-            let outcome = self
-                .read_namespace(
+        let mut waiting = namespaces.iter();
+        let mut turns = FuturesUnordered::new();
+        loop {
+            while turns.len() < AZURE_EVENT_HUBS_AT_ONCE {
+                let now = Instant::now();
+                if now >= deadline || is_stopped.load(Ordering::Relaxed) {
+                    break;
+                }
+                // This one's turn, and those that come after it in the same place.
+                let rounds = waiting.len().div_ceil(AZURE_EVENT_HUBS_AT_ONCE);
+                let Some(namespace) = waiting.next() else {
+                    break;
+                };
+                let time_left = deadline.saturating_duration_since(now);
+                let share = time_left / u32::try_from(rounds).unwrap_or(u32::MAX);
+                let turn = Turn {
                     namespace,
-                    &mut kept,
-                    max_bytes - result.bytes,
-                    deadline,
+                    until: now + share,
+                    max_bytes,
                     delivery,
-                    &mut read,
-                    &mut result.is_budget_spent,
-                )
-                .await;
-            result.offsets.insert(namespace.name.clone(), kept);
-            match outcome {
-                Ok(()) => {}
-                Err(Failure::Delivery(error)) => return Err(error),
-                Err(Failure::Kafka(error)) => {
-                    read.problem = Some(describe_kafka_error(&error));
-                    read.message = Some(error.to_string());
-                }
-                Err(Failure::Cloud(error)) => {
-                    read.problem = Some(describe_cloud_error(&error));
-                    read.message = Some(error.message.clone());
-                }
+                    is_stopped: &is_stopped,
+                };
+                let kept = offsets.get(&namespace.name).cloned().unwrap_or_default();
+                turns.push(self.take_turn(turn, kept));
             }
+            let Some((read, kept, failed)) = turns.next().await else {
+                break;
+            };
             result.events += read.events;
             result.bytes += read.bytes;
+            if let Some(after) = read.read_on_after {
+                result.read_on_after = Some(result.read_on_after.map_or(after, |at| at.min(after)));
+                if read.events == 0 {
+                    result.read_first.push(read.namespace.name.clone());
+                }
+            }
+            result.failed = result.failed.or(failed);
+            result.offsets.insert(read.namespace.name.clone(), kept);
             result.namespaces.push(read);
         }
-        Ok(result)
+        for namespace in waiting {
+            let kept = offsets.get(&namespace.name).cloned().unwrap_or_default();
+            result.offsets.insert(namespace.name.clone(), kept);
+            result.read_first.push(namespace.name.clone());
+            result.read_on_after = Some(Duration::ZERO);
+        }
+        result
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// One namespace's turn: what it did, the offsets it got to and, when its events could not be
+    /// handed on, that.
+    async fn take_turn(
+        &self,
+        turn: Turn<'_>,
+        mut offsets: BTreeMap<i32, i64>,
+    ) -> (NamespaceRead, BTreeMap<i32, i64>, Option<DeliveryFailed>) {
+        let mut read = NamespaceRead {
+            namespace: turn.namespace.clone(),
+            events: 0,
+            bytes: 0,
+            problem: None,
+            message: None,
+            is_waiting: false,
+            left: None,
+            read_on_after: None,
+        };
+        let mut failed = None;
+        match self.read_namespace(&turn, &mut offsets, &mut read).await {
+            Ok(()) => {}
+            Err(Failure::Delivery(error)) => {
+                // The others end with the fetch they are at: what they handed on is not read again.
+                turn.is_stopped.store(true, Ordering::Relaxed);
+                failed = Some(error);
+            }
+            Err(Failure::Kafka(error)) => {
+                read.problem = Some(describe_kafka_error(&error));
+                read.message = Some(error.to_string());
+            }
+            Err(Failure::Cloud(error)) => {
+                read.problem = Some(describe_cloud_error(&error));
+                read.message = Some(error.message);
+            }
+        }
+        (read, offsets, failed)
+    }
+
     async fn read_namespace(
         &self,
-        namespace: &EventHubNamespace,
+        turn: &Turn<'_>,
         offsets: &mut BTreeMap<i32, i64>,
-        max_bytes: i64,
-        deadline: Instant,
-        delivery: &dyn EventHubsDelivery,
         read: &mut NamespaceRead,
-        is_budget_spent: &mut bool,
     ) -> Result<(), Failure> {
-        let hub = AZURE_CLOUD_STREAM_EVENT_HUB;
+        let Some((client, partitions)) = self.open(turn, read).await? else {
+            return Ok(());
+        };
+        let mut hub = OpenHub {
+            client,
+            places: BTreeMap::new(),
+        };
+        hub.find_places(&partitions, turn, offsets).await?;
+        let outcome = hub.read_events(turn, offsets, read).await;
+        read.left = hub.left();
+        outcome?;
+        for (partition, place) in &hub.places {
+            offsets.insert(*partition, place.next);
+        }
+        Ok(())
+    }
+
+    /// Signs in to a namespace and asks for its event hub's partitions: nothing when that is not
+    /// made yet, or may not be read.
+    async fn open(
+        &self,
+        turn: &Turn<'_>,
+        read: &mut NamespaceRead,
+    ) -> Result<Option<(HubClient, Vec<i32>)>, Failure> {
+        let namespace = turn.namespace;
         let token = sign_in_for(
             self.clouds,
             self.settings,
@@ -458,8 +574,9 @@ impl EventHubsStream<'_> {
         )
         .await
         .map_err(Failure::Cloud)?;
-        // Never past the read's own deadline, however a namespace stalls.
-        let timeout = deadline
+        // Never past its own turn, however a namespace stalls.
+        let timeout = turn
+            .until
             .saturating_duration_since(Instant::now())
             .min(AZURE_EVENT_HUBS_TIMEOUT)
             .max(Duration::from_secs(1));
@@ -479,17 +596,17 @@ impl EventHubsStream<'_> {
         );
         client.read_api_versions().await?;
         client.authenticate_with_token(&token).await?;
-        let (_, topic) = client.get_metadata(hub).await?;
+        let (_, topic) = client.get_metadata(AZURE_CLOUD_STREAM_EVENT_HUB).await?;
         let topic = match topic {
             Some(topic) if topic.error_code == KAFKA_ERROR_NONE => topic,
             Some(topic) if topic.error_code == KAFKA_ERROR_TOPIC_AUTHORIZATION_FAILED => {
                 read.problem = Some(EventHubsProblem::NoAccess);
                 read.message = Some(NO_ACCESS_MESSAGE.to_string());
-                return Ok(());
+                return Ok(None);
             }
             _ => {
                 read.is_waiting = true;
-                return Ok(());
+                return Ok(None);
             }
         };
         let mut partitions: Vec<i32> = topic
@@ -501,141 +618,257 @@ impl EventHubsStream<'_> {
             .collect();
         partitions.sort_unstable();
         partitions.dedup();
-        let earliest = list_offsets(&mut client, hub, &partitions, EARLIEST_OFFSET).await?;
-        let mut latest = list_offsets(&mut client, hub, &partitions, LATEST_OFFSET).await?;
-        let mut positions: BTreeMap<i32, i64> = BTreeMap::new();
-        for partition in &partitions {
-            let first = earliest.get(partition).copied().unwrap_or(0);
-            let last = latest.get(partition).copied().unwrap_or(first);
-            // Never read, gone past by retention, or an event hub made again: from its first.
-            let position = match offsets.get(partition) {
-                Some(stored) if (first..=last).contains(stored) => *stored,
-                _ => first,
+        Ok(Some((client, partitions)))
+    }
+}
+
+/// What one namespace's turn in a read may take.
+struct Turn<'a> {
+    namespace: &'a EventHubNamespace,
+    /// Its share of the read's time ends then.
+    until: Instant,
+    max_bytes: i64,
+    delivery: &'a dyn EventHubsDelivery,
+    /// Set once events could not be handed on.
+    is_stopped: &'a AtomicBool,
+}
+
+type HubClient = KafkaClient<Box<dyn KafkaStream>>;
+
+/// Where a partition is read to.
+struct Place {
+    /// The offset of the next event to read.
+    next: i64,
+    /// The one after its last event.
+    end: i64,
+    /// When the last event read came, in epoch milliseconds.
+    read_to_ms: Option<i64>,
+    /// It gives no more in this turn.
+    is_done: bool,
+}
+
+/// A namespace's event hub while it is read.
+struct OpenHub {
+    client: HubClient,
+    places: BTreeMap<i32, Place>,
+}
+
+impl OpenHub {
+    /// Where to read each partition from: where it was read to, or its first event when it was
+    /// never read, holds that no more, or is of an event hub made again. One whose offsets the
+    /// broker does not tell is left for the next read.
+    async fn find_places(
+        &mut self,
+        partitions: &[i32],
+        turn: &Turn<'_>,
+        offsets: &mut BTreeMap<i32, i64>,
+    ) -> Result<(), Failure> {
+        let first = list_offsets(&mut self.client, partitions, EARLIEST_OFFSET).await?;
+        let end = list_offsets(&mut self.client, partitions, LATEST_OFFSET).await?;
+        for (partition, first) in first {
+            let Some(end) = end.get(&partition).copied() else {
+                continue;
             };
-            positions.insert(*partition, position);
-        }
-        let mut done: BTreeSet<i32> = BTreeSet::new();
-        loop {
-            let active: Vec<i32> = partitions
-                .iter()
-                .copied()
-                .filter(|partition| {
-                    !done.contains(partition)
-                        && positions.get(partition).copied().unwrap_or(0)
-                            < latest.get(partition).copied().unwrap_or(0)
-                })
-                .collect();
-            if active.is_empty() {
-                break;
+            // One that holds nothing begins where it ends.
+            let first = first.min(end);
+            let stored = offsets.get(&partition).copied();
+            if let Some(stored) = stored.filter(|stored| *stored < first) {
+                turn.lose(partition, stored, first).await;
+                offsets.insert(partition, first);
             }
-            let bytes_left = max_bytes - read.bytes;
-            if bytes_left <= 0 || Instant::now() >= deadline {
-                *is_budget_spent = true;
-                break;
-            }
-            let bytes_left = i32::try_from(bytes_left).unwrap_or(i32::MAX);
-            let asked: Vec<FetchPartitionRequest> = active
-                .iter()
-                .map(|partition| FetchPartitionRequest {
-                    partition: *partition,
-                    offset: positions.get(partition).copied().unwrap_or(0),
-                    max_bytes: AZURE_EVENT_HUBS_PARTITION_FETCH_BYTES.min(bytes_left),
-                })
-                .collect();
-            let (throttle_time_ms, fetched_partitions) = client
-                .fetch(
-                    hub,
-                    &asked,
-                    AZURE_EVENT_HUBS_FETCH_WAIT_MS,
-                    1,
-                    CLOUD_STREAM_EVENT_HUB_MAX_FETCH_BYTES.min(bytes_left),
-                )
-                .await?;
-            for fetched in fetched_partitions {
-                if !active.contains(&fetched.partition) {
-                    continue;
-                }
-                if fetched.error_code == KAFKA_ERROR_OFFSET_OUT_OF_RANGE {
-                    // Retention went past it while reading: from the earliest it holds now.
-                    let now = list_offsets(&mut client, hub, &[fetched.partition], EARLIEST_OFFSET)
-                        .await?;
-                    positions.insert(
-                        fetched.partition,
-                        now.get(&fetched.partition).copied().unwrap_or(0),
-                    );
-                    continue;
-                }
-                if fetched.error_code == KAFKA_ERROR_TOPIC_AUTHORIZATION_FAILED {
-                    read.problem = Some(EventHubsProblem::NoAccess);
-                    read.message = Some(NO_ACCESS_MESSAGE.to_string());
-                    return Ok(());
-                }
-                if fetched.error_code != KAFKA_ERROR_NONE {
-                    done.insert(fetched.partition);
-                    continue;
-                }
-                if fetched.high_watermark > latest.get(&fetched.partition).copied().unwrap_or(0) {
-                    latest.insert(fetched.partition, fetched.high_watermark);
-                }
-                let position = positions.get(&fetched.partition).copied().unwrap_or(0);
-                let next = match fetched.next_offset {
-                    Some(next) if next > position => next,
-                    // Nothing whole came back: the partition is read as far as it can be now.
-                    _ => {
-                        done.insert(fetched.partition);
-                        continue;
-                    }
-                };
-                let records: Vec<KafkaRecord> = fetched
-                    .records
-                    .into_iter()
-                    .filter(|record| {
-                        record.offset >= position
-                            && record.value.as_ref().is_some_and(|value| {
-                                !value.is_empty()
-                                    && value.len() <= CLOUD_STREAM_EVENT_HUB_MAX_EVENT_BYTES
-                            })
-                    })
-                    .collect();
-                if !records.is_empty() {
-                    let events = records.len();
-                    let bytes: usize = records
-                        .iter()
-                        .map(|record| record.value.as_ref().map_or(0, Vec::len))
-                        .sum();
-                    delivery
-                        .deliver(EventHubBatch {
-                            namespace,
-                            partition: fetched.partition,
-                            records,
-                        })
-                        .await
-                        .map_err(|error| Failure::Delivery(DeliveryFailed(error)))?;
-                    read.bytes += i64::try_from(bytes).unwrap_or(i64::MAX);
-                    read.events += events;
-                }
-                positions.insert(fetched.partition, next);
-                offsets.insert(fetched.partition, next);
-                delivery
-                    .on_offset(&namespace.name, fetched.partition, next)
-                    .await;
-            }
-            // Asked to slow down: the rest waits for the next read.
-            if throttle_time_ms > 0 {
-                break;
-            }
-        }
-        for (partition, position) in positions {
-            offsets.insert(partition, position);
+            let place = Place {
+                next: stored
+                    .filter(|stored| (first..=end).contains(stored))
+                    .unwrap_or(first),
+                end,
+                read_to_ms: None,
+                is_done: false,
+            };
+            self.places.insert(partition, place);
         }
         Ok(())
     }
+
+    /// Reads until every partition is read to its end, or the turn is over.
+    async fn read_events(
+        &mut self,
+        turn: &Turn<'_>,
+        offsets: &mut BTreeMap<i32, i64>,
+        read: &mut NamespaceRead,
+    ) -> Result<(), Failure> {
+        let mut pause = Duration::ZERO;
+        loop {
+            let bytes_left = turn.max_bytes - read.bytes;
+            let max_bytes = i32::try_from(bytes_left).unwrap_or(i32::MAX);
+            let asked: Vec<FetchPartitionRequest> = self
+                .places
+                .iter()
+                .filter(|(_, place)| !place.is_done && place.next < place.end)
+                .map(|(partition, place)| FetchPartitionRequest {
+                    partition: *partition,
+                    offset: place.next,
+                    max_bytes: AZURE_EVENT_HUBS_PARTITION_FETCH_BYTES.min(max_bytes),
+                })
+                .collect();
+            if asked.is_empty() {
+                return Ok(());
+            }
+            let is_over = Instant::now() + pause >= turn.until;
+            if is_over || bytes_left <= 0 || turn.is_stopped.load(Ordering::Relaxed) {
+                read.read_on_after = Some(pause);
+                return Ok(());
+            }
+            // Asked to slow down: the namespace gives no more than its throughput units allow.
+            tokio::time::sleep(pause).await;
+            let (throttle_time_ms, fetched) = self
+                .client
+                .fetch(
+                    AZURE_CLOUD_STREAM_EVENT_HUB,
+                    &asked,
+                    AZURE_EVENT_HUBS_FETCH_WAIT_MS,
+                    1,
+                    CLOUD_STREAM_EVENT_HUB_MAX_FETCH_BYTES.min(max_bytes),
+                )
+                .await?;
+            pause = Duration::from_millis(u64::try_from(throttle_time_ms).unwrap_or(0));
+            for partition in fetched {
+                if !self.take(partition, turn, offsets, read).await? {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// Hands on what a fetch brought of one partition, and moves it on; `false` when the event
+    /// hub may no longer be read.
+    async fn take(
+        &mut self,
+        fetched: KafkaFetchedPartition,
+        turn: &Turn<'_>,
+        offsets: &mut BTreeMap<i32, i64>,
+        read: &mut NamespaceRead,
+    ) -> Result<bool, Failure> {
+        let partition = fetched.partition;
+        let Some(place) = self
+            .places
+            .get_mut(&partition)
+            .filter(|place| !place.is_done && place.next < place.end)
+        else {
+            return Ok(true);
+        };
+        match fetched.error_code {
+            KAFKA_ERROR_NONE => {}
+            KAFKA_ERROR_OFFSET_OUT_OF_RANGE => {
+                // Retention went past it while reading: from the earliest it holds now.
+                let first = list_offsets(&mut self.client, &[partition], EARLIEST_OFFSET).await?;
+                match first.get(&partition).filter(|first| **first > place.next) {
+                    Some(first) => {
+                        turn.lose(partition, place.next, *first).await;
+                        offsets.insert(partition, *first);
+                        place.next = *first;
+                    }
+                    None => place.is_done = true,
+                }
+                return Ok(true);
+            }
+            KAFKA_ERROR_TOPIC_AUTHORIZATION_FAILED => {
+                read.problem = Some(EventHubsProblem::NoAccess);
+                read.message = Some(NO_ACCESS_MESSAGE.to_string());
+                return Ok(false);
+            }
+            _ => {
+                place.is_done = true;
+                return Ok(true);
+            }
+        }
+        place.end = place.end.max(fetched.high_watermark);
+        let from = place.next;
+        let Some(next) = fetched.next_offset.filter(|next| *next > from) else {
+            // Nothing whole came back: the partition is read as far as it can be now.
+            place.is_done = true;
+            return Ok(true);
+        };
+        let came_at = fetched.records.iter().map(|record| record.timestamp_ms);
+        let read_to_ms = came_at.max().filter(|came_at| *came_at > 0);
+        let records: Vec<KafkaRecord> = fetched
+            .records
+            .into_iter()
+            .filter(|record| {
+                record.offset >= from
+                    && record.value.as_ref().is_some_and(|value| {
+                        !value.is_empty() && value.len() <= CLOUD_STREAM_EVENT_HUB_MAX_EVENT_BYTES
+                    })
+            })
+            .collect();
+        if !records.is_empty() {
+            let events = records.len();
+            let bytes: usize = records
+                .iter()
+                .map(|record| record.value.as_ref().map_or(0, Vec::len))
+                .sum();
+            turn.delivery
+                .deliver(EventHubBatch {
+                    namespace: turn.namespace,
+                    partition,
+                    records,
+                })
+                .await
+                .map_err(|error| Failure::Delivery(DeliveryFailed(error)))?;
+            read.bytes += i64::try_from(bytes).unwrap_or(i64::MAX);
+            read.events += events;
+        }
+        place.next = next;
+        place.read_to_ms = read_to_ms.or(place.read_to_ms);
+        offsets.insert(partition, next);
+        turn.delivery
+            .on_offset(&turn.namespace.name, partition, next)
+            .await;
+        Ok(true)
+    }
+
+    /// The events it still holds that were not read.
+    fn left(&self) -> Option<EventsLeft> {
+        let read_to: Vec<Option<i64>> = self
+            .places
+            .values()
+            .filter(|place| place.next < place.end)
+            .map(|place| place.read_to_ms)
+            .collect();
+        (!read_to.is_empty()).then(|| EventsLeft {
+            since_ms: read_to.into_iter().flatten().min(),
+        })
+    }
+}
+
+impl Turn<'_> {
+    /// The event hub let go of a partition's events from `from` to `first` before they were read.
+    async fn lose(&self, partition: i32, from: i64, first: i64) {
+        self.delivery
+            .on_lost(self.namespace, partition, first - from, first)
+            .await;
+    }
+}
+
+/// How long an event hub keeps its events, as Resource Manager writes it: by the hour, or by the
+/// day where that is all it says. A compacted one keeps them for good, which is a year here.
+fn read_retention(event_hub: &Value) -> Option<Duration> {
+    let properties = event_hub.get("properties")?;
+    let hours = properties
+        .get("retentionDescription")
+        .and_then(|retention| retention.get("retentionTimeInHours"))
+        .and_then(Value::as_u64)
+        .filter(|hours| *hours > 0);
+    let days = properties
+        .get("messageRetentionInDays")
+        .and_then(Value::as_u64)
+        .filter(|days| *days > 0);
+    let hours = hours.or_else(|| days.map(|days| days.saturating_mul(24)))?;
+    Some(Duration::from_secs(hours.min(365 * 24) * 60 * 60))
 }
 
 /// Each partition's offset at `timestamp`, those the broker answered without an error.
 async fn list_offsets(
-    client: &mut KafkaClient<Box<dyn KafkaStream>>,
-    hub: &str,
+    client: &mut HubClient,
     partitions: &[i32],
     timestamp: i64,
 ) -> Result<BTreeMap<i32, i64>, KafkaClientError> {
@@ -643,7 +876,7 @@ async fn list_offsets(
         return Ok(BTreeMap::new());
     }
     Ok(client
-        .list_offsets(hub, partitions, timestamp)
+        .list_offsets(AZURE_CLOUD_STREAM_EVENT_HUB, partitions, timestamp)
         .await?
         .into_iter()
         .filter(|answer| answer.error_code == KAFKA_ERROR_NONE && answer.offset >= 0)
@@ -728,6 +961,30 @@ mod coverage_push_tests {
     use std::collections::VecDeque;
     use tokio::net::TcpListener;
     use uuid::Uuid;
+
+    #[test]
+    fn an_event_hub_says_how_long_it_keeps_its_events() {
+        let hours = |properties: Value| {
+            let kept = read_retention(&serde_json::json!({ "properties": properties }));
+            kept.map(|kept| kept.as_secs() / 3600)
+        };
+        assert_eq!(
+            hours(serde_json::json!({
+                "messageRetentionInDays": 1,
+                "retentionDescription": { "cleanupPolicy": "Delete", "retentionTimeInHours": 6 }
+            })),
+            Some(6)
+        );
+        assert_eq!(
+            hours(serde_json::json!({ "messageRetentionInDays": 7 })),
+            Some(168)
+        );
+        assert_eq!(
+            hours(serde_json::json!({ "messageRetentionInDays": i64::MAX })),
+            Some(365 * 24)
+        );
+        assert_eq!(hours(serde_json::json!({ "partitionCount": 2 })), None);
+    }
 
     #[tokio::test]
     async fn event_hubs_coverage_push_helpers_tls_guard_and_get_json(

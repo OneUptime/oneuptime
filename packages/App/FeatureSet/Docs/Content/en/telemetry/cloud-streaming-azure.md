@@ -23,7 +23,8 @@ flowchart TB
 - **An event hub in each region.** A diagnostic setting sends only to an event hub in its resource's own region, so the command makes an Event Hubs namespace in each region your resources are in, all in one resource group, and points each resource's diagnostic setting at its region's.
 - **OneUptime reads them.** Azure Monitor sends only to an event hub, a storage account or a Log Analytics workspace, never to an address of yours: an event hub that OneUptime reads is the way that needs nothing of yours to run. OneUptime signs in as the connection's own app, which may read those event hubs and nothing else.
 - **The reads leave streamed metrics to the stream.** While the stream delivers a resource type's key metrics in a region, the connection's reads stop writing the ones it carries, so no data point is counted twice, and keep writing [the ones it cannot carry](#what-arrives). The reads go on finding resources, their health and their changes, and take the metrics back after 15 minutes without an event.
-- **Nothing is lost while OneUptime cannot read.** Events wait in the event hubs until OneUptime reads them, for as long as the event hubs keep them, and OneUptime keeps where it read each partition to, so it picks up where it stopped.
+- **Events wait while OneUptime cannot read.** OneUptime keeps where it read each partition to, so it picks up where it stopped. The event hubs the command makes keep their events for 24 hours. The connection says when it is behind, and the project's owners are emailed before anything is lost.
+- **Every region gets its turn.** OneUptime reads up to four regions at a time and, while there is more, reads on without waiting for the next minute. An event hub gives about 2 MB a second for each throughput unit of its namespace, twice what it takes in.
 
 ## Before you begin
 
@@ -108,7 +109,7 @@ The resource group is named `oneuptime-stream-` and the first 8 characters of th
 | --- | --- |
 | A resource group, `oneuptime-stream-<suffix>`, in the first subscription | Holds the event hubs, tagged with the connection's ID as `oneuptime-connection` |
 | An Event Hubs namespace in each region, `oneuptime-<suffix>-<region>`, on the Standard tier with 1 throughput unit | Takes what the diagnostic settings of its region send |
-| An event hub in each, `oneuptime`, with 2 partitions | Keeps the events until OneUptime reads them |
+| An event hub in each, `oneuptime`, with 2 partitions | Keeps the events for 24 hours, for OneUptime to read |
 | The **Azure Event Hubs Data Receiver** role for the connection's app, on the resource group alone | Lets the app read the event hubs, and nothing else |
 | A diagnostic setting on each resource, `OneUptime-<suffix>` | Sends the resource's metrics, logs or both to its region's event hub |
 | With logs, a diagnostic setting on each of a storage account's blob, file, queue and table services, `OneUptime-<suffix>` | Sends the services' logs to the account's region's event hub |
@@ -171,7 +172,7 @@ With Terraform or the portal, make what the command makes, with these names:
 | --- | --- |
 | Resource group | `oneuptime-stream-<suffix>`, in the subscription OneUptime reads the event hubs in |
 | Event Hubs namespace | `oneuptime-<suffix>-<region>`, one in each region of a resource to stream |
-| Event hub | `oneuptime`, in each namespace |
+| Event hub | `oneuptime`, in each namespace, with a retention time of 24 hours or more: Azure's own default is 1 hour |
 | Diagnostic setting | `OneUptime-<suffix>` on each resource, to its region's event hub, with the namespace's `RootManageSharedAccessKey` rule |
 | Role | **Azure Event Hubs Data Receiver** for the connection's app, on the resource group |
 
@@ -185,6 +186,14 @@ Check that the command finished, and that it said a region's event hub is ready:
 
 :::details The connection says Stream failing
 The dialog and the row's tooltip say why. When the app may not read the event hubs, run the command again: it gives the app its role again. When OneUptime could not reach them, check that the namespaces take connections from the internet, and that a self-hosted OneUptime may reach port 9093.
+:::
+
+:::details The connection says Stream behind or Events lost
+**Stream behind** means that events of a region have waited in its event hub for 10 minutes or more, and **Events lost** that the event hub let go of some before OneUptime read them. The row's tooltip names the regions. After a time in which it could not read, OneUptime catches up by itself. When a region stays behind, stream fewer logs, such as a busy storage account's, or give its namespace another throughput unit, so that it can be read faster. To have more time, have the event hub keep its events longer, up to 7 days. One that an older command made keeps them for an hour only.
+
+```bash
+az eventhubs eventhub update --resource-group oneuptime-stream-6f1c3a2e --namespace-name oneuptime-6f1c3a2e-eastus --name oneuptime --cleanup-policy Delete --retention-time 168
+```
 :::
 
 :::details The command left resources out

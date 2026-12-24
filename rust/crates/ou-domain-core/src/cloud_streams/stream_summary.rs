@@ -1,8 +1,9 @@
 //! The notes a read of an Azure connection's event hubs leaves on the connection's
 //! `streamSummary` (Node's `CloudStreamActivity.noteDelivery`, `noteRead` and `noteRefusal`):
-//! what came from where, that it read, or why it could not. A note that cannot be written is
-//! logged; the read goes on.
+//! what came from where, that it read, how far behind it is, or why it could not. A note that
+//! cannot be written is logged; the read goes on.
 
+use super::behind::Standing;
 use super::diagnostic_records::StreamSighting;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_telemetry::cloud_stream_summary::{
@@ -14,7 +15,7 @@ use ou_telemetry::cloud_stream_summary::{
 use sqlx::PgPool;
 use uuid::Uuid;
 
-fn iso(at: DateTime<Utc>) -> String {
+pub(super) fn iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
@@ -94,6 +95,21 @@ pub async fn note_delivery(
 pub async fn note_read(pool: &PgPool, connection_id: Uuid, now: DateTime<Utc>) {
     let seen = CloudStreamSummary {
         last_read_at: Some(iso(now)),
+        ..CloudStreamSummary::default()
+    };
+    write(pool, connection_id, seen, now).await;
+}
+
+/// Which event hubs are behind after a read, and what they let go of unread.
+pub(super) async fn note_standing(
+    pool: &PgPool,
+    connection_id: Uuid,
+    standing: &Standing,
+    now: DateTime<Utc>,
+) {
+    let seen = CloudStreamSummary {
+        behind: Some(standing.behind.clone()),
+        lost: Some(standing.lost.clone()),
         ..CloudStreamSummary::default()
     };
     write(pool, connection_id, seen, now).await;

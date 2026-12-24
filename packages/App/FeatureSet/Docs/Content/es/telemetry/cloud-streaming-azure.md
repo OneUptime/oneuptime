@@ -23,7 +23,8 @@ flowchart TB
 - **Un centro de eventos en cada región.** Una configuración de diagnóstico solo envía a un centro de eventos de la región de su recurso, así que el comando crea un espacio de nombres de Event Hubs en cada región donde están tus recursos, todos en un mismo grupo de recursos, y dirige la configuración de diagnóstico de cada recurso al de su región.
 - **OneUptime los lee.** Azure Monitor solo envía a un centro de eventos, una cuenta de almacenamiento o un área de trabajo de Log Analytics, nunca a una dirección tuya: un centro de eventos que lee OneUptime es la forma que no necesita que ejecutes nada. OneUptime inicia sesión como la aplicación de la conexión, que puede leer esos centros de eventos y nada más.
 - **Las lecturas dejan las métricas transmitidas al flujo.** Mientras el flujo entrega las métricas clave de un tipo de recurso en una región, las lecturas de la conexión dejan de escribir las que lleva, así que ningún punto de datos se cuenta dos veces, y siguen escribiendo [las que no puede llevar](#qué-llega). Las lecturas siguen encontrando recursos, su estado y sus cambios, y retoman las métricas tras 15 minutos sin un evento.
-- **No se pierde nada mientras OneUptime no puede leer.** Los eventos esperan en los centros de eventos a que OneUptime los lea, durante el tiempo que los centros de eventos los conserven, y OneUptime recuerda hasta dónde leyó cada partición, para seguir donde se detuvo.
+- **Los eventos esperan mientras OneUptime no puede leer.** OneUptime recuerda hasta dónde leyó cada partición, para seguir donde se detuvo. Los centros de eventos que crea el comando conservan sus eventos durante 24 horas. La conexión dice cuándo va con retraso, y los propietarios del proyecto reciben un correo antes de que se pierda algo.
+- **A cada región le llega su turno.** OneUptime lee hasta cuatro regiones a la vez y, mientras haya más, sigue leyendo sin esperar al minuto siguiente. Un centro de eventos entrega unos 2 MB por segundo por cada unidad de rendimiento de su espacio de nombres, el doble de lo que recibe.
 
 ## Antes de empezar
 
@@ -108,7 +109,7 @@ El grupo de recursos se llama `oneuptime-stream-` seguido de los 8 primeros cara
 | --- | --- |
 | Un grupo de recursos, `oneuptime-stream-<suffix>`, en la primera suscripción | Contiene los centros de eventos, etiquetado con el ID de la conexión como `oneuptime-connection` |
 | Un espacio de nombres de Event Hubs en cada región, `oneuptime-<suffix>-<region>`, en el nivel Standard con 1 unidad de rendimiento | Recibe lo que envían las configuraciones de diagnóstico de su región |
-| Un centro de eventos en cada uno, `oneuptime`, con 2 particiones | Guarda los eventos hasta que OneUptime los lee |
+| Un centro de eventos en cada uno, `oneuptime`, con 2 particiones | Guarda los eventos durante 24 horas para que OneUptime los lea |
 | El rol **Azure Event Hubs Data Receiver** para la aplicación de la conexión, solo sobre el grupo de recursos | Permite a la aplicación leer los centros de eventos, y nada más |
 | Una configuración de diagnóstico en cada recurso, `OneUptime-<suffix>` | Envía las métricas, los registros o ambos del recurso al centro de eventos de su región |
 | Con registros, una configuración de diagnóstico en cada uno de los servicios de blobs, archivos, colas y tablas de una cuenta de almacenamiento, `OneUptime-<suffix>` | Envía los registros de los servicios al centro de eventos de la región de la cuenta |
@@ -171,7 +172,7 @@ Con Terraform o el portal, crea lo que crea el comando, con estos nombres:
 | --- | --- |
 | Grupo de recursos | `oneuptime-stream-<suffix>`, en la suscripción en la que OneUptime lee los centros de eventos |
 | Espacio de nombres de Event Hubs | `oneuptime-<suffix>-<region>`, uno en cada región de un recurso que transmitir |
-| Centro de eventos | `oneuptime`, en cada espacio de nombres |
+| Centro de eventos | `oneuptime`, en cada espacio de nombres, con un tiempo de retención de 24 horas o más: el valor predeterminado de Azure es 1 hora |
 | Configuración de diagnóstico | `OneUptime-<suffix>` en cada recurso, al centro de eventos de su región, con la regla `RootManageSharedAccessKey` del espacio de nombres |
 | Rol | **Azure Event Hubs Data Receiver** para la aplicación de la conexión, sobre el grupo de recursos |
 
@@ -185,6 +186,14 @@ Comprueba que el comando terminó y que dijo que el centro de eventos de una reg
 
 :::details La conexión dice Flujo con fallos
 El cuadro y la información sobre la fila dicen por qué. Cuando la aplicación no puede leer los centros de eventos, vuelve a ejecutar el comando: le da de nuevo su rol a la aplicación. Cuando OneUptime no pudo llegar a ellos, comprueba que los espacios de nombres aceptan conexiones desde internet, y que un OneUptime autoalojado puede llegar al puerto 9093.
+:::
+
+:::details La conexión dice Flujo con retraso o Eventos perdidos
+**Flujo con retraso** significa que los eventos de una región llevan 10 minutos o más esperando en su centro de eventos, y **Eventos perdidos**, que el centro de eventos descartó algunos antes de que OneUptime los leyera. La información sobre la fila nombra las regiones. Después de un tiempo en el que no pudo leer, OneUptime se pone al día solo. Cuando una región sigue con retraso, transmite menos registros, como los de una cuenta de almacenamiento con mucho tráfico, o da a su espacio de nombres otra unidad de rendimiento, para que se pueda leer más rápido. Para tener más tiempo, haz que el centro de eventos conserve sus eventos durante más tiempo, hasta 7 días. Uno creado por un comando anterior los conserva solo una hora.
+
+```bash
+az eventhubs eventhub update --resource-group oneuptime-stream-6f1c3a2e --namespace-name oneuptime-6f1c3a2e-eastus --name oneuptime --cleanup-policy Delete --retention-time 168
+```
 :::
 
 :::details El comando dejó recursos fuera

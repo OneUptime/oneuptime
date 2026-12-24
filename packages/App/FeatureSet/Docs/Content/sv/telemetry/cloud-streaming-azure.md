@@ -23,7 +23,8 @@ flowchart TB
 - **En händelsehubb i varje region.** En diagnostikinställning skickar bara till en händelsehubb i resursens egen region, så kommandot skapar en Event Hubs-namnrymd i varje region där dina resurser finns, alla i en resursgrupp, och riktar varje resurs diagnostikinställning mot händelsehubben i dess region.
 - **OneUptime läser dem.** Azure Monitor skickar bara till en händelsehubb, ett lagringskonto eller en Log Analytics-arbetsyta, aldrig till en adress hos dig: en händelsehubb som OneUptime läser är vägen där du inte behöver köra något. OneUptime loggar in som anslutningens egen app, som får läsa de händelsehubbarna och inget annat.
 - **Läsningarna lämnar strömmade mätvärden åt strömmen.** Medan strömmen levererar en resurstyps nyckelmätvärden i en region slutar anslutningens läsningar att skriva dem som den bär, så ingen datapunkt räknas två gånger, och fortsätter att skriva [dem som den inte kan bära](#vad-som-kommer). Läsningarna fortsätter att hitta resurser, deras tillstånd och deras ändringar, och tar tillbaka mätvärdena efter 15 minuter utan någon händelse.
-- **Ingenting går förlorat medan OneUptime inte kan läsa.** Händelser väntar i händelsehubbarna tills OneUptime läser dem, så länge händelsehubbarna sparar dem, och OneUptime minns hur långt det har läst varje partition, så att det fortsätter där det slutade.
+- **Händelser väntar medan OneUptime inte kan läsa.** OneUptime minns hur långt det har läst varje partition, så att det fortsätter där det slutade. Händelsehubbarna som kommandot skapar sparar sina händelser i 24 timmar. Anslutningen säger när den ligger efter, och projektägarna får ett e-postmeddelande innan något går förlorat.
+- **Varje region får sin tur.** OneUptime läser upp till fyra regioner åt gången och läser, så länge det finns mer, vidare utan att vänta på nästa minut. En händelsehubb ger ungefär 2 MB per sekund för varje dataflödesenhet i sin namnrymd, dubbelt så mycket som den tar emot.
 
 ## Innan du börjar
 
@@ -108,7 +109,7 @@ Resursgruppen heter `oneuptime-stream-` följt av de 8 första tecknen i anslutn
 | --- | --- |
 | En resursgrupp, `oneuptime-stream-<suffix>`, i den första prenumerationen | Innehåller händelsehubbarna, taggad med anslutningens id som `oneuptime-connection` |
 | En Event Hubs-namnrymd i varje region, `oneuptime-<suffix>-<region>`, på nivån Standard med 1 dataflödesenhet | Tar emot det som diagnostikinställningarna i dess region skickar |
-| En händelsehubb i var och en, `oneuptime`, med 2 partitioner | Sparar händelserna tills OneUptime läser dem |
+| En händelsehubb i var och en, `oneuptime`, med 2 partitioner | Sparar händelserna i 24 timmar, så att OneUptime kan läsa dem |
 | Rollen **Azure Event Hubs Data Receiver** för anslutningens app, bara på resursgruppen | Låter appen läsa händelsehubbarna, och inget annat |
 | En diagnostikinställning på varje resurs, `OneUptime-<suffix>` | Skickar resursens mätvärden, loggar eller båda till händelsehubben i dess region |
 | Med loggar, en diagnostikinställning på var och en av ett lagringskontos blob-, fil-, kö- och tabelltjänster, `OneUptime-<suffix>` | Skickar tjänsternas loggar till händelsehubben i kontots region |
@@ -171,7 +172,7 @@ Skapa med Terraform eller portalen det som kommandot skapar, med de här namnen:
 | --- | --- |
 | Resursgrupp | `oneuptime-stream-<suffix>`, i prenumerationen där OneUptime läser händelsehubbarna |
 | Event Hubs-namnrymd | `oneuptime-<suffix>-<region>`, en i varje region med en resurs att strömma |
-| Händelsehubb | `oneuptime`, i varje namnrymd |
+| Händelsehubb | `oneuptime`, i varje namnrymd, med en kvarhållningstid på 24 timmar eller mer: Azures egen standard är 1 timme |
 | Diagnostikinställning | `OneUptime-<suffix>` på varje resurs, till händelsehubben i dess region, med namnrymdens regel `RootManageSharedAccessKey` |
 | Roll | **Azure Event Hubs Data Receiver** för anslutningens app, på resursgruppen |
 
@@ -185,6 +186,14 @@ Kontrollera att kommandot blev klart och att det sa att en regions händelsehubb
 
 :::details Anslutningen säger Strömmen misslyckas
 Dialogen och radens knappbeskrivning säger varför. När appen inte får läsa händelsehubbarna kör du kommandot igen: det ger appen dess roll igen. När OneUptime inte kunde nå dem kontrollerar du att namnrymderna tar emot anslutningar från internet, och att en egen OneUptime-installation får nå port 9093.
+:::
+
+:::details Anslutningen säger Strömmen ligger efter eller Händelser gick förlorade
+**Strömmen ligger efter** betyder att händelser från en region har väntat i dess händelsehubb i 10 minuter eller mer, och **Händelser gick förlorade** att händelsehubben släppte några innan OneUptime läste dem. Radens knappbeskrivning nämner regionerna. Efter en tid då det inte kunde läsa kommer OneUptime ikapp av sig självt. När en region fortsätter att ligga efter strömmar du färre loggar, till exempel ett livligt lagringskontos, eller ger dess namnrymd en dataflödesenhet till, så att den kan läsas snabbare. För att få mer tid låter du händelsehubben spara sina händelser längre, upp till 7 dagar. En som ett äldre kommando skapade sparar dem bara i en timme.
+
+```bash
+az eventhubs eventhub update --resource-group oneuptime-stream-6f1c3a2e --namespace-name oneuptime-6f1c3a2e-eastus --name oneuptime --cleanup-policy Delete --retention-time 168
+```
 :::
 
 :::details Kommandot utelämnade resurser

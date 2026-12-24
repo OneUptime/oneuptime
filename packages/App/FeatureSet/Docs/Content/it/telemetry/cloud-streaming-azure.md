@@ -23,7 +23,8 @@ flowchart TB
 - **Un hub eventi in ogni area.** Un'impostazione di diagnostica invia solo a un hub eventi nell'area della sua risorsa, quindi il comando crea un namespace di Event Hubs in ogni area in cui si trovano le tue risorse, tutti in un unico gruppo di risorse, e indirizza l'impostazione di diagnostica di ogni risorsa a quello della sua area.
 - **OneUptime li legge.** Azure Monitor invia solo a un hub eventi, a un account di archiviazione o a un'area di lavoro Log Analytics, mai a un tuo indirizzo: un hub eventi letto da OneUptime è la via che non richiede di eseguire nulla da parte tua. OneUptime accede come app della connessione, che può leggere quegli hub eventi e nient'altro.
 - **Le letture lasciano le metriche trasmesse al flusso.** Finché il flusso consegna le metriche chiave di un tipo di risorsa in un'area, le letture della connessione smettono di scrivere quelle che trasporta, così nessun punto dati viene contato due volte, e continuano a scrivere [quelle che non può trasportare](#cosa-arriva). Le letture continuano a trovare le risorse, il loro stato e le loro modifiche, e riprendono le metriche dopo 15 minuti senza eventi.
-- **Non si perde nulla mentre OneUptime non può leggere.** Gli eventi attendono negli hub eventi che OneUptime li legga, per tutto il tempo in cui gli hub eventi li conservano, e OneUptime ricorda fin dove ha letto ogni partizione, per riprendere da dove si è fermato.
+- **Gli eventi attendono mentre OneUptime non può leggere.** OneUptime ricorda fin dove ha letto ogni partizione, per riprendere da dove si è fermato. Gli hub eventi creati dal comando conservano i loro eventi per 24 ore. La connessione dice quando è in ritardo, e i proprietari del progetto ricevono un'e-mail prima che qualcosa vada perso.
+- **Ogni regione ha il suo turno.** OneUptime legge fino a quattro regioni alla volta e, finché ce n'è ancora, continua a leggere senza aspettare il minuto successivo. Un hub eventi fornisce circa 2 MB al secondo per ogni unità elaborata del suo namespace, il doppio di quanto riceve.
 
 ## Prima di iniziare
 
@@ -108,7 +109,7 @@ Il gruppo di risorse si chiama `oneuptime-stream-` seguito dai primi 8 caratteri
 | --- | --- |
 | Un gruppo di risorse, `oneuptime-stream-<suffix>`, nella prima sottoscrizione | Contiene gli hub eventi, con il tag `oneuptime-connection` che porta l'ID della connessione |
 | Un namespace di Event Hubs in ogni area, `oneuptime-<suffix>-<region>`, nel livello Standard con 1 unità elaborata | Riceve ciò che inviano le impostazioni di diagnostica della sua area |
-| Un hub eventi in ciascuno, `oneuptime`, con 2 partizioni | Conserva gli eventi finché OneUptime non li legge |
+| Un hub eventi in ciascuno, `oneuptime`, con 2 partizioni | Conserva gli eventi per 24 ore, perché OneUptime li legga |
 | Il ruolo **Azure Event Hubs Data Receiver** per l'app della connessione, solo sul gruppo di risorse | Permette all'app di leggere gli hub eventi, e nient'altro |
 | Un'impostazione di diagnostica su ogni risorsa, `OneUptime-<suffix>` | Invia le metriche, i log o entrambi della risorsa all'hub eventi della sua area |
 | Con i log, un'impostazione di diagnostica su ciascuno dei servizi BLOB, file, code e tabelle di un account di archiviazione, `OneUptime-<suffix>` | Invia i log dei servizi all'hub eventi dell'area dell'account |
@@ -171,7 +172,7 @@ Con Terraform o il portale, crea ciò che crea il comando, con questi nomi:
 | --- | --- |
 | Gruppo di risorse | `oneuptime-stream-<suffix>`, nella sottoscrizione in cui OneUptime legge gli hub eventi |
 | Namespace di Event Hubs | `oneuptime-<suffix>-<region>`, uno in ogni area di una risorsa da trasmettere |
-| Hub eventi | `oneuptime`, in ogni namespace |
+| Hub eventi | `oneuptime`, in ogni namespace, con un tempo di conservazione di 24 ore o più: il valore predefinito di Azure è 1 ora |
 | Impostazione di diagnostica | `OneUptime-<suffix>` su ogni risorsa, verso l'hub eventi della sua area, con la regola `RootManageSharedAccessKey` del namespace |
 | Ruolo | **Azure Event Hubs Data Receiver** per l'app della connessione, sul gruppo di risorse |
 
@@ -185,6 +186,14 @@ Verifica che il comando sia terminato e che abbia detto che l'hub eventi di un'a
 
 :::details La connessione dice Flusso in errore
 La finestra e il tooltip della riga dicono perché. Quando l'app non può leggere gli hub eventi, esegui di nuovo il comando: riassegna all'app il suo ruolo. Quando OneUptime non è riuscito a raggiungerli, verifica che i namespace accettino connessioni da internet, e che un OneUptime self-hosted possa raggiungere la porta 9093.
+:::
+
+:::details La connessione dice Flusso in ritardo o Eventi persi
+**Flusso in ritardo** significa che gli eventi di una regione attendono nel suo hub eventi da 10 minuti o più, ed **Eventi persi** che l'hub eventi ne ha eliminati alcuni prima che OneUptime li leggesse. Il tooltip della riga nomina le regioni. Dopo un periodo in cui non ha potuto leggere, OneUptime recupera da solo. Quando una regione resta in ritardo, trasmetti meno log, come quelli di un account di archiviazione molto usato, oppure assegna al suo namespace un'altra unità elaborata, così da poterla leggere più in fretta. Per avere più tempo, fai conservare all'hub eventi i suoi eventi più a lungo, fino a 7 giorni. Uno creato da un comando precedente li conserva solo per un'ora.
+
+```bash
+az eventhubs eventhub update --resource-group oneuptime-stream-6f1c3a2e --namespace-name oneuptime-6f1c3a2e-eastus --name oneuptime --cleanup-policy Delete --retention-time 168
+```
 :::
 
 :::details Il comando ha escluso delle risorse
