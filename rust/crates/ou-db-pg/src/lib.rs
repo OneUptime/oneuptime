@@ -48,6 +48,7 @@ pub mod monitor_metric_retention;
 pub mod named_records;
 pub mod node_takeover;
 pub mod on_call_run_feed;
+pub mod owed_notices;
 pub mod owned_scope;
 pub mod page_addresses;
 mod parent_write;

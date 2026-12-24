@@ -1,22 +1,27 @@
 //! "Merged, not applied" (Node's `DataSecurityFixNotAppliedNotice.ts`, #10368, at `9d77202ce4e`):
 //! a fix in infrastructure code that did not take, told once by email to the stores' owners and
-//! the pull request's author, and recorded on each issue's timeline and its store's.
+//! the pull request's author, and recorded on each issue's timeline and its store's. They are
+//! owed it ([`FixNotApplied`]) from the moment the watch of the fix notes that they are told.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use ou_db_pg::PgService;
+use chrono::{DateTime, Utc};
 use ou_markdown::email::render_email_markdown;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::DashboardUrl;
-use ou_notifications::email_templates::EmailEnvelope;
-use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
-use serde_json::{json, Map};
+use ou_workers::catalog::JobDomain;
+use ou_workers::cron::HandlerError;
+use ou_workers::executors::support::{failed, ExecutorDeps};
+use ou_workers::owed_notices::{simple_message, Notice, Telling, TIMELINE};
+use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::checks::DATA_SECURITY_CHECKS;
 use super::feed::{issue_link, ORANGE_500};
+use super::fix_verification::store_configuration_watch::{standing_of, IssueStanding};
 use super::integrations::{owners_to_notify, StoreOwner};
 use super::issue_resolutions::{note_on_issues, ResolutionFix};
 use super::resolution::describe_pull_request;
@@ -28,7 +33,8 @@ pub const MAX_NOT_APPLIED_RECIPIENTS: usize = 50;
 pub const MAX_NOT_APPLIED_STORES_LISTED: usize = 20;
 
 /// One open issue whose fix was not applied.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NotAppliedIssue {
     pub issue_id: Uuid,
     pub data_store_id: Uuid,
@@ -43,71 +49,6 @@ pub struct NotAppliedStore {
     pub store_name: String,
     pub check_title: String,
     pub issue_link: String,
-}
-
-/// Email transport used by [`send_fix_not_applied_notice`], abstracting over
-/// [`ChannelDispatcher`] so tests can verify exact emails sent without SMTP.
-#[async_trait]
-pub trait FixNoticeEmailSender: Send + Sync + std::fmt::Debug {
-    async fn send_fix_notice_email(
-        &self,
-        to_email: &str,
-        subject: &str,
-        html_message: &str,
-        project_id: Uuid,
-        user_id: Uuid,
-    ) -> Result<(), String>;
-}
-
-/// Live email sender backed by [`ChannelDispatcher`].
-#[derive(Debug)]
-pub struct ChannelDispatcherFixEmailSender {
-    dispatcher: ChannelDispatcher,
-}
-
-impl ChannelDispatcherFixEmailSender {
-    pub fn new(dispatcher: ChannelDispatcher) -> Self {
-        Self { dispatcher }
-    }
-}
-
-#[async_trait]
-impl FixNoticeEmailSender for ChannelDispatcherFixEmailSender {
-    async fn send_fix_notice_email(
-        &self,
-        to_email: &str,
-        subject: &str,
-        html_message: &str,
-        project_id: Uuid,
-        user_id: Uuid,
-    ) -> Result<(), String> {
-        let vars = Map::from_iter([
-            ("subject".to_string(), json!(subject)),
-            ("message".to_string(), json!(html_message)),
-        ]);
-        let envelope = EmailEnvelope {
-            subject: subject.to_string(),
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_string()),
-            vars,
-            body: None,
-            language: None,
-        };
-        let about = NotificationAbout {
-            project_id: Some(project_id),
-            user_id: Some(user_id),
-            ..NotificationAbout::default()
-        };
-        let outcome = self
-            .dispatcher
-            .send_email(to_email, envelope, &about, None)
-            .await;
-        if outcome.sent {
-            Ok(())
-        } else {
-            Err(outcome.status_message)
-        }
-    }
 }
 
 /// Subject line of the "merged, not applied" email (`getFixNotAppliedSubject`).
@@ -190,12 +131,21 @@ pub fn build_fix_not_applied_markdown(
     FeedMarkdown::join(&parts, "\n\n")
 }
 
-/// Timeline line saying who was emailed (`describeNotAppliedLine`).
-pub fn describe_not_applied_line(fix: &ResolutionFix, emailed: usize) -> MarkdownText {
+/// Timeline line saying who was emailed (`describeNotAppliedLine`), with `has_readers` when there
+/// was somebody to email.
+fn describe_not_applied_line(
+    fix: &ResolutionFix,
+    has_readers: bool,
+    emailed: usize,
+) -> MarkdownText {
     let fix_map = fix.to_map();
     let pr = describe_pull_request(Some(&fix_map));
     let count_str = emailed.to_string();
     let told = match emailed {
+        0 if has_readers => FeedMarkdown::template(
+            &["The email to the store's owners and the pull request's author could not be sent."],
+            &[],
+        ),
         0 => FeedMarkdown::template(
             &["Nobody was emailed: the store has no owner, and nobody asked for the pull request."],
             &[],
@@ -266,109 +216,151 @@ async fn read_stores(
         .collect())
 }
 
-/// Emails the stores' owners and the pull request's author, and notes it on each issue's timeline
-/// and its store's (`DataSecurityFixNotAppliedNotice.send`). Never fails.
-#[allow(clippy::too_many_arguments)]
-pub async fn send_fix_not_applied_notice(
-    pool: &PgPool,
-    service: &PgService,
-    dashboard: &DashboardUrl,
-    email_sender: Option<&dyn FixNoticeEmailSender>,
-    project_id: Uuid,
-    fix: &ResolutionFix,
-    issues: &[NotAppliedIssue],
-    author_user_id: Option<Uuid>,
-) -> usize {
-    let mut emailed = 0usize;
+/// A merged fix whose change was not applied, as the owners of its stores and the pull request's
+/// author are owed to hear of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FixNotApplied {
+    /// The project.
+    pub project_id: Uuid,
+    /// The fix.
+    pub fix: ResolutionFix,
+    /// When its pull request merged.
+    pub merged_at: DateTime<Utc>,
+    /// The issues whose stores still failed their check a day after that.
+    pub issues: Vec<NotAppliedIssue>,
+    /// Who asked for the pull request.
+    pub author_user_id: Option<Uuid>,
+}
 
-    let send_result: Result<(), String> = async {
-        let stores = read_stores(pool, dashboard, project_id, issues)
-            .await
-            .map_err(|e| e.to_string())?;
-        let mut by_recipient: BTreeMap<Uuid, (StoreOwner, Vec<NotAppliedStore>)> = BTreeMap::new();
+/// An issue as it is by now: its id, its status, how and when it was resolved, and when its
+/// store's configuration was read last.
+type IssueNow = (
+    Uuid,
+    Option<String>,
+    Option<String>,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+);
 
-        for store in &stores {
-            let owners = owners_to_notify(pool, project_id, store.data_store_id)
-                .await
-                .map_err(|e| e.to_string())?;
-            for owner in owners {
-                by_recipient
+impl FixNotApplied {
+    /// The issues that the change has not reached by now either.
+    async fn still_open(&self, pool: &PgPool) -> Result<Vec<NotAppliedIssue>, sqlx::Error> {
+        let ids: Vec<Uuid> = self.issues.iter().map(|issue| issue.issue_id).collect();
+        let now: Vec<IssueNow> = sqlx::query_as(
+            r#"SELECT issue."_id", issue."status", issue."resolution", issue."resolvedAt",
+                      store."configurationReadAt"
+               FROM "DataSecurityIssue" issue
+               LEFT JOIN "DataStore" store ON store."_id" = issue."dataStoreId"
+               WHERE issue."projectId" = $1 AND issue."_id" = ANY($2) AND issue."deletedAt" IS NULL"#,
+        )
+        .bind(self.project_id)
+        .bind(&ids)
+        .fetch_all(pool)
+        .await?;
+        let is_open = |issue: &&NotAppliedIssue| {
+            now.iter()
+                .any(|(id, status, resolution, resolved_at, read_at)| {
+                    let status = status.as_deref().unwrap_or_default();
+                    let resolution = resolution.as_deref();
+                    let standing =
+                        standing_of(status, resolution, *resolved_at, *read_at, self.merged_at);
+                    *id == issue.issue_id && standing == IssueStanding::Open
+                })
+        };
+        Ok(self.issues.iter().filter(is_open).cloned().collect())
+    }
+
+    /// Who is to hear of `stores`: the owners of each, and the author of all of them.
+    async fn readers(
+        &self,
+        pool: &PgPool,
+        stores: &[NotAppliedStore],
+    ) -> Result<Vec<(StoreOwner, Vec<NotAppliedStore>)>, sqlx::Error> {
+        let mut readers: BTreeMap<Uuid, (StoreOwner, Vec<NotAppliedStore>)> = BTreeMap::new();
+        for store in stores {
+            for owner in owners_to_notify(pool, self.project_id, store.data_store_id).await? {
+                readers
                     .entry(owner.id)
                     .or_insert_with(|| (owner, Vec::new()))
                     .1
                     .push(store.clone());
             }
         }
-
-        if let Some(author_id) = author_user_id {
+        if let Some(author_id) = self.author_user_id {
             let author: Option<(Uuid, Option<String>)> = sqlx::query_as(
                 r#"SELECT "_id", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
             )
             .bind(author_id)
             .fetch_optional(pool)
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
             if let Some((id, Some(email))) = author {
-                if !email.is_empty() {
-                    // The author hears of every store: they asked for the whole fix.
-                    by_recipient.insert(id, (StoreOwner { id, email }, stores.clone()));
-                }
+                // The author hears of every store: they asked for the whole fix.
+                readers.insert(id, (StoreOwner { id, email }, stores.to_vec()));
             }
         }
+        Ok(readers
+            .into_values()
+            .filter(|(reader, _)| !reader.email.is_empty())
+            .take(MAX_NOT_APPLIED_RECIPIENTS)
+            .collect())
+    }
+}
 
-        let subject = get_fix_not_applied_subject(fix);
-        for (owner, recipient_stores) in by_recipient.into_values().take(MAX_NOT_APPLIED_RECIPIENTS)
-        {
-            if owner.email.is_empty() {
-                continue;
-            }
-            let markdown = build_fix_not_applied_markdown(fix, &recipient_stores, 0);
-            let html_message = render_email_markdown(markdown.as_str());
-            emailed += 1;
-            if let Some(sender) = email_sender {
-                if let Err(error) = sender
-                    .send_fix_notice_email(
-                        &owner.email,
-                        &subject,
-                        &html_message,
-                        project_id,
-                        owner.id,
-                    )
-                    .await
-                {
-                    tracing::error!(
-                        "DataSecurity: could not email {} about a merged fix that was not applied: {error}",
-                        owner.email
-                    );
-                }
-            }
+#[async_trait]
+impl Notice for FixNotApplied {
+    const JOB: &'static str = "DataSecurity:TellOwnersOfFixNotApplied";
+    const DOMAIN: JobDomain = JobDomain::DataSecurity;
+
+    /// Emails the stores' owners and the pull request's author, and notes it on each issue's
+    /// timeline and its store's (`DataSecurityFixNotAppliedNotice.send`). A store that the change
+    /// reached by now is left out.
+    async fn tell(
+        &self,
+        deps: &ExecutorDeps,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
+        let (pool, project_id) = (&deps.pool, self.project_id);
+        let issues = self.still_open(pool).await.map_err(failed)?;
+        if issues.is_empty() {
+            return Ok(());
         }
+        let dashboard = DashboardUrl::from_env(&deps.env);
+        let stores = read_stores(pool, &dashboard, project_id, &issues)
+            .await
+            .map_err(failed)?;
+        let readers = self.readers(pool, &stores).await.map_err(failed)?;
+        let subject = get_fix_not_applied_subject(&self.fix);
+        for (StoreOwner { id, email }, stores) in &readers {
+            let markdown = build_fix_not_applied_markdown(&self.fix, stores, 0);
+            let envelope = simple_message(&subject, &render_email_markdown(markdown.as_str()));
+            telling.email_person(project_id, *id, email, envelope).await;
+        }
+        if !telling.is_over() {
+            return Ok(());
+        }
+        let emailed = telling.people_told().await?;
+        let line = describe_not_applied_line(&self.fix, !readers.is_empty(), emailed);
+        let issue_ids: Vec<Uuid> = issues.iter().map(|issue| issue.issue_id).collect();
+        let (pool, service) = (pool.clone(), Arc::clone(&deps.service));
+        let write = async move {
+            note_on_issues(
+                &pool,
+                &service,
+                project_id,
+                &issue_ids,
+                "FixNotApplied",
+                Some("IssueFixNotApplied"),
+                ORANGE_500,
+                line.as_str(),
+                None,
+            )
+            .await;
+            Ok(())
+        };
+        telling.tell(TIMELINE, write).await;
         Ok(())
     }
-    .await;
-
-    if let Err(error) = send_result {
-        tracing::error!(
-            "DataSecurity: could not email the owners about a merged fix that was not applied: {error}"
-        );
-    }
-
-    let issue_ids: Vec<Uuid> = issues.iter().map(|i| i.issue_id).collect();
-    let line = describe_not_applied_line(fix, emailed);
-    note_on_issues(
-        pool,
-        service,
-        project_id,
-        &issue_ids,
-        "FixNotApplied",
-        Some("IssueFixNotApplied"),
-        ORANGE_500,
-        line.as_str(),
-        None,
-    )
-    .await;
-
-    emailed
 }
 
 #[cfg(test)]
@@ -412,11 +404,11 @@ mod tests {
             .contains("**orders \\*prod\\***: Anyone on the internet can read it."));
 
         assert_eq!(
-            describe_not_applied_line(&fix, 0).as_str(),
+            describe_not_applied_line(&fix, false, 0).as_str(),
             "Merged, not applied: pull request [#57](https://github.com/acme/infra/pull/57) merged a day ago, but the store still fails this check when read again. An apply is usually what is missing. Nobody was emailed: the store has no owner, and nobody asked for the pull request."
         );
         assert_eq!(
-            describe_not_applied_line(&fix, 2).as_str(),
+            describe_not_applied_line(&fix, true, 2).as_str(),
             "Merged, not applied: pull request [#57](https://github.com/acme/infra/pull/57) merged a day ago, but the store still fails this check when read again. An apply is usually what is missing. 2 people were emailed: the store's owners and the pull request's author."
         );
     }

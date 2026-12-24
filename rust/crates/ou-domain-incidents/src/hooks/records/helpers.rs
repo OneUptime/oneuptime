@@ -1191,41 +1191,6 @@ pub(super) async fn finish_open_stack_rules(
     }
 }
 
-/// Node's `MonitorCreateAdditionsUtil`, for an incident on an OpenStack part: the notices a
-/// monitor decided on before the create (`miscDataProps.monitorCreateAdditions.openStackNotices`,
-/// from OneUptime's own write only), written down once the incident exists
-/// (`OpenStackProjectNotices.recordPreparedForIncident`). Never fails the incident: what could not
-/// be written is left to its follow-up job.
-pub(super) async fn record_open_stack_notices(
-    ctx: HookContext<'_>,
-    postgres: Option<&sqlx::PgPool>,
-    incident_id: &str,
-    project_id: &str,
-    on_create: &OnCreate,
-) {
-    let create_by = &on_create.create_by;
-    let notices = create_by
-        .misc_data_props
-        .get("monitorCreateAdditions")
-        .filter(|_| create_by.props.is_root)
-        .and_then(|additions| additions.get("openStackNotices"))
-        .and_then(Value::as_object);
-    let (Some(notices), Some(pool)) = (notices, postgres.or(ctx.service.primary_pool())) else {
-        return;
-    };
-    let is_written = ou_model_hooks::openstack_notice_deliveries::record_prepared_for_incident(
-        ctx.service,
-        pool,
-        project_id,
-        incident_id,
-        notices,
-    )
-    .await;
-    if !is_written {
-        on_create.steps_left.leave();
-    }
-}
-
 /// Node's `MonitorCreateAdditionsUtil`, for an incident: the roles a monitor's criteria give
 /// people on the incident it opens (`miscDataProps.monitorCreateAdditions.memberRoles`, from
 /// OneUptime's own write only), each to a member of the project who does not hold it yet.

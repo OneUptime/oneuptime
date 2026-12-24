@@ -2,30 +2,36 @@
 //! records' own hooks:
 //! - an incident on a hypervisor: who is told (the project that runs instances there and has an
 //!   address turned on, once however many times it is configured), what each notice says of what
-//!   the project holds there, and the feed line saying who is and is not told; written once the
-//!   incident is made, and only once however often its first steps run;
+//!   the project holds there, and the feed line saying who is and is not told; written by the job
+//!   that the incident is made with, and only once however often that runs;
 //! - a private incident, one only of disabled workers, and one on no cloud tell nobody;
 //! - a maintenance event on a zone: its parts kept as Node kept them, one notice for a project
-//!   however many hosts it names, and its feed line.
+//!   however many hosts it names, and its feed line;
+//! - what could not be read when the incident or the event was made is read by a later run, which
+//!   tells the same people the same.
 //!
 //! Who is told, case by case, is held to Node's own decision in `ou-openstack`'s
 //! `tests/node_notices_parity.rs`. That a monitor hands its incident's notices over is
 //! `ou-monitor`'s `tests/records.rs`.
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
+use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     testing::fresh_pool, CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor,
 };
 use ou_domain_core::openstack_notice_writer::{
-    prepare_for_incident, register_maintenance_notice_hooks, IncidentOnAPart,
+    prepare_for_incident, register_notice_hooks, IncidentOnAPart,
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::openstack_notice_deliveries::record_prepared_for_incident;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_testkit::or_skip;
+use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::testing::run_owed_notices;
+use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
@@ -36,7 +42,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const SECRET: &str = "openstack-notices-test-secret";
 
 /// The service records are written through, with their hooks.
-fn service_for(pool: &PgPool) -> TestResult<PgService> {
+fn service_for(pool: &PgPool) -> TestResult<Arc<PgService>> {
     let mut hooks = PgHookRegistry::new();
     register_base_model_hooks(
         &mut hooks,
@@ -48,15 +54,58 @@ fn service_for(pool: &PgPool) -> TestResult<PgService> {
             .with_postgres(pool.clone())
             .with_encryption_secret(SECRET),
     )?;
-    register_maintenance_notice_hooks(&mut hooks)?;
-    Ok(PgService::new(
+    register_notice_hooks(&mut hooks)?;
+    Ok(Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
             hooks,
             encryption_secret: SECRET.to_string(),
             ..PgServiceConfig::default()
         },
-    ))
+    )))
+}
+
+/// Runs what the records made so far owe the projects: what failed.
+async fn run_what_is_owed(service: &Arc<PgService>, pool: &PgPool) -> TestResult<Vec<String>> {
+    let cache = Arc::new(LocalCacheBackend::new(100));
+    let deps = ExecutorDeps::new(pool.clone(), Arc::clone(service), cache);
+    let mut jobs = DomainExecutorRegistry::ported_only();
+    ou_domain_core::register_executors(&mut jobs, &deps);
+    Ok(run_owed_notices(&jobs, pool).await?)
+}
+
+/// Has `table` be there, or away, as it is in a moment in which it cannot be read.
+async fn set_away(pool: &PgPool, table: &str, is_away: bool) -> TestResult {
+    let (from, to) = if is_away {
+        (table.to_string(), format!("{table}Away"))
+    } else {
+        (format!("{table}Away"), table.to_string())
+    };
+    let rename = format!(r#"ALTER TABLE "{from}" RENAME TO "{to}""#);
+    sqlx::query(sqlx::AssertSqlSafe(rename))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// An incident of `notices`, as a monitor opens it: its id.
+async fn open_incident(service: &PgService, cloud: &Cloud, notices: &Value) -> TestResult<Uuid> {
+    let mut create = CreateBy::new(Map::new(), InteractionProps::root());
+    for (column, value) in [
+        ("projectId", cloud.project_id.to_string()),
+        ("title", "compute-1 is down".to_string()),
+        ("incidentSeverityId", cloud.severity.to_string()),
+    ] {
+        create.data.insert(column.to_string(), json!(value));
+    }
+    create.misc_data_props.insert(
+        "monitorCreateAdditions".to_string(),
+        json!({ "monitorName": "Hypervisors", "openStackNotices": notices }),
+    );
+    let table = find_table("Incident").ok_or("the incident table")?;
+    let created = service.create_with(table, create).await?;
+    let id = created.record.get("_id").and_then(Value::as_str);
+    Ok(Uuid::parse_str(id.ok_or("the incident's id")?)?)
 }
 
 /// A project with an OpenStack cloud and what it holds.
@@ -407,27 +456,10 @@ async fn an_incident_on_a_hypervisor_writes_down_who_its_notices_tell() -> TestR
         assert_eq!(prepare_for_incident(&service, &pool, &asked).await, None);
     }
 
-    // The incident's first steps write them down: one delivery, Pending, and its feed line.
-    let mut data = Map::new();
-    data.insert("projectId".to_string(), json!(cloud.project_id.to_string()));
-    data.insert("title".to_string(), json!("compute-1 is down"));
-    data.insert(
-        "incidentSeverityId".to_string(),
-        json!(cloud.severity.to_string()),
-    );
-    let mut create = CreateBy::new(data, InteractionProps::root());
-    create.misc_data_props.insert(
-        "monitorCreateAdditions".to_string(),
-        json!({ "monitorName": "Hypervisors", "openStackNotices": notices }),
-    );
-    let table = find_table("Incident").ok_or("the incident table")?;
-    let created = service.create_with(table, create).await?;
-    let incident_id = created
-        .record
-        .get("_id")
-        .and_then(Value::as_str)
-        .ok_or("the incident's id")?
-        .to_string();
+    // The job the incident is made with writes them down: one delivery, Pending, and its feed line.
+    let incident_uuid = open_incident(&service, &cloud, &notices).await?;
+    let incident_id = incident_uuid.to_string();
+    assert!(run_what_is_owed(&service, &pool).await?.is_empty());
     let written = deliveries(&pool, &cloud).await?;
     assert_eq!(written.len(), 1, "{written:?}");
     let delivery = &written[0];
@@ -443,7 +475,6 @@ async fn an_incident_on_a_hypervisor_writes_down_who_its_notices_tell() -> TestR
     assert_eq!(delivery["status"], json!("Pending"));
     assert_eq!(delivery["attempts"], json!(0));
     assert_eq!(delivery["facts"], notices["told"][0]["facts"]);
-    let incident_uuid = Uuid::parse_str(&incident_id)?;
     let lines = feed_lines(
         &pool,
         "IncidentFeed",
@@ -457,16 +488,9 @@ async fn an_incident_on_a_hypervisor_writes_down_who_its_notices_tell() -> TestR
         vec![notices["line"].as_str().unwrap_or_default().to_string()]
     );
 
-    // Run again, as a follow-up after a stop runs them: nothing is written twice.
+    // Run again, as after a stop: nothing is written twice.
     let handed = notices.as_object().cloned().unwrap_or_default();
-    record_prepared_for_incident(
-        &service,
-        &pool,
-        &cloud.project_id.to_string(),
-        &incident_id,
-        &handed,
-    )
-    .await;
+    record_prepared_for_incident(&service, &pool, cloud.project_id, incident_uuid, &handed).await?;
     assert_eq!(deliveries(&pool, &cloud).await?.len(), 1);
     assert_eq!(
         feed_lines(
@@ -518,6 +542,8 @@ async fn a_maintenance_event_on_a_zone_writes_down_one_notice_a_project() -> Tes
         .and_then(Value::as_str)
         .ok_or("the event's id")?
         .to_string();
+
+    assert!(run_what_is_owed(&service, &pool).await?.is_empty());
 
     // Its parts are kept as Node read them.
     let kept: Option<Value> = sqlx::query_scalar(
@@ -668,5 +694,98 @@ async fn a_maintenance_event_on_a_zone_writes_down_one_notice_a_project() -> Tes
             "#6366f1".to_string(),
         )]
     );
+    Ok(())
+}
+
+/// Neither the recipients nor what is on the cloud can be read when the incident and the event are
+/// made. Both are made, and a later run tells the same people the same.
+#[tokio::test]
+async fn what_could_not_be_read_is_read_by_a_later_run() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let service = service_for(&pool)?;
+    let cloud = seed(&pool).await?;
+    let labels = labels_on("compute-1");
+    let incident = IncidentOnAPart {
+        project_id: cloud.project_id,
+        cloud_id: Some(cloud.id),
+        is_private: false,
+        series_labels: Some(&labels),
+        monitor_steps: None,
+        now: at(),
+    };
+    let decided = prepare_for_incident(&service, &pool, &incident).await;
+    let decided = decided.ok_or("the incident's notices")?;
+
+    let mut told = Vec::new();
+    for unread in ["OpenStackProjectNotice", "OpenStackResource"] {
+        set_away(&pool, unread, true).await?;
+        let handed = prepare_for_incident(&service, &pool, &incident).await;
+        let handed = handed.ok_or("what the incident is decided from")?;
+        assert_eq!(handed.get("told"), None, "{handed}");
+        let id = open_incident(&service, &cloud, &handed).await?;
+        let failures = run_what_is_owed(&service, &pool).await?;
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(deliveries(&pool, &cloud).await?.len(), told.len());
+
+        set_away(&pool, unread, false).await?;
+        assert!(run_what_is_owed(&service, &pool).await?.is_empty());
+        told.push(id.to_string());
+        let written = deliveries(&pool, &cloud).await?;
+        assert_eq!(
+            written
+                .iter()
+                .map(|delivery| delivery["incidentId"].clone())
+                .collect::<Vec<_>>(),
+            told.iter().map(|id| json!(id)).collect::<Vec<_>>()
+        );
+        for delivery in &written {
+            assert_eq!(delivery["facts"], decided["told"][0]["facts"]);
+        }
+        let (feed, event) = ("IncidentFeed", "incidentFeedEventType");
+        let lines = feed_lines(&pool, feed, "incidentId", event, id).await?;
+        assert_eq!(json!(lines), json!([decided["line"]]));
+    }
+
+    let mut data = Map::new();
+    for (column, value) in [
+        ("projectId", json!(cloud.project_id.to_string())),
+        ("title", json!("Drain zone nova")),
+        (
+            "currentScheduledMaintenanceStateId",
+            json!(cloud.scheduled.to_string()),
+        ),
+        ("startsAt", json!((at() + Duration::days(1)).to_rfc3339())),
+        ("endsAt", json!((at() + Duration::days(2)).to_rfc3339())),
+        (
+            "openStackParts",
+            json!([{ "openStackCloudId": cloud.id, "kind": "AvailabilityZone", "name": "nova", "regionName": "RegionOne" }]),
+        ),
+    ] {
+        data.insert(column.to_string(), value);
+    }
+    let table = find_table("ScheduledMaintenance").ok_or("the maintenance table")?;
+    let create = CreateBy::new(data, InteractionProps::root());
+    service.create_with(table, create).await?;
+    set_away(&pool, "OpenStackResource", true).await?;
+    assert_eq!(run_what_is_owed(&service, &pool).await?.len(), 1);
+    set_away(&pool, "OpenStackResource", false).await?;
+    assert!(run_what_is_owed(&service, &pool).await?.is_empty());
+    let written = deliveries(&pool, &cloud).await?;
+    let events: Vec<&Value> = written.iter().map(|delivery| &delivery["event"]).collect();
+    assert_eq!(
+        events,
+        ["Incident Opened", "Incident Opened", "Maintenance Planned"]
+    );
+    assert!(run_what_is_owed(&service, &pool).await?.is_empty());
+    assert_eq!(deliveries(&pool, &cloud).await?.len(), 3);
+
+    // An incident that is private by the time it is told of stays between its people.
+    let private = open_incident(&service, &cloud, &decided).await?;
+    sqlx::query(r#"UPDATE "Incident" SET "isPrivate" = TRUE WHERE "_id" = $1"#)
+        .bind(private)
+        .execute(&pool)
+        .await?;
+    assert!(run_what_is_owed(&service, &pool).await?.is_empty());
+    assert_eq!(deliveries(&pool, &cloud).await?.len(), 3);
     Ok(())
 }

@@ -27,16 +27,19 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheBackend, CacheScript, CacheStructures, ScriptAnswer};
 use ou_config::js;
 use ou_db_ch::ClickHouseClient;
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_db_pg::owed_notices::OwedNotice;
 use ou_notifications::handlebars::js_number_to_string;
 use ou_telemetry::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
 use ou_telemetry::{
     budget_active_set_key, budget_day_key, compute_budget_day, BudgetDay, BUDGET_TOTAL_SIGNAL_SLUG,
 };
-use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
+use ou_workers::catalog::{
+    DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
+};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
-use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
+use ou_workers::owed_notices::{register_notice, Notice as NoticeToTell, Telling};
 use ou_workers::ExecutorDeps;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
 use std::collections::hash_map::Entry;
@@ -549,7 +552,7 @@ pub fn scope_rows(
 // ============================================================================
 
 /// Which notice (`TelemetryIngestionBudgetNoticeKind`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NoticeKind {
     /// The warning threshold was crossed.
     Warning,
@@ -884,50 +887,55 @@ fn usage_page_link(deps: &ExecutorDeps, project_id: &str) -> Option<String> {
     ))
 }
 
-/// Emails `notice` to the project's owners, as Node's
-/// `ProjectService.sendEmailToProjectOwners` does: one `SimpleMessage` each.
-/// Fails only when the owners cannot be read.
-async fn email_project_owners(
-    deps: &ExecutorDeps,
+/// What a project's owners are owed of one budget and day, until each of them has the email.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BudgetNotice {
     project_id: Uuid,
-    notice: &Notice,
-) -> Result<(), String> {
-    let owners = ou_db_pg::project_people::owners(&deps.service, project_id)
-        .await
-        .map_err(|error| error.to_string())?;
-    let dispatcher = ChannelDispatcher::from_executor_deps(deps);
-    for owner in owners {
-        let Some(email) = owner.email.filter(|email| !email.trim().is_empty()) else {
-            continue;
-        };
-        let mut vars = Map::new();
-        vars.insert("subject".to_string(), json!(notice.subject));
-        vars.insert("message".to_string(), json!(notice.html));
-        let envelope = EmailEnvelope {
-            subject: notice.subject.clone(),
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_string()),
-            vars,
-            body: None,
-            language: None,
-        };
-        let about = NotificationAbout {
-            project_id: Some(project_id),
-            user_id: Some(owner.id),
-            ..NotificationAbout::default()
-        };
-        if !dispatcher
-            .send_email(&email, envelope, &about, None)
-            .await
-            .sent
-        {
-            tracing::error!(
-                "TelemetryIngestionBudgetMetrics: could not email Project Owner {} of project {project_id} about its ingestion budget",
-                owner.id
-            );
-        }
+    kind: NoticeKind,
+    /// The budget's day hash.
+    day_key: String,
+    /// When the budget starts anew, and the notice is over.
+    resets_at: DateTime<Utc>,
+    subject: String,
+    html: String,
+}
+
+impl BudgetNotice {
+    /// The notice, one of its kind for each budget and day.
+    fn of_the_day(&self) -> OwedNotice {
+        self.owed(format!("{}:{}", self.day_key, self.kind.field()))
     }
-    Ok(())
+
+    /// Whether the budget is used up by now, which its owners are told by itself.
+    async fn is_used_up(&self, deps: &ExecutorDeps) -> bool {
+        let key = std::slice::from_ref(&self.day_key);
+        let counters = read_day_counters(Some(deps.cache.as_ref()), key).await;
+        counters.is_some_and(|read| read.iter().any(|day| day.exhausted_at.is_some()))
+    }
+}
+
+#[async_trait]
+impl NoticeToTell for BudgetNotice {
+    const JOB: &'static str = "TelemetryIngestionBudget:TellProjectOwners";
+    const DOMAIN: JobDomain = JobDomain::Telemetry;
+
+    /// Emails the Project Owners while the budget's day goes on, and a warning only until the
+    /// budget is used up.
+    async fn tell(
+        &self,
+        deps: &ExecutorDeps,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
+        let is_over = Utc::now() >= self.resets_at
+            || (self.kind == NoticeKind::Warning && self.is_used_up(deps).await);
+        if is_over {
+            return Ok(());
+        }
+        telling
+            .email_project_owners(self.project_id, &self.subject, &self.html)
+            .await
+    }
 }
 
 // ============================================================================
@@ -1095,81 +1103,60 @@ impl Sweep<'_> {
         }
     }
 
-    /// Tells each scope's Project Owners what is due today and was not told
-    /// yet: that it was used up, else that it crossed the warning; each
-    /// claimed on the day hash first, so it is sent once
-    /// (`sendNotices`).
+    /// Has each scope's Project Owners told what is due today and is not told yet: that the budget
+    /// was used up, else that it crossed the warning. It is claimed on the day hash once it is
+    /// written down, so that the next sweep finds what could not be (`sendNotices`).
     async fn send_notices(&mut self, scopes: &[SweepScope], counters: &[DayCounters]) -> u64 {
         let mut sent = 0;
         for (scope, counted) in scopes.iter().zip(counters) {
-            if scope.limits.daily_budget.bytes.is_none() {
+            let is_used_up = counted.exhausted_at.is_some();
+            let is_due = if is_used_up {
+                counted.exhausted_notice_sent_at.is_none()
+            } else {
+                counted.warning_crossed_at.is_some() && counted.warning_notice_sent_at.is_none()
+            };
+            if scope.limits.daily_budget.bytes.is_none() || !is_due {
                 continue;
             }
-            let exhausted_due =
-                counted.exhausted_at.is_some() && counted.exhausted_notice_sent_at.is_none();
-            let warning_due =
-                counted.warning_crossed_at.is_some() && counted.warning_notice_sent_at.is_none();
-            if !exhausted_due && !warning_due {
-                continue;
-            }
+            let kind = if is_used_up {
+                NoticeKind::Exhausted
+            } else {
+                NoticeKind::Warning
+            };
             let day_key = budget_day_key(
                 &self.day.id,
                 scope.member.scope.as_str(),
                 &scope.member.scope_id,
                 &scope.member.signal_slug,
             );
-            let kind = if exhausted_due {
-                let claimed = claim_notice(
-                    self.cache(),
-                    &day_key,
-                    NoticeKind::Exhausted.field(),
-                    Utc::now().timestamp_millis(),
-                )
-                .await;
-                // The warning is not sent after the budget is used up.
-                claim_notice(
-                    self.cache(),
-                    &day_key,
-                    NoticeKind::Warning.field(),
-                    Utc::now().timestamp_millis(),
-                )
-                .await;
-                claimed.then_some(NoticeKind::Exhausted)
-            } else if claim_notice(
-                self.cache(),
-                &day_key,
-                NoticeKind::Warning.field(),
-                Utc::now().timestamp_millis(),
-            )
-            .await
-            {
-                Some(NoticeKind::Warning)
-            } else {
-                None
-            };
-            let Some(kind) = kind else {
-                continue;
-            };
-            match self.tell_owners(kind, scope, counted).await {
-                Ok(true) => sent += 1,
-                Ok(false) => {}
-                Err(error) => tracing::error!(
-                    "TelemetryIngestionBudgetMetrics: could not tell the owners of project {} about its {} ingestion budget: {error}",
+            if let Err(error) = self.owe_notice(kind, scope, counted, &day_key).await {
+                tracing::error!(
+                    "TelemetryIngestionBudgetMetrics: could not have the owners of project {} told about its {} ingestion budget: {error}",
                     scope.member.project_id,
                     scope.member.signal_slug
-                ),
+                );
+                continue;
             }
+            let now_ms = Utc::now().timestamp_millis();
+            let claimed = claim_notice(self.cache(), &day_key, kind.field(), now_ms).await;
+            if is_used_up {
+                // The warning is not sent after the budget is used up.
+                let warning = NoticeKind::Warning.field();
+                claim_notice(self.cache(), &day_key, warning, now_ms).await;
+            }
+            sent += u64::from(claimed);
         }
         sent
     }
 
-    /// Sends one notice; false when the scope has no notice to send.
-    async fn tell_owners(
+    /// Writes down the notice of a scope's budget, for a job of its own to send.
+    async fn owe_notice(
         &mut self,
         kind: NoticeKind,
         scope: &SweepScope,
         counted: &DayCounters,
-    ) -> Result<bool, String> {
+        day_key: &str,
+    ) -> Result<(), String> {
         let project_id =
             Uuid::parse_str(&scope.member.project_id).map_err(|error| error.to_string())?;
         let project_name = match self.project_names.entry(scope.member.project_id.clone()) {
@@ -1187,7 +1174,7 @@ impl Sweep<'_> {
             }
         };
         let link = usage_page_link(self.deps, &scope.member.project_id);
-        let Some(notice) = notice(
+        let Some(Notice { subject, html }) = notice(
             kind,
             project_name.as_deref(),
             scope,
@@ -1196,10 +1183,20 @@ impl Sweep<'_> {
             self.day.resets_at,
             link.as_deref(),
         ) else {
-            return Ok(false);
+            return Ok(());
         };
-        email_project_owners(self.deps, project_id, &notice).await?;
-        Ok(true)
+        let owed = BudgetNotice {
+            project_id,
+            kind,
+            day_key: day_key.to_string(),
+            resets_at: self.day.resets_at,
+            subject,
+            html,
+        };
+        owed.of_the_day()
+            .write_down(&self.deps.pool)
+            .await
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -1348,18 +1345,23 @@ impl DomainJobExecutor for PublishTelemetryIngestionBudgetMetrics {
     }
 }
 
-/// Puts the job on the worker's executors.
+/// Puts the jobs on the worker's executors.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     registry.register_job(
         PUBLISH_TELEMETRY_INGESTION_BUDGET_METRICS,
         Arc::new(PublishTelemetryIngestionBudgetMetrics::new(deps.clone())),
     );
+    register_notice::<BudgetNotice>(registry, deps);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use ou_db_pg::testing::fresh_pool;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_notifications::test_mail::TestMail;
+    use ou_workers::testing::{run_owed_notices, seed_project};
 
     fn scope(
         scope: BudgetScope,
@@ -1954,6 +1956,52 @@ mod tests {
                 cache.delete(key).await?;
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn owners_whose_email_was_refused_are_told_by_the_next_run_while_the_day_goes_on(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let mail = TestMail::default();
+        let mail_service = mail.service(Arc::clone(&service));
+        let cache = Arc::new(ou_cache::LocalCacheBackend::new(64));
+        let deps = ExecutorDeps::new(pool.clone(), service, cache).with_mail_service(mail_service);
+        let mut registry = DomainExecutorRegistry::ported_only();
+        register_executors(&mut registry, &deps);
+
+        let (project_id, _) = seed_project(&pool, &["ada", "ben"]).await?;
+        let notice = |day_key: &str, resets_at: DateTime<Utc>| BudgetNotice {
+            project_id,
+            kind: NoticeKind::Exhausted,
+            day_key: day_key.to_string(),
+            resets_at,
+            subject: format!("Used up: {day_key}"),
+            html: "Nothing is stored.".to_string(),
+        };
+        let today = notice("today", Utc::now() + ChronoDuration::hours(1)).of_the_day();
+        let yesterday = notice("yesterday", Utc::now() - ChronoDuration::hours(1)).of_the_day();
+        for notice in [&today, &yesterday] {
+            notice.write_down(&pool).await?;
+        }
+
+        mail.refuse_address("ada@example.com");
+        assert_eq!(run_owed_notices(&registry, &pool).await?.len(), 1);
+        let told = |name: &str| (format!("{name}@example.com"), "Used up: today".to_string());
+        assert_eq!(mail.taken(), [told("ben")]);
+
+        // The sweep that finds the same day again adds nothing to it.
+        today.write_down(&pool).await?;
+        mail.take_every_address();
+        assert!(run_owed_notices(&registry, &pool).await?.is_empty());
+        assert_eq!(mail.taken(), [told("ben"), told("ada")]);
+        today.write_down(&pool).await?;
+        assert!(run_owed_notices(&registry, &pool).await?.is_empty());
+        assert_eq!(mail.taken().len(), 2);
         Ok(())
     }
 }

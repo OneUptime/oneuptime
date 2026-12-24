@@ -17,6 +17,7 @@ use ou_database_agent::js::{js_trim, utf16_prefix};
 use ou_db_pg::{find_table, InteractionProps, PgService, UpdateBy};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{create_feed_item, FeedItem};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -47,7 +48,8 @@ pub mod fix_line_colors {
 }
 
 /// The pull request a fix came in, as a resolution keeps it (`DataSecurityIssueResolutionFix`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ResolutionFix {
     pub pull_request_id: String,
     pub task_id: Option<String>,

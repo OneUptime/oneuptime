@@ -7,7 +7,7 @@
 //! 2. On every check, classifies each issue (`Applied`, `Open`, `NotThisFix`), upgrades
 //!    newly-applied issues to `FixedInInfrastructureCode`, asks for one re-read a day after merge,
 //!    settles the verdict (`Verified`, `Watching`, `AwaitingDeploy`, `Unverifiable`), and once a
-//!    day-after read still fails, emails store owners & author once (`DataSecurityFixNotAppliedNotice`).
+//!    day-after read still fails, owes store owners & author one email of it ([`FixNotApplied`]).
 
 use std::collections::HashMap;
 
@@ -25,16 +25,14 @@ use ou_ai::code_fix::fix_production::verifier::{FixProductionVerifier, FollowedF
 use ou_ai::AiError;
 use ou_db_pg::PgService;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
-use ou_model_hooks::DashboardUrl;
+use ou_workers::owed_notices::Notice as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::data_security::feed::ORANGE_500;
-use crate::data_security::fix_not_applied_notice::{
-    send_fix_not_applied_notice, FixNoticeEmailSender, NotAppliedIssue,
-};
+use crate::data_security::fix_not_applied_notice::{FixNotApplied, NotAppliedIssue};
 use crate::data_security::issue_resolutions::{
     mark_fixed_in_infrastructure_code, note_on_issues, resolution_fix_of,
 };
@@ -143,8 +141,6 @@ pub fn standing_of(
 /// (`StoreConfigurationFixWatch.verify`).
 pub async fn verify_store_configuration(
     verifier: &FixProductionVerifier,
-    dashboard: &DashboardUrl,
-    email_sender: Option<&dyn FixNoticeEmailSender>,
     fix: &mut FollowedFix,
     run: &mut VerifierRun,
 ) -> Result<(), AiError> {
@@ -264,13 +260,7 @@ pub async fn verify_store_configuration(
         && baseline.not_applied_told_at.is_none()
         && status != FixProductionStatus::Unverifiable
     {
-        baseline.not_applied_told_at = Some(to_iso(run.now));
-        verifier
-            .save_baseline(fix, "storeConfiguration", json!(baseline))
-            .await?;
-
-        let resolution_fix = resolution_fix_of(fix, task_id, None, None, None);
-        let notice_issues: Vec<NotAppliedIssue> = open_after_a_day
+        let issues = open_after_a_day
             .iter()
             .filter_map(|issue| {
                 Some(NotAppliedIssue {
@@ -280,21 +270,21 @@ pub async fn verify_store_configuration(
                 })
             })
             .collect();
-        let author_user_id = baseline
-            .asked_by_user_id
-            .as_deref()
-            .and_then(|id| Uuid::parse_str(id).ok());
-        send_fix_not_applied_notice(
-            pool,
-            service,
-            dashboard,
-            email_sender,
-            fix.project_id,
-            &resolution_fix,
-            &notice_issues,
-            author_user_id,
-        )
-        .await;
+        let notice = FixNotApplied {
+            project_id: fix.project_id,
+            fix: resolution_fix_of(fix, task_id, None, None, None),
+            merged_at,
+            issues,
+            author_user_id: baseline
+                .asked_by_user_id
+                .as_deref()
+                .and_then(|id| Uuid::parse_str(id).ok()),
+        };
+        let owed = notice.owed(format!("fix-not-applied:{}", fix.id));
+        baseline.not_applied_told_at = Some(to_iso(run.now));
+        verifier
+            .save_baseline_owing(fix, "storeConfiguration", json!(baseline), &owed)
+            .await?;
     }
 
     Ok(())

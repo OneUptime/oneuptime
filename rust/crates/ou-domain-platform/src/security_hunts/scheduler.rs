@@ -33,7 +33,7 @@ use super::hunt::{
     is_scheduled, next_run_at, read_filters, retry_at, run_arrival, run_errors, run_window,
     SecurityHuntRunWindow, SECURITY_HUNT_RUN_DELAY_IN_SECONDS,
 };
-use super::notifications::queue_hunt_found;
+use super::notifications::HuntFound;
 use super::search::{build_security_hunt_query, HuntRead};
 use crate::security_arrivals::{iso, read_storing};
 use crate::security_data_hooks::common::{date_text, holds_any_of, table};
@@ -43,12 +43,14 @@ use ou_analytics_api::reads::{count_rows_as, CountAsError};
 use ou_analytics_api::AnalyticsApiError;
 use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::owed_notices::OwedNotice;
 use ou_db_pg::{InteractionProps, PgRow};
 use ou_model_hooks::cloud_cost_report::is_project_member;
 use ou_schema_ir::find_ch_table;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -97,7 +99,7 @@ pub struct SecurityHuntRunOutcome {
     pub is_recorded: bool,
     /// Whether the run is in the hunt's history.
     pub is_kept_in_history: bool,
-    /// Whether the notification that tells its people was queued.
+    /// Whether its people are to be told: it found events, and its record held.
     pub is_notification_queued: bool,
 }
 
@@ -346,7 +348,7 @@ pub async fn run_hunt(
     let schedule = hunt.schedule.as_deref();
     // A hunt taken off its schedule since it was found due runs no more.
     if !is_scheduled(schedule) {
-        outcome.is_recorded = record(&deps.pool, hunt, RunRecord::OffSchedule).await;
+        outcome.is_recorded = record(&deps.pool, hunt, RunRecord::OffSchedule, None).await;
         return outcome;
     }
     let storing = match read_storing(&deps.pool).await {
@@ -362,7 +364,7 @@ pub async fn run_hunt(
     let next = next_run_at(schedule, hunt.next_run_at, now);
     // Nothing new to read yet: it is due again next interval.
     let Some(window) = window else {
-        outcome.is_recorded = record(&deps.pool, hunt, RunRecord::NothingNew { next }).await;
+        outcome.is_recorded = record(&deps.pool, hunt, RunRecord::NothingNew { next }, None).await;
         return outcome;
     };
     outcome.window = Some(window);
@@ -390,6 +392,7 @@ pub async fn run_hunt(
                     error: failure.message,
                     retry_at: retry_at(schedule, now),
                 },
+                None,
             )
             .await;
             if outcome.is_recorded {
@@ -400,6 +403,15 @@ pub async fn run_hunt(
         }
     };
     outcome.event_count = Some(event_count);
+    let owed = NonZeroU64::new(event_count).map(|event_count| {
+        let found = HuntFound {
+            project_id: hunt.project_id,
+            hunt_id: hunt.id,
+            event_count,
+            window,
+        };
+        found.of_the_run()
+    });
     outcome.is_recorded = record(
         &deps.pool,
         hunt,
@@ -409,15 +421,13 @@ pub async fn run_hunt(
             window,
             next,
         },
+        owed.as_ref(),
     )
     .await;
     if outcome.is_recorded {
+        outcome.is_notification_queued = owed.is_some();
         outcome.is_kept_in_history =
             keep_in_history(deps, hunt, &window, Some(event_count), None).await;
-    }
-    if outcome.is_recorded && event_count > 0 {
-        outcome.is_notification_queued =
-            queue_hunt_found(&deps.pool, hunt.project_id, hunt.id, event_count, &window).await;
     }
     outcome
 }
@@ -447,8 +457,13 @@ enum RunRecord {
 /// The run's record on its hunt, written only if the hunt still has the schedule it was read
 /// with - its next run and its window's start - and without moving `updatedAt`
 /// (`compareAndSetColumnsByIdWithoutHooks`): a hunt someone changed while it ran keeps the
-/// change. Whether it held; never fails.
-async fn record(pool: &PgPool, hunt: &DueHunt, write: RunRecord) -> bool {
+/// change. What people are owed of the run is written with it. Whether it held; never fails.
+async fn record(
+    pool: &PgPool,
+    hunt: &DueHunt,
+    write: RunRecord,
+    owed: Option<&OwedNotice>,
+) -> bool {
     // The hunt, and the schedule it was read with: `$1` to `$3`, bound first.
     const HELD: &str = r#" WHERE "_id" = $1
         AND "nextRunAt" IS NOT DISTINCT FROM $2
@@ -493,8 +508,17 @@ async fn record(pool: &PgPool, hunt: &DueHunt, write: RunRecord) -> bool {
                 .bind(window.start_time);
         }
     }
-    match query.execute(pool).await {
-        Ok(done) => done.rows_affected() == 1,
+    let recorded = async {
+        let mut transaction = pool.begin().await?;
+        let is_held = query.execute(&mut *transaction).await?.rows_affected() == 1;
+        if let Some(owed) = owed.filter(|_| is_held) {
+            owed.write_on(&mut transaction).await?;
+        }
+        transaction.commit().await?;
+        Ok::<bool, sqlx::Error>(is_held)
+    };
+    match recorded.await {
+        Ok(is_held) => is_held,
         Err(error) => {
             tracing::error!(hunt_id = %hunt.id, error = %error, "SecurityHuntScheduler: could not record a run of a hunt");
             false

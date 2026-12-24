@@ -59,7 +59,9 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_security::log_parsers::scrubbed::USER_ERASED_ON_REQUEST;
+use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::execution::{DeadlineReason, JobDeadline};
+use ou_workers::testing::run_owed_notices;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -1427,6 +1429,10 @@ async fn erasure_findings_threat_intel_multi_stretch_stamps_and_owner_failure_em
     // Once backoff elapses, final attempt hits MAX_ERASURE_ATTEMPTS -> Failed + emails ProjectOwner!
     let final_tick = process_open_requests_with_options(&deps_no_ch, &run_opts).await?;
     assert_eq!(final_tick.requests_failed, 1);
+    let mut notices = DomainExecutorRegistry::ported_only();
+    ou_workers::register_executors(&mut notices, &deps_no_ch);
+    let failures = run_owed_notices(&notices, &pool).await?;
+    assert!(failures.is_empty(), "{failures:?}");
     let sent = mailbox.0.lock().clone();
     assert!(
         sent.iter().any(|m| {

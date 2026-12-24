@@ -43,8 +43,9 @@ pub fn register_infra_hooks(
         "VMwareHealthSetting",
         Arc::new(vmware_health::VMwareHealthSettingHooks),
     )?;
-    // The OpenStack parts a maintenance event is on, kept as Node kept them, and who is told.
-    crate::openstack_notice_writer::register_maintenance_notice_hooks(registry)?;
+    // The OpenStack parts a maintenance event is on, kept as Node kept them, and who is told of
+    // it, and of an incident on such a part.
+    crate::openstack_notice_writer::register_notice_hooks(registry)?;
     registry.register(
         "VMwareHealthRuleOverride",
         Arc::new(vmware_overrides::VMwareHealthRuleOverrideHooks),

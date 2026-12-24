@@ -110,6 +110,8 @@ pub mod teams_message_markdown;
 pub mod telegram_polling;
 pub mod telegram_updates;
 pub mod telephony_config;
+#[cfg(any(test, feature = "testkit"))]
+pub mod test_mail;
 pub mod tries;
 pub mod twilio_errors;
 pub mod twilio_numbers;

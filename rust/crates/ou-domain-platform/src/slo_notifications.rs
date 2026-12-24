@@ -3,27 +3,37 @@
 //! (`SloWorkspaceNotifications`, `SloStatusPosts`), and the SLO's owners when it becomes
 //! At Risk or its budget is exhausted (`sendStatusChangeNotification` of `Slo:EvaluateSlos`).
 //!
-//! Nothing here fails the evaluation: a workspace or a notification that fails is logged,
-//! and the evaluation goes on.
+//! What a status tells is owed with the status itself ([`ou_db_pg::owed_notices`]) and told by
+//! jobs of its own, as long as the SLO has the status. A policy change is posted by the evaluation:
+//! a workspace that fails is logged, and the evaluation goes on.
 
 use crate::slo_feed::{
     format_js_number, format_request_budget, js_round, SloFeedRequestBudget, AT_RISK,
     BUDGET_EXHAUSTED, HEALTHY, MISCONFIGURED, PAUSED, WAITING,
 };
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_pg::owed_notices::OwedNotice;
 use ou_db_pg::workspace_messaging::{
     SloChanges, WorkspaceEventType, WorkspaceMessage, WorkspaceRecord,
 };
 use ou_markdown::MarkdownText;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
+use ou_workers::catalog::{DomainExecutorRegistry, JobDomain};
+use ou_workers::cron::HandlerError;
 use ou_workers::executors::owner_notifications::resolve_resource_owners;
+use ou_workers::executors::support::failed;
+use ou_workers::owed_notices::{register_notice, Notice, Telling, CHANNELS};
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService, EVENT_SLO_OWNER_STATUS_CHANGE,
 };
 use ou_workers::ExecutorDeps;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -210,12 +220,12 @@ fn status_posts_key(slo_id: Uuid) -> String {
     format!("{SLO_STATUS_POSTS_CACHE_NAMESPACE}-{slo_id}")
 }
 
-/// After an evaluation that measured the SLO: posts its status change to the rules that
-/// pick status changes, when there is one to say now - this evaluation's transition, or
-/// one held back for the interval - in the words `build_markdown` gives for the status it
-/// is said against, and remembers what the channels heard
-/// (`SloWorkspaceNotifications.postStatusChange`). Says which change was posted.
-pub async fn post_slo_status_change<F>(
+/// After an evaluation that measured the SLO: the message to the rules that pick status changes,
+/// when there is one to say now - this evaluation's transition, or one held back for the
+/// interval - in the words `build_markdown` gives for the status it is said against
+/// (`SloWorkspaceNotifications.postStatusChange`). It is one message however often it is owed,
+/// until the channels heard it.
+pub async fn slo_status_message<F>(
     deps: &ExecutorDeps,
     project_id: Uuid,
     slo_id: Uuid,
@@ -223,12 +233,11 @@ pub async fn post_slo_status_change<F>(
     new_status: &str,
     now: DateTime<Utc>,
     build_markdown: F,
-) -> Option<SloStatusPostDecision>
+) -> Option<OwedNotice>
 where
     F: FnOnce(Option<&str>) -> MarkdownText,
 {
-    let key = status_posts_key(slo_id);
-    let last_post = match deps.cache.get(&key).await {
+    let last_post = match deps.cache.get(&status_posts_key(slo_id)).await {
         Ok(stored) => stored.as_deref().and_then(read_slo_status_post),
         Err(err) => {
             tracing::error!(
@@ -240,35 +249,97 @@ where
         }
     };
     let decision = decide_slo_status_post(last_post.as_ref(), previous_status, new_status, now)?;
-    let markdown = build_markdown(decision.from.as_deref());
-    let record = slo_record(
+    let message = SloStatusMessage {
         project_id,
         slo_id,
-        SloChanges {
+        status: new_status.to_string(),
+        change: decision.change.to_string(),
+        markdown: build_markdown(decision.from.as_deref())
+            .as_str()
+            .to_string(),
+    };
+    let heard_at = last_post.map_or(now, |post| post.posted_at);
+    Some(message.owed(format!(
+        "slo-channels:{slo_id}:{new_status}:{}",
+        heard_at.timestamp_millis()
+    )))
+}
+
+/// A status of an SLO that the project's channels are to hear of.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SloStatusMessage {
+    project_id: Uuid,
+    slo_id: Uuid,
+    status: String,
+    /// The change (`SloStatusChange`), as the rules pick it.
+    change: String,
+    markdown: String,
+}
+
+#[async_trait]
+impl Notice for SloStatusMessage {
+    const JOB: &'static str = "Slo:PostStatusInChannels";
+    const DOMAIN: JobDomain = JobDomain::Slo;
+
+    /// Posts it, and remembers what the channels heard.
+    async fn tell(
+        &self,
+        deps: &ExecutorDeps,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
+        let slo_id = self.slo_id;
+        if !is_status_still(&deps.pool, slo_id, &self.status).await? {
+            return Ok(());
+        }
+        let changes = SloChanges {
             policy_changes: Vec::new(),
-            status_change: Some(decision.change.to_string()),
-        },
-    );
-    deps.workspace_messaging
-        .post_message(&WorkspaceMessage::new(record, markdown.as_str()))
-        .await;
-    let remembered = json!({ "status": new_status, "postedAt": now.to_rfc3339() }).to_string();
-    if let Err(err) = deps
-        .cache
-        .set(
-            &key,
-            remembered,
-            Duration::from_secs(SLO_STATUS_POSTS_CACHE_SECONDS),
-        )
-        .await
-    {
-        tracing::error!(
-            slo_id = %slo_id,
-            project_id = %project_id,
-            "SloWorkspaceNotifications: could not remember the status of SLO {slo_id} the channels were told: {err}"
-        );
+            status_change: Some(self.change.clone()),
+        };
+        let record = slo_record(self.project_id, slo_id, changes);
+        let message = WorkspaceMessage::new(record, self.markdown.as_str());
+        let messaging = Arc::clone(&deps.workspace_messaging);
+        let post = async move {
+            messaging.post_message(&message).await;
+            Ok(())
+        };
+        if !telling.tell(CHANNELS, post).await {
+            return Ok(());
+        }
+        let heard = json!({ "status": self.status, "postedAt": Utc::now().to_rfc3339() });
+        let kept_for = Duration::from_secs(SLO_STATUS_POSTS_CACHE_SECONDS);
+        let key = status_posts_key(slo_id);
+        if let Err(err) = deps.cache.set(&key, heard.to_string(), kept_for).await {
+            tracing::error!(
+                slo_id = %slo_id,
+                project_id = %self.project_id,
+                "SloWorkspaceNotifications: could not remember the status of SLO {slo_id} the channels were told: {err}"
+            );
+        }
+        Ok(())
     }
-    Some(decision)
+}
+
+/// Whether the SLO is still evaluated, and `status` is still its status.
+async fn is_status_still(pool: &PgPool, slo_id: Uuid, status: &str) -> Result<bool, HandlerError> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "ServiceLevelObjective"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL AND "isEnabled" AND NOT "isArchived"
+                 AND "sloStatus" = $2
+           )"#,
+    )
+    .bind(slo_id)
+    .bind(status)
+    .fetch_one(pool)
+    .await
+    .map_err(failed)
+}
+
+/// Registers the jobs that tell people of an SLO's status.
+pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
+    register_notice::<SloStatusMessage>(registry, deps);
+    register_notice::<SloStatusChangeNotice>(registry, deps);
 }
 
 /// `roundToTwoDecimals`, as JavaScript prints the result.
@@ -277,16 +348,17 @@ fn two_decimals(value: f64) -> String {
 }
 
 /// What the owners are told of an SLO that became At Risk or exhausted its budget.
-#[derive(Debug, Clone)]
-pub struct SloStatusChangeNotice<'a> {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SloStatusChangeNotice {
     /// The SLO's project.
     pub project_id: Uuid,
     /// The SLO.
     pub slo_id: Uuid,
     /// Its name.
-    pub slo_name: &'a str,
+    pub slo_name: String,
     /// Its status now.
-    pub new_status: &'a str,
+    pub new_status: String,
     /// Its SLI.
     pub sli_percentage: f64,
     /// Its target.
@@ -296,123 +368,78 @@ pub struct SloStatusChangeNotice<'a> {
     /// The budget left, in seconds (a time-based SLI).
     pub error_budget_remaining_seconds: f64,
     /// A request SLO's budget, said in requests.
-    pub request_budget: Option<&'a SloFeedRequestBudget>,
+    pub request_budget: Option<SloFeedRequestBudget>,
     /// The SLO's page.
-    pub slo_view_link: &'a str,
+    pub slo_view_link: String,
 }
 
-/// Tells the SLO's owners - or, when it has none, the project's owners - that it became At
-/// Risk or exhausted its budget, by every channel each chose for the event, as Node's
-/// `sendStatusChangeNotification` does: an email, a text, a call and a push, no WhatsApp
-/// (no approved template). Says whether any owner was reached, which is what stamps the
-/// rate limit; one owner failing costs the others nothing.
-pub async fn send_slo_status_change_notification(
-    deps: &ExecutorDeps,
-    notice: &SloStatusChangeNotice<'_>,
-) -> bool {
-    let owners = match resolve_resource_owners(
-        &deps.pool,
-        notice.project_id,
-        "ServiceLevelObjectiveOwnerUser",
-        "ServiceLevelObjectiveOwnerTeam",
-        "serviceLevelObjectiveId",
-        notice.slo_id,
-        true,
-    )
-    .await
-    {
-        Ok((owners, _)) => owners,
-        Err(err) => {
-            tracing::error!(
-                slo_id = %notice.slo_id,
-                project_id = %notice.project_id,
-                "Slo:EvaluateSlos - Error sending status change notification for SLO {}: {err}",
-                notice.slo_id
-            );
-            return false;
-        }
-    };
-    if owners.is_empty() {
-        return false;
+impl SloStatusChangeNotice {
+    /// The notice of what became so at `now`. While one of the same status waits, that one is
+    /// the notice.
+    pub fn owed_at(&self, now: DateTime<Utc>) -> OwedNotice {
+        let of_status = format!("slo-owners:{}:{}", self.slo_id, self.new_status);
+        let name = format!("{of_status}:{}", now.timestamp_millis());
+        self.owed(name).unless_owed(of_status)
     }
-    let project_name: String = sqlx::query_scalar(
-        r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(notice.project_id)
-    .fetch_optional(&deps.pool)
-    .await
-    .ok()
-    .flatten()
-    .filter(|name: &String| !name.is_empty())
-    .unwrap_or_else(|| "OneUptime".to_string());
-    let slo_name = if notice.slo_name.is_empty() {
-        "SLO"
-    } else {
-        notice.slo_name
-    };
-    let new_status = notice.new_status;
-    let subject = format!("[SLO {new_status}] {slo_name}");
-    let current_sli = two_decimals(notice.sli_percentage);
-    let budget_percentage = two_decimals(notice.error_budget_remaining_percentage);
-    // The budget left in the SLI's own words: "12.5 minutes", or "1,234 failed requests"
-    // ("-12 slow requests" once spent).
-    let request_budget_text = notice.request_budget.map(|budget| {
-        let sign = if js_round(budget.remaining_events) < 0.0 {
-            "-"
-        } else {
-            ""
-        };
-        format!("{sign}{}", format_request_budget(budget))
-    });
-    let budget_minutes = two_decimals(notice.error_budget_remaining_seconds / 60.0);
-    let budget_left_text = request_budget_text
-        .clone()
-        .unwrap_or_else(|| format!("{budget_minutes} minutes"));
 
-    let mut vars = Map::new();
-    for (key, value) in [
-        ("sloName", slo_name.to_string()),
-        ("projectName", project_name.clone()),
-        ("sloStatus", new_status.to_string()),
-        ("targetPercentage", two_decimals(notice.target_percentage)),
-        ("currentSliPercentage", current_sli.clone()),
-        ("errorBudgetRemainingPercentage", budget_percentage.clone()),
-        ("sloViewLink", notice.slo_view_link.to_string()),
-        ("subject", subject.clone()),
-    ] {
-        vars.insert(key.to_string(), Value::String(value));
-    }
-    match &request_budget_text {
-        Some(requests) => {
-            vars.insert(
-                "errorBudgetRemainingRequests".to_string(),
-                Value::String(requests.clone()),
-            );
-        }
-        None => {
-            vars.insert(
-                "errorBudgetRemainingMinutes".to_string(),
-                Value::String(budget_minutes.clone()),
-            );
-        }
-    }
-    let news = format!(
-        "SLO {new_status}: \"{slo_name}\" in {project_name}. Error budget remaining: {budget_percentage}% ({budget_left_text}). View: {}",
-        notice.slo_view_link
-    );
-    let service = UserNotificationService::from_executor_deps(deps);
-    let mut dispatched = false;
-    for user_id in owners {
-        let request = SendUserNotificationRequest {
-            project_id: notice.project_id,
+    /// What `user_id` is told, by every channel they chose for the event, as Node's
+    /// `sendStatusChangeNotification` says it: an email, a text, a call and a push, no WhatsApp
+    /// (no approved template).
+    fn request(&self, user_id: Uuid, project_name: &str) -> SendUserNotificationRequest {
+        let slo_name = if self.slo_name.is_empty() {
+            "SLO"
+        } else {
+            &self.slo_name
+        };
+        let new_status = &self.new_status;
+        let subject = format!("[SLO {new_status}] {slo_name}");
+        let budget_percentage = two_decimals(self.error_budget_remaining_percentage);
+        // The budget left in the SLI's own words: "12.5 minutes", or "1,234 failed requests"
+        // ("-12 slow requests" once spent).
+        let request_budget_text = self.request_budget.as_ref().map(|budget| {
+            let sign = if js_round(budget.remaining_events) < 0.0 {
+                "-"
+            } else {
+                ""
+            };
+            format!("{sign}{}", format_request_budget(budget))
+        });
+        let budget_minutes = two_decimals(self.error_budget_remaining_seconds / 60.0);
+        let budget_left_text = request_budget_text
+            .clone()
+            .unwrap_or_else(|| format!("{budget_minutes} minutes"));
+        let (budget_left, budget_left_name) = match request_budget_text {
+            Some(requests) => (requests, "errorBudgetRemainingRequests"),
+            None => (budget_minutes, "errorBudgetRemainingMinutes"),
+        };
+        let vars: Map<String, Value> = [
+            ("sloName", slo_name.to_string()),
+            ("projectName", project_name.to_string()),
+            ("sloStatus", new_status.clone()),
+            ("targetPercentage", two_decimals(self.target_percentage)),
+            ("currentSliPercentage", two_decimals(self.sli_percentage)),
+            ("errorBudgetRemainingPercentage", budget_percentage.clone()),
+            (budget_left_name, budget_left),
+            ("sloViewLink", self.slo_view_link.clone()),
+            ("subject", subject.clone()),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), Value::String(value)))
+        .collect();
+        let news = format!(
+            "SLO {new_status}: \"{slo_name}\" in {project_name}. Error budget remaining: {budget_percentage}% ({budget_left_text}). View: {}",
+            self.slo_view_link
+        );
+        SendUserNotificationRequest {
+            project_id: self.project_id,
             user_id,
             event_type: EVENT_SLO_OWNER_STATUS_CHANGE.to_string(),
             channels: NotificationChannelsScope::All,
             email_envelope: EmailEnvelope {
-                subject: subject.clone(),
+                subject,
                 is_subject_literal: true,
                 template_type: Some("SloOwnerStatusChanged.hbs".to_string()),
-                vars: vars.clone(),
+                vars,
                 body: None,
                 language: None,
             },
@@ -424,52 +451,91 @@ pub async fn send_slo_status_change_notification(
             push_body: format!(
                 "SLO \"{slo_name}\" is now {new_status}. Error budget remaining: {budget_percentage}%. Click to view details."
             ),
-            push_url: Some(notice.slo_view_link.to_string()),
+            push_url: Some(self.slo_view_link.clone()),
             whatsapp: None,
             telegram_html: None,
             workspace_markdown: None,
             about: NotificationAbout {
-                project_id: Some(notice.project_id),
+                project_id: Some(self.project_id),
                 user_id: Some(user_id),
                 ..NotificationAbout::default()
             },
-        };
-        let sent = match UserNotificationService::ensure_default_email_notification_setting(
-            &deps.pool,
-            notice.project_id,
-            user_id,
-            EVENT_SLO_OWNER_STATUS_CHANGE,
-        )
-        .await
-        {
-            Ok(()) => service.start_user_notification(&request).await.map(|_| ()),
-            Err(err) => Err(err),
-        };
-        match sent {
-            Ok(()) => dispatched = true,
-            Err(err) => tracing::error!(
-                slo_id = %notice.slo_id,
-                project_id = %notice.project_id,
-                "Slo:EvaluateSlos - Error notifying owner {user_id} of SLO {} status change: {err}",
-                notice.slo_id
-            ),
         }
     }
-    if dispatched {
-        tracing::info!(
-            slo_id = %notice.slo_id,
-            project_id = %notice.project_id,
-            "Slo:EvaluateSlos - Sent SLO status change notification for SLO {} (now {new_status}).",
-            notice.slo_id
-        );
+}
+
+#[async_trait]
+impl Notice for SloStatusChangeNotice {
+    const JOB: &'static str = "Slo:TellOwnersOfStatus";
+    const DOMAIN: JobDomain = JobDomain::Slo;
+
+    /// Tells the SLO's owners - or, when it has none, the project's owners - while the SLO has
+    /// the status, and notes when they were told.
+    async fn tell(
+        &self,
+        deps: &ExecutorDeps,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
+        if !is_status_still(&deps.pool, self.slo_id, &self.new_status).await? {
+            return Ok(());
+        }
+        let (owners, _) = resolve_resource_owners(
+            &deps.pool,
+            self.project_id,
+            "ServiceLevelObjectiveOwnerUser",
+            "ServiceLevelObjectiveOwnerTeam",
+            "serviceLevelObjectiveId",
+            self.slo_id,
+            true,
+        )
+        .await
+        .map_err(failed)?;
+        let project_name: Option<String> = sqlx::query_scalar(
+            r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(self.project_id)
+        .fetch_optional(&deps.pool)
+        .await
+        .map_err(failed)?
+        .flatten();
+        let project_name = project_name
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "OneUptime".to_string());
+        let service = UserNotificationService::from_executor_deps(deps);
+        let requests = owners
+            .into_iter()
+            .map(|user_id| self.request(user_id, &project_name))
+            .collect();
+        telling.tell_people(&service, requests, true).await;
+        if telling.has_told_somebody().await? {
+            stamp_status_notification(&deps.pool, self.slo_id).await?;
+        }
+        Ok(())
     }
-    dispatched
+}
+
+/// Notes that the owners of an SLO were told of its status now: how long they are left alone while
+/// it goes back and forth counts from here.
+async fn stamp_status_notification(pool: &PgPool, slo_id: Uuid) -> Result<(), HandlerError> {
+    sqlx::query(
+        r#"UPDATE "ServiceLevelObjective" SET "statusChangeNotificationSentAt" = NOW()
+           WHERE "_id" = $1"#,
+    )
+    .bind(slo_id)
+    .execute(pool)
+    .await
+    .map(|_| ())
+    .map_err(failed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Duration as ChronoDuration;
+    use ou_db_pg::writes_with_record::WritesWithRecord;
+    use ou_db_pg::DbError;
+    use ou_notifications::test_mail::TestMail;
+    use ou_workers::testing::{run_owed_notices, seed, seed_project};
 
     fn at(minutes: i64) -> DateTime<Utc> {
         DateTime::<Utc>::from_timestamp(1_800_000_000, 0).unwrap_or_default()
@@ -574,214 +640,219 @@ mod tests {
         assert_eq!(two_decimals(-45.6), "-45.6");
     }
 
+    /// The project Acme, which Ada and Ben own, with an SLO of Ada's whose status is `status`.
+    struct World {
+        _db: ou_testkit::TestPgDatabase,
+        pool: PgPool,
+        deps: ExecutorDeps,
+        mail: TestMail,
+        project_id: Uuid,
+        ben: Uuid,
+        slo_id: Uuid,
+    }
+
+    impl World {
+        async fn new(status: &str) -> Result<Option<Self>, Box<dyn std::error::Error>> {
+            let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+                return Ok(None);
+            };
+            let service = Arc::new(ou_db_pg::PgService::new(
+                Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+                ou_db_pg::PgServiceConfig::default(),
+            ));
+            let mail = TestMail::default();
+            let mail_service = mail.service(Arc::clone(&service));
+            let cache = Arc::new(ou_cache::LocalCacheBackend::new(64));
+            let deps =
+                ExecutorDeps::new(pool.clone(), service, cache).with_mail_service(mail_service);
+            let (project_id, owners) = seed_project(&pool, &["ada", "ben"]).await?;
+            let slo = json!({ "name": "Checkout", "sloStatus": status });
+            let slo_id = seed(&pool, project_id, "ServiceLevelObjective", slo).await?;
+            let owner = json!({ "serviceLevelObjectiveId": slo_id, "userId": owners[0] });
+            seed(&pool, project_id, "ServiceLevelObjectiveOwnerUser", owner).await?;
+            Ok(Some(Self {
+                _db: db,
+                pool,
+                deps,
+                mail,
+                project_id,
+                ben: owners[1],
+                slo_id,
+            }))
+        }
+
+        fn notice(&self, status: &str) -> SloStatusChangeNotice {
+            SloStatusChangeNotice {
+                project_id: self.project_id,
+                slo_id: self.slo_id,
+                slo_name: "Checkout".to_string(),
+                new_status: status.to_string(),
+                sli_percentage: 98.5,
+                target_percentage: 99.9,
+                error_budget_remaining_percentage: 12.0,
+                error_budget_remaining_seconds: 750.0,
+                request_budget: None,
+                slo_view_link: "https://oneuptime.example.com/slo".to_string(),
+            }
+        }
+
+        /// Has the SLO move to `status`, as the evaluation writes it, with what is owed for it.
+        async fn move_to(&self, status: &str, owed: OwedNotice) -> Result<(), DbError> {
+            let columns = [("sloStatus", json!(status))];
+            let owed: Vec<Arc<dyn WritesWithRecord>> = vec![Arc::new(owed)];
+            let service = &self.deps.service;
+            let written = service
+                .write_columns_with("ServiceLevelObjective", self.slo_id, columns, owed)
+                .await?;
+            assert!(written);
+            Ok(())
+        }
+
+        /// What the notices that are owed now failed with.
+        async fn tell(&self) -> Result<Vec<String>, String> {
+            let mut registry = DomainExecutorRegistry::ported_only();
+            register_executors(&mut registry, &self.deps);
+            run_owed_notices(&registry, &self.pool).await
+        }
+
+        async fn told_at(&self) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+            let told = r#"SELECT "statusChangeNotificationSentAt" FROM "ServiceLevelObjective"
+                          WHERE "_id" = $1"#;
+            let told = sqlx::query_scalar(told).bind(self.slo_id);
+            told.fetch_one(&self.pool).await
+        }
+    }
+
     #[tokio::test]
-    async fn post_slo_policy_and_status_changes_and_owner_notice_run_live(
+    async fn owners_who_could_not_be_told_of_a_status_are_told_by_the_next_run(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-            return Ok(());
+        let world = ou_testkit::or_skip!(World::new(HEALTHY).await?);
+        let notice = world.notice(AT_RISK);
+        world.move_to(AT_RISK, notice.owed_at(Utc::now())).await?;
+
+        world.mail.refuse(1);
+        assert_eq!(world.tell().await?.len(), 1);
+        assert!(world.mail.taken().is_empty());
+        assert_eq!(world.told_at().await?, None);
+
+        // While that one waits, the same status is not owed a second time.
+        let again = notice.owed_at(Utc::now() + ChronoDuration::minutes(5));
+        again.write_down(&world.pool).await?;
+        assert!(world.tell().await?.is_empty());
+        let told = [("ada@example.com", "[SLO At Risk] Checkout")]
+            .map(|(to, subject)| (to.to_string(), subject.to_string()));
+        assert_eq!(world.mail.taken(), told);
+        assert!(world.told_at().await?.is_some());
+
+        assert!(world.tell().await?.is_empty());
+        assert_eq!(world.mail.taken().len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_owner_whose_email_is_not_answered_holds_up_no_other_and_is_told_all_the_same(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let world = ou_testkit::or_skip!(World::new(HEALTHY).await?);
+        let ben = json!({ "serviceLevelObjectiveId": world.slo_id, "userId": world.ben });
+        let owners = "ServiceLevelObjectiveOwnerUser";
+        seed(&world.pool, world.project_id, owners, ben).await?;
+        let notice = world.notice(AT_RISK).owed_at(Utc::now());
+        world.move_to(AT_RISK, notice).await?;
+
+        world.mail.hold("ada@example.com");
+        let ben_has_it = async {
+            while world.mail.taken().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
         };
-        let service = std::sync::Arc::new(ou_db_pg::PgService::new(
-            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
-            ou_db_pg::PgServiceConfig::default(),
-        ));
-        let deps = ExecutorDeps::new(
-            pool.clone(),
-            service,
-            std::sync::Arc::new(ou_cache::LocalCacheBackend::new(64)),
-        );
+        tokio::select! {
+            ended = world.tell() => return Err(format!("the run ended: {ended:?}").into()),
+            () = ben_has_it => {}
+        }
+        assert_eq!(world.mail.taken()[0].0, "ben@example.com");
 
-        let project_id = Uuid::new_v4();
-        let slo_id = Uuid::new_v4();
-        let slug = format!("slo-notif-{}", project_id.simple());
-        let p_ins = sqlx::query(
-            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
-               VALUES ($1, 1, 'SLO Notif Project', $2, NOW(), NOW())"#,
-        )
-        .bind(project_id)
-        .bind(&slug)
-        .execute(&pool)
-        .await;
-        assert!(p_ins.is_ok(), "insert Project failed: {p_ins:?}");
+        // The run was cut off. Ada's email goes on, and the next run tells nobody twice.
+        world.mail.answer();
+        ou_workers::notices_on_their_way::finish().await;
+        assert_eq!(world.mail.taken()[1].0, "ada@example.com");
+        assert!(world.tell().await?.is_empty());
+        assert_eq!(world.mail.taken().len(), 2);
+        Ok(())
+    }
 
-        let msg = ou_markdown::FeedMarkdown::template(&["SLO tier changed"], &[]);
-        // Empty changes is a no-op; non-empty posts cleanly via workspace_messaging.
-        post_slo_policy_change(&deps, project_id, slo_id, &[], &msg).await;
-        post_slo_policy_change(
-            &deps,
-            project_id,
-            slo_id,
-            &[ENTERED_MORE_SEVERE_TIER, DEPLOYMENTS_FROZEN],
-            &msg,
-        )
-        .await;
+    #[tokio::test]
+    async fn owners_are_not_told_of_a_status_that_the_slo_has_no_longer(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let world = ou_testkit::or_skip!(World::new(HEALTHY).await?);
+        let notice = world.notice(AT_RISK).owed_at(Utc::now());
+        world.move_to(AT_RISK, notice).await?;
+        world.mail.refuse(1);
+        assert_eq!(world.tell().await?.len(), 1);
 
+        sqlx::query(r#"UPDATE "ServiceLevelObjective" SET "sloStatus" = 'Healthy'"#)
+            .execute(&world.pool)
+            .await?;
+        assert!(world.tell().await?.is_empty());
+        assert!(world.mail.taken().is_empty());
+        assert_eq!(world.told_at().await?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_channels_hear_of_a_status_once_and_of_the_next_after_the_interval(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let world = ou_testkit::or_skip!(World::new(HEALTHY).await?);
+        let message = async |from: &'static str, to: &'static str, now: DateTime<Utc>| {
+            let words = move |heard: Option<&str>| {
+                assert_eq!(heard, Some(from));
+                ou_markdown::FeedMarkdown::template(&["The status changed"], &[])
+            };
+            let (project, slo) = (world.project_id, world.slo_id);
+            slo_status_message(&world.deps, project, slo, Some(from), to, now, words).await
+        };
         let now = Utc::now();
-        // First status change posts and caches remembered status.
-        let first = post_slo_status_change(
-            &deps,
-            project_id,
-            slo_id,
-            Some(HEALTHY),
-            AT_RISK,
-            now,
-            |from| {
-                assert_eq!(from, Some(HEALTHY));
-                ou_markdown::FeedMarkdown::template(&["SLO at risk"], &[])
-            },
-        )
-        .await;
-        assert_eq!(first.as_ref().map(|d| d.change), Some(BECAME_AT_RISK));
+        let at_risk = message(HEALTHY, AT_RISK, now).await;
+        let at_risk = at_risk.ok_or("the channels hear that it is at risk")?;
+        world.move_to(AT_RISK, at_risk).await?;
+        assert!(world.tell().await?.is_empty());
 
-        // Healthy within 60 minutes is suppressed by interval.
-        let suppressed = post_slo_status_change(
-            &deps,
-            project_id,
-            slo_id,
-            Some(AT_RISK),
-            HEALTHY,
-            now + chrono::Duration::minutes(10),
-            |_| ou_markdown::FeedMarkdown::template(&["should not build"], &[]),
-        )
-        .await;
-        assert!(suppressed.is_none());
+        // Said already; and healthy again waits for the interval, an exhausted budget does not.
+        assert_eq!(message(AT_RISK, AT_RISK, now).await, None);
+        let soon = now + ChronoDuration::minutes(10);
+        assert_eq!(message(AT_RISK, HEALTHY, soon).await, None);
+        assert!(message(AT_RISK, BUDGET_EXHAUSTED, soon).await.is_some());
 
-        // Budget exhausted bypasses interval immediately.
-        let exhausted = post_slo_status_change(
-            &deps,
-            project_id,
-            slo_id,
-            Some(AT_RISK),
-            BUDGET_EXHAUSTED,
-            now + chrono::Duration::minutes(15),
-            |from| {
-                assert_eq!(from, Some(AT_RISK));
-                ou_markdown::FeedMarkdown::template(&["SLO budget exhausted"], &[])
-            },
-        )
-        .await;
-        assert_eq!(
-            exhausted.as_ref().map(|d| d.change),
-            Some(BUDGET_EXHAUSTED_CHANGE)
-        );
+        // It is one message until the channels heard it, whichever evaluation finds it.
+        let later = now + ChronoDuration::minutes(61);
+        let healthy = message(AT_RISK, HEALTHY, later).await;
+        let next = message(AT_RISK, HEALTHY, later + ChronoDuration::minutes(5)).await;
+        assert!(healthy.is_some());
+        assert_eq!(healthy, next);
+        Ok(())
+    }
 
-        // No owners on SLO or project -> returns false cleanly.
-        let req_budget = SloFeedRequestBudget {
-            remaining_events: -12.0,
-            sli_type: "RequestAvailability".to_string(),
-        };
+    #[test]
+    fn a_request_budget_is_said_in_requests() {
         let notice = SloStatusChangeNotice {
-            project_id,
-            slo_id,
-            slo_name: "",
-            new_status: BUDGET_EXHAUSTED,
+            project_id: Uuid::nil(),
+            slo_id: Uuid::nil(),
+            slo_name: String::new(),
+            new_status: BUDGET_EXHAUSTED.to_string(),
             sli_percentage: 98.5,
             target_percentage: 99.9,
             error_budget_remaining_percentage: -5.0,
             error_budget_remaining_seconds: -120.0,
-            request_budget: Some(&req_budget),
-            slo_view_link: "https://oneuptime.test/slo",
+            request_budget: Some(SloFeedRequestBudget {
+                sli_type: "Request Latency".to_string(),
+                remaining_events: -12.0,
+            }),
+            slo_view_link: "https://oneuptime.example.com/slo".to_string(),
         };
-        let sent_no_owner = send_slo_status_change_notification(&deps, &notice).await;
-        assert!(!sent_no_owner);
-
-        // Add an SLO owner user and verify send_slo_status_change_notification resolves owner & runs.
-        let user_id = Uuid::new_v4();
-        let slo_ins = sqlx::query(
-            r#"INSERT INTO "ServiceLevelObjective"
-                 ("_id", "version", "projectId", "name", "slug", "targetPercentage", "windowDays", "windowType", "sliType", "sloStatus", "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, 'Checkout SLO', $3, 99.9, 30, 'Rolling', 'Monitor Uptime', 'Healthy', NOW(), NOW())"#,
-        )
-        .bind(slo_id)
-        .bind(project_id)
-        .bind(format!("checkout-{}", slo_id.simple()))
-        .execute(&pool)
-        .await;
-        assert!(slo_ins.is_ok(), "insert SLO failed: {slo_ins:?}");
-
-        let user_ins = sqlx::query(
-            r#"INSERT INTO "User" ("_id", "version", "name", "slug", "email", "isEmailVerified", "createdAt", "updatedAt")
-               VALUES ($1, 1, 'Owner User', $2, $3, true, NOW(), NOW())"#,
-        )
-        .bind(user_id)
-        .bind(format!("slo-owner-{}", user_id.simple()))
-        .bind(format!("slo-owner-{}@example.test", user_id.simple()))
-        .execute(&pool)
-        .await;
-        assert!(user_ins.is_ok(), "insert User failed: {user_ins:?}");
-
-        let team_id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, 'SLO Owners', $3, NOW(), NOW())"#,
-        )
-        .bind(team_id)
-        .bind(project_id)
-        .bind(format!("slo-team-{}", team_id.simple()))
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, $3, $4, true, NOW(), NOW())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(team_id)
-        .bind(user_id)
-        .execute(&pool)
-        .await?;
-
-        let owner_ins = sqlx::query(
-            r#"INSERT INTO "ServiceLevelObjectiveOwnerUser"
-                 ("_id", "version", "projectId", "serviceLevelObjectiveId", "userId", "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, $3, $4, NOW(), NOW())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(slo_id)
-        .bind(user_id)
-        .execute(&pool)
-        .await;
-        assert!(owner_ins.is_ok(), "insert owner failed: {owner_ins:?}");
-
-        let _ = send_slo_status_change_notification(&deps, &notice).await;
-        let req_budget = SloFeedRequestBudget {
-            sli_type: "Request Latency".to_string(),
-            remaining_events: -12.0,
-        };
-        let req_notice = SloStatusChangeNotice {
-            slo_name: "",
-            request_budget: Some(&req_budget),
-            ..notice
-        };
-        let _ = send_slo_status_change_notification(&deps, &req_notice).await;
-
-        // Cleanup.
-        let _ = sqlx::query(
-            r#"DELETE FROM "ServiceLevelObjectiveOwnerUser" WHERE "serviceLevelObjectiveId" = $1"#,
-        )
-        .bind(slo_id)
-        .execute(&pool)
-        .await;
-        let _ = sqlx::query(r#"DELETE FROM "TeamMember" WHERE "teamId" = $1"#)
-            .bind(team_id)
-            .execute(&pool)
-            .await;
-        let _ = sqlx::query(r#"DELETE FROM "Team" WHERE "_id" = $1"#)
-            .bind(team_id)
-            .execute(&pool)
-            .await;
-        let _ = sqlx::query(r#"DELETE FROM "ServiceLevelObjective" WHERE "_id" = $1"#)
-            .bind(slo_id)
-            .execute(&pool)
-            .await;
-        let _ = sqlx::query(r#"DELETE FROM "User" WHERE "_id" = $1"#)
-            .bind(user_id)
-            .execute(&pool)
-            .await;
-        let _ = sqlx::query(r#"DELETE FROM "Project" WHERE "_id" = $1"#)
-            .bind(project_id)
-            .execute(&pool)
-            .await;
-        Ok(())
+        let request = notice.request(Uuid::nil(), "Acme");
+        let vars = &request.email_envelope.vars;
+        assert_eq!(vars["sloName"], "SLO");
+        assert_eq!(vars["errorBudgetRemainingRequests"], "-12 slow requests");
+        assert!(!vars.contains_key("errorBudgetRemainingMinutes"));
+        assert!(request.sms_message.contains("-5% (-12 slow requests)"));
     }
 }
