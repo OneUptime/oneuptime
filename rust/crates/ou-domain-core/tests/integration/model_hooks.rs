@@ -1770,7 +1770,11 @@ async fn monitor_template_hooks_reject_unsupported_do_not_sync_fields() -> TestR
                 "_type": "MonitorStep",
                 "value": {
                     "id": "step-1",
-                    "doNotSyncFields": ["monitorDestination", "requestHeaders"]
+                    "doNotSyncFields": ["monitorDestination", "requestHeaders"],
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": { "monitorCriteriaInstanceArray": [] }
+                    }
                 }
             }]
         }
@@ -1830,7 +1834,11 @@ async fn monitor_template_hooks_reject_unsupported_do_not_sync_fields() -> TestR
                 "_type": "MonitorStep",
                 "value": {
                     "id": "step-1",
-                    "doNotSyncFields": ["databaseMonitor.connection"]
+                    "doNotSyncFields": ["databaseMonitor.connection"],
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": { "monitorCriteriaInstanceArray": [] }
+                    }
                 }
             }]
         }
@@ -1945,6 +1953,100 @@ async fn a_monitor_templates_steps_are_completed_as_a_monitors_are() -> TestResu
     // One it holds since before is not judged again.
     update(&svc, "MonitorTemplate", &id, wrong.clone(), &root).await??;
     update(&svc, "MonitorTemplate", &id, wrong, &owner).await??;
+    Ok(())
+}
+
+/// A template's steps are judged as a monitor's are, since every monitor made or synced from it
+/// takes them (#17033, `MonitorTemplateService.onBeforeCreate`, `onBeforeUpdate`).
+#[tokio::test]
+async fn a_template_keeps_only_steps_a_check_can_judge() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let svc = service(&pool)?;
+    let mut policies = Vec::new();
+    for _ in 0..2 {
+        let id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "OnCallDutyPolicy" ("version", "projectId", "name", "slug")
+               VALUES (1, $1::uuid, 'Nights', gen_random_uuid()) RETURNING "_id""#,
+        )
+        .bind(PROJECT)
+        .fetch_one(&pool)
+        .await?;
+        policies.push(id.to_string());
+    }
+    let paging = |filter_type: &str, policy: &str| {
+        json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": [{
+            "_type": "MonitorStep",
+            "value": { "monitorCriteria": { "_type": "MonitorCriteria", "value": {
+                "monitorCriteriaInstanceArray": [{ "_type": "MonitorCriteriaInstance", "value": {
+                    "name": "Down",
+                    "filterCondition": "Any",
+                    "filters": [{ "checkOn": "Response Status Code", "filterType": filter_type, "value": 500 }],
+                    "createIncidents": true,
+                    "incidents": [{ "title": "Down", "onCallPolicyIds": [policy] }],
+                } }],
+            } } },
+        }] } })
+    };
+    let template = |steps: Value| {
+        json!({
+            "projectId": PROJECT, "templateName": "Shop", "monitorType": "API", "monitorSteps": steps,
+        })
+    };
+    let ada = owner(ADA);
+
+    create(
+        &svc,
+        "MonitorTemplate",
+        template(paging(">=", &policies[0])),
+        &ada,
+    )
+    .await??;
+    let stored = || {
+        sqlx::query_as::<_, (String, Value)>(
+            r#"SELECT "_id"::text, "monitorSteps" FROM "MonitorTemplate""#,
+        )
+        .fetch_one(&pool)
+    };
+    let (id, steps) = stored().await?;
+    let filter = "/value/monitorStepsInstanceArray/0/value/monitorCriteria/value/monitorCriteriaInstanceArray/0/value/filters/0/filterType";
+    assert_eq!(
+        steps.pointer(filter),
+        Some(&json!("Greater Than Or Equal To"))
+    );
+
+    sqlx::query(r#"DELETE FROM "OnCallDutyPolicy""#)
+        .execute(&pool)
+        .await?;
+    for (steps, refusal) in [
+        (paging("Is Equal", &policies[0]), "Criteria \"Down\": filters[0].filterType \"Is Equal\" is not a value OneUptime reads there. ".to_string()),
+        (paging("Equal To", &policies[1]), format!("This monitor's criteria references records that are not in this project: On-Call Policy (criteria \"Down\" incident on-call policy) \"{}\". ", policies[1])),
+    ] {
+        for answer in [
+            create(&svc, "MonitorTemplate", template(steps.clone()), &ada).await?,
+            update(&svc, "MonitorTemplate", &id, json!({ "monitorSteps": steps }), &ada)
+                .await?
+                .map(|_| ()),
+        ] {
+            assert!(
+                matches!(&answer, Err(DbError::BadData(told)) if told.starts_with(&refusal)),
+                "{answer:?}"
+            );
+        }
+    }
+    assert_eq!(
+        stored().await?,
+        (id.clone(), steps),
+        "a refused write changes nothing"
+    );
+
+    // The policy it pages is gone, which stops no change of anything else.
+    for data in [
+        json!({ "templateName": "Storefront" }),
+        json!({ "monitorSteps": paging("Equal To", &policies[0]) }),
+    ] {
+        assert_eq!(update(&svc, "MonitorTemplate", &id, data, &ada).await??, 1);
+    }
+    assert_eq!(stored().await?.1.pointer(filter), Some(&json!("Equal To")));
     Ok(())
 }
 

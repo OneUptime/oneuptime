@@ -3823,7 +3823,11 @@ async fn network_inventory_devices_sites_alert_policies_auto_import_and_vmware_o
                 "_type": "MonitorStep",
                 "value": {
                     "id": "nd-step-1",
-                    "networkDeviceMonitor": { "networkDeviceId": "" }
+                    "networkDeviceMonitor": { "networkDeviceId": "" },
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": { "monitorCriteriaInstanceArray": [] }
+                    }
                 }
             }]
         }

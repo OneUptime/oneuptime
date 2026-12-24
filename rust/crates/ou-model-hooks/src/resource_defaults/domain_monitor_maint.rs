@@ -10,6 +10,9 @@ use super::monitor_lifecycle_helpers::{
     validate_incoming_email_custom_local_part_update, MONITOR_TEMPLATE_RELATION_KEYS,
 };
 use super::*;
+use crate::monitor_steps::{
+    check_create, check_update, judges_update, read_written_steps, JUDGED_COLUMNS,
+};
 use crate::saved_monitor_steps::{
     complete_steps, hold_active_hours_of_monitor, only_one, project_of, stored_steps_of_one,
     written_steps, WrittenFor,
@@ -737,6 +740,8 @@ impl ModelHooks for MonitorHooks {
             ));
         };
 
+        check_create(ctx.service, &mut create_by).await?;
+
         if create_by.data.contains_key("monitoringInterval") {
             let normalized = validate_and_normalize_monitoring_interval(
                 create_by.data.get("monitoringInterval"),
@@ -899,10 +904,12 @@ impl ModelHooks for MonitorHooks {
             validate_incoming_email_custom_local_part_update(ctx, &mut update_by).await?;
         }
 
+        read_written_steps(&mut update_by.data)?;
         let writes_steps = update_by
             .data
             .get("monitorSteps")
             .is_some_and(|v| !v.is_null());
+        let judges_steps = judges_update(&update_by.data);
         // A monitor's "Monitor Updated" entry is written for an update a project's member or key
         // makes: OneUptime's own updates write none (`MonitorService.onUpdateSuccess`).
         let told = update_by
@@ -911,14 +918,14 @@ impl ModelHooks for MonitorHooks {
             .as_ref()
             .and_then(|_| select_to_tell(WorkspaceEventType::Monitor, &update_by.data));
         let tells = told.is_some();
-        if !writes_steps && !tells {
+        if !judges_steps && !tells {
             return Ok(OnUpdate::new(update_by));
         }
         let mut select = told.unwrap_or_default();
         select.insert("_id".to_string(), Value::Bool(true));
         select.insert("projectId".to_string(), Value::Bool(true));
-        if writes_steps {
-            for column in ["monitorSteps", "monitorType", "monitorTemplateId"] {
+        if judges_steps {
+            for column in JUDGED_COLUMNS.into_iter().chain(["monitorTemplateId"]) {
                 select.insert(column.to_string(), Value::Bool(true));
             }
         }
@@ -926,6 +933,7 @@ impl ModelHooks for MonitorHooks {
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
+        check_update(ctx.service, &update_by, &matched).await?;
         if writes_steps {
             complete_written_steps(ctx, &mut update_by, &matched).await?;
         }

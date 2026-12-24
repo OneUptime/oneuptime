@@ -1272,7 +1272,7 @@ mod coverage_push_tests {
         sqlx::query(
             r#"INSERT INTO "MonitorTemplate"
                ("_id", "projectId", "templateName", "slug", "monitorType", "monitorSteps", "version")
-               VALUES ($1, $2, 'PolTpl', $3, 'Network Device', '{"_type":"MonitorSteps","value":{"monitorStepsInstanceArray":[{"_type":"MonitorStep","value":{"id":"step-1","networkDeviceMonitor":{"networkDeviceId":""}}}]}}'::jsonb, 1)"#,
+               VALUES ($1, $2, 'PolTpl', $3, 'Network Device', '{"_type":"MonitorSteps","value":{"monitorStepsInstanceArray":[{"_type":"MonitorStep","value":{"id":"step-1","networkDeviceMonitor":{"networkDeviceId":""},"monitorCriteria":{"_type":"MonitorCriteria","value":{"monitorCriteriaInstanceArray":[]}}}}]}}'::jsonb, 1)"#,
         )
         .bind(tpl_id).bind(pid).bind(format!("ptpl-{sfx}")).execute(&pool).await?;
 

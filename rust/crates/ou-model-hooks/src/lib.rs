@@ -60,6 +60,7 @@ pub mod metric_type;
 pub mod monitor_owner_feeds;
 pub mod monitor_probe;
 pub mod monitor_rules;
+pub mod monitor_steps;
 pub mod monitor_steps_identity;
 pub mod note_entries;
 pub mod notification_logs;

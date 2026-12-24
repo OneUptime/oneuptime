@@ -568,7 +568,7 @@ fn tenant(props: &InteractionProps) -> Option<String> {
 }
 
 /// The project a create is made in: the request's, else the one it names.
-fn create_project(create_by: &CreateBy) -> Option<String> {
+pub(crate) fn create_project(create_by: &CreateBy) -> Option<String> {
     tenant(&create_by.props).or_else(|| create_by.data.get("projectId").and_then(read))
 }
 
@@ -580,7 +580,7 @@ fn project_write_is_held_to(props: &InteractionProps) -> Option<String> {
 }
 
 /// Node's `DatabaseService.getProjectToCheckRowIn`.
-fn project_to_check_row_in(props: &InteractionProps, row: &PgRow) -> Option<String> {
+pub(crate) fn project_to_check_row_in(props: &InteractionProps, row: &PgRow) -> Option<String> {
     project_write_is_held_to(props)
         .or_else(|| row_text(row, "projectId").map(ToString::to_string))
         .or_else(|| tenant(props))
