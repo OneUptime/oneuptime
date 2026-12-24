@@ -571,15 +571,8 @@ pub(super) async fn answer_chunk(
             {
                 Ok(false) => {}
                 Ok(true) => {
-                    record_replay_drop("session-erased");
-                    record_health_drop(
-                        valkey,
-                        &key_policy.project_id,
-                        app_id,
-                        "session-erased",
-                        received_at,
-                    )
-                    .await;
+                    let project_id = &key_policy.project_id;
+                    count_drop(state, project_id, app_id, "session-erased", received_at).await;
                     continue;
                 }
                 Err(_) => {
@@ -607,19 +600,9 @@ pub(super) async fn answer_chunk(
                 frame,
             )
             .await;
-        // A chunk the rules could not read whole is dropped, and counts nothing.
-        if matches!(stored, Ok(None)) {
-            record_replay_drop("scrub-incomplete");
-            if let Some(valkey) = state.valkey.as_deref() {
-                record_health_drop(
-                    valkey,
-                    &key_policy.project_id,
-                    app_id,
-                    "scrub-incomplete",
-                    received_at,
-                )
-                .await;
-            }
+        // Nothing of it is kept, so its signals count nothing.
+        if let Ok(FrameOutcome::Dropped(reason)) = stored {
+            count_drop(state, &key_policy.project_id, app_id, reason, received_at).await;
             continue;
         }
         if stored.is_err() {
@@ -641,6 +624,20 @@ pub(super) async fn answer_chunk(
 
     state.mark_application_alive(&accepted.rum_application_id, mark);
     send_chunk_directive(StatusCode::ACCEPTED, &decision)
+}
+
+/// Counts a chunk that was accepted and of which nothing is kept.
+async fn count_drop(
+    state: &SessionReplayState,
+    project_id: &str,
+    app_id: &str,
+    reason: &'static str,
+    received_at: DateTime<Utc>,
+) {
+    record_replay_drop(reason);
+    if let Some(valkey) = state.valkey.as_deref() {
+        record_health_drop(valkey, project_id, app_id, reason, received_at).await;
+    }
 }
 
 async fn record_budget_seal_hints(

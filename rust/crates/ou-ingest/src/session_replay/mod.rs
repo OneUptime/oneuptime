@@ -10,6 +10,7 @@
 mod routes;
 mod scrub;
 mod session_memory;
+mod session_span;
 mod storage;
 
 pub(crate) use routes::*;
@@ -145,10 +146,9 @@ pub(super) const COUNTED_SIGNALS_TTL_SECONDS: u64 = 24 * 60 * 60;
 pub(super) const MAX_CUSTOM_SIGNAL_NAMES: usize = 32;
 /// The most sessions, and pages of sessions, that a server remembers in its own process.
 pub(super) const MAX_REMEMBERED_IN_PROCESS: u64 = 4_000;
-/// Maximum clock-lateness window before clamping a client-reported session start (4h + 3d).
-pub(super) const MAX_SESSION_START_AGE_MS: i64 = 4 * 60 * 60 * 1000 + 3 * 24 * 60 * 60 * 1000;
-/// Maximum future clock skew allowed on client-reported session start (5 min).
-pub(super) const MAX_SESSION_START_FUTURE_MS: i64 = 5 * 60 * 1000;
+/// When a session began and until when it is kept: its project, application and id follow
+/// (`SESSION_START_KEY_PREFIX`).
+pub const SESSION_START_KEY_PREFIX: &str = "replay:session-start:";
 /// Default retention days when `store_frame` is invoked without a policy.
 pub(super) const FALLBACK_RETENTION_DAYS: i64 = 7;
 
