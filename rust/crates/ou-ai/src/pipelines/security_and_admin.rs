@@ -16,6 +16,8 @@ use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use axum::Json;
 use ou_db_pg::trial_features::{assert_may_use, TrialHeldBackFeature};
+use ou_runtime::requests::answer_unexplained;
+use ou_wire::ErrorField;
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
@@ -101,15 +103,7 @@ pub(super) async fn external_mcp_server_test(
         Ok(check) => check,
         // Settings OneUptime cannot read fail before the test, as Node's route hands them to
         // its error handler: an unexplained server error, the detail kept in the log.
-        Err(failure) => {
-            let wire = ou_base_api::router::route_error_answer(
-                &ou_db_pg::DbError::Database(failure.message),
-                None,
-            );
-            let status = axum::http::StatusCode::from_u16(wire.status)
-                .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-            return Ok((status, Json(Value::Object(wire.body))).into_response());
-        }
+        Err(failure) => return Ok(answer_unexplained(failure.message, ErrorField::Error)),
     };
     record_connection(store, &server, &check).await;
     let answer = serde_json::to_value(&check)

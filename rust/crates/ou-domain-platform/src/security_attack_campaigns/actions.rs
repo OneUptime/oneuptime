@@ -359,7 +359,7 @@ pub async fn block_addresses(
 
     let project_str = project_id.to_string();
     let may_past_limits = may_go_past_limits(props, &project_str);
-    let block_table = table("SecurityBlock").map_err(thrown_db_error)?;
+    let block_table = table("SecurityBlock").map_err(PlatformError::thrown)?;
     let mut addresses = Vec::with_capacity(values.len());
 
     for typed in values {
@@ -421,7 +421,7 @@ pub async fn block_addresses(
         if let Some(row) =
             find_covering_block_row(deps.service, &project_str, read, Reach::Edge, now)
                 .await
-                .map_err(thrown_db_error)?
+                .map_err(PlatformError::thrown)?
         {
             let by = text_of(&row, "value")
                 .filter(|v| !v.is_empty())
@@ -555,7 +555,7 @@ pub async fn block_addresses(
                             shared_target_count: None,
                         });
                     }
-                    other => return Err(thrown_db_error(other)),
+                    other => return Err(PlatformError::thrown(other)),
                 }
             }
         }
@@ -723,7 +723,7 @@ pub async fn check_network(
         read_network_repeat(deps.pool, project_id, &read, now),
         find_covering_block_row(deps.service, &project_str, &read, Reach::Edge, now),
     );
-    let covered_by = covered_res.map_err(thrown_db_error)?;
+    let covered_by = covered_res.map_err(PlatformError::thrown)?;
     let suggested = repeat
         .as_ref()
         .map_or(PolicyDuration::OneDay, |r| {
@@ -956,7 +956,7 @@ pub async fn challenge_network(
         return Err(bad_data(message));
     }
 
-    let block_table = table("SecurityBlock").map_err(thrown_db_error)?;
+    let block_table = table("SecurityBlock").map_err(PlatformError::thrown)?;
     let mut data = Map::new();
     data.insert("projectId".to_string(), json!(project_id));
     data.insert("value".to_string(), json!(check.value));
@@ -991,7 +991,7 @@ pub async fn challenge_network(
                     return Err(bad_data(already_blocked_message(&check.value, by)));
                 }
             }
-            Err(thrown_db_error(error))
+            Err(PlatformError::thrown(error))
         }
     }
 }

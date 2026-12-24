@@ -3,8 +3,10 @@
 
 use axum::response::IntoResponse;
 use ou_ai::*;
-use ou_wire::ExceptionCode;
-use serde_json::Value;
+use ou_db_pg::DbError;
+use ou_runtime::testing::{answered, unexplained};
+use ou_wire::{ErrorField, ExceptionCode};
+use serde_json::{json, Value};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -54,9 +56,19 @@ async fn each_error_answers_with_its_exception_status_and_message() -> TestResul
             429,
         ),
         (
-            AiError::Internal("oops".into()),
+            AiError::Failed("OpenAI did not answer".into()),
             ExceptionCode::ServerException,
             500,
+        ),
+        (
+            AiError::ServiceUnavailable("away".into()),
+            ExceptionCode::ServiceUnavailableException,
+            503,
+        ),
+        (
+            AiError::QueryTimeout("too long".into()),
+            ExceptionCode::QueryTimeoutException,
+            504,
         ),
     ];
     for (error, code, status) in errors {
@@ -66,6 +78,48 @@ async fn each_error_answers_with_its_exception_status_and_message() -> TestResul
         assert_eq!(answered, status);
         assert_eq!(body["message"], Value::String(message));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unexplained_failure_gives_a_reference_and_not_the_databases_words() -> TestResult {
+    const WHY: &str = "error returned from database: canceling statement due to lock timeout";
+    const AWAY: &str = "OneUptime could not reach OpenAI.";
+    let failed = answered(|| AiError::from(DbError::Database(WHY.into()))).await?;
+    assert_eq!(failed.status, 500);
+    assert_eq!(failed.body, unexplained(ErrorField::Message));
+    let line = "ERROR [ref 0f1e2d3c] GET /api/asked was answered";
+    assert_eq!(failed.log, [format!("{line} 500: {WHY}")]);
+
+    // What is meant for the person is told, with the reference beside it.
+    let explained: [(fn() -> AiError, u16); 4] = [
+        (|| LlmError::Transport(AWAY.into()).into(), 500),
+        (|| DbError::Failed(AWAY.into()).into(), 500),
+        (|| DbError::ServiceUnavailable(AWAY.into()).into(), 503),
+        (|| DbError::QueryTimeout(AWAY.into()).into(), 504),
+    ];
+    for (error, status) in explained {
+        let told = answered(error).await?;
+        assert_eq!(told.status, status);
+        assert_eq!(
+            told.body,
+            json!({ "message": AWAY, "reference": "0f1e2d3c" })
+        );
+        assert_eq!(told.log, [format!("{line} {status}: {AWAY}")]);
+    }
+
+    // A refusal is told as it was.
+    let refused = answered(|| AiError::TooManyRequestsRetryAfter {
+        message: "slow".into(),
+        retry_after_seconds: 0,
+    })
+    .await?;
+    assert_eq!(
+        (refused.status, refused.retry_after.as_deref()),
+        (429, Some("1"))
+    );
+    assert_eq!(refused.body, json!({ "message": "slow" }));
+    assert!(refused.log.is_empty(), "{:?}", refused.log);
     Ok(())
 }
 
