@@ -22,7 +22,9 @@ use crate::data_security::group_fix::{
     GroupFixMember, GroupFixPart, GroupFixStore, GroupPullRequestLocation, GroupPullRequestPlan,
     LeftOutReason, LeftOutStore, StoredIssueGroup,
 };
+use crate::data_security::grouper::GroupingOutcome;
 use crate::data_security::grouping::GroupFacts;
+use crate::data_security::jobs::GROUP_ISSUES_JOB;
 use crate::data_security::response::actions::{
     describe_response_action, EXPOSURE_RESPONSE_ACTIONS,
 };
@@ -33,17 +35,16 @@ use ou_db_pg::{InteractionProps, PgRow};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::DashboardUrl;
+use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
+use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// The most stores a proposal's preview names before counting the rest (`MAX_PREVIEW_STORES`).
 const MAX_PREVIEW_STORES: usize = 20;
-
-/// The most groups whose fix one grouping proposes (`MAX_GROUP_PROPOSALS_PER_RUN`).
-pub const MAX_GROUP_PROPOSALS_PER_RUN: usize = 20;
 
 /// `getIssueGroupPlanKey`: what makes a part's proposal the same.
 pub fn issue_group_plan_key(
@@ -665,6 +666,65 @@ async fn propose_for_group(
     Ok(proposed)
 }
 
+/// What [`propose_in_turn`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProposedInTurn {
+    /// How many fixes were proposed.
+    pub proposed: usize,
+    /// How many groups its time did not reach. The next run goes on with them.
+    pub left: usize,
+}
+
+/// Proposes the fixes of all the groups a grouping left open: first of those it changed, then of
+/// the others, from after the one the project's last run came to. Past `deadline` it stops, and
+/// the next run goes on there.
+pub async fn propose_in_turn(
+    deps: &ExecutorDeps,
+    code_tasks: Option<&CodeTaskApiState>,
+    clouds: Option<&Clouds>,
+    project_id: Uuid,
+    grouped: &GroupingOutcome,
+    now: DateTime<Utc>,
+    deadline: &JobDeadline,
+) -> ProposedInTurn {
+    let changed: HashSet<Uuid> = grouped.changed_group_ids.iter().copied().collect();
+    let (first, others): (Vec<Uuid>, Vec<Uuid>) = grouped
+        .open_group_ids
+        .iter()
+        .copied()
+        .partition(|id| changed.contains(id));
+    let turn = format!("{GROUP_ISSUES_JOB}:{project_id}");
+    let last = read_cursor(deps.cache.as_ref(), &turn).await;
+    let others = order_for_rotation(others, |id| Some(id.to_string()), last.as_deref());
+    let mut done = ProposedInTurn {
+        proposed: 0,
+        left: first.len() + others.len(),
+    };
+    for id in first {
+        if deadline.has_passed() {
+            break;
+        }
+        done.proposed += propose_for_groups(deps, code_tasks, clouds, project_id, &[id], now).await;
+        done.left -= 1;
+    }
+    let mut rotation = RotationRun::new(deps.cache.as_ref(), &turn);
+    for (key, id) in others {
+        if !rotation.begin(&key, deadline).await {
+            break;
+        }
+        done.proposed += propose_for_groups(deps, code_tasks, clouds, project_id, &[id], now).await;
+        done.left -= 1;
+    }
+    if done.left > 0 {
+        tracing::warn!(
+            %project_id,
+            left = done.left,
+            "DataSecurity AI: the time of this run is over; the next one proposes the fixes of the issue groups that are left"
+        );
+    }
+    done
+}
+
 /// `DataSecurityIssueGroupProposals.proposeForGroups`: proposes each group's fix while automatic
 /// Data Security AI is on. Never throws.
 pub async fn propose_for_groups(
@@ -689,21 +749,14 @@ pub async fn propose_for_groups(
         }
     };
 
-    let capped: Vec<Uuid> = group_ids
-        .iter()
-        .copied()
-        .take(MAX_GROUP_PROPOSALS_PER_RUN)
-        .collect();
     let rows = match sqlx::query(
         r#"SELECT "_id", "groupKey", "checkId", "cause", "facts", "name",
                   "issueCount", "openIssueCount", "codeTaskId"
            FROM "DataSecurityIssueGroup"
-           WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL
-           LIMIT $3"#,
+           WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
-    .bind(&capped)
-    .bind(i64::try_from(MAX_GROUP_PROPOSALS_PER_RUN).unwrap_or(20))
+    .bind(group_ids)
     .fetch_all(&deps.pool)
     .await
     {
@@ -716,7 +769,7 @@ pub async fn propose_for_groups(
         }
     };
 
-    // Preserve caller ordering (changed groups first).
+    // Preserve caller ordering.
     let mut by_id: HashMap<Uuid, StoredIssueGroup> = HashMap::with_capacity(rows.len());
     for row in rows {
         let Ok(id) = row.try_get::<Uuid, _>("_id") else {
@@ -777,8 +830,8 @@ pub async fn propose_for_groups(
         now,
     };
     let mut proposed = 0usize;
-    for group_id in capped {
-        let Some(group) = by_id.get(&group_id) else {
+    for group_id in group_ids {
+        let Some(group) = by_id.get(group_id) else {
             continue;
         };
         if group.open_issue_count <= 0 {

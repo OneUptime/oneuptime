@@ -1370,6 +1370,86 @@ async fn firewall_feed_pending_confirmed_stale_family_and_challenge_fallback() -
     Ok(())
 }
 
+/// The places that hold a project's blocks: the row, the block, and how it stands there.
+async fn enforcements(pool: &PgPool, project_id: Uuid) -> TestResult<Vec<(Uuid, Uuid, String)>> {
+    Ok(sqlx::query_as(
+        r#"SELECT "_id", "securityBlockId", "state" FROM "SecurityBlockEnforcement"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL ORDER BY "_id""#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// With more blocks than one statement reads, all of them reach the firewall's list, and a later
+/// pass knows every row that an earlier one wrote (#17772).
+#[tokio::test]
+async fn a_pass_goes_on_until_no_block_is_left() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_exec_deps, rec_deps, _cache) = build_deps(&pool).await?;
+    let rec_deps = rec_deps.with_rows_per_page(2);
+    let project_id = seed_project(&pool, "Many Blocks").await?;
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlocklistFeed" (
+               "_id", "version", "projectId", "name", "family", "servedValues",
+               "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Edge FW', 'IPv4', '[]'::jsonb, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let now = Utc::now();
+    let made_at = now - Duration::hours(1);
+    let block = |address: String, minutes: i64, ends_at: Option<DateTime<Utc>>| {
+        let pool = pool.clone();
+        async move {
+            seed_block(
+                &pool,
+                project_id,
+                None,
+                "IpAddress",
+                &address,
+                "Block",
+                "Edge",
+                ends_at,
+                false,
+                made_at + Duration::minutes(minutes),
+            )
+            .await
+        }
+    };
+    // One whose time is over stands in front, and three were made at one moment, so that a page
+    // ends between them.
+    let ended = now - Duration::minutes(5);
+    block("198.51.100.1".to_string(), -10, Some(ended)).await?;
+    let mut blocks: HashSet<Uuid> = HashSet::new();
+    for (address, minutes) in [(2, 0), (3, 0), (4, 0), (5, 1), (6, 2)] {
+        blocks.insert(block(format!("198.51.100.{address}"), minutes, None).await?);
+    }
+
+    reconcile_project(&rec_deps, project_id, now, false).await?;
+    let first = enforcements(&pool, project_id).await?;
+    let reached: HashSet<Uuid> = first.iter().map(|row| row.1).collect();
+    assert_eq!(reached, blocks);
+    assert!(first.iter().all(|row| row.2 == "Pending"), "{first:?}");
+
+    reconcile_project(&rec_deps, project_id, now + Duration::minutes(1), false).await?;
+    assert_eq!(enforcements(&pool, project_id).await?, first);
+
+    // The feed was turned off for a while: the rows of then are used again.
+    sqlx::query(
+        r#"UPDATE "SecurityBlockEnforcement" SET "state" = 'Removed' WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    reconcile_project(&rec_deps, project_id, now + Duration::minutes(2), false).await?;
+    assert_eq!(enforcements(&pool, project_id).await?, first);
+    Ok(())
+}
+
 // ============================================================================
 // Test 4: Microsoft Defender, CrowdStrike Falcon, and CrowdSec LAPI
 // ============================================================================
