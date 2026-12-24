@@ -17,6 +17,7 @@ use crate::infra_scoping::{
     DEFAULT_TRACES_LOOKBACK_SECONDS, MAX_LLM_LOOKBACK_SECONDS,
 };
 use crate::json::items;
+use crate::step_metrics::view_of_step;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_config::js;
 use serde_json::{json, Map, Value};
@@ -232,9 +233,9 @@ fn answers(asked: Asked<'_>) -> Map<String, Value> {
     query
 }
 
-/// The data points a metric monitor read: its queries and formulas as the step has them, what the
-/// monitor narrowed each query to, the services it read them for, and where the logs and traces
-/// of the host, container or fleet it watches are.
+/// The data points a metric monitor read: its queries and formulas as the step has them, but each
+/// metric by the name it is stored under, what the monitor narrowed each query to, the services
+/// it read them for, and where the logs and traces of the host, container or fleet it watches are.
 fn data_points(
     monitor_type: &str,
     step: &Map<String, Value>,
@@ -254,7 +255,7 @@ fn data_points(
         let expression = non_empty_str(setting("promQLQuery"))?;
         (vec![promql_query(expression)], Vec::new())
     } else {
-        let view = setting("metricViewConfig").or_else(|| step.get("metricViewConfig"))?;
+        let view = view_of_step(settings, step)?;
         let list = |name: &str| items(view.get(name)).to_vec();
         (list("queryConfigs"), list("formulaConfigs"))
     };
