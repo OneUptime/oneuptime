@@ -40,9 +40,6 @@ use uuid::Uuid;
 /// Maximum episode title length (`ColumnLength.LongText` = 500 characters).
 pub const EPISODE_TITLE_MAX_LENGTH: usize = 500;
 
-/// The title of an episode that nothing gives a name.
-const UNTITLED_EPISODE: &str = "Untitled Episode";
-
 /// Label under which the private-title HMAC key is derived from `ENCRYPTION_SECRET`.
 pub const TITLE_HASH_KEY_DERIVATION_LABEL: &str = "oneuptime-episode-grouping-key-title";
 /// Prefix used when a grouping key exceeds `MAX_GROUPING_KEY_LENGTH` (`500`).
@@ -262,171 +259,6 @@ pub struct GroupableRecord {
     pub series_fingerprint: Option<String>,
     /// Record creation timestamp.
     pub created_at: DateTime<Utc>,
-}
-
-/// Literal template interpolation helpers matching Node's `EpisodeTemplateVariables.ts`
-/// and `GroupingRuleEpisodeTemplate.ts` (`#14332`).
-#[derive(Debug, Default)]
-pub struct EpisodeTemplateVariables;
-
-impl EpisodeTemplateVariables {
-    /// Dynamic count placeholder for `kind` (`"{{incidentCount}}"` or `"{{alertCount}}"`).
-    pub const fn count_placeholder(kind: EpisodeKind) -> &'static str {
-        match kind {
-            EpisodeKind::Incident => "{{incidentCount}}",
-            EpisodeKind::Alert => "{{alertCount}}",
-        }
-    }
-
-    /// Replaces `placeholder` with `replacement` literally (zero `$&`/`$1` meta-expansion).
-    pub fn replace_all_literally(input: &str, placeholder: &str, replacement: &str) -> String {
-        if placeholder.is_empty() {
-            return input.to_string();
-        }
-        input.replace(placeholder, replacement)
-    }
-
-    /// Removes unresolved `{{...}}` placeholders, preserving `keep` if provided.
-    pub fn clear_placeholders_except(input: &str, keep: Option<&str>) -> String {
-        let mut out = String::with_capacity(input.len());
-        let mut rest = input;
-        while let Some(start) = rest.find("{{") {
-            out.push_str(&rest[..start]);
-            let after_open = &rest[start + 2..];
-            if let Some(end) = after_open.find("}}") {
-                let token = &rest[start..start + 2 + end + 2];
-                if keep == Some(token) {
-                    out.push_str(token);
-                }
-                rest = &after_open[end + 2..];
-            } else {
-                out.push_str(&rest[start..]);
-                return out;
-            }
-        }
-        out.push_str(rest);
-        out
-    }
-
-    /// What an episode's texts say in place of a private record's title and description: whoever
-    /// may see the episode reads them, and need not be allowed to see the record.
-    const fn private_record(kind: EpisodeKind) -> &'static str {
-        match kind {
-            EpisodeKind::Incident => "Private incident",
-            EpisodeKind::Alert => "Private alert",
-        }
-    }
-
-    /// The title of an episode whose rule has no template for it, named after `record`. The title
-    /// of a private record is not the episode's to show: its monitor's name is, or the rule's.
-    fn title_without_template(record: &GroupableRecord, rule_name: Option<&str>) -> String {
-        let names = if record.is_private {
-            [record.monitor_name.as_deref(), rule_name]
-        } else {
-            [Some(record.title.as_str()), None]
-        };
-        let name = names.into_iter().flatten().find(|name| !name.is_empty());
-        Self::fit_episode_title(name.unwrap_or(UNTITLED_EPISODE))
-    }
-
-    /// The title of an episode of `count` records, named after `record`, and the template it is
-    /// written from again as records join.
-    fn title_of_new(
-        template: Option<&str>,
-        rule_name: Option<&str>,
-        record: &GroupableRecord,
-        count: usize,
-    ) -> (Option<String>, String) {
-        let without_template = || Self::title_without_template(record, rule_name);
-        let Some(template) = template.map(str::trim).filter(|text| !text.is_empty()) else {
-            return (None, without_template());
-        };
-        let prepared = Self::prepare_template(template, record);
-        let title = Self::render_with_count(&prepared, record.kind, count);
-        let title = if title.is_empty() {
-            without_template()
-        } else {
-            Self::fit_episode_title(&title)
-        };
-        (Some(prepared), title)
-    }
-
-    /// The description of an episode of `count` records, named after `record`, and the template it
-    /// is written from again as records join.
-    fn description_of_new(
-        template: Option<&str>,
-        record: &GroupableRecord,
-        count: usize,
-    ) -> (Option<String>, Option<String>) {
-        let Some(template) = template.map(str::trim).filter(|text| !text.is_empty()) else {
-            let own = record.description.clone();
-            return (None, own.filter(|_| !record.is_private));
-        };
-        let prepared = Self::prepare_template(template, record);
-        let description = Self::render_with_count(&prepared, record.kind, count);
-        (Some(prepared), Some(description))
-    }
-
-    /// Pre-processes a rule template using static first-record fields while keeping
-    /// the dynamic count placeholder (`{{incidentCount}}` or `{{alertCount}}`) intact.
-    pub fn prepare_template(template: &str, record: &GroupableRecord) -> String {
-        let mut rendered = template.to_string();
-        let (title, description) = if record.is_private {
-            let private = Self::private_record(record.kind);
-            (private, private)
-        } else {
-            let description = record.description.as_deref();
-            (record.title.as_str(), description.unwrap_or_default())
-        };
-        let title_ph = match record.kind {
-            EpisodeKind::Incident => "{{incidentTitle}}",
-            EpisodeKind::Alert => "{{alertTitle}}",
-        };
-        let desc_ph = match record.kind {
-            EpisodeKind::Incident => "{{incidentDescription}}",
-            EpisodeKind::Alert => "{{alertDescription}}",
-        };
-        let sev_ph = match record.kind {
-            EpisodeKind::Incident => "{{incidentSeverity}}",
-            EpisodeKind::Alert => "{{alertSeverity}}",
-        };
-        rendered = Self::replace_all_literally(&rendered, title_ph, title);
-        rendered = Self::replace_all_literally(&rendered, desc_ph, description);
-        rendered = Self::replace_all_literally(
-            &rendered,
-            sev_ph,
-            record.severity_name.as_deref().unwrap_or_default(),
-        );
-        rendered = Self::replace_all_literally(
-            &rendered,
-            "{{monitorName}}",
-            record.monitor_name.as_deref().unwrap_or_default(),
-        );
-        Self::clear_placeholders_except(&rendered, Some(Self::count_placeholder(record.kind)))
-    }
-
-    /// Renders a stored pre-processed template with the current member `count`.
-    pub fn render_with_count(prepared: &str, kind: EpisodeKind, count: usize) -> String {
-        let count_str = count.to_string();
-        let replaced =
-            Self::replace_all_literally(prepared, Self::count_placeholder(kind), &count_str);
-        Self::clear_placeholders_except(&replaced, None)
-            .trim()
-            .to_string()
-    }
-
-    /// Truncates an episode title to `EPISODE_TITLE_MAX_LENGTH` (500) chars with `"…"`.
-    pub fn fit_episode_title(title: &str) -> String {
-        let count = title.chars().count();
-        if count <= EPISODE_TITLE_MAX_LENGTH {
-            return title.to_string();
-        }
-        let prefix: String = title
-            .chars()
-            .take(EPISODE_TITLE_MAX_LENGTH.saturating_sub(1))
-            .collect();
-        format!("{}…", prefix.trim_end())
-    }
 }
 
 /// Outcome of evaluating grouping rules for an incoming record.
@@ -1054,27 +886,21 @@ impl EpisodeGroupingEngine {
 
         let member_count = records_to_group.len();
         let first_rec = records_to_group.first().unwrap_or(record);
-        let (title_template, episode_title) = EpisodeTemplateVariables::title_of_new(
-            rule.episode_title_template.as_deref(),
-            Some(&rule.name),
-            first_rec,
-            member_count,
-        );
-        let (description_template, episode_description) =
-            EpisodeTemplateVariables::description_of_new(
-                rule.episode_description_template.as_deref(),
-                first_rec,
-                member_count,
-            );
+        let templates = EpisodeTemplates {
+            rule_name: &rule.name,
+            title: rule.episode_title_template.as_deref(),
+            description: rule.episode_description_template.as_deref(),
+        };
+        let texts = EpisodeTexts::of_new(templates, NamedAfter::from(first_rec), member_count);
 
         let ep = EpisodeRecord {
             id: new_episode_id.clone(),
             project_id: record.project_id.to_lowercase(),
             kind: record.kind,
-            title: episode_title,
-            description: episode_description,
-            title_template,
-            description_template,
+            title: texts.title,
+            description: texts.description,
+            title_template: texts.title_template,
+            description_template: texts.description_template,
             current_state_id: created_state_id.clone(),
             grouping_rule_id: Some(rule.id.to_lowercase()),
             grouping_key: Some(store_key),
@@ -1131,11 +957,13 @@ impl EpisodeGroupingEngine {
     }
 }
 
+mod episode_texts;
 mod not_opened;
 mod pg_grouping;
 mod pg_helpers;
 mod resources;
 
+pub use episode_texts::{EpisodeTemplateVariables, EpisodeTemplates, EpisodeTexts, NamedAfter};
 pub use not_opened::GroupingFailure;
 pub(crate) use pg_grouping::grouping_keys_of;
 use pg_grouping::*;

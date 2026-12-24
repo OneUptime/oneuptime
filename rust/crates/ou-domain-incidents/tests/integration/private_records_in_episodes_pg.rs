@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 /// What a rule groups into episodes.
-const GROUPED: [Kind; 2] = [Kind::Incident, Kind::Alert];
+pub(crate) const GROUPED: [Kind; 2] = [Kind::Incident, Kind::Alert];
 
 /// The title and the description of every private record here.
 const PRIVATE: (&str, &str) = ("The laptop of a director", "Taken in Berlin");
@@ -19,10 +19,10 @@ const PRIVATE: (&str, &str) = ("The laptop of a director", "Taken in Berlin");
 const OPEN: (&str, &str) = ("Disk full", "Full of logs");
 
 /// What the rules here write for an episode, `{{record}}` for "incident" or "alert".
-const TEMPLATES: (&str, &str) = (
-    "{{monitorName}}: {{recordTitle}} ({{recordCount}})",
-    "{{recordDescription}}",
-);
+const TEMPLATES: [Option<&str>; 2] = [
+    Some("{{monitorName}}: {{recordTitle}} ({{recordCount}})"),
+    Some("{{recordDescription}}"),
+];
 
 /// What comes to a rule, and the title and the description its episode has then.
 struct Case {
@@ -74,29 +74,34 @@ const CASES: [Case; 5] = [
     },
 ];
 
-/// A rule that puts everything into one episode once `count` are there, and pages `policy`.
-async fn grouping_rule(
+/// A rule that puts everything into one episode once `count` are there, and pages `policies`. Its
+/// `templates` for a title and a description have `{{record...}}` for `{{incident...}}` or
+/// `{{alert...}}`.
+pub(crate) async fn grouping_rule(
     w: &OnCallWorld,
     kind: Kind,
-    has_templates: bool,
+    templates: [Option<&str>; 2],
     count: usize,
-    policy: Uuid,
+    policies: &[Uuid],
 ) -> TestResult<Uuid> {
     let mut rule = json!({
         "projectId": PROJECT,
         "name": "All together",
         "priority": 1,
         "isEnabled": true,
-        "onCallDutyPolicies": policies_json(&[policy]),
+        "onCallDutyPolicies": policies_json(policies),
     });
     if kind == Kind::Incident {
         rule["showEpisodeOnStatusPage"] = json!(true);
     }
-    if has_templates {
-        let of_kind =
-            |template: &str| template.replace("{{record", &format!("{{{{{}", kind.slug()));
-        rule["episodeTitleTemplate"] = json!(of_kind(TEMPLATES.0));
-        rule["episodeDescriptionTemplate"] = json!(of_kind(TEMPLATES.1));
+    for (column, template) in ["episodeTitleTemplate", "episodeDescriptionTemplate"]
+        .into_iter()
+        .zip(templates)
+    {
+        if let Some(template) = template {
+            let of_kind = template.replace("{{record", &format!("{{{{{}", kind.slug()));
+            rule[column] = json!(of_kind);
+        }
     }
     let table = kind.table();
     if count > 1 {
@@ -200,7 +205,12 @@ async fn whoever_is_paged_about_the_episode_of_a_private_record_opens_it_pg() ->
             let said = format!("{kind:?}: {}", case.title);
             let of_kind = |text: &str| text.replace("{record}", kind.slug());
             let count = case.private.len();
-            let rule = grouping_rule(&w, kind, case.has_templates, count, policy).await?;
+            let templates = if case.has_templates {
+                TEMPLATES
+            } else {
+                [None, None]
+            };
+            let rule = grouping_rule(&w, kind, templates, count, &[policy]).await?;
             let monitor = case.has_monitor.then_some(monitor);
             let mut records = Vec::new();
             for is_private in case.private {
@@ -274,7 +284,7 @@ async fn a_privacy_rule_makes_the_episode_of_a_private_record_private_pg() -> Te
         let every = json!({ "projectId": PROJECT, "name": "Ours alone", "isEnabled": true });
         w.create_row(&format!("{}PrivacyRule", episodes.table()), every)
             .await?;
-        grouping_rule(&w, kind, true, 1, policy).await?;
+        grouping_rule(&w, kind, TEMPLATES, 1, &[policy]).await?;
         let record = open(&w, kind, true, None).await?;
         let episode = episode_of(&w, kind, record).await?;
         let (is_private, _) = who_may_see(&w, episodes, episode).await?;
