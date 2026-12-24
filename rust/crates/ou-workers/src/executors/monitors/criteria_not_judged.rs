@@ -5,7 +5,7 @@
 //! opens and resolves nothing, so nobody would hear of an outage. The evaluation that finds a
 //! monitor like that for an hour queues this job.
 
-use super::owner_notices::{tell_owners, Notice, ToldMonitor};
+use super::owner_notices::{tell_owners, Notice, ToldMonitor, EVENT_NO_PROBE_MONITORS};
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::executors::support::ExecutorDeps;
 use crate::queues::QueueName;
@@ -72,6 +72,7 @@ fn notice(monitor: &ToldMonitor, criteria: &[&str]) -> Notice {
         escape_html(&sentence)
     );
     Notice {
+        event_type: EVENT_NO_PROBE_MONITORS,
         email_template: "SimpleMessage.hbs",
         email_vars: Map::from_iter([
             ("subject".to_string(), json!(subject)),

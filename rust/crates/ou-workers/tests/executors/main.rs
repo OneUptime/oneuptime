@@ -22,6 +22,7 @@ mod on_call_page_counts;
 mod own_changes;
 mod probe_connection_status;
 mod probe_major_release;
+mod probes_news;
 mod recording_rules;
 mod registry;
 mod retention;

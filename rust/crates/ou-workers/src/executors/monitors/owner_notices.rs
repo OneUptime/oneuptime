@@ -1,21 +1,22 @@
 //! What the jobs share that tell the owners of a monitor about it: whom they tell, and how.
 
 use crate::cron::HandlerError;
-use crate::executors::owner_notifications::resolve_resource_owners;
+use crate::executors::owner_notifications::{render_safe_markdown, resolve_resource_owners};
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::monitor_destination::{monitor_destination_info, MonitorDestinationInfo};
 use crate::owner_words::{call, sms, OwnerPush};
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService, UserWhatsAppPayload,
 };
 use ou_notifications::email_templates::EmailEnvelope;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use sqlx::Row;
 use uuid::Uuid;
 
 /// The setting a monitor's owners turn these notices on and off with
 /// (`SEND_MONITOR_NOTIFICATION_WHEN_NO_PROBES_ARE_MONITORING_THE_MONITOR`).
-const EVENT_NO_PROBE_MONITORS: &str =
+pub(super) const EVENT_NO_PROBE_MONITORS: &str =
     "Send monitor notification when no probes are monitoring the monitor";
 
 /// The monitor a notice is about.
@@ -23,6 +24,8 @@ pub(super) struct ToldMonitor {
     pub(super) name: String,
     pub(super) description: String,
     pub(super) monitor_type: String,
+    /// What it checks.
+    pub(super) checks: MonitorDestinationInfo,
     pub(super) project_name: String,
     /// Its page.
     pub(super) link: String,
@@ -32,6 +35,8 @@ pub(super) struct ToldMonitor {
 
 /// What a notice says.
 pub(super) struct Notice {
+    /// The setting people turn it on and off with.
+    pub(super) event_type: &'static str,
     pub(super) subject: String,
     /// What an SMS, a call and a push say.
     pub(super) sentence: String,
@@ -40,6 +45,33 @@ pub(super) struct Notice {
     pub(super) push_tag: &'static str,
     /// Only what has a template that Meta approved goes to WhatsApp.
     pub(super) whatsapp: Option<UserWhatsAppPayload>,
+}
+
+/// What "MonitorProbesStatus.hbs" shows: `title`, and `probe_status` among the monitor's details.
+pub(super) fn probes_status_email(
+    monitor: &ToldMonitor,
+    title: &str,
+    probe_status: &str,
+) -> Map<String, Value> {
+    let description = render_safe_markdown(&monitor.description);
+    let mut vars = Map::new();
+    for (key, value) in [
+        ("title", title),
+        ("monitorName", &monitor.name),
+        ("currentStatus", probe_status),
+        ("projectName", &monitor.project_name),
+        ("monitorDescription", &description),
+        ("monitorViewLink", &monitor.link),
+        ("monitorDestination", &monitor.checks.monitor_destination),
+        ("requestType", &monitor.checks.request_type),
+        ("monitorType", &monitor.checks.monitor_type),
+    ] {
+        vars.insert(key.to_string(), json!(value));
+    }
+    if monitor.has_owners {
+        vars.insert("isOwner".to_string(), json!("true"));
+    }
+    vars
 }
 
 /// Tells the owners of the monitor what `notice` says of it, for `job_name`. When they cannot be
@@ -83,7 +115,7 @@ pub(super) async fn requests(
     notice: impl FnOnce(&ToldMonitor) -> Notice,
 ) -> Result<Vec<SendUserNotificationRequest>, sqlx::Error> {
     let Some(monitor) = sqlx::query(
-        r#"SELECT m."name", m."description", m."monitorType", m."projectId",
+        r#"SELECT m."name", m."description", m."monitorType", m."monitorSteps", m."projectId",
                   p."name" AS "projectName"
            FROM "Monitor" m
            INNER JOIN "Project" p ON p."_id" = m."projectId" AND p."deletedAt" IS NULL
@@ -101,6 +133,8 @@ pub(super) async fn requests(
             .unwrap_or_default())
     };
     let project_id: Uuid = monitor.try_get("projectId")?;
+    let monitor_type = text("monitorType")?;
+    let steps: Option<Value> = monitor.try_get("monitorSteps")?;
     let (owners, are_project_owners) = resolve_resource_owners(
         &deps.pool,
         project_id,
@@ -114,7 +148,8 @@ pub(super) async fn requests(
     let monitor = ToldMonitor {
         name: text("name")?,
         description: text("description")?,
-        monitor_type: text("monitorType")?,
+        checks: monitor_destination_info(Some(monitor_type.as_str()), steps.as_ref()),
+        monitor_type,
         project_name: text("projectName")?,
         link: format!(
             "{}/dashboard/{project_id}/monitors/{monitor_id}",
@@ -138,7 +173,7 @@ pub(super) async fn requests(
         .map(|user_id| SendUserNotificationRequest {
             project_id,
             user_id,
-            event_type: EVENT_NO_PROBE_MONITORS.to_string(),
+            event_type: notice.event_type.to_string(),
             channels: NotificationChannelsScope::All,
             email_envelope: EmailEnvelope {
                 subject: notice.subject.clone(),

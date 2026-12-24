@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 /// The setting people turn these messages on and off with
 /// (`NotificationSettingEventType.SEND_MONITOR_NOTIFICATION_WHEN_PORBE_STATUS_CHANGES`).
-const EVENT_PROBE_STATUS_OF_MONITORS_CHANGED: &str =
+pub(super) const EVENT_PROBE_STATUS_OF_MONITORS_CHANGED: &str =
     "Send monitor notification when probe status changes";
 
 /// How many monitors the email lists before it says how many more there are.
@@ -71,11 +71,21 @@ pub(super) async fn tell_owners_of_affected_monitors(
         })
         .map(|monitor| monitor.id)
         .collect();
+    tell_owners_of_monitors(deps, probe, &affected).await
+}
+
+/// Tells people of their monitors among `affected` that nothing checks them while `probe` is
+/// disconnected, or that they are checked again where it is connected.
+pub(super) async fn tell_owners_of_monitors(
+    deps: &ExecutorDeps,
+    probe: &ProbeFlipCandidate,
+    affected: &[Uuid],
+) -> Result<(), sqlx::Error> {
     if affected.is_empty() {
         return Ok(());
     }
-    let owners = owners_of_monitors(&deps.pool, &affected).await?;
-    for (project_id, project) in read_projects(deps, &affected).await? {
+    let owners = owners_of_monitors(&deps.pool, affected).await?;
+    for (project_id, project) in read_projects(deps, affected).await? {
         if let Err(err) = tell_project(deps, probe, project_id, &project, &owners).await {
             tracing::error!(
                 probe_id = %probe.id,

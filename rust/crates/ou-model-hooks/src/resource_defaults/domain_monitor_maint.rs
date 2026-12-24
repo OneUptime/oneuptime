@@ -318,9 +318,10 @@ impl MonitorHooks {
                                 mp_data.insert("isEnabled".to_string(), Value::Bool(true));
 
                                 let mut mp_create = CreateBy::new(mp_data, root_props());
-                                mp_create
-                                    .misc_data_props
-                                    .insert("createdWithItsMonitor".to_string(), Value::Bool(true));
+                                mp_create.misc_data_props.insert(
+                                    crate::monitor_probe::CREATED_WITH_ITS_MONITOR.to_string(),
+                                    Value::Bool(true),
+                                );
 
                                 if let Err(err) = ctx
                                     .service
@@ -898,6 +899,10 @@ impl ModelHooks for MonitorHooks {
         // notification rules match on them, and the owners they add wait for it.
         self.apply_label_and_owner_rules(ctx, &project_id, &monitor_id)
             .await;
+        // Whether a probe checks it, now that its probes are in: its owners hear when none does.
+        if let Ok(monitor) = Uuid::parse_str(&monitor_id) {
+            crate::monitor_probe::refresh_probe_flags(ctx.service, &[monitor]).await;
+        }
         // Its "Monitor Created" entry, filed when it was created, in Node's words: its name,
         // description, status, type and labels. Its channels hear it from the follow-up job.
         self.feeds
