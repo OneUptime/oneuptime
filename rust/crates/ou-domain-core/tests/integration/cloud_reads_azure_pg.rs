@@ -23,6 +23,7 @@
 //!   its own, its busiest values, a series each stored with its value;
 //! - a refused credential fails the read.
 
+use super::many_cloud_resources;
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -32,6 +33,7 @@ use axum::Router;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{testing::fresh_pool, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_core::cloud_reads::azure_read::load_known;
 use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::infra_jobs::connection_reads::{read_single_cloud_connection, CloudReading};
@@ -676,6 +678,18 @@ async fn resources_are_listed_hourly_and_one_gone_is_archived() -> TestResult {
         archived,
         vec![(DATABASE.to_string(), true), (VM.to_string(), false)]
     );
+    Ok(())
+}
+
+/// A project may be allowed more than ten thousand resources: the metrics of all are asked for
+/// (#17561).
+#[tokio::test]
+async fn every_resource_of_a_large_connection_is_known_to_its_read() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let w = world(pool, time("2026-12-18T10:07:30Z")).await?;
+    many_cloud_resources::add(&w.pool, w.connection_id, SUBSCRIPTION, 10_001, false).await?;
+    let known = load_known(&w.pool, w.project_id, w.connection_id).await?;
+    assert_eq!(known.len(), 10_001);
     Ok(())
 }
 
