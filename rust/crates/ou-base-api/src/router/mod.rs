@@ -180,6 +180,39 @@ pub struct BaseApiState {
     request_origins: RequestOriginReader,
 }
 
+impl BaseApiState {
+    /// The routes over `service`, whose callers `auth_resolver` tells apart. A running server
+    /// hands over the service everything else on it writes through, so that what is written here
+    /// is announced as all its writes are.
+    pub fn new(service: Arc<PgService>, auth_resolver: Arc<dyn AuthResolver>) -> Self {
+        Self {
+            service,
+            auth_resolver,
+            markdown_resolver: None,
+            create_gate: None,
+            request_origins: RequestOriginReader::default(),
+        }
+    }
+
+    /// Reads the images of a record's Markdown with `resolver`.
+    pub fn with_markdown_files(mut self, resolver: Arc<dyn MarkdownFilesResolver>) -> Self {
+        self.markdown_resolver = Some(resolver);
+        self
+    }
+
+    /// Asks `gate` before each create the routes make.
+    pub fn with_create_gate(mut self, gate: Arc<dyn CreateGate>) -> Self {
+        self.create_gate = Some(gate);
+        self
+    }
+
+    /// Reads where a request came from with `reader`.
+    pub fn with_request_origins(mut self, reader: RequestOriginReader) -> Self {
+        self.request_origins = reader;
+        self
+    }
+}
+
 /// Where a request came from: what a change to an account tells its owner.
 struct AskedFrom(RequestOrigin);
 
@@ -244,37 +277,22 @@ impl BaseApiRouter {
 
     /// Builds the Axum `Router` and returns exact mounted route statistics.
     pub fn build_with_summary(config: BaseApiConfig) -> (Router, MountedRouteSummary) {
-        Self::build_gated(config, None, RequestOriginReader::default())
-    }
-
-    /// [`Self::build`], with `gate` asked before each create the routes make, and where a request
-    /// came from read by `request_origins`.
-    pub fn build_with_create_gate(
-        config: BaseApiConfig,
-        gate: Arc<dyn CreateGate>,
-        request_origins: RequestOriginReader,
-    ) -> Router {
-        Self::build_gated(config, Some(gate), request_origins).0
-    }
-
-    fn build_gated(
-        config: BaseApiConfig,
-        create_gate: Option<Arc<dyn CreateGate>>,
-        request_origins: RequestOriginReader,
-    ) -> (Router, MountedRouteSummary) {
-        let mut pg_service = PgService::new(config.executor, config.service_config);
+        let mut service = PgService::new(config.executor, config.service_config);
         for (table_name, hooks) in config.hooks {
-            pg_service.register_hooks(table_name, hooks);
+            service.register_hooks(table_name, hooks);
         }
-        let state = BaseApiState {
-            service: Arc::new(pg_service),
-            auth_resolver: config.auth_resolver,
-            markdown_resolver: config.markdown_files_resolver,
-            create_gate,
-            request_origins,
-        };
+        let mut state = BaseApiState::new(Arc::new(service), config.auth_resolver);
+        state.markdown_resolver = config.markdown_files_resolver;
+        Self::mount(state, &config.mount_prefix)
+    }
 
-        let prefix = config.mount_prefix.trim_end_matches('/').to_string();
+    /// [`Self::build`] over `state`, under `mount_prefix`.
+    pub fn build_on(state: BaseApiState, mount_prefix: &str) -> Router {
+        Self::mount(state, mount_prefix).0
+    }
+
+    fn mount(state: BaseApiState, mount_prefix: &str) -> (Router, MountedRouteSummary) {
+        let prefix = mount_prefix.trim_end_matches('/').to_string();
         let tables = pg_tables();
         let mut router = Router::new();
         let mut summary = MountedRouteSummary {

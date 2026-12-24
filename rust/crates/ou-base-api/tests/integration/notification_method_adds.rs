@@ -7,21 +7,19 @@ use axum::body::Body;
 use axum::Router;
 use http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
-use ou_auth::request_origin::RequestOriginReader;
 use ou_base_api::{
-    BaseApiConfig, BaseApiRouter, InMemoryAuthResolver, NotificationMethodAddLimit,
+    BaseApiRouter, BaseApiState, InMemoryAuthResolver, NotificationMethodAddLimit,
     ProjectAuthState, UserSessionClaims,
 };
 use ou_db_pg::{
-    InMemoryPgExecutor, PgServiceConfig, PlanType, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    InMemoryPgExecutor, PgService, PgServiceConfig, PlanType, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_security::{
     ClientIpResolver, InMemoryRateLimitStore, VerificationCodeRateLimit,
     VerificationCodeRateLimitConfig,
 };
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
@@ -73,19 +71,10 @@ async fn server(
         )),
         ClientIpResolver::new(1),
     );
-    let router = BaseApiRouter::build_with_create_gate(
-        BaseApiConfig {
-            executor: exec.clone(),
-            auth_resolver: Arc::new(resolver),
-            service_config: PgServiceConfig::default(),
-            hooks: HashMap::new(),
-            markdown_files_resolver: None,
-            mount_prefix: "/api".to_string(),
-        },
-        Arc::new(adds),
-        RequestOriginReader::default(),
-    );
-    Ok((router, token))
+    let service = PgService::new(exec.clone(), PgServiceConfig::default());
+    let state =
+        BaseApiState::new(Arc::new(service), Arc::new(resolver)).with_create_gate(Arc::new(adds));
+    Ok((BaseApiRouter::build_on(state, "/api"), token))
 }
 
 /// An add the member makes in `PROJECT` from `address`: the answer's status, its `Retry-After`

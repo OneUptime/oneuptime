@@ -901,6 +901,7 @@ impl PgService {
         let before_delete_published = self
             .snapshot_published_images_before_delete(table, &ids)
             .await;
+        let may_be_empty = self.projects_a_delete_may_empty(table, &ids).await;
 
         // Who could read the rows before they are gone (Node's `getRealtimeAccessBeforeDelete`):
         // once deleted, no read finds them, so a page is told of the delete on that account.
@@ -982,6 +983,9 @@ impl PgService {
         // longer shown by any published surface (both best-effort).
         self.after_delete_media_and_files(released_files, before_delete_published)
             .await;
+        for project_id in may_be_empty {
+            self.tell_of_product_usage(table, project_id, None).await;
+        }
 
         if !hard_delete {
             for id in &ids {

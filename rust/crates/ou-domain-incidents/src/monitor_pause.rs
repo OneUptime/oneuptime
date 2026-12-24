@@ -424,8 +424,9 @@ impl<'a> MonitorPauses<'a> {
         Ok(Some(state))
     }
 
-    /// Writes the flag the probes and ingest read of these monitors, in one write. Those it
-    /// lifts a pause from are due a check now (`makeDueNowForMonitors`).
+    /// Writes the flag the probes and ingest read of these monitors, in one write, and tells
+    /// open pages of those it changed. Those it lifts a pause from are due a check now
+    /// (`makeDueNowForMonitors`).
     async fn mark_paused(
         &self,
         monitor_ids: &[Uuid],
@@ -433,17 +434,25 @@ impl<'a> MonitorPauses<'a> {
         is_paused: bool,
     ) -> Result<(), DomainError> {
         let column = flag.column();
-        sqlx::query(sqlx::AssertSqlSafe(format!(
+        let monitors = monitor_table()?;
+        let changed: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "Monitor"
                SET "{column}" = $3, "updatedAt" = NOW(), "version" = "version" + 1
-               WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL"#
+               WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL
+                 AND "{column}" IS DISTINCT FROM $3
+               RETURNING "_id""#
         )))
         .bind(monitor_ids)
         .bind(self.project_id)
         .bind(is_paused)
-        .execute(self.pool)
+        .fetch_all(self.pool)
         .await
         .map_err(|e| pg_failed("monitor_pause.mark", e))?;
+        for monitor_id in changed {
+            self.service
+                .tell_open_pages_of_update(monitors, monitor_id, self.project_id)
+                .await;
+        }
         if !is_paused {
             sqlx::query(
                 r#"UPDATE "MonitorProbe" SET "nextPingAt" = NOW()
@@ -988,6 +997,10 @@ impl PauseFlag {
             Self::Maintenance => "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
         }
     }
+}
+
+fn monitor_table() -> Result<&'static PgTableDescriptor, DomainError> {
+    find_table("Monitor").ok_or_else(|| DomainError::Internal("There is no Monitor table.".into()))
 }
 
 fn timeline_table() -> Result<&'static PgTableDescriptor, DomainError> {

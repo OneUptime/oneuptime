@@ -5,7 +5,7 @@
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::service::RecordingWorkflowEmitter;
+use ou_db_pg::service::{RecordingRealtimeEmitter, RecordingWorkflowEmitter};
 use ou_db_pg::{
     CreateBy, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService,
     PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserPermission,
@@ -60,6 +60,7 @@ pub(super) struct World {
     /// Where a monitor's status is locked while it changes.
     pub(super) locks: Arc<LocalCacheBackend>,
     workflows: Arc<RecordingWorkflowEmitter>,
+    pages: Arc<RecordingRealtimeEmitter>,
     pub(super) project: Uuid,
     person: Uuid,
     pub(super) severity: Uuid,
@@ -167,11 +168,13 @@ impl World {
         )?;
         register_monitor_pause_hooks(&mut hooks, &pool)?;
         let workflows = Arc::new(RecordingWorkflowEmitter::default());
+        let pages = Arc::new(RecordingRealtimeEmitter::default());
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig {
                 hooks,
                 workflow_emitter: Some(workflows.clone()),
+                realtime_emitter: Some(pages.clone()),
                 encryption_secret: "holds-test-secret".to_string(),
                 ..PgServiceConfig::default()
             },
@@ -182,6 +185,7 @@ impl World {
             service: Arc::new(service),
             locks,
             workflows,
+            pages,
             project,
             person,
             severity,
@@ -417,6 +421,16 @@ impl World {
                 event.table_name == "MonitorStatusTimeline" && event.trigger == "on-create"
             })
             .count()
+    }
+
+    /// The monitors open pages were told of a change to, in its order.
+    fn monitors_told(&self) -> Vec<String> {
+        let events = self.pages.events();
+        events
+            .into_iter()
+            .filter(|event| event.table_name == "Monitor" && event.event_type == "update")
+            .map(|event| event.record_id)
+            .collect()
     }
 
     /// The monitors each waiting follow-up job is about: one a status change made alone has,
@@ -859,6 +873,35 @@ async fn an_incident_changes_a_status_only_as_its_person_may() -> TestResult {
     let responder = world.person_with(&["IncidentMember", "MonitorMember"]);
     world.declare(&responder, &[monitor], more).await?;
     assert_eq!(world.status_of(monitor).await?, world.down);
+    Ok(())
+}
+
+/// Open pages hear once that an incident or maintenance paused a monitor's checks, and once
+/// that they go on; a second incident on a monitor that is paused already tells nobody (#17123).
+#[tokio::test]
+async fn a_pause_and_its_end_are_told_to_open_pages_once() -> TestResult {
+    let Some(world) = World::start().await? else {
+        return Ok(());
+    };
+    let monitor = world.monitor("API", world.operational).await?;
+    let told = |times: usize| vec![monitor.to_string(); times];
+
+    let first = world.declare(&world.owner(), &[monitor], json!({})).await?;
+    assert_eq!(world.monitors_told(), told(1));
+    let second = world.declare(&world.owner(), &[monitor], json!({})).await?;
+    world.resolve(first).await?;
+    assert_eq!(world.monitors_told(), told(1), "it stayed paused");
+    world.resolve(second).await?;
+    assert_eq!(world.pauses_of(monitor).await?, (false, false));
+    assert_eq!(world.monitors_told(), told(2));
+
+    let event = world.event(&[monitor], None).await?;
+    assert_eq!(world.monitors_told(), told(2), "it has not started");
+    world.move_event(event, world.ongoing).await?;
+    assert_eq!(world.monitors_told(), told(3));
+    world.move_event(event, world.ended).await?;
+    assert_eq!(world.pauses_of(monitor).await?, (false, false));
+    assert_eq!(world.monitors_told(), told(4));
     Ok(())
 }
 
