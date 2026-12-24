@@ -131,6 +131,15 @@ struct DescribedPermission {
 static PERMISSION_GROUPS: LazyLock<Vec<PermissionGroup>> =
     LazyLock::new(|| serde_json::from_str(include_str!("permissions.json")).unwrap_or_default());
 
+/// What `permission` allows, if a team or an API key can be given it.
+pub(super) fn permission_description(permission: &str) -> Option<&'static str> {
+    let mut listed = PERMISSION_GROUPS
+        .iter()
+        .flat_map(|group| &group.permissions);
+    let one = listed.find(|one| one.permission == permission)?;
+    Some(&one.description)
+}
+
 /// The status codes the errors guide explains, each with its color (`pages.errors.status400`).
 const STATUSES: [(&str, &str); 10] = [
     ("2xx", "success"),

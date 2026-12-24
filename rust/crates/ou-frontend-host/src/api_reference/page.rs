@@ -1,10 +1,11 @@
 //! What a page is drawn with: what the page itself shows, and the frame round it
 //! (`views/index.html`).
 
-use super::catalog::ReferenceDataType;
+use super::catalog::{ReferenceDataType, ReferenceResource};
 use super::data_types;
 use super::guides::{self, guides_of, GuideSource};
 use super::navigation::{NavLocation, NavSection, Navigation, Pager};
+use super::resource_page::ResourcePage;
 use super::words::ReferenceWords;
 use super::{ApiReferenceEngine, NOT_FOUND_PAGE, TAILWIND_PREFIX, TRANSLATED_REFERENCE_PAGES};
 use crate::docs::{docs_language_direction, DEFAULT_DOCS_LANGUAGE, SUPPORTED_DOCS_LANGUAGES};
@@ -108,7 +109,8 @@ impl TopBar {
 /// What one page shows.
 #[derive(Debug)]
 struct Body<'a> {
-    /// The kind of page the frame is told of: a guide's own name, `data-type` or `404`.
+    /// The kind of page the frame is told of: a guide's own name, `model` for a resource,
+    /// `data-type` or `404`.
     kind: &'a str,
     /// The view that draws it.
     view: &'static str,
@@ -163,6 +165,17 @@ impl ApiReferenceEngine {
         })
     }
 
+    fn resource<'a>(&self, resource: &ReferenceResource) -> Option<Body<'a>> {
+        let page = ResourcePage::new(&self.catalog, resource, &self.public_origin);
+        Some(Body {
+            kind: "model",
+            view: "resource.html",
+            title: resource.name.clone(),
+            description: resource.description.clone(),
+            data: serde_json::to_value(page).ok()?,
+        })
+    }
+
     fn data_type<'a>(&self, data_type: &ReferenceDataType, lang: &str) -> Option<Body<'a>> {
         let page = data_types::page_of(data_type.path)?;
         Some(Body {
@@ -174,8 +187,8 @@ impl ApiReferenceEngine {
         })
     }
 
-    /// The page `page` in `lang` with the frame round it: a guide's, a data type's, or the one
-    /// that says there is no such page.
+    /// The page `page` in `lang` with the frame round it: a resource's, a data type's, a guide's,
+    /// or the one that says there is no such page.
     pub(super) fn page_view<'a>(
         &'a self,
         lang: &'a str,
@@ -192,6 +205,8 @@ impl ApiReferenceEngine {
                 description: self.words.text(lang, "ui.pageNotFoundMetaDescription"),
                 data: json!({}),
             }
+        } else if let Some(resource) = self.catalog.find_resource(page) {
+            self.resource(resource)?
         } else if let Some(data_type) = self.catalog.data_types_by_path.get(page) {
             self.data_type(data_type, lang)?
         } else {
