@@ -13,6 +13,7 @@ mod approval_inbox;
 mod auth;
 mod boot;
 mod client_routes;
+mod cloud_stream_keys;
 mod compose;
 mod custom_domain_certificates;
 mod data_migrations_access_analytics;
