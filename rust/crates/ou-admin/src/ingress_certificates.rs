@@ -368,7 +368,7 @@ fn start_reading(
     JoinHandle<Result<(), IngressSendError>>,
 ) {
     let (to, from) = mpsc::channel(LINES_AHEAD);
-    let reading = tokio::spawn(async move {
+    let reading = ou_runtime::requests::spawn(async move {
         let mut to = CertificateSender::new(to);
         let sent = send_certificates(rows.as_ref(), set, &host, &mut to).await;
         if let Err(IngressSendError::Closed) = &sent {

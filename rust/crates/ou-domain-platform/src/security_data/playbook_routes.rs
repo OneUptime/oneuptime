@@ -1197,7 +1197,7 @@ async fn apply_pg_playbook_undo_cas(
             if let Some(messaging) = req.state.workspace_messaging.as_ref() {
                 let messaging = Arc::clone(messaging);
                 let (pid, rid) = (req.project_id.to_owned(), req.run_id.to_owned());
-                tokio::spawn(async move {
+                ou_runtime::requests::spawn(async move {
                     messaging.refresh_playbook_approvals(&pid, &rid).await;
                 });
             }

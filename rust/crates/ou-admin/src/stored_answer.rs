@@ -166,7 +166,9 @@ impl LiveAnswers {
                         let answer = live.await;
                         if let Some(cache) = cache {
                             let kept = answer.clone();
-                            tokio::spawn(async move { store_answer(cache.as_ref(), &kept).await });
+                            ou_runtime::requests::spawn(async move {
+                                store_answer(cache.as_ref(), &kept).await
+                            });
                         }
                         // Over: the next ask runs its own.
                         *slot.lock() = None;

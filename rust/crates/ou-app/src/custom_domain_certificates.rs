@@ -139,7 +139,7 @@ impl CertificateAuthority for AcmeAuthority {
         let name = domain.to_string();
         // An order the caller's time limit stops waiting for carries on, as Node's did, and
         // cleans up its challenge when it ends.
-        let order = tokio::spawn(async move {
+        let order = ou_runtime::requests::spawn(async move {
             executor
                 .issue_certificate(&name, &storage, &AcmeOrderOptions::default())
                 .await

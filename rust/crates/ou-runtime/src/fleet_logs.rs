@@ -1,22 +1,14 @@
 //! The warnings and errors this process logged, as OneUptime Health's Diagnostic Logs and the
 //! support bundle show them (Node's `FleetLogStream.hear` and `Logger.recentLogs`).
 //!
-//! [`Hears`] hears each line the log lets through, inside the call that logs it: it holds the
-//! line and does nothing else. `ou_admin::fleet_logs` sends what is held to Valkey, where every
-//! process's lines are read, and reads them here where there is no Valkey.
+//! The log (`log_lines`) holds each here inside the call that logs it, and does nothing else.
+//! `ou_admin::fleet_logs` sends what is held to Valkey, where every process's lines are read, and
+//! reads them here where there is no Valkey.
 
-use crate::log_level::log_level_switch;
 use chrono::{DateTime, Utc};
-use ou_wire::to_error_reference;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
-use std::fmt::Write as _;
-use std::future::Future;
 use std::sync::{Arc, LazyLock};
-use tracing::field::{Field, Visit};
-use tracing::Level;
-use tracing_subscriber::layer::Context;
-use tracing_subscriber::Layer;
 
 /// The most lines held, the oldest let go first (`FLEET_LOG_STREAM_MAX_LENGTH`).
 pub const MOST_LINES: usize = 2_000;
@@ -44,6 +36,25 @@ pub struct Line {
     pub reference: Option<String>,
     /// Another process that sent it, with the stack it logged; none for this process's own.
     pub sent_by: Option<Sender>,
+}
+
+impl Line {
+    /// A line this process logged. Its text is cut once it is longer than any that is shown.
+    pub(crate) fn own(
+        at: DateTime<Utc>,
+        level: &'static str,
+        text: &str,
+        reference: Option<String>,
+    ) -> Self {
+        let end = text.char_indices().nth(MOST_TEXT).map(|(end, _)| end);
+        Self {
+            at,
+            level,
+            text: text[..end.unwrap_or(text.len())].to_string(),
+            reference,
+            sent_by: None,
+        }
+    }
 }
 
 /// The process that sent a line with its check-in: a global probe.
@@ -208,150 +219,16 @@ pub fn this_process() -> &'static FleetLogs {
     &LOGS
 }
 
-tokio::task_local! {
-    static REFERENCE: Option<String>;
-}
-
-/// `work` on the request `request_id`: what it logs names the reference the request's error
-/// answers show.
-pub fn in_request<F: Future>(request_id: Option<&str>, work: F) -> impl Future<Output = F::Output> {
-    REFERENCE.scope(request_id.and_then(to_error_reference), work)
-}
-
-/// The layer that holds the lines the log lets through: WARN and worse, and those below only
-/// while a master admin has raised this process's log level.
-pub(crate) struct Hears(pub(crate) &'static FleetLogs);
-
-impl<S: tracing::Subscriber> Layer<S> for Hears {
-    fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
-        let level = *event.metadata().level();
-        let is_raised = || {
-            log_level_switch().is_some_and(|logs| logs.current_level() != logs.configured_level())
-        };
-        if level > Level::WARN && !is_raised() {
-            return;
-        }
-        let mut text = Text::default();
-        event.record(&mut text);
-        self.0.hold(Line {
-            at: Utc::now(),
-            level: match level {
-                Level::ERROR => "ERROR",
-                Level::WARN => "WARN",
-                Level::INFO => "INFO",
-                _ => "DEBUG",
-            },
-            reference: REFERENCE
-                .try_with(Clone::clone)
-                .ok()
-                .flatten()
-                .or(text.reference.take()),
-            text: text.whole(),
-            sent_by: None,
-        });
-    }
-}
-
-/// A line's fields as text: the message, then the others as the log writes them.
-#[derive(Default)]
-struct Text {
-    message: String,
-    fields: String,
-    reference: Option<String>,
-}
-
-impl Text {
-    fn whole(self) -> String {
-        let whole = match (self.message.as_str(), self.fields.trim_start()) {
-            ("", fields) => fields.to_string(),
-            (message, "") => message.to_string(),
-            (message, fields) => format!("{message} {fields}"),
-        };
-        match whole.char_indices().nth(MOST_TEXT) {
-            Some((end, _)) => whole[..end].to_string(),
-            None => whole,
-        }
-    }
-
-    fn add(&mut self, name: &str, value: std::fmt::Arguments<'_>) {
-        // Writing to a string cannot fail.
-        let _ = match name {
-            "message" => self.message.write_fmt(value),
-            _ => write!(self.fields, " {name}={value}"),
-        };
-    }
-}
-
-impl Visit for Text {
-    fn record_str(&mut self, field: &Field, value: &str) {
-        match field.name() {
-            "request_id" => self.reference = to_error_reference(value),
-            name => self.add(name, format_args!("{value}")),
-        }
-    }
-
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.add(field.name(), format_args!("{value:?}"));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tracing_subscriber::layer::SubscriberExt as _;
-    use tracing_subscriber::Registry;
 
     fn line(level: &'static str, text: &str) -> Line {
-        Line {
-            at: Utc::now(),
-            level,
-            text: text.to_string(),
-            reference: None,
-            sent_by: None,
-        }
+        Line::own(Utc::now(), level, text, None)
     }
 
     fn texts(lines: &[Arc<Line>]) -> Vec<&str> {
         lines.iter().map(|line| line.text.as_str()).collect()
-    }
-
-    /// What `write` logs is held by the logs returned.
-    fn heard(write: impl FnOnce()) -> &'static FleetLogs {
-        let logs: &'static FleetLogs = Box::leak(Box::default());
-        tracing::subscriber::with_default(Registry::default().with(Hears(logs)), write);
-        logs
-    }
-
-    #[test]
-    fn a_warning_is_held_with_its_fields_and_what_is_below_it_is_not() {
-        let logs = heard(|| {
-            tracing::info!("nobody asked");
-            tracing::warn!(queue = "Worker", jobs = 3, "Jobs wait");
-            tracing::error!(error = ?std::io::ErrorKind::TimedOut);
-        });
-        let lines = logs.lines();
-        assert_eq!(
-            texts(&lines),
-            ["Jobs wait queue=Worker jobs=3", "error=TimedOut"]
-        );
-        assert_eq!((lines[0].level, lines[1].level), ("WARN", "ERROR"));
-        assert_eq!(lines[0].reference, None);
-        // Nobody sends them.
-        assert!(!logs.has_waiting());
-    }
-
-    #[tokio::test]
-    async fn a_request_s_line_names_its_reference() {
-        let logs: &'static FleetLogs = Box::leak(Box::default());
-        let _guard = tracing::subscriber::set_default(Registry::default().with(Hears(logs)));
-        in_request(Some("A1B2-C3D4-5678"), async { tracing::warn!("in it") }).await;
-        in_request(None, async { tracing::warn!("no id") }).await;
-        tracing::error!(request_id = "0011223344", "it panicked");
-        let lines = logs.lines();
-        assert_eq!(texts(&lines), ["in it", "no id", "it panicked"]);
-        let references: Vec<Option<&str>> =
-            lines.iter().map(|line| line.reference.as_deref()).collect();
-        assert_eq!(references, [Some("a1b2c3d4"), None, Some("00112233")]);
     }
 
     #[test]
@@ -387,7 +264,7 @@ mod tests {
 
     #[test]
     fn a_long_line_is_cut() {
-        let logs = heard(|| tracing::warn!("{}", "é".repeat(MOST_TEXT + 1)));
-        assert_eq!(logs.lines()[0].text.chars().count(), MOST_TEXT);
+        let line = Line::own(Utc::now(), "WARN", &"é".repeat(MOST_TEXT + 1), None);
+        assert_eq!(line.text, "é".repeat(MOST_TEXT));
     }
 }
