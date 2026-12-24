@@ -87,7 +87,7 @@ use events_and_diff::{
     PreparedRowUpdate, RowUpdateChange, UpdateDiffSnapshot, UpdateWriteSpec, WorkflowUpdateMeta,
 };
 use executor::{
-    check_required_fields, compiled_sql, database_error, is_rule_switch_on,
+    check_emptied_fields, check_required_fields, compiled_sql, database_error, is_rule_switch_on,
     normalize_bytea_base64_for_hooks, normalize_bytea_for_wire,
 };
 /// The record `row`'s `column` names, if it names one.

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::creator_owner::is_owned_by_creator_first;
+use crate::empty_values::read_empty_lists;
 use crate::file_references;
 use crate::heap_future::boxed;
 use crate::hooks::{CreateBy, FailedStatement, HookContext, ModelHooks, OnCreate, UpdateBy};
@@ -252,6 +253,7 @@ impl PgService {
         // or hook reads one.
         make_switches_booleans(table, &mut raw_data);
         read_typed_values(table, &mut raw_data)?;
+        read_empty_lists(table, &mut raw_data);
         RbacEngine::assert_credential_can_write(&props, DatabaseRequestType::Create)?;
         boxed(|| self.assert_product_is_on_for_write(table, &props)).await?;
         enforce_tenant_relation_matches_scalar(table, &mut raw_data, &props)?;
@@ -727,6 +729,7 @@ impl PgService {
         let mut fields_left_out = Vec::new();
         make_switches_booleans(table, &mut data);
         read_typed_values(table, &mut data)?;
+        read_empty_lists(table, &mut data);
         enforce_tenant_relation_matches_scalar(table, &mut data, props)?;
         fill_id_columns_from_relations(
             table,
