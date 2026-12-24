@@ -48,7 +48,7 @@ pub(super) use ou_config::EnvSource;
 pub(super) use ou_db_pg::relation_id::read as read_id;
 pub(super) use ou_db_pg::{
     find_relation, find_table, join_table_columns, DbError, HookContext, HookRegistryError,
-    InteractionProps, ModelHooks, OnCreate, PgHookRegistry, PgRow, PgService,
+    InteractionProps, ModelHooks, OnCreate, PgHookRegistry, PgRow, PgService, RecordChange,
 };
 pub(super) use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 pub(super) use ou_wire::LIMIT_PER_PROJECT;
