@@ -1234,6 +1234,39 @@ async fn a_batch_goes_without_what_cannot_be_read_and_says_so_once_a_minute() ->
 }
 
 #[tokio::test]
+async fn a_projects_rules_are_read_up_to_a_size() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let project = db.project_id.as_str();
+    let row = PipelineRow::of("rules", 0);
+    let logs = pipeline(&db.pool, "LogPipeline", project, &row).await?;
+    let traces = pipeline(&db.pool, "TracePipeline", project, &row).await?;
+    for (of, mb) in [(Of::Log(&logs), 9), (Of::Trace(&traces), 7)] {
+        let settings = json!({ "sourceKey": "a".repeat(mb * 1024 * 1024), "targetKey": "b" });
+        let named = ("long", "AttributeRemapper");
+        processor(&db.pool, project, of, named, settings, 0, true).await?;
+    }
+    let (logged, _guard) = Logged::start();
+    let (provider, _) = provider_on(&db.pool, &ManualClock::new());
+    let config = provider
+        .get_project_config(project, BudgetSignal::Logs)
+        .await;
+    assert!(config.log_pipelines.is_empty());
+    let said = logged.with("could not load the log pipelines");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("they take more than 8 MB, the most that is read"),
+        "{said:?}"
+    );
+    let config = provider
+        .get_project_config(project, BudgetSignal::Traces)
+        .await;
+    assert_eq!(config.trace_pipelines[0].processors.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_project_with_as_many_processors_as_one_read_returns_is_read_pipeline_by_pipeline(
 ) -> TestResult {
     let Some(db) = db().await? else {
