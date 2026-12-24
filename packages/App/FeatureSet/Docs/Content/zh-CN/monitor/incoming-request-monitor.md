@@ -562,7 +562,7 @@ Event Grid 会验证这样的端点：它把验证码原样回传，或者它的
 
 ## 自托管说明
 
-按负载字段分组的监视器会把每个请求保存在 Valkey 中，直到轮到它为止。在自托管安装中，有三项设置对此加以限制。使用 Docker Compose 时，在 `config.env` 中设置；使用 Helm 时，在 chart 值的 `incomingRequests` 下设置，它会为 app 和 worker 的 Pod 提供相同的值：
+按负载字段分组的监视器会把每个请求保存在 Valkey 中（在没有 Valkey 的服务器上则保存在 PostgreSQL 中），直到轮到它为止。在自托管安装中，有三项设置对此加以限制。使用 Docker Compose 时，在 `config.env` 中设置；使用 Helm 时，在 chart 值的 `incomingRequests` 下设置，它会为 app 和 worker 的 Pod 提供相同的值：
 
 | 设置 | Helm 值 | 默认值 | 范围 | 限制的内容 |
 | --- | --- | --- | --- | --- |

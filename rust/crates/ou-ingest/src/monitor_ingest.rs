@@ -23,10 +23,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
-use ou_cache::{CacheBackend, DistributedLock};
+use ou_cache::{CacheBackend, DistributedLock, LockLease};
 use ou_config::js_json;
 use ou_http_kit::{header_texts, CLUSTER_KEY_HEADER};
-use ou_monitor::edge::EdgeKeys;
+use ou_monitor::edge::{EdgeKeys, SignatureMemory};
 use ou_monitor::incoming_request::queued_body;
 use ou_monitor::incoming_request_stores::{
     IncomingRequestPendingStore, IncomingRequestReceivedAtStore, PendingRequestLimits,
@@ -36,7 +36,8 @@ use ou_monitor::incoming_secrets::{
     SecretProblem, SecretVerdict,
 };
 use ou_monitor::incoming_signature::{
-    read_presented_signatures, seen_key, verify, MatchedSignature, SignatureProblem, SigningSecret,
+    read_presented_signatures, seen_key, verify, MatchedSignature, PresentedSignature,
+    SignatureProblem, SigningSecret,
 };
 use ou_monitor::ingest_jobs::{incoming_request_pending_job, ingest_job, jobs};
 use ou_monitor::json::canonical_id;
@@ -195,9 +196,11 @@ pub trait MonitorKeyLookup: Send + Sync + fmt::Debug {
         monitor: &IncomingMonitorAtEdge,
     ) -> Result<Vec<SigningSecret>, LookupError>;
 
-    /// Remembers an accepted signature (`rememberAccepted`): `false` when it
-    /// was accepted before.
-    async fn remember_accepted(&self, signature: &MatchedSignature) -> bool;
+    /// Remembers an accepted signature (`rememberAccepted`).
+    async fn remember_accepted(&self, signature: &MatchedSignature) -> SignatureMemory;
+
+    /// Forgets one whose request was not taken after all.
+    async fn forget_accepted(&self, remembered: &LockLease);
 
     /// Writes down on the monitor what a refused request said of its secret
     /// (`recordRefusal`).
@@ -306,8 +309,17 @@ impl MonitorKeyLookup for MemoryMonitorKeys {
             .unwrap_or_default())
     }
 
-    async fn remember_accepted(&self, signature: &MatchedSignature) -> bool {
-        self.seen_signatures.lock().insert(seen_key(signature))
+    async fn remember_accepted(&self, signature: &MatchedSignature) -> SignatureMemory {
+        let key = seen_key(signature);
+        if !self.seen_signatures.lock().insert(key.clone()) {
+            return SignatureMemory::SeenBefore;
+        }
+        let token = String::new();
+        SignatureMemory::Kept(LockLease { key, token })
+    }
+
+    async fn forget_accepted(&self, remembered: &LockLease) {
+        self.seen_signatures.lock().remove(&remembered.key);
     }
 
     /// Nothing is written down of a monitor registered in memory.
@@ -368,8 +380,12 @@ impl MonitorKeyLookup for PgMonitorKeys {
             .await?)
     }
 
-    async fn remember_accepted(&self, signature: &MatchedSignature) -> bool {
+    async fn remember_accepted(&self, signature: &MatchedSignature) -> SignatureMemory {
         self.edge.remember_accepted(signature).await
+    }
+
+    async fn forget_accepted(&self, remembered: &LockLease) {
+        self.edge.forget_accepted(remembered).await;
     }
 
     async fn record_refusal(&self, monitor: &IncomingMonitorAtEdge, decision: &SecretDecision) {
@@ -1373,44 +1389,11 @@ async fn handle_incoming_request(
             data["answeredVerification"] = json!(answer.provider.as_str());
         }
 
-        let queued_ok = if state.coalesce_enabled {
-            if let Some(pending) = &state.pending_store {
-                let request_id = Uuid::new_v4().to_string();
-                match pending
-                    .push(trimmed_key, &request_id, &data, Some(state.pending_limits))
-                    .await
-                {
-                    Ok(kept) => {
-                        if kept.skipped > 0 {
-                            tracing::debug!(
-                                skipped = kept.skipped,
-                                "Incoming request kept; older waiting request(s) of its monitor were skipped to stay within the limit."
-                            );
-                        }
-                        let secret_key_hash =
-                            IncomingRequestPendingStore::get_secret_key_hash(trimmed_key);
-                        let job = incoming_request_pending_job(&secret_key_hash, Duration::ZERO);
-                        state.job_enqueuer.enqueue(&job).await.is_ok()
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            %error,
-                            "An incoming request is not kept with its monitor's waiting ones: it is queued on its own."
-                        );
-                        let job = ingest_job(jobs::INCOMING_REQUEST_INGEST, data);
-                        state.job_enqueuer.enqueue(&job).await.is_ok()
-                    }
-                }
-            } else {
-                let job = ingest_job(jobs::INCOMING_REQUEST_INGEST, data);
-                state.job_enqueuer.enqueue(&job).await.is_ok()
+        if !is_taken(&state, trimmed_key, data, &decision).await {
+            // Its sender is asked to send it again, and may have signed it once for all (#17511).
+            if let Some(remembered) = &decision.remembered_signature {
+                state.keys.forget_accepted(remembered).await;
             }
-        } else {
-            let job = ingest_job(jobs::INCOMING_REQUEST_INGEST, data);
-            state.job_enqueuer.enqueue(&job).await.is_ok()
-        };
-
-        if !queued_ok {
             return json_refusal_with_retry_after(
                 StatusCode::SERVICE_UNAVAILABLE,
                 INCOMING_REQUEST_NOT_QUEUED_MESSAGE,
@@ -1437,6 +1420,56 @@ async fn handle_incoming_request(
     (StatusCode::OK, Json(json!({}))).into_response()
 }
 
+/// Keeps a request with the others that wait for its monitor and queues the one job for them, or
+/// queues it on its own: `false` when it is lost unless its sender sends it again.
+async fn is_taken(
+    state: &MonitorIngestState,
+    secret_key: &str,
+    data: Value,
+    decision: &EdgeDecision,
+) -> bool {
+    if let Some(pending) = state
+        .pending_store
+        .as_ref()
+        .filter(|_| state.coalesce_enabled)
+    {
+        let request_id = Uuid::new_v4().to_string();
+        let limits = Some(state.pending_limits);
+        match pending.push(secret_key, &request_id, &data, limits).await {
+            Ok(kept) => {
+                if kept.skipped > 0 {
+                    tracing::debug!(
+                        skipped = kept.skipped,
+                        "Incoming request kept; older waiting request(s) of its monitor were skipped to stay within the limit."
+                    );
+                }
+                let hash = IncomingRequestPendingStore::get_secret_key_hash(secret_key);
+                let job = incoming_request_pending_job(&hash, Duration::ZERO);
+                let Err(error) = state.job_enqueuer.enqueue(&job).await else {
+                    return true;
+                };
+                tracing::warn!(%error, "No job could be queued to evaluate an incoming request.");
+                // It waits until the sweep of the heartbeats finds the database there again and
+                // queues one, as it waited in Valkey with Node (#17511). One whose signature
+                // could not be checked would be refused then.
+                if !decision.has_unchecked_signature {
+                    return true;
+                }
+                if let Err(error) = pending.remove(&hash, &request_id).await {
+                    tracing::warn!(%error, "An incoming request that was not taken still waits. It is evaluated also when its sender sends it again.");
+                }
+                return false;
+            }
+            Err(error) => tracing::warn!(
+                %error,
+                "An incoming request is not kept with its monitor's waiting ones: it is queued on its own."
+            ),
+        }
+    }
+    let job = ingest_job(jobs::INCOMING_REQUEST_INGEST, data);
+    state.job_enqueuer.enqueue(&job).await.is_ok()
+}
+
 /// What the endpoint decided of a request it lets through
 /// (`IncomingRequestSecretEdgeDecision`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1449,6 +1482,10 @@ pub struct EdgeDecision {
     /// Why a signature checked here was not accepted, when no secret made
     /// one.
     pub signature_problem: Option<SecretProblem>,
+    /// The signature it was accepted on, as it is remembered.
+    pub remembered_signature: Option<LockLease>,
+    /// It has a signature that could not be checked here, and nothing checks it later.
+    pub has_unchecked_signature: bool,
 }
 
 /// Why the endpoint refused a request.
@@ -1508,9 +1545,12 @@ fn joined_header(headers: &HeaderMap, name: &str) -> Option<String> {
 
 /// The edge could not decide - PostgreSQL unreachable, say: the worker
 /// decides on the job, and nothing is answered as for the monitor.
-fn could_not_decide(error: &LookupError) -> EdgeDecision {
+fn could_not_decide(error: &LookupError, signatures: &[PresentedSignature]) -> EdgeDecision {
     tracing::error!(%error, "Could not check an incoming request against its project's secret requirement at the endpoint. The worker checks it.");
-    EdgeDecision::default()
+    EdgeDecision {
+        has_unchecked_signature: !signatures.is_empty(),
+        ..EdgeDecision::default()
+    }
 }
 
 /// The project's decision on the request, at the endpoint
@@ -1531,7 +1571,7 @@ async fn decide_at_edge(
     {
         Ok(Some(monitor)) => monitor,
         Ok(None) => return Ok(EdgeDecision::default()),
-        Err(error) => return Ok(could_not_decide(&error)),
+        Err(error) => return Ok(could_not_decide(&error, &signatures)),
     };
     let policy = &monitor.policy;
     let presents_credential = !request.presented.is_empty() || !signatures.is_empty();
@@ -1561,7 +1601,7 @@ async fn decide_at_edge(
                 &secrets,
                 request.now_seconds,
             )),
-            Err(error) => return Ok(could_not_decide(&error)),
+            Err(error) => return Ok(could_not_decide(&error, &signatures)),
         }
     };
     let matched_secret = verification
@@ -1585,14 +1625,21 @@ async fn decide_at_edge(
         .as_ref()
         .and_then(|verification| verification.matched_signature.as_ref())
         .filter(|_| policy.is_required && decision.verdict == SecretVerdict::Accepted);
+    let mut remembered_signature = None;
     if let Some(signature) = accepted_signature {
         let accepted_without_signature = !request.presented.is_empty()
             && decide(policy, request.presented, &monitor.monitor, None).verdict
                 == SecretVerdict::Accepted;
-        if !accepted_without_signature && !state.keys.remember_accepted(signature).await {
-            return Err(EdgeRefusal::NotAuthenticated(
-                INCOMING_REQUEST_SIGNATURE_REPLAYED_MESSAGE,
-            ));
+        if !accepted_without_signature {
+            remembered_signature = match state.keys.remember_accepted(signature).await {
+                SignatureMemory::SeenBefore => {
+                    return Err(EdgeRefusal::NotAuthenticated(
+                        INCOMING_REQUEST_SIGNATURE_REPLAYED_MESSAGE,
+                    ));
+                }
+                SignatureMemory::Kept(remembered) => Some(remembered),
+                SignatureMemory::NotKept => None,
+            };
         }
     }
 
@@ -1624,5 +1671,7 @@ async fn decide_at_edge(
         may_record_arrival: true,
         signature_problem: signature_problem.filter(|_| signed_with_secret_hash.is_none()),
         signed_with_secret_hash,
+        remembered_signature,
+        has_unchecked_signature: false,
     })
 }

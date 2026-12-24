@@ -562,7 +562,7 @@ A requisição diz `Content-Type: application/json`, mas o corpo dela não é um
 
 ## Notas para instalações auto-hospedadas
 
-Um monitor que agrupa por um campo do payload mantém cada requisição no Valkey até chegar a sua vez. Em uma instalação auto-hospedada, três configurações limitam isso. Com Docker Compose, defina-as em `config.env`; com Helm, em `incomingRequests` nos valores do chart, que dá as mesmas aos pods do app e dos workers:
+Um monitor que agrupa por um campo do payload mantém cada requisição no Valkey até chegar a sua vez, ou no PostgreSQL em um servidor sem Valkey. Em uma instalação auto-hospedada, três configurações limitam isso. Com Docker Compose, defina-as em `config.env`; com Helm, em `incomingRequests` nos valores do chart, que dá as mesmas aos pods do app e dos workers:
 
 | Configuração | Valor do Helm | Padrão | Intervalo | O que limita |
 | --- | --- | --- | --- | --- |

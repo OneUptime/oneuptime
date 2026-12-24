@@ -562,7 +562,7 @@ La solicitud dice `Content-Type: application/json` pero su cuerpo no es un objet
 
 ## Notas para instalaciones autoalojadas
 
-Un monitor que agrupa por un campo de la carga guarda cada solicitud en Valkey hasta que le llega su turno. En una instalación autoalojada, tres ajustes lo limitan. Con Docker Compose, defínalos en `config.env`; con Helm, en `incomingRequests` dentro de los valores del chart, que da los mismos a los pods de la aplicación y de los workers:
+Un monitor que agrupa por un campo de la carga guarda cada solicitud en Valkey hasta que le llega su turno, o en PostgreSQL en un servidor sin Valkey. En una instalación autoalojada, tres ajustes lo limitan. Con Docker Compose, defínalos en `config.env`; con Helm, en `incomingRequests` dentro de los valores del chart, que da los mismos a los pods de la aplicación y de los workers:
 
 | Ajuste | Valor de Helm | Predeterminado | Rango | Qué limita |
 | --- | --- | --- | --- | --- |
