@@ -63,8 +63,8 @@ use crate::types::WorkflowError;
 
 pub(crate) use affected_resources::link_affected_resources_setting;
 use records::{create_many, create_one, delete, find, update};
-pub(crate) use refusals::why_it_failed;
 use refusals::{describe, tip, title_of};
+pub(crate) use refusals::{describe as describe_refusal, why_it_failed};
 
 /// The most records a step reads or writes (`LIMIT_PER_PROJECT`).
 const LIMIT_PER_PROJECT: f64 = 10_000.0;

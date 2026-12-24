@@ -192,12 +192,12 @@ async fn a_step_runs_the_models_tools_as_the_workflow_and_says_what_it_took() ->
     };
     assert!(format!("{backend:?}").starts_with("PgWorkflowAiBackend"));
     let result = backend
-        .generate_with_principal(
+        .generate(
             AiGenerateTextRequest {
                 timeout_ms: 600_000,
                 ..a_step_with_tools()
             },
-            Some(&run_by_default()),
+            &run_by_default(),
         )
         .await?;
     assert_eq!(result.content, "Found an API 500 spike.");
@@ -281,7 +281,7 @@ async fn a_steps_tools_read_what_the_workflow_may_read_and_nothing_private() -> 
     let told = async |run: &RunPrincipal, tools: &[&str]| -> TestResult<Vec<String>> {
         let llm = ScriptedLlm::answering(vec![asks_for(tools, 10), answer("Done.", 10)]);
         let result = backend(&server, &llm)
-            .generate_with_principal(a_step_with_tools(), Some(run))
+            .generate(a_step_with_tools(), run)
             .await?;
         assert_eq!(result.content, "Done.");
         Ok(llm.told_by_tools())
@@ -308,8 +308,8 @@ async fn a_steps_tools_read_what_the_workflow_may_read_and_nothing_private() -> 
     Ok(())
 }
 
-/// A step whose tools would read as nobody, as somebody of another project, or as a role whose
-/// giver was not checked, does not run: the model is not even asked.
+/// A step whose tools would read in another project than its run's, or as a role whose giver was
+/// not checked, does not run: the model is not even asked.
 #[tokio::test]
 async fn a_step_whose_tools_have_nobody_to_read_as_does_not_run() -> TestResult {
     let Some(server) = seeded_server().await? else {
@@ -321,21 +321,13 @@ async fn a_step_whose_tools_have_nobody_to_read_as_does_not_run() -> TestResult 
         project_id: Uuid::new_v4().to_string(),
         ..run_by_default()
     };
-    for result in [
-        backend.generate(a_step_with_tools()).await,
-        backend
-            .generate_with_principal(a_step_with_tools(), Some(&elsewhere))
-            .await,
-    ] {
-        assert_eq!(refusal(result)?, NOT_THE_PROJECTS_RUN);
-    }
+    let result = backend.generate(a_step_with_tools(), &elsewhere).await;
+    assert_eq!(refusal(result)?, NOT_THE_PROJECTS_RUN);
     let unchecked = RunPrincipal {
         grant: None,
         ..run_as_a_role(Vec::new())
     };
-    let result = backend
-        .generate_with_principal(a_step_with_tools(), Some(&unchecked))
-        .await;
+    let result = backend.generate(a_step_with_tools(), &unchecked).await;
     assert!(
         matches!(result, Err(WorkflowError::NotAuthorized(_))),
         "{result:?}"
@@ -346,7 +338,7 @@ async fn a_step_whose_tools_have_nobody_to_read_as_does_not_run() -> TestResult 
         ..backend
     };
     let result = unscoped
-        .generate_with_principal(a_step_with_tools(), Some(&run_by_default()))
+        .generate(a_step_with_tools(), &run_by_default())
         .await;
     assert_eq!(refusal(result)?, NOT_THE_PROJECTS_RUN);
     assert_eq!(llm.asked.lock().len(), 0);
@@ -372,7 +364,9 @@ async fn an_answer_is_held_to_the_steps_output_schema() -> TestResult {
         answer("not json at all", 80),
         answer(r#"{"severity":"high"}"#, 80),
     ]);
-    let result = backend(&server, &llm).generate(classify()).await?;
+    let result = backend(&server, &llm)
+        .generate(classify(), &run_by_default())
+        .await?;
     assert_eq!(
         result.structured_output,
         Some(json!({ "severity": "high" }))
@@ -381,7 +375,11 @@ async fn an_answer_is_held_to_the_steps_output_schema() -> TestResult {
 
     let wrong = r#"{"severity":"purple"}"#;
     let llm = ScriptedLlm::answering((0..9).map(|_| answer(wrong, 80)).collect());
-    let error = refusal(backend(&server, &llm).generate(classify()).await)?;
+    let error = refusal(
+        backend(&server, &llm)
+            .generate(classify(), &run_by_default())
+            .await,
+    )?;
     assert!(error.contains("severity"), "{error}");
     let asked = llm.asked.lock().len();
     assert!((2..=4).contains(&asked), "asked {asked} times");
@@ -402,15 +400,18 @@ async fn a_project_runs_three_steps_at_once() -> TestResult {
     for _ in 0..3 {
         held.push(backend.semaphore.acquire_permit(running()).await?);
     }
-    let result = backend.generate(a_step()).await;
+    let result = backend.generate(a_step(), &run_by_default()).await;
     assert_eq!(refusal(result)?, TOO_MANY_CALLS);
     assert_eq!(llm.asked.lock().len(), 0);
     if let Some(ended) = held.pop() {
         backend.semaphore.release_permit(&ended).await?;
     }
-    assert_eq!(backend.generate(a_step()).await?.content, "ok");
+    assert_eq!(
+        backend.generate(a_step(), &run_by_default()).await?.content,
+        "ok"
+    );
     for _ in 0..4 {
-        let error = refusal(backend.generate(a_step()).await)?;
+        let error = refusal(backend.generate(a_step(), &run_by_default()).await)?;
         assert!(error.contains("The model has no answer left."), "{error}");
     }
     Ok(())
@@ -453,7 +454,9 @@ async fn a_project_uses_ai_in_workflows_with_ai_on_and_a_paid_plan_that_has_it()
     let ask = async |llm: &Arc<ScriptedLlm>| {
         // What is known of the project's plan is kept a minute.
         server.parts().resolver().forget_current_plan(PROJECT).await;
-        backend(&server, llm).generate(a_step()).await
+        backend(&server, llm)
+            .generate(a_step(), &run_by_default())
+            .await
     };
     subscribe("free_m", "unpaid").await?;
     assert_eq!(refusal(ask(&off).await)?, "AI is off here.");
@@ -512,7 +515,7 @@ async fn a_step_recharges_the_projects_credits_and_asks_its_model() -> TestResul
     let wiring = SharedWiring::build(server.parts());
     let step = PgWorkflowAiBackend::new(server.parts(), Arc::clone(&wiring.ai.ai_service) as _);
 
-    let why = refusal(step.generate(a_step()).await)?;
+    let why = refusal(step.generate(a_step(), &run_by_default()).await)?;
     assert_eq!(
         why, LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS,
         "its model is asked, and a workflow is told no provider's words"

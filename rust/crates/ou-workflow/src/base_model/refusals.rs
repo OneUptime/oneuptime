@@ -29,7 +29,7 @@ pub(super) fn title_of(component_id: &str, table: Table) -> String {
 
 /// What is said when `error` refuses the step titled `title` ("Create One Label") of a run of
 /// `principal` (`describeRefusal`). None for any other failure.
-pub(super) fn describe(
+pub(crate) fn describe(
     title: &str,
     principal: &RunPrincipal,
     error: &WorkflowError,

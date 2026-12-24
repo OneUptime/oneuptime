@@ -17,6 +17,7 @@ use ou_model_hooks::runbook_run_steps::new_step_executions;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::base_model::why_it_failed;
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::js;
 use crate::json_tolerant::parse_tolerant_json;
@@ -177,18 +178,14 @@ pub struct OnCallPageResult {
 /// Live backend trait for `page-users`, `page-team`, `page-on-call`, and `page-on-call-policy`.
 #[async_trait]
 pub trait OnCallPageBackend: Send + Sync + Debug {
-    /// Executes the paging operation and returns who was paged / which policies started.
-    async fn page(&self, request: OnCallPageRequest) -> Result<OnCallPageResult, WorkflowError>;
-
-    /// The same, as the run's caller: what a page may read, start and create is what `principal`
-    /// may (`getStepProps`). A backend that answers for a server's projects implements this one.
-    async fn page_with_principal(
+    /// Executes the paging operation as the run of `principal` and returns who was paged / which
+    /// policies started: what a page may read, start and create is what the run may
+    /// (`getStepProps`).
+    async fn page(
         &self,
         request: OnCallPageRequest,
-        _principal: Option<&RunPrincipal>,
-    ) -> Result<OnCallPageResult, WorkflowError> {
-        self.page(request).await
-    }
+        principal: &RunPrincipal,
+    ) -> Result<OnCallPageResult, WorkflowError>;
 }
 
 /// What a page that could not be sent for a fault of OneUptime's own says: the fault is not the
@@ -245,7 +242,7 @@ pub async fn run_on_call_page_step(
         ))
     } else {
         match backend {
-            Some(live) => live.page_with_principal(request, Some(ctx.principal)).await,
+            Some(live) => live.page(request, ctx.principal).await,
             None => run_page_with_model_store(request, ctx).await,
         }
     };
@@ -591,7 +588,7 @@ pub struct RunbookStartRequest {
 }
 
 /// Outcome of starting a runbook.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunbookStartResult {
     /// True when the runbook execution was queued/started.
     pub started: bool,
@@ -606,10 +603,12 @@ pub struct RunbookStartResult {
 /// Live backend trait for `runbook-run` (wired to `ou-runbook` in `ou-app`).
 #[async_trait]
 pub trait RunbookStartBackend: Send + Sync + Debug {
-    /// Starts the target runbook and queues it for execution.
+    /// Starts the target runbook as the run of `principal` and queues it for execution: only a
+    /// runbook the run may start, and for an incident or an alert it finds.
     async fn start_runbook(
         &self,
         request: RunbookStartRequest,
+        principal: &RunPrincipal,
     ) -> Result<RunbookStartResult, WorkflowError>;
 }
 
@@ -627,6 +626,9 @@ fn read_id_value(val: Option<&Value>) -> String {
         _ => String::new(),
     }
 }
+
+/// What the Builder calls the step.
+const RUN_RUNBOOK_TITLE: &str = "Run Runbook";
 
 /// Runs `runbook-run`.
 pub async fn run_runbook_step(
@@ -726,7 +728,7 @@ pub async fn run_runbook_step(
         .push(format!("Starting runbook {}...", req.runbook_id));
 
     let started = match backend {
-        Some(live) => live.start_runbook(req).await,
+        Some(live) => live.start_runbook(req, ctx.principal).await,
         None => start_runbook_with_model_store(req, ctx).await,
     };
 
@@ -752,7 +754,10 @@ pub async fn run_runbook_step(
                 .push(format!("Runbook could not be started: {msg}"));
             Ok(not_started(msg, res.execution_id, res.status))
         }
-        Err(err) => Ok(fail(err.to_string(), ctx.logs)),
+        Err(err) => {
+            let why = why_it_failed(RUN_RUNBOOK_TITLE, ctx.principal, &err);
+            Ok(fail(why, ctx.logs))
+        }
     }
 }
 
@@ -916,22 +921,13 @@ pub struct AiGenerateTextResult {
 /// Live backend trait for `ai-generate-text` (wired to `ou-ai` in `ou-app`).
 #[async_trait]
 pub trait AiTextBackend: Send + Sync + Debug {
-    /// Runs AI generation for `request`.
+    /// Runs AI generation for `request` as the run of `principal`: with OneUptime's tools on, the
+    /// model reads what the run may read (`getStepProps`).
     async fn generate(
         &self,
         request: AiGenerateTextRequest,
+        principal: &RunPrincipal,
     ) -> Result<AiGenerateTextResult, WorkflowError>;
-
-    /// The same, as the run's caller: with OneUptime's tools on, the model reads what `principal`
-    /// may read (`getStepProps`). A backend that answers for a server's projects implements this
-    /// one.
-    async fn generate_with_principal(
-        &self,
-        request: AiGenerateTextRequest,
-        _principal: Option<&RunPrincipal>,
-    ) -> Result<AiGenerateTextResult, WorkflowError> {
-        self.generate(request).await
-    }
 }
 
 /// Runs `ai-generate-text` (Node's `Components/AI/GenerateText`). It takes the Error output, with
@@ -1068,9 +1064,7 @@ async fn generate_text(
         output_schema,
         timeout_ms,
     };
-    backend
-        .generate_with_principal(request, Some(ctx.principal))
-        .await
+    backend.generate(request, ctx.principal).await
 }
 
 fn refused(why: impl Into<String>) -> WorkflowError {

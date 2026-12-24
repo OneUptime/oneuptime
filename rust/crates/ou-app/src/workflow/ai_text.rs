@@ -4,8 +4,7 @@
 //!
 //! With Use Observability Tools on, the model reads the project's telemetry and records as the
 //! run ([`RunPrincipal`]), and never as more: a tool that what the workflow runs as does not open
-//! is refused, what a tool lists is what the run may read, and nothing private is found. A step
-//! that does not say whose run it is reads nothing at all.
+//! is refused, what a tool lists is what the run may read, and nothing private is found.
 
 use std::fmt;
 use std::sync::Arc;
@@ -81,14 +80,7 @@ impl AiTextBackend for PgWorkflowAiBackend {
     async fn generate(
         &self,
         request: AiGenerateTextRequest,
-    ) -> Result<AiGenerateTextResult, WorkflowError> {
-        self.generate_with_principal(request, None).await
-    }
-
-    async fn generate_with_principal(
-        &self,
-        request: AiGenerateTextRequest,
-        principal: Option<&RunPrincipal>,
+        principal: &RunPrincipal,
     ) -> Result<AiGenerateTextResult, WorkflowError> {
         let project = Uuid::parse_str(request.project_id.trim()).map_err(|_| {
             WorkflowError::BadData(format!("Invalid projectId: {}", request.project_id))
@@ -167,10 +159,9 @@ impl PgWorkflowAiBackend {
     fn tools_of(
         &self,
         project: Uuid,
-        principal: Option<&RunPrincipal>,
+        principal: &RunPrincipal,
     ) -> Result<Arc<dyn ObservabilityToolExecutor>, WorkflowError> {
         let not_the_projects = || WorkflowError::BadData(NOT_THE_PROJECTS_RUN.to_string());
-        let principal = principal.ok_or_else(not_the_projects)?;
         let grant = principal.grant().map_err(WorkflowError::NotAuthorized)?;
         let props = principal.props(&grant);
         if props.normalized_tenant_id() != Some(project.to_string()) {
@@ -186,7 +177,7 @@ impl PgWorkflowAiBackend {
         &self,
         project: Uuid,
         request: AiGenerateTextRequest,
-        principal: Option<&RunPrincipal>,
+        principal: &RunPrincipal,
     ) -> Result<AiGenerateTextResult, WorkflowError> {
         let uses_tools = request.enable_observability_toolbox;
         let tools: Arc<dyn ObservabilityToolExecutor> = if uses_tools {

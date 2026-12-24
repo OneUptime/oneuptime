@@ -12,6 +12,11 @@
 //!
 //! Nothing here executes a write command or auto-approves the suggestion, whatever the cloud's
 //! `aiRemediationMode` is.
+//!
+//! What is written is OneUptime's own, so what the workflow runs as ([`RunPrincipal`]) is asked
+//! before anything is read: whether it has a say in fixes, as approving one has it asked, and
+//! whether it finds the alert or incident, and the cloud, that the fix is for. No workflow finds
+//! a private alert or incident: it is answered as one that is not there.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -22,8 +27,10 @@ use chrono::{Duration, Utc};
 use ou_db_pg::{InteractionProps, UpdateBy};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_resource_policy::{evaluate_command, get_write_scope_refusal, ResourceCommandTier};
+use ou_workflow::model_store::finds_record;
 use ou_workflow::{
-    OpenStackFixProposalOutcome, OpenStackFixProposalRequest, OpenStackFixProposer, WorkflowError,
+    OpenStackFixProposalOutcome, OpenStackFixProposalRequest, OpenStackFixProposer, RunPrincipal,
+    WorkflowError,
 };
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -31,7 +38,9 @@ use uuid::Uuid;
 
 use crate::code_webhooks::ProductNameSource;
 use crate::hooks::table;
+use crate::pipelines::holds_any_permission;
 
+use super::approval::RUNBOOK_RUN_PERMISSIONS;
 use super::command_plan::{CommandPlan, PlanExecutionStatus};
 use super::command_tools::{
     CommandToolkitConfig, RemediationCommandToolkit, ResourceTarget, ToolkitMode,
@@ -51,6 +60,9 @@ pub const MAX_OPENSTACK_WORKFLOW_PROPOSALS_PER_PROJECT_PER_HOUR: i64 = 20;
 const OPEN_PROPOSALS_TO_READ: i64 = 50;
 const VERIFICATION_WINDOW_MINUTES: i32 = 15;
 const WORKFLOW_PROPOSAL_NAME_PREFIX: &str = "Workflow \"";
+/// What a workflow is told that runs as a role with no say in fixes.
+const MAY_NOT_PROPOSE: &str = "You do not have permission to propose this fix. Proposing a fix needs the same permission as approving one: starting runbook executions in this project.";
+const NO_SUCH_CLOUD: &str = "That OpenStack cloud is not in this project.";
 
 /// Live PostgreSQL-backed [`OpenStackFixProposer`] wired into `ou_workflow::LiveIntegrationBackend`
 /// by `ou-app`.
@@ -93,15 +105,17 @@ impl OpenStackFixProposer for PgOpenStackFixProposer {
     async fn propose(
         &self,
         request: OpenStackFixProposalRequest,
+        principal: &RunPrincipal,
     ) -> Result<OpenStackFixProposalOutcome, WorkflowError> {
+        let caller = principal.caller_in(request.project_id)?;
         let Some(source) = &self.product_name else {
-            return propose(&self.remediation, request).await;
+            return propose(&self.remediation, request, &caller).await;
         };
         let named = self
             .remediation
             .clone()
             .with_product_name(source.product_name().await);
-        propose(&named, request).await
+        propose(&named, request, &caller).await
     }
 }
 
@@ -117,11 +131,34 @@ fn tier_name(tier: ResourceCommandTier) -> &'static str {
     }
 }
 
-/// Evaluates, records, links, and announces one workflow-proposed OpenStack fix
-/// (`OpenStackWorkflowFix.propose`).
-pub async fn propose(
+/// The alert or the incident a fix is for: one of them, not both.
+fn subject_of(alert: Option<Uuid>, incident: Option<Uuid>) -> Option<Subject> {
+    match (alert, incident) {
+        (Some(id), None) => Some(Subject::Alert(id)),
+        (None, Some(id)) => Some(Subject::Incident(id)),
+        _ => None,
+    }
+}
+
+/// Whether the run that acts as `caller` finds the alert or the incident a fix is for.
+async fn finds_subject(
+    remediation: &RemediationServices,
+    caller: &InteractionProps,
+    subject: Subject,
+) -> Result<bool, WorkflowError> {
+    let (records, id) = match subject {
+        Subject::Alert(id) => ("Alert", id),
+        Subject::Incident(id) => ("Incident", id),
+    };
+    finds_record(&remediation.db, caller, records, id).await
+}
+
+/// Evaluates, records, links, and announces one OpenStack fix, proposed by a workflow whose run
+/// acts as `caller` (`OpenStackWorkflowFix.propose`).
+async fn propose(
     remediation: &RemediationServices,
     req: OpenStackFixProposalRequest,
+    caller: &InteractionProps,
 ) -> Result<OpenStackFixProposalOutcome, WorkflowError> {
     let pool = &remediation.pool;
     let project_id = req.project_id;
@@ -131,11 +168,11 @@ pub async fn propose(
         return Ok(refuse("The step has no command to propose."));
     }
 
-    if req.alert_id.is_some() == req.incident_id.is_some() {
+    let Some(subject) = subject_of(req.alert_id, req.incident_id) else {
         return Ok(refuse(
             "Say which alert or which incident this fix is for: one of them, not both.",
         ));
-    }
+    };
 
     // 1. Policy first: what can never be proposed needs nothing else read to say so.
     let policy = evaluate_command(ou_resource_policy::AiResourceType::OpenStackCloud, command);
@@ -153,11 +190,24 @@ pub async fn propose(
     }
     let tier = tier_name(policy.tier).to_owned();
 
-    // 2. Verify the alert/incident belongs to this project and resolve the target OpenStack cloud.
-    let cloud_id = match read_cloud_of(pool, &req).await? {
+    // 2. What the workflow runs as has a say in fixes, and finds the alert or incident and the
+    //    OpenStack cloud this one is for.
+    if !holds_any_permission(caller, &project_id.to_string(), &RUNBOOK_RUN_PERMISSIONS) {
+        return Err(WorkflowError::NotAuthorized(MAY_NOT_PROPOSE.to_owned()));
+    }
+    if !finds_subject(remediation, caller, subject).await? {
+        return Ok(refuse(match subject {
+            Subject::Alert(_) => "There is no such alert in this project.",
+            Subject::Incident(_) => "There is no such incident in this project.",
+        }));
+    }
+    let cloud_id = match read_cloud_of(pool, &req, subject).await? {
         Ok(id) => id,
         Err(refusal) => return Ok(refuse(refusal)),
     };
+    if !finds_record(&remediation.db, caller, "OpenStackCloud", cloud_id).await? {
+        return Ok(refuse(NO_SUCH_CLOUD));
+    }
 
     // 3. Project AI gate (`RemediationExecutionRunner.checkProjectGates`).
     if let Some(gate_refusal) = check_project_gates(pool, project_id).await? {
@@ -176,7 +226,7 @@ pub async fn propose(
     .map_err(|e| WorkflowError::Internal(format!("Could not read OpenStack cloud status: {e}")))?;
 
     let Some(status) = status else {
-        return Ok(refuse("That OpenStack cloud is not in this project."));
+        return Ok(refuse(NO_SUCH_CLOUD));
     };
 
     if !status.is_remediation_ready {
@@ -204,8 +254,10 @@ pub async fn propose(
         }
     }
 
-    // 6. Deduplicate against any identical waiting suggestion on this cloud.
-    if let Some(waiting_id) = find_waiting_proposal(pool, project_id, cloud_id, command).await? {
+    // 6. Deduplicate against any identical waiting suggestion on this cloud that the run finds.
+    if let Some(waiting_id) =
+        find_waiting_proposal(remediation, caller, project_id, cloud_id, command).await?
+    {
         return Ok(OpenStackFixProposalOutcome::Proposed {
             suggestion_id: waiting_id.to_string(),
             tier_name: tier,
@@ -499,42 +551,13 @@ async fn record_and_announce_workflow_suggestion(
     Ok(suggestion_id)
 }
 
+/// The cloud `subject` is linked to, or the one of them the request names; or why there is no
+/// saying.
 async fn read_cloud_of(
     pool: &PgPool,
     req: &OpenStackFixProposalRequest,
+    subject: Subject,
 ) -> Result<Result<Uuid, String>, WorkflowError> {
-    let subject = if let Some(alert_id) = req.alert_id {
-        let exists: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "Alert" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(alert_id)
-        .bind(req.project_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| WorkflowError::Internal(format!("Could not read Alert: {e}")))?;
-        if exists.is_none() {
-            return Ok(Err("There is no such alert in this project.".to_owned()));
-        }
-        Subject::Alert(alert_id)
-    } else if let Some(incident_id) = req.incident_id {
-        let exists: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "Incident" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(incident_id)
-        .bind(req.project_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| WorkflowError::Internal(format!("Could not read Incident: {e}")))?;
-        if exists.is_none() {
-            return Ok(Err("There is no such incident in this project.".to_owned()));
-        }
-        Subject::Incident(incident_id)
-    } else {
-        return Ok(Err(
-            "Say which alert or which incident this fix is for: one of them, not both.".to_owned(),
-        ));
-    };
-
     let linked = get_resources_for_subject(pool, req.project_id, subject)
         .await
         .map_err(|e| WorkflowError::Internal(format!("Could not read linked resources: {e}")))?;
@@ -590,14 +613,18 @@ async fn check_project_gates(
     Ok(None)
 }
 
+/// The fix that waits with the same command for the same cloud. One for an alert or an incident
+/// that the run of `caller` does not find - a private one, or one its role may not read - is not
+/// spoken of: the change is proposed again, for the record the run does find.
 async fn find_waiting_proposal(
-    pool: &PgPool,
+    remediation: &RemediationServices,
+    caller: &InteractionProps,
     project_id: Uuid,
     cloud_id: Uuid,
     command: &str,
 ) -> Result<Option<Uuid>, WorkflowError> {
     let rows = sqlx::query(
-        r#"SELECT "_id", "commandPlan"
+        r#"SELECT "_id", "alertId", "incidentId", "commandPlan"
            FROM "AutoRemediationSuggestion"
            WHERE "projectId" = $1
              AND "resourceType" = 'OpenStackCloud'
@@ -610,19 +637,29 @@ async fn find_waiting_proposal(
     .bind(project_id)
     .bind(cloud_id)
     .bind(OPEN_PROPOSALS_TO_READ)
-    .fetch_all(pool)
+    .fetch_all(&remediation.pool)
     .await
     .map_err(|e| WorkflowError::Internal(format!("Could not read waiting suggestions: {e}")))?;
 
+    let unread = |e: sqlx::Error| WorkflowError::Internal(e.to_string());
     for row in rows {
-        let id: Uuid = row
-            .try_get("_id")
-            .map_err(|e| WorkflowError::Internal(e.to_string()))?;
+        let id: Uuid = row.try_get("_id").map_err(unread)?;
         let plan_val: Option<Value> = row.try_get("commandPlan").ok().flatten();
-        if let Some(plan) = CommandPlan::parse(plan_val.as_ref()) {
-            if plan.commands.iter().any(|c| c.command == command) {
-                return Ok(Some(id));
-            }
+        let is_the_same = CommandPlan::parse(plan_val.as_ref())
+            .is_some_and(|plan| plan.commands.iter().any(|c| c.command == command));
+        if !is_the_same {
+            continue;
+        }
+        let alert = row.try_get("alertId").map_err(unread)?;
+        let incident = row.try_get("incidentId").map_err(unread)?;
+        let Some(subject) = subject_of(alert, incident) else {
+            continue;
+        };
+        match finds_subject(remediation, caller, subject).await {
+            Ok(true) => return Ok(Some(id)),
+            // Not there for this run, or not its role's to read.
+            Ok(false) | Err(WorkflowError::NotAuthorized(_)) => {}
+            Err(error) => return Err(error),
         }
     }
     Ok(None)

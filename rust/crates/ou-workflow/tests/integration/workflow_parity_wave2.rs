@@ -1119,6 +1119,7 @@ async fn live_integration_backend_executes_paging_ai_verify_files_and_external_t
         async fn generate(
             &self,
             _req: AiGenerateTextRequest,
+            _principal: &RunPrincipal,
         ) -> Result<AiGenerateTextResult, WorkflowError> {
             Ok(AiGenerateTextResult {
                 content: "Summary ready".to_string(),
