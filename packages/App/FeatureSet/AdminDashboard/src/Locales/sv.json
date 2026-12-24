@@ -4893,6 +4893,7 @@
   "Two-factor authentication is on, so also enter a code from your authenticator app, or use your security key or a backup code.": "Tvåfaktorsautentisering är aktiverad, så ange även en kod från din autentiseringsapp, eller använd din säkerhetsnyckel eller en reservkod.",
   "That password is not right. Check it and try again.": "Det lösenordet stämmer inte. Kontrollera det och försök igen.",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "Den koden stämmer inte. Ange den sexsiffriga kod som din autentiseringsapp visar nu.",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "Den koden har redan använts. Vänta tills din autentiseringsapp visar nästa och ange den.",
   "That backup code is not right, or it was already used. Each backup code works once.": "Den reservkoden stämmer inte, eller så har den redan använts. Varje reservkod fungerar bara en gång.",
   "Your security key was not accepted. Try it again, or confirm it's you another way.": "Din säkerhetsnyckel godtogs inte. Försök igen, eller bekräfta att det är du på ett annat sätt.",
   "Your passkey was not accepted. Try it again, or confirm it's you another way.": "Din passnyckel godtogs inte. Försök igen, eller bekräfta att det är du på ett annat sätt.",

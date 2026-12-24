@@ -4893,6 +4893,7 @@
   "Two-factor authentication is on, so also enter a code from your authenticator app, or use your security key or a backup code.": "احراز هویت دومرحله‌ای روشن است، پس یک کد از اپلیکیشن احراز هویت خود هم وارد کنید، یا از کلید امنیتی خود یا یک کد پشتیبان استفاده کنید.",
   "That password is not right. Check it and try again.": "این رمز عبور درست نیست. آن را بررسی کنید و دوباره تلاش کنید.",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "این کد درست نیست. کد ۶ رقمی‌ای را که اپلیکیشن احراز هویت شما اکنون نشان می‌دهد وارد کنید.",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "این کد قبلاً استفاده شده است. صبر کنید تا اپلیکیشن احراز هویت شما کد بعدی را نشان دهد، سپس آن را وارد کنید.",
   "That backup code is not right, or it was already used. Each backup code works once.": "این کد پشتیبان درست نیست یا قبلاً استفاده شده است. هر کد پشتیبان فقط یک بار کار می‌کند.",
   "Your security key was not accepted. Try it again, or confirm it's you another way.": "کلید امنیتی شما پذیرفته نشد. دوباره امتحان کنید یا هویت خود را به روش دیگری تأیید کنید.",
   "Your passkey was not accepted. Try it again, or confirm it's you another way.": "کلید عبور شما پذیرفته نشد. دوباره امتحان کنید یا هویت خود را به روش دیگری تأیید کنید.",

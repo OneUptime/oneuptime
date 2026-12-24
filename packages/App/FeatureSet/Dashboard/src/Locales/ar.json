@@ -49010,6 +49010,7 @@
   "That budget window has rolled over and usage is back under the ceiling; this is the last exhaustion, not a live one. Raise the budget if you expect the same traffic again.": "انقضت النافذة الزمنية لتلك الميزانية وعاد الاستخدام إلى ما دون الحد الأقصى؛ هذا آخر استنفاد حدث، وليس استنفادًا قائمًا الآن. زِد الميزانية إذا كنت تتوقع حركة المرور نفسها مجددًا.",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "هذا الرمز غير صحيح. أدخل الرمز المكوّن من 6 أرقام الذي يعرضه تطبيق المصادقة الآن.",
   "That code is not right. Enter the code from the latest message we sent, or send a new code.": "هذا الرمز غير صحيح. أدخل الرمز الوارد في أحدث رسالة أرسلناها، أو أرسل رمزًا جديدًا.",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "سبق استخدام هذا الرمز. انتظر حتى يعرض تطبيق المصادقة الرمز التالي، ثم أدخله.",
   "That counts as down, so an incident opens.": "يُعدّ هذا تعطلًا، لذا تُفتح حادثة.",
   "That counts as down, so its status changes to Offline.": "يُعدّ هذا تعطلًا، لذا تتغير حالته إلى «غير متصل».",
   "That credential's secret. Set both or neither.": "سر بيانات الاعتماد تلك. اضبط الاثنين معًا أو لا تضبط أيًّا منهما.",

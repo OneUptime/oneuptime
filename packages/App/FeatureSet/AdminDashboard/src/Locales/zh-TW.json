@@ -4893,6 +4893,7 @@
   "Two-factor authentication is on, so also enter a code from your authenticator app, or use your security key or a backup code.": "雙重驗證已開啟，因此還需輸入驗證器應用程式中的代碼，或使用您的安全金鑰或備用代碼。",
   "That password is not right. Check it and try again.": "該密碼不正確。請檢查後再試一次。",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "該代碼不正確。請輸入驗證器應用程式目前顯示的 6 位數驗證碼。",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "該代碼已被使用。請等驗證器應用程式顯示下一個驗證碼，然後輸入它。",
   "That backup code is not right, or it was already used. Each backup code works once.": "該備用代碼不正確，或已被使用。每個備用代碼只能使用一次。",
   "Your security key was not accepted. Try it again, or confirm it's you another way.": "您的安全金鑰未被接受。請再試一次，或透過其他方式確認是您本人。",
   "Your passkey was not accepted. Try it again, or confirm it's you another way.": "您的通行密鑰未被接受。請再試一次，或透過其他方式確認是您本人。",

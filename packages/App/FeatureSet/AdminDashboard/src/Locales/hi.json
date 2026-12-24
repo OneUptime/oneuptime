@@ -4893,6 +4893,7 @@
   "Two-factor authentication is on, so also enter a code from your authenticator app, or use your security key or a backup code.": "दो-कारक प्रमाणीकरण चालू है, इसलिए अपने ऑथेंटिकेटर ऐप का एक कोड भी दर्ज करें, या अपनी सुरक्षा कुंजी या कोई बैकअप कोड इस्तेमाल करें।",
   "That password is not right. Check it and try again.": "यह पासवर्ड सही नहीं है। इसे जाँचें और फिर से प्रयास करें।",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "यह कोड सही नहीं है। आपका ऑथेंटिकेटर ऐप अभी जो 6 अंकों का कोड दिखा रहा है, उसे दर्ज करें।",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "यह कोड पहले ही इस्तेमाल हो चुका है। आपका ऑथेंटिकेटर ऐप अगला कोड दिखाए, तब तक रुकें और फिर उसे दर्ज करें।",
   "That backup code is not right, or it was already used. Each backup code works once.": "यह बैकअप कोड सही नहीं है, या इसका उपयोग पहले ही हो चुका है। हर बैकअप कोड केवल एक बार काम करता है।",
   "Your security key was not accepted. Try it again, or confirm it's you another way.": "आपकी सुरक्षा कुंजी स्वीकार नहीं हुई। इसे फिर से आज़माएँ, या किसी और तरीके से पुष्टि करें कि यह आप ही हैं।",
   "Your passkey was not accepted. Try it again, or confirm it's you another way.": "आपकी पासकी स्वीकार नहीं हुई। इसे फिर से आज़माएँ, या किसी और तरीके से पुष्टि करें कि यह आप ही हैं।",
