@@ -22,6 +22,7 @@ mod log_lines;
 pub mod open_files;
 pub mod own_telemetry;
 pub mod requests;
+pub mod shared_memory;
 mod start;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

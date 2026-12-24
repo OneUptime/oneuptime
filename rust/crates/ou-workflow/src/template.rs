@@ -832,15 +832,15 @@ fn write_value_as_text(
 fn write_value_as_bare_json(value: &JsValue, room: &TextRoom) -> Result<String, TextTooLong> {
     make_room_for(value, room)?;
     Ok(match value {
-        JsValue::String(text) if is_json(text)? => text.clone(),
+        JsValue::String(text) if is_json(text, room)? => text.clone(),
         other => js_json::stringify_indented(other),
     })
 }
 
-/// Whether text is JSON in itself. It is read for that only, so it takes room of its own.
-fn is_json(text: &str) -> Result<bool, TextTooLong> {
+/// Whether text is JSON in itself. It is read for that only, so it takes nothing of the room.
+fn is_json(text: &str, room: &TextRoom) -> Result<bool, TextTooLong> {
     if holds_json(text) {
-        TextRoom::of_megabytes(MAX_SETTINGS_MB).take_value_of(text)?;
+        room.fits_value_of(text)?;
     }
     Ok(js_json::parse(text).is_some())
 }
