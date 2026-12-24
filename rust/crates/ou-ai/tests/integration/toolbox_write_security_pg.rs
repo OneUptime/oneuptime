@@ -845,6 +845,65 @@ async fn authorized_writes_run_through_pg_service_fire_hooks_and_enforce_invaria
     Ok(())
 }
 
+/// OneUptime AI wrote it from what it read, telemetry included: it keeps its formatting, and
+/// mentions nobody and loads no picture where it is shown (`FeedMarkdown.aiWritten`).
+#[tokio::test]
+async fn what_the_ai_writes_acts_on_nothing_by_itself() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let a = seed_tenant(&pool, "written").await?;
+    let (service, _events) = build_hooked_service(&pool)?;
+    let exec =
+        PgClickHouseToolExecutor::new(pool.clone(), None, caller_ctx(a.project_id, a.user_id))
+            .with_record_writer(
+                service,
+                props_with_permissions(a.project_id, a.user_id, &["ProjectOwner"]),
+            );
+    let written = "<!channel> **Disk full** ![graph](https://example.com/graph.png)";
+    let calls = [
+        (
+            "create_incident",
+            json!({ "title": "Disk", "description": written, "severityName": "SEV1" }),
+            r#"SELECT "description" FROM "Incident" WHERE "title" = 'Disk'"#,
+        ),
+        (
+            "create_alert",
+            json!({ "title": "Disk", "description": written, "severityName": "Critical" }),
+            r#"SELECT "description" FROM "Alert" WHERE "title" = 'Disk'"#,
+        ),
+        (
+            "create_incident_note",
+            json!({ "incidentId": a.incident_id, "note": written }),
+            r#"SELECT "note" FROM "IncidentInternalNote""#,
+        ),
+        (
+            "post_incident_status_update",
+            json!({ "incidentId": a.incident_id, "note": written, "notifySubscribers": false }),
+            r#"SELECT "note" FROM "IncidentPublicNote""#,
+        ),
+        (
+            "create_alert_note",
+            json!({ "alertId": a.alert_id, "note": written }),
+            r#"SELECT "note" FROM "AlertInternalNote""#,
+        ),
+        (
+            "add_security_case_note",
+            json!({ "securityCaseId": a.security_case_id, "note": written }),
+            r#"SELECT "note" FROM "SecurityCaseNote""#,
+        ),
+    ];
+    for (tool, arguments, stored) in calls {
+        exec.execute_observability_tool(&a.project_id.to_string(), tool, &args_map(arguments))
+            .await?;
+        let stored: String = sqlx::query_scalar(stored).fetch_one(&pool).await?;
+        assert!(stored.contains("**Disk full**"), "{tool}: {stored}");
+        assert!(!stored.contains("<!channel>"), "{tool}: {stored}");
+        assert!(!stored.contains("!["), "{tool}: {stored}");
+    }
+    Ok(())
+}
+
 /// A label of the project.
 async fn label(
     pool: &PgPool,
