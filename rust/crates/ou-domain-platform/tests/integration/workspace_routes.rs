@@ -71,7 +71,7 @@ fn thrown(status: StatusCode, message: &str) -> (StatusCode, Value) {
 
 /// An incident of `project`, in a state and of a severity of its own, its
 /// channels `channels`.
-async fn insert_incident(
+pub(crate) async fn insert_incident(
     pool: &PgPool,
     project: Uuid,
     channels: Option<Value>,
@@ -1663,7 +1663,7 @@ fn slack_user(id: &str, name: &str, email: &str, flags: &[&str]) -> Value {
 
 /// A person of `project`: a member of `team` when `team` names one (an invitation they accepted,
 /// unless `accepted` is false), with the name and address given.
-async fn insert_person(
+pub(crate) async fn insert_person(
     pool: &PgPool,
     project: Uuid,
     team: Option<Uuid>,
@@ -1701,7 +1701,7 @@ async fn insert_person(
 }
 
 /// A team of `project`.
-async fn insert_team(pool: &PgPool, project: Uuid, name: &str) -> TestResult<Uuid> {
+pub(crate) async fn insert_team(pool: &PgPool, project: Uuid, name: &str) -> TestResult<Uuid> {
     let team = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt",
@@ -1717,7 +1717,7 @@ async fn insert_team(pool: &PgPool, project: Uuid, name: &str) -> TestResult<Uui
 }
 
 /// The account `user` connected in a workspace, in `project`.
-async fn connect_account(
+pub(crate) async fn connect_account(
     pool: &PgPool,
     project: Uuid,
     user: Uuid,
