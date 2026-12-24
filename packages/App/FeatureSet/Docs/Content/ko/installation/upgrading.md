@@ -391,6 +391,20 @@ OneUptime 18은 XCP-ng를 모니터링합니다. Xen Orchestra 옆에서 실행�
 3. **런북, 코드 저장소, Runner 또는 프로젝트의 시크릿에 쓰는 API 키, Terraform 구성, 워크플로에 이제 그 쓰기에 필요한 권한을 주십시오.** 어떤 권한인지는 아래의 다른 변경 사항에 나와 있습니다.
 4. **If a probe you run yourself checks synthetic monitors, start a browser runner beside it.** From 18.8.0, the probe's image has no browsers: they run in a second container, `oneuptime/browser-runner`. Docker Compose starts one beside `probe-1`, and the Helm chart one in each probe's pod, so those need nothing. For a probe you started with `docker run`, the install script, or a Compose file or Deployment of your own, follow [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). For the standalone quickstart, download `compose.quickstart.yml` and `compose.quickstart.seccomp.json` again, as [Docker Compose](/docs/installation/docker-compose) says. A synthetic monitor that none of its probes can check says so on its page, and its owners are told once.
 5. **If a connection pooler of yours stands in front of PostgreSQL, check that it keeps prepared statements.** From 18.8.0, OneUptime does not start behind a pooler in transaction mode that keeps none. PgBouncer keeps them from 1.21 on, with `max_prepared_statements` above 0: its default is 200 from 1.24 on, and 0 before. Ask your provider the same of a pooled endpoint, or point `DATABASE_HOST`, `externalPostgres.host` on Helm, at PostgreSQL itself. `npm start` asks the pooler before it replaces the release that runs, and on Kubernetes the old pods serve until a new one has connected. The PgBouncer that OneUptime brings keeps them. Behind a pooler of yours in transaction mode, set `DATABASE_DIRECT_HOST` and `DATABASE_DIRECT_PORT`, `externalPostgres.direct` on Helm, to PostgreSQL's own address too: OneUptime hears there of new background jobs, and without it each starts up to 10 seconds late.
+6. **If the certificate of PostgreSQL, Valkey or ClickHouse stops the upgrade, change what the message names.** OneUptime checks the certificate of a datastore it reaches over TLS, as before, and does not start while it refuses one. So `npm start` and `npm run update` ask each datastore before they replace the release that runs, and on Kubernetes the migrate Job stops and the old pods serve. The message says what is wrong and which setting to change. A certificate passes when it is for a server and names the host OneUptime connects to, when neither it nor the CA that signed it has expired, and when the setting for the CA holds that CA, marked as one (`CA:TRUE`), or the certificate itself. Leave the setting empty for a public CA. For the standalone quickstart, ask before you start the new release:
+
+   ```bash
+   docker compose -f compose.quickstart.yml pull app
+   docker compose -f compose.quickstart.yml run --rm --no-deps -T app migrate --check-connection
+   ```
+
+   This makes a certificate that passes, for `db.example.com`. Give the datastore `server.crt` and `server.key`, and put `server.crt` in `DATABASE_SSL_CA`, `VALKEY_TLS_CA` or `CLICKHOUSE_TLS_CA` (on Helm, in the `ca` value of the datastore):
+
+   ```bash
+   openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=db.example.com" -addext "subjectAltName=DNS:db.example.com" -keyout server.key -out server.crt
+   ```
+
+   Three things no longer pass. A CA in a `BEGIN TRUSTED CERTIFICATE` block is not read in these settings: write it anew, with `openssl x509 -in old.pem -out new.pem`. A certificate for `localhost` is not taken for a PostgreSQL that `DATABASE_HOST` names by its IP address: make one that names the address, with `IP:10.0.0.5` in place of `DNS:db.example.com` above. And a CA that may sign only for certain names (`nameConstraints`) is held to them whatever way the certificate names the datastore: make one that may sign for it.
 
 ### 18의 다른 변경 사항
 

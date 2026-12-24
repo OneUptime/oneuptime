@@ -12,7 +12,6 @@
 //! Blob storage defaults to a local directory (`./data/blobs`) and supports
 //! S3, GCS, Azure Blob, and in-memory backends.
 
-use std::error::Error as StdError;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,10 +33,10 @@ use ou_db_pg::copied_values::PgCopiedValues;
 use ou_db_pg::kept_values::PgKeptValues;
 use ou_db_pg::password_file::{follow_password_file, PasswordFileNews};
 use ou_db_pg::seal::Seal;
+use ou_db_pg::tls::{tls_error, with_tls};
 use ou_db_pg::{PgPoolWaiters, ReadReplicaStats, ReplicaReads};
-use ou_http_kit::process_extra_certificates_pem;
 use ou_runtime::app_metrics::database::{observe_postgres_pools, DbPoolRole};
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -728,168 +727,33 @@ pub fn postgres_options(settings: &PostgresSettings) -> PgConnectOptions {
         .password(&settings.password)
         .database(&settings.database)
         .application_name("oneuptime-app");
-    let Some(tls) = &settings.tls else {
-        return options.ssl_mode(PgSslMode::Disable);
-    };
-    let mut options = options.ssl_mode(if tls.verify {
-        PgSslMode::VerifyFull
-    } else {
-        PgSslMode::Require
-    });
-    // Without a CA of its own, the server's certificate chains to this process's
-    // roots, as Node checks it: sqlx trusts the certificates of the file
-    // NODE_EXTRA_CA_CERTS names beside the web PKI's.
-    let ca = tls.ca_pem.as_ref().map(|ca| ca.as_bytes().to_vec());
-    if let Some(ca) = ca.or_else(process_extra_certificates_pem) {
-        options = options.ssl_root_cert_from_pem(ca);
-    }
-    if let Some(cert) = &tls.cert_pem {
-        options = options.ssl_client_cert_from_pem(cert.as_bytes());
-    }
-    if let Some(key) = &tls.key_pem {
-        options = options.ssl_client_key_from_pem(key.as_bytes());
-    }
-    options
+    with_tls(options, settings.tls.as_ref())
 }
 
-/// Rustls `CertificateError` tokens mapped to human-readable descriptions and
-/// canonical error codes.
-const RUSTLS_CERT_ERRORS: &[(&str, &str, &str)] = &[
-    (
-        "UnknownIssuer",
-        "certificate signed by unknown issuer",
-        "UnknownIssuer",
-    ),
-    (
-        "NotValidForName",
-        "certificate is not valid for this host name or IP address",
-        "NotValidForName",
-    ),
-    ("Expired", "certificate has expired", "Expired"),
-    ("NotValidYet", "certificate is not yet valid", "NotValidYet"),
-    (
-        "BadSignature",
-        "certificate signature is invalid",
-        "BadSignature",
-    ),
-    (
-        "BadEncoding",
-        "certificate encoding is invalid",
-        "BadEncoding",
-    ),
-    ("Revoked", "certificate has been revoked", "Revoked"),
-    (
-        "InvalidPurpose",
-        "certificate is not valid for server authentication",
-        "InvalidPurpose",
-    ),
-    (
-        "UnhandledCriticalExtension",
-        "certificate has an unhandled critical extension",
-        "UnhandledCriticalExtension",
-    ),
-    (
-        "UnknownRevocationStatus",
-        "certificate revocation status could not be determined",
-        "UnknownRevocationStatus",
-    ),
-    (
-        "ExpiredRevocationList",
-        "certificate revocation list has expired",
-        "ExpiredRevocationList",
-    ),
-    (
-        "ApplicationVerificationFailure",
-        "certificate rejected by verification policy",
-        "ApplicationVerificationFailure",
-    ),
-];
-
-/// Extracts `(human_message, code)` from a rustls certificate verification error
-/// string, or `None` for any non-certificate error.
-pub fn find_postgres_certificate_error_text(text: &str) -> Option<(String, &'static str)> {
-    // Rustls 0.23 Display messages for rich certificate errors (e.g.
-    // `invalid peer certificate: certificate not valid for name "127.0.0.1"; ...`).
-    if let Some((_, detail)) = text.split_once("invalid peer certificate:") {
-        let trimmed = detail.trim();
-        if trimmed.contains("certificate not valid for name") {
-            return Some((trimmed.to_string(), "NotValidForName"));
-        }
-        if trimmed.contains("certificate expired") {
-            return Some((trimmed.to_string(), "Expired"));
-        }
-        if trimmed.contains("certificate not valid yet") {
-            return Some((trimmed.to_string(), "NotValidYet"));
-        }
-    }
-    for &(token, description, code) in RUSTLS_CERT_ERRORS {
-        if text.contains(token) {
-            return Some((description.to_string(), code));
-        }
-    }
-    if let Some((_, detail)) = text.split_once("invalid peer certificate:") {
-        let trimmed = detail.trim();
-        let message = if trimmed.is_empty() {
-            "peer certificate failed verification".to_string()
-        } else {
-            trimmed.to_string()
-        };
-        return Some((message, "InvalidCertificate"));
-    }
-    None
-}
-
-/// Explains a PostgreSQL TLS certificate verification failure in the operator-
-/// facing format documented in `HelmChart/Public/oneuptime/docs/databases.md`
-/// and `oneuptime-health.md` (`grep "TLS verification of PostgreSQL"`), or
-/// returns `None` if `error` is not a certificate verification failure or
-/// verification is disabled.
-pub fn describe_postgres_tls_error_text(text: &str, info: &PostgresTlsInfo) -> Option<String> {
-    if !info.verify {
-        return None;
-    }
-    let (message, code) = find_postgres_certificate_error_text(text)?;
+/// Says why PostgreSQL's certificate was refused, in the words
+/// `HelmChart/Public/oneuptime/docs/databases.md` tells operators to look for
+/// ("TLS verification of PostgreSQL"), or `None` if `error` is about something else.
+pub fn describe_postgres_tls_error_with_info(
+    error: &sqlx::Error,
+    info: &PostgresTlsInfo,
+) -> Option<String> {
+    let refusal = tls_error(error).filter(|error| info.verify && error.is_of_certificate())?;
+    let refusal = refusal.in_full();
     let signer = if info.has_ca {
         "the CA in DATABASE_SSL_CA"
     } else {
         "a public CA this server trusts, as DATABASE_SSL_CA is empty"
     };
-    let host = if info.host.trim().is_empty() {
-        "the PostgreSQL host"
-    } else {
-        info.host.trim()
+    let host = match info.host.trim() {
+        "" => "the PostgreSQL host",
+        host => host,
     };
     Some(format!(
-        "TLS verification of PostgreSQL's certificate failed: {message} ({code}). \
+        "TLS verification of PostgreSQL's certificate failed: {refusal}. \
          OneUptime checks the certificate (DATABASE_SSL_REJECT_UNAUTHORIZED=true): {signer} must have signed it, for {host}. \
          Give the CA that signed it in DATABASE_SSL_CA (externalPostgres.ssl.ca, or its existingSecret, in the Helm chart), \
          connect by a host name or address the certificate holds, or renew a certificate that expired."
     ))
-}
-
-/// Inspects `error` and its `source()` chain for a PostgreSQL TLS certificate
-/// verification failure and returns the explanatory message, or `None`.
-pub fn describe_postgres_tls_error_with_info(
-    error: &sqlx::Error,
-    info: &PostgresTlsInfo,
-) -> Option<String> {
-    if !info.verify {
-        return None;
-    }
-    if let Some(explained) = describe_postgres_tls_error_text(&error.to_string(), info) {
-        return Some(explained);
-    }
-    let mut source = error.source();
-    for _ in 0..8 {
-        let Some(cause) = source else {
-            break;
-        };
-        if let Some(explained) = describe_postgres_tls_error_text(&cause.to_string(), info) {
-            return Some(explained);
-        }
-        source = cause.source();
-    }
-    None
 }
 
 /// Convenience wrapper around [`describe_postgres_tls_error_with_info`] taking [`PostgresSettings`].

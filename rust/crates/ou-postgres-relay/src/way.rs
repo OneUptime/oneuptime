@@ -1,22 +1,21 @@
 //! The way to a server, as the driver's options describe it.
 
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::client::WebPkiServerVerifier;
-use rustls::crypto::aws_lc_rs;
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
-use rustls::{
-    CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
-};
+#[cfg(feature = "openssl")]
+mod on_openssl;
+#[cfg(not(feature = "openssl"))]
+mod on_rustls;
+
+#[cfg(feature = "openssl")]
+use on_openssl as library;
+#[cfg(not(feature = "openssl"))]
+use on_rustls as library;
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use sqlx::ConnectOptions;
 use std::error::Error;
 use std::io;
 use std::net::IpAddr;
-use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio_rustls::TlsConnector;
 
 /// What asks a server for TLS: how long the question is, and what it is known by.
 const SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f];
@@ -60,9 +59,7 @@ pub(crate) async fn to_server(options: &PgConnectOptions) -> Result<Server, sqlx
             )))
         }
     }
-    let connector = way.connector(mode).await?;
-    let name = ServerName::try_from(host.to_string()).map_err(tls_error)?;
-    Ok(Box::new(connector.connect(name, server).await?))
+    library::connect(way.tls(mode).await?, host, server).await
 }
 
 fn tls_error(error: impl Into<Box<dyn Error + Send + Sync>>) -> sqlx::Error {
@@ -73,7 +70,7 @@ fn tls_error(error: impl Into<Box<dyn Error + Send + Sync>>) -> sqlx::Error {
 struct Way {
     /// The address to connect to, in place of any the host has.
     address: Option<IpAddr>,
-    /// Certificates that are trusted beside the public authorities, each of these [`pem`].
+    /// Certificates of authorities that are trusted, each of these [`pem`].
     authorities: Option<String>,
     certificate: Option<String>,
     key: Option<String>,
@@ -101,52 +98,49 @@ impl Way {
         }
     }
 
-    async fn connector(&self, mode: PgSslMode) -> Result<TlsConnector, sqlx::Error> {
-        let checks_signature = matches!(mode, PgSslMode::VerifyCa | PgSslMode::VerifyFull);
-        let mut trusted = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        if let Some(authorities) = self.authorities.as_deref().filter(|_| checks_signature) {
-            for certificate in CertificateDer::pem_slice_iter(&pem(authorities).await?) {
-                let certificate = certificate.map_err(tls_error)?;
-                trusted.add(certificate).map_err(tls_error)?;
-            }
-        }
-        let provider = Arc::new(aws_lc_rs::default_provider());
-        let check = ServerCheck {
-            web_pki: WebPkiServerVerifier::builder_with_provider(
-                Arc::new(trusted),
-                Arc::clone(&provider),
-            )
-            .build()
-            .map_err(tls_error)?,
-            checks_signature,
-            checks_name: matches!(mode, PgSslMode::VerifyFull),
+    /// The TLS that `mode` asks for, its files read.
+    async fn tls(&self, mode: PgSslMode) -> Result<Tls, sqlx::Error> {
+        let check = match mode {
+            PgSslMode::VerifyFull => Check::Name,
+            PgSslMode::VerifyCa => Check::Signature,
+            _ => Check::Nothing,
         };
-        let config = ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(tls_error)?
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(check));
-        let config = match (&self.certificate, &self.key) {
-            (Some(certificate), Some(key)) => {
-                let certificate = pem(certificate).await?;
-                let certificates = CertificateDer::pem_slice_iter(&certificate)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(tls_error)?;
-                let key = PrivateKeyDer::from_pem_slice(&pem(key).await?)
-                    .map_err(|error| sqlx::Error::Configuration(error.into()))?;
-                config
-                    .with_client_auth_cert(certificates, key)
-                    .map_err(tls_error)?
-            }
-            (None, None) => config.with_no_client_auth(),
-            _ => {
-                return Err(sqlx::Error::Configuration(
-                    "user auth key and certs must be given together".into(),
-                ))
-            }
-        };
-        Ok(TlsConnector::from(Arc::new(config)))
+        Ok(Tls {
+            authorities: match self.authorities.as_deref() {
+                Some(authorities) if check != Check::Nothing => Some(pem(authorities).await?),
+                _ => None,
+            },
+            client: match (&self.certificate, &self.key) {
+                (Some(certificate), Some(key)) => Some((pem(certificate).await?, pem(key).await?)),
+                (None, None) => None,
+                _ => {
+                    return Err(sqlx::Error::Configuration(
+                        "user auth key and certs must be given together".into(),
+                    ))
+                }
+            },
+            check,
+        })
     }
+}
+
+/// How far the certificate a server shows is checked. It has to hold the certificate's key in any
+/// case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Nothing,
+    /// Somebody trusted has to have signed it.
+    Signature,
+    /// And it has to be for the host the options name.
+    Name,
+}
+
+/// What the TLS of a connection is made with, each certificate and key in PEM.
+struct Tls {
+    check: Check,
+    authorities: Option<Vec<u8>>,
+    /// The client's own certificate, and its key.
+    client: Option<(Vec<u8>, Vec<u8>)>,
 }
 
 /// The text an option for certificates or keys holds, or that of the file it names.
@@ -154,65 +148,5 @@ async fn pem(told: &str) -> io::Result<Vec<u8>> {
     match told.strip_prefix("file: ") {
         Some(path) => tokio::fs::read(path).await,
         None => Ok(told.as_bytes().to_vec()),
-    }
-}
-
-/// How far the certificate a server shows is checked. It has to hold the certificate's key in any
-/// case.
-#[derive(Debug)]
-struct ServerCheck {
-    web_pki: Arc<WebPkiServerVerifier>,
-    /// Whether somebody trusted has to have signed it.
-    checks_signature: bool,
-    /// Whether it has to be for the host the options name.
-    checks_name: bool,
-}
-
-impl ServerCertVerifier for ServerCheck {
-    fn verify_server_cert(
-        &self,
-        certificate: &CertificateDer<'_>,
-        others: &[CertificateDer<'_>],
-        name: &ServerName<'_>,
-        ocsp_response: &[u8],
-        now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        if !self.checks_signature {
-            return Ok(ServerCertVerified::assertion());
-        }
-        // It looks at the name last.
-        match self
-            .web_pki
-            .verify_server_cert(certificate, others, name, ocsp_response, now)
-        {
-            Err(rustls::Error::InvalidCertificate(
-                CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
-            )) if !self.checks_name => Ok(ServerCertVerified::assertion()),
-            checked => checked,
-        }
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        certificate: &CertificateDer<'_>,
-        signature: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        self.web_pki
-            .verify_tls12_signature(message, certificate, signature)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        certificate: &CertificateDer<'_>,
-        signature: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        self.web_pki
-            .verify_tls13_signature(message, certificate, signature)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.web_pki.supported_verify_schemes()
     }
 }

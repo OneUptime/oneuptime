@@ -792,6 +792,32 @@ describe("the Rust workspaces", () => {
     expect(fs.readFileSync(files.manifest, "utf8")).toBe(before);
   });
 
+  test("leaves a crate that stands in for a registry's at the version of the one it replaces", () => {
+    const root = makeWorkspace("18.8.0");
+    const files = rustWorkspace(root, "18.7.0");
+    fs.appendFileSync(
+      files.manifest,
+      '\n[patch.crates-io]\nnative-tls = { path = "crates/native-tls" }\n',
+    );
+    fs.appendFileSync(
+      files.lock,
+      '\n[[package]]\nname = "native-tls"\nversion = "0.2.18"\n',
+    );
+    const replacement = writeFile(
+      root,
+      "rust/crates/native-tls/Cargo.toml",
+      '[package]\nname = "native-tls"\nversion = "0.2.18"\n',
+    );
+
+    expect(run(root).status).toBe(0);
+
+    const lock = fs.readFileSync(files.lock, "utf8");
+    expect(lock).toContain('name = "native-tls"\nversion = "0.2.18"');
+    expect(lock).toContain('name = "ou-config"\nversion = "18.8.0"');
+    expect(fs.readFileSync(replacement, "utf8")).toContain("0.2.18");
+    expect(run(root, ["--check"]).status).toBe(0);
+  });
+
   test("never reaches into a build's target folder", () => {
     const root = makeWorkspace("18.8.0");
     rustWorkspace(root, "18.8.0");

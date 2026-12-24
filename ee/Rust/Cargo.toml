@@ -40,7 +40,7 @@ base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 flate2 = "1"
-fred = { version = "10", default-features = false, features = ["enable-rustls", "i-keys", "i-pubsub", "i-scripts"] }
+fred = { version = "10", default-features = false, features = ["enable-native-tls", "i-keys", "i-pubsub", "i-scripts"] }
 futures = "0.3"
 hex = "0.4"
 hmac = "0.12"
@@ -103,6 +103,10 @@ ou-testkit = { path = "../../rust/crates/ou-testkit" }
 ou-wire = { path = "../../rust/crates/ou-wire" }
 ou-workers = { path = "../../rust/crates/ou-workers" }
 ou-workflow = { path = "../../rust/crates/ou-workflow" }
+
+[patch.crates-io]
+# As in rust/Cargo.toml: the TLS of reqwest, sqlx, fred and tiberius.
+native-tls = { path = "../../rust/crates/native-tls" }
 
 # rust/Cargo.toml's release profile, which must stay the same as it is
 # there. A profile is the building workspace's, not the built crate's, and
