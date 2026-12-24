@@ -20,6 +20,7 @@ mod mcp_round;
 mod openstack_workflow_fix;
 mod plan;
 mod queue;
+mod readers;
 mod recent_changes;
 mod rollback_rules;
 mod rounds;

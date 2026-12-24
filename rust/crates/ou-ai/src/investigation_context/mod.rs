@@ -6,8 +6,8 @@
 //! `AlertInvestigationRunner`, in their order and words.
 //!
 //! Everyone who may see the record reads the report, so each part is read for all of them
-//! ([`ReadAudience`]): what one of them may not see is not named. Who they are has to be known, or
-//! the run is tried again; any part that cannot be read is logged, and the run goes on without it.
+//! ([`RunReaders`]): what one of them may not see is not named. Any part that cannot be read is
+//! logged, and the run goes on without it.
 //!
 //! A fix on Kubernetes clusters is told of the changes too ([`changes_before_fix`]).
 
@@ -23,16 +23,12 @@ mod transceivers;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::sync::Arc;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::read_audience_reader::{for_subject, ReadAudienceOptions, ReadAudienceSubject};
-use ou_db_pg::{
-    DbError, InteractionProps, PgRow, PgService, PgServiceConfig, ReadAudience, SqlxPgExecutor,
-};
+use ou_db_pg::{DbError, InteractionProps, PgRow, PgService, ReadAudience};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -41,7 +37,9 @@ use self::linked_infrastructure::{
     kubernetes_cluster, resources_of, select_resources, LinkedResource,
 };
 use crate::ai_memory::{id_at, text_at, time_at, MemorySubjectKind};
+use crate::command_reach::CommandReach;
 use crate::investigation_coverage::read_covered_alert_ids;
+use crate::run_readers::RunReaders;
 use crate::service_knowledge::{named_services, NamedService};
 use crate::toolbox::ClickHouseQueryClient;
 
@@ -71,7 +69,7 @@ impl RunSubject {
     }
 }
 
-/// What a run is told beside the record itself.
+/// What a run is told beside the record itself, and what it may look at.
 #[derive(Debug, Default)]
 pub(crate) struct StartingContext {
     /// Follows the record's own summary.
@@ -80,6 +78,8 @@ pub(crate) struct StartingContext {
     pub(crate) activity: Vec<Value>,
     /// What the run's instructions say of the clusters and resources it can look at.
     pub(crate) instructions: Vec<String>,
+    /// The clusters and resources its commands may name.
+    pub(crate) reach: CommandReach,
 }
 
 /// What the parts are read with, and for whom.
@@ -90,6 +90,18 @@ struct Reads<'a> {
     clickhouse: Option<&'a Arc<dyn ClickHouseQueryClient>>,
     project_id: Uuid,
     audience: &'a ReadAudience,
+}
+
+impl<'a> Reads<'a> {
+    fn of(readers: &'a RunReaders, about: RunSubject) -> Self {
+        Self {
+            db: readers.service(),
+            pool: readers.pool(),
+            clickhouse: readers.clickhouse(),
+            project_id: about.project_id,
+            audience: readers.audience(),
+        }
+    }
 }
 
 /// The investigated record, as the parts need it.
@@ -116,24 +128,16 @@ struct Subject {
     covered: Vec<Uuid>,
 }
 
-/// Reads what the run about `subject` is told.
+/// Reads what the run `about` a record is told, for its `readers`.
 pub(crate) async fn read(
-    pool: &PgPool,
-    clickhouse: Option<&Arc<dyn ClickHouseQueryClient>>,
+    readers: &RunReaders,
     about: RunSubject,
 ) -> Result<StartingContext, DbError> {
-    let db = service_over(pool);
-    let Some(subject) = read_subject(&db, pool, about).await? else {
+    let (db, pool) = (readers.service(), readers.pool());
+    let Some(subject) = read_subject(db, pool, about).await? else {
         return Ok(StartingContext::default());
     };
-    let audience = readers_of(pool, about, &[]).await?;
-    let reads = Reads {
-        db: &db,
-        pool,
-        clickhouse,
-        project_id: about.project_id,
-        audience: &audience,
-    };
+    let reads = Reads::of(readers, about);
 
     let mut context = StartingContext {
         text: past_records::section(&reads, &subject).await,
@@ -147,26 +151,29 @@ pub(crate) async fn read(
     context.add_noted(read_or_none(changes, "recent changes", &subject));
     let case = security_case::section(&reads, &subject).await.map(Some);
     context.add(read_or_none(case, "security case", &subject));
-    let clusters = access::clusters(&reads, &subject).await;
-    context.add_access(read_or_none(clusters, "clusters it can reach", &subject));
-    let resources = access::resources(&reads, &subject).await;
-    context.add_access(read_or_none(resources, "resources it can reach", &subject));
+    let clusters = access::clusters(&reads, &subject).await.map(Some);
+    let clusters = read_or_none(clusters, "clusters it can reach", &subject).unwrap_or_default();
+    context.add_access(access::of_clusters(&clusters));
+    let resources = access::resources(&reads, &subject).await.map(Some);
+    let resources = read_or_none(resources, "resources it can reach", &subject).unwrap_or_default();
+    context.add_access(access::of_resources(&resources));
+    context.reach = CommandReach::new(clusters, resources);
     let optics = transceivers::section(&reads, &subject).await.map(Some);
     context.add(read_or_none(optics, "transceivers", &subject));
     Ok(context)
 }
 
-/// What a fix on the Kubernetes clusters `clusters` is told of the changes recorded before the
-/// incident or alert it is for: the suspects marked, and which of them it can undo there. Nothing
-/// on a server without telemetry, or when they cannot be read: the fix goes on without them.
+/// What a fix on the Kubernetes clusters `clusters`, which its `readers` are told of, reads of the
+/// changes recorded before the incident or alert it is for: the suspects marked, and which of them
+/// it can undo there. Nothing on a server without telemetry, or when they cannot be read: the fix
+/// goes on without them.
 pub(crate) async fn changes_before_fix(
-    pool: &PgPool,
-    clickhouse: Option<&Arc<dyn ClickHouseQueryClient>>,
+    readers: &RunReaders,
     about: RunSubject,
     clusters: &[Uuid],
 ) -> Option<String> {
-    clickhouse?;
-    let read = read_changes_before_fix(pool, clickhouse, about, clusters).await;
+    readers.clickhouse()?;
+    let read = read_changes_before_fix(readers, about, clusters).await;
     read.unwrap_or_else(|error| {
         tracing::error!(
             "AI: could not read the recent changes of {} {} for its fix; continuing without them: {error}",
@@ -178,13 +185,11 @@ pub(crate) async fn changes_before_fix(
 }
 
 async fn read_changes_before_fix(
-    pool: &PgPool,
-    clickhouse: Option<&Arc<dyn ClickHouseQueryClient>>,
+    readers: &RunReaders,
     about: RunSubject,
     clusters: &[Uuid],
 ) -> Result<Option<String>, String> {
-    let db = service_over(pool);
-    let subject = read_subject(&db, pool, about).await;
+    let subject = read_subject(readers.service(), readers.pool(), about).await;
     let Some(mut subject) = subject.map_err(|error| error.to_string())? else {
         return Ok(None);
     };
@@ -196,42 +201,7 @@ async fn read_changes_before_fix(
             subject.resources.extend(kubernetes_cluster(*cluster));
         }
     }
-    let audience = readers_of(pool, about, clusters).await;
-    let audience = audience.map_err(|error| error.to_string())?;
-    let reads = Reads {
-        db: &db,
-        pool,
-        clickhouse,
-        project_id: about.project_id,
-        audience: &audience,
-    };
-    changes::section_for_fix(&reads, &subject, clusters).await
-}
-
-fn service_over(pool: &PgPool) -> PgService {
-    PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::without_key(),
-    )
-}
-
-/// Everyone who may see the record. They are told of the Kubernetes clusters `clusters`, which the
-/// run acts on, whoever owns those.
-async fn readers_of(
-    pool: &PgPool,
-    about: RunSubject,
-    clusters: &[Uuid],
-) -> Result<ReadAudience, DbError> {
-    let is_incident = about.kind == MemorySubjectKind::Incident;
-    let clusters: Vec<String> = clusters.iter().map(Uuid::to_string).collect();
-    let subject = ReadAudienceSubject {
-        project_id: about.project_id,
-        incident_id: is_incident.then_some(about.id),
-        alert_id: (!is_incident).then_some(about.id),
-        targets: BTreeMap::from([("KubernetesCluster".to_string(), clusters)]),
-        ..ReadAudienceSubject::default()
-    };
-    for_subject(pool, &subject, ReadAudienceOptions::default()).await
+    changes::section_for_fix(&Reads::of(readers, about), &subject, clusters).await
 }
 
 impl StartingContext {

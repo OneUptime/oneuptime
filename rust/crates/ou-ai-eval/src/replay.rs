@@ -757,7 +757,7 @@ pub async fn replay_investigation(
         .iter()
         .map(String::as_str)
         .collect();
-    let base_tools: Vec<String> = offered_tools(true, false)
+    let base_tools: Vec<String> = offered_tools(true)
         .into_iter()
         .filter(|name| !excluded.contains(name.as_str()))
         .collect();

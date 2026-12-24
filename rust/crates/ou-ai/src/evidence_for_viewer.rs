@@ -12,9 +12,11 @@
 //!   it for them. The record it was asked about is not found when they may not read it.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::atomic::AtomicI64;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_code_host::allowance::{CodeRepositoryAllowance, EVERY_CODE_REPOSITORY};
 use ou_db_pg::{
     find_table, DbError, HeldPermissions, InteractionProps, PgService, RbacEngine, ReadAudience,
 };
@@ -24,6 +26,7 @@ use uuid::Uuid;
 
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
 use crate::ask_ai::tools::{read_permissions_of, reads_whole_table};
+use crate::command_reach::CommandReach;
 use crate::incidents_tool_reads::{self, no_monitor_named};
 use crate::investigation_card::row_uuid;
 use crate::pipelines::AiState;
@@ -643,6 +646,8 @@ static AI_INVESTIGATION_HOLDING: Holding = Holding {
 /// Viewer-scoped [`ObservabilityToolExecutor`] used by Ask AI turns (`ask_ai/routes.rs`) so
 /// every PG read tool runs through `PgService` under the caller's `InteractionProps` and every
 /// ClickHouse telemetry tool runs with the caller's `TelemetryScope` and `without_company_ai_chats`.
+/// A run nobody asked for reads through it as everyone who reads what the run writes
+/// ([`crate::run_readers`]).
 pub(crate) struct ViewerScopedToolExecutor {
     pool: PgPool,
     service: Arc<PgService>,
@@ -652,6 +657,12 @@ pub(crate) struct ViewerScopedToolExecutor {
     viewer: InteractionProps,
     project_id: Uuid,
     ai_run_id: Option<Uuid>,
+    /// What the commands of a run nobody asked for may reach. A person's reach what they may read.
+    command_reach: Arc<CommandReach>,
+    /// The code repositories a run's AI rules allow.
+    code_repositories: CodeRepositoryAllowance,
+    /// The live reads of cloud accounts so far, which count against the run's quota.
+    live_reads: Arc<AtomicI64>,
 }
 
 impl std::fmt::Debug for ViewerScopedToolExecutor {
@@ -685,6 +696,9 @@ impl ViewerScopedToolExecutor {
             viewer,
             project_id,
             ai_run_id: None,
+            command_reach: Arc::default(),
+            code_repositories: EVERY_CODE_REPOSITORY,
+            live_reads: Arc::default(),
         }
     }
 
@@ -692,6 +706,18 @@ impl ViewerScopedToolExecutor {
     /// `run_infrastructure_command`).
     pub(crate) fn with_ai_run_id(mut self, ai_run_id: Option<Uuid>) -> Self {
         self.ai_run_id = ai_run_id;
+        self
+    }
+
+    /// Lets the commands of a run nobody asked for reach `reach`: nothing before.
+    pub(crate) fn with_command_reach(mut self, reach: Arc<CommandReach>) -> Self {
+        self.command_reach = reach;
+        self
+    }
+
+    /// Reads, and names, only `repositories` of the project's code repositories.
+    pub(crate) fn with_code_repositories(mut self, repositories: CodeRepositoryAllowance) -> Self {
+        self.code_repositories = repositories;
         self
     }
 
@@ -735,8 +761,11 @@ impl ObservabilityToolExecutor for ViewerScopedToolExecutor {
                     allow_mutations: false,
                     shared_report_of: None,
                 },
-            );
-            if !sees_everything(&self.viewer) {
+            )
+            .counting_live_reads(Arc::clone(&self.live_reads));
+            if self.viewer.audience().is_some() {
+                executor = executor.with_command_reach(Arc::clone(&self.command_reach));
+            } else if !sees_everything(&self.viewer) {
                 let mut scoped_viewer = self.viewer.clone();
                 scoped_viewer.tenant_id = Some(self.project_id.to_string());
                 executor =
@@ -758,6 +787,7 @@ impl ObservabilityToolExecutor for ViewerScopedToolExecutor {
                 clickhouse: self.clickhouse.clone(),
                 scopes_reader: self.telemetry_read_scopes.as_deref(),
                 code_commits: self.code_commits.clone(),
+                code_repositories: self.code_repositories.clone(),
             },
             &self.viewer,
             self.project_id,
@@ -776,6 +806,7 @@ struct ViewerRuntime<'a> {
     clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
     scopes_reader: Option<&'a dyn TelemetryReadScopes>,
     code_commits: Option<Arc<crate::code_host_commits::CodeHostCommits>>,
+    code_repositories: CodeRepositoryAllowance,
 }
 
 /// What the tool `tool_name` answers `args` with in `project`, held to what `viewer` may read;
@@ -799,6 +830,7 @@ pub(crate) async fn run_for_viewer(
             clickhouse: state.clickhouse_client.clone(),
             scopes_reader: state.telemetry_read_scopes().map(Arc::as_ref),
             code_commits: state.code_commits.clone(),
+            code_repositories: EVERY_CODE_REPOSITORY,
         },
         viewer,
         project,
@@ -830,7 +862,9 @@ async fn execute_held_for_viewer(
     {
         return read;
     }
-    if let Some(read) = read_code_for_viewer(viewer, project, tool_name, args).await {
+    let repositories = rt.code_repositories;
+    if let Some(read) = read_code_for_viewer(viewer, project, &repositories, tool_name, args).await
+    {
         return read;
     }
 
@@ -844,7 +878,8 @@ async fn execute_held_for_viewer(
             allow_mutations: false,
             shared_report_of: viewer.audience().map(record_named_by),
         },
-    );
+    )
+    .with_code_repositories(repositories);
     if let Some(commits) = rt.code_commits {
         executor = executor.with_code_commits(commits);
     }
@@ -911,12 +946,15 @@ fn record_named_by(audience: &ReadAudience) -> Uuid {
 async fn read_code_for_viewer(
     viewer: &InteractionProps,
     project: Uuid,
+    repositories: &CodeRepositoryAllowance,
     tool_name: &str,
     args: &Map<String, Value>,
 ) -> Option<Result<ToolExecutionOutcome, String>> {
     let mut props = viewer.clone();
     props.tenant_id = Some(project.to_string());
-    crate::code_reads::run(None, project, &props, tool_name, args).await
+    let readers = crate::code_reads::installed_repository_readers()
+        .map(|readers| Arc::new(readers.held_to(repositories.clone())));
+    crate::code_reads::run(readers, project, &props, tool_name, args).await
 }
 
 /// `who_is_told` and `get_setup_health`, read by the incidents domain as the viewer, as Node ran

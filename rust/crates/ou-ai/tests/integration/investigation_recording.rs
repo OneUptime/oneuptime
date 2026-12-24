@@ -444,7 +444,7 @@ async fn pg_investigation_records_when_sampled_and_honors_zero_percent_and_read_
 
     // 2. Sample 100%: completed incident investigation keeps compressed recording with
     //    starting context (embedded base64 omitted), AI context, lane limits, provider/model,
-    //    readForItsReaders: true (project narrows nobody), and both successful and failed tool calls.
+    //    readForItsReaders: true, and both successful and failed tool calls.
     let (_inc1, run1) = seed_incident_run(&pool, project).await?;
     let llm1 = ScriptedLlm::new(
         &pool,
@@ -611,8 +611,8 @@ async fn pg_investigation_records_when_sampled_and_honors_zero_percent_and_read_
     execute_queued_ai_run(&insight_services, Some(insight_run), None, Some(project)).await?;
     assert_eq!(recording_count(&pool, insight_run).await?, 0);
 
-    // 6. Narrowed project (a TeamPermission with scope = 'Owned'): `readForItsReaders` is omitted
-    //    (fail-closed) rather than falsely claiming the run read only for its readers.
+    // 6. A project with a role that reads only what its team owns: the run read for its readers
+    //    there too.
     let team: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Team" (version, "projectId", name, slug)
            VALUES (1, $1, 'Restricted Team', $2) RETURNING "_id""#,
@@ -639,11 +639,6 @@ async fn pg_investigation_records_when_sampled_and_honors_zero_percent_and_read_
     let narrow_rec = get_for_run(&pool, project, run_narrow)
         .await?
         .ok_or("expected narrowed project recording")?;
-    assert_eq!(narrow_rec.inputs.read_for_its_readers, None);
-    let raw_json = serde_json::to_value(&narrow_rec)?;
-    assert!(
-        raw_json.pointer("/inputs/readForItsReaders").is_none(),
-        "readForItsReaders must be omitted when not true: {raw_json}"
-    );
+    assert_eq!(narrow_rec.inputs.read_for_its_readers, Some(true));
     Ok(())
 }

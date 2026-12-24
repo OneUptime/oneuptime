@@ -10,7 +10,7 @@
 //! redacted first; a citation the run never minted is taken off the report.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -27,10 +27,13 @@ use crate::agentic::{
 };
 use crate::ask_ai::page_context::utf16_prefix;
 use crate::ask_ai::tools::all_tools;
+use crate::command_reach::CommandReach;
 use crate::external_mcp::toolkit::McpRunToolkit;
 use crate::governance::{AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_INVESTIGATION_TLDR_FEATURE};
 use crate::investigation_recording::{InvestigationRecorder, RecordedToolOutcome};
-use crate::investigation_report::{derive_citation_target, humanize_tool_name, ReportCitation};
+use crate::investigation_report::{
+    derive_citation_target, humanize_tool_name, is_command_tool, ReportCitation,
+};
 use crate::llm::{
     LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMToolDefinition, LlmError,
     StopReason, THINKING_ROOM_TOKENS,
@@ -38,6 +41,7 @@ use crate::llm::{
 use crate::prompt_text::{field, PromptOmissions, MAX_PROMPT_FIELD_LENGTH};
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::report_text::flatten_summary;
+use crate::run_readers::RunReaders;
 use crate::service::{AiLogRequest, ProjectLlm};
 use crate::tool_frame::{fit_to_frame, frame};
 
@@ -101,49 +105,15 @@ After the last section, close your answer with the Impact section's numbers, for
 
 Keep it tight and skimmable. You are read-only: never claim to have changed anything."#;
 
-/// What is added to the persona when a command can be run on the project's infrastructure
-/// (`ClusterAccessContext.buildPersonaAddendum`, `ResourceAccessContext.buildPersonaAddendum`).
-pub const COMMAND_ACCESS_ADDENDUM: &str = "You can run read-only commands on this project's infrastructure, through the AI agents connected to it. list_command_targets names the Kubernetes clusters and the resources (hosts, container hosts, hypervisors, databases) whose agent is connected. On a cluster, use run_kubectl - get, describe, logs, events, top, rollout status - as an on-call engineer would: look at the pods, events and nodes behind the signal. On any other resource, use run_infrastructure_command. A command that fails or is not answered says so: never report what it would have shown. The commands only read; when the fix is a change, give the exact command in the next steps for the on-call engineer to run.";
-
 /// The read tools an investigation is offered: those that read this project's real records on
 /// this server ([`crate::ask_ai::tools`]), less the one that reads the run itself
-/// (`excludeToolNames`), with the commands when an agent is connected to run them.
-pub fn offered_tools(reads_clickhouse: bool, has_command_targets: bool) -> Vec<String> {
-    let mut tools: Vec<String> = all_tools()
+/// (`excludeToolNames`).
+pub fn offered_tools(reads_clickhouse: bool) -> Vec<String> {
+    all_tools()
         .filter(|tool| reads_clickhouse || !tool.reads_clickhouse)
         .filter(|tool| !tool.reads_ai_runs)
         .map(|tool| tool.name.to_string())
-        .collect();
-    if has_command_targets {
-        tools.extend(COMMAND_TOOLS.iter().map(|name| (*name).to_string()));
-    }
-    tools
-}
-
-/// The tools that run a command on the project's infrastructure, and the one that says where.
-const COMMAND_TOOLS: [&str; 3] = [
-    "list_command_targets",
-    "run_kubectl",
-    "run_infrastructure_command",
-];
-
-/// Whether an AI agent of the project is connected that can run a command.
-pub(crate) async fn has_command_targets(pool: &PgPool, project_id: Uuid) -> bool {
-    sqlx::query_scalar::<_, bool>(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM "KubernetesAiAgent" WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                  AND "connectionStatus" = 'connected')
-            OR EXISTS (
-               SELECT 1 FROM "ResourceAiAgent" WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                  AND "connectionStatus" = 'connected')"#,
-    )
-    .bind(project_id)
-    .fetch_one(pool)
-    .await
-    .unwrap_or_else(|error| {
-        tracing::error!(%project_id, "AI: could not read which infrastructure commands can reach; investigating with OneUptime data only: {error}");
-        false
-    })
+        .collect()
 }
 
 /// The run's activity (`AIRunEvent`), written in order as it happens.
@@ -290,24 +260,36 @@ pub(crate) struct EngineTools {
     /// The run's own tools.
     run_tools: Vec<Arc<dyn RunTool>>,
     citations: Mutex<Vec<ReportCitation>>,
+    /// The commands that did not run, or ended in an error.
+    failed_commands: AtomicU64,
     /// Collects every tool call outcome when this run is sampled for replay (`#14717`).
     recorder: Option<Arc<Mutex<InvestigationRecorder>>>,
 }
 
 impl EngineTools {
+    /// The tools of the run whose activity this is. They read the project for its `readers`: no
+    /// run has tools without them.
     pub(crate) fn new(
         activity: Arc<RunActivity>,
-        inner: Arc<dyn ObservabilityToolExecutor>,
+        readers: &RunReaders,
         mcp: Option<McpRunToolkit>,
     ) -> Self {
         Self {
             activity,
-            inner,
+            inner: readers.tools(),
             mcp,
             run_tools: Vec::new(),
             citations: Mutex::new(Vec::new()),
+            failed_commands: AtomicU64::new(0),
             recorder: None,
         }
+    }
+
+    /// The same, with read-only commands on what `reach` holds, counted as the run's.
+    #[must_use]
+    pub(crate) fn with_commands(mut self, readers: &RunReaders, reach: Arc<CommandReach>) -> Self {
+        self.inner = readers.tools_with_commands(self.activity.run_id, reach);
+        self
     }
 
     /// The same, recording every tool call outcome into `recorder` when `Some`.
@@ -330,6 +312,12 @@ impl EngineTools {
     /// The citations minted so far, in order.
     pub(crate) fn citations(&self) -> Vec<ReportCitation> {
         self.citations.lock().clone()
+    }
+
+    /// Of `tool_call_count` calls, those a report counts: a command that did not run is no query
+    /// of the project's telemetry.
+    pub(crate) fn calls_to_count(&self, tool_call_count: u64) -> u64 {
+        tool_call_count.saturating_sub(self.failed_commands.load(Ordering::Relaxed))
     }
 
     /// The run's own tools as the loop offers them: beside the read tools, each its own.
@@ -380,6 +368,9 @@ impl EngineTools {
                         .unwrap_or_else(|| outcome.text.clone()),
                     Err(error) => error.clone(),
                 };
+                if is_command_tool(tool_name) {
+                    self.failed_commands.fetch_add(1, Ordering::Relaxed);
+                }
                 self.activity
                     .emit(ActivityEvent {
                         event_type: "ToolCallFailed",
@@ -936,7 +927,7 @@ mod tests {
             assert!(INVESTIGATION_PERSONA.contains(section), "{section}");
         }
         // A tool the persona names is one the run is offered.
-        let offered = offered_tools(true, true);
+        let offered = offered_tools(true);
         for tool in [
             "baseline_anomaly",
             "query_traces",
@@ -950,17 +941,21 @@ mod tests {
             assert!(INVESTIGATION_PERSONA.contains(tool), "{tool}");
             assert!(offered.iter().any(|name| name == tool), "{tool}");
         }
-        // Nor is it offered the run it is, or a tool that changes anything.
+        // Nor is it offered the run it is, a tool that changes anything, or a command: which it
+        // may run is for what it is about to say.
         for tool in [
             "get_ai_investigation",
             "start_investigation",
             "call_mcp_tool",
+            "list_command_targets",
+            "run_kubectl",
+            "run_infrastructure_command",
         ] {
             assert!(!offered.iter().any(|name| name == tool), "{tool}");
         }
-        assert!(!offered_tools(false, false)
+        assert!(!offered_tools(false)
             .iter()
-            .any(|name| name == "query_traces" || name == "run_kubectl"));
+            .any(|name| name == "query_traces"));
     }
 }
 
