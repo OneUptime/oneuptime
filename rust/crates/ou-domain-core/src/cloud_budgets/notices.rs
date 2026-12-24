@@ -183,24 +183,8 @@ pub async fn people(
 }
 
 /// `canReadBudgets`: whether a person is a member of the project who may read its cloud
-/// budgets - by the permissions of their teams there, as their sign-in would hold them. A
-/// failure to tell is logged, and the person is not told.
-pub async fn can_read_budgets(pool: &PgPool, project_id: Uuid, user_id: Uuid) -> bool {
-    match read_can_read_budgets(pool, project_id, user_id).await {
-        Ok(can_read) => can_read,
-        Err(err) => {
-            tracing::error!(
-                project_id = %project_id,
-                user_id = %user_id,
-                error = %err,
-                "CloudBudgetNotices: could not tell whether user {user_id} can read cloud budgets in project {project_id}"
-            );
-            false
-        }
-    }
-}
-
-async fn read_can_read_budgets(
+/// budgets - by the permissions of their teams there, as their sign-in would hold them.
+pub async fn can_read_budgets(
     pool: &PgPool,
     project_id: Uuid,
     user_id: Uuid,
@@ -265,15 +249,20 @@ async fn read_can_read_budgets(
     Ok(is_allowed && !is_blocked)
 }
 
-/// `whoCanRead`: of the people, those who may read the budget.
-pub async fn who_can_read(pool: &PgPool, project_id: Uuid, people: &[Uuid]) -> Vec<Uuid> {
+/// `whoCanRead`: of the people, those who may read the budget. Nobody is left out because that
+/// could not be read: the budget is then checked again, and tells them all.
+pub async fn who_can_read(
+    pool: &PgPool,
+    project_id: Uuid,
+    people: &[Uuid],
+) -> Result<Vec<Uuid>, sqlx::Error> {
     let mut readers = Vec::new();
     for person in people {
-        if can_read_budgets(pool, project_id, *person).await {
+        if can_read_budgets(pool, project_id, *person).await? {
             readers.push(*person);
         }
     }
-    readers
+    Ok(readers)
 }
 
 /// A planned notice: the rows of the people still to be told.

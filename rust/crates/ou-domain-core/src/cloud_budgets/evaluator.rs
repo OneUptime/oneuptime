@@ -868,7 +868,7 @@ impl<'a> Evaluator<'a> {
         )
         .await?;
         Ok(People {
-            readers: who_can_read(self.pool(), budget.project_id, &people).await,
+            readers: who_can_read(self.pool(), budget.project_id, &people).await?,
             owner_user_ids,
             owner_team_ids,
         })
