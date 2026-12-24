@@ -362,8 +362,15 @@ async fn spawn_edge_case_http() -> Result<String, crate::test_support::BoxError>
                     "x-odd",
                     HeaderValue::from_bytes(b"caf\xe9").unwrap_or(HeaderValue::from_static("")),
                 );
-                resp.headers_mut()
-                    .insert("x-plain", HeaderValue::from_static("1"));
+                for (name, value) in [
+                    ("x-plain", "1"),
+                    ("x-plain", "2"),
+                    ("server", "first"),
+                    ("server", "second"),
+                ] {
+                    resp.headers_mut()
+                        .append(name, HeaderValue::from_static(value));
+                }
                 resp
             }),
         );
@@ -626,7 +633,7 @@ async fn a_redirect_without_location_is_the_final_response(
 }
 
 #[tokio::test]
-async fn response_headers_that_are_not_visible_ascii_are_left_out(
+async fn every_response_header_is_reported_as_node_reads_it(
 ) -> Result<(), crate::test_support::BoxError> {
     let base = spawn_edge_case_http().await?;
     let res = execute_http_monitor(&api(
@@ -637,11 +644,14 @@ async fn response_headers_that_are_not_visible_ascii_are_left_out(
     ))
     .await;
     assert!(res.is_online);
-    assert_eq!(
-        res.response_headers.get("x-plain").map(String::as_str),
-        Some("1")
-    );
-    assert!(!res.response_headers.contains_key("x-odd"));
+    for (name, value) in [
+        ("x-odd", "caf\u{e9}"),
+        ("x-plain", "1, 2"),
+        ("server", "first"),
+    ] {
+        let header = res.response_headers.get(name).map(String::as_str);
+        assert_eq!(header, Some(value), "{name}");
+    }
     Ok(())
 }
 
