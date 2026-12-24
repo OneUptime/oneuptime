@@ -17,6 +17,7 @@ use crate::components::{
     IntegrationBackend, RecordingIntegrationBackend,
 };
 use crate::principal::RunPrincipal;
+use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 
 /// The name the tests' local servers are reached by.
@@ -65,7 +66,7 @@ pub(crate) struct StepHarness {
     pub(crate) configured_arguments: Option<Map<String, Value>>,
     pub(crate) principal: RunPrincipal,
     pub(crate) models: Arc<InMemoryBaseModelStore>,
-    pub(crate) logs: Vec<String>,
+    pub(crate) logs: StepLog,
 }
 
 impl StepHarness {
@@ -88,7 +89,7 @@ impl StepHarness {
                 ..RunPrincipal::default()
             },
             models: Arc::new(InMemoryBaseModelStore::default()),
-            logs: Vec::new(),
+            logs: StepLog::default(),
         }
     }
 

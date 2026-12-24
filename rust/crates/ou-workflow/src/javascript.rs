@@ -16,6 +16,7 @@ use ou_sandbox::SandboxOptions;
 
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::js;
+use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 
 const NO_TIME_LEFT: &str = "Not enough workflow execution time remains to run the JavaScript step.";
@@ -118,7 +119,7 @@ fn script_args(args: &JsObject) -> Result<JsValue, String> {
 }
 
 /// The error port, the reason logged after "Error running script".
-fn script_failed(error: String, logs: &mut Vec<String>) -> ComponentRunOutcome {
+fn script_failed(error: String, logs: &mut StepLog) -> ComponentRunOutcome {
     logs.push("Error running script".to_string());
     logs.push(error.clone());
     ComponentRunOutcome::ok("error", JsObject::from([("error", error.into())]))
@@ -214,7 +215,7 @@ mod tests {
             outcome.execute_port,
             outcome.return_values.into(),
             outcome.execute_port_reason,
-            harness.logs,
+            harness.logs.to_vec(),
         ))
     }
 

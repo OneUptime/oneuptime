@@ -20,6 +20,7 @@ use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::js;
 use crate::json_tolerant::parse_tolerant_json;
 use crate::principal::RunPrincipal;
+use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 
 mod embedded_files;
@@ -303,7 +304,7 @@ pub async fn run_on_call_page_step(
 fn nobody_paged(
     why: String,
     result: Option<&OnCallPageResult>,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> ComponentRunOutcome {
     logs.push(why.clone());
     let mut returned = result.map(page_record_values).unwrap_or_default();
@@ -631,7 +632,7 @@ pub async fn run_runbook_step(
     backend: Option<&dyn RunbookStartBackend>,
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
-    let fail = |msg: String, exec_id: String, status: String, logs: &mut Vec<String>| {
+    let fail = |msg: String, exec_id: String, status: String, logs: &mut StepLog| {
         logs.push(format!("Failed to start runbook: {msg}"));
         ComponentRunOutcome {
             return_values: json!({

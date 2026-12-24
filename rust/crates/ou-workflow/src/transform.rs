@@ -24,6 +24,7 @@ use crate::components::{
     TRANSFORM_MAX_REGEX_PATTERN_LEN,
 };
 use crate::js;
+use crate::step_log::StepLog;
 
 const MS_PER_DAY: i64 = 86_400_000;
 
@@ -333,11 +334,7 @@ fn pattern_problem(pattern: &str, flags: &str, err: &BuildError) -> String {
 
 /// Compiles a pattern. A pattern that does not compile fails the step as
 /// Node's does when its engine throws: logged, and on the error port.
-fn compile(
-    pattern: &str,
-    flags: &str,
-    logs: &mut Vec<String>,
-) -> Result<Regex, ComponentRunOutcome> {
+fn compile(pattern: &str, flags: &str, logs: &mut StepLog) -> Result<Regex, ComponentRunOutcome> {
     Regex::new(pattern).map_err(|err| {
         let message = pattern_problem(pattern, flags, &err);
         logs.push(format!("Transform Data failed: {message}"));
@@ -376,7 +373,7 @@ fn replace_all(
 fn regex_extract(
     args: &JsObject,
     input: Option<&JsValue>,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> ComponentRunOutcome {
     let pattern = js::truthy_to_string(args.get("pattern"));
     if pattern.is_empty() {
@@ -425,7 +422,7 @@ fn regex_extract(
 fn replace(
     args: &JsObject,
     input: Option<&JsValue>,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
     room: &TextRoom,
 ) -> Result<ComponentRunOutcome, TextTooLong> {
     let search = js::truthy_to_string(args.get("search"));
@@ -491,7 +488,7 @@ fn delimiter(value: Option<&JsValue>, default: &str) -> String {
 }
 
 /// Runs the Transform Data step.
-pub(crate) fn run_transform_data(args: &JsObject, logs: &mut Vec<String>) -> ComponentRunOutcome {
+pub(crate) fn run_transform_data(args: &JsObject, logs: &mut StepLog) -> ComponentRunOutcome {
     transform_data(args, logs, &TextRoom::of_megabytes(MAX_MADE_MB))
         .unwrap_or_else(|too_long| failure("", format!("The result comes to {too_long}.")))
 }
@@ -499,7 +496,7 @@ pub(crate) fn run_transform_data(args: &JsObject, logs: &mut Vec<String>) -> Com
 /// The step, with `room` for the text it makes.
 fn transform_data(
     args: &JsObject,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
     room: &TextRoom,
 ) -> Result<ComponentRunOutcome, TextTooLong> {
     let operation = js::to_string_unless_null(args.get("operation"))
@@ -575,10 +572,14 @@ mod tests {
 
     /// The port, values and log of one run.
     fn transform(args: Value) -> (String, Value, Vec<String>) {
-        let mut logs = Vec::new();
+        let mut logs = StepLog::default();
         let args: Map<String, Value> = args.as_object().cloned().unwrap_or_default();
         let outcome = run_transform_data(&args.into(), &mut logs);
-        (outcome.execute_port, outcome.return_values.into(), logs)
+        (
+            outcome.execute_port,
+            outcome.return_values.into(),
+            logs.to_vec(),
+        )
     }
 
     /// Runs each case and checks the result, `matched` and port it gives.
@@ -644,7 +645,12 @@ mod tests {
         let commas = ",".repeat(50_000);
         let made = |args: Value| {
             let args = args.as_object().cloned().unwrap_or_default();
-            transform_data(&args.into(), &mut Vec::new(), &TextRoom::of_megabytes(1)).is_ok()
+            transform_data(
+                &args.into(),
+                &mut StepLog::default(),
+                &TextRoom::of_megabytes(1),
+            )
+            .is_ok()
         };
         let replace = |input: &str, by_pattern: bool| {
             json!({

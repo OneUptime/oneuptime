@@ -729,7 +729,7 @@ async fn ask(
     harness.remaining_ms = remaining_ms;
     let ran = run_ai_generate_text(&object(args), Some(model), &mut harness.context()).await?;
     let asked = model.asked.lock().pop().map(|(request, _)| request);
-    Ok((ran, asked, harness.logs))
+    Ok((ran, asked, harness.logs.to_vec()))
 }
 
 #[tokio::test]

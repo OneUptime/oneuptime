@@ -123,7 +123,7 @@ fn workflow(id: &str, run_as: WorkflowRunAs, nodes: Vec<WorkflowNode>) -> Workfl
         .windows(2)
         .map(|pair| WorkflowEdge {
             source_node_id: pair[0].id.clone(),
-            source_port_id: "out".to_string(),
+            source_port_id: if pair[0].is_trigger { "success" } else { "out" }.to_string(),
             target_node_id: pair[1].id.clone(),
         })
         .collect();

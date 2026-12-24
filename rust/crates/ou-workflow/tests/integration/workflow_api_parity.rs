@@ -1406,7 +1406,7 @@ fn run_log(
         workflow_id: workflow_id.to_string(),
         workflow_status: ou_workflow::WorkflowStatus::Success,
         logs: String::new(),
-        step_trace: Vec::new(),
+        step_trace: ou_workflow::WorkflowStepTrace::default(),
         trigger_values: trigger_values.into(),
         resume_data: None,
         resume_at: None,
@@ -2842,20 +2842,19 @@ async fn step_samples_name_only_the_steps_asked_for() -> TestResult {
         component_id: "log".to_string(),
         status: "Success".to_string(),
         execute_port: "out".to_string(),
-        arguments: serde_json::json!({}),
-        return_values,
-        warnings: vec![],
-        error_message: None,
-        finished_at: chrono::Utc::now(),
-        stored: None,
+        return_values: return_values.into(),
+        completed_at: chrono::Utc::now(),
+        ..ou_workflow::WorkflowStepTraceEntry::default()
     };
-    log.step_trace = vec![
+    log.step_trace = [
         step(
             "t1",
             serde_json::json!({ "list": [{ "apiToken": "hidden" }, 1] }),
         ),
         step("t2", serde_json::json!({ "x": 1 })),
-    ];
+    ]
+    .into_iter()
+    .collect();
     store.save_log(log).await?;
     let app = build_router(Arc::new(member_state(&store, &queue, &models)));
     let answer = send(

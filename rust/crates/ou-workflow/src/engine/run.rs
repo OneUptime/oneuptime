@@ -1,10 +1,15 @@
-//! Step-by-step DAG execution (`WorkflowEngine::run_request`) and redaction/trace helpers.
+//! One run of a workflow, step by step ([`WorkflowEngine::run_request`], Node's `RunWorkflow`).
+//! What it writes down about itself is in [`record`].
 
+mod record;
+
+use crate::builder::catalog::{self, Component};
 use crate::child_workflow::{assert_run_may_start, EngineChildInvoker};
 use crate::components::{
     ChildWorkflowInvoker, ComponentDescriptor, ComponentRunContext, ComponentRunOutcome,
 };
 use crate::engine::run_job::RunDue;
+use crate::engine::run_log::{test_run_line, RunLog};
 use crate::engine::{
     count_workflow_component, kept_trigger_values, QueuedWorkflowJob, RunJob, WorkflowEngine,
     DRY_RUN_STARTED_LINE, NO_STEPS_TO_RUN_MESSAGE, RESUME_STATE_NOT_FOUND_MESSAGE,
@@ -14,28 +19,34 @@ use crate::engine::{
 };
 use crate::principal::{RunAsKind, RunPrincipal};
 use crate::redaction::{
-    cap_workflow_logs_text, get_secret_values_for_redaction, get_secret_workflow_variable_values,
-    redact_secrets_from_json, redact_secrets_from_string, redact_sensitive_fields, SensitiveValues,
+    get_secret_values_for_redaction, get_secret_workflow_variable_values, redact_sensitive_fields,
+    SensitiveValues,
 };
-use crate::step_trace::{kept_step, redact_stored_step};
+use crate::run_as;
+use crate::step_log::StepLog;
+use crate::step_trace::{
+    kept_values, WorkflowStepTrace, WorkflowStepTraceEntry, WorkflowStepTraceWarning,
+};
 use crate::template::{
     refresh_referenced_oauth_variables, unresolved_references, EmptyValueOptions, StorageMap,
     TemplateEngine, UnreadableJsonArgument, UnusableArgument,
 };
 use crate::types::{
     ExecuteWorkflowRequest, ResumeState, UnhandledStepFailure, WorkflowDefinition, WorkflowError,
-    WorkflowLogRecord, WorkflowNode, WorkflowStatus, WorkflowStepTraceEntry,
-    WorkflowStepTraceWarning, WorkflowVariable,
+    WorkflowLogRecord, WorkflowNode, WorkflowStatus, WorkflowVariable,
 };
 use chrono::{DateTime, Utc};
 use ou_config::js_json::{JsObject, JsValue};
 use ou_config::TextRoom;
 use ou_db_pg::trial_features::{workflow_component_calls_out, TrialHeldBackFeature};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+/// The output of a step that failed.
+const ERROR_PORT: &str = "error";
 
 /// Outcome of the pre-flight gate checks before a workflow run enters `Running`.
 enum PreflightOutcome {
@@ -48,14 +59,38 @@ enum PreflightOutcome {
     },
 }
 
-/// Outcome of resolving a single step's arguments (OAuth refresh + templates).
-struct ResolvedStepArguments {
-    resolved_args: JsObject,
-    empty_opts: EmptyValueOptions,
-    step_warnings: Vec<WorkflowStepTraceWarning>,
+/// A step of a run's graph with what this server knows of its component.
+struct RunStep<'a> {
+    node: WorkflowNode,
+    desc: &'a ComponentDescriptor,
+    component: &'static Component,
 }
 
-/// Mutable state threaded through the steps of a single [`WorkflowEngine::run_request`] call.
+impl RunStep<'_> {
+    /// The settings its component does not have, which the API lets somebody save.
+    fn unknown_settings(&self) -> impl Iterator<Item = &String> {
+        let known = &self.component.arguments;
+        let written = self.node.arguments.keys();
+        written.filter(|id| !known.iter().any(|setting| setting.id == **id))
+    }
+
+    /// The settings the run writes nothing of but their names: the sensitive ones, and those
+    /// nobody can say it of.
+    fn hidden_settings(&self) -> Vec<&str> {
+        let mut hidden = names(&self.desc.sensitive_argument_ids);
+        hidden.extend(self.unknown_settings().map(String::as_str));
+        hidden
+    }
+}
+
+/// What the steps of a run are run with: each other, and in whose name.
+struct RunSteps<'a> {
+    by_id: HashMap<String, RunStep<'a>>,
+    child_invoker: Arc<dyn ChildWorkflowInvoker>,
+    principal: RunPrincipal,
+}
+
+/// What a run knows and has done so far.
 struct WorkflowRunState<'a> {
     engine: &'a WorkflowEngine,
     req: ExecuteWorkflowRequest,
@@ -71,11 +106,14 @@ struct WorkflowRunState<'a> {
     storage: StorageMap,
     secrets: Vec<String>,
     sensitive_values: SensitiveValues,
+    /// What is taken out of all the run writes: its secrets, and what its steps so far returned
+    /// and their components mark sensitive.
+    hidden: Vec<String>,
     pending_stack: VecDeque<String>,
     executed_components: HashSet<String>,
     unhandled_step_failures: Vec<UnhandledStepFailure>,
-    raw_logs: Vec<String>,
-    step_trace: Vec<WorkflowStepTraceEntry>,
+    log: RunLog,
+    trace: WorkflowStepTrace,
     kept: TextRoom,
     log_record: WorkflowLogRecord,
     final_status: WorkflowStatus,
@@ -131,32 +169,13 @@ impl WorkflowEngine {
         )
         .await?;
 
-        // Every step with its component (Node's `makeRunStack`): a step whose
-        // component is unknown stops the run before any step runs or any
-        // principal/side-effect work happens.
-        let mut steps: HashMap<String, (WorkflowNode, &ComponentDescriptor)> =
-            HashMap::with_capacity(state.workflow.graph.nodes.len());
-        for node in &state.workflow.graph.nodes {
-            let Some(desc) = self.registry.get(&node.component_id) else {
-                state
-                    .raw_logs
-                    .push(format!("Metadata not found for {}", node.component_id));
-                state.final_status = WorkflowStatus::Error;
-                return state.finalize_and_save().await;
-            };
-            steps.insert(node.id.clone(), (node.clone(), desc));
-        }
-
-        state.seed_initial_queue(&steps);
-
-        let child_invoker = state.build_child_invoker();
-        let Some(principal) = state.resolve_run_principal().await? else {
-            return Ok(state.log_record);
+        let ran = match state.prepare().await {
+            Ok(run) => state.run_steps(&run).await,
+            Err(err) => Err(err),
         };
-
-        state
-            .run_bfs_loop(&steps, &child_invoker, &principal)
-            .await?;
+        if let Err(err) = ran {
+            state.fail(&err);
+        }
         state.finalize_and_save().await
     }
 
@@ -289,11 +308,10 @@ impl WorkflowEngine {
                     WorkflowError::BadData(message.clone())
                 }
             })?;
-            log.logs = [log.logs.as_str(), message.as_str()]
-                .into_iter()
-                .filter(|text| !text.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n");
+            let mut written = RunLog::going_on(&log.logs, self.config.max_log_chars);
+            written.say(now, &message, &[]);
+            log.logs = written.text(&[]);
+            log.step_trace.run_error_message = Some(message);
             log.workflow_status = WorkflowStatus::Error;
             log.updated_at = now;
             log.completed_at = Some(now);
@@ -318,17 +336,6 @@ struct RunInitParams {
     resume: Option<ResumeState>,
     now: DateTime<Utc>,
     started_instant: Instant,
-}
-
-struct SuspendRunParams<'a> {
-    node: &'a WorkflowNode,
-    execute_port: &'a str,
-    redacted_args: Value,
-    redacted_rv: Value,
-    step_warnings: &'a [WorkflowStepTraceWarning],
-    recorded_empty_paths: &'a [String],
-    all_redaction_texts: &'a [String],
-    suspend_ms: u64,
 }
 
 impl<'a> WorkflowRunState<'a> {
@@ -377,17 +384,12 @@ impl<'a> WorkflowRunState<'a> {
         }
 
         let secrets = get_secret_workflow_variable_values(&variables);
-        let sensitive_values = SensitiveValues::new();
-
-        let mut raw_logs: Vec<String> = waited
-            .filter(|l| !l.logs.is_empty())
-            .map(|l| vec![l.logs.clone()])
-            .unwrap_or_default();
-        if req.is_dry_run && resume.is_none() {
-            raw_logs.push(DRY_RUN_STARTED_LINE.to_string());
-        }
-        let step_trace: Vec<WorkflowStepTraceEntry> =
-            waited.map(|l| l.step_trace.clone()).unwrap_or_default();
+        let hidden = get_secret_values_for_redaction(secrets.iter().map(String::as_str));
+        let log = RunLog::going_on(
+            waited.map_or("", |l| l.logs.as_str()),
+            engine.config.max_log_chars,
+        );
+        let trace = waited.map(|l| l.step_trace.clone()).unwrap_or_default();
 
         let log_record = WorkflowLogRecord {
             id: log_id.clone(),
@@ -400,7 +402,7 @@ impl<'a> WorkflowRunState<'a> {
                 .as_ref()
                 .map(|l| l.logs.clone())
                 .unwrap_or_default(),
-            step_trace: step_trace.clone(),
+            step_trace: trace.clone(),
             trigger_values: existing_log
                 .as_ref()
                 .map_or_else(|| kept_trigger_values(&req), |l| l.trigger_values.clone()),
@@ -448,12 +450,13 @@ impl<'a> WorkflowRunState<'a> {
             variables,
             storage,
             secrets,
-            sensitive_values,
+            sensitive_values: SensitiveValues::new(),
+            hidden,
             pending_stack: VecDeque::new(),
             executed_components: HashSet::new(),
             unhandled_step_failures: Vec::new(),
-            raw_logs,
-            step_trace,
+            log,
+            trace,
             kept: TextRoom::of_megabytes(engine.config.max_values_mb),
             log_record,
             final_status: WorkflowStatus::Success,
@@ -461,62 +464,112 @@ impl<'a> WorkflowRunState<'a> {
         })
     }
 
+    /// Gets the run ready for its first step: as what it acts, what this server knows of its
+    /// steps, and where it starts.
+    async fn prepare(&mut self) -> Result<RunSteps<'a>, WorkflowError> {
+        if !self.is_resume {
+            if self.req.is_dry_run {
+                self.say(DRY_RUN_STARTED_LINE);
+            }
+            let started_by = self.log_record.started_by_user_id.as_deref();
+            let store = self.engine.store.as_ref();
+            if let Some(line) = test_run_line(store, self.req.is_test_run, started_by).await {
+                self.say(&line);
+            }
+        }
+        let principal = self.resolve_run_principal().await?;
+        let by_id = self.known_steps()?;
+        self.seed_initial_queue(&by_id)?;
+        Ok(RunSteps {
+            by_id,
+            child_invoker: self.build_child_invoker(),
+            principal,
+        })
+    }
+
+    /// Every step with its component (`makeRunStack`). One whose component this server does not
+    /// know stops the run before any step of it runs.
+    fn known_steps(&self) -> Result<HashMap<String, RunStep<'a>>, WorkflowError> {
+        let registry = &self.engine.registry;
+        let nodes = self.workflow.graph.nodes.iter();
+        nodes
+            .map(|node| {
+                let component = catalog::component(&node.component_id);
+                let known = registry.get(&node.component_id).zip(component);
+                let (desc, component) = known.ok_or_else(|| {
+                    WorkflowError::BadData(format!("Metadata not found for {}", node.component_id))
+                })?;
+                let step = RunStep {
+                    node: node.clone(),
+                    desc,
+                    component,
+                };
+                Ok((node.id.clone(), step))
+            })
+            .collect()
+    }
+
+    /// Where the run starts, or goes on after its wait.
     fn seed_initial_queue(
         &mut self,
-        steps: &HashMap<String, (WorkflowNode, &ComponentDescriptor)>,
-    ) {
+        steps: &HashMap<String, RunStep<'_>>,
+    ) -> Result<(), WorkflowError> {
         if let Some(resume) = self.resume.take() {
             self.pending_stack = resume.pending_stack;
             self.executed_components = resume.executed_components.into_iter().collect();
-            for (node_id, rv) in resume.component_return_values {
-                // What the steps before the Sleep marked sensitive stays so,
-                // by each step's own component.
-                if let Some((_, desc)) = steps.get(node_id.as_str()) {
-                    let sens_ids: Vec<&str> = desc
-                        .sensitive_return_value_ids
-                        .iter()
-                        .map(String::as_str)
-                        .collect();
-                    self.sensitive_values.carry(&rv, &sens_ids);
-                }
-                self.storage.components.insert(node_id, rv);
-            }
             self.unhandled_step_failures = resume.unhandled_step_failures;
-        } else {
-            if let Some(ref only_node_id) = self.req.run_only_component_id {
-                if steps.contains_key(only_node_id.as_str()) {
-                    self.pending_stack.push_back(only_node_id.clone());
-                } else {
-                    self.raw_logs.push(format!(
-                        "Cannot run step {only_node_id}: there is no step with that id in this workflow."
-                    ));
-                    self.final_status = WorkflowStatus::Error;
-                }
-            } else if let Some(trigger) = self.workflow.graph.trigger_node() {
-                self.pending_stack.push_back(trigger.id.clone());
-            } else {
-                // A run starts at its trigger; without one, nothing runs.
-                self.raw_logs.push(NO_STEPS_TO_RUN_MESSAGE.to_string());
-                self.final_status = WorkflowStatus::Error;
+            for (node_id, returned) in resume.component_return_values {
+                self.take_outputs(node_id, returned, steps);
             }
-            if !self.pending_stack.is_empty() {
-                // Outputs of earlier steps pinned for this run (`pinnedStepOutputs`),
-                // whether it tests one step or all: only objects, as Node takes them.
-                let mut pinned = Vec::new();
-                for (k, v) in &self.req.pinned_step_outputs {
-                    if v.as_object().is_some() {
-                        self.storage.components.insert(k.clone(), v.clone());
-                        pinned.push(k.as_str());
-                    }
-                }
-                if !pinned.is_empty() {
-                    self.raw_logs.push(format!(
-                        "Using pinned upstream outputs for steps: {}.",
-                        pinned.join(", ")
-                    ));
-                }
+            return Ok(());
+        }
+        let first = match &self.req.run_only_component_id {
+            Some(only) if steps.contains_key(only) => {
+                self.trace.single_step_component_id = Some(only.clone());
+                only
+            }
+            Some(only) => {
+                return Err(WorkflowError::BadData(format!(
+                    "Cannot run step {only}: there is no step with that id in this workflow."
+                )))
+            }
+            None => match self.workflow.graph.trigger_node() {
+                Some(trigger) => &trigger.id,
+                // A run starts at its trigger; without one, nothing runs.
+                None => return Err(WorkflowError::BadData(NO_STEPS_TO_RUN_MESSAGE.to_string())),
+            },
+        };
+        self.pending_stack.push_back(first.clone());
+        // Outputs of earlier steps pinned for this run (`pinnedStepOutputs`), whether it tests
+        // one step or all: only objects, as Node takes them.
+        let mut pinned = Vec::new();
+        for (node_id, returned) in std::mem::take(&mut self.req.pinned_step_outputs) {
+            if returned.as_object().is_some() {
+                pinned.push(node_id.clone());
+                self.take_outputs(node_id, returned, steps);
             }
         }
+        if !pinned.is_empty() {
+            let pinned = pinned.join(", ");
+            self.say(&format!(
+                "Using pinned upstream outputs for steps: {pinned}."
+            ));
+        }
+        Ok(())
+    }
+
+    /// Takes what a step returned before this run, or before it waited, for the steps to come.
+    /// What its component marks sensitive stays so.
+    fn take_outputs(
+        &mut self,
+        node_id: String,
+        returned: JsValue,
+        steps: &HashMap<String, RunStep<'_>>,
+    ) {
+        if let Some(step) = steps.get(&node_id) {
+            self.carry_sensitive(step.desc, &returned);
+        }
+        self.storage.components.insert(node_id, returned);
     }
 
     fn build_child_invoker(&self) -> Arc<dyn ChildWorkflowInvoker> {
@@ -531,57 +584,12 @@ impl<'a> WorkflowRunState<'a> {
         })
     }
 
-    /// Persists an error log when resolving the run's authority or billing plan fails.
-    async fn persist_principal_resolution_error(
-        &mut self,
-        err: &WorkflowError,
-    ) -> Result<(), WorkflowError> {
-        self.raw_logs.push(err.to_string());
-        let all_redaction_texts = combine_redaction_texts(&self.secrets, &self.sensitive_values);
-        let joined_logs = self.raw_logs.join("\n");
-        let redacted_logs = redact_secrets_from_string(&joined_logs, &all_redaction_texts);
-        let capped_logs = cap_workflow_logs_text(&redacted_logs, self.engine.config.max_log_chars);
-        let finished_now = Utc::now();
-        self.log_record.workflow_status = WorkflowStatus::Error;
-        self.log_record.logs = capped_logs;
-        self.log_record.step_trace = redact_step_trace(
-            &self.step_trace,
-            &self.sensitive_values,
-            &all_redaction_texts,
-        );
-        self.log_record.updated_at = finished_now;
-        self.log_record.resume_data = None;
-        self.log_record.resume_at = None;
-        self.log_record.completed_at = Some(finished_now);
-        self.engine.store.save_log(self.log_record.clone()).await
-    }
-
     /// Resolves Run-As authority grant (`WorkflowRunAsAuthority.resolveForRun`), run-as audit
     /// metadata (`WorkflowPrincipal.getRunAsAudit`), and the project's billing plan + unpaid
     /// subscription standing (`CallerPlan.withPlan`).
-    /// On failure, persists the error log and returns `Ok(None)`.
-    async fn resolve_run_principal(&mut self) -> Result<Option<RunPrincipal>, WorkflowError> {
-        let resolved_grant = match self.engine.store.resolve_run_as_grant(&self.workflow).await {
-            Ok(grant) => grant,
-            Err(err) => {
-                self.persist_principal_resolution_error(&err).await?;
-                return Ok(None);
-            }
-        };
-
-        let resolved_plan = match self
-            .engine
-            .store
-            .resolve_project_plan(&self.workflow.project_id)
-            .await
-        {
-            Ok(plan) => plan,
-            Err(err) => {
-                self.persist_principal_resolution_error(&err).await?;
-                return Ok(None);
-            }
-        };
-
+    async fn resolve_run_principal(&mut self) -> Result<RunPrincipal, WorkflowError> {
+        let store = &self.engine.store;
+        let resolved_grant = store.resolve_run_as_grant(&self.workflow).await?;
         let run_as_audit = resolved_grant.audit();
         // Record resolved Run-As & giver audit columns on the run's WorkflowLog
         // (`RunWorkflow.recordStartupAndRunAs`, #9695 / #9765).
@@ -615,15 +623,19 @@ impl<'a> WorkflowRunState<'a> {
             None
         };
         if resolved_grant.is_raised() {
-            self.engine.store.save_log(self.log_record.clone()).await?;
+            self.say(&run_as::run_line(resolved_grant.run_as, &run_as_audit));
+            store.save_log(self.log_record.clone()).await?;
         }
 
+        let resolved_plan = store
+            .resolve_project_plan(&self.workflow.project_id)
+            .await?;
         let (plan, is_subscription_unpaid) = match resolved_plan {
             Some(project_plan) => (Some(project_plan.plan), project_plan.is_subscription_unpaid),
             None => (None, false),
         };
 
-        Ok(Some(RunPrincipal {
+        Ok(RunPrincipal {
             project_id: self.workflow.project_id.clone(),
             workflow_id: self.workflow.id.clone(),
             workflow_name: Some(self.workflow.name.clone()),
@@ -632,89 +644,113 @@ impl<'a> WorkflowRunState<'a> {
             run_as_audit: Some(run_as_audit),
             plan,
             is_subscription_unpaid,
-        }))
+        })
     }
 
-    /// Main FIFO BFS DAG loop.
-    async fn run_bfs_loop(
-        &mut self,
-        steps: &HashMap<String, (WorkflowNode, &ComponentDescriptor)>,
-        child_invoker: &Arc<dyn ChildWorkflowInvoker>,
-        principal: &RunPrincipal,
-    ) -> Result<(), WorkflowError> {
+    /// Runs the steps, each after those that lead to it, until none is left or the run waits. An
+    /// error is why it stopped before.
+    async fn run_steps(&mut self, run: &RunSteps<'_>) -> Result<(), WorkflowError> {
         while let Some(node_id) = self.pending_stack.pop_front() {
-            // Global deadline check BEFORE every step.
-            if Instant::now() >= self.deadline {
-                self.raw_logs.extend(timed_out_lines(self.timeout_ms));
-                self.final_status = WorkflowStatus::Timeout;
+            self.run_next(&node_id, run).await?;
+            if self.suspended {
                 break;
-            }
-
-            // Strict cycle detection. A step that waited to run again (`RequestApproval`) is not
-            // among the executed.
-            if self.executed_components.contains(&node_id) {
-                self.raw_logs.push(format!(
-                    "Cyclic Workflow Detected. Cannot execute {node_id} when it has already been executed."
-                ));
-                self.final_status = WorkflowStatus::Error;
-                break;
-            }
-
-            let Some((node, desc)) = steps.get(node_id.as_str()) else {
-                self.raw_logs
-                    .push(format!("Component with ID {node_id} not found."));
-                self.final_status = WorkflowStatus::Error;
-                break;
-            };
-
-            let Some(resolved) = self.resolve_step_arguments(node, desc).await else {
-                break;
-            };
-
-            let mut step_logs = Vec::new();
-            let outcome_res = self
-                .execute_or_simulate_step(
-                    node,
-                    desc,
-                    &resolved.resolved_args,
-                    child_invoker,
-                    principal,
-                    &mut step_logs,
-                )
-                .await;
-
-            // Global deadline check AFTER every step.
-            if Instant::now() >= self.deadline {
-                self.raw_logs.extend(step_logs);
-                self.raw_logs.extend(timed_out_lines(self.timeout_ms));
-                self.final_status = WorkflowStatus::Timeout;
-                break;
-            }
-
-            match outcome_res.and_then(|outcome| self.kept_outcome(outcome, &step_logs)) {
-                Ok(outcome) => {
-                    let should_stop = self
-                        .handle_step_outcome(node, desc, resolved, step_logs, outcome)
-                        .await?;
-                    if should_stop {
-                        break;
-                    }
-                }
-                Err(err) => {
-                    self.record_step_error(
-                        node,
-                        desc,
-                        resolved.resolved_args,
-                        &resolved.step_warnings,
-                        &resolved.empty_opts.recorded_empty_paths,
-                        step_logs,
-                        err,
-                    );
-                    break;
-                }
             }
         }
         Ok(())
+    }
+
+    /// Runs the step `node_id`, writes down what it did, and queues what comes after it.
+    async fn run_next(&mut self, node_id: &str, run: &RunSteps<'_>) -> Result<(), WorkflowError> {
+        self.assert_time_is_left()?;
+        // A step that waited to run again (`RequestApproval`) is not among the executed.
+        if self.executed_components.contains(node_id) {
+            return Err(WorkflowError::CyclicWorkflow(format!(
+                "Cyclic Workflow Detected. Cannot execute {node_id} when it has already been executed."
+            )));
+        }
+        self.say(&format!("Executing Component: {node_id}"));
+        let step = run.by_id.get(node_id).ok_or_else(|| {
+            WorkflowError::BadData(format!("Component with ID {node_id} not found."))
+        })?;
+
+        let mut entry = self.entry_of(step);
+        let ran = self.run_step(step, run, &mut entry).await;
+        let left_by = entry.executed_port_title.clone();
+        self.record(entry, ran.as_ref().err());
+        let (outcome, returned) = ran?;
+        self.assert_time_is_left()?;
+        self.say(&format!("Completed Execution Component: {node_id}"));
+        self.say("Data Returned");
+        self.say_values(&returned);
+        let left_by = left_by.as_deref().unwrap_or("<None>");
+        self.say(&format!("Executing Port: {left_by}"));
+
+        // RequestApproval waits to run this step again; any other step is done, and the run goes
+        // on along its port.
+        if outcome.reenter_current_component_on_resume && outcome.suspend_for_ms.is_some() {
+            self.pending_stack.push_front(node_id.to_string());
+        } else {
+            self.executed_components.insert(node_id.to_string());
+            let returned = outcome.return_values;
+            self.storage
+                .components
+                .insert(node_id.to_string(), returned);
+            self.queue_steps_after(step, &outcome.execute_port);
+        }
+        // A step that sleeps suspends the run only when something is left to run after it.
+        match outcome.suspend_for_ms {
+            Some(ms) if !self.pending_stack.is_empty() => self.suspend_run(ms).await,
+            _ => Ok(()),
+        }
+    }
+
+    /// Runs `step` with its settings filled in. `entry` is told what it was given and by which
+    /// output it left. Answers what it came to, and what it returned as the run may write it.
+    async fn run_step(
+        &mut self,
+        step: &RunStep<'_>,
+        run: &RunSteps<'_>,
+        entry: &mut WorkflowStepTraceEntry,
+    ) -> Result<(ComponentRunOutcome, JsValue), WorkflowError> {
+        self.refresh_tokens(step, entry).await?;
+        let settings = JsValue::from(self.settings_of(step, entry)?);
+        let shown = self.shown(&settings, &step.hidden_settings());
+        self.say("Component Args:");
+        self.say_values(&shown);
+        self.say(&format!("Component Logs: {}", step.node.id));
+        entry.arguments = kept_values(&shown).0;
+        drop(shown);
+
+        let none = JsObject::new();
+        let settings = settings.as_object().unwrap_or(&none);
+        let mut step_log = StepLog::default();
+        entry.started_at = Utc::now();
+        let ran = self
+            .execute_or_simulate_step(step, run, settings, &mut step_log)
+            .await;
+        for (at, line) in step_log.timed() {
+            self.log.say(at, line, &self.hidden);
+        }
+        let outcome = ran.and_then(|outcome| self.kept_outcome(outcome, &step_log))?;
+
+        self.carry_sensitive(step.desc, &outcome.return_values);
+        let returned = self.shown(
+            &outcome.return_values,
+            &names(&step.desc.sensitive_return_value_ids),
+        );
+        (entry.return_values, entry.return_value_samples) = kept_values(&returned);
+        self.record_port(step, run, entry, &outcome, settings);
+        Ok((outcome, returned))
+    }
+
+    fn assert_time_is_left(&self) -> Result<(), WorkflowError> {
+        if Instant::now() < self.deadline {
+            return Ok(());
+        }
+        let timeout_ms = self.timeout_ms;
+        Err(WorkflowError::Timeout(format!(
+            "Workflow execution time was more than {timeout_ms}ms and workflow timed-out."
+        )))
     }
 
     /// What a step came to, once there is room for what it returned and logged.
@@ -736,20 +772,16 @@ impl<'a> WorkflowRunState<'a> {
             })
     }
 
-    /// Adds a step to the run's trace.
-    fn trace(&mut self, entry: WorkflowStepTraceEntry) {
-        self.step_trace.push(kept_step(entry));
-    }
-
-    async fn resolve_step_arguments(
+    /// Gets an OAuth 2.0 access token for each variable the step's settings name whose own will not
+    /// do any more (`refreshOAuthVariablesUsedByComponent`). A trigger's payload is not read for
+    /// them.
+    async fn refresh_tokens(
         &mut self,
-        node: &WorkflowNode,
-        desc: &ComponentDescriptor,
-    ) -> Option<ResolvedStepArguments> {
-        // JIT OAuth 2.0 variable refresh before step interpolation: the
-        // variables the step's own arguments name, not a trigger's payload.
-        let refreshed = match refresh_referenced_oauth_variables(
-            &node.arguments,
+        step: &RunStep<'_>,
+        entry: &mut WorkflowStepTraceEntry,
+    ) -> Result<(), WorkflowError> {
+        let refreshed = refresh_referenced_oauth_variables(
+            &step.node.arguments,
             &mut self.variables,
             &mut self.storage,
             self.withhold_global,
@@ -757,146 +789,119 @@ impl<'a> WorkflowRunState<'a> {
             self.now,
             self.deadline,
         )
-        .await
-        {
-            Ok(refreshed) => refreshed,
-            Err(err) => {
-                self.raw_logs.push(err.to_string());
-                self.final_status = WorkflowStatus::Error;
-                return None;
-            }
-        };
-        self.raw_logs.extend(refreshed.logs);
+        .await?;
         if !refreshed.new_secrets.is_empty() {
-            let mut combined = std::mem::take(&mut self.secrets);
-            combined.extend(refreshed.new_secrets);
-            self.secrets = get_secret_values_for_redaction(combined.iter().map(String::as_str));
+            self.secrets.extend(refreshed.new_secrets);
+            self.hide_all_known();
         }
+        for line in &refreshed.logs {
+            self.say(line);
+        }
+        let warnings = refreshed.warnings.into_iter();
+        entry
+            .warnings
+            .extend(warnings.map(WorkflowStepTraceWarning::saying));
+        Ok(())
+    }
 
-        // Single-pass template interpolation (with JSONValueSlots for JSON/Query/Select args).
-        let storage_obj = self.storage.to_json_object();
-        let mut resolved_args = JsObject::new();
-        let mut empty_opts = EmptyValueOptions::default();
-        let mut unreadable_argument = None;
+    /// What a step runs with (`getComponentArguments`): each of its component's settings that has
+    /// a value, with its references filled in. What is noticed on the way goes on `entry`.
+    fn settings_of(
+        &mut self,
+        step: &RunStep<'_>,
+        entry: &mut WorkflowStepTraceEntry,
+    ) -> Result<JsObject, WorkflowError> {
+        let RunStep {
+            node,
+            desc,
+            component,
+        } = step;
+        let storage = self.storage.to_json_object();
         let room = TextRoom::of_megabytes(self.engine.config.max_settings_mb);
-        // What is noticed about the step as its settings are filled in, kept for its
-        // trace entry (`currentStepWarnings`).
-        let mut step_warnings: Vec<WorkflowStepTraceWarning> = Vec::new();
-        for (arg_id, raw_val) in &node.arguments {
-            let is_json_arg = desc.json_argument_ids.iter().any(|id| id == arg_id);
-            let takes_empty = desc.takes_empty_values(arg_id);
-            let rendered = TemplateEngine::render_value(
-                &storage_obj,
-                raw_val,
-                is_json_arg,
-                if takes_empty {
-                    Some(&mut empty_opts)
-                } else {
-                    None
-                },
-                &room,
-            );
-            // `logUnresolvedReferences`: a reference that went in and came out unchanged
-            // was left as literal text, which the run says out loud - in its log and on
-            // the step - and which fails the step when the run asked for that.
-            let unresolved = match &rendered {
-                Ok(value) => unresolved_references(raw_val, value),
+        let mut settings = JsObject::new();
+        let known = component.arguments.iter().map(|of| (&of.id, &of.name));
+        let others = step.unknown_settings().map(|id| (id, id));
+        for (id, name) in known.chain(others) {
+            let written = node.arguments.get(id);
+            let Some(written) = written.filter(|value| !value.is_null() && *value != "") else {
+                continue;
+            };
+            let is_json = desc.json_argument_ids.contains(id);
+            let mut empty = desc.takes_empty_values(id).then(EmptyValueOptions::default);
+            let filled =
+                TemplateEngine::render_value(&storage, written, is_json, empty.as_mut(), &room);
+
+            // `logUnresolvedReferences`: a reference that came out as it went in was left as
+            // literal text, which the run says out loud, and which fails the step when the run
+            // asked for that.
+            let unresolved = match &filled {
+                Ok(value) => unresolved_references(written, value),
                 Err(UnusableArgument::Unreadable(unreadable)) => {
-                    unresolved_references(raw_val, &unreadable.text.as_str().into())
+                    unresolved_references(written, &JsValue::from(unreadable.text.as_str()))
                 }
                 Err(UnusableArgument::TooLong(_)) => Vec::new(),
             };
             if !unresolved.is_empty() {
-                let message = unresolved_references_message(&unresolved, arg_id);
-                self.raw_logs.push(format!("Warning: {message}"));
-                step_warnings.push(WorkflowStepTraceWarning {
+                let message = format!(
+                    "{} in \"{name}\" did not resolve to anything and was left as literal text. Check the step id and the return value name.",
+                    unresolved.join(", ")
+                );
+                self.say(&format!("Warning: {message}"));
+                entry.warnings.push(WorkflowStepTraceWarning {
                     message: message.clone(),
-                    argument_id: Some(arg_id.clone()),
+                    argument_id: Some(id.clone()),
                     unresolved_references: unresolved,
                 });
                 if self.req.fail_on_unresolved_references {
-                    unreadable_argument = Some(message);
-                    break;
+                    return Err(WorkflowError::BadData(message));
                 }
             }
-            match rendered {
-                Ok(interpolated) => {
-                    resolved_args.insert(arg_id.clone(), interpolated);
-                }
-                Err(UnusableArgument::Unreadable(unreadable)) => {
-                    let is_sensitive = desc.sensitive_argument_ids.iter().any(|id| id == arg_id);
-                    unreadable_argument = Some(unreadable_argument_message(
-                        arg_id,
-                        is_sensitive,
-                        &unreadable,
-                    ));
-                    break;
-                }
-                Err(UnusableArgument::TooLong(too_long)) => {
-                    unreadable_argument = Some(format!(
-                        "Setting {arg_id} cannot be filled in: with the values they name, the settings of this step come to {too_long}. Name less in them, such as one field in place of a whole record."
-                    ));
-                    break;
-                }
+            // `logEmptyReferences`.
+            let empty = empty.map(|empty| empty.recorded_empty_paths);
+            let mut said = HashSet::new();
+            for path in empty.iter().flatten().filter(|path| said.insert(*path)) {
+                self.say(&format!(
+                    "{{{{{path}}}}} in \"{name}\" has no value in this run, so it came through empty."
+                ));
             }
+
+            let value = filled.map_err(|unusable| {
+                WorkflowError::BadData(match unusable {
+                    UnusableArgument::Unreadable(unreadable) => {
+                        let is_sensitive = desc.sensitive_argument_ids.contains(id);
+                        unreadable_argument_message(id, is_sensitive, &unreadable)
+                    }
+                    UnusableArgument::TooLong(too_long) => format!(
+                        "Setting \"{name}\" cannot be filled in: with the values they name, the settings of this step come to {too_long}. Name less in them, such as one field in place of a whole record."
+                    ),
+                })
+            })?;
+            settings.insert(id.clone(), value);
         }
-        // An argument that cannot be read stops the run before its step
-        // starts; the trace ends on that step, which failed (Node's
-        // getComponentArguments and the recordStep before its rethrow).
-        if let Some(message) = unreadable_argument {
-            let all_redaction_texts =
-                combine_redaction_texts(&self.secrets, &self.sensitive_values);
-            self.trace(WorkflowStepTraceEntry {
-                node_id: node.id.clone(),
-                component_id: node.component_id.clone(),
-                status: "Error".to_string(),
-                execute_port: String::new(),
-                arguments: json!({}),
-                return_values: json!({}),
-                warnings: redact_warnings(&step_warnings, &all_redaction_texts),
-                error_message: Some(redact_secrets_from_string(&message, &all_redaction_texts)),
-                finished_at: Utc::now(),
-                stored: None,
-            });
-            self.raw_logs.push(message);
-            self.final_status = WorkflowStatus::Error;
-            return None;
-        }
-        // A trigger's values are handed to it as they came, over its own
-        // arguments: they are never read as templates (as in Node).
+        // A trigger's values are handed to it as they came, over its own settings: they are never
+        // read as templates.
         if node.is_trigger {
             if let JsValue::Object(values) = std::mem::take(&mut self.req.data) {
-                for (key, value) in values {
-                    resolved_args.insert(key, value);
+                for (id, value) in values {
+                    settings.insert(id, value);
                 }
             }
         }
-
-        Some(ResolvedStepArguments {
-            resolved_args,
-            empty_opts,
-            step_warnings,
-        })
+        Ok(settings)
     }
 
     async fn execute_or_simulate_step(
         &self,
-        node: &WorkflowNode,
-        desc: &ComponentDescriptor,
+        step: &RunStep<'_>,
+        run: &RunSteps<'_>,
         resolved_args: &JsObject,
-        child_invoker: &Arc<dyn ChildWorkflowInvoker>,
-        principal: &RunPrincipal,
-        step_logs: &mut Vec<String>,
+        step_logs: &mut StepLog,
     ) -> Result<ComponentRunOutcome, WorkflowError> {
+        let RunStep { node, desc, .. } = step;
         let remaining_ms = self
             .deadline
             .saturating_duration_since(Instant::now())
             .as_millis() as u64;
-        let sens_arg_ids: Vec<&str> = desc
-            .sensitive_argument_ids
-            .iter()
-            .map(String::as_str)
-            .collect();
 
         // A dry run runs the steps without side effects; any other step is
         // not run, and the run says what it would have done and goes on
@@ -906,7 +911,8 @@ impl<'a> WorkflowRunState<'a> {
             step_logs.push(format!(
                 "{summary} — skipped external side effect in dry-run mode."
             ));
-            let shown = redact_sensitive_fields(&resolved_args.clone().into(), &sens_arg_ids);
+            let shown =
+                redact_sensitive_fields(&resolved_args.clone().into(), &step.hidden_settings());
             return Ok(ComponentRunOutcome::ok(
                 dry_run_port(desc),
                 JsObject::from([
@@ -933,11 +939,11 @@ impl<'a> WorkflowRunState<'a> {
             dns_lookup: Arc::clone(&self.engine.dns_lookup),
             sandbox_http_bridge: self.engine.sandbox_http_bridge.clone(),
             sandbox_runner: &self.engine.sandbox_runner,
-            principal,
+            principal: &run.principal,
             model_store: Arc::clone(&self.engine.model_store),
             approval_store: Arc::clone(&self.engine.approval_store),
             integration_backend: Arc::clone(&self.engine.integration_backend),
-            child_invoker: Arc::clone(child_invoker),
+            child_invoker: Arc::clone(&run.child_invoker),
             logs: step_logs,
         };
         let component_started = Instant::now();
@@ -950,164 +956,31 @@ impl<'a> WorkflowRunState<'a> {
         ran
     }
 
-    /// Processes a successful component outcome, routing outgoing edges or suspending the run.
-    /// Returns `Ok(true)` if the BFS loop should terminate (suspended or resume serialization failed).
-    async fn handle_step_outcome(
-        &mut self,
-        node: &WorkflowNode,
-        desc: &ComponentDescriptor,
-        resolved: ResolvedStepArguments,
-        step_logs: Vec<String>,
-        outcome: ComponentRunOutcome,
-    ) -> Result<bool, WorkflowError> {
-        self.raw_logs.extend(step_logs);
-
-        let sens_arg_ids: Vec<&str> = desc
-            .sensitive_argument_ids
-            .iter()
-            .map(String::as_str)
-            .collect();
-        // Carry any sensitive outputs produced by this step for downstream redaction!
-        let sens_ret_ids: Vec<&str> = desc
-            .sensitive_return_value_ids
-            .iter()
-            .map(String::as_str)
-            .collect();
-        self.sensitive_values
-            .carry(&outcome.return_values, &sens_ret_ids);
-
-        let all_redaction_texts = combine_redaction_texts(&self.secrets, &self.sensitive_values);
-        let args = resolved.resolved_args.into();
-        let redacted_args = self.redacted(&args, &sens_arg_ids, &all_redaction_texts);
-        drop(args);
-        let redacted_rv =
-            self.redacted(&outcome.return_values, &sens_ret_ids, &all_redaction_texts);
-        let error_msg = outcome
-            .return_values
-            .get("error")
-            .and_then(JsValue::as_str)
-            .map(|m| redact_secrets_from_string(m, &all_redaction_texts));
-
-        // RequestApproval waits to run this step again; any other
-        // step is done, and the run goes on along its port.
-        if outcome.reenter_current_component_on_resume && outcome.suspend_for_ms.is_some() {
-            self.pending_stack.push_front(node.id.clone());
-        } else {
-            self.executed_components.insert(node.id.clone());
-            self.storage
-                .components
-                .insert(node.id.clone(), outcome.return_values);
-            // A test of one step runs nothing after it (Node takes its
-            // ports away), so a failure there is not handled.
-            let effective_port = self.effective_outgoing_port(node, &outcome.execute_port);
-            let targets = if self.req.run_only_component_id.is_some() {
-                Vec::new()
-            } else {
-                self.workflow
-                    .graph
-                    .outgoing_targets(&node.id, &effective_port)
-            };
-            if effective_port == "error" && targets.is_empty() {
-                // Unhandled error port: record failure, continue draining unrelated pending branches!
-                self.unhandled_step_failures.push(UnhandledStepFailure {
-                    node_id: node.id.clone(),
-                    title: desc.title.clone(),
-                });
-            } else {
-                queue_steps(&mut self.pending_stack, targets);
-            }
-        }
-
-        // A step that sleeps suspends the run only when something is
-        // left to run after it, as in Node.
-        if let Some(suspend_ms) = outcome
-            .suspend_for_ms
-            .filter(|_| !self.pending_stack.is_empty())
-        {
-            self.suspend_run(SuspendRunParams {
-                node,
-                execute_port: &outcome.execute_port,
-                redacted_args,
-                redacted_rv,
-                step_warnings: &resolved.step_warnings,
-                recorded_empty_paths: &resolved.empty_opts.recorded_empty_paths,
-                all_redaction_texts: &all_redaction_texts,
-                suspend_ms,
-            })
-            .await?;
-            return Ok(true);
-        }
-
-        let step_status = if self.req.is_dry_run && !desc.is_dry_run_executable {
-            "DryRunSimulated"
-        } else if outcome.execute_port == "error" {
-            "Error"
-        } else {
-            "Success"
+    /// Queues the steps that output `port` leads to, each once. A step that failed with nothing
+    /// connected to its Error output fails the run in the end; what else is queued still runs.
+    fn queue_steps_after(&mut self, step: &RunStep<'_>, port: &str) {
+        // A test of one step runs nothing after it (Node takes its ports away), so a failure there
+        // is not handled.
+        let next = match self.req.run_only_component_id {
+            Some(_) => Vec::new(),
+            None => self.workflow.graph.outgoing_targets(&step.node.id, port),
         };
-
-        self.trace(WorkflowStepTraceEntry {
-            node_id: node.id.clone(),
-            component_id: node.component_id.clone(),
-            status: step_status.to_string(),
-            execute_port: outcome.execute_port,
-            arguments: redacted_args,
-            return_values: redacted_rv,
-            warnings: step_warnings_with_empty_values(
-                &resolved.step_warnings,
-                &resolved.empty_opts.recorded_empty_paths,
-                &all_redaction_texts,
-            ),
-            error_message: error_msg,
-            finished_at: Utc::now(),
-            stored: None,
-        });
-        Ok(false)
-    }
-
-    /// A step's arguments, or what it returned, as the run writes them down.
-    fn redacted(&self, values: &JsValue, sensitive_ids: &[&str], texts: &[String]) -> Value {
-        let without_fields = redact_sensitive_fields(values, sensitive_ids);
-        let without_carried = self.sensitive_values.redact_carried_values(&without_fields);
-        drop(without_fields);
-        redact_secrets_from_json(&without_carried, texts).into()
-    }
-
-    fn effective_outgoing_port(&self, node: &WorkflowNode, execute_port: &str) -> String {
-        if node.is_trigger && node.component_id == "manual" {
-            if !self
-                .workflow
-                .graph
-                .outgoing_targets(&node.id, "success")
-                .is_empty()
-            {
-                return "success".to_string();
-            }
-        } else if node.is_trigger
-            && node.component_id == "schedule"
-            && !self
-                .workflow
-                .graph
-                .outgoing_targets(&node.id, "execute")
-                .is_empty()
-        {
-            return "execute".to_string();
+        if port == ERROR_PORT && next.is_empty() {
+            self.unhandled_step_failures.push(UnhandledStepFailure {
+                node_id: step.node.id.clone(),
+                title: step.component.title.clone(),
+            });
         }
-        execute_port.to_string()
+        for node_id in next {
+            if !self.pending_stack.contains(&node_id) {
+                self.pending_stack.push_back(node_id);
+            }
+        }
     }
 
-    async fn suspend_run(&mut self, params: SuspendRunParams<'_>) -> Result<(), WorkflowError> {
-        let SuspendRunParams {
-            node,
-            execute_port,
-            redacted_args,
-            redacted_rv,
-            step_warnings,
-            recorded_empty_paths,
-            all_redaction_texts,
-            suspend_ms,
-        } = params;
-        self.raw_logs.push(format!(
+    /// Puts the run away until `suspend_ms` are over, and queues the job that goes on with it.
+    async fn suspend_run(&mut self, suspend_ms: u64) -> Result<(), WorkflowError> {
+        self.say(&format!(
             "Workflow suspended for {suspend_ms}ms. It will resume automatically."
         ));
         // Build durable ResumeState — NEVER contains variables, secrets, or OAuth tokens!
@@ -1117,50 +990,14 @@ impl<'a> WorkflowRunState<'a> {
             component_return_values: self.storage.components.clone(),
             unhandled_step_failures: self.unhandled_step_failures.clone(),
         };
-        let resume_json =
-            match resume_state.to_bounded_json(self.engine.config.max_resume_data_bytes) {
-                Ok(j) => j,
-                Err(err) => {
-                    self.raw_logs.push(err.to_string());
-                    self.final_status = WorkflowStatus::Error;
-                    return Ok(());
-                }
-            };
+        let resume_data = resume_state.to_bounded_json(self.engine.config.max_resume_data_bytes)?;
 
-        self.trace(WorkflowStepTraceEntry {
-            node_id: node.id.clone(),
-            component_id: node.component_id.clone(),
-            status: "Waiting".to_string(),
-            execute_port: execute_port.to_string(),
-            arguments: redacted_args,
-            return_values: redacted_rv,
-            warnings: step_warnings_with_empty_values(
-                step_warnings,
-                recorded_empty_paths,
-                all_redaction_texts,
-            ),
-            error_message: None,
-            finished_at: Utc::now(),
-            stored: None,
-        });
-
-        let resume_at = Utc::now() + chrono::Duration::milliseconds(suspend_ms as i64);
-        let joined_logs = self.raw_logs.join("\n");
-        let redacted_logs = redact_secrets_from_string(&joined_logs, all_redaction_texts);
-        let capped_logs = cap_workflow_logs_text(&redacted_logs, self.engine.config.max_log_chars);
-        let suspended_now = Utc::now();
+        self.write_down();
+        let now = Utc::now();
         self.log_record.workflow_status = WorkflowStatus::Waiting;
-        self.log_record.logs = capped_logs;
-        self.log_record.step_trace = redact_step_trace(
-            &self.step_trace,
-            &self.sensitive_values,
-            all_redaction_texts,
-        );
-        self.log_record.resume_data = Some(resume_json);
-        self.log_record.resume_at = Some(resume_at);
-        self.log_record.updated_at = suspended_now;
-        self.final_status = WorkflowStatus::Waiting;
-        self.suspended = true;
+        self.log_record.resume_data = Some(resume_data);
+        self.log_record.resume_at = Some(now + chrono::Duration::milliseconds(suspend_ms as i64));
+        self.log_record.updated_at = now;
 
         // Persist `Waiting` + `resumeData` BEFORE enqueuing the wakeup job so a
         // fast worker can never claim the resume job before the row is committed.
@@ -1195,141 +1032,35 @@ impl<'a> WorkflowRunState<'a> {
                 is_resume: true,
             })
             .await?;
+        self.suspended = true;
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn record_step_error(
-        &mut self,
-        node: &WorkflowNode,
-        desc: &ComponentDescriptor,
-        resolved_args: JsObject,
-        step_warnings: &[WorkflowStepTraceWarning],
-        recorded_empty_paths: &[String],
-        step_logs: Vec<String>,
-        err: WorkflowError,
-    ) {
-        self.raw_logs.extend(step_logs);
-        let sens_arg_ids: Vec<&str> = desc
-            .sensitive_argument_ids
-            .iter()
-            .map(String::as_str)
-            .collect();
-        let all_redaction_texts = combine_redaction_texts(&self.secrets, &self.sensitive_values);
-        let args = resolved_args.into();
-        let redacted_args = self.redacted(&args, &sens_arg_ids, &all_redaction_texts);
-        drop(args);
-        let redacted_err = redact_secrets_from_string(&err.to_string(), &all_redaction_texts);
-        self.raw_logs
-            .push(format!("Step '{}' failed: {redacted_err}", node.id));
-        self.trace(WorkflowStepTraceEntry {
-            node_id: node.id.clone(),
-            component_id: node.component_id.clone(),
-            status: "Error".to_string(),
-            execute_port: "error".to_string(),
-            arguments: redacted_args,
-            return_values: json!({ "error": redacted_err }),
-            warnings: step_warnings_with_empty_values(
-                step_warnings,
-                recorded_empty_paths,
-                &all_redaction_texts,
-            ),
-            error_message: Some(redacted_err),
-            finished_at: Utc::now(),
-            stored: None,
-        });
-        self.final_status = match err {
-            WorkflowError::Timeout(_) => WorkflowStatus::Timeout,
-            _ => WorkflowStatus::Error,
-        };
-    }
-
     async fn finalize_and_save(mut self) -> Result<WorkflowLogRecord, WorkflowError> {
-        // If any branch hit an unhandled error port while draining, mark overall run as Error!
-        if !self.suspended
-            && self.final_status == WorkflowStatus::Success
-            && !self.unhandled_step_failures.is_empty()
+        if self.suspended {
+            return Ok(self.log_record);
+        }
+        if self.final_status == WorkflowStatus::Success && !self.unhandled_step_failures.is_empty()
         {
-            self.raw_logs.push(UnhandledStepFailure::log_line(
+            self.say(&UnhandledStepFailure::log_line(
                 &self.unhandled_step_failures,
             ));
             self.final_status = WorkflowStatus::Error;
         }
-
-        if self.suspended {
-            return Ok(self.log_record);
-        }
-
-        // Apply final redaction + 512 KiB head+tail truncation across all logs and traces
-        // (`RunWorkflow.ts` second-pass `redactWorkflowStepTrace` before persistence).
-        let all_redaction_texts = combine_redaction_texts(&self.secrets, &self.sensitive_values);
-        let joined_logs = self.raw_logs.join("\n");
-        let redacted_logs = redact_secrets_from_string(&joined_logs, &all_redaction_texts);
-        let capped_logs = cap_workflow_logs_text(&redacted_logs, self.engine.config.max_log_chars);
-
-        let finished_now = Utc::now();
+        self.write_down();
+        let now = Utc::now();
         self.log_record.workflow_status = self.final_status;
-        self.log_record.logs = capped_logs;
-        self.log_record.step_trace = redact_step_trace(
-            &self.step_trace,
-            &self.sensitive_values,
-            &all_redaction_texts,
-        );
-        self.log_record.updated_at = finished_now;
+        self.log_record.updated_at = now;
         self.log_record.resume_data = None;
         self.log_record.resume_at = None;
-        self.log_record.completed_at = Some(finished_now);
-
+        self.log_record.completed_at = Some(now);
         self.engine.store.save_log(self.log_record.clone()).await?;
         Ok(self.log_record)
     }
 }
 
-/// Second-pass redaction over every trace entry before persistence (`redactWorkflowStepTrace`),
-/// protecting traces restored from a suspended run and any values marked sensitive or refreshed
-/// later in the run.
-fn redact_step_trace(
-    entries: &[WorkflowStepTraceEntry],
-    sensitive_values: &SensitiveValues,
-    redaction_texts: &[String],
-) -> Vec<WorkflowStepTraceEntry> {
-    let redact = |values: &Value| {
-        redact_secrets_from_json(
-            &sensitive_values.redact_carried_values(values),
-            redaction_texts,
-        )
-    };
-    entries
-        .iter()
-        .map(|entry| WorkflowStepTraceEntry {
-            node_id: entry.node_id.clone(),
-            component_id: entry.component_id.clone(),
-            status: entry.status.clone(),
-            execute_port: entry.execute_port.clone(),
-            arguments: redact(&entry.arguments),
-            return_values: redact(&entry.return_values),
-            warnings: redact_warnings(&entry.warnings, redaction_texts),
-            error_message: entry
-                .error_message
-                .as_deref()
-                .map(|m| redact_secrets_from_string(m, redaction_texts)),
-            finished_at: entry.finished_at,
-            stored: entry
-                .stored
-                .as_ref()
-                .map(|stored| redact_stored_step(stored, redact)),
-        })
-        .collect()
-}
-
-/// Queues the steps a port leads to, each once: a step already waiting in
-/// the queue is not added again, as Node's run does.
-fn queue_steps(pending: &mut VecDeque<String>, targets: Vec<String>) {
-    for target in targets {
-        if !pending.contains(&target) {
-            pending.push_back(target);
-        }
-    }
+fn names(ids: &[String]) -> Vec<&str> {
+    ids.iter().map(String::as_str).collect()
 }
 
 /// The port a step a dry run skips leaves by: its Success or Out port, else
@@ -1341,65 +1072,6 @@ fn dry_run_port(desc: &ComponentDescriptor) -> &str {
         .find(|port| *port == "success" || *port == "out")
         .or_else(|| desc.out_ports.iter().find(|port| *port != "error"))
         .map_or("out", String::as_str)
-}
-
-/// What Node's run logs when its time runs out: the TimeoutException's
-/// message, then "Workflow Timed out.".
-fn timed_out_lines(timeout_ms: u64) -> [String; 2] {
-    [
-        format!("Workflow execution time was more than {timeout_ms}ms and workflow timed-out."),
-        "Workflow Timed out.".to_string(),
-    ]
-}
-
-/// What the run says about references in setting `arg_id` that were left as
-/// literal text (`logUnresolvedReferences`'s warning). The setting is named by
-/// its id: this server has no component catalogue to read its title from.
-fn unresolved_references_message(unresolved: &[String], arg_id: &str) -> String {
-    format!(
-        "{} in \"{arg_id}\" did not resolve to anything and was left as literal text. Check the step id and the return value name.",
-        unresolved.join(", ")
-    )
-}
-
-/// `redactTraceWarning`, of each warning: its sentence and its references with
-/// the run's secrets taken out.
-fn redact_warnings(
-    warnings: &[WorkflowStepTraceWarning],
-    redaction_texts: &[String],
-) -> Vec<WorkflowStepTraceWarning> {
-    warnings
-        .iter()
-        .map(|warning| WorkflowStepTraceWarning {
-            message: redact_secrets_from_string(&warning.message, redaction_texts),
-            argument_id: warning.argument_id.clone(),
-            unresolved_references: warning
-                .unresolved_references
-                .iter()
-                .map(|reference| redact_secrets_from_string(reference, redaction_texts))
-                .collect(),
-        })
-        .collect()
-}
-
-/// A step's warnings for its trace entry: what was noticed as its settings were
-/// filled in, then each value that came through empty.
-fn step_warnings_with_empty_values(
-    warnings: &[WorkflowStepTraceWarning],
-    empty_paths: &[String],
-    redaction_texts: &[String],
-) -> Vec<WorkflowStepTraceWarning> {
-    let mut all = redact_warnings(warnings, redaction_texts);
-    // Each path once, however often a loop came by it.
-    let mut named = HashSet::new();
-    let empty_paths = empty_paths.iter().filter(|path| named.insert(*path));
-    all.extend(empty_paths.map(|path| {
-        WorkflowStepTraceWarning::saying(redact_secrets_from_string(
-            &format!("Empty value: {path}"),
-            redaction_texts,
-        ))
-    }));
-    all
 }
 
 fn unreadable_argument_message(
@@ -1416,10 +1088,4 @@ fn unreadable_argument_message(
         "Invalid JSON provided for argument {arg_id}. JSON parse error: {}. JSON: {}",
         unreadable.reason, unreadable.text
     )
-}
-
-fn combine_redaction_texts(secrets: &[String], sensitive: &SensitiveValues) -> Vec<String> {
-    let mut all: Vec<String> = secrets.to_vec();
-    all.extend(sensitive.texts());
-    get_secret_values_for_redaction(all.iter().map(String::as_str))
 }

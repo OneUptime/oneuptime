@@ -113,7 +113,7 @@ async fn run_on(
     action: &str,
     args: Value,
 ) -> (Value, Vec<String>) {
-    let mut logs = Vec::new();
+    let mut logs = StepLog::default();
     let component_id = format!("{}-{action}", pascal_case_to_dashes(table));
     let result = run_base_model_component(
         &component_id,
@@ -124,7 +124,7 @@ async fn run_on(
         &mut logs,
     )
     .await;
-    (summary(result), logs)
+    (summary(result), logs.to_vec())
 }
 
 async fn run_label(store: &dyn BaseModelStore, action: &str, args: Value) -> (Value, Vec<String>) {
@@ -383,7 +383,7 @@ async fn an_unknown_component_or_table_stops_the_run() {
         ("Label", "labelfind-one"),
         ("NoSuchTable", "no-such-table-find-one"),
     ] {
-        let mut logs = Vec::new();
+        let mut logs = StepLog::default();
         let result = run_base_model_component(
             component_id,
             table,

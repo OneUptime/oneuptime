@@ -92,7 +92,7 @@ fn run_handing_on(value: &str) -> Result<WorkflowLogRecord, Box<dyn std::error::
             }),
         ),
     ];
-    let edges = [("start", "out", "make"), ("make", "success", "read")]
+    let edges = [("start", "success", "make"), ("make", "success", "read")]
         .into_iter()
         .map(|(source, port, target)| WorkflowEdge {
             source_node_id: source.to_owned(),

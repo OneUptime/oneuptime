@@ -59,6 +59,7 @@ use crate::components::{
 use crate::js;
 use crate::json_tolerant::parse_tolerant_json;
 use crate::principal::RunPrincipal;
+use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 
 pub(crate) use affected_resources::link_affected_resources_setting;
@@ -610,7 +611,7 @@ impl PageNumbers {
     /// Skip and Limit, as Find Many, Update Many and Delete Many read them:
     /// Skip 0 and Limit 10 when they are not numbers, and Limit no more
     /// than 10,000 (said in the log).
-    fn read(args: &Map<String, Value>, logs: &mut Vec<String>) -> Self {
+    fn read(args: &Map<String, Value>, logs: &mut StepLog) -> Self {
         let skip = page_number(args.get("skip")).unwrap_or(0.0);
         let mut limit = page_number(args.get("limit")).unwrap_or(DEFAULT_LIMIT);
         if limit > LIMIT_PER_PROJECT {
@@ -651,7 +652,7 @@ fn log_unknown_columns(
     fields: &Map<String, Value>,
     table: Table,
     prefix: &str,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) {
     let unknown: Vec<&str> = fields
         .keys()
@@ -710,7 +711,7 @@ fn record_to_create(
     table: Table,
     project_id: &str,
     prefix: &str,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> Map<String, Value> {
     let fields = table.in_project(without_tenant_column(fields, table), project_id);
     let mut record = from_json(fields, table);
@@ -743,7 +744,7 @@ async fn run_step(
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
     principal: &RunPrincipal,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let result = match step {
         Step::FindOne => find(false, table, args, store, principal, logs).await,
@@ -835,11 +836,7 @@ fn read_what_happened(value: Option<&Value>) -> Result<&'static str, String> {
 }
 
 /// A trigger's failure: logged, and the run stops (Node throws).
-fn stop(
-    message: String,
-    logs: &mut Vec<String>,
-    err: fn(String) -> WorkflowError,
-) -> WorkflowError {
+fn stop(message: String, logs: &mut StepLog, err: fn(String) -> WorkflowError) -> WorkflowError {
     logs.push(message.clone());
     err(message)
 }
@@ -870,7 +867,7 @@ async fn run_trigger(
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
     principal: &RunPrincipal,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let what_happened = if create_or_update {
         let what_happened = read_what_happened(args.get(WHAT_HAPPENED_ID))
@@ -951,7 +948,7 @@ pub(crate) async fn run_base_model_component(
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
     principal: &RunPrincipal,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let table = Table::find(table_name);
     match table.and_then(|table| Action::of(component_id, table).map(|action| (table, action))) {

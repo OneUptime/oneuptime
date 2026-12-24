@@ -18,6 +18,7 @@ use url::Url;
 
 use crate::api_step::{check_url, refusal_message};
 use crate::components::ComponentRunOutcome;
+use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 use crate::webhook_target::WebhookTarget;
 
@@ -333,13 +334,16 @@ pub(crate) async fn run_zabbix_update_problem(
     args: &Map<String, Value>,
     ssrf_policy: &SsrfPolicy,
     dns_lookup: &dyn DnsLookup,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
-    let finish = |port: &str, summary: String, logs: &mut Vec<String>| {
+    let finish = |port: &str, summary: String, logs: &mut StepLog| {
         logs.push(summary.clone());
-        ComponentRunOutcome::ok(port, json!({ "summary": summary }))
+        ComponentRunOutcome {
+            execute_port_reason: Some(summary.clone()),
+            ..ComponentRunOutcome::ok(port, json!({ "summary": summary }))
+        }
     };
-    let fail = |reason: String, logs: &mut Vec<String>| {
+    let fail = |reason: String, logs: &mut StepLog| {
         logs.push(reason.clone());
         ComponentRunOutcome::ok("error", json!({ "error": reason, "summary": reason }))
     };
