@@ -28,6 +28,7 @@ mod notification_rules;
 mod notification_settings;
 mod on_call_rules;
 mod oncall_schedule_layers;
+mod openstack_alert_links;
 mod owner_feeds;
 mod owner_picks;
 mod public_note_notifications;
