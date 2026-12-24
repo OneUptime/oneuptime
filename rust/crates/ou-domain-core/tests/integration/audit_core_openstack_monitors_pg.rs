@@ -4940,7 +4940,8 @@ async fn network_parity_hooks_and_backfill_enforce_hierarchy_device_policy_invar
                 "projectId": project_id.to_string(),
                 "name": "Floor 2",
                 "slug": "floor-2",
-                "parentSiteId": child_site_id.to_string()
+                "parentSiteId": child_site_id.to_string(),
+                "networkSiteTypeId": child_type_id.to_string()
             })
             .as_object()
             .cloned()
