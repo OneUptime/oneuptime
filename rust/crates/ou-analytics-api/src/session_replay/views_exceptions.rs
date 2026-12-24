@@ -4,7 +4,7 @@ use super::access::{
     ReplayReader, SESSION_REPLAY_LIST_PERMISSIONS, SESSION_REPLAY_PAYLOAD_PERMISSIONS,
     SESSION_REPLAY_TARGET_PERMISSIONS,
 };
-use super::body::{read_object_id, read_optional_object_id, read_session_id};
+use super::body::{read_limit, read_object_id, read_optional_object_id, read_session_id};
 use super::*;
 
 // ============================================================================
@@ -32,11 +32,7 @@ pub(crate) async fn rum_replay_views(
     let application = reader
         .session_application(&state, &session_id, requested.as_deref())
         .await?;
-    let limit = body
-        .get("limit")
-        .and_then(Value::as_i64)
-        .unwrap_or(MAX_VIEWS_LIMIT)
-        .clamp(1, MAX_VIEWS_LIMIT);
+    let limit = read_limit(&body, MAX_VIEWS_LIMIT, MAX_VIEWS_LIMIT)?;
 
     let project_uuid = Uuid::parse_str(reader.project_id())
         .map_err(|_| AnalyticsApiError::BadData("Invalid Project ID".into()))?;
@@ -68,7 +64,7 @@ pub(crate) async fn rum_replay_views(
     .bind(project_uuid)
     .bind(app_uuid)
     .bind(&session_id)
-    .bind(limit)
+    .bind(i64::from(limit))
     .fetch_all(pool)
     .await
     .map_err(|e| AnalyticsApiError::Internal(format!("RumSessionReplayView lookup failed: {e}")))?;
@@ -298,11 +294,7 @@ pub(crate) async fn rum_replay_for_exception(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
-    let limit = body
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(5)
-        .clamp(1, MAX_FOR_EXCEPTION_LIMIT);
+    let limit = read_limit(&body, MAX_FOR_EXCEPTION_LIMIT, MAX_FOR_EXCEPTION_LIMIT)?;
 
     let no_sessions = || {
         let answer = json!({ "sessions": [], "isApplicationScopeTruncated": false });
