@@ -90,6 +90,8 @@ struct RecordingLlm {
     requests: Mutex<Vec<AiLogRequest>>,
     decider: Mutex<Option<Arc<AiService>>>,
     reply: Mutex<Option<String>>,
+    /// What people do, in SQL, while the model writes its next answer.
+    meanwhile: Mutex<Option<(PgPool, String)>>,
 }
 
 impl RecordingLlm {
@@ -124,6 +126,13 @@ impl ProjectLlm for RecordingLlm {
         let mut log = LlmLogRecord::new(request.project_id, LlmLogStatus::Success);
         log.feature = Some(request.feature.clone());
         self.requests.lock().push(request);
+        let meanwhile = self.meanwhile.lock().take();
+        if let Some((pool, sql)) = meanwhile {
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&pool)
+                .await
+                .map_err(|error| DbError::BadData(error.to_string()))?;
+        }
         let reply = self.reply.lock().clone();
         Ok(AiLogResponse {
             content: reply.unwrap_or_else(|| REPLY.to_string()),
@@ -1121,6 +1130,101 @@ async fn postmortem_rules_and_calls_decide_what_is_drafted_and_when() -> TestRes
         feed.iter().any(|item| item.contains("It was written with **Team default**, the project's default LLM provider, because the LLM provider of postmortem rule **API incidents** is no longer available.")),
         "{feed:?}"
     );
+    Ok(())
+}
+
+/// However many incidents wait for the transcript of their call, an incident without one gets its
+/// draft in the next run (#17569).
+#[tokio::test]
+async fn incidents_that_wait_for_a_call_hold_up_no_other_draft() -> TestResult {
+    let w = ou_testkit::or_skip!(World::new().await?);
+    let (_, drafter) = w.drafter()?;
+    w.run(&format!(
+        r#"UPDATE "Project" SET "enableAutomaticPostmortemDraft" = TRUE WHERE "_id" = '{PROJ}';
+           INSERT INTO "Incident" ("_id", "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId", "incidentNumber", "postmortemDraftWaitingSince", version)
+           SELECT gen_random_uuid(), '{PROJ}', 'Outage ' || n, 'outage-' || n, '{INC_RESOLVED}', '{INC_SEV}', 100 + n, now() - n * interval '1 minute', 1
+             FROM generate_series(1, 25) n;
+           INSERT INTO "IncidentVideoCall" ("_id", "projectId", "incidentId", provider, "joinUrl", "transcriptFetchStatus", version)
+           SELECT gen_random_uuid(), '{PROJ}', "_id", 'Zoom', 'https://zoom.us/j/3', 'Waiting', 1
+             FROM "Incident" WHERE "incidentNumber" > 100;
+           UPDATE "Incident" SET "currentIncidentStateId" = '{INC_RESOLVED}', "postmortemDraftWaitingSince" = now()
+            WHERE "_id" = '{INC_3}';"#
+    ))
+    .await?;
+    let waiting = || {
+        sqlx::query_scalar::<_, i64>(
+            r#"SELECT COUNT(*) FROM "Incident" WHERE "postmortemDraftWaitingSince" IS NOT NULL"#,
+        )
+        .fetch_one(&w.pool)
+    };
+
+    assert_eq!(drafter.write_wanted().await?, 1);
+    let (note, waits, _) = w.postmortem_of(INC_3).await?;
+    assert_eq!((note.as_str(), waits), (REPLY, false));
+    assert_eq!(waiting().await?, 25);
+    assert_eq!(drafter.write_wanted().await?, 0);
+
+    // An hour on no transcript is expected any more: theirs are written too, in two runs.
+    w.run(
+        r#"UPDATE "Incident" SET "postmortemDraftWaitingSince" = "postmortemDraftWaitingSince" - interval '1 hour'"#,
+    )
+    .await?;
+    assert_eq!(drafter.write_wanted().await?, 20);
+    assert_eq!(drafter.write_wanted().await?, 5);
+    assert_eq!(waiting().await?, 0);
+    Ok(())
+}
+
+/// What became of an incident since it was resolved decides about its draft, also while the model
+/// writes it.
+#[tokio::test]
+async fn a_draft_is_saved_on_an_incident_that_still_is_resolved_and_without_a_postmortem(
+) -> TestResult {
+    let w = ou_testkit::or_skip!(World::new().await?);
+    let (_, drafter) = w.drafter()?;
+    let closed = Uuid::new_v4();
+    w.run(&format!(
+        r#"UPDATE "Project" SET "enableAutomaticPostmortemDraft" = TRUE WHERE "_id" = '{PROJ}';
+           INSERT INTO "IncidentState" ("_id", "projectId", name, slug, color, "order", version)
+           VALUES ('{closed}', '{PROJ}', 'Closed', 'closed-1', '#64748b', 4, 1);"#
+    ))
+    .await?;
+    let want = |state: String| {
+        let w = &w;
+        async move {
+            w.run(&format!(
+                r#"UPDATE "Incident" SET "currentIncidentStateId" = '{state}', "postmortemNote" = NULL,
+                          "postmortemDraftWaitingSince" = now() WHERE "_id" = '{INC_3}'"#
+            ))
+            .await
+        }
+    };
+
+    // Moved on to the project's own state after Resolved, it is resolved as before.
+    want(closed.to_string()).await?;
+    assert_eq!(drafter.write_wanted().await?, 1);
+    assert_eq!(w.postmortem_of(INC_3).await?.0, REPLY);
+    assert_eq!(w.llm.taken().len(), 1);
+
+    // What a person writes while the model does stays, and no draft is announced.
+    let announced = w.postmortem_of(INC_3).await?.2.len();
+    for (change, note) in [
+        (
+            r#""postmortemNote" = 'Written by the on-call engineer'"#,
+            "Written by the on-call engineer",
+        ),
+        // As does a postmortem that is on the status page by then, empty as it is.
+        (r#""showPostmortemOnStatusPage" = TRUE"#, ""),
+    ] {
+        want(INC_RESOLVED.to_string()).await?;
+        let sql = format!(r#"UPDATE "Incident" SET {change} WHERE "_id" = '{INC_3}'"#);
+        *w.llm.meanwhile.lock() = Some((w.pool.clone(), sql));
+        assert_eq!(drafter.write_wanted().await?, 0, "{change}");
+        assert_eq!(w.llm.taken().len(), 1, "{change}");
+        let (kept, waits, feed) = w.postmortem_of(INC_3).await?;
+        assert_eq!((kept.as_str(), waits), (note, false), "{change}");
+        assert_eq!(feed.len(), announced, "{change}");
+    }
     Ok(())
 }
 
