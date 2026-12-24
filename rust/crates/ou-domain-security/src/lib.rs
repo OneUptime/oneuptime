@@ -2,14 +2,14 @@
 //! playbooks that respond to a case ([`playbook`]) and the automatic response policies' decisions
 //! ([`automatic_response`]), run by the jobs of [`executors`].
 //!
-//! The server registers its jobs ([`register_executors`]) and model hooks
+//! The server registers its jobs ([`register_executors_with_code_tasks`]) and model hooks
 //! ([`register_model_hooks`]) after `ou-domain-platform`'s.
 
 pub mod automatic_response;
 pub mod executors;
 pub mod playbook;
 
-pub use executors::register_executors;
+pub use executors::{register_executors, register_executors_with_code_tasks};
 
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::{HookRegistryError, PgHookRegistry};
