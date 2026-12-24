@@ -13,15 +13,16 @@ use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::PullRequestSync;
 use ou_ai::llm_connections::chat_import::ChatSpanImporter;
 use ou_ai::llm_connections::read::LLM_CONNECTION_PULL_DUE_JOB;
-use ou_ai::{execute_queued_ai_run, ProjectLlm, QueuedRunServices};
+use ou_ai::security_case_runs::SecurityCaseRun;
+use ou_ai::{execute_queued_ai_run, ProjectLlm};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::PgService;
 use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
+use ou_domain_platform::security_case_ai_runs::{run_security_case, CaseRunServices};
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::consumers::ai_investigation::{
-    hand_back_ai_run, is_hand_back_allowed, AI_INVESTIGATION_HANDLER_NAME,
-    RUN_AI_INVESTIGATION_JOB_NAME,
+    hand_back_ai_run, AI_INVESTIGATION_HANDLER_NAME, RUN_AI_INVESTIGATION_JOB_NAME,
 };
 use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::queues::QueueName;
@@ -534,11 +535,12 @@ impl DomainJobExecutor for SyncPullRequestStatesExecutor {
 
 /// Registers the live `ou-ai`-backed `AIInvestigation` / `RunAIInvestigation`
 /// queue consumer on `runtime.dictionary()`, overriding `ou-workers`'s
-/// placeholder stub while preserving atomic claim, subject-lane exclusion,
-/// graceful shutdown hand-back, and `securityCaseId` dispatch (`#14463` Finding 1).
+/// placeholder stub while preserving atomic claim, subject-lane exclusion and
+/// graceful shutdown hand-back (`#14463` Finding 1). A security case's runs
+/// go to `ou_domain_platform::security_case_ai_runs`.
 pub fn register_live_ai_investigation_consumer(
     runtime: &WorkerRuntime,
-    services: QueuedRunServices,
+    services: CaseRunServices,
     server_products: Option<ServerProducts>,
 ) {
     let ai_timeout = u64::try_from(
@@ -549,7 +551,7 @@ pub fn register_live_ai_investigation_consumer(
     )
     .ok();
     let consumer: Arc<dyn WorkerJobHandler> = Arc::new(LiveAiInvestigationConsumer {
-        pool: services.pool.clone(),
+        pool: services.runs.pool.clone(),
         services,
         server_products,
         shutdown_begun: runtime.shutdown_begun(),
@@ -567,17 +569,37 @@ pub fn register_live_ai_investigation_consumer(
 struct LiveAiInvestigationConsumer {
     pool: PgPool,
     /// What a run works with: every model call through the project's AI service (#14462), its
-    /// project's limits per run and its own MCP servers (#14466).
-    services: QueuedRunServices,
+    /// project's limits per run and its own MCP servers (#14466), and the server's stores.
+    services: CaseRunServices,
     /// The products switched off on this server: a run that works on one waits.
     server_products: Option<ServerProducts>,
     shutdown_begun: watch::Receiver<bool>,
 }
 
+impl LiveAiInvestigationConsumer {
+    /// Ends once the server shuts down and has handed the run back, for another server to begin it
+    /// anew. It never ends for a run that is no longer at work then: nobody else takes that one
+    /// up, so its last steps go on beside this (its report is posted, the rules that waited for it
+    /// are asked), for as long as the shutdown waits for the jobs that run. Nor does it for one
+    /// that is not handed back.
+    async fn handed_back_on_shutdown(&self, run_id: Uuid, attempt: i32, run_type: &str) {
+        let mut shutdown_begun = self.shutdown_begun.clone();
+        let _ = shutdown_begun.wait_for(|has_begun| *has_begun).await;
+        match hand_back_ai_run(&self.pool, run_id, attempt, run_type).await {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::error!(%run_id, "AI: could not hand a run back as the server shuts down: {error}");
+            }
+        }
+        std::future::pending().await
+    }
+}
+
 impl std::fmt::Debug for LiveAiInvestigationConsumer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LiveAiInvestigationConsumer")
-            .field("has_clickhouse", &self.services.clickhouse.is_some())
+            .field("has_clickhouse", &self.services.runs.clickhouse.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -642,19 +664,13 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
             .or_else(|| data.get("aiRunId"))
             .and_then(Value::as_str)
             .and_then(|s| Uuid::parse_str(s).ok());
-        let security_case_id = data
-            .get("securityCaseId")
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s).ok());
         let project_id_hint = data
             .get("projectId")
             .and_then(Value::as_str)
             .and_then(|s| Uuid::parse_str(s).ok());
 
-        if run_id.is_none() && security_case_id.is_none() {
-            tracing::error!(
-                "AI: dropping an AIInvestigation job that names neither runId nor securityCaseId."
-            );
+        if run_id.is_none() {
+            tracing::error!("AI: dropping an AIInvestigation job that names no run.");
             return Ok(());
         }
 
@@ -676,7 +692,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                 rid,
                 queued.incident_id,
                 queued.alert_id,
-                queued.security_case_id.or(security_case_id),
+                queued.security_case_id,
                 queued.insight_id,
             )
             .await?
@@ -695,7 +711,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
             match ou_ai::queued_run_must_wait(
                 &self.pool,
                 self.server_products.as_ref(),
-                self.services.project_llm.as_ref(),
+                self.services.runs.project_llm.as_ref(),
                 &queued,
             )
             .await
@@ -771,59 +787,19 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                 return Ok(());
             }
 
-            if is_hand_back_allowed(&run_type) {
-                let mut shutdown_rx = self.shutdown_begun.clone();
-                let wait_shutdown = async move {
-                    let _ = shutdown_rx.wait_for(|shutting_down| *shutting_down).await;
-                };
-                let interrupted_by_shutdown = tokio::select! {
-                    res = execute_queued_ai_run(
-                        &self.services,
-                        Some(rid),
-                        security_case_id,
-                        project_id_hint,
-                    ) => {
-                        if let Err(err) = res {
-                            tracing::warn!(%rid, error = %err, "AIInvestigation execution failed");
-                        }
-                        false
-                    }
-                    () = wait_shutdown => true,
-                };
-                if interrupted_by_shutdown {
-                    let _ = hand_back_ai_run(&self.pool, rid, attempt, &run_type).await?;
+            let work = async {
+                if let Some(run) = SecurityCaseRun::of(&queued) {
+                    return run_security_case(&self.services, run).await;
                 }
-            } else if let Err(err) =
-                execute_queued_ai_run(&self.services, Some(rid), security_case_id, project_id_hint)
-                    .await
-            {
-                tracing::warn!(%rid, error = %err, "AIInvestigation execution failed");
-            }
-            return Ok(());
-        }
-
-        // SecurityCaseResponse path (`securityCaseId` without a pre-existing `AIRun`).
-        if let Some(sc_id) = security_case_id {
-            if has_active_ai_subject_lane_run(
-                &self.pool,
-                Uuid::nil(),
-                None,
-                None,
-                Some(sc_id),
-                None,
-            )
-            .await?
-            {
-                tracing::debug!(
-                    %sc_id,
-                    "AI: skipping SecurityCaseResponse because another run is already Running for this security case"
-                );
-                return Ok(());
-            }
-            if let Err(err) =
-                execute_queued_ai_run(&self.services, None, Some(sc_id), project_id_hint).await
-            {
-                tracing::warn!(%sc_id, error = %err, "SecurityCaseResponse AIInvestigation execution failed");
+                let executed =
+                    execute_queued_ai_run(&self.services.runs, Some(rid), None, project_id_hint);
+                if let Err(err) = executed.await {
+                    tracing::warn!(%rid, error = %err, "AIInvestigation execution failed");
+                }
+            };
+            tokio::select! {
+                () = work => {}
+                () = self.handed_back_on_shutdown(rid, attempt, &run_type) => {}
             }
         }
         Ok(())
@@ -838,12 +814,13 @@ mod tests {
     use ou_ai::llm::LLMClient;
     use ou_ai::store::pg::PgAiStore;
     use ou_ai::usage::AiUsage;
-    use ou_ai::{AiService, LlmCompletionBackend};
+    use ou_ai::{AiService, LlmCompletionBackend, QueuedRunServices};
     use ou_cache::LocalCacheBackend;
     use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_workers::catalog::{JobDomain, JobKind};
     use ou_workers::execution::JobDeadline;
+    use ou_workers::ExecutorDeps;
     use serde_json::json;
 
     fn spec(name: &'static str) -> &'static JobSpec {
@@ -995,21 +972,28 @@ mod tests {
         let (tx, rx) = watch::channel(false);
         let consumer = LiveAiInvestigationConsumer {
             pool: pool.clone(),
-            services: QueuedRunServices {
-                pool: pool.clone(),
-                clickhouse: None,
-                project_llm: Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
-                run_limits: Arc::new(ou_ai::PgAiRunLimitsReader::new(pool.clone())),
-                external_mcp: None,
-                model_service: Some(Arc::clone(&service)),
-                remediation: None,
-                recording_sample_percent: 0,
+            services: CaseRunServices {
+                runs: QueuedRunServices {
+                    pool: pool.clone(),
+                    clickhouse: None,
+                    project_llm: Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+                    run_limits: Arc::new(ou_ai::PgAiRunLimitsReader::new(pool.clone())),
+                    external_mcp: None,
+                    model_service: Some(Arc::clone(&service)),
+                    remediation: None,
+                    recording_sample_percent: 0,
+                },
+                deps: ExecutorDeps::new(
+                    pool.clone(),
+                    Arc::clone(&service),
+                    Arc::new(LocalCacheBackend::new(16)),
+                ),
             },
             server_products: Some(server_products),
             shutdown_begun: rx,
         };
         assert!(format!("{consumer:?}").contains("LiveAiInvestigationConsumer"));
-        // Missing both runId and securityCaseId drops cleanly
+        // A message that names no run is dropped
         consumer.run(ctx.clone()).await?;
         // Wrapped payload with non-existent runId returns Ok
         let missing_ctx = WorkerJobContext::new(
@@ -1095,16 +1079,22 @@ mod tests {
         );
         consumer.run(shut_ctx).await?;
 
-        // 6. SecurityCaseResponse path (shutdown false) + dead-pool error paths for executors
+        // 6. A message that names a case and no run starts none: a look at a case is a run that
+        // its own clock queued, once the project's gates let it. Then dead-pool error paths.
         let _ = tx.send(false);
-        let sc_id = Uuid::new_v4();
+        let runs = r#"SELECT COUNT(*) FROM "AIRun""#;
+        let before: i64 = sqlx::query_scalar(runs).fetch_one(&pool).await?;
         let sc_ctx = WorkerJobContext::new(
             "RunAIInvestigation",
             QueueName::AIInvestigation,
-            json!({ "securityCaseId": sc_id.to_string(), "projectId": project_id.to_string() }),
+            json!({ "securityCaseId": Uuid::new_v4().to_string(), "projectId": project_id.to_string() }),
             JobDeadline::with_timeout(std::time::Duration::from_secs(10)),
         );
         consumer.run(sc_ctx).await?;
+        assert_eq!(
+            before,
+            sqlx::query_scalar::<_, i64>(runs).fetch_one(&pool).await?
+        );
 
         let dead_pool = sqlx::postgres::PgPoolOptions::new()
             .acquire_timeout(std::time::Duration::from_millis(50))

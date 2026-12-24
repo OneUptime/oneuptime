@@ -83,6 +83,8 @@ pub mod security_campaign_containment;
 pub mod security_case_ai_hold;
 pub mod security_case_ai_hold_words;
 pub mod security_case_ai_response;
+pub mod security_case_ai_runs;
+mod security_case_ai_triage;
 pub mod security_case_ai_weekly_digest;
 pub mod security_case_connections;
 pub mod security_case_context;

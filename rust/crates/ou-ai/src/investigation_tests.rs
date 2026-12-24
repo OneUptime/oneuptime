@@ -572,7 +572,8 @@ async fn covers_queued_run_routing_security_case_insight_incident_recording_and_
         recording_sample_percent: 100,
     };
 
-    // 1. execute_queued_ai_run error paths: neither ID, missing run, missing security case
+    // 1. execute_queued_ai_run error paths: a message without a run, naming a case or not, and a
+    // run that is gone
     assert!(execute_queued_ai_run(&services, None, None, None)
         .await
         .is_err());
@@ -581,14 +582,10 @@ async fn covers_queued_run_routing_security_case_insight_incident_recording_and_
             .await
             .is_err()
     );
-    assert!(
-        execute_queued_ai_run(&services, None, Some(Uuid::new_v4()), None)
-            .await
-            .is_err()
-    );
-    assert!(load_security_case(&pool, project_id, Uuid::new_v4())
-        .await?
-        .is_none());
+    let case_alone = execute_queued_ai_run(&services, None, Some(Uuid::new_v4()), None).await;
+    assert!(case_alone
+        .err()
+        .is_some_and(|error| error.contains("no run to work")));
 
     // 2. RemediationPlan without remediation services -> refused with FIXES_NOT_WORKED_OUT
     let rem_run = Uuid::new_v4();
@@ -626,10 +623,12 @@ async fn covers_queued_run_routing_security_case_insight_incident_recording_and_
         .await
         .contains("could not read"));
 
-    // 4. SecurityCase end-to-end via execute_queued_ai_run(security_case_id)
+    // 4. A security case's run is not an investigation of an incident or alert: nothing is asked
+    // of the model, and the run says why it did nothing
     let sc_prio = Uuid::new_v4();
     let sc_status = Uuid::new_v4();
     let sc_id = Uuid::new_v4();
+    let sc_run = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "SecurityCasePriority" ("_id", "version", "projectId", "name", "slug", "color", "order", "isArchived")
            VALUES ($1, 1, $2, 'High', 'high', '#ff0000', 1, FALSE)"#,
@@ -657,17 +656,27 @@ async fn covers_queued_run_routing_security_case_insight_incident_recording_and_
     .bind(sc_status)
     .execute(&pool)
     .await?;
-    let loaded_sc = load_security_case(&pool, project_id, sc_id).await?;
-    let loaded_text = loaded_sc.as_deref().unwrap_or_default();
-    assert!(loaded_text.contains("Suspicious IAM key"));
-    assert!(loaded_text.contains("Severity: High"));
-    assert!(loaded_text.contains("Status: Open"));
-
-    let sc_res = execute_queued_ai_run(&services, None, Some(sc_id), None)
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "attemptCount", "handedBackCount", "triggeredBySecurityCaseId")
+           VALUES ($1, 1, $2, 'SecurityCaseResponse', 'Running', 1, 0, $3)"#,
+    )
+    .bind(sc_run)
+    .bind(project_id)
+    .bind(sc_id)
+    .execute(&pool)
+    .await?;
+    let refused = execute_queued_ai_run(&services, Some(sc_run), Some(sc_id), Some(project_id))
         .await
-        .map_err(|e| format!("security case run failed: {e}"))?;
-    assert!(sc_res.analysis.contains("Pool exhausted"));
-    assert_eq!(sc_res.ruled_out_causes, vec!["DNS"]);
+        .err()
+        .unwrap_or_default();
+    assert_eq!(refused, SECURITY_CASES_NOT_WORKED);
+    let (status, why): (String, Option<String>) =
+        sqlx::query_as(r#"SELECT "status", "errorMessage" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(sc_run)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(status, "Error");
+    assert_eq!(why.as_deref(), Some(SECURITY_CASES_NOT_WORKED));
 
     // 5. AIInsight triage run end-to-end
     let insight_id = Uuid::new_v4();
