@@ -3,6 +3,7 @@
 //! `StripeBillingProvider` sends (paths, queries, forms, `Stripe-Version`,
 //! idempotency keys) and gives Node's answers and errors.
 
+#[allow(dead_code)]
 #[path = "support/stripe.rs"]
 mod stripe;
 

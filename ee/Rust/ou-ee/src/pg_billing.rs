@@ -90,8 +90,13 @@ pub const KEPT_PAYMENT_METHOD_MAX_AGE_SECS: i64 = 86_400;
 /// How long pass cursors stay in Valkey (30 days).
 pub const PASS_CURSOR_TTL_SECS: u64 = 30 * 86_400;
 
-/// Active subscription statuses (`SubscriptionStatusUtil.getActiveSubscriptionStatuses`).
-pub const ACTIVE_SUBSCRIPTION_STATUSES: &[&str] = &["active", "trialing"];
+/// The statuses of a subscription whose project is served
+/// (`SubscriptionStatusUtil.getActiveSubscriptionStatuses`): past due too, for as long as the
+/// payment provider goes on trying to collect.
+pub const ACTIVE_SUBSCRIPTION_STATUSES: &[&str] = &["active", "trialing", "past_due"];
+
+/// The statuses of a subscription with nothing left to pay (`SETTLED_STATUSES`).
+pub(crate) const SETTLED_SUBSCRIPTION_STATUSES: &[&str] = &["active", "trialing"];
 
 /// Stripe webhook events that synchronize subscription statuses (`SUBSCRIPTION_STATUS_STRIPE_WEBHOOK_EVENTS`).
 pub const SUBSCRIPTION_STATUS_WEBHOOK_EVENTS: &[&str] = &[
@@ -184,20 +189,14 @@ pub fn status_to_store(
     status: SubscriptionStatus,
     has_unpaid_invoices: bool,
 ) -> SubscriptionStatus {
-    if matches!(
-        status,
-        SubscriptionStatus::Active | SubscriptionStatus::Trialing
-    ) {
-        return status;
-    }
-    if has_unpaid_invoices {
+    if status.is_active() || has_unpaid_invoices {
         status
     } else {
         SubscriptionStatus::Active
     }
 }
 
-/// Returns `true` when `status` is an active subscription status (`active` or `trialing`).
+/// Whether a project whose subscription is `status` is served (`isSubscriptionActive`).
 pub fn is_subscription_status_active(status: &str) -> bool {
     ACTIVE_SUBSCRIPTION_STATUSES.contains(&status)
 }
@@ -235,6 +234,13 @@ pub const DEFAULT_BILLING_METERED_REPORT_CONCURRENCY: usize = 5;
 /// daily report pass (`BILLING_STRIPE_MIN_INTERVAL_MS`, Node's `PaymentProviderWritePacer.ts`).
 pub const DEFAULT_BILLING_STRIPE_MIN_INTERVAL_MS: u64 = 100;
 
+/// How long a run of the metered report starts projects for (`METERED_REPORT_RUN_BUDGET_MS`).
+const METERED_REPORT_RUN_BUDGET: Duration = Duration::from_secs(45 * 60);
+
+/// How long a live check that a project may be charged answers for the writes made on it
+/// (`LIVE_AUTHORIZATION_REUSE_WINDOW_IN_MS`).
+const LIVE_AUTHORIZATION_REUSED_FOR_MS: i64 = 60_000;
+
 /// Concurrency and Stripe write-pacing settings for `MeteredPlan:ReportTelemetryMeteredPlan`
 /// (`#14693`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,6 +250,9 @@ pub struct MeteredReportTuning {
     /// Minimum spacing between Stripe metered usage writes across all concurrent workers in
     /// the pass (`Duration::ZERO` disables pacing; default 100 ms).
     pub stripe_min_interval: Duration,
+    /// How long a run starts projects for: ten minutes less than the job's time limit, so the
+    /// ones in flight get to finish.
+    pub run_budget: Duration,
 }
 
 impl Default for MeteredReportTuning {
@@ -251,6 +260,7 @@ impl Default for MeteredReportTuning {
         Self {
             concurrency: DEFAULT_BILLING_METERED_REPORT_CONCURRENCY,
             stripe_min_interval: Duration::from_millis(DEFAULT_BILLING_STRIPE_MIN_INTERVAL_MS),
+            run_budget: METERED_REPORT_RUN_BUDGET,
         }
     }
 }
@@ -277,6 +287,7 @@ impl MeteredReportTuning {
         Self {
             concurrency,
             stripe_min_interval: Duration::from_millis(interval_ms),
+            ..Self::default()
         }
     }
 }
@@ -390,6 +401,7 @@ mod claim_release_tests {
             MeteredReportTuning {
                 concurrency: 12,
                 stripe_min_interval: Duration::ZERO,
+                run_budget: Duration::from_secs(45 * 60),
             }
         );
 

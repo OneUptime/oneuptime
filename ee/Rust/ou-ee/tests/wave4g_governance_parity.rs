@@ -892,10 +892,38 @@ async fn live_pg_team_compliance_branding_and_help_and_support_parity() -> TestR
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ans3["isProductRenamed"], false);
 
-    // Exercise both env-based and DB-based SMTP detection for `canSendEmail`.
+    // Exercise `canSendEmail` across all supported email providers (env & DB) and health states
+    // (`ServerSendingStatus.canSendEmailPubliclyFrom`, A5-T5-10).
+    // 1. Incomplete SMTP env (missing GLOBAL_EMAIL_SERVER_TYPE / port / from name) -> false.
     store.set_backup_env(EnvSource::from_pairs([
         ("GLOBAL_EMAIL_SMTP_HOST", "smtp.env.test"),
         ("GLOBAL_EMAIL_FROM_EMAIL", "noreply@env.test"),
+    ]));
+    assert!(
+        !store
+            .build_help_and_support_answer(false, false)
+            .await?
+            .can_send_email
+    );
+    // 2. Complete SMTP env -> true.
+    store.set_backup_env(EnvSource::from_pairs([
+        ("GLOBAL_EMAIL_SERVER_TYPE", "Custom SMTP"),
+        ("GLOBAL_EMAIL_SMTP_HOST", "smtp.env.test"),
+        ("GLOBAL_EMAIL_SMTP_PORT", "587"),
+        ("GLOBAL_EMAIL_FROM_EMAIL", "noreply@env.test"),
+        ("GLOBAL_EMAIL_FROM_NAME", "Acme Alerts"),
+    ]));
+    assert!(
+        store
+            .build_help_and_support_answer(false, false)
+            .await?
+            .can_send_email
+    );
+    // 3. Env non-SMTP provider (Resend) -> true.
+    store.set_backup_env(EnvSource::from_pairs([
+        ("GLOBAL_EMAIL_SERVER_TYPE", "Resend"),
+        ("GLOBAL_EMAIL_RESEND_API_KEY", "re_test_123"),
+        ("GLOBAL_EMAIL_FROM_EMAIL", "noreply@resend.test"),
     ]));
     assert!(
         store
@@ -904,9 +932,144 @@ async fn live_pg_team_compliance_branding_and_help_and_support_parity() -> TestR
             .can_send_email
     );
     store.set_backup_env(EnvSource::new());
+    // 4. DB SendGrid -> true.
     sqlx::query(
         r#"UPDATE "GlobalConfig"
-           SET "smtpHost" = 'smtp.db.test', "smtpFromEmail" = 'noreply@db.test'
+           SET "emailServerType" = 'Sendgrid',
+               "sendgridApiKey" = 'SG.test',
+               "sendgridFromEmail" = 'noreply@sg.test',
+               "sendgridFromName" = 'Acme'
+           WHERE _id = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    assert!(
+        store
+            .build_help_and_support_answer(false, false)
+            .await?
+            .can_send_email
+    );
+    // 5. DB Amazon SES (IAM Role) -> true.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "emailServerType" = 'Amazon SES',
+               "amazonSesAuthenticationType" = 'Server IAM Role',
+               "amazonSesRegion" = 'us-east-1',
+               "amazonSesFromEmail" = 'noreply@ses.test'
+           WHERE _id = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    assert!(
+        store
+            .build_help_and_support_answer(false, false)
+            .await?
+            .can_send_email
+    );
+    // 6. DB Mailgun -> true.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "emailServerType" = 'Mailgun',
+               "mailgunApiKey" = 'key-mg',
+               "mailgunDomain" = 'mg.acme.test',
+               "mailgunFromEmail" = 'noreply@mg.acme.test'
+           WHERE _id = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    assert!(
+        store
+            .build_help_and_support_answer(false, false)
+            .await?
+            .can_send_email
+    );
+    // 7. DB Postmark -> true.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "emailServerType" = 'Postmark',
+               "postmarkServerToken" = 'pm-tok',
+               "postmarkFromEmail" = 'noreply@pm.test'
+           WHERE _id = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    assert!(
+        store
+            .build_help_and_support_answer(false, false)
+            .await?
+            .can_send_email
+    );
+    // 8. DB Resend -> true.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "emailServerType" = 'Resend',
+               "resendApiKey" = 're_db',
+               "resendFromEmail" = 'noreply@resend.test'
+           WHERE _id = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    assert!(
+        store
+            .build_help_and_support_answer(false, false)
+            .await?
+            .can_send_email
+    );
+    // 9. DB Microsoft Graph -> true.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "emailServerType" = 'Custom SMTP',
+               "smtpTransportType" = 'Microsoft Graph',
+               "smtpFromEmail" = 'noreply@graph.test',
+               "smtpFromName" = 'Graph',
+               "smtpClientId" = 'cid',
+               "smtpClientSecret" = 'csec',
+               "smtpTokenUrl" = 'https://login.microsoftonline.com/t/oauth2/v2.0/token'
+           WHERE _id = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    assert!(
+        store
+            .build_help_and_support_answer(false, false)
+            .await?
+            .can_send_email
+    );
+    // 10. Failing health with no prior success -> false, then soft-deleted GlobalConfig -> false.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "serverSendingHealth" = '{"email":{"failingSince":"2026-01-01T00:00:00Z"}}'::jsonb
+           WHERE _id = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    assert!(
+        !store
+            .build_help_and_support_answer(false, false)
+            .await?
+            .can_send_email
+    );
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "deletedAt" = NOW() WHERE _id = $1"#)
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
+    assert!(
+        !store
+            .build_help_and_support_answer(false, false)
+            .await?
+            .can_send_email
+    );
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "deletedAt" = NULL, "serverSendingHealth" = NULL,
+               "smtpTransportType" = 'SMTP', "smtpHost" = 'smtp.db.test', "smtpPort" = 587
            WHERE _id = $1"#,
     )
     .bind(Uuid::nil())

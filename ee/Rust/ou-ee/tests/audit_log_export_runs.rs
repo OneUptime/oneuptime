@@ -17,6 +17,7 @@ use fred::prelude::ClientLike;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_config::EnvSource;
 use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::{AuditEvent, WorkflowRunAsAudit};
 use ou_ee::license::{
     InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider, TrustedLicenseKeyRing,
 };
@@ -1185,5 +1186,152 @@ async fn a4_t5_10_per_export_ssrf_private_network_policy() -> TestResult {
             .is_ok(),
         "instance audit export must allow RFC 1918 private IP"
     );
+    Ok(())
+}
+
+/// What a workflow ran as when it changed a record, and with whose permissions, is in the change's
+/// audit log entry, and an export of version 3 delivers it (#16865). The entry of anybody else's
+/// change says nothing of it.
+#[tokio::test]
+async fn what_a_workflow_ran_as_is_recorded_and_exported() -> TestResult {
+    let Some((_pg, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+    let project_id = insert_project(&pool, "Enterprise").await?;
+    let now = Utc::now();
+    let settled = now - ChronoDuration::minutes(5);
+    let license = Arc::new(LicenseProvider::new(
+        Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs {
+            enterprise_edition_first_seen_at: Some(now - ChronoDuration::days(1)),
+            ..LicenseInputs::default()
+        })),
+        TrustedLicenseKeyRing::empty(),
+    ));
+    let recorder = PgAuditLogRecorder::new(pool.clone(), ch.clone(), Arc::clone(&license), true);
+
+    let wf_id = Uuid::new_v4();
+    let giver_user_id = Uuid::new_v4();
+    let workflow_event = AuditEvent {
+        table_name: "Monitor".to_string(),
+        operation: "create".to_string(),
+        record_id: Uuid::new_v4().to_string(),
+        tenant_id: Some(project_id.to_string()),
+        user_id: None,
+        actor_type: "Workflow".to_string(),
+        actor_id: Some(wf_id.to_string()),
+        api_key_name: None,
+        mcp_client_name: None,
+        workflow_name: Some("Auto Remediate".to_string()),
+        workflow_run_as_audit: Some(WorkflowRunAsAudit {
+            run_as: "CustomRole".to_string(),
+            custom_role_name: Some("Deploy Bot".to_string()),
+            given_by_user_id: Some(giver_user_id.to_string()),
+            given_by_api_key_id: None,
+            given_by_name: Some("Alice Admin".to_string()),
+        }),
+    };
+    assert!(recorder.record_event(&workflow_event, settled).await?);
+
+    let user_event = AuditEvent {
+        actor_type: "User".to_string(),
+        actor_id: None,
+        workflow_name: None,
+        record_id: Uuid::new_v4().to_string(),
+        ..workflow_event.clone()
+    };
+    let a_second_later = settled + ChronoDuration::seconds(1);
+    assert!(recorder.record_event(&user_event, a_second_later).await?);
+
+    // Capture raw JSON bodies delivered to a local v3 webhook export destination.
+    let captured: Arc<Mutex<Vec<String>>> = Arc::default();
+    let cap_clone = Arc::clone(&captured);
+    let app = Router::new().route(
+        "/audit-v3",
+        post(move |body: String| {
+            let cap = Arc::clone(&cap_clone);
+            async move {
+                cap.lock().push(body);
+                StatusCode::OK
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}/audit-v3", listener.local_addr()?);
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let export_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AuditLogExport" (
+               _id, version, "projectId", name, "destinationType", "isEnabled",
+               "schemaVersion", "startsAt", config, secrets
+           )
+           VALUES ($1, 1, $2, 'v3-export', 'webhook', true, 3, $3, $4, '{}'::jsonb)"#,
+    )
+    .bind(export_id)
+    .bind(project_id)
+    .bind(settled - ChronoDuration::minutes(1))
+    .bind(json!({ "url": endpoint, "bodyFormat": "ndjson" }))
+    .execute(&pool)
+    .await?;
+
+    let store = PgGovernanceStore::new(pool.clone(), ch.clone(), None);
+    store.set_webhook_ssrf_policy(SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    });
+    let semaphore = Semaphore::in_process();
+    let opts = AuditLogExportRunOptions {
+        is_exporting_active: true,
+        is_billing_enabled: true,
+        semaphore: &semaphore,
+        run_budget: Duration::from_secs(60),
+        retry_delay: Duration::from_millis(10),
+        lock_timeout: Duration::from_secs(60),
+        dashboard_url: "https://oneuptime.test",
+        host: "oneuptime.test",
+    };
+    let stats = store.run_pending_audit_exports(opts, now).await?;
+    assert_eq!(stats.delivered, 2);
+
+    let payloads = captured.lock().clone();
+    assert_eq!(payloads.len(), 1);
+    let records: Vec<Value> = payloads[0]
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    assert_eq!(records.len(), 2);
+
+    let wf_rec = records
+        .iter()
+        .find(|r| r["userType"] == "Workflow")
+        .ok_or("missing Workflow export record")?;
+    assert_eq!(wf_rec["schemaVersion"], 3);
+    assert_eq!(wf_rec["workflowId"], wf_id.to_string());
+    assert_eq!(wf_rec["workflowName"], "Auto Remediate");
+    assert_eq!(wf_rec["workflowRunAs"], "CustomRole");
+    assert_eq!(wf_rec["workflowRunAsCustomRoleName"], "Deploy Bot");
+    assert_eq!(
+        wf_rec["workflowRunAsGiverUserId"],
+        giver_user_id.to_string()
+    );
+    assert_eq!(wf_rec["workflowRunAsGiverApiKeyId"], Value::Null);
+    assert_eq!(wf_rec["workflowRunAsGiverName"], "Alice Admin");
+
+    let user_rec = records
+        .iter()
+        .find(|r| r["userType"] == "User")
+        .ok_or("missing User export record")?;
+    assert_eq!(user_rec["workflowRunAs"], Value::Null);
+    assert_eq!(user_rec["workflowRunAsCustomRoleName"], Value::Null);
+    assert_eq!(user_rec["workflowRunAsGiverUserId"], Value::Null);
+    assert_eq!(user_rec["workflowRunAsGiverApiKeyId"], Value::Null);
+    assert_eq!(user_rec["workflowRunAsGiverName"], Value::Null);
+
+    srv.abort();
     Ok(())
 }

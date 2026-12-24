@@ -10,8 +10,10 @@ use crate::license::{
 use async_trait::async_trait;
 use aws_lc_rs::{digest, hmac};
 use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{AppendHeaders, IntoResponse, Response};
 use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
+use ou_auth::crypto_tokens::BuiltCookie;
+use ou_auth::HttpProtocol;
 use ou_config::EnvSource;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,8 +43,21 @@ pub const SELF_HOSTED_USAGE_LOCK_KEY: &str = "EnterpriseMarketplace:enterprise-m
 /// Valkey lock TTL (`10` minutes).
 pub const SELF_HOSTED_USAGE_LOCK_TTL: Duration = Duration::from_secs(600);
 
-/// HttpOnly cookie carrying the buyer marketplace claim token (never placed in URL!).
-pub const MARKETPLACE_CLAIM_COOKIE: &str = "MarketplaceClaimToken";
+/// The cookie the buyer's browser carries the claim token of their purchase in
+/// (`MarketplaceClaimToken.CLAIM_COOKIE_NAME`). Whoever holds the token can attach the purchase
+/// to a project of theirs, so it is never put in a URL and no script can read it.
+pub const MARKETPLACE_CLAIM_COOKIE: &str = "oneuptime-marketplace-purchase";
+
+/// Where the claim token is sent: to the marketplace API, the only one that reads it. Signing
+/// in takes away every cookie it is sent, and so leaves this one.
+const MARKETPLACE_CLAIM_COOKIE_PATH: &str = "/api/marketplace";
+
+/// The cookie the Dashboard looks for after a sign-in, to bring a buyer whose purchase still
+/// waits back to `/accounts/marketplace` (`MARKETPLACE_PURCHASE_PENDING_COOKIE_NAME`).
+pub const MARKETPLACE_PURCHASE_PENDING_COOKIE: &str = "oneuptime-marketplace-purchase-pending";
+
+/// Where that marker is sent, and which pages can read it: the Dashboard's.
+const MARKETPLACE_PURCHASE_PENDING_COOKIE_PATH: &str = "/dashboard";
 
 /// How long a buyer's claim on a purchase answers (`MARKETPLACE_PURCHASE_TTL_IN_HOURS`).
 pub const MARKETPLACE_PURCHASE_TTL_HOURS: i64 = 24;
@@ -801,21 +816,40 @@ pub(crate) fn refused_arrival(title: &str, message: &str) -> Response {
         .into_response()
 }
 
-/// Sends the buyer's browser on to `location`, holding the claim's cookie.
-pub(crate) fn redirect_with_claim_cookie(claim_id: &str, location: &str) -> Response {
-    (
-        StatusCode::SEE_OTHER,
-        [
-            (
-                header::SET_COOKIE,
-                format!(
-                    "{MARKETPLACE_CLAIM_COOKIE}={claim_id}; Path=/; HttpOnly; SameSite=Lax; Secure"
-                ),
-            ),
-            (header::LOCATION, location.to_string()),
-        ],
-    )
-        .into_response()
+/// The `Set-Cookie` headers of a waiting purchase: the claim token's, then the marker's.
+type PurchaseCookies = AppendHeaders<[(header::HeaderName, String); 2]>;
+
+fn set_cookies(cookies: [BuiltCookie; 2]) -> PurchaseCookies {
+    AppendHeaders(cookies.map(|cookie| (header::SET_COOKIE, cookie.to_header_value())))
+}
+
+/// Has the buyer's browser keep the claim token, and the marker the Dashboard looks for, for as
+/// long as the claim answers (`MarketplaceClaimToken.setCookies`). Both are `Secure` whenever
+/// the browser is on HTTPS, which `protocol` says.
+pub(crate) fn purchase_cookies(token: &str, protocol: HttpProtocol) -> PurchaseCookies {
+    let max_age = MARKETPLACE_PURCHASE_TTL_HOURS * 60 * 60;
+    set_cookies([
+        BuiltCookie::new(MARKETPLACE_CLAIM_COOKIE, token, protocol)
+            .path(MARKETPLACE_CLAIM_COOKIE_PATH)
+            .max_age(max_age)
+            .http_only(true),
+        BuiltCookie::new(MARKETPLACE_PURCHASE_PENDING_COOKIE, "1", protocol)
+            .path(MARKETPLACE_PURCHASE_PENDING_COOKIE_PATH)
+            .max_age(max_age),
+    ])
+}
+
+/// Takes both cookies away again, on the paths they were set on
+/// (`MarketplaceClaimToken.clearCookies`).
+pub(crate) fn removed_purchase_cookies(protocol: HttpProtocol) -> PurchaseCookies {
+    let removal = |name, path| BuiltCookie::removal(name, path, protocol, false);
+    set_cookies([
+        removal(MARKETPLACE_CLAIM_COOKIE, MARKETPLACE_CLAIM_COOKIE_PATH),
+        removal(
+            MARKETPLACE_PURCHASE_PENDING_COOKIE,
+            MARKETPLACE_PURCHASE_PENDING_COOKIE_PATH,
+        ),
+    ])
 }
 
 /// The marketplace's token from what the buyer's browser posted: the HTML form AWS and

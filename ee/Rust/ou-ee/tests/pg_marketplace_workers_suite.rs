@@ -942,7 +942,21 @@ async fn execute_all_21_enterprise_worker_jobs_and_product_branding() -> TestRes
     ));
     let gov_store = Arc::new(PgGovernanceStore::new(pool.clone(), ch.clone(), cache_opt));
 
-    // 1. Run all 21 Enterprise jobs with default (unconfigured self-hosted marketplace) env.
+    // 1. Run all 21 Enterprise jobs with BILLING_ENABLED=false (self-hosted):
+    //    the 7 Cloud-only LicenseServer/Marketplace/Billing jobs must skip without touching DB/Stripe!
+    let trial_expired_project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (
+               _id, version, name, slug, "paymentProviderSubscriptionStatus", "trialEndsAt"
+           )
+           VALUES ($1, 1, 'SelfHostedTrialUntouched', $2, 'trialing', $3)"#,
+    )
+    .bind(trial_expired_project)
+    .bind(format!("sh-{}", trial_expired_project.simple()))
+    .bind(Utc::now() - ChronoDuration::days(5))
+    .execute(&pool)
+    .await?;
+
     let job_ctx = Arc::new(EnterpriseJobContext::new(
         pool.clone(),
         lock_opt.clone(),
@@ -961,11 +975,67 @@ async fn execute_all_21_enterprise_worker_jobs_and_product_branding() -> TestRes
         WorkerJobContext::new(name, queue, payload, JobDeadline::none())
     };
 
+    let cloud_only_jobs = [
+        "EnterpriseLicense:ReconcileInstanceUsage",
+        "EnterpriseLicense:SendCustomerLicenseEmails",
+        "EnterpriseLicense:SendLicenseNotificationEmails",
+        "Marketplace:VercelBilling",
+        "PaymentProvider:CheckSubscriptionStatus",
+        "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue",
+        "PaymentProvider:UpdateTeamMembersIfNull",
+    ];
     for spec in enterprise_job_catalog() {
         let exec = registry.resolve(spec);
         let wctx = mk_ctx(spec.name, spec.queue, json!({}));
         let res = exec.execute(spec, &wctx).await?;
         assert!(!res.summary.is_empty(), "empty summary for {}", spec.name);
+        if cloud_only_jobs.contains(&spec.name) {
+            assert_eq!(
+                res.records_processed, 0,
+                "Cloud-only job {} must skip when BILLING_ENABLED=false",
+                spec.name
+            );
+            assert!(
+                res.summary.to_ascii_lowercase().contains("billing"),
+                "Cloud-only job {} skip summary should explain billing disabled: {}",
+                spec.name,
+                res.summary
+            );
+        }
+    }
+    // Verify self-hosted CheckSubscriptionStatus did NOT flip trialing -> past_due!
+    let trial_status: Option<String> = sqlx::query_scalar(
+        r#"SELECT "paymentProviderSubscriptionStatus" FROM "Project" WHERE _id = $1"#,
+    )
+    .bind(trial_expired_project)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(trial_status.as_deref(), Some("trialing"));
+
+    // 1b. Run Cloud LicenseServer jobs with BILLING_ENABLED=true against live PG!
+    let cloud_license_ctx = Arc::new(EnterpriseJobContext::new(
+        pool.clone(),
+        lock_opt.clone(),
+        EnvSource::from_pairs([("BILLING_ENABLED", "true")]),
+        license.clone(),
+        session_lengths.clone(),
+        audit_recorder.clone(),
+        gov_store.clone(),
+        None,
+    ));
+    let cloud_license_exec = EnterpriseJobExecutor::new(cloud_license_ctx);
+    for name in [
+        "EnterpriseLicense:ReconcileInstanceUsage",
+        "EnterpriseLicense:SendCustomerLicenseEmails",
+        "EnterpriseLicense:SendLicenseNotificationEmails",
+    ] {
+        let spec = enterprise_job_catalog()
+            .iter()
+            .find(|s| s.name == name)
+            .ok_or("missing license job spec")?;
+        let wctx = mk_ctx(spec.name, spec.queue, json!({}));
+        let res = cloud_license_exec.execute(spec, &wctx).await?;
+        assert!(!res.summary.is_empty(), "empty summary for {name}");
     }
 
     // TeamMember:SyncSubscriptionSeats for a project, as the membership hooks queue it: with

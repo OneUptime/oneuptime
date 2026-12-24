@@ -9,6 +9,7 @@ use axum::Router;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
+use std::fmt;
 use std::future::IntoFuture;
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -101,10 +102,23 @@ pub fn list(data: Value, has_more: bool) -> Reply {
     )
 }
 
-#[derive(Debug, Default)]
+/// Told of each request before it is answered.
+type Listener = Arc<dyn Fn(&Call) + Send + Sync>;
+
+#[derive(Default)]
 struct Script {
     replies: HashMap<String, VecDeque<Reply>>,
     calls: Vec<Call>,
+    listener: Option<Listener>,
+}
+
+impl fmt::Debug for Script {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Script")
+            .field("replies", &self.replies)
+            .field("calls", &self.calls)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The scripted Stripe.
@@ -120,6 +134,11 @@ impl MockStripe {
             .entry(route.to_string())
             .or_default()
             .extend(replies);
+    }
+
+    /// Tells `listener` of each request from now on, before it is answered.
+    pub fn listen(&self, listener: impl Fn(&Call) + Send + Sync + 'static) {
+        self.0.lock().listener = Some(Arc::new(listener));
     }
 
     /// The requests sent so far.
@@ -165,6 +184,10 @@ async fn answer(State(mock): State<MockStripe>, request: Request) -> Response {
         headers: parts.headers,
         body: String::from_utf8_lossy(&bytes).into_owned(),
     };
+    let listener = mock.0.lock().listener.clone();
+    if let Some(listener) = listener {
+        listener(&call);
+    }
     let next = {
         let mut script = mock.0.lock();
         let next = script

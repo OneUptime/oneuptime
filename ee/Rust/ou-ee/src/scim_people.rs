@@ -16,8 +16,8 @@
 
 use crate::license::LicenseProvider;
 use crate::pg_scim::{
-    cap_scim_name, db_fail, parse_uuid_or_not_found, password_hash_fail, slug_for,
-    PgScimConnection, PgScimStore, PROJECT_AUTO_DEPROVISION_DISABLED,
+    cap_scim_name, db_fail, parse_uuid_or_not_found, password_hash_fail, scim_email_update_by,
+    slug_for, PgScimConnection, PgScimStore, PROJECT_AUTO_DEPROVISION_DISABLED,
     PROJECT_AUTO_PROVISION_DISABLED,
 };
 use crate::scim::{
@@ -743,15 +743,9 @@ impl PgScimStore {
         if is_taken {
             return Ok(());
         }
-        let change = Map::from_iter([("email".to_string(), json!(address))]);
+        let update = scim_email_update_by(person.id, address);
         self.service()
-            .update_one_by_id(
-                table("User")?,
-                person.id,
-                change,
-                None,
-                &InteractionProps::root(),
-            )
+            .update_by(table("User")?, update)
             .await
             .map_err(write_fail)?;
         Ok(())

@@ -123,6 +123,8 @@ pub struct BillingHookRuntime {
     pub semaphore: Arc<Semaphore>,
     /// Configured subscription plans.
     pub plans: SubscriptionPlans,
+    /// Stripe environment and metered price settings (`IS_TEST_ENVIRONMENT`, `WATCHED_TABLE_STRIPE_PRICE_ID`).
+    pub billing_settings: BillingSettings,
     /// The cloud marketplaces this server sells through, which bill a deleted project's last
     /// usage.
     pub marketplace_adapters: Arc<CloudMarketplaceAdapters>,
@@ -168,6 +170,7 @@ impl Default for BillingHookRuntime {
             cache: None,
             semaphore: Arc::new(Semaphore::in_process()),
             plans: SubscriptionPlans::default(),
+            billing_settings: BillingSettings::default(),
             marketplace_adapters: Arc::new(CloudMarketplaceAdapters::default()),
             vercel: None,
         }

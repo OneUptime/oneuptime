@@ -1,9 +1,7 @@
 //! Metered usage reporting, spend alerts, seat/trial sweeps, and webhook persistence.
 
 use super::routes::{format_claim_release_outcome, log_billing_error};
-use super::store_core::{
-    billing_err_str, pg_billing_err, release_optional_lock, ProjectBillingRow,
-};
+use super::store_core::{billing_err_str, pg_billing_err, ProjectBillingRow};
 use super::*;
 use crate::billing::{
     BillingError, BillingProvider, BillingService, BillingSettings, ExtendTrialRequest,
@@ -12,8 +10,9 @@ use crate::billing::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use futures::future::join_all;
-use ou_billing::{MeteredPlanReportOptions, ServerMeteredPlan, Trial};
+use ou_billing::{
+    BeforeUsageWrite, MeteredPlanReportOptions, ServerMeteredPlan, Trial, UsageWriteFuture,
+};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::CacheBackend;
 use ou_runtime::app_metrics::access::{
@@ -28,6 +27,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+mod report_pass;
+mod report_visits;
 mod spend_alerts;
 mod telemetry_usage;
 
@@ -38,6 +39,60 @@ pub use spend_alerts::{
     TELEMETRY_SPEND_SPIKE_MULTIPLIER,
 };
 pub use telemetry_usage::calculate_telemetry_usage_cost_usd;
+
+/// Who usage is reported to, and who may be charged for it.
+#[derive(Clone, Copy)]
+struct UsageReporting<'a> {
+    billing_service: &'a BillingService,
+    provider: &'a dyn BillingProvider,
+    payg: &'a PgPayAsYouGoService,
+    /// Done before each write: how the daily report waits for its turn.
+    before_usage_write: Option<&'a BeforeUsageWrite>,
+}
+
+/// How much of a product a subscription used.
+struct UsageWrite<'a> {
+    subscription_id: &'a str,
+    product: ProductType,
+    quantity: u64,
+    /// The live check, made a moment ago, that the project may be charged.
+    live: Option<&'a LiveUsageAuthorization>,
+    /// What the payment provider counts the usage once for.
+    idempotency_key: Option<&'a str>,
+}
+
+impl UsageReporting<'_> {
+    /// Tells the payment provider of `usage`: more than none only when the project may be
+    /// charged for it, asked again when the live check is no longer from a moment ago.
+    async fn write(&self, usage: UsageWrite<'_>, now: DateTime<Utc>) -> Result<(), BillingError> {
+        let payment_check = PgMeteredPaymentCheck::new(self.payg, self.provider, now);
+        let options = MeteredUsageWriteOptions {
+            payment_check: &payment_check,
+            live_authorization: usage.live,
+            before_usage_write: self.before_usage_write,
+            idempotency_key: usage.idempotency_key,
+        };
+        let plan = self.billing_service.metered_plan(usage.product);
+        self.provider
+            .add_or_update_metered_pricing(usage.subscription_id, &plan, usage.quantity, options)
+            .await
+    }
+}
+
+/// How many active monitors a project has: every one but a manual one, turned on or off
+/// (`ActiveMonitorLimit.COUNT_STATEMENT`, #14483, #14484).
+async fn count_monitors(
+    db: impl sqlx::PgExecutor<'_>,
+    project_id: Uuid,
+) -> Result<i32, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT COUNT(*)::int FROM "Monitor"
+           WHERE "projectId" = $1 AND "monitorType" <> 'Manual' AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_one(db)
+    .await
+}
 
 impl PgBillingStore {
     /// Marks trials whose `"trialEndsAt" <= now` and status is still `'trialing'` as `'past_due'`.
@@ -598,170 +653,133 @@ impl PgBillingStore {
         res
     }
 
-    /// Counts billed active monitors for `project_id` using Node's canonical
-    /// `ActiveMonitorLimit.COUNT_STATEMENT`: every non-deleted monitor except `Manual`
-    /// (`#14483` #3, `#14484` #3).
+    /// How many active monitors `project_id` has: what its plan's limit is held to, and what it is
+    /// billed for.
     pub async fn count_active_monitors(&self, project_id: Uuid) -> Result<u64, sqlx::Error> {
-        let count: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "Monitor"
-               WHERE "projectId" = $1
-                 AND "monitorType" <> 'Manual'
-                 AND "deletedAt" IS NULL"#,
+        let count = count_monitors(&self.pool, project_id).await?;
+        Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    /// Counts a project's active monitors and keeps the count on the project, when it changed
+    /// (`ActiveMonitorLimit.refreshCount`). Under the lock its monitors are created under, so
+    /// one that is about to be there is counted, and of two counts the last one is kept.
+    async fn refresh_active_monitor_count(&self, project_id: Uuid) -> Result<i32, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("project-limit:active-monitors:{project_id}"))
+            .execute(&mut *tx)
+            .await?;
+        let count = count_monitors(&mut *tx, project_id).await?;
+        sqlx::query(
+            r#"UPDATE "Project" SET "currentActiveMonitorsCount" = $2
+               WHERE _id = $1 AND "currentActiveMonitorsCount" IS DISTINCT FROM $2"#,
         )
         .bind(project_id)
-        .fetch_one(&self.pool)
+        .bind(count)
+        .execute(&mut *tx)
         .await?;
-        Ok(u64::try_from(count.max(0)).unwrap_or(0))
+        tx.commit().await?;
+        Ok(count)
     }
 
-    /// Updates active monitor count meters on `"Project"` for `project_id` (or all projects when `None`).
-    pub async fn report_active_monitor_usage(
-        &self,
-        project_id: Option<Uuid>,
-    ) -> Result<u64, sqlx::Error> {
-        let project_ids: Vec<Uuid> = match project_id {
-            Some(pid) => vec![pid],
-            None => sqlx::query_scalar(
-                r#"SELECT _id FROM "Project" WHERE "deletedAt" IS NULL ORDER BY "createdAt" ASC"#,
-            )
-            .fetch_all(&self.pool)
-            .await?,
-        };
-        let mut updated = 0u64;
-        for pid in project_ids {
-            let count_u64 = self.count_active_monitors(pid).await?;
-            let count_i32 = i32::try_from(count_u64).unwrap_or(i32::MAX);
-            sqlx::query(
-                r#"UPDATE "Project"
-                   SET "currentActiveMonitorsCount" = $2,
-                       "paymentProviderActiveMonitorsCount" = $2,
-                       "updatedAt" = NOW()
-                   WHERE _id = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(pid)
-            .bind(count_i32)
-            .execute(&self.pool)
-            .await?;
-            updated += 1;
-        }
-        Ok(updated)
-    }
-
-    /// Node's `ActiveMonitoringMeteredPlan.reportQuantityToBillingProvider`: counts non-Manual
-    /// monitors, updates `currentActiveMonitorsCount`, reports quantity (or `0` when the project
-    /// may no longer be charged) to Stripe metered subscription, and records
-    /// `paymentProviderActiveMonitorsCount` (`#14484` #3). Interactive requests are never paced.
+    /// Tells the payment provider how many active monitors `project_id` has, as the job a change
+    /// of its monitors queues does (#12372), and answers how many projects it told of: none on a
+    /// server without billing.
     pub async fn report_active_monitor_usage_with_provider(
         &self,
-        project_id: Option<Uuid>,
+        project_id: Uuid,
         billing_service: &BillingService,
         payg: &PgPayAsYouGoService,
-        now: DateTime<Utc>,
-    ) -> Result<u64, String> {
-        self.report_active_monitor_usage_with_provider_paced(
-            project_id,
-            billing_service,
-            payg,
-            None,
-            now,
-        )
-        .await
-    }
-
-    pub(super) async fn report_active_monitor_usage_with_provider_paced(
-        &self,
-        project_id: Option<Uuid>,
-        billing_service: &BillingService,
-        payg: &PgPayAsYouGoService,
-        pacer: Option<&PaymentProviderWritePacer>,
         now: DateTime<Utc>,
     ) -> Result<u64, String> {
         let Some(provider) = billing_service.provider_if_enabled() else {
-            return self
-                .report_active_monitor_usage(project_id)
-                .await
-                .map_err(billing_err_str);
+            return Ok(0);
         };
-        let project_ids: Vec<Uuid> = match project_id {
-            Some(pid) => vec![pid],
-            None => sqlx::query_scalar(
-                r#"SELECT _id FROM "Project" WHERE "deletedAt" IS NULL ORDER BY _id ASC"#,
-            )
-            .fetch_all(&self.pool)
-            .await
-            .map_err(billing_err_str)?,
+        let usage = UsageReporting {
+            billing_service,
+            provider: provider.as_ref(),
+            payg,
+            before_usage_write: None,
         };
-        let plan = billing_service.metered_plan(ProductType::ActiveMonitoring);
-        let payment_check = PgMeteredPaymentCheck::new(payg, provider.as_ref(), now);
-        let mut updated = 0u64;
+        self.report_active_monitors(&usage, project_id, None, now)
+            .await?;
+        Ok(1)
+    }
 
-        for pid in project_ids {
-            let count_u64 = self
-                .count_active_monitors(pid)
-                .await
-                .map_err(billing_err_str)?;
-            let count_i32 = i32::try_from(count_u64).unwrap_or(i32::MAX);
-
-            sqlx::query(
-                r#"UPDATE "Project"
-                   SET "currentActiveMonitorsCount" = $2, "updatedAt" = NOW()
-                   WHERE _id = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(pid)
-            .bind(count_i32)
-            .execute(&self.pool)
+    /// Counts a project's active monitors and tells the payment provider
+    /// (`ActiveMonitoringMeteredPlan.reportQuantityToBillingProvider`). `handed` is the daily
+    /// report's check of whether the project may be charged; without it, one is made.
+    ///
+    /// A project that may not be charged is written nothing, so a Free project's monitors cost
+    /// nothing, not even a request. But when the provider still holds a count of it - from the
+    /// paid plan it left, or the card it removed - it is told there are none, once.
+    async fn report_active_monitors(
+        &self,
+        usage: &UsageReporting<'_>,
+        project_id: Uuid,
+        handed: Option<Option<&LiveUsageAuthorization>>,
+        now: DateTime<Utc>,
+    ) -> Result<(), String> {
+        let count = self
+            .refresh_active_monitor_count(project_id)
             .await
             .map_err(billing_err_str)?;
-
-            let metered_row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-                r#"SELECT "paymentProviderMeteredSubscriptionId", "billingMarketplace"
-                   FROM "Project"
-                   WHERE _id = $1 AND "deletedAt" IS NULL
-                   LIMIT 1"#,
-            )
-            .bind(pid)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(billing_err_str)?;
-
-            let metered_sub = metered_row
-                .and_then(|(sub_id, marketplace)| marketplace.is_none().then_some(sub_id).flatten())
-                .filter(|s| !s.is_empty());
-            if let Some(metered_sub_id) = metered_sub {
-                let auth = payg
-                    .authorize_usage_now(pid, true, Some(provider.as_ref()), now)
-                    .await?;
-                let (reported_qty, live_auth) = match auth {
-                    Some(a) => (count_u64, Some(a)),
-                    None => (0, None),
-                };
-                let mut opts = MeteredUsageWriteOptions::new(&payment_check);
-                opts.live_authorization = live_auth.as_ref();
-                if let Some(write_pacer) = pacer {
-                    write_pacer.before_write().await;
-                }
-                let report_result = provider
-                    .add_or_update_metered_pricing(&metered_sub_id, &plan, reported_qty, opts)
-                    .await;
-                count_billing_metered_report(
-                    ProductType::ActiveMonitoring.as_str(),
-                    report_result.is_ok(),
-                );
-                report_result.map_err(billing_err_str)?;
-                sqlx::query(
-                    r#"UPDATE "Project"
-                       SET "paymentProviderActiveMonitorsCount" = $2, "updatedAt" = NOW()
-                       WHERE _id = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(pid)
-                .bind(i32::try_from(reported_qty).unwrap_or(i32::MAX))
-                .execute(&self.pool)
-                .await
-                .map_err(billing_err_str)?;
+        let checked = match handed {
+            Some(_) => None,
+            None => {
+                let provider = Some(usage.provider);
+                usage
+                    .payg
+                    .authorize_usage_now(project_id, true, provider, now)
+                    .await?
             }
-            updated += 1;
+        };
+        let live = handed.unwrap_or(checked.as_ref());
+        let project: Option<(Option<String>, Option<String>, Option<i32>)> = sqlx::query_as(
+            r#"SELECT CASE WHEN "billingMarketplace" IS NULL
+                           THEN NULLIF("paymentProviderMeteredSubscriptionId", '') END,
+                      NULLIF("paymentProviderPlanId", ''),
+                      "paymentProviderActiveMonitorsCount"
+               FROM "Project" WHERE _id = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(billing_err_str)?;
+        let Some((subscription_id, plan_id, held)) = project else {
+            return Ok(());
+        };
+        let (count, live) = match (&subscription_id, live) {
+            (Some(_), Some(live)) if plan_id.is_some() => (count, Some(live)),
+            (Some(_), Some(_)) => return Ok(()),
+            _ if held.is_some_and(|held| held > 0) => (0, None),
+            _ => return Ok(()),
+        };
+        if let Some(subscription_id) = &subscription_id {
+            let monitors = UsageWrite {
+                subscription_id,
+                product: ProductType::ActiveMonitoring,
+                quantity: u64::try_from(count).unwrap_or(0),
+                live,
+                idempotency_key: None,
+            };
+            usage.write(monitors, now).await.map_err(billing_err_str)?;
         }
-        Ok(updated)
+        let kept = sqlx::query(
+            r#"UPDATE "Project" SET "paymentProviderActiveMonitorsCount" = $2
+               WHERE _id = $1 AND "paymentProviderActiveMonitorsCount" IS DISTINCT FROM $2"#,
+        )
+        .bind(project_id)
+        .bind(count)
+        .execute(&self.pool)
+        .await;
+        // What was written stands: the next report writes the count once more.
+        if let Err(err) = kept {
+            tracing::warn!(
+                "The active monitor count of project {project_id} was written to the payment provider, but could not be kept on the project: {err}"
+            );
+        }
+        Ok(())
     }
 
     /// Dispatches a verified Stripe webhook event to PostgreSQL billing tables (legacy direct path).

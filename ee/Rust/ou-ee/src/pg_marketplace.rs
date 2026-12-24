@@ -11,15 +11,16 @@ use crate::cloud_marketplace_usage::{
     set_marketplace_billing_status,
 };
 use crate::marketplace::{
-    redirect_with_claim_cookie, CloudMarketplaceKind, PendingMarketplaceClaim,
-    ResolvedMarketplacePurchase, SelfHostedUsageState, SelfHostedUsageStore,
-    StoredSelfHostedBilling, MARKETPLACE_CLAIM_COOKIE, MARKETPLACE_PURCHASE_TTL_HOURS,
+    purchase_cookies, CloudMarketplaceKind, PendingMarketplaceClaim, ResolvedMarketplacePurchase,
+    SelfHostedUsageState, SelfHostedUsageStore, StoredSelfHostedBilling,
+    MARKETPLACE_PURCHASE_TTL_HOURS,
 };
 use async_trait::async_trait;
 use aws_lc_rs::digest;
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_auth::HttpProtocol;
 use ou_billing::SubscriptionPlan;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -62,16 +63,16 @@ pub enum Arrival {
 }
 
 impl Arrival {
-    /// The answer that sends the buyer there (`sendBuyerToPurchasePage`); `claimed` is where
-    /// a claimed purchase goes.
-    fn into_redirect(self, claimed: &str) -> Response {
+    /// The answer that sends the buyer there (`sendBuyerToPurchasePage`), over `protocol`;
+    /// `claimed` is where a claimed purchase goes.
+    fn into_redirect(self, claimed: &str, protocol: HttpProtocol) -> Response {
+        let to = |page: String| (StatusCode::SEE_OTHER, [(header::LOCATION, page)]);
         match self {
-            Self::Linked(project_id) => (
-                StatusCode::SEE_OTHER,
-                [(header::LOCATION, billing_page(project_id))],
-            )
-                .into_response(),
-            Self::Claim(token) => redirect_with_claim_cookie(&token, claimed),
+            Self::Linked(project_id) => to(billing_page(project_id)).into_response(),
+            Self::Claim(token) => {
+                let cookies = purchase_cookies(&token, protocol);
+                (cookies, to(claimed.to_string())).into_response()
+            }
         }
     }
 }
@@ -226,10 +227,6 @@ impl ProjectRefusal {
             }
         }
     }
-}
-
-fn clear_claim_cookie_header() -> String {
-    format!("{MARKETPLACE_CLAIM_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure")
 }
 
 fn mp_err_str(err: impl fmt::Display) -> String {
