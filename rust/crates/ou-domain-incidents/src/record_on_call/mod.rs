@@ -4,8 +4,9 @@
 //! Mirrors Node's `IncidentService` / `AlertService` / `IncidentEpisodeService` /
 //! `AlertEpisodeService` on-call rule evaluation and `executeOnCallDutyPoliciesAsync`:
 //!
-//! 1. Verifies the record starts `Open` (already acknowledged, resolved, or deleted records do not
-//!    page on call, matching `StartingStageUtil.pagesOnCall`).
+//! 1. Verifies the record starts `Open` (`StartingStageUtil.pagesOnCall`). One that is created
+//!    already acknowledged or resolved pages nobody and says so in its feed; one that somebody
+//!    took since, or that is gone, is left alone.
 //! 2. Collects all `onCallDutyPolicies` already attached to the record via its M2M join table.
 //! 3. Evaluates enabled project on-call rules (`IncidentOnCallRule`, `AlertOnCallRule`,
 //!    `IncidentEpisodeOnCallRule`, `AlertEpisodeOnCallRule`) — supporting both structured
@@ -58,6 +59,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 mod changes;
+mod created_handled;
 mod follow_up;
 mod incident_changes;
 mod owner_changes;
@@ -69,6 +71,8 @@ mod tests;
 
 use changes::one_run_of_rules_at_a_time;
 pub(crate) use changes::{queue_pages_of_new_texts, Changed, RecordChange};
+use created_handled::created_handled_as;
+pub(crate) use created_handled::tell_that_no_one_was_paged;
 pub use follow_up::FollowUpPaging;
 pub(crate) use owner_changes::{is_being_created, is_noted_in_create, NewAlert};
 pub(crate) use quiet_alerts::{is_paged_by_episode, leave_paging_to_episode};
@@ -103,6 +107,9 @@ pub struct ScheduledRecordPolicies {
     pub not_started: usize,
     /// What the record's on-call rules did, for its feed ([`tell_on_call_rules`]).
     pub rules_did: OnCallRulesDid,
+    /// The record was created already acknowledged or resolved, so that none of its policies
+    /// runs. Its feed says so ([`tell_that_no_one_was_paged`]).
+    pub(crate) created_handled_as: Option<RecordLifecycleState>,
 }
 
 /// What a record's on-call rules did to it (`createRuleExecutedFeedItem` of Node's engines).
@@ -432,9 +439,9 @@ pub async fn schedule_on_call_policies_for_record_at(
 enum Occasion {
     /// It was created.
     Created,
-    /// It was created, and its episode pages for it: its policies are found and count as started,
-    /// and none of them runs.
-    LeftToEpisode,
+    /// It was created, and pages nobody: its episode pages for it, or somebody had it in hand
+    /// already. Its policies are found and count as started, and none of them runs.
+    PagesNobody,
     /// Its grouping rule opened it again at this moment. What ran before does not count.
     Reopened(DateTime<Utc>),
 }
@@ -766,12 +773,26 @@ async fn schedule_on_call_policies_with_clock(
     };
     let _until_all_is_written = one_run_of_rules_at_a_time(kind, record_id).await;
 
-    // Only records starting Open page on call (`StartingStageUtil.pagesOnCall`).
-    let lifecycle =
-        read_record_lifecycle_state(pool, project_id, spec.pending_kind, record_id).await?;
-    if lifecycle != RecordLifecycleState::Open {
+    // Only a record that starts open pages on call (`StartingStageUtil.pagesOnCall`).
+    let state = read_record_lifecycle_state(pool, project_id, spec.pending_kind, record_id).await?;
+    if state == RecordLifecycleState::Deleted {
         return Ok(ScheduledRecordPolicies::default());
     }
+    let created_handled_as = match occasion {
+        // How it was created is over.
+        Occasion::Reopened(_) => None,
+        Occasion::Created | Occasion::PagesNobody => {
+            created_handled_as(pool, spec, project_id, record_id, state).await?
+        }
+    };
+    let occasion = if created_handled_as.is_some() {
+        Occasion::PagesNobody
+    } else if state == RecordLifecycleState::Open {
+        occasion
+    } else {
+        // Somebody took it since.
+        return Ok(ScheduledRecordPolicies::default());
+    };
 
     let Some(mut snapshot) = load_record_snapshot(pool, spec, project_id, record_id).await? else {
         return Ok(ScheduledRecordPolicies::default());
@@ -818,14 +839,23 @@ async fn schedule_on_call_policies_with_clock(
 
     // 4. Stamp `onCallPoliciesStartedAt` (and `isOnCallPolicyExecuted` on episodes).
     let claimed_start = stamp_on_call_policies_started(pool, spec, record_id, now).await?;
-    if occasion == Occasion::LeftToEpisode {
-        attach_rule_responder_policies(pool, spec, record_id, &collected.rule_added_responders)
-            .await;
+    if occasion == Occasion::PagesNobody {
+        let attached_policy_ids =
+            attach_rule_responder_policies(pool, spec, record_id, &collected.rule_added_responders)
+                .await;
+        let is_attached = |policy: &Uuid| attached_policy_ids.contains(policy);
+        let rules_did = OnCallRulesDid {
+            rule_names: rules_that_did(&collected.matched_rules, is_attached),
+            attached_policy_ids,
+            observer_policy_ids: Vec::new(),
+        };
         return Ok(ScheduledRecordPolicies {
             claimed_start,
             matched_rule_ids,
             responder_policy_ids: collected.responder_policy_ids,
             observer_policy_ids: collected.observer_policy_ids,
+            rules_did,
+            created_handled_as,
             ..ScheduledRecordPolicies::default()
         });
     }
@@ -833,7 +863,7 @@ async fn schedule_on_call_policies_with_clock(
     // 5. Deduplicate per policy against existing execution logs for this record.
     let since = match occasion {
         Occasion::Reopened(at) => Some(at),
-        Occasion::Created | Occasion::LeftToEpisode => None,
+        Occasion::Created | Occasion::PagesNobody => None,
     };
     let already_started = load_already_started_policy_ids(pool, spec, record_id, since).await?;
     let mut execution_log_ids: Vec<Uuid> = Vec::new();
@@ -900,6 +930,7 @@ async fn schedule_on_call_policies_with_clock(
         immediate_execution_log_ids,
         not_started: not_started.len(),
         rules_did,
+        created_handled_as: None,
     })
 }
 

@@ -2,7 +2,10 @@
 //! (`suppressAlertNotifications`): none of its own policies runs, and its feed says which rule
 //! skipped them (Node's `AlertService.executeAlertOnCallDutyPoliciesAsync` with a suppression).
 
-use super::{schedule_on_call_policies_with_clock, Occasion};
+use super::created_handled::has_on_call_entry;
+use super::{
+    schedule_on_call_policies_with_clock, tell_on_call_rules, tell_that_no_one_was_paged, Occasion,
+};
 use crate::escalation::TriggeredRecordKind;
 use crate::pg::pg_err;
 use crate::state::{DomainError, SystemClock};
@@ -62,8 +65,9 @@ pub(crate) async fn is_paged_by_episode(
 }
 
 /// Leaves the pages of an alert to its episode. Its policies count as started, so that nothing
-/// starts them later, and the feed of an alert that has any says once why none of them ran. Its
-/// `creator`, who is made its owner once its create returns, counts as one already.
+/// starts them later, and the feed of an alert that has any says once why none of them ran: for
+/// one that was created already acknowledged or resolved, that is the reason. Its `creator`, who
+/// is made its owner once its create returns, counts as one already.
 pub(crate) async fn leave_paging_to_episode(
     service: &PgService,
     feeds: &RecordFeeds,
@@ -71,20 +75,26 @@ pub(crate) async fn leave_paging_to_episode(
     (project_id, alert_id): (Uuid, Uuid),
     creator: Option<Uuid>,
 ) -> Result<(), DomainError> {
+    let (kind, alert) = (TriggeredRecordKind::Alert, (project_id, alert_id));
     let left = schedule_on_call_policies_with_clock(
         pool,
-        TriggeredRecordKind::Alert,
-        (project_id, alert_id),
+        kind,
+        alert,
         creator,
         Arc::new(SystemClock),
-        Occasion::LeftToEpisode,
+        Occasion::PagesNobody,
     )
     .await?;
     if left.responder_policy_ids.is_empty() && left.observer_policy_ids.is_empty() {
         return Ok(());
     }
+    tell_on_call_rules(pool, service, kind, alert, &left.rules_did).await;
+    if left.created_handled_as.is_some() {
+        return tell_that_no_one_was_paged(pool, service, kind, alert, &left).await;
+    }
     // Started by an earlier run, which may have ended before it wrote the entry.
-    if !left.claimed_start && has_entry(pool, project_id, alert_id).await? {
+    let words = NOTIFICATIONS_SUPPRESSED_FEED_TITLE;
+    if !left.claimed_start && has_on_call_entry(pool, kind, alert, words).await? {
         return Ok(());
     }
     let rule = suppressing_rule(pool, project_id, alert_id)
@@ -108,21 +118,4 @@ pub(crate) async fn leave_paging_to_episode(
         RecordEntry::new(AlertFeedEventType::ON_CALL_POLICY.as_str(), markdown).color(GRAY_500);
     feeds.write_checked(service, &record, entry).await?;
     Ok(())
-}
-
-async fn has_entry(pool: &PgPool, project_id: Uuid, alert_id: Uuid) -> Result<bool, DomainError> {
-    sqlx::query_scalar(
-        r#"SELECT EXISTS(
-               SELECT 1 FROM "AlertFeed"
-               WHERE "projectId" = $1 AND "alertId" = $2 AND "alertFeedEventType" = $3
-                 AND POSITION($4 IN "feedInfoInMarkdown") > 0 AND "deletedAt" IS NULL
-           )"#,
-    )
-    .bind(project_id)
-    .bind(alert_id)
-    .bind(AlertFeedEventType::ON_CALL_POLICY.as_str())
-    .bind(NOTIFICATIONS_SUPPRESSED_FEED_TITLE)
-    .fetch_one(pool)
-    .await
-    .map_err(pg_err("record_on_call"))
 }
