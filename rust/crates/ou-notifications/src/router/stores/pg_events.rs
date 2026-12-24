@@ -148,7 +148,7 @@ impl PgNotificationDataStore {
                         )
                         .await
                 }
-                "2" | "3" => answers.pass_on(uuid).await,
+                "2" => answers.pass_on(uuid).await,
                 _ => Ok(false),
             };
         }
@@ -207,7 +207,7 @@ impl PgNotificationDataStore {
             }
             return Ok(true);
         }
-        if trimmed == "2" || trimmed == "3" {
+        if trimmed == "2" {
             let msg = "User passed the page on via phone keypad.";
             if !record_keypad_answer(&self.service, uuid, KeypadAnswer::PassedOn, msg).await? {
                 return Ok(false);
