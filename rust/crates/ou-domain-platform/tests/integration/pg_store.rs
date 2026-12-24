@@ -2072,11 +2072,31 @@ async fn pg_blocklist_feeds_blocks_protected_entities_and_fetches() -> TestResul
         loaded.source_ip_allowlist,
         vec!["198.51.100.1", "203.0.113.0/24"]
     );
-    assert_eq!(loaded.entries.len(), 3);
-    assert!(!loaded.entries[0].is_ipv6);
-    assert_eq!(loaded.entries[0].comment.as_deref(), Some("scanner"));
-    assert!(loaded.entries[1].is_ipv6);
-    assert_eq!(loaded.entries[2].address, "198.51.100.9");
+    // In the order of the addresses, each with until when it is blocked and not its reason.
+    let served: Vec<(&str, bool, Option<&str>)> = loaded
+        .entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.address.as_str(),
+                entry.is_ipv6,
+                entry.comment.as_deref(),
+            )
+        })
+        .collect();
+    let until = format!(
+        "OneUptime blocklist until {} UTC",
+        future.format("%Y-%m-%d %H:%M")
+    );
+    let until_lifted = Some("OneUptime blocklist until lifted");
+    assert_eq!(
+        served,
+        [
+            ("198.51.100.9", false, until_lifted),
+            ("203.0.113.55", false, Some(until.as_str())),
+            ("2001:db8::/32", true, until_lifted),
+        ]
+    );
     // What the project protects is read once a fetch is let in, not with the feed.
     assert!(loaded.protected_addresses.is_empty());
     let held = store
