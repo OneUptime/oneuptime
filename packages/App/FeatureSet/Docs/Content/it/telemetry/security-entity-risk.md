@@ -82,7 +82,7 @@ Alcune entità contano più di altre: un domain controller, l'account di un diri
 | Alta | ×1.5 |
 | Estrema | ×2 |
 
-Una voce è un valore o un modello con `*`, senza distinzione tra maiuscole e minuscole: `dc-*` indica ogni domain controller, e `*@contractors.example` ogni collaboratore esterno. **Tipo** la limita a utenti, host, indirizzi IP o archivi dati; vuoto li comprende tutti. Quando più voci nominano un'entità, conta la più specifica: un valore scritto per intero prima di un modello, e un modello più lungo prima di uno più corto. Una modifica raggiunge il punteggio di ogni entità in pochi minuti. Sicurezza dei dati aggiunge da sé gli archivi dati che ritiene sensibili, quelli di livello Confidenziale come Alta e quelli di livello Ristretto come Estrema; se modifichi una di queste voci diventa tua, e Sicurezza dei dati non la tocca più.
+Una voce è un valore o un modello con `*`, senza distinzione tra maiuscole e minuscole: `dc-*` indica ogni domain controller, e `*@contractors.example` ogni collaboratore esterno. **Tipo** la limita a utenti, host, indirizzi IP o archivi dati; vuoto li comprende tutti. Quando più voci nominano un'entità, conta la più specifica: un valore scritto per intero prima di un modello, e un modello più lungo prima di uno più corto. Una modifica raggiunge il punteggio di ogni entità in pochi minuti. Sicurezza dei dati aggiunge da sé gli archivi dati che ritiene sensibili, quelli di livello Confidenziale come Alta e quelli di livello Ristretto come Estrema; se modifichi una di queste voci diventa tua, e Sicurezza dei dati non la tocca più. Una voce eliminata ritorna finché l'archivio dati è sensibile; se per te l'archivio conta meno, imposta invece la sua voce su Bassa.
 
 ## La pagina di un'entità
 

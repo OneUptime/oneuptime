@@ -127,6 +127,20 @@ async fn a_public_store_of_card_numbers_opens_issues_a_case_an_alert_and_an_emai
             .contains("data-store:cloud:aws:invoices"),
         "{cases:?}"
     );
+    // The store is listed under the name its case gives it, so its first issues count for more.
+    assert_eq!(
+        h.read(
+            r#"SELECT entry."value", entry."criticality" AS "listed", risk."criticality" AS "counted"
+                 FROM "SecurityEntityCriticality" entry
+                 JOIN "SecurityEntityRisk" risk ON lower(risk."entityValue") = lower(entry."value")"#
+        )
+        .await?,
+        [json!({
+            "value": "data-store:cloud:aws:invoices",
+            "listed": "Extreme",
+            "counted": "Extreme",
+        })]
+    );
     // Each Critical issue links to the case and to its alert.
     let links = h
         .read(
