@@ -232,20 +232,23 @@ async fn a_server_that_runs_changes_no_table() -> TestResult {
         "NetworkControllerConnection:ReadDueConnections",
     ];
     let queue = PgQueueBackend::new(pool.clone());
+    let mut queued = Vec::new();
     for job in every_minute {
         let spec = find_job_spec(job, false).ok_or(job)?;
         let run = json!({ "jobName": job, "isScheduledRun": true, "data": {} });
-        queue
+        let id = queue
             .enqueue(&EnqueueJob::new(spec.queue.as_str(), run))
             .await?;
+        queued.push(id.ok_or(job)?);
     }
+    // These runs only: the server queues all its jobs of a minute besides.
     tokio::time::timeout(LIMIT, async {
         loop {
             let waiting: i64 = sqlx::query_scalar(
                 r#"SELECT COUNT(*) FROM "ou_jobs"
-                   WHERE "payload" ->> 'jobName' = ANY($1) AND "status" IN ('queued', 'running')"#,
+                   WHERE "id" = ANY($1) AND "status" IN ('queued', 'running')"#,
             )
-            .bind(every_minute.as_slice())
+            .bind(queued.as_slice())
             .fetch_one(pool)
             .await?;
             if waiting == 0 {
