@@ -5,13 +5,13 @@
 //! it in the task's conversation.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use serde::Serialize;
 
 use crate::code_agent::CodeAgentError;
 use crate::code_fix_git::show_last_commit;
 use crate::governance::SecretRedactor;
+use crate::runner_git::WorkingCopy;
 
 /// The most files a report's diff names (`MAX_DIFF_FILES`).
 pub const MAX_DIFF_FILES: usize = 100;
@@ -198,12 +198,12 @@ fn hunks_of(patch: &str) -> &str {
     hunks.trim_end_matches(['\r', '\n'])
 }
 
-/// What the last commit of `repo_path` changed (`getLastCommitChanges`): each file, counted,
+/// What the last commit in `copy` changed (`getLastCommitChanges`): each file, counted,
 /// with its diff as far as the report's limits go, every secret the Runner knows hidden. Never
 /// fails: the change is pushed by the time it is read, and a report without its diff is better
 /// than a turn that says it failed.
-pub async fn last_commit_changes(repo_path: &Path, redactor: &SecretRedactor) -> CodeTaskChanges {
-    match read_last_commit_changes(repo_path, redactor).await {
+pub async fn last_commit_changes(copy: &WorkingCopy, redactor: &SecretRedactor) -> CodeTaskChanges {
+    match read_last_commit_changes(copy, redactor).await {
         Ok(changes) => changes,
         Err(error) => {
             tracing::error!("Error reading the last commit's changes: {error}");
@@ -213,14 +213,13 @@ pub async fn last_commit_changes(repo_path: &Path, redactor: &SecretRedactor) ->
 }
 
 async fn read_last_commit_changes(
-    repo_path: &Path,
+    copy: &WorkingCopy,
     redactor: &SecretRedactor,
 ) -> Result<CodeTaskChanges, CodeAgentError> {
-    let entries = parse_numstat(
-        &show_last_commit(repo_path, &["--numstat", "-z", "-M"], &[], redactor).await?,
-    );
+    let entries =
+        parse_numstat(&show_last_commit(copy, &["--numstat", "-z", "-M"], &[], redactor).await?);
     let statuses = parse_name_status(
-        &show_last_commit(repo_path, &["--name-status", "-z", "-M"], &[], redactor).await?,
+        &show_last_commit(copy, &["--name-status", "-z", "-M"], &[], redactor).await?,
     );
     let mut changes = CodeTaskChanges {
         files: Vec::new(),
@@ -247,7 +246,7 @@ async fn read_last_commit_changes(
                 .into_iter()
                 .chain([entry.path.as_str()])
                 .collect();
-            let shown = show_last_commit(repo_path, &["-M"], &paths, redactor).await?;
+            let shown = show_last_commit(copy, &["-M"], &paths, redactor).await?;
             let mut hunks = redactor.redact(hunks_of(&shown), &[]);
             let allowed = MAX_FILE_PATCH_LENGTH.min(budget);
             if let Some((cut_at, _)) = hunks.char_indices().nth(allowed) {
