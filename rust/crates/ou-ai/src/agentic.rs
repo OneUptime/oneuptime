@@ -2,9 +2,13 @@
 //! external read-only MCP tool dispatch, loop/paging/redaction enforcement, and JSON Schema
 //! structured output extraction with 1–2 bounded repair passes.
 
+mod context_size;
+mod run_end;
 mod runner;
 mod schema;
 
+pub(crate) use context_size::citations_left_out;
+pub use run_end::RunEnd;
 pub use runner::*;
 pub use schema::*;
 
