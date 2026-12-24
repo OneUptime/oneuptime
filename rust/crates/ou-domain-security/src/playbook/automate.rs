@@ -19,7 +19,7 @@ use ou_notifications::blocked_projects::not_sent_reason;
 use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::messaging_push::{
     is_retryable_webhook_status, send_signed_webhook_checked, CertificateRefusal,
-    CheckedWebhookDelivery, WebhookCertificateCheck,
+    CheckedWebhookDelivery, WebhookCertificateCheck, WEBHOOK_RETRY_DELAYS,
 };
 use ou_notifications::smtp_egress::SystemResolver;
 use ou_notifications::webhook_address::{mask_webhook_address, mask_webhook_address_in};
@@ -32,8 +32,6 @@ use uuid::Uuid;
 
 /// What a step's webhook says it is (`X-OneUptime-Event`).
 pub const WEBHOOK_EVENT: &str = "security.case.playbook";
-/// The waits before a webhook is sent again (`WEBHOOK_RETRY_BASE_DELAY_MS`, doubled).
-const WEBHOOK_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
 /// The most of a webhook's body its log keeps (`MAX_LOGGED_BODY_LENGTH`).
 const LOGGED_BODY_LIMIT: usize = 2_000;
 /// The longest status message a webhook log keeps.

@@ -35,7 +35,7 @@ use crate::executors::owner_event_words::{
 };
 use crate::executors::owner_notifications::{
     deliver_to_owner, load_user_locale_prefs, owners_reached_by_on_call_page,
-    resolve_resource_owners, DeliveryRowParams, UserLocalePrefs,
+    resolve_resource_owners, DeliveryRowParams, UserLocalePrefs, OWNERS_TOLD_AT_ONCE,
 };
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
@@ -49,6 +49,7 @@ use crate::user_notifications::{
     UserNotificationService, UserWhatsAppPayload,
 };
 use chrono::{DateTime, Utc};
+use futures::{stream, StreamExt};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{
     create_feed_item, user_markdown, FeedItem, FeedTable, FEED_NOBODY_NAMED,
@@ -458,33 +459,38 @@ pub(crate) async fn tell(
         .collect();
     let mut send_failed = false;
     if !to_tell.is_empty() {
-        let notifications = UserNotificationService::from_executor_deps(deps);
-        for user_id in to_tell {
-            let Some(words) = prepared.says.words_for(user_id) else {
-                give_up_owner(pool, notice, user_id, now).await;
-                continue;
-            };
-            let prefs = load_user_locale_prefs(pool, user_id).await;
-            let request = words.request(notice, user_id, &prefs, is_project_owners);
-            let outcome = deliver_to_owner(
-                pool,
-                &notifications,
-                &DeliveryRowParams {
-                    project_id: notice.project_id,
-                    kind: notice.kind.as_str(),
-                    resource_id: notice.resource_id,
-                    event_id: notice.event_id,
-                    occurrence: notice.occurrence,
-                    user_id,
-                    is_project_owner: is_project_owners,
-                    // The rows' feed status is this module's: written once for them all.
-                    writes_feed: false,
-                    now,
-                },
-                &request,
-            )
-            .await;
-            send_failed |= outcome.is_transport_failure();
+        let notifications = &UserNotificationService::from_executor_deps(deps);
+        let mut failures = stream::iter(to_tell)
+            .map(|user_id| async move {
+                let Some(words) = prepared.says.words_for(user_id) else {
+                    give_up_owner(pool, notice, user_id, now).await;
+                    return false;
+                };
+                let prefs = load_user_locale_prefs(pool, user_id).await;
+                let request = words.request(notice, user_id, &prefs, is_project_owners);
+                deliver_to_owner(
+                    pool,
+                    notifications,
+                    &DeliveryRowParams {
+                        project_id: notice.project_id,
+                        kind: notice.kind.as_str(),
+                        resource_id: notice.resource_id,
+                        event_id: notice.event_id,
+                        occurrence: notice.occurrence,
+                        user_id,
+                        is_project_owner: is_project_owners,
+                        // The rows' feed status is this module's: written once for them all.
+                        writes_feed: false,
+                        now,
+                    },
+                    &request,
+                )
+                .await
+                .is_transport_failure()
+            })
+            .buffer_unordered(OWNERS_TOLD_AT_ONCE);
+        while let Some(has_failed) = failures.next().await {
+            send_failed |= has_failed;
         }
     }
     settle_feed(deps, notice, prepared.feed.as_ref(), left_out, now).await;
