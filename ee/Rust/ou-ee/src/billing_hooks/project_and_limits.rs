@@ -1,5 +1,6 @@
 //! `Project`, `StatusPage`, `StatusPageSubscriber`, and `TelemetryIngestionKey` billing hooks.
 
+use super::deleted_project::{keep, read_of_the_project, record_of};
 use super::*;
 
 // ============================================================================
@@ -83,22 +84,6 @@ struct PromoCodeCreateCarry {
     reseller_id: Option<Uuid>,
     reseller_plan_id: Option<Uuid>,
     reseller_license_id: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-struct DeletedProjectRowCarry {
-    id: Uuid,
-    name: String,
-    slug: Option<String>,
-    plan_name: Option<String>,
-    plan_id: Option<String>,
-    customer_id: Option<String>,
-    subscription_id: Option<String>,
-    subscription_status: Option<String>,
-    subscription_seats: Option<i32>,
-    created_by_user_id: Option<Uuid>,
-    created_owner_name: Option<String>,
-    created_owner_email: Option<String>,
 }
 
 /// A marketplace bills a project's usage by the hour, after the hour: what a project it bills
@@ -258,8 +243,9 @@ impl CoreProjectBillingHooks for MarketplacePlanChanges {
 ///   and applies reseller limits (`#14483` #1).
 /// - `on_update_success`: syncs `businessDetails`, `businessDetailsCountry`,
 ///   `financeAccountingEmail`, `sendInvoicesByEmail` to Stripe (`#14484` #8).
-/// - `on_before_delete` / `on_delete_success`: records deleted projects into `"DeletedProject"`
-///   (`#14483` #6).
+/// - `on_before_delete` / `on_delete_success`: bills what the project used last, ends its card
+///   subscriptions and its marketplace purchase, and keeps a record of it in `"DeletedProject"`
+///   (`#14483` #6, #17870).
 pub struct ProjectBillingHooks {
     runtime: Arc<BillingHookRuntimeCell>,
 }
@@ -522,100 +508,63 @@ impl ModelHooks for ProjectBillingHooks {
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
-        delete_by: DeleteBy,
+        mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
         let runtime = self.runtime.get();
-        let Some(pool) = runtime.pool.as_ref() else {
+        let (true, Some(pool)) = (runtime.is_billing_enabled, runtime.pool.as_ref()) else {
             return Ok(OnDelete::new(delete_by));
         };
-        let mut root_props = InteractionProps::root();
-        root_props.ignore_hooks = true;
-        let found = ctx
+        let subscriptions = [
+            "paymentProviderSubscriptionId",
+            "paymentProviderMeteredSubscriptionId",
+        ];
+        let mut select = read_of_the_project();
+        select.extend(subscriptions.map(|column| (column.to_string(), json!(true))));
+        let projects = ctx
             .service
-            .find_by(
-                ctx.table,
-                delete_by.query.clone(),
-                None,
-                None,
-                delete_by.skip,
-                delete_by.limit,
-                &root_props,
-                false,
-            )
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
-        let mut snaps = Vec::new();
-        for row in found.rows {
-            let Some(id) = extract_uuid_from_row(&row, "_id") else {
-                continue;
+        let mut leaving: Vec<(Uuid, PgRow)> = Vec::new();
+        for project in projects {
+            let record = record_of(ctx.service, &project, &delete_by).await?;
+            let id = extract_uuid_from_row(&project, "_id").ok_or_else(project_not_found)?;
+            bill_last_usage(&runtime, pool, id).await;
+            // Before the delete, so that they end whatever happens to the server after it.
+            let to_end = SubscriptionsToEnd {
+                project_id: id,
+                subscription_ids: subscriptions
+                    .into_iter()
+                    .filter_map(|column| project.get(column)?.as_str().map(str::to_string))
+                    .collect(),
+                ended_by: EndedBy::Delete,
             };
-            if runtime.is_billing_enabled {
-                bill_last_usage(&runtime, pool, id).await;
-            }
-            type SnapRow = (
-                String,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<i32>,
-                Option<Uuid>,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-            );
-            let row: Option<SnapRow> = sqlx::query_as(
-                r#"SELECT name, slug, "planName", "paymentProviderPlanId",
-                          "paymentProviderCustomerId", "paymentProviderSubscriptionId",
-                          "paymentProviderSubscriptionStatus", "paymentProviderSubscriptionSeats",
-                          "createdByUserId", "createdOwnerName", "createdOwnerEmail",
-                          "paymentProviderMeteredSubscriptionId"
-                   FROM "Project" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
-            )
-            .bind(id)
-            .fetch_optional(pool)
-            .await
-            .map_err(sqlx_db_err)?;
-            if let Some(r) = row {
-                if runtime.is_billing_enabled {
-                    // Before the delete, so that they end whatever happens to the server after it.
-                    let to_end = SubscriptionsToEnd {
-                        project_id: id,
-                        subscription_ids: [r.5.clone(), r.11].into_iter().flatten().collect(),
-                        ended_by: EndedBy::Delete,
-                    };
-                    let mut conn = pool.acquire().await.map_err(sqlx_db_err)?;
-                    to_end.queue_on(&mut conn).await.map_err(sqlx_db_err)?;
-                }
-                snaps.push(DeletedProjectRowCarry {
-                    id,
-                    name: r.0,
-                    slug: r.1,
-                    plan_name: r.2,
-                    plan_id: r.3,
-                    customer_id: r.4,
-                    subscription_id: r.5,
-                    subscription_status: r.6,
-                    subscription_seats: r.7,
-                    created_by_user_id: r.8,
-                    created_owner_name: r.9,
-                    created_owner_email: r.10,
-                });
-            }
+            let mut conn = pool.acquire().await.map_err(sqlx_db_err)?;
+            to_end.queue_on(&mut conn).await.map_err(sqlx_db_err)?;
+            leaving.push((id, record));
         }
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(snaps),
+            CarryForward::new(leaving),
         ))
     }
 
     async fn on_delete_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        // First: what comes after asks others, and can take its time. The project is gone
+        // already, so nothing here fails its delete.
+        let leaving = on_delete.carry_forward.take::<Vec<(Uuid, PgRow)>>();
+        let deleted = |(id, _): &(Uuid, PgRow)| deleted_ids.contains(id);
+        for (project_id, record) in leaving.unwrap_or_default().into_iter().filter(deleted) {
+            if let Err(err) = keep(ctx.service, record).await {
+                tracing::error!(
+                    "Project {project_id} was deleted, and no record of it could be kept: {err}"
+                );
+            }
+        }
         let runtime = self.runtime.get();
         // Every deleted project's marketplace purchase stops being reported against it: its
         // last usage was billed before the delete. The purchase is the buyer's, on the
@@ -635,52 +584,6 @@ impl ModelHooks for ProjectBillingHooks {
                     tracing::error!("The marketplace purchase of deleted project {project_id} could not be unlinked from it: {err}");
                 }
             }
-        }
-        let (Some(pool), Some(snaps)) = (
-            runtime.pool.as_ref(),
-            on_delete
-                .carry_forward
-                .take::<Vec<DeletedProjectRowCarry>>(),
-        ) else {
-            return Ok(());
-        };
-        let deleted_by = on_delete
-            .delete_by
-            .props
-            .user_id
-            .as_deref()
-            .and_then(|s| Uuid::parse_str(s).ok());
-        for snap in snaps {
-            if !deleted_ids.contains(&snap.id) {
-                continue;
-            }
-            let _ = sqlx::query(
-                r#"INSERT INTO "DeletedProject" (
-                       _id, version, "projectId", "projectName", "projectSlug",
-                       "projectDeletedAt", "projectDeletedByUserId",
-                       "projectCreatedByUserId", "projectCreatedByUserName", "projectCreatedByUserEmail",
-                       "planName", "paymentProviderPlanId", "paymentProviderCustomerId",
-                       "paymentProviderSubscriptionId", "paymentProviderSubscriptionStatus",
-                       "paymentProviderSubscriptionSeats"
-                   )
-                   VALUES ($1, 1, $2, $3, $4, NOW(), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(snap.id)
-            .bind(&snap.name)
-            .bind(snap.slug.as_deref())
-            .bind(deleted_by)
-            .bind(snap.created_by_user_id)
-            .bind(snap.created_owner_name.as_deref())
-            .bind(snap.created_owner_email.as_deref())
-            .bind(snap.plan_name.as_deref())
-            .bind(snap.plan_id.as_deref())
-            .bind(snap.customer_id.as_deref())
-            .bind(snap.subscription_id.as_deref())
-            .bind(snap.subscription_status.as_deref())
-            .bind(snap.subscription_seats)
-            .execute(pool)
-            .await;
         }
         Ok(())
     }
