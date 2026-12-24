@@ -12,7 +12,8 @@
 
 use super::AUDIT_LOG_REDACTED_VALUE;
 use crate::audit_export::looks_like_secret_name;
-use ou_workflow::builder::{graph_changes::limit_lines, locale_compare};
+use ou_workflow::builder::graph_changes::{limit_lines, MOST_LINES};
+use ou_workflow::builder::locale_compare;
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -146,17 +147,16 @@ fn json_length(value: &Value) -> usize {
     value.to_string().encode_utf16().count()
 }
 
-/// JSON told by its size: `[12.3 KB of JSON]`.
-fn told_by_size(value: &Value) -> Value {
+/// What stands for JSON of `length` characters: `[12.3 KB of JSON]`.
+pub(crate) fn size_of_json(length: usize) -> String {
     const KB: usize = 1024;
-    let length = json_length(value);
     let (of, unit) = if length >= KB * KB {
         (KB * KB, "MB")
     } else {
         (KB, "KB")
     };
     let tenths = (length * 10 + of / 2) / of;
-    json!(format!("[{}.{} {unit} of JSON]", tenths / 10, tenths % 10))
+    format!("[{}.{} {unit} of JSON]", tenths / 10, tenths % 10)
 }
 
 /// Whether two JSON values hold the same: keys in any order, and nothing and `null` alike.
@@ -275,7 +275,7 @@ impl Differences {
 }
 
 /// `1234567` as `1,234,567`.
-fn counted(count: usize) -> String {
+pub(crate) fn counted(count: usize) -> String {
     let digits = count.to_string();
     let mut told = String::new();
     for (index, digit) in digits.chars().enumerate() {
@@ -287,15 +287,15 @@ fn counted(count: usize) -> String {
     told
 }
 
-/// At most [`TEXT_LIMIT`] characters of a text from `start` on, and how many are left out on
-/// either side. A character that JavaScript counts as two (an emoji) is told whole or not at all.
-fn excerpt(text: &[u16], start: usize) -> String {
+/// At most `limit` characters of a text from `start` on, and how many are left out on either side.
+/// A character that JavaScript counts as two (an emoji) is told whole or not at all.
+fn excerpt(text: &[u16], start: usize, limit: usize) -> String {
     let is_second_half = |at: usize| {
         let unit = text.get(at);
         unit.is_some_and(|unit| (0xDC00..0xE000).contains(unit))
     };
     let start = start.min(text.len());
-    let end = text.len().min(start + TEXT_LIMIT);
+    let end = text.len().min(start + limit);
     let start = if start > 0 && is_second_half(start) {
         start + 1
     } else {
@@ -320,13 +320,13 @@ fn excerpt(text: &[u16], start: usize) -> String {
     told
 }
 
-/// A text as an entry holds it: whole where it is short, else its beginning.
-fn told_text(text: &str) -> String {
+/// A text of at most `limit` characters whole, else its beginning, with how much is left out.
+pub(crate) fn limit_text(text: &str, limit: usize) -> String {
     let units: Vec<u16> = text.encode_utf16().collect();
-    if units.len() <= TEXT_LIMIT {
+    if units.len() <= limit {
         return text.to_string();
     }
-    excerpt(&units, 0)
+    excerpt(&units, 0, limit)
 }
 
 /// Two texts as an entry holds them: whole where both are short, else the same part of each, from
@@ -340,15 +340,17 @@ fn told_texts(before: &str, after: &str) -> (String, String) {
     let differs_at = pairs.position(|(was, is)| was != is);
     let differs_at = differs_at.unwrap_or(was.len().min(is.len()));
     let start = differs_at.saturating_sub(TOLD_BEFORE_DIFFERENCE);
-    (excerpt(&was, start), excerpt(&is, start))
+    [was, is]
+        .map(|text| excerpt(&text, start, TEXT_LIMIT))
+        .into()
 }
 
 /// One side of a field, JSON told by its size where `is_large`.
 fn told(value: &Value, is_large: bool) -> Value {
     match value {
-        Value::String(text) => json!(told_text(text)),
+        Value::String(text) => json!(limit_text(text, TEXT_LIMIT)),
         it if !is_json(it) => it.clone(),
-        it if is_large => told_by_size(it),
+        it if is_large => json!(size_of_json(json_length(it))),
         it => without_secrets(it, 0),
     }
 }
@@ -390,7 +392,7 @@ pub(super) fn told_change(field: &str, before: &Value, after: &Value) -> Value {
             "newValue": told(&after, is_large),
         });
         if !differences.lines.is_empty() {
-            change["summary"] = json!(limit_lines(differences.lines, "change"));
+            change["summary"] = json!(limit_lines(differences.lines, MOST_LINES, "change"));
         }
         return change;
     }
