@@ -36,6 +36,8 @@ ou-http-kit.workspace = true
 ou-jobs.workspace = true
 # What a finding quotes of a job's error, or a statement's text, without its secrets.
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
+# The template of the dashboard that watches this OneUptime (admin_self_monitoring).
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-ops.workspace = true
 ou-runtime.workspace = true
 ou-security.workspace = true

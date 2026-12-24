@@ -35,6 +35,7 @@ use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::enterprise_features::{EnterpriseFeatures, COMMUNITY_EDITION_MESSAGE};
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_model_hooks::dashboard::template_view_config;
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
 };
@@ -6342,6 +6343,20 @@ async fn r3_admin_health_capacity_logs_failed_jobs_self_monitoring_and_live_tele
     assert_eq!(sm_on["enabled"], true);
     assert_eq!(sm_on["project"]["name"], SELF_MONITORING_PROJECT_NAME);
     assert_eq!(sm_on["dashboard"]["name"], SELF_MONITORING_DASHBOARD_NAME);
+    // Its widgets are those of the OneUptime template, whose metrics this server sends.
+    let dashboard_id = sm_on["dashboard"]["id"].as_str().ok_or("dashboard.id")?;
+    let made: Value =
+        sqlx::query_scalar(r#"SELECT "dashboardViewConfig" FROM "Dashboard" WHERE "_id" = $1"#)
+            .bind(Uuid::parse_str(dashboard_id)?)
+            .fetch_one(&pool)
+            .await?;
+    let template = template_view_config("OneUptime").ok_or("template")?;
+    let shown = |config: &Value| -> Vec<Value> {
+        let widgets = config["components"].as_array().into_iter().flatten();
+        widgets.map(|widget| widget["arguments"].clone()).collect()
+    };
+    assert!(shown(&template).len() > 10, "{template}");
+    assert_eq!(shown(&made), shown(&template));
     assert_eq!(
         sm_on["ingestionKey"]["name"],
         SELF_MONITORING_INGESTION_KEY_NAME

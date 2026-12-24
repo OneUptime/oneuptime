@@ -10,6 +10,8 @@
 //!     components after unwrapping envelopes / JSON strings, while preserving any non-empty
 //!     `dashboardViewConfig` completely untouched (including `{ "_type", "value" }` envelopes and
 //!     JSON string shapes, issue #4571);
+//!   - gives a dashboard made from a template (`miscDataProps.dashboardTemplateType`) the
+//!     template's widgets;
 //!   - defaults `theme` to `"System"` when absent or null.
 
 use crate::js;
@@ -20,7 +22,8 @@ use ou_db_pg::{
     UpdateBy,
 };
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
 
 /// Maximum number of dashboards allowed per project on the Free plan.
 pub const ALLOWED_DASHBOARD_COUNT_IN_FREE_PLAN: u64 = 1;
@@ -28,6 +31,13 @@ pub const ALLOWED_DASHBOARD_COUNT_IN_FREE_PLAN: u64 = 1;
 /// Refusal when a Free-plan project attempts to create more than one dashboard.
 pub const FREE_PLAN_DASHBOARD_LIMIT_MESSAGE: &str =
     "Free plan can only have 1 dashboard. Please upgrade your plan.";
+
+/// The template a create's misc data names (`DASHBOARD_TEMPLATE_MISC_DATA_KEY`).
+const TEMPLATE_KEY: &str = "dashboardTemplateType";
+
+/// The layouts of `DashboardTemplates.ts`, by their templates' types, with `{{id 1}}` and so on
+/// where it makes an id. `RustDashboardTemplates.test.ts` writes them and keeps them the same.
+const TEMPLATES: &str = include_str!("dashboard_templates.json");
 
 /// Default theme stamped on newly created dashboards when no theme is provided.
 pub const NEW_DASHBOARD_THEME: &str = "System";
@@ -98,6 +108,38 @@ pub fn default_dashboard_view_config() -> Value {
         "components": [],
         "heightInDashboardUnits": DEFAULT_DASHBOARD_HEIGHT_IN_UNITS,
     })
+}
+
+/// The layout of the template `template_type`, with ids of its own for its widgets and variables.
+/// `None` when there is no such template, or it is `Blank`.
+pub fn template_view_config(template_type: &str) -> Option<Value> {
+    let mut templates: Map<String, Value> = serde_json::from_str(TEMPLATES).ok()?;
+    let mut config = templates.remove(template_type)?;
+    give_ids(&mut config, &mut HashMap::new());
+    Some(config)
+}
+
+/// Puts a new id in place of each `{{id 1}}` in `value`, the same for the same.
+fn give_ids(value: &mut Value, given: &mut HashMap<String, String>) {
+    match value {
+        Value::String(text) if text.starts_with("{{id ") => {
+            *text = given
+                .entry(std::mem::take(text))
+                .or_insert_with(|| Uuid::new_v4().to_string())
+                .clone();
+        }
+        Value::Array(entries) => {
+            for entry in entries {
+                give_ids(entry, given);
+            }
+        }
+        Value::Object(fields) => {
+            for field in fields.values_mut() {
+                give_ids(field, given);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn read_json_text(value: &Value) -> Option<Value> {
@@ -430,6 +472,17 @@ impl ModelHooks for DashboardHooks {
                     ));
                 }
             }
+        }
+
+        let from_template = create_by
+            .misc_data_props
+            .get(TEMPLATE_KEY)
+            .and_then(Value::as_str)
+            .and_then(template_view_config);
+        if let Some(config) = from_template {
+            create_by
+                .data
+                .insert("dashboardViewConfig".to_string(), config);
         }
 
         let has_components = create_by

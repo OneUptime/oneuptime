@@ -3023,6 +3023,7 @@ dependencies = [
  "ou-http-kit",
  "ou-jobs",
  "ou-log-redaction",
+ "ou-model-hooks",
  "ou-ops",
  "ou-runtime",
  "ou-security",

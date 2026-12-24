@@ -11,9 +11,9 @@ use ou_db_pg::service::{
     UpdateExecRequest,
 };
 use ou_db_pg::{
-    DbError, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
-    PlanType, RbacEngine, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    CreateBy, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService,
+    PgServiceConfig, PlanType, RbacEngine, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_model_hooks::dashboard::{
     assert_dashboard_write_values, count_dashboard_components, dashboard_component_entries,
@@ -454,6 +454,64 @@ async fn user_web_authn_create_update_reauth_and_last_second_factor_guard() -> T
 // ---------------------------------------------------------------------------
 // 2. DashboardHooks
 // ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_dashboard_made_from_a_template_has_the_template_s_widgets() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool, true).await?;
+    let tbl = table("Dashboard")?;
+    let props = owner_props(h.user_id, h.project_id, Some(PlanType::Growth));
+    let create = async |name: &str, template: &str| -> Result<Map<String, Value>, DbError> {
+        let mut create_by = CreateBy::new(
+            row(json!({ "projectId": h.project_id.to_string(), "name": name })),
+            props.clone(),
+        );
+        create_by.misc_data_props = row(json!({ "dashboardTemplateType": template }));
+        let made = h.service.create_with(tbl, create_by).await?.record;
+        Ok(made
+            .get("dashboardViewConfig")
+            .map(unwrap_dashboard_view_config)
+            .unwrap_or_default())
+    };
+
+    let kubernetes = create("Kubernetes Dashboard", "Kubernetes").await?;
+    let widgets = dashboard_component_entries(&kubernetes);
+    assert!(widgets.len() > 10, "{} widgets", widgets.len());
+    assert_eq!(widgets[0]["componentType"], "Text");
+    assert_eq!(widgets[0]["arguments"]["text"], "Kubernetes Dashboard");
+    let ids_of = |widgets: &[Value]| -> Vec<Uuid> {
+        widgets
+            .iter()
+            .filter_map(|widget| dashboard_component_id(&widget["componentId"]))
+            .filter_map(|id| Uuid::parse_str(&id).ok())
+            .collect()
+    };
+    let ids = ids_of(&widgets);
+    assert_eq!(ids.len(), widgets.len(), "each widget has an id");
+    let of_the_next = ids_of(&dashboard_component_entries(
+        &create("Kubernetes Dashboard 2", "Kubernetes").await?,
+    ));
+    assert_eq!(of_the_next.len(), ids.len());
+    assert!(
+        of_the_next.iter().all(|id| !ids.contains(id)),
+        "no two dashboards share a widget's id"
+    );
+
+    // A widget that reads the variable of its dashboard names it by the variable's id.
+    let slo = create("SLO Dashboard", "Slo").await?;
+    let variable = slo["variables"][0]["id"].clone();
+    let read_it = dashboard_component_entries(&slo)
+        .iter()
+        .filter(|widget| widget["arguments"]["serviceLevelObjectiveVariableId"] == variable)
+        .count();
+    assert!(read_it > 0, "{slo:?}");
+
+    for no_template in ["Blank", "Made up"] {
+        let empty = create(no_template, no_template).await?;
+        assert_eq!(empty["components"], json!([]), "{no_template}");
+    }
+    Ok(())
+}
 
 #[tokio::test]
 async fn dashboard_defaults_envelope_preservation_validation_and_free_plan_limit() -> TestResult {
