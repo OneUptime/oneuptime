@@ -434,7 +434,8 @@ impl StripeApi<'_> {
 
     /// Node's `createUsageRecord`: a record Stripe may or may not have
     /// counted is `UsageWriteOutcomeUnknown`, to be looked up before it is
-    /// written again under another key.
+    /// written again under another key, and one it refused is
+    /// `UsageWriteRefused`.
     async fn create_usage_record(
         &self,
         subscription_item_id: &str,
@@ -464,7 +465,10 @@ impl StripeApi<'_> {
                     failure.message
                 )))
             }
-            Err(failure) => Err(failure.into()),
+            Err(failure) => Err(BillingError::UsageWriteRefused {
+                status: failure.status.unwrap_or(0),
+                message: failure.message,
+            }),
         }
     }
 

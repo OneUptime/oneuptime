@@ -868,7 +868,10 @@ async fn a_usage_record_stripe_may_have_counted_is_said_to_be_unknown() -> TestR
                 MeteredUsageWriteOptions::new(&check)
             )
             .await,
-        Err(stripe_refused(400, "Quantity too large"))
+        Err(BillingError::UsageWriteRefused {
+            status: 400,
+            message: "Quantity too large".into()
+        })
     );
     let writes = mock
         .routes()

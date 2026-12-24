@@ -101,8 +101,12 @@ impl StripeFailure {
 
     /// Whether Stripe may or may not have done a write it failed (Node's
     /// `StripeBillingProvider.isUsageWriteOutcomeUnknown`): a 409, a 5xx, an
-    /// error with a success status, or no answer.
+    /// error with a success status, or no answer. Neither does it say what
+    /// became of a write whose key it knows from another request.
     pub(crate) fn is_usage_write_outcome_unknown(&self) -> bool {
+        if self.error_type == "StripeIdempotencyError" {
+            return true;
+        }
         match self.status {
             Some(status) => status == 409 || !(400..500).contains(&status),
             None => matches!(self.error_type, "StripeConnectionError" | "StripeAPIError"),
@@ -601,6 +605,11 @@ mod tests {
                 true,
             ),
             (failure("StripeCardError", Some(402), None), false, false),
+            (
+                failure("StripeIdempotencyError", Some(400), None),
+                false,
+                true,
+            ),
             (failure("StripeUnknownError", Some(200), None), false, true),
             (failure("StripeConnectionError", None, None), true, true),
             (failure("StripeAPIError", None, None), true, true),
