@@ -667,13 +667,23 @@ async fn log_finished_press(
         | WorkspacePendingActionKind::SavePublicNote
         | WorkspacePendingActionKind::ApprovePublicNote => return,
     };
-    let in_slack = request.slack.as_ref().and_then(|at| at.channel_id.as_deref());
+    let in_slack = request
+        .slack
+        .as_ref()
+        .and_then(|at| at.channel_id.as_deref());
     let in_teams = request.teams.as_ref().map(|at| at.conversation_id.as_str());
     let pressed_at = PressedAt {
         workspace,
         channel_id: in_slack.or(in_teams),
     };
-    log_button_press(pool, member, pressed_at, &button, Some((mv.kind, record_id))).await;
+    log_button_press(
+        pool,
+        member,
+        pressed_at,
+        &button,
+        Some((mv.kind, record_id)),
+    )
+    .await;
 }
 
 /// Executes a spent `WorkspaceConnectRequest` as the newly linked project member (`user_id`),

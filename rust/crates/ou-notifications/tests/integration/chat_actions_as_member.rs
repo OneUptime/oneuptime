@@ -7,7 +7,8 @@
 //! and changes nothing: an account that is not connected, a member whose role only reads, one
 //! who left the project, a press on a record of a project the workspace is not connected to,
 //! and a private incident they do not own. A command lists only what the member may read, and
-//! nothing for an account that is not connected.
+//! nothing for an account that is not connected. Notification Logs name whoever pressed a button
+//! that did something, and nobody whose press did nothing.
 use crate::router_support::{router, send, FakeProvider, Reply, TestResult};
 use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rand::SystemRandom;
@@ -42,6 +43,8 @@ const RESPONDER: &str = "U0RESPONDER";
 const VIEWER: &str = "U0VIEWER";
 const LEFT: &str = "U0LEFT";
 const STRANGER: &str = "U0STRANGER";
+/// The channel the Slack buttons are pressed in.
+const CHANNEL: &str = "C0INCIDENT";
 pub(crate) const RESPONDER_TEAMS: &str = "aad-responder";
 const VIEWER_TEAMS: &str = "aad-viewer";
 /// The token the bot posts in a Teams conversation with.
@@ -317,7 +320,7 @@ pub(crate) async fn world(pool: PgPool) -> Result<World, Box<dyn std::error::Err
         severity,
         "Checkout is down",
         false,
-        Some("C0INCIDENT"),
+        Some(CHANNEL),
     )
     .await?;
     let private_incident = incident_private(&pool, project, created, severity).await?;
@@ -414,7 +417,7 @@ async fn slack_post(
     send(app, request).await
 }
 
-/// A press of a button, by the Slack account `person`.
+/// A press of a button in the incident's channel, by the Slack account `person`.
 async fn press(
     app: &Router,
     person: &str,
@@ -425,6 +428,7 @@ async fn press(
         "type": "block_actions",
         "team": { "id": SLACK_TEAM },
         "user": { "id": person },
+        "channel": { "id": CHANNEL },
         "trigger_id": format!("trigger-{}", Uuid::new_v4().simple()),
         "actions": [{ "action_id": action_id, "value": value }]
     });
@@ -467,6 +471,74 @@ async fn notes(pool: &PgPool, incident: Uuid) -> Result<Vec<(String, Option<Uuid
 
 fn message(answer: &Value) -> &str {
     answer["message"].as_str().unwrap_or_default()
+}
+
+/// An alert, an episode of incidents, one of alerts and a maintenance event of the incident's
+/// project, each in the first state of its kind.
+async fn other_records(world: &World) -> Result<[Uuid; 4], sqlx::Error> {
+    let records = [id(), id(), id(), id()];
+    let incident = s(world.incident);
+    for states in [
+        r#"INSERT INTO "AlertState" ("_id", "projectId", "name", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState", "version")
+           SELECT gen_random_uuid(), s."projectId", s."name", s."color", s."order", s."isCreatedState", s."isAcknowledgedState", s."isResolvedState", 1
+           FROM "IncidentState" s JOIN "Incident" i ON i."projectId" = s."projectId" WHERE i."_id" = $1"#,
+        r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version")
+           SELECT gen_random_uuid(), s."projectId", s."name", s."slug", s."color", s."order", 1
+           FROM "IncidentSeverity" s JOIN "Incident" i ON i."projectId" = s."projectId" WHERE i."_id" = $1"#,
+        r#"INSERT INTO "ScheduledMaintenanceState" ("_id", "projectId", "name", "slug", "color", "order", "isScheduledState", "isOngoingState", "isEndedState", "version")
+           SELECT gen_random_uuid(), i."projectId", s.name, s.name, '#000000', s.nth, s.nth = 1, s.nth = 2, s.nth = 3, 1
+           FROM "Incident" i, (VALUES ('Scheduled', 1), ('Ongoing', 2), ('Ended', 3)) AS s(name, nth) WHERE i."_id" = $1"#,
+    ] {
+        exec(&world.pool, states, std::slice::from_ref(&incident)).await?;
+    }
+    let of_the_incident = r#"INSERT INTO "IncidentEpisode" ("_id", "projectId", "title", "currentIncidentStateId", "incidentSeverityId", "version")
+        SELECT $1, "projectId", 'Checkout keeps failing', "currentIncidentStateId", "incidentSeverityId", 1 FROM "Incident" WHERE "_id" = $2"#;
+    let [alert, incident_episode, alert_episode, event] = records;
+    exec(
+        &world.pool,
+        of_the_incident,
+        &[s(incident_episode), incident],
+    )
+    .await?;
+    for (record, row) in [
+        (
+            alert,
+            r#"INSERT INTO "Alert" ("_id", "projectId", "title", "currentAlertStateId", "alertSeverityId", "version")
+               SELECT $1, s."projectId", 'Checkout is slow', s."_id", v."_id", 1 FROM "AlertState" s, "AlertSeverity" v WHERE s."isCreatedState""#,
+        ),
+        (
+            alert_episode,
+            r#"INSERT INTO "AlertEpisode" ("_id", "projectId", "title", "currentAlertStateId", "alertSeverityId", "version")
+               SELECT $1, s."projectId", 'Checkout stays slow', s."_id", v."_id", 1 FROM "AlertState" s, "AlertSeverity" v WHERE s."isCreatedState""#,
+        ),
+        (
+            event,
+            r#"INSERT INTO "ScheduledMaintenance" ("_id", "projectId", "title", "slug", "startsAt", "endsAt", "currentScheduledMaintenanceStateId", "version")
+               SELECT $1, s."projectId", 'Database upgrade', 'database-upgrade', NOW(), NOW() + INTERVAL '1 hour', s."_id", 1 FROM "ScheduledMaintenanceState" s WHERE s."isScheduledState""#,
+        ),
+    ] {
+        exec(&world.pool, row, &[s(record)]).await?;
+    }
+    Ok(records)
+}
+
+/// A button's row in Notification Logs: what it says, the workspace, the channel, who pressed it,
+/// and the record's column with its id.
+type Pressed = (String, String, Option<String>, Option<Uuid>, Value);
+
+/// Every button's row in Notification Logs, oldest first.
+async fn pressed(pool: &PgPool) -> Result<Vec<Pressed>, sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT "message", "workspaceType", "channelId", "userId",
+                  jsonb_strip_nulls(jsonb_build_object(
+                      'incidentId', "incidentId", 'alertId', "alertId",
+                      'incidentEpisodeId', "incidentEpisodeId", 'alertEpisodeId', "alertEpisodeId",
+                      'scheduledMaintenanceId', "scheduledMaintenanceId"))
+           FROM "WorkspaceNotificationLog"
+           WHERE "actionType" = 'ButtonPressed' AND "status" = 'Success' ORDER BY "createdAt""#,
+    )
+    .fetch_all(pool)
+    .await
 }
 
 #[tokio::test]
@@ -554,6 +626,106 @@ async fn a_slack_button_changes_nothing_for_anybody_who_may_not_change_the_incid
     ] {
         assert_eq!(timeline(&world.pool, incident).await?, vec![]);
     }
+    assert_eq!(pressed(&world.pool).await?, vec![]);
+    Ok(())
+}
+
+/// Notification Logs name who moved a record with a button, the channel and the record, for every
+/// kind of record a chat can move (#17478).
+#[tokio::test]
+async fn notification_logs_name_who_moved_a_record_with_a_button() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let world = world(pool).await?;
+    let slack = FakeProvider::start(StatusCode::OK, r#"{"ok":true}"#).await?;
+    let app = app(&world, &slack, None);
+    let incident = world.incident;
+    let [alert, incident_episode, alert_episode, event] = other_records(&world).await?;
+
+    let mut expected = Vec::new();
+    for (column, record, moves) in [
+        (
+            "incidentId",
+            incident,
+            [
+                ("AcknowledgeIncident", "acknowledge_incident"),
+                ("ResolveIncident", "resolve_incident"),
+            ],
+        ),
+        (
+            "alertId",
+            alert,
+            [
+                ("AcknowledgeAlert", "acknowledge_alert"),
+                ("ResolveAlert", "resolve_alert"),
+            ],
+        ),
+        (
+            "incidentEpisodeId",
+            incident_episode,
+            [
+                ("AcknowledgeIncidentEpisode", "acknowledge_incident_episode"),
+                ("ResolveIncidentEpisode", "resolve_incident_episode"),
+            ],
+        ),
+        (
+            "alertEpisodeId",
+            alert_episode,
+            [
+                ("AcknowledgeAlertEpisode", "acknowledge_alert_episode"),
+                ("ResolveAlertEpisode", "resolve_alert_episode"),
+            ],
+        ),
+        (
+            "scheduledMaintenanceId",
+            event,
+            [
+                ("MarkAsOngoing", "mark_scheduled_maintenance_as_ongoing"),
+                ("MarkAsComplete", "mark_scheduled_maintenance_as_complete"),
+            ],
+        ),
+    ] {
+        for (action, button) in moves {
+            let answer = press(&app, RESPONDER, action, &record.to_string()).await?;
+            assert!(
+                message(&answer).contains(" marked as "),
+                "{action}: {answer}"
+            );
+            expected.push((
+                format!("User pressed button: {button}"),
+                "Slack".to_owned(),
+                Some(CHANNEL.to_owned()),
+                Some(world.responder),
+                json!({ column: record.to_string() }),
+            ));
+        }
+    }
+
+    assert_eq!(pressed(&world.pool).await?, expected);
+    Ok(())
+}
+
+/// A button does its work also while Notification Logs cannot be written (#17478).
+#[tokio::test]
+async fn a_button_works_while_notification_logs_cannot_be_written() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let world = world(pool).await?;
+    let slack = FakeProvider::start(StatusCode::OK, r#"{"ok":true}"#).await?;
+    let app = app(&world, &slack, None);
+    let no_log = r#"ALTER TABLE "WorkspaceNotificationLog" RENAME TO "Away""#;
+    exec(&world.pool, no_log, &[]).await?;
+
+    let incident = world.incident.to_string();
+    let answer = press(&app, RESPONDER, "AcknowledgeIncident", &incident).await?;
+
+    assert_eq!(message(&answer), "Incident marked as Acknowledged.");
+    assert_eq!(
+        timeline(&world.pool, world.incident).await?,
+        vec![(world.acknowledged, Some(world.responder))]
+    );
     Ok(())
 }
 
@@ -1042,6 +1214,15 @@ async fn a_teams_button_acts_only_as_a_connected_member_who_may_act() -> TestRes
         timeline(&world.pool, world.incident).await?,
         vec![(world.acknowledged, Some(world.responder))]
     );
+    // Notification Logs name the one whose press did something, and none of the others.
+    let acknowledged: Pressed = (
+        "User pressed button: acknowledge_incident".to_owned(),
+        "MicrosoftTeams".to_owned(),
+        Some("19:channel@thread.tacv2".to_owned()),
+        Some(world.responder),
+        json!({ "incidentId": incident }),
+    );
+    assert_eq!(pressed(&world.pool).await?, vec![acknowledged]);
     Ok(())
 }
 
