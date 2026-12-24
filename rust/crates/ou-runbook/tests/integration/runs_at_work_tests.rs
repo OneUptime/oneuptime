@@ -46,7 +46,10 @@ use uuid::Uuid;
 
 pub(crate) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-pub(crate) const RUNNER_KEY: &str = concat!("key-of-", "the-projects-runner");
+/// The key of the Runner `id`: no two have the same.
+pub(crate) fn runner_key(id: Uuid) -> String {
+    format!("key-of-{id}")
+}
 
 /// How long a test waits for what workers do: far more than they take on a busy machine.
 const WITHIN: Duration = Duration::from_secs(60);
@@ -245,7 +248,7 @@ impl Server {
         mut body: Value,
     ) -> TestResult<Value> {
         body["agentId"] = json!(runner);
-        body["agentKey"] = json!(RUNNER_KEY);
+        body["agentKey"] = json!(runner_key(runner));
         let request = Request::post(format!("/runner-ingest/{path}"))
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))?;
@@ -313,7 +316,7 @@ pub(crate) async fn runner(server: &Server, project: Uuid) -> TestResult<Uuid> {
         .upsert_runner(&RegisteredRunner {
             id: runner,
             project_id: Some(project),
-            key: RUNNER_KEY.to_owned(),
+            key: runner_key(runner),
             is_global_runner: false,
             is_kubernetes_agent: false,
             cluster_identifier: None,

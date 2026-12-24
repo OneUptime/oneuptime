@@ -3,7 +3,9 @@
 //! called, which can hold a secret.
 
 use ou_runbook::RunbookVariableRecord;
-use rcgen::{date_time_ymd, BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+use rcgen::{
+    date_time_ymd, BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair,
+};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -117,8 +119,10 @@ async fn a_step_that_gets_no_answer_says_why() -> TestResult {
         ],
         "{row}"
     );
-    let ended = row["statusMessage"].as_str().unwrap_or_default();
-    assert!(ended.contains("Parse Error: "), "{row}");
+    assert_eq!(
+        row["failureReason"],
+        json!("Step \"Call the API\" failed: Parse Error: Expected HTTP/, RTSP/ or ICE/")
+    );
     Ok(())
 }
 
@@ -231,12 +235,14 @@ async fn a_certificate_a_step_refuses_says_why_and_what_to_do() -> TestResult {
     let (_db, pool, project) = ou_testkit::or_skip!(database().await?);
     let server = Server::new(&pool, "server").await?;
     server.work(LONG, LONG);
-    let authority = || -> Result<CertifiedIssuer<'static, KeyPair>, rcgen::Error> {
+    let authority = |name: &str| -> Result<CertifiedIssuer<'static, KeyPair>, rcgen::Error> {
         let mut ca = CertificateParams::new(Vec::<String>::new())?;
         ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca.distinguished_name.push(DnType::CommonName, name);
         CertifiedIssuer::self_signed(ca, KeyPair::generate()?)
     };
-    let (ca, other_ca) = (authority()?, authority()?);
+    let (ca, other_ca) = (authority("Acme CA")?, authority("Other CA")?);
+    let made_anew = authority("Acme CA")?;
     let key = KeyPair::generate()?;
     let named = |host: &str| CertificateParams::new(vec![host.to_owned()]);
     let (mut expired, mut early) = (named("api.test")?, named("api.test")?);
@@ -247,6 +253,8 @@ async fn a_certificate_a_step_refuses_says_why_and_what_to_do() -> TestResult {
 
     let own = named("api.test")?.self_signed(&key)?;
     let own = https_server(own.der(), &key).await?;
+    // The server's own certificate of before it was renewed.
+    let its_old_one = named("api.test")?.self_signed(&KeyPair::generate()?)?;
     let mut signed = Vec::new();
     for certificate in [named("api.test")?, expired, early, named("other.test")?] {
         let certificate = certificate.signed_by(&key, &ca)?;
@@ -257,6 +265,8 @@ async fn a_certificate_a_step_refuses_says_why_and_what_to_do() -> TestResult {
     let calls = [
         (own, None),
         (signed[0], None),
+        (own, Some(its_old_one.pem())),
+        (signed[0], Some(made_anew.pem())),
         (signed[0], Some(other_ca.pem())),
         (signed[0], Some(variable)),
         (signed[1], Some(ca.pem())),
@@ -270,12 +280,15 @@ async fn a_certificate_a_step_refuses_says_why_and_what_to_do() -> TestResult {
     }
     let row = failed_run(&server, project, steps).await?;
     let untrusted = "The server's certificate is self-signed, or signed by a CA OneUptime does not trust, so the request was not sent. Under the step's More fields, paste that CA's certificate in CA certificate, or turn on Allow self-signed certificates.";
+    let not_by_its_ca = "The server's certificate is not signed by the step's CA certificate, so the request was not sent. Under the step's More fields, paste the certificate of the CA that signed it, or the server's own certificate when it is self-signed.";
     assert_eq!(
         errors(&row),
         [
             untrusted,
             untrusted,
-            "The server's certificate is not signed by the step's CA certificate, so the request was not sent. Under the step's More fields, paste the certificate of the CA that signed it, or the server's own certificate when it is self-signed.",
+            not_by_its_ca,
+            not_by_its_ca,
+            not_by_its_ca,
             "The server's certificate is not signed by the step's CA certificate, the variable \"OTHER_CA\", so the request was not sent. Under Runbooks \u{2192} Settings \u{2192} Global Variables, replace its value with the certificate of the CA that signed it, or the server's own certificate when it is self-signed.",
             "The server's certificate has expired, so the request was not sent. Renew the certificate on the server, or turn on Allow self-signed certificates under the step's More fields to skip the check.",
             "The server's certificate is not valid yet, so the request was not sent. Check the clocks of the server and of OneUptime, or turn on Allow self-signed certificates under the step's More fields to skip the check.",

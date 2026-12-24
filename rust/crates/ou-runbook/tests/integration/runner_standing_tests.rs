@@ -16,15 +16,23 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::run_access_pg_tests::row;
-use crate::runs_at_work_tests::{database, Server, TestResult, RUNNER_KEY};
+use crate::runs_at_work_tests::{database, runner_key, Server, TestResult};
 
 /// A Runner called `name`, of `project` or a global one.
 async fn runner(pool: &PgPool, project: Option<Uuid>, name: &str) -> TestResult<Uuid> {
     let runner = json!({
-        "projectId": project, "name": name, "slug": Uuid::new_v4(), "key": RUNNER_KEY,
+        "projectId": project, "name": name, "slug": Uuid::new_v4(), "key": Uuid::new_v4(),
         "isGlobalRunner": project.is_none(),
     });
-    row(pool, "Runner", runner).await
+    let id = row(pool, "Runner", runner).await?;
+    set(
+        pool,
+        "Runner",
+        id,
+        &format!(r#""key" = '{}'"#, runner_key(id)),
+    )
+    .await?;
+    Ok(id)
 }
 
 /// Writes `change` to the row `id` of `table`.

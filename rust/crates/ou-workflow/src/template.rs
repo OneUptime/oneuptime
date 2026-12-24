@@ -1821,8 +1821,6 @@ mod tests {
             "steps": { "_type": "MonitorSteps", "value": { "defaultMonitorStatusId": "s" } },
         });
         let data = data.as_object().cloned().unwrap_or_default();
-        let as_written =
-            "{\n  \"_type\": \"DateTime\",\n  \"value\": \"2026-12-23T13:52:44.018Z\"\n}";
         for (template, is_json, rendered) in [
             // A setting that is text: with .value and without.
             ("{{at.value}}", false, json!("2026-12-23T13:52:44.018Z")),
@@ -1838,14 +1836,10 @@ mod tests {
             (
                 r#"{"at": "{{at}}", "v": "{{at.value}}"}"#,
                 true,
-                json!(r#"{"at": "2026-12-23T13:52:44.018Z", "v": "2026-12-23T13:52:44.018Z"}"#),
+                json!({ "at": "2026-12-23T13:52:44.018Z", "v": "2026-12-23T13:52:44.018Z" }),
             ),
-            (
-                r#"{"at": {{at}}}"#,
-                true,
-                json!(format!(r#"{{"at": {as_written}}}"#)),
-            ),
-            ("{{at}}", true, json!(as_written)),
+            (r#"{"at": {{at}}}"#, true, json!({ "at": data["at"] })),
+            ("{{at}}", true, data["at"].clone()),
             (
                 "{{document}}",
                 false,

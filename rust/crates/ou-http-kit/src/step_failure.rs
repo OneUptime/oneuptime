@@ -108,7 +108,7 @@ impl StepRequest<'_> {
         if let Some((_, problem)) = words.split_once("invalid peer certificate: ") {
             let code = match problem {
                 problem if problem.starts_with("Revoked") => "CERT_REVOKED",
-                problem if problem.starts_with("BadSignature") => "CERT_SIGNATURE_FAILURE",
+                problem if problem.starts_with("BadSignature") => BAD_SIGNATURE,
                 problem if problem.starts_with("InvalidPurpose") => "INVALID_PURPOSE",
                 _ => "CERT_REJECTED",
             };
@@ -152,7 +152,10 @@ impl StepRequest<'_> {
             CertificateProblem::SelfSignedInChain,
             CertificateProblem::IssuerUnknown,
         ];
-        if untrusted.iter().any(|problem| problem.code() == code) {
+        // A certificate made anew under the same name has another key: the step holds the old one.
+        let is_of_another_key = code == BAD_SIGNATURE
+            && matches!(self.certificate_check, StepCertificateCheck::ByItsCa(_));
+        if is_of_another_key || untrusted.iter().any(|problem| problem.code() == code) {
             return match self.certificate_check {
                 StepCertificateCheck::ByItsCa(Some(StepCaVariable { name, kept_under })) => format!("The server's certificate is not signed by the step's CA certificate, the variable \"{name}\", so the request was not sent. Under {kept_under}, replace its value with the certificate of the CA that signed it, or the server's own certificate when it is self-signed."),
                 StepCertificateCheck::ByItsCa(None) => "The server's certificate is not signed by the step's CA certificate, so the request was not sent. Under the step's More fields, paste the certificate of the CA that signed it, or the server's own certificate when it is self-signed.".to_string(),
@@ -172,6 +175,9 @@ impl StepRequest<'_> {
         format!("The server's certificate could not be verified ({code}), so the request was not sent. If you trust this server, turn on Allow self-signed certificates under the step's More fields to skip the check.")
     }
 }
+
+/// OpenSSL's code for a certificate whose signature is not its issuer's.
+const BAD_SIGNATURE: &str = "CERT_SIGNATURE_FAILURE";
 
 /// What a request whose answer was over its limit says (`ResponseTooLarge.getMessage`).
 fn too_large(max_bytes: usize) -> String {
