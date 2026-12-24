@@ -764,6 +764,62 @@ fn help_and_support_and_white_label_pure_rules_cover_all_validations() {
     }
 }
 
+/// A master admin may choose two or three pictures at once.
+#[test]
+fn a_refused_picture_is_named_and_says_what_is_taken_instead() {
+    let url = |bytes: &[u8]| format!("data:image/png;base64,{}", BASE64_STD.encode(bytes));
+    let of_size = |bytes: usize| url("x".repeat(bytes).as_bytes());
+    let save = |change: Value| {
+        let change = change.to_string();
+        let saved =
+            apply_white_label_update(&BrandingSettings::default(), change.as_bytes(), Utc::now());
+        saved.err()
+    };
+    for (picture, sent, sentence) in [
+        (
+            "logo",
+            url(b"II*\0 a TIFF"),
+            "The logo must be a PNG, JPEG, GIF, WebP or SVG image.",
+        ),
+        (
+            "favicon",
+            url(b"%PDF-1.7"),
+            "The browser tab icon must be a PNG, JPEG, GIF, WebP, SVG or ICO image.",
+        ),
+        (
+            "darkLogo",
+            url(b"\0\0\x01\0\x01\0"),
+            "The logo for dark backgrounds must be a PNG, JPEG, GIF, WebP or SVG image.",
+        ),
+        (
+            "darkLogo",
+            url(b"<svg><script>draw()</script></svg>"),
+            "The logo for dark backgrounds is an SVG with scripts, event handlers or embedded HTML in it. Remove them, or upload a PNG instead.",
+        ),
+        (
+            "favicon",
+            of_size(128 * 1024 + 1),
+            "The browser tab icon must be 128 KB or smaller.",
+        ),
+        (
+            "logo",
+            of_size(512 * 1024 + 1),
+            "The logo must be 512 KB or smaller.",
+        ),
+        (
+            "logo",
+            "data:image/png;base64,%".to_string(),
+            "The logo could not be read. Upload the image again.",
+        ),
+    ] {
+        let refused = save(json!({ "productName": "Acme", picture: sent }));
+        assert_eq!(refused.as_deref(), Some(sentence));
+    }
+    let refused = save(json!({ "favicon": 123 }));
+    let unreadable = "The browser tab icon could not be read. Upload the image again.";
+    assert_eq!(refused.as_deref(), Some(unreadable));
+}
+
 #[tokio::test]
 async fn live_pg_team_compliance_branding_and_help_and_support_parity() -> TestResult {
     let Some((_db, pool)) = fresh_pool().await? else {
