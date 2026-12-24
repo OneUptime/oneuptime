@@ -2451,7 +2451,7 @@ async fn sending_health_and_all_model_hooks_pg() -> TestResult {
                 "workspaceType": "Slack",
                 "channelNames": ["ops"],
                 "summaryItems": ["TotalIncidents"],
-                "recurringInterval": { "intervalType": "Day", "intervalCount": 1 },
+                "recurringInterval": { "_type": "Recurring", "value": { "intervalType": "Day" } },
                 "sendFirstReportAt": Utc::now().to_rfc3339(),
                 "numberOfDaysOfData": 7,
                 "isEnabled": true

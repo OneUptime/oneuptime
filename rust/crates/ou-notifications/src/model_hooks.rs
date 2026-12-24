@@ -27,6 +27,7 @@ use crate::aws_sts::is_valid_aws_iam_role_arn;
 use crate::policy_phone_numbers::PolicyNumbers;
 use crate::video_calls::{VideoCallCreateHooks, ALERT_VIDEO_CALL_TABLE, INCIDENT_VIDEO_CALL_TABLE};
 use crate::voice_sms::{CALL_LANGUAGE_VOICES, CALL_VOICES};
+use crate::workspace_summary_hooks::WorkspaceNotificationSummaryHooks;
 
 /// The table of the links between a OneUptime user and their Slack or Microsoft Teams
 /// account (`WorkspaceUserAuthToken`).
@@ -546,85 +547,6 @@ impl ModelHooks for WorkspaceUserGroupHooks {
             }
         }
         Ok(())
-    }
-}
-
-/// Validates `WorkspaceNotificationSummary` and seeds `nextSendAt` when enabled (`#14454` Finding 6).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct WorkspaceNotificationSummaryHooks;
-
-fn validate_and_seed_summary(data: &mut Map<String, Value>) -> Result<(), DbError> {
-    if let Some(days) = data.get("numberOfDaysOfData").and_then(Value::as_i64) {
-        if !(1..=365).contains(&days) {
-            return Err(DbError::BadData(
-                "numberOfDaysOfData must be between 1 and 365.".to_owned(),
-            ));
-        }
-    }
-    let is_enabled = data
-        .get("isEnabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let has_next_send = data
-        .get("nextSendAt")
-        .is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty()));
-    if is_enabled && !has_next_send {
-        if let Some(first_at) = data
-            .get("sendFirstReportAt")
-            .cloned()
-            .filter(|v| !v.is_null())
-        {
-            data.insert("nextSendAt".to_owned(), first_at);
-        } else {
-            data.insert(
-                "nextSendAt".to_owned(),
-                Value::String(Utc::now().to_rfc3339()),
-            );
-        }
-    }
-    Ok(())
-}
-
-#[async_trait]
-impl ModelHooks for WorkspaceNotificationSummaryHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        validate_and_seed_summary(&mut create_by.data)?;
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_before_update(
-        &self,
-        _ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        if let Some(days) = update_by
-            .data
-            .get("numberOfDaysOfData")
-            .and_then(Value::as_i64)
-        {
-            if !(1..=365).contains(&days) {
-                return Err(DbError::BadData(
-                    "numberOfDaysOfData must be between 1 and 365.".to_owned(),
-                ));
-            }
-        }
-        if update_by.data.get("isEnabled").and_then(Value::as_bool) == Some(true)
-            && !update_by.data.contains_key("nextSendAt")
-        {
-            if let Some(first_at) = update_by
-                .data
-                .get("sendFirstReportAt")
-                .cloned()
-                .filter(|v| !v.is_null())
-            {
-                update_by.data.insert("nextSendAt".to_owned(), first_at);
-            }
-        }
-        Ok(OnUpdate::new(update_by))
     }
 }
 
