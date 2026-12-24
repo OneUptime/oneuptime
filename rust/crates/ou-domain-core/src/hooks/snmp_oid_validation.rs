@@ -1,6 +1,7 @@
 //! SNMP OID and SNMP Table list validators (`SnmpOidListUtil.ts`, `SnmpTableListUtil.ts`,
 //! `#16558`), enforced by `NetworkDeviceOidTemplate` create and update hooks.
 
+use ou_config::js;
 use ou_db_pg::DbError;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -330,7 +331,7 @@ fn sanitize_table_column(
         &format!("{label}: the scale of column \"{col_name}\" in table \"{table_name}\""),
     )? {
         if scale != 1.0 {
-            out.insert("scale".to_string(), serde_json::json!(scale));
+            out.insert("scale".to_string(), js::json_number(scale));
         }
     }
 
@@ -341,7 +342,7 @@ fn sanitize_table_column(
         &format!("{label}: the offset of column \"{col_name}\" in table \"{table_name}\""),
     )? {
         if offset != 0.0 {
-            out.insert("offset".to_string(), serde_json::json!(offset));
+            out.insert("offset".to_string(), js::json_number(offset));
         }
     }
 
