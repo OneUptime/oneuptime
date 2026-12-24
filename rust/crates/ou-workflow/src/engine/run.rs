@@ -18,6 +18,7 @@ use crate::engine::{
     WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE, WORKFLOW_TURNED_OFF_MESSAGE,
 };
 use crate::principal::{RunAsGrant, RunPrincipal};
+use crate::record_fields::RecordFields;
 use crate::redaction::{
     get_secret_values_for_redaction, get_secret_workflow_variable_values, redact_sensitive_fields,
     SensitiveValues,
@@ -37,7 +38,7 @@ use crate::types::{
 };
 use chrono::{DateTime, Utc};
 use ou_config::js_json::{JsObject, JsValue};
-use ou_config::TextRoom;
+use ou_config::{each_once, TextRoom};
 use ou_db_pg::trial_features::{workflow_component_calls_out, TrialHeldBackFeature};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -802,6 +803,23 @@ impl<'a> WorkflowRunState<'a> {
         Ok(())
     }
 
+    /// Writes down what is wrong with `references` in the setting `id` of a step, in the log and
+    /// on the step (`logStepWarning`).
+    fn warn_about(
+        &mut self,
+        id: &str,
+        message: &str,
+        references: Vec<String>,
+        entry: &mut WorkflowStepTraceEntry,
+    ) {
+        self.say(&format!("Warning: {message}"));
+        entry.warnings.push(WorkflowStepTraceWarning {
+            message: message.to_string(),
+            argument_id: Some(id.to_string()),
+            unresolved_references: references,
+        });
+    }
+
     /// What a step runs with (`getComponentArguments`): each of its component's settings that has
     /// a value, with its references filled in. What is noticed on the way goes on `entry`.
     fn settings_of(
@@ -825,9 +843,17 @@ impl<'a> WorkflowRunState<'a> {
                 continue;
             };
             let is_json = desc.json_argument_ids.contains(id);
-            let mut empty = desc.takes_empty_values(id).then(EmptyValueOptions::default);
+            let fields = RecordFields::new(&self.workflow.graph, &self.storage.components);
+            let is_empty = |written: &str, path: &str| fields.is_empty(written, path);
+            let takes_empty = desc.takes_empty_values(id);
+            let mut empty = takes_empty.then(|| EmptyValueOptions::new(&is_empty));
             let filled =
                 TemplateEngine::render_value(&storage, written, is_json, empty.as_mut(), &room);
+            let empty = each_once(empty.into_iter().flat_map(|of| of.recorded_empty_paths));
+            let empty: Vec<_> = empty
+                .into_iter()
+                .map(|path| (fields.what_to_add(&path), path))
+                .collect();
 
             // `logUnresolvedReferences`: a reference that came out as it went in was left as
             // literal text, which the run says out loud, and which fails the step when the run
@@ -841,26 +867,28 @@ impl<'a> WorkflowRunState<'a> {
             };
             if !unresolved.is_empty() {
                 let message = format!(
-                    "{} in \"{name}\" did not resolve to anything and was left as literal text. Check the step id and the return value name.",
-                    unresolved.join(", ")
+                    "{} in \"{name}\" did not resolve to anything and was left as literal text. {}",
+                    unresolved.join(", "),
+                    fields.what_to_check(&unresolved)
                 );
-                self.say(&format!("Warning: {message}"));
-                entry.warnings.push(WorkflowStepTraceWarning {
-                    message: message.clone(),
-                    argument_id: Some(id.clone()),
-                    unresolved_references: unresolved,
-                });
+                self.warn_about(id, &message, unresolved, entry);
                 if self.req.fail_on_unresolved_references {
                     return Err(WorkflowError::BadData(message));
                 }
             }
-            // `logEmptyReferences`.
-            let empty = empty.map(|empty| empty.recorded_empty_paths);
-            let mut said = HashSet::new();
-            for path in empty.iter().flatten().filter(|path| said.insert(*path)) {
-                self.say(&format!(
-                    "{{{{{path}}}}} in \"{name}\" has no value in this run, so it came through empty."
-                ));
+            // `logEmptyReferences`: a field that its step does not pass on is a mistake in the
+            // workflow. Otherwise the record has nothing there, which is no news on every run.
+            for (what_to_add, path) in empty {
+                let reference = format!("{{{{{path}}}}}");
+                if let Some(what_to_add) = what_to_add {
+                    let message =
+                        format!("{reference} in \"{name}\" came through empty: {what_to_add}");
+                    self.warn_about(id, &message, vec![reference], entry);
+                } else {
+                    self.say(&format!(
+                        "{reference} in \"{name}\" has no value in this run, so it came through empty."
+                    ));
+                }
             }
 
             let value = filled.map_err(|unusable| {
