@@ -919,7 +919,7 @@ fn huntress_delivery(id: &str, body: &str) -> Result<Request<Body>, Box<dyn std:
 fn delivered_values(
     job: &ou_workflow::QueuedWorkflowJob,
 ) -> Result<Value, Box<dyn std::error::Error>> {
-    let mut values = job.request.data.clone();
+    let mut values = Value::from(job.request.data.clone());
     let received_at = values["received-at"].as_str().ok_or("no received-at")?;
     let at = chrono::DateTime::parse_from_rfc3339(received_at)?;
     // `toISOString()`: milliseconds, and Z.
@@ -930,7 +930,7 @@ fn delivered_values(
     );
     assert!((chrono::Utc::now() - at.to_utc()).num_seconds().abs() < 60);
     values["received-at"] = NODE_HUNTRESS_RECEIVED_AT.into();
-    Ok(values.into())
+    Ok(values)
 }
 
 // Common/Server/Utils/Huntress/HuntressWebhookHandler.ts handle, after the signature:
