@@ -8,7 +8,8 @@ use crate::common::{
 use chrono::{DateTime, Duration, Utc};
 use ou_domain_incidents::grouping::{
     EpisodeGroupingEngine as Engine, EpisodeGroupingKey as Key, EpisodeTemplateVariables,
-    FlappingEvaluation, GroupableRecord, GroupingOutcome, GroupingRule, FITTED_KEY_PREFIX,
+    FlappingEvaluation, GroupableRecord, GroupingOutcome, GroupingRule, NamedAfter,
+    FITTED_KEY_PREFIX,
 };
 use ou_domain_incidents::state::{
     DomainError, EpisodeKind, IncidentsDomainState, ProjectRecord, StateTimelineRecordKind as Kind,
@@ -479,7 +480,7 @@ fn a_template_says_of_a_private_record_only_that_it_is_private() -> TestResult {
     assert_eq!(
         EpisodeTemplateVariables::prepare_template(
             "[{{incidentSeverity}}] {{monitorName}}: {{incidentTitle}} - {{incidentDescription}}",
-            &private,
+            NamedAfter::from(&private),
         ),
         "[Critical] API Health: Private incident - Private incident"
     );
@@ -487,7 +488,7 @@ fn a_template_says_of_a_private_record_only_that_it_is_private() -> TestResult {
     assert_eq!(
         EpisodeTemplateVariables::prepare_template(
             "{{alertTitle}} - {{alertDescription}} ({{alertCount}})",
-            &private,
+            NamedAfter::from(&private),
         ),
         "Private alert - Private alert ({{alertCount}})"
     );
@@ -922,7 +923,7 @@ fn episode_template_variables_interpolate_literally_and_truncate_to_500_chars() 
 
     let prepared = EpisodeTemplateVariables::prepare_template(
         "[{{incidentSeverity}}] {{monitorName}}: {{incidentTitle}} ({{incidentCount}}) {{unknownVar}}",
-        &rec,
+        NamedAfter::from(&rec),
     );
     assert_eq!(
         prepared,
