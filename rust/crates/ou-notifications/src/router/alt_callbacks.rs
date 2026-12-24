@@ -90,7 +90,7 @@ impl std::fmt::Debug for AltProviderCallbackSecrets {
 /// environment writes it ("azure-acs"), or as a former OneUptime saved it
 /// ("AzureCommunicationServices").
 pub fn parse_telephony_provider_kind(raw: &str) -> Option<TelephonyProviderKind> {
-    let name = raw.trim().to_ascii_lowercase().replace([' ', '-', '_'], "");
+    let name = raw.trim().to_ascii_lowercase().replace(['-', '_'], "");
     match name.as_str() {
         "twilio" => Some(TelephonyProviderKind::Twilio),
         "gateway" | "callandsmsgateway" => Some(TelephonyProviderKind::Gateway),

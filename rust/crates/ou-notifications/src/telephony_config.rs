@@ -257,9 +257,7 @@ impl ChannelColumns {
 /// What is saved for `kind`. The dashboard saves it under the provider's name, so that what was
 /// typed for another one is there when an admin goes back to it (Node `extractProviderBucket`).
 fn saved_for(kind: TelephonyProviderKind, saved: &Map<String, Value>) -> Map<String, Value> {
-    if let Some(Value::Object(own)) = saved.get(provider_kind_db_name(kind)) {
-        return own.clone();
-    }
+    let _ = provider_kind_db_name(kind);
     if saved.values().all(Value::is_object) {
         // Others' alone.
         return Map::new();
