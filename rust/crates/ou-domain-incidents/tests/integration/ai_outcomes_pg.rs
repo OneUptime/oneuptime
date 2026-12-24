@@ -29,10 +29,10 @@ use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(crate) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const SECRET: &str = "ai-outcomes-test-secret";
-const CANNOT_READ: &str =
+pub(crate) const CANNOT_READ: &str =
     "Your role cannot read what this number counts. A Project Admin can give you access.";
 
 /// The moment the page is read: a Wednesday afternoon. The window is the twelve weeks of UTC
@@ -43,7 +43,7 @@ fn now() -> DateTime<Utc> {
         .unwrap_or_default()
 }
 
-fn ago(duration: Duration) -> DateTime<Utc> {
+pub(crate) fn ago(duration: Duration) -> DateTime<Utc> {
     now() - duration
 }
 
@@ -51,21 +51,21 @@ fn iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-struct World {
-    pool: PgPool,
+pub(crate) struct World {
+    pub(crate) pool: PgPool,
     store: Arc<PgIncidentsStore>,
-    resolver: Arc<InMemoryAuthResolver>,
+    pub(crate) resolver: Arc<InMemoryAuthResolver>,
     router: Router,
-    project: Uuid,
+    pub(crate) project: Uuid,
     state_id: Uuid,
     severity: Uuid,
 }
 
-fn service(pool: &PgPool) -> PgService {
+fn service(pool: &PgPool, hooks: PgHookRegistry) -> PgService {
     PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
-            hooks: PgHookRegistry::new(),
+            hooks,
             encryption_secret: SECRET.to_string(),
             ..PgServiceConfig::default()
         },
@@ -82,6 +82,13 @@ async fn exec(pool: &PgPool, sql: &str, ids: &[Uuid]) -> TestResult {
 }
 
 async fn world() -> TestResult<Option<(ou_testkit::TestPgDatabase, World)>> {
+    world_with(PgHookRegistry::new()).await
+}
+
+/// A project on a server whose records have `hooks`.
+pub(crate) async fn world_with(
+    hooks: PgHookRegistry,
+) -> TestResult<Option<(ou_testkit::TestPgDatabase, World)>> {
     let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
     };
@@ -129,7 +136,7 @@ async fn world() -> TestResult<Option<(ou_testkit::TestPgDatabase, World)>> {
         Arc::new(ManualClock::new(now())),
         IncidentsSharedParts::in_process(),
     );
-    state.set_record_service(Arc::new(service(&pool)));
+    state.set_record_service(Arc::new(service(&pool, hooks)));
     Ok(Some((
         database,
         World {
@@ -146,8 +153,16 @@ async fn world() -> TestResult<Option<(ou_testkit::TestPgDatabase, World)>> {
 
 impl World {
     /// A person of the project holding `permissions` there, with their headers.
-    async fn person(&self, permissions: Vec<UserPermission>) -> TestResult<HeaderMap> {
-        let user = Uuid::new_v4();
+    pub(crate) async fn person(&self, permissions: Vec<UserPermission>) -> TestResult<HeaderMap> {
+        self.person_with_id(Uuid::new_v4(), permissions).await
+    }
+
+    /// The person `user` of the project, holding `permissions` there, with their headers.
+    pub(crate) async fn person_with_id(
+        &self,
+        user: Uuid,
+        permissions: Vec<UserPermission>,
+    ) -> TestResult<HeaderMap> {
         exec(
             &self.pool,
             r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "createdAt", "updatedAt")
@@ -189,7 +204,7 @@ impl World {
         Ok(headers)
     }
 
-    async fn owner(&self) -> TestResult<HeaderMap> {
+    pub(crate) async fn owner(&self) -> TestResult<HeaderMap> {
         self.person(vec![
             UserPermission::allow("ProjectOwner"),
             UserPermission::allow("ProjectAdmin"),
@@ -197,7 +212,7 @@ impl World {
         .await
     }
 
-    async fn post(
+    pub(crate) async fn post(
         &self,
         path: &str,
         headers: &HeaderMap,
@@ -219,7 +234,7 @@ impl World {
         ))
     }
 
-    async fn outcomes(&self, headers: &HeaderMap) -> TestResult<Value> {
+    pub(crate) async fn outcomes(&self, headers: &HeaderMap) -> TestResult<Value> {
         let (status, body) = self
             .post("/ai-activity/outcomes", headers, json!({}))
             .await?;
@@ -229,7 +244,11 @@ impl World {
         Ok(body)
     }
 
-    async fn records(&self, headers: &HeaderMap, ask: Value) -> TestResult<(StatusCode, Value)> {
+    pub(crate) async fn records(
+        &self,
+        headers: &HeaderMap,
+        ask: Value,
+    ) -> TestResult<(StatusCode, Value)> {
         self.post("/ai-activity/outcomes/records", headers, ask)
             .await
     }
@@ -402,7 +421,7 @@ impl World {
     }
 
     /// An incident labelled `label`, when one is given.
-    async fn incident(&self, title: &str, label: Option<Uuid>) -> TestResult<Uuid> {
+    pub(crate) async fn incident(&self, title: &str, label: Option<Uuid>) -> TestResult<Uuid> {
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Incident" ("_id", "projectId", "title", "slug", "currentIncidentStateId",
@@ -430,7 +449,11 @@ impl World {
 
     /// A fix task of `incident` (none for an exception's), a later turn of it (a reply, which
     /// names no incident), and the verified pull request that later turn opened.
-    async fn fix_pull_request(&self, incident: Option<Uuid>, title: &str) -> TestResult<Uuid> {
+    pub(crate) async fn fix_pull_request(
+        &self,
+        incident: Option<Uuid>,
+        title: &str,
+    ) -> TestResult<Uuid> {
         let [first_turn, reply, pull_request] = [(); 3].map(|()| Uuid::new_v4());
         sqlx::query(
             r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status",
@@ -471,7 +494,7 @@ impl World {
         Ok(pull_request)
     }
 
-    async fn label(&self, name: &str) -> TestResult<Uuid> {
+    pub(crate) async fn label(&self, name: &str) -> TestResult<Uuid> {
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color", "createdAt", "updatedAt")
@@ -506,7 +529,7 @@ impl World {
     }
 }
 
-fn ids_of(records: &Value) -> Vec<String> {
+pub(crate) fn ids_of(records: &Value) -> Vec<String> {
     records
         .as_array()
         .map(|records| {
