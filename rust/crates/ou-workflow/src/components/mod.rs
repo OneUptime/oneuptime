@@ -6,6 +6,7 @@ use crate::principal::RunPrincipal;
 use crate::types::{IncidentSeveritySummary, WorkflowError};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_config::js_json::{JsObject, JsValue};
 use ou_http_kit::SsrfPolicy;
 use ou_sandbox::{DnsLookup, HttpBridge, SandboxRunner, TokioDnsLookup};
 use ou_schema_ir::pg_tables;
@@ -157,7 +158,7 @@ impl ComponentDescriptor {
 #[derive(Clone)]
 pub struct ComponentRunOutcome {
     /// Output values stored under `local.components.<nodeId>.returnValues`.
-    pub return_values: Value,
+    pub return_values: JsValue,
     /// Active output port ID to follow in the DAG.
     pub execute_port: String,
     /// Optional human-readable explanation for why this port was taken.
@@ -170,8 +171,7 @@ pub struct ComponentRunOutcome {
 
 impl fmt::Debug for ComponentRunOutcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let return_keys: Option<Vec<&String>> =
-            self.return_values.as_object().map(|m| m.keys().collect());
+        let return_keys = self.return_values.as_object().map(JsObject::keys);
         f.debug_struct("ComponentRunOutcome")
             .field("execute_port", &self.execute_port)
             .field("execute_port_reason", &self.execute_port_reason)
@@ -188,9 +188,9 @@ impl fmt::Debug for ComponentRunOutcome {
 
 impl ComponentRunOutcome {
     /// Helper for a normal immediate transition to `port`.
-    pub fn ok(port: impl Into<String>, return_values: Value) -> Self {
+    pub fn ok(port: impl Into<String>, return_values: impl Into<JsValue>) -> Self {
         Self {
-            return_values,
+            return_values: return_values.into(),
             execute_port: port.into(),
             execute_port_reason: None,
             suspend_for_ms: None,
@@ -206,7 +206,7 @@ pub trait ChildWorkflowInvoker: Send + Sync + Debug {
     async fn invoke_child(
         &self,
         target_workflow_id: &str,
-        payload: Value,
+        payload: JsValue,
     ) -> Result<(), WorkflowError>;
 }
 
@@ -623,7 +623,7 @@ impl ComponentRegistry {
     pub fn execute<'a>(
         &'a self,
         component_id: &'a str,
-        args: &'a Map<String, Value>,
+        args: &'a JsObject,
         ctx: &'a mut ComponentRunContext<'_>,
     ) -> crate::engine::BoxFuture<'a, Result<ComponentRunOutcome, WorkflowError>> {
         Box::pin(self.dispatch(component_id, args, ctx))
@@ -632,9 +632,11 @@ impl ComponentRegistry {
     async fn dispatch(
         &self,
         component_id: &str,
-        args: &Map<String, Value>,
+        args: &JsObject,
         ctx: &mut ComponentRunContext<'_>,
     ) -> Result<ComponentRunOutcome, WorkflowError> {
+        // For the steps that hand on none of the objects in their settings.
+        let fields = || Map::from(args.clone());
         // Dynamic BaseModel triggers & CRUD actions generated from ou-schema-ir
         let table_name = self
             .get(component_id)
@@ -643,7 +645,7 @@ impl ComponentRegistry {
             return crate::base_model::run_base_model_component(
                 component_id,
                 table_name,
-                args,
+                &fields(),
                 ctx.model_store.as_ref(),
                 ctx.principal,
                 ctx.logs,
@@ -653,24 +655,24 @@ impl ComponentRegistry {
 
         match component_id {
             // --- 5 Static Triggers ---
-            "webhook" | "manual" | "schedule" => {
-                Ok(ComponentRunOutcome::ok("out", Value::Object(args.clone())))
-            }
+            "webhook" | "manual" | "schedule" => Ok(ComponentRunOutcome::ok("out", args.clone())),
             "incoming-email" => Ok(ComponentRunOutcome::ok(
                 "out",
-                crate::incoming_email::trigger_return_values(args, ctx.now),
+                crate::incoming_email::trigger_return_values(&fields(), ctx.now),
             )),
-            "huntress-incident-report" => crate::huntress::run_huntress_trigger(args, ctx).await,
+            "huntress-incident-report" => {
+                crate::huntress::run_huntress_trigger(&fields(), ctx).await
+            }
 
             // --- 8 Control Flow & Orchestration ---
-            "if-else" => crate::condition::run_if_else(args, ctx.logs),
-            "switch" => crate::condition::run_switch(args, ctx.logs),
+            "if-else" => crate::condition::run_if_else(&fields(), ctx.logs),
+            "switch" => crate::condition::run_switch(&fields(), ctx.logs),
             "for-each" => Ok(crate::for_each::run_for_each(args, ctx.logs)),
-            "sleep" => Ok(crate::sleep::run_sleep(args, ctx.logs)),
-            "request-approval" => Ok(crate::approval::run_request_approval(args, ctx).await),
+            "sleep" => Ok(crate::sleep::run_sleep(&fields(), ctx.logs)),
+            "request-approval" => Ok(crate::approval::run_request_approval(&fields(), ctx).await),
             "workflow-run" => Ok(crate::child_workflow::run_workflow_run(args, ctx).await),
             "runbook-run" => {
-                crate::integration_step::run_integration_step(component_id, args, ctx).await
+                crate::integration_step::run_integration_step(component_id, &fields(), ctx).await
             }
             "log" => Ok(crate::json_steps::run_log(args, ctx.logs)),
 
@@ -709,7 +711,7 @@ impl ComponentRegistry {
             | "alert-from-another-tool"
             | "openstack-propose-fix"
             | "zabbix-update-problem" => {
-                crate::integration_step::run_integration_step(component_id, args, ctx).await
+                crate::integration_step::run_integration_step(component_id, &fields(), ctx).await
             }
 
             _ => Err(WorkflowError::BadData(

@@ -317,6 +317,15 @@ impl From<Map<String, Value>> for JsObject {
     }
 }
 
+impl<const N: usize> From<[(&str, JsValue); N]> for JsObject {
+    fn from(entries: [(&str, JsValue); N]) -> Self {
+        entries
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect()
+    }
+}
+
 impl FromIterator<(String, JsValue)> for JsObject {
     fn from_iter<I: IntoIterator<Item = (String, JsValue)>>(entries: I) -> Self {
         let mut object = Self::new();

@@ -520,6 +520,14 @@ mod tests {
             })
         );
         assert_eq!(redact_secrets_from_json(&payload, &[]), payload);
+
+        // What a step hands on keeps the order of its keys.
+        let sent = js_json::parse(r#"{"z":"token","a":{"token":1,"9":["token",null]}}"#);
+        let redacted = redact_secrets_from_json(&sent.unwrap_or_default(), &secrets);
+        assert_eq!(
+            js_json::stringify(&redacted),
+            r#"{"z":"[REDACTED]","a":{"9":["[REDACTED]",null],"[REDACTED]":1}}"#
+        );
     }
 
     #[test]
@@ -623,8 +631,8 @@ mod tests {
         // Four emoji are eight UTF-16 units, long enough for Node; three are not.
         let outputs =
             json!({ "short": emoji(3), "token": emoji(4), "count": 12_345_678, "missing": null });
-        sensitive.carry(&outputs, &["short", "token", "count", "absent"]);
-        sensitive.carry(&json!("not an object"), &["token"]);
+        sensitive.carry(&outputs.into(), &["short", "token", "count", "absent"]);
+        sensitive.carry(&"not an object".into(), &["token"]);
         assert!(!sensitive.is_empty());
         assert_eq!(sensitive.texts(), [emoji(4)]);
     }
@@ -644,7 +652,7 @@ mod tests {
             json!(["😀"]),
         ];
         for value in &values {
-            sensitive.carry(&json!({ "field": value }), &["field"]);
+            sensitive.carry(&json!({ "field": value }).into(), &["field"]);
         }
         let object = format!("{{\"{blob}\":1,\"z\":\"{}\"}}", emoji(16));
         let indented_object = format!("{{\n  \"{blob}\": 1,\n  \"z\": \"{}\"\n}}", emoji(16));
@@ -684,8 +692,8 @@ mod tests {
             .collect();
         assert_eq!(before, [false; 8]);
 
-        sensitive.carry_value(&object);
-        sensitive.carry_value(&json!("password"));
+        sensitive.carry_value(&object.clone().into());
+        sensitive.carry_value(&"password".into());
         let after: Vec<bool> = probes
             .iter()
             .map(|probe| sensitive.is_carried(probe))
@@ -700,5 +708,39 @@ mod tests {
         let single =
             [json!("password"), json!("kept")].map(|value| sensitive.redact_carried_values(&value));
         assert_eq!(single, [json!("[REDACTED]"), json!("kept")]);
+    }
+
+    #[test]
+    fn a_carried_object_is_found_in_its_own_order_and_sorted() {
+        let sent = format!(r#"{{"name":"a.png","data":"{}"}}"#, "c".repeat(32));
+        let file = js_json::parse(&sent).unwrap_or_default();
+        assert_eq!(js_json::stringify(&file), sent);
+        // As the trace on the run's row holds it.
+        let sorted = Value::from(file.clone());
+        let mut sensitive = SensitiveValues::new();
+        sensitive.carry_value(&file);
+        assert!(sensitive.is_carried(&file) && sensitive.is_carried(&sorted));
+
+        let texts = get_secret_values_for_redaction(sensitive.texts());
+        let written = [
+            sent,
+            js_json::stringify_indented(&file),
+            sorted.to_string(),
+            format!("{sorted:#}"),
+        ];
+        for text in written {
+            assert!(
+                sensitive.is_carried(&JsValue::from(text.as_str())),
+                "{text}"
+            );
+            let line = redact_secrets_from_string(&format!("Sent {text}."), &texts);
+            assert_eq!(line, "Sent [REDACTED].");
+        }
+
+        let step = JsObject::from([("z", "kept".into()), ("file", file)]);
+        assert_eq!(
+            js_json::stringify(&sensitive.redact_carried_values(&step.into())),
+            r#"{"z":"kept","file":"[REDACTED]"}"#
+        );
     }
 }

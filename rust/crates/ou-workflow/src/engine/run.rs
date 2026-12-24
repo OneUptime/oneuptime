@@ -28,8 +28,9 @@ use crate::types::{
     WorkflowStepTraceWarning, WorkflowVariable,
 };
 use chrono::{DateTime, Utc};
+use ou_config::js_json::{JsObject, JsValue};
 use ou_db_pg::trial_features::{workflow_component_calls_out, TrialHeldBackFeature};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -48,7 +49,7 @@ enum PreflightOutcome {
 
 /// Outcome of resolving a single step's arguments (OAuth refresh + templates).
 struct ResolvedStepArguments {
-    resolved_args: Map<String, Value>,
+    resolved_args: JsObject,
     empty_opts: EmptyValueOptions,
     step_warnings: Vec<WorkflowStepTraceWarning>,
 }
@@ -500,7 +501,7 @@ impl<'a> WorkflowRunState<'a> {
                 // whether it tests one step or all: only objects, as Node takes them.
                 let mut pinned = Vec::new();
                 for (k, v) in &self.req.pinned_step_outputs {
-                    if v.is_object() {
+                    if v.as_object().is_some() {
                         self.storage.components.insert(k.clone(), v.clone());
                         pinned.push(k.as_str());
                     }
@@ -747,7 +748,7 @@ impl<'a> WorkflowRunState<'a> {
 
         // Single-pass template interpolation (with JSONValueSlots for JSON/Query/Select args).
         let storage_obj = self.storage.to_json_object();
-        let mut resolved_args = Map::new();
+        let mut resolved_args = JsObject::new();
         let mut empty_opts = EmptyValueOptions::default();
         let mut unreadable_argument = None;
         // What is noticed about the step as its settings are filled in, kept for its
@@ -771,7 +772,7 @@ impl<'a> WorkflowRunState<'a> {
             // the step - and which fails the step when the run asked for that.
             let filled = match &rendered {
                 Ok(value) => value.clone(),
-                Err(unreadable) => Value::String(unreadable.text.clone()),
+                Err(unreadable) => unreadable.text.as_str().into(),
             };
             let unresolved = unresolved_references(raw_val, &filled);
             if !unresolved.is_empty() {
@@ -827,9 +828,9 @@ impl<'a> WorkflowRunState<'a> {
         // A trigger's values are handed to it as they came, over its own
         // arguments: they are never read as templates (as in Node).
         if node.is_trigger {
-            if let Value::Object(trigger_map) = &self.req.data {
-                for (k, v) in trigger_map {
-                    resolved_args.insert(k.clone(), v.clone());
+            if let JsValue::Object(values) = &self.req.data {
+                for (key, value) in values.iter() {
+                    resolved_args.insert(key, value.clone());
                 }
             }
         }
@@ -845,7 +846,7 @@ impl<'a> WorkflowRunState<'a> {
         &self,
         node: &WorkflowNode,
         desc: &ComponentDescriptor,
-        resolved_args: &Map<String, Value>,
+        resolved_args: &JsObject,
         child_invoker: &Arc<dyn ChildWorkflowInvoker>,
         principal: &RunPrincipal,
         step_logs: &mut Vec<String>,
@@ -868,16 +869,14 @@ impl<'a> WorkflowRunState<'a> {
             step_logs.push(format!(
                 "{summary} — skipped external side effect in dry-run mode."
             ));
+            let shown = redact_sensitive_fields(&resolved_args.clone().into(), &sens_arg_ids);
             return Ok(ComponentRunOutcome::ok(
                 dry_run_port(desc),
-                json!({
-                    "dryRun": true,
-                    "simulatedMessage": summary,
-                    "resolvedArguments": redact_sensitive_fields(
-                        &Value::Object(resolved_args.clone()),
-                        &sens_arg_ids,
-                    ),
-                }),
+                JsObject::from([
+                    ("dryRun", JsValue::Bool(true)),
+                    ("simulatedMessage", summary.into()),
+                    ("resolvedArguments", shown),
+                ]),
             ));
         }
 
@@ -941,24 +940,10 @@ impl<'a> WorkflowRunState<'a> {
             .carry(&outcome.return_values, &sens_ret_ids);
 
         let all_redaction_texts = combine_redaction_texts(&self.secrets, &self.sensitive_values);
-        let redacted_args = redact_secrets_from_json(
-            &self
-                .sensitive_values
-                .redact_carried_values(&redact_sensitive_fields(
-                    &Value::Object(resolved.resolved_args),
-                    &sens_arg_ids,
-                )),
-            &all_redaction_texts,
-        );
-        let redacted_rv = redact_secrets_from_json(
-            &self
-                .sensitive_values
-                .redact_carried_values(&redact_sensitive_fields(
-                    &outcome.return_values,
-                    &sens_ret_ids,
-                )),
-            &all_redaction_texts,
-        );
+        let args = resolved.resolved_args.into();
+        let redacted_args = self.redacted(&args, &sens_arg_ids, &all_redaction_texts);
+        let redacted_rv =
+            self.redacted(&outcome.return_values, &sens_ret_ids, &all_redaction_texts);
 
         // RequestApproval waits to run this step again; any other
         // step is done, and the run goes on along its port.
@@ -1021,7 +1006,7 @@ impl<'a> WorkflowRunState<'a> {
         let error_msg = outcome
             .return_values
             .get("error")
-            .and_then(Value::as_str)
+            .and_then(JsValue::as_str)
             .map(|m| redact_secrets_from_string(m, &all_redaction_texts));
 
         self.step_trace.push(WorkflowStepTraceEntry {
@@ -1041,6 +1026,13 @@ impl<'a> WorkflowRunState<'a> {
             stored: None,
         });
         Ok(false)
+    }
+
+    /// A step's arguments, or what it returned, as the run writes them down.
+    fn redacted(&self, values: &JsValue, sensitive_ids: &[&str], texts: &[String]) -> Value {
+        let shown = redact_sensitive_fields(values, sensitive_ids);
+        let shown = self.sensitive_values.redact_carried_values(&shown);
+        redact_secrets_from_json(&shown, texts).into()
     }
 
     fn effective_outgoing_port(&self, node: &WorkflowNode, execute_port: &str) -> String {
@@ -1173,7 +1165,7 @@ impl<'a> WorkflowRunState<'a> {
         &mut self,
         node: &WorkflowNode,
         desc: &ComponentDescriptor,
-        resolved_args: Map<String, Value>,
+        resolved_args: JsObject,
         step_warnings: &[WorkflowStepTraceWarning],
         recorded_empty_paths: &[String],
         step_logs: Vec<String>,
@@ -1186,15 +1178,8 @@ impl<'a> WorkflowRunState<'a> {
             .map(String::as_str)
             .collect();
         let all_redaction_texts = combine_redaction_texts(&self.secrets, &self.sensitive_values);
-        let redacted_args = redact_secrets_from_json(
-            &self
-                .sensitive_values
-                .redact_carried_values(&redact_sensitive_fields(
-                    &Value::Object(resolved_args),
-                    &sens_arg_ids,
-                )),
-            &all_redaction_texts,
-        );
+        let args = resolved_args.into();
+        let redacted_args = self.redacted(&args, &sens_arg_ids, &all_redaction_texts);
         let redacted_err = redact_secrets_from_string(&err.to_string(), &all_redaction_texts);
         self.raw_logs
             .push(format!("Step '{}' failed: {redacted_err}", node.id));

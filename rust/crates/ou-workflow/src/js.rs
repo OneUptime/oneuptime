@@ -360,6 +360,14 @@ pub(crate) fn json_stringify<V: JsonValue>(value: &V) -> String {
     value.stringify()
 }
 
+/// `JSON.parse(text)`; what is wrong with text that is not JSON, in `serde_json`'s words.
+pub(crate) fn json_parse(text: &str) -> Result<JsValue, String> {
+    match js_json::parse(text) {
+        Some(value) => Ok(value),
+        None => serde_json::from_str(text).map_err(|error| error.to_string()),
+    }
+}
+
 fn write_json(value: &Value, out: &mut String) {
     match value {
         Value::Number(n) => out.push_str(&number_to_string(json_number(n))),

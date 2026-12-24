@@ -6,7 +6,7 @@
 //! do. There is no JSON5 reader here: text that is not JSON fails the run
 //! (or takes Text to JSON's error port) with serde_json's message instead.
 
-use serde_json::{json, Map, Value};
+use ou_config::js_json::{self, JsObject, JsValue};
 
 use crate::components::ComponentRunOutcome;
 use crate::js;
@@ -20,22 +20,18 @@ fn bad_data(message: String) -> WorkflowError {
 /// (`!value` fails with "<NAME> is undefined."), text is parsed, and what
 /// it holds must be what JavaScript calls an object: an object, a list or
 /// null.
-fn read_object_arg(
-    args: &Map<String, Value>,
-    key: &str,
-    name: &str,
-) -> Result<Value, WorkflowError> {
+fn read_object_arg(args: &JsObject, key: &str, name: &str) -> Result<JsValue, WorkflowError> {
     let Some(value) = args.get(key).filter(|value| js::is_truthy(value)) else {
         return Err(bad_data(format!("{name} is undefined.")));
     };
     let value = match value {
-        Value::String(text) => serde_json::from_str(text)
+        JsValue::String(text) => js::json_parse(text)
             .map_err(|err| bad_data(format!("{name} could not be read as JSON: {err}")))?,
         other => other.clone(),
     };
     match value {
-        Value::Null | Value::Array(_) | Value::Object(_) => Ok(value),
-        Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+        JsValue::Null | JsValue::Array(_) | JsValue::Object(_) => Ok(value),
+        JsValue::Bool(_) | JsValue::Number(_) | JsValue::String(_) => {
             Err(bad_data(format!("{name} is should be of type object.")))
         }
     }
@@ -43,75 +39,69 @@ fn read_object_arg(
 
 /// `{ ...value }`: an object's fields, a list's items under their indexes,
 /// nothing for null.
-fn spread(value: Value) -> Map<String, Value> {
+fn spread(value: JsValue) -> JsObject {
     match value {
-        Value::Array(items) => items
+        JsValue::Array(items) => items
             .into_iter()
             .enumerate()
             .map(|(index, item)| (index.to_string(), item))
             .collect(),
-        Value::Object(map) => map,
-        _ => Map::new(),
+        JsValue::Object(fields) => fields,
+        _ => JsObject::new(),
     }
 }
 
-/// JSON to Text: the JSON written as text (an object's keys sorted; see
-/// [`crate::js`]).
-pub(crate) fn run_json_to_text(
-    args: &Map<String, Value>,
-) -> Result<ComponentRunOutcome, WorkflowError> {
+/// JSON to Text: the JSON written as text.
+pub(crate) fn run_json_to_text(args: &JsObject) -> Result<ComponentRunOutcome, WorkflowError> {
     let value = read_object_arg(args, "json", "JSON")?;
-    Ok(ComponentRunOutcome::ok(
-        "success",
-        json!({ "text": js::json_stringify(&value) }),
-    ))
+    let text = js_json::stringify(&value).into();
+    let values = JsObject::from([("text", text)]);
+    Ok(ComponentRunOutcome::ok("success", values))
 }
 
 /// Text to JSON: text holding a JSON object, read. Text that holds no
 /// object takes the error port.
 pub(crate) fn run_text_to_json(
-    args: &Map<String, Value>,
+    args: &JsObject,
     logs: &mut Vec<String>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let text = match args.get("text").filter(|value| js::is_truthy(value)) {
         None => return Err(bad_data("text is undefined.".to_string())),
-        Some(Value::String(text)) => text,
+        Some(JsValue::String(text)) => text,
         Some(_) => return Err(bad_data("text is should be of type string.".to_string())),
     };
-    match serde_json::from_str::<Value>(text) {
-        Ok(object @ Value::Object(_)) => Ok(ComponentRunOutcome::ok(
-            "success",
-            json!({ "json": object }),
-        )),
+    match js_json::parse(text) {
+        Some(object @ JsValue::Object(_)) => {
+            let values = JsObject::from([("json", object)]);
+            Ok(ComponentRunOutcome::ok("success", values))
+        }
         _ => {
             logs.push("text is not in the correct format.".to_string());
-            Ok(ComponentRunOutcome::ok("error", json!({})))
+            Ok(ComponentRunOutcome::ok("error", JsObject::new()))
         }
     }
 }
 
 /// Merge JSON: the fields of both, the second's winning.
-pub(crate) fn run_merge_json(
-    args: &Map<String, Value>,
-) -> Result<ComponentRunOutcome, WorkflowError> {
+pub(crate) fn run_merge_json(args: &JsObject) -> Result<ComponentRunOutcome, WorkflowError> {
     let mut merged = spread(read_object_arg(args, "json1", "JSON1")?);
-    merged.extend(spread(read_object_arg(args, "json2", "JSON2")?));
-    Ok(ComponentRunOutcome::ok(
-        "success",
-        json!({ "json": merged }),
-    ))
+    for (key, value) in spread(read_object_arg(args, "json2", "JSON2")?) {
+        merged.insert(key, value);
+    }
+    let values = JsObject::from([("json", merged.into())]);
+    Ok(ComponentRunOutcome::ok("success", values))
 }
 
 /// Log: writes the value to the run's log, as Node's workflow log writes a
 /// value: text as it is, anything else as JSON.
-pub(crate) fn run_log(args: &Map<String, Value>, logs: &mut Vec<String>) -> ComponentRunOutcome {
+pub(crate) fn run_log(args: &JsObject, logs: &mut Vec<String>) -> ComponentRunOutcome {
     logs.push("Value: ".to_string());
     logs.push(match args.get("value") {
         None => "undefined".to_string(),
-        Some(Value::String(text)) => text.clone(),
-        Some(value) => js::json_stringify(value),
+        Some(JsValue::String(text)) => text.clone(),
+        Some(value) => js_json::stringify(value),
     });
-    ComponentRunOutcome::ok("out", json!({}))
+    ComponentRunOutcome::ok("out", JsObject::new())
 }
 
 #[cfg(test)]
@@ -119,9 +109,10 @@ mod tests {
     //! Expected values are what Node's steps do with the same arguments.
 
     use super::*;
+    use serde_json::{json, Value};
 
-    fn args(value: Value) -> Map<String, Value> {
-        value.as_object().cloned().unwrap_or_default()
+    fn args(value: Value) -> JsObject {
+        value.as_object().cloned().unwrap_or_default().into()
     }
 
     /// The port and values, or the error the run fails with.
@@ -129,7 +120,7 @@ mod tests {
         result: Result<ComponentRunOutcome, WorkflowError>,
     ) -> Result<(String, Value), String> {
         result
-            .map(|outcome| (outcome.execute_port, outcome.return_values))
+            .map(|outcome| (outcome.execute_port, outcome.return_values.into()))
             .map_err(|err| err.to_string())
     }
 
@@ -151,9 +142,10 @@ mod tests {
             json_to_text(json!({ "json": { "b": 1, "a": [1, 2.5, null] } })),
             success(json!({ "text": "{\"a\":[1,2.5,null],\"b\":1}" }))
         );
+        let as_written = r#"{"type":"fired","id":"evt_1","at":{"9":1,"10":2,"b":3,"a":[]}}"#;
         assert_eq!(
-            json_to_text(json!({ "json": "{\"a\": 1}" })),
-            success(json!({ "text": "{\"a\":1}" }))
+            json_to_text(json!({ "json": as_written })),
+            success(json!({ "text": as_written }))
         );
         assert_eq!(
             json_to_text(json!({ "json": "[1, 2]" })),
@@ -279,7 +271,7 @@ mod tests {
             let outcome = run_log(&args(value), &mut logs);
             assert_eq!(
                 (outcome.execute_port.as_str(), outcome.return_values),
-                ("out", json!({}))
+                ("out", JsObject::new().into())
             );
             assert_eq!(logs, ["Value: ", line]);
         }

@@ -17,13 +17,13 @@ use crate::types::{
     WorkflowRunAsAuthority, MAX_WORKFLOW_CALL_DEPTH,
 };
 use async_trait::async_trait;
-use serde_json::{json, Map, Value};
+use ou_config::js_json::{self, JsObject, JsValue};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Runs a Run Workflow step.
 pub(crate) async fn run_workflow_run(
-    args: &Map<String, Value>,
+    args: &JsObject,
     ctx: &mut ComponentRunContext<'_>,
 ) -> ComponentRunOutcome {
     start_child(args, ctx.workflow_id, ctx.child_invoker.as_ref(), ctx.logs).await
@@ -32,29 +32,29 @@ pub(crate) async fn run_workflow_run(
 /// The step's outcome: nothing on `out` once the child is queued, else the
 /// reason on `error`, logged as Node logs it.
 async fn start_child(
-    args: &Map<String, Value>,
+    args: &JsObject,
     workflow_id: &str,
     invoker: &dyn ChildWorkflowInvoker,
     logs: &mut Vec<String>,
 ) -> ComponentRunOutcome {
     match queue_child(args, workflow_id, invoker, logs).await {
-        Ok(()) => ComponentRunOutcome::ok("out", json!({})),
+        Ok(()) => ComponentRunOutcome::ok("out", JsObject::new()),
         Err(message) => {
             logs.push(format!("Failed to execute child workflow: {message}"));
-            ComponentRunOutcome::ok("error", json!({ "error": message }))
+            ComponentRunOutcome::ok("error", JsObject::from([("error", message.into())]))
         }
     }
 }
 
 async fn queue_child(
-    args: &Map<String, Value>,
+    args: &JsObject,
     workflow_id: &str,
     invoker: &dyn ChildWorkflowInvoker,
     logs: &mut Vec<String>,
 ) -> Result<(), String> {
     let child_id = match args.get("workflowId").filter(|value| js::is_truthy(value)) {
         None => return Err("Workflow ID is required.".to_string()),
-        Some(Value::String(id)) if is_uuid(id) => id,
+        Some(JsValue::String(id)) if is_uuid(id) => id,
         Some(other) => {
             return Err(format!(
                 "Workflow ID is not a valid ObjectID: {}",
@@ -67,16 +67,16 @@ async fn queue_child(
     }
 
     let payload = match args.get("arguments").filter(|value| js::is_truthy(value)) {
-        None => json!({}),
-        Some(value @ (Value::Object(_) | Value::Array(_))) => value.clone(),
-        Some(Value::String(text)) => crate::json_tolerant::parse_tolerant_json(text)
+        None => JsObject::new().into(),
+        Some(value @ (JsValue::Object(_) | JsValue::Array(_))) => value.clone(),
+        Some(JsValue::String(text)) => crate::json_tolerant::parse_tolerant(text)
             .map_err(|err| format!("Arguments must be valid JSON: {err}"))?,
         Some(_) => return Err("Arguments must be a JSON object or a JSON string.".to_string()),
     };
 
     logs.push(format!("Enqueuing child workflow {child_id}"));
     logs.push("Payload:".to_string());
-    logs.push(js::json_stringify(&payload));
+    logs.push(js_json::stringify(&payload));
     invoker
         .invoke_child(child_id, payload)
         .await
@@ -145,7 +145,7 @@ impl ChildWorkflowInvoker for EngineChildInvoker {
     async fn invoke_child(
         &self,
         target_workflow_id: &str,
-        payload: Value,
+        payload: JsValue,
     ) -> Result<(), WorkflowError> {
         let chain = self.call_chain.join(" -> ");
         if self.call_chain.iter().any(|id| id == target_workflow_id) {
@@ -228,6 +228,7 @@ mod tests {
     use crate::engine::{InMemoryWorkflowQueue, InMemoryWorkflowStore};
     use crate::types::{WorkflowDefinition, WorkflowGraph};
     use parking_lot::Mutex;
+    use serde_json::{json, Map, Value};
     use std::collections::BTreeSet;
 
     const PARENT: &str = "11111111-1111-4111-8111-111111111111";
@@ -242,17 +243,17 @@ mod tests {
 
     #[async_trait]
     impl ChildWorkflowInvoker for Invoker {
-        async fn invoke_child(&self, id: &str, payload: Value) -> Result<(), WorkflowError> {
-            self.calls.lock().push((id.to_string(), payload));
+        async fn invoke_child(&self, id: &str, payload: JsValue) -> Result<(), WorkflowError> {
+            self.calls.lock().push((id.to_string(), payload.into()));
             self.refusal.clone().map_or(Ok(()), Err)
         }
     }
 
     async fn step(args: Value, invoker: &Invoker) -> (String, Value, Vec<String>) {
         let mut logs = Vec::new();
-        let args = args.as_object().cloned().unwrap_or_default();
-        let outcome = start_child(&args, PARENT, invoker, &mut logs).await;
-        (outcome.execute_port, outcome.return_values, logs)
+        let args: Map<String, Value> = args.as_object().cloned().unwrap_or_default();
+        let outcome = start_child(&args.into(), PARENT, invoker, &mut logs).await;
+        (outcome.execute_port, outcome.return_values.into(), logs)
     }
 
     #[tokio::test]
@@ -287,17 +288,15 @@ mod tests {
             ]
         );
 
-        let (_, _, logs) = step(
-            json!({ "workflowId": CHILD, "arguments": { "k": "v" } }),
-            &invoker,
-        )
-        .await;
+        let as_written = r#"{"type":"fired","id":"evt_1"}"#;
+        let args = json!({ "workflowId": CHILD, "arguments": as_written });
+        let (_, _, logs) = step(args, &invoker).await;
         assert_eq!(
             logs,
             [
                 format!("Enqueuing child workflow {CHILD}"),
                 "Payload:".to_string(),
-                "{\"k\":\"v\"}".to_string(),
+                as_written.to_string(),
                 format!("Child workflow {CHILD} enqueued successfully."),
             ]
         );
