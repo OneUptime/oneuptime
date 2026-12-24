@@ -5,4 +5,5 @@
 mod after_create_columns;
 mod domains;
 mod monitor_parents;
+mod monitor_steps;
 mod server;

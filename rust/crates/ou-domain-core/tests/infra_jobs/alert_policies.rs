@@ -165,7 +165,14 @@ async fn fleet(
             "defaultMonitorStatusId": operational.to_string(),
             "monitorStepsInstanceArray": [{
                 "_type": "MonitorStep",
-                "value": {"id": "step-1", "networkDeviceMonitor": {"networkDeviceId": "template"}}
+                "value": {
+                    "id": "step-1",
+                    "networkDeviceMonitor": {"networkDeviceId": "template"},
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {"monitorCriteriaInstanceArray": []}
+                    }
+                }
             }]
         }
     }))
@@ -407,6 +414,52 @@ async fn the_sweep_provisions_adopts_and_removes_through_the_monitors_pipeline()
     assert_eq!(orphan_left, 0);
     assert_eq!(stamp(&pool, fleet.policy).await?, (true, None, Some(2)));
     let _ = (fleet.site, fleet.gone, fleet.project);
+    Ok(())
+}
+
+/// A policy's monitors are held to the same steps as a person's: one that would page an on-call
+/// policy the project no longer has is not made, and the alert policy says why (#17033).
+#[tokio::test]
+async fn a_template_that_pages_a_deleted_on_call_policy_makes_no_monitor_and_says_so() -> TestResult
+{
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let fleet = fleet(&db, None, None).await?;
+    let gone = Uuid::new_v4();
+    let criteria = json!([{
+        "_type": "MonitorCriteriaInstance",
+        "value": {
+            "name": "Down",
+            "filterCondition": "Any",
+            "filters": [{"checkOn": "SNMP Device Is Online", "filterType": "False"}],
+            "createIncidents": true,
+            "incidents": [{"title": "Down", "onCallPolicyIds": [gone.to_string()]}]
+        }
+    }]);
+    sqlx::query(
+        r#"UPDATE "MonitorTemplate" SET "monitorSteps" = jsonb_set("monitorSteps",
+             '{value,monitorStepsInstanceArray,0,value,monitorCriteria,value,monitorCriteriaInstanceArray}', $2)
+           WHERE "_id" = $1"#,
+    )
+    .bind(fleet.template)
+    .bind(criteria)
+    .execute(&pool)
+    .await?;
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::new(service(&pool)?),
+        Arc::new(LocalCacheBackend::new(16)),
+    );
+    crate::support::run_job(&deps, RECONCILE_POLICIES).await??;
+
+    let monitors = policy_monitors(&pool, fleet.policy).await?;
+    assert_eq!(
+        monitors,
+        vec![(fleet.unowned_monitor, Some(fleet.adoptable))]
+    );
+    let (_, said, _) = stamp(&pool, fleet.policy).await?;
+    let said = said.ok_or("the policy says nothing")?;
+    let told = format!("This monitor's criteria references records that are not in this project: On-Call Policy (criteria \"Down\" incident on-call policy) \"{gone}\".");
+    assert!(said.contains(&told), "{said}");
     Ok(())
 }
 

@@ -696,16 +696,61 @@ fn on_clock(at: DateTime<Utc>, tz: Tz) -> (Weekday, u32) {
 }
 
 /// A time's minute of the day on a zone's clock (`readTimeOnClock().minuteOfDay`).
-pub(crate) fn minute_of_day(value: Option<&Value>, tz: Tz) -> Option<i64> {
+fn minute_of_day(value: Option<&Value>, tz: Tz) -> Option<i64> {
     let (_, millisecond) = on_clock(read_time(value)?, tz);
     Some(i64::from(millisecond / 60_000))
 }
 
 /// A time's minute of the week on a zone's clock, from Monday 00:00
 /// (`readTimeOnClock().minuteOfWeek`): the day is the one the time is on.
-pub(crate) fn minute_of_week(value: Option<&Value>, tz: Tz) -> Option<i64> {
+fn minute_of_week(value: Option<&Value>, tz: Tz) -> Option<i64> {
     let (day, millisecond) = on_clock(read_time(value)?, tz);
     Some(i64::from(day.num_days_from_monday()) * MINUTES_IN_A_DAY + i64::from(millisecond / 60_000))
+}
+
+/// Why hours never open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HoursProblem {
+    /// There are none, or their times cannot be read.
+    NotSet,
+    /// Their time zone is none OneUptime knows.
+    NoTimezone,
+    /// Their window of the day ends at the minute it starts.
+    EmptyDailyWindow,
+    /// They are of the week, and name no window of it.
+    NoWeeklyWindows,
+    /// A window of the week ends at the minute it starts.
+    EmptyWeeklyWindow,
+}
+
+/// Why nothing is ever inside these hours, or nothing when they open
+/// (`WorkingHours.getProblem`).
+pub(crate) fn hours_problem(hours: Option<&Value>, timezone: Option<&str>) -> Option<HoursProblem> {
+    let hours = RestrictionTimes::read(hours)
+        .filter(|hours| hours.restriction_type != RestrictionType::None);
+    let Some(hours) = hours else {
+        return Some(HoursProblem::NotSet);
+    };
+    let Some(zone) = known_zone(timezone) else {
+        return Some(HoursProblem::NoTimezone);
+    };
+    if hours.restriction_type == RestrictionType::Daily {
+        let minute = |key| minute_of_day(hours.day.get(key), zone);
+        return match (minute("startTime"), minute("endTime")) {
+            (Some(start), Some(end)) => (start == end).then_some(HoursProblem::EmptyDailyWindow),
+            _ => Some(HoursProblem::NotSet),
+        };
+    }
+    if hours.weekly.is_empty() {
+        return Some(HoursProblem::NoWeeklyWindows);
+    }
+    let opens = |window: &Value| {
+        let minute = |key| minute_of_week(window.get(key), zone);
+        minute("startTime")
+            .zip(minute("endTime"))
+            .is_some_and(|(start, end)| start != end)
+    };
+    (!hours.weekly.iter().all(opens)).then_some(HoursProblem::EmptyWeeklyWindow)
 }
 
 fn day_name(day: Weekday) -> &'static str {
