@@ -5,6 +5,7 @@
 
 use crate::support::{secops_key, server, text, Server, TestResult, SECOPS_INSTANCE, SECOPS_TOKEN};
 use async_trait::async_trait;
+use ou_db_pg::testing::Outage;
 use ou_domain_platform::security_connections::source_alerts::{
     case_closed_job, SECURITY_CASE_SOURCE_ALERTS_JOB,
 };
@@ -439,8 +440,8 @@ async fn each_job_of_a_closing_is_tried_again_for_about_an_hour_with_waits_that_
     let case = closed_case(&server, true).await?;
     // The case's own, the one it queues for the connection, and that one's next.
     let project = server.project.to_string();
-    queue
-        .enqueue(&case_closed_job(&project, &case.id.to_string()))
+    case_closed_job(&project, &case.id.to_string())
+        .queue_on(&mut *server.pool.acquire().await?)
         .await?;
     let runs = connections(&server, &chronicle(200, Arc::default())).with_alerts_per_close(1);
     for job in [case_job(&server, &case), connection_job(&server, &case)] {
@@ -613,11 +614,8 @@ async fn the_worker_closes_a_closed_cases_alerts_at_the_product() -> TestResult 
     let case = closed_case(&server, true).await?;
     let updates = Arc::new(Mutex::new(Vec::new()));
     let worker = server.worker(&chronicle(200, Arc::clone(&updates))).await?;
-    PgJobQueue::new(server.pool.clone())
-        .enqueue(&case_closed_job(
-            &server.project.to_string(),
-            &case.id.to_string(),
-        ))
+    case_closed_job(&server.project.to_string(), &case.id.to_string())
+        .queue_on(&mut *server.pool.acquire().await?)
         .await?;
 
     // The case's job, then the one it queued for the connection.
@@ -642,6 +640,18 @@ async fn the_worker_closes_a_closed_cases_alerts_at_the_product() -> TestResult 
     Ok(())
 }
 
+/// Changes the case through the server's hooks.
+async fn change(server: &Server, case: &Case, data: Value) -> TestResult {
+    let table = ou_db_pg::metadata::find_table("SecurityCase").ok_or("no SecurityCase table")?;
+    let data = data.as_object().cloned().ok_or("an object")?;
+    let root = ou_db_pg::InteractionProps::root();
+    let service = &server.deps.service;
+    service
+        .update_one_by_id(table, case.id, data, None, &root)
+        .await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn closing_a_case_queues_the_closing_of_its_alerts_and_any_other_change_does_not(
 ) -> TestResult {
@@ -649,33 +659,97 @@ async fn closing_a_case_queues_the_closing_of_its_alerts_and_any_other_change_do
     let case = closed_case(&server, true).await?;
     // Open again, through the case's own hooks, then closed through them.
     let update = |status: Uuid| {
-        let service = Arc::clone(&server.deps.service);
-        let case_id = case.id;
-        async move {
-            let table =
-                ou_db_pg::metadata::find_table("SecurityCase").ok_or("no SecurityCase table")?;
-            let mut data = serde_json::Map::new();
-            data.insert("securityCaseStatusId".into(), json!(status.to_string()));
-            service
-                .update_one_by_id(
-                    table,
-                    case_id,
-                    data,
-                    None,
-                    &ou_db_pg::InteractionProps::root(),
-                )
-                .await?;
-            TestResult::Ok(())
-        }
+        let data = json!({ "securityCaseStatusId": status.to_string() });
+        change(&server, &case, data)
     };
     PgJobQueue::new(server.pool.clone()).ensure_schema().await?;
     update(case.open_status).await?;
     assert!(queued(&server).await?.is_empty());
     update(case.closed_status).await?;
     let jobs = queued(&server).await?;
-    assert_eq!(jobs, [json!([case_job(&server, &case), 7])]);
+    assert_eq!(jobs, [json!([case_job(&server, &case), 5])]);
     // Closed again: nothing more.
     update(case.closed_status).await?;
     assert_eq!(queued(&server).await?.len(), 1);
+    Ok(())
+}
+
+/// The database stops answering right after a case was closed: the case has its closing date, its
+/// timeline says how it was closed, with the note, and its alerts are closed at the product once
+/// the database answers again (#18859).
+#[tokio::test]
+async fn a_case_closed_as_the_database_fails_leaves_nothing_open() -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    let case = closed_case(&server, true).await?;
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let worker = server.worker(&chronicle(200, Arc::clone(&updates))).await?;
+    let open = json!({ "securityCaseStatusId": case.open_status.to_string() });
+    change(&server, &case, open).await?;
+
+    let values = ["SecurityCaseStatus", "SecurityCasePriority"];
+    let outage = Outage::of_reads(&server.pool, "SecurityCase", &values).await?;
+    let closed = json!({
+        "securityCaseStatusId": case.closed_status.to_string(),
+        "verdict": "False Positive",
+        "closingNote": "The help desk had tried it out.",
+    });
+    change(&server, &case, closed).await?;
+    outage.end(&server.pool).await?;
+
+    let id = case.id;
+    let kept = server
+        .rows(&format!(
+            r#"SELECT to_jsonb(c) FROM "SecurityCase" c WHERE "_id" = '{id}'"#
+        ))
+        .await?;
+    assert!(
+        matches!(kept.as_slice(), [row] if row["closedAt"].is_string() && row["verdict"] == "False Positive"),
+        "{kept:?}"
+    );
+    let line = server
+        .rows(&format!(
+            r#"SELECT jsonb_build_array("feedInfoInMarkdown", "moreInformationInMarkdown")
+               FROM "SecurityCaseFeed"
+               WHERE "securityCaseId" = '{id}'
+                 AND "securityCaseFeedEventType" = 'StatusChanged'
+               ORDER BY "postedAt" DESC LIMIT 1"#
+        ))
+        .await?;
+    assert_eq!(
+        line,
+        [json!([
+            "✅ Closed as **False Positive**.",
+            "The help desk had tried it out."
+        ])]
+    );
+
+    let ends = worker.run(SECURITY_CASE_SOURCE_ALERTS_JOB).await?;
+    assert!(matches!(ends.as_slice(), [Ok(_), Ok(_)]), "{ends:?}");
+    assert_eq!(updates.lock().len(), 2);
+    Ok(())
+}
+
+/// The job that finds out where a case's alerts came from is done only when the closing of all of
+/// them is queued: tried again, it does so once.
+#[tokio::test]
+async fn the_closing_of_a_cases_alerts_is_queued_whole_or_tried_again() -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    let case = closed_case(&server, true).await?;
+    let runs = connections(&server, &chronicle(200, Arc::default()));
+    let job = case_job(&server, &case);
+
+    let outage = Outage::of_writes(&server.pool, &["ou_jobs"]).await?;
+    let failed = runs
+        .close_source_alerts_pausing(&job, false, &NoPause)
+        .await;
+    outage.end(&server.pool).await?;
+    assert!(failed.is_err(), "{failed:?}");
+
+    runs.close_source_alerts_pausing(&job, false, &NoPause)
+        .await?;
+    assert_eq!(
+        queued(&server).await?,
+        [json!([connection_job(&server, &case), 7])]
+    );
     Ok(())
 }

@@ -3,13 +3,14 @@ use super::*;
 use crate::device_management::check_ins::ReadConnection;
 use crate::device_management::connected_already::assert_tenant_not_connected;
 use crate::device_management::device::Provider;
-use crate::device_management::gone;
+use crate::device_management::gone::{self, GoneConnection, Went};
 use crate::device_management::saved_settings;
 use crate::network_controller::inventory::forget_readings;
 use crate::network_controller::meraki::substring_utf16;
 use crate::network_controller::saved_settings::{
     self as controller_settings, assert_organization_not_connected,
 };
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::{find_table, PgService};
 use ou_model_hooks::audit_log_export::{
     read_record_version, read_start, ExportSettings, NEWEST_RECORD_VERSION,
@@ -769,9 +770,17 @@ impl ModelHooks for DeviceManagementConnectionHooks {
         // Read after the settings' checks, which name the one row they allow by its plain id:
         // reading the rows holds the update to them.
         let turned_off = mdm_connections_turned_off(ctx, &mut update_by).await?;
+        let person = update_by.props.user_id.clone();
+        let mut gone = Vec::with_capacity(turned_off.len());
+        for connection in turned_off {
+            let connection = GoneConnection::new(connection, Went::TurnedOff, person.as_deref());
+            let job = connection.job();
+            update_by.jobs.insert(connection.id(), job.clone());
+            gone.push((connection, job));
+        }
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(turned_off),
+            CarryForward::new(gone),
         ))
     }
 
@@ -791,16 +800,14 @@ impl ModelHooks for DeviceManagementConnectionHooks {
     }
 
     /// What tells that a connection is not read is over once it is turned off
-    /// ([`gone::after_turned_off`]): only for those the update wrote, and never failing it.
+    /// ([`GoneConnection::close_now`]): only for those the update wrote, and never failing it.
     async fn on_update_success(
         &self,
         ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let turned_off = connections_written(&mut on_update.carry_forward, updated_ids);
-        let person = on_update.update_by.props.user_id.as_deref();
-        gone::after_turned_off(ctx.service, &turned_off, person).await;
+        close_what_is_left(ctx, &mut on_update.carry_forward, updated_ids).await;
         Ok(())
     }
 
@@ -815,10 +822,18 @@ impl ModelHooks for DeviceManagementConnectionHooks {
             .await?;
         let connections: Vec<ReadConnection> =
             rows.iter().filter_map(gone::connection_of).collect();
-        gone::before_deleted(ctx.service, &connections).await;
+        gone::before_deleted(ctx.service, &connections).await?;
+        let person = delete_by.props.user_id.clone();
+        let mut gone = Vec::with_capacity(connections.len());
+        for connection in connections {
+            let connection = GoneConnection::new(connection, Went::Deleted, person.as_deref());
+            let job = connection.job();
+            delete_by.jobs.push(job.clone());
+            gone.push((connection, job));
+        }
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(connections),
+            CarryForward::new(gone),
         ))
     }
 
@@ -828,9 +843,7 @@ impl ModelHooks for DeviceManagementConnectionHooks {
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let deleted = connections_written(&mut on_delete.carry_forward, deleted_ids);
-        let person = on_delete.delete_by.props.user_id.as_deref();
-        gone::after_deleted(ctx.service, &deleted, person).await;
+        close_what_is_left(ctx, &mut on_delete.carry_forward, deleted_ids).await;
         Ok(())
     }
 
@@ -844,11 +857,15 @@ impl ModelHooks for DeviceManagementConnectionHooks {
     }
 }
 
-/// The connections carried to the end of a write that it did write.
-fn connections_written(carried: &mut CarryForward, written: &[Uuid]) -> Vec<ReadConnection> {
-    let mut connections = carried.take::<Vec<ReadConnection>>().unwrap_or_default();
-    connections.retain(|connection| written.contains(&connection.owner.connection_id));
-    connections
+/// Closes what the connections leave open that were carried to the end of a write, and that it did
+/// write.
+async fn close_what_is_left(ctx: HookContext<'_>, carried: &mut CarryForward, written: &[Uuid]) {
+    let gone = carried.take::<Vec<(GoneConnection, JobWithRecord)>>();
+    for (connection, job) in gone.unwrap_or_default() {
+        if written.contains(&connection.id()) {
+            connection.close_now(ctx.service, &job).await;
+        }
+    }
 }
 
 /// The connections an update turns off: those it writes `isEnabled` false to that are on now,
