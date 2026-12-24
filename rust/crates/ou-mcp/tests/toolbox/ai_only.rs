@@ -473,17 +473,21 @@ async fn seed_pages(pool: &PgPool) -> TestResult {
         json!({ "domain": "example.com", "domainVerificationText": "seen", "isVerified": true }),
     )
     .await?;
-    make(
-        pool,
-        "StatusPageDomain",
-        PROJECT_A,
-        json!({
-            "statusPageId": id("Shop status"), "domainId": domain, "subdomain": "status",
-            "fullDomain": "status.example.com", "cnameVerificationToken": "token",
-            "isCnameVerified": true, "isSslProvisioned": true,
-        }),
-    )
-    .await?;
+    // It opens at both, and is named by the one it was given last (#18866).
+    for (subdomain, days) in [("old", 2), ("status", 1)] {
+        make(
+            pool,
+            "StatusPageDomain",
+            PROJECT_A,
+            json!({
+                "statusPageId": id("Shop status"), "domainId": domain, "subdomain": subdomain,
+                "fullDomain": format!("{subdomain}.example.com"),
+                "cnameVerificationToken": subdomain, "isCnameVerified": true,
+                "isSslProvisioned": true, "createdAt": iso(Utc::now() - Duration::days(days)),
+            }),
+        )
+        .await?;
+    }
     Ok(())
 }
 
