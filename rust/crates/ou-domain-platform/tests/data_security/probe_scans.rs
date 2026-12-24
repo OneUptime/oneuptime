@@ -374,13 +374,19 @@ async fn a_search_cluster_says_how_exposed_it_is_and_a_database_does_not() -> Te
         let outcome = office.report(store, "result", read.clone()).await?;
         assert!(matches!(outcome, ScanOutcome::Read { .. }), "{outcome:?}");
     }
-    let posture = &office.record(cluster).await?["posture"];
+    let cluster = office.record(cluster).await?;
+    let posture = &cluster["posture"];
     assert_eq!(posture["readFrom"], "Network", "{posture}");
     assert_eq!(posture["anonymousRead"], true);
     assert_eq!(posture["encryptionInTransitEnforced"], false);
     // From inside the customer's network nobody sees whether the internet reaches it.
     assert_ne!(posture["publicRead"], true, "{posture}");
-    assert_eq!(office.record(database).await?["posture"], Value::Null);
+    // Its page says when that was read: in this scan.
+    assert!(cluster["contentScannedAt"].is_string(), "{cluster}");
+    assert_eq!(cluster["configurationReadAt"], cluster["contentScannedAt"]);
+    let database = office.record(database).await?;
+    assert_eq!(database["posture"], Value::Null);
+    assert_eq!(database["configurationReadAt"], Value::Null);
     Ok(())
 }
 
