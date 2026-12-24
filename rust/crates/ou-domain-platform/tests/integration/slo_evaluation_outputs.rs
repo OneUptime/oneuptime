@@ -26,6 +26,7 @@ use ou_db_ch::{
     wire_value_to_f64, ChParamType, ClickHouseBaseline, ClickHouseClient, ClickHouseConfig,
     ClusterTarget, QuerySettings, Statement,
 };
+use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     RecordingRealtimeEmitter, SqlxPgExecutor,
@@ -1032,6 +1033,7 @@ async fn a_budget_spent() -> TestResult {
     .bind(severity_id)
     .execute(&pool)
     .await?;
+    let told = ToldWorkflows::install(&pool);
 
     run_job(&team.deps).await?;
 
@@ -1132,6 +1134,27 @@ async fn a_budget_spent() -> TestResult {
     assert_eq!(posted_to(&team.slack, "C_STATUS").len(), 1);
     assert_eq!(posted_to(&team.slack, "C_POLICY").len(), 1);
     assert!(team.mailbox.sent.lock().is_empty());
+
+    // The workflows that wait for the SLO heard of its new status and of its budget, those that
+    // wait for its rule of the alert, as the shipped ones that turn a feature flag off do: once.
+    let statuses: Vec<Value> = (told.updated("ServiceLevelObjective").iter())
+        .filter_map(|(_, columns)| columns.get("sloStatus").cloned())
+        .collect();
+    assert_eq!(statuses, ["Budget Exhausted"]);
+    let measured = told.columns_updated("ServiceLevelObjective");
+    for column in ["currentSliPercentage", "currentBurnRate"] {
+        assert!(measured.contains(&column.to_owned()), "{measured:?}");
+    }
+    let fired: Vec<String> = (told
+        .updated("ServiceLevelObjectiveBurnRateRule")
+        .into_iter())
+    .map(|(rule, _)| rule)
+    .collect();
+    assert_eq!(fired, [rule_id.to_string()]);
+    assert_eq!(
+        told.columns_updated("ServiceLevelObjectiveBurnRateRule"),
+        ["lastAlertCreatedAt"]
+    );
     Ok(())
 }
 
@@ -1584,6 +1607,7 @@ async fn a_burn_rate_rule_raising_its_records() -> TestResult {
     .execute(&pool)
     .await?;
     let fingerprint = format!("slo:{slo_id}:burn-rule:{rule_id}");
+    let told = ToldWorkflows::install(&pool);
 
     // Switched off, nothing is raised, and the rule records nothing.
     let switched_off = deps.clone().with_env(Arc::new(EnvSource::from_pairs([
@@ -1598,6 +1622,7 @@ async fn a_burn_rate_rule_raising_its_records() -> TestResult {
         .await?
         .is_empty());
     assert_eq!(rule_stamps(&pool, rule_id).await?, [None; 4]);
+    assert_eq!(told.updated("ServiceLevelObjectiveBurnRateRule"), []);
 
     sqlx::query(r#"UPDATE "ServiceLevelObjective" SET "nextEvaluationAt" = NULL WHERE "_id" = $1"#)
         .bind(slo_id)
@@ -1859,6 +1884,18 @@ async fn a_burn_rate_rule_raising_its_records() -> TestResult {
     );
     let [_, _, alert_resolved, incident_resolved] = rule_stamps(&pool, rule_id).await?;
     assert!(alert_resolved.is_some() && incident_resolved.is_some());
+    // Each of the four started the workflows that watch it.
+    let mut stamped = told.columns_updated("ServiceLevelObjectiveBurnRateRule");
+    stamped.sort();
+    assert_eq!(
+        stamped,
+        [
+            "lastAlertCreatedAt",
+            "lastAlertResolvedAt",
+            "lastIncidentCreatedAt",
+            "lastIncidentResolvedAt",
+        ]
+    );
     let feed = slo_feed(&pool, slo_id).await?;
     let (_, resolved_line, _) = item(&feed, "BurnRateIncidentResolved")?;
     assert_eq!(
@@ -1915,6 +1952,7 @@ async fn an_error_budget_policy_tier_raising_its_alert() -> TestResult {
         )
         .await?;
     let tier_id = id_of(&tier.record)?;
+    let told = ToldWorkflows::install(&pool);
 
     run_job(&deps).await?;
 
@@ -2022,6 +2060,11 @@ async fn an_error_budget_policy_tier_raising_its_alert() -> TestResult {
         &slo_feed(&pool, slo_id).await?,
         "ErrorBudgetPolicyAlertResolved",
     )?;
+    // Both started the workflows that wait for the tier.
+    assert_eq!(
+        told.columns_updated("ServiceLevelObjectiveErrorBudgetPolicyTier"),
+        ["lastAlertCreatedAt", "lastAlertResolvedAt"]
+    );
     Ok(())
 }
 

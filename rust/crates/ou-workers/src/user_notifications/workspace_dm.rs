@@ -1,5 +1,6 @@
 //! Workspace direct message delivery (Slack, Microsoft Teams, Mattermost) and live-message tracking.
 
+use ou_db_pg::announce_insert;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDestination, DeliveryDispatch};
 use ou_notifications::email_log::clip_text;
 // A project's paid messaging - its channel switches, its balance and what each message costs -
@@ -228,7 +229,8 @@ impl ChannelDispatcher {
             }
         }
 
-        let _ = sqlx::query(
+        let log_id = Uuid::new_v4();
+        let written = sqlx::query(
             r#"INSERT INTO "WorkspaceNotificationLog" (
                    "_id", "createdAt", "updatedAt", "version", "projectId",
                    "workspaceType", "actionType", "channelId", "threadId",
@@ -248,7 +250,7 @@ impl ChannelDispatcher {
                    $19, $20, $21
                )"#,
         )
-        .bind(Uuid::new_v4())
+        .bind(log_id)
         .bind(project_id)
         .bind(workspace_type)
         .bind(clip_text(target_channel_or_user, 500))
@@ -271,6 +273,9 @@ impl ChannelDispatcher {
         .bind(about.on_call_duty_policy_schedule_id)
         .execute(&self.pool)
         .await;
+        if written.is_ok() {
+            announce_insert("WorkspaceNotificationLog", &[log_id]).await;
+        }
 
         if let Some(tid) = about.user_on_call_log_timeline_id {
             let tl_status = if sent { "Sent" } else { "Error" };

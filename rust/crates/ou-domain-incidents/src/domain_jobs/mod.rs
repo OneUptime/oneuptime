@@ -340,6 +340,8 @@ pub async fn check_sla_breaches(
                 row.try_get("resolutionDeadline").ok().flatten();
             let responded_at: Option<DateTime<Utc>> = row.try_get("respondedAt").ok().flatten();
             let resolved_at: Option<DateTime<Utc>> = row.try_get("resolvedAt").ok().flatten();
+            let breach_told_at: Option<DateTime<Utc>> =
+                row.try_get("breachNotificationSentAt").map_err(failed)?;
             let status_raw: String = row
                 .try_get("status")
                 .unwrap_or_else(|_| "On Track".to_string());
@@ -388,23 +390,15 @@ pub async fn check_sla_breaches(
                     return Ok(false);
                 };
 
-                let next_status = sla_status_str(check.new_status);
-                if check.breach_type.is_some() {
-                    sqlx::query(
-                        r#"UPDATE "IncidentSla"
-                           SET "status" = $2,
-                               "breachNotificationSentAt" = COALESCE("breachNotificationSentAt", $3),
-                               "updatedAt" = NOW(),
-                               "version" = "version" + 1
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(sla_id)
-                    .bind(next_status)
-                    .bind(now)
-                    .execute(&deps.pool)
+                let mut columns = vec![("status", json!(sla_status_str(check.new_status)))];
+                if check.breach_type.is_some() && breach_told_at.is_none() {
+                    columns.push(("breachNotificationSentAt", json!(now)));
+                }
+                deps.service
+                    .write_columns("IncidentSla", sla_id, columns)
                     .await
                     .map_err(|e| e.to_string())?;
-
+                if check.breach_type.is_some() {
                     // Each breach is told of, as Node's job told of it: the response
                     // deadline's, then the resolution deadline's (`sendBreachNotification`).
                     let breach = match check.breach_type {
@@ -432,19 +426,6 @@ pub async fn check_sla_breaches(
                         )
                         .await;
                     }
-                } else {
-                    sqlx::query(
-                        r#"UPDATE "IncidentSla"
-                           SET "status" = $2,
-                               "updatedAt" = NOW(),
-                               "version" = "version" + 1
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(sla_id)
-                    .bind(next_status)
-                    .execute(&deps.pool)
-                    .await
-                    .map_err(|e| e.to_string())?;
                 }
                 Ok(true)
             }
@@ -613,16 +594,11 @@ pub async fn send_sla_note_reminders(
                             .await
                             .map_err(|e| e.to_string())?;
 
-                        sqlx::query(
-                            r#"UPDATE "IncidentSla"
-                               SET "lastInternalNoteReminderSentAt" = $2, "updatedAt" = NOW()
-                               WHERE "_id" = $1"#,
-                        )
-                        .bind(sla_id)
-                        .bind(now)
-                        .execute(&deps.pool)
-                        .await
-                        .map_err(|e| e.to_string())?;
+                        let reminded = [("lastInternalNoteReminderSentAt", json!(now))];
+                        deps.service
+                            .write_columns("IncidentSla", sla_id, reminded)
+                            .await
+                            .map_err(|e| e.to_string())?;
                         posted = posted.saturating_add(1);
                     }
                 }
@@ -661,16 +637,11 @@ pub async fn send_sla_note_reminders(
                                 .await
                                 .map_err(|e| e.to_string())?;
 
-                            sqlx::query(
-                                r#"UPDATE "IncidentSla"
-                                   SET "lastPublicNoteReminderSentAt" = $2, "updatedAt" = NOW()
-                                   WHERE "_id" = $1"#,
-                            )
-                            .bind(sla_id)
-                            .bind(now)
-                            .execute(&deps.pool)
-                            .await
-                            .map_err(|e| e.to_string())?;
+                            let reminded = [("lastPublicNoteReminderSentAt", json!(now))];
+                            deps.service
+                                .write_columns("IncidentSla", sla_id, reminded)
+                                .await
+                                .map_err(|e| e.to_string())?;
                             posted = posted.saturating_add(1);
                         }
                     }

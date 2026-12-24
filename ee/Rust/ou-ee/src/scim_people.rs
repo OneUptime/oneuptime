@@ -759,17 +759,22 @@ impl PgScimStore {
         user: Uuid,
         name: Option<&str>,
     ) -> Result<(), ScimFailure> {
-        sqlx::query(
+        let renamed: Vec<Uuid> = sqlx::query_scalar(
             r#"UPDATE "TeamMember" SET "inviteeName" = $3, "updatedAt" = now()
                WHERE "projectId" = $1 AND "userId" = $2 AND "hasAcceptedInvitation" = false
-                 AND "deletedAt" IS NULL AND $3 IS NOT NULL"#,
+                 AND "deletedAt" IS NULL AND $3 IS NOT NULL
+                 AND "inviteeName" IS DISTINCT FROM $3
+               RETURNING _id"#,
         )
         .bind(conn.project_id)
         .bind(user)
         .bind(cap_scim_name(name, 100))
-        .execute(self.pool())
+        .fetch_all(self.pool())
         .await
         .map_err(db_fail)?;
+        (self.service())
+            .announce_update("TeamMember", &renamed, &["inviteeName"])
+            .await;
         Ok(())
     }
 
@@ -1009,11 +1014,11 @@ impl PgScimStore {
     /// without the team's hooks: the teams OneUptime keeps, which no update changes, are held too.
     async fn mark_held(&self, team: &ScimTeam) -> Result<(), ScimFailure> {
         if !team.is_held {
-            sqlx::query(r#"UPDATE "Team" SET "scimGroupLinkedAt" = now() WHERE _id = $1"#)
-                .bind(team.id)
-                .execute(self.pool())
+            let held_since = [("scimGroupLinkedAt", json!(Utc::now()))];
+            (self.service())
+                .write_columns("Team", team.id, held_since)
                 .await
-                .map_err(db_fail)?;
+                .map_err(write_fail)?;
         }
         Ok(())
     }

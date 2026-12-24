@@ -10,6 +10,7 @@ use crate::router_support::{
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::Router;
+use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -753,6 +754,56 @@ async fn a_message_on_the_server_s_account_is_paid_from_the_balance() -> TestRes
             Some(2)
         )]
     );
+    Ok(())
+}
+
+/// A message starts the workflows that wait for its log once, when the log says what became of
+/// it and what it cost: also one the balance could not pay for (#17122).
+#[tokio::test]
+async fn a_message_starts_the_workflows_of_its_log_once_it_says_how_it_ended() -> TestResult {
+    let settings = ProjectSettings {
+        is_blocked: false,
+        channels_on: true,
+        balance_cents: 100,
+    };
+    let Some(server) = Server::start(true, settings).await? else {
+        return Ok(());
+    };
+    let told = ToldWorkflows::install(&server.pool);
+    let text = json!({ "to": TO, "message": "Checkout API is down" });
+    for balance in [100, 0] {
+        sqlx::query(r#"UPDATE "Project" SET "smsOrCallCurrentBalanceInUSDCents" = $1"#)
+            .bind(balance)
+            .execute(&server.pool)
+            .await?;
+        assert_eq!(server.sms(text.clone()).await?.0, StatusCode::OK);
+        assert_eq!(server.call().await?.0, StatusCode::OK);
+        assert_eq!(server.whatsapp().await?.0, StatusCode::OK);
+        assert_eq!(server.telegram().await?.0, StatusCode::OK);
+        let url = format!("{}/hook", server.providers.receiver.base_url);
+        let hook = json!({ "url": url, "payload": { "incident": "INC-7" } });
+        assert_eq!(server.post("/webhook/send", hook).await?.0, StatusCode::OK);
+    }
+    for (log, cost) in [
+        ("SmsLog", "smsCostInUSDCents"),
+        ("CallLog", "callCostInUSDCents"),
+        ("WhatsAppLog", "whatsAppCostInUSDCents"),
+        ("TelegramLog", "telegramCostInUSDCents"),
+        ("WebhookLog", "attempts"),
+    ] {
+        let sql = format!(
+            r#"SELECT jsonb_build_array("_id", "status", "statusMessage", "{cost}") FROM "{log}"
+               ORDER BY "createdAt", "_id""#
+        );
+        let logged: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_all(&server.pool)
+            .await?;
+        assert_eq!(logged.len(), 2, "{log}: {logged:?}");
+        let handed: Vec<Value> = (told.rows_created(log).iter())
+            .map(|row| json!([row["_id"], row["status"], row["statusMessage"], row[cost]]))
+            .collect();
+        assert_eq!(handed, logged, "{log}");
+    }
     Ok(())
 }
 

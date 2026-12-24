@@ -32,6 +32,7 @@ use crate::schedule_math::{ScheduleResolution, UserOverrideRecord};
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::redis_semaphore::Semaphore;
+use ou_db_pg::{announce_insert, announce_update};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_message, WhatsAppTemplateId};
@@ -243,15 +244,50 @@ impl StoredRoster {
     /// Whether `other` is the same roster - the same people, the same times, the same turn
     /// (Node's `isSameRoster`): then nobody is told, and nothing is written.
     pub fn is_same(&self, other: &StoredRoster) -> bool {
-        self.current_user_id == other.current_user_id
-            && self.next_user_id == other.next_user_id
-            && is_same_moment(self.handoff_at, other.handoff_at)
-            && is_same_moment(self.next_handoff_at, other.next_handoff_at)
-            && is_same_moment(self.start_at, other.start_at)
-            && is_same_moment(self.next_start_at, other.next_start_at)
-            && self.turn_key.as_deref().filter(|k| !k.is_empty())
-                == other.turn_key.as_deref().filter(|k| !k.is_empty())
-            && is_same_moment(self.off_hours_until, other.off_hours_until)
+        self.columns_unlike(other).is_empty()
+    }
+
+    /// The columns of `OnCallDutyPolicySchedule` in which `other` is another roster.
+    pub(super) fn columns_unlike(&self, other: &StoredRoster) -> Vec<&'static str> {
+        [
+            (
+                "currentUserIdOnRoster",
+                self.current_user_id == other.current_user_id,
+            ),
+            (
+                "rosterHandoffAt",
+                is_same_moment(self.handoff_at, other.handoff_at),
+            ),
+            (
+                "nextUserIdOnRoster",
+                self.next_user_id == other.next_user_id,
+            ),
+            (
+                "rosterNextHandoffAt",
+                is_same_moment(self.next_handoff_at, other.next_handoff_at),
+            ),
+            (
+                "rosterStartAt",
+                is_same_moment(self.start_at, other.start_at),
+            ),
+            (
+                "rosterNextStartAt",
+                is_same_moment(self.next_start_at, other.next_start_at),
+            ),
+            (
+                "rosterTurnKey",
+                self.turn_key.as_deref().filter(|key| !key.is_empty())
+                    == other.turn_key.as_deref().filter(|key| !key.is_empty()),
+            ),
+            (
+                "rosterOffHoursUntil",
+                is_same_moment(self.off_hours_until, other.off_hours_until),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, is_same)| !is_same)
+        .map(|(column, _)| column)
+        .collect()
     }
 }
 
@@ -839,7 +875,8 @@ async fn start_time_logs(
     now: DateTime<Utc>,
 ) {
     for rule in &policy.rules {
-        if let Err(err) = sqlx::query(
+        let id = Uuid::new_v4();
+        match sqlx::query(
             r#"INSERT INTO "OnCallDutyPolicyTimeLog"
                    ("_id", "createdAt", "updatedAt", "version", "projectId",
                     "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
@@ -853,7 +890,7 @@ async fn start_time_logs(
                      AND "teamId" IS NULL AND "endsAt" IS NULL AND "deletedAt" IS NULL
                )"#,
         )
-        .bind(Uuid::new_v4())
+        .bind(id)
         .bind(policy.project_id)
         .bind(policy.policy_id)
         .bind(rule.id)
@@ -863,12 +900,16 @@ async fn start_time_logs(
         .execute(pool)
         .await
         {
-            tracing::error!(
+            Ok(started) if started.rows_affected() > 0 => {
+                announce_insert("OnCallDutyPolicyTimeLog", &[id]).await;
+            }
+            Ok(_) => {}
+            Err(err) => tracing::error!(
                 schedule_id = %schedule_id,
                 user_id = %user_id,
                 error = %err,
                 "Error starting time log for user on an on-call schedule's hand-off"
-            );
+            ),
         }
     }
 }
@@ -884,14 +925,15 @@ async fn end_time_logs(
     now: DateTime<Utc>,
 ) {
     let rule_ids: Vec<Uuid> = policy.rules.iter().map(|rule| rule.id).collect();
-    if let Err(err) = sqlx::query(
+    match sqlx::query_scalar::<_, Uuid>(
         r#"UPDATE "OnCallDutyPolicyTimeLog"
            SET "endsAt" = $5, "updatedAt" = NOW(), "version" = "version" + 1
            WHERE "projectId" = $1 AND "onCallDutyPolicyScheduleId" = $3 AND "userId" = $4
              AND "teamId" IS NULL AND "endsAt" IS NULL AND "deletedAt" IS NULL
              AND (("onCallDutyPolicyId" = $2
                    AND "onCallDutyPolicyEscalationRuleId" = ANY($6::uuid[]))
-                  OR "onCallDutyPolicyEscalationRuleId" IS NULL)"#,
+                  OR "onCallDutyPolicyEscalationRuleId" IS NULL)
+           RETURNING "_id""#,
     )
     .bind(policy.project_id)
     .bind(policy.policy_id)
@@ -899,15 +941,16 @@ async fn end_time_logs(
     .bind(user_id)
     .bind(now)
     .bind(&rule_ids)
-    .execute(pool)
+    .fetch_all(pool)
     .await
     {
-        tracing::error!(
+        Ok(ended) => announce_update("OnCallDutyPolicyTimeLog", &ended, &["endsAt"]).await,
+        Err(err) => tracing::error!(
             schedule_id = %schedule_id,
             user_id = %user_id,
             error = %err,
             "Error ending time log for user on an on-call schedule's hand-off"
-        );
+        ),
     }
 }
 

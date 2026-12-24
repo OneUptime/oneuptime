@@ -18,6 +18,7 @@ use crate::notification_methods_pg::{mail_service, Mailbox};
 use chrono::{Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{
     CreateBy, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
     PlanType, RecordingAuditEmitter, SqlxPgExecutor, UpdateBy, UserPermission,
@@ -2720,9 +2721,15 @@ async fn recurring_scheduled_maintenance_reminders_and_monitor_pause() -> TestRe
     .execute(pool)
     .await?;
 
+    let told = ToldWorkflows::install(pool);
     let deps = build_executor_deps(pool, build_service(pool)?);
     let created = run_domain_job(&deps, "ScheduledMaintenance:ScheduleRecurringEvents").await?;
     assert_eq!(created, 1);
+    // The workflows that wait for the template hear when its next event is, once.
+    let told = told.updated("ScheduledMaintenanceTemplate");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, tpl_id.to_string());
+    assert!(told[0].1["scheduleNextEventAt"].is_string(), "{told:?}");
 
     // Template scheduleNextEventAt must advance ~7 days forward.
     let advanced_next: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(

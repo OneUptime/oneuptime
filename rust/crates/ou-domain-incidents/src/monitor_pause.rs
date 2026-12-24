@@ -430,7 +430,7 @@ impl<'a> MonitorPauses<'a> {
     }
 
     /// Writes the flag the probes and ingest read of these monitors, in one write, and tells
-    /// open pages of those it changed. Those it lifts a pause from are due a check now
+    /// workflows and open pages of those it changed. Those it lifts a pause from are due a check now
     /// (`makeDueNowForMonitors`).
     async fn mark_paused(
         &self,
@@ -439,8 +439,7 @@ impl<'a> MonitorPauses<'a> {
         is_paused: bool,
     ) -> Result<(), DomainError> {
         let column = flag.column();
-        let monitors = monitor_table()?;
-        let changed: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        let marked: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "Monitor"
                SET "{column}" = $3, "updatedAt" = NOW(), "version" = "version" + 1
                WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL
@@ -453,11 +452,9 @@ impl<'a> MonitorPauses<'a> {
         .fetch_all(self.pool)
         .await
         .map_err(|e| pg_failed("monitor_pause.mark", e))?;
-        for monitor_id in changed {
-            self.service
-                .tell_open_pages_of_update(monitors, monitor_id, self.project_id)
-                .await;
-        }
+        (self.service)
+            .announce_update("Monitor", &marked, &[column])
+            .await;
         if !is_paused {
             sqlx::query(
                 r#"UPDATE "MonitorProbe" SET "nextPingAt" = NOW()
@@ -1004,10 +1001,6 @@ impl PauseFlag {
     }
 }
 
-fn monitor_table() -> Result<&'static PgTableDescriptor, DomainError> {
-    find_table("Monitor").ok_or_else(|| DomainError::Internal("There is no Monitor table.".into()))
-}
-
 fn timeline_table() -> Result<&'static PgTableDescriptor, DomainError> {
     find_table("MonitorStatusTimeline")
         .ok_or_else(|| DomainError::Internal("There is no MonitorStatusTimeline table.".into()))
@@ -1222,29 +1215,37 @@ pub async fn release_monitors_on_incident_resolve(
         starts_at: Some(starts_at),
     };
     give_monitors_back(service, pool, project_id, &others, let_go).await?;
-    record_holds_monitors(pool, project_id, incident_id, false).await
+    record_holds_monitors(service, pool, project_id, incident_id, false).await
 }
 
 /// Writes whether an incident holds its monitors from here (`recordHoldsMonitors`): the resolve
 /// or the delete of one that does gives them back.
 async fn record_holds_monitors(
+    service: &PgService,
     pool: &PgPool,
     project_id: Uuid,
     incident_id: Uuid,
     holds: bool,
 ) -> Result<(), DomainError> {
-    sqlx::query(
+    let written: Option<Uuid> = sqlx::query_scalar(
         r#"UPDATE "Incident"
            SET "holdsMonitors" = $3, "updatedAt" = NOW(), "version" = "version" + 1
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+             AND "holdsMonitors" IS DISTINCT FROM $3
+           RETURNING "_id""#,
     )
     .bind(incident_id)
     .bind(project_id)
     .bind(holds)
-    .execute(pool)
+    .fetch_optional(pool)
     .await
-    .map(|_| ())
-    .map_err(|e| pg_failed("monitor_pause.holds", e))
+    .map_err(|e| pg_failed("monitor_pause.holds", e))?;
+    if let Some(incident) = written {
+        service
+            .announce_update("Incident", &[incident], &["holdsMonitors"])
+            .await;
+    }
+    Ok(())
 }
 
 /// What a maintenance event that starts does to its monitors ([`hold_monitors_in_maintenance`]).

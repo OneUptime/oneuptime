@@ -211,6 +211,10 @@ pub use workspace_messaging::{
     NotPortedWorkspaceMessaging, WorkspaceMessaging, WorkspaceMessagingRelay,
 };
 
+pub use service::direct_writes::{
+    announce_delete, announce_insert, announce_update, announce_upsert, install_server_service,
+};
+
 use async_trait::async_trait;
 use migration_lock::{acquire_advisory_lock, release_advisory_lock, AdvisoryLockError};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};

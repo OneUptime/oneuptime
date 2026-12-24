@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::agent_ai_settings::{AgentInPlace, Allowed, Line, Settled};
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{announce_update, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_model_hooks::feed::{create_feed_item, FeedItem};
 use ou_model_hooks::resource_ai_access::settings::{FixesMode, Place};
 use sqlx::AssertSqlSafe;
@@ -145,7 +145,22 @@ impl PgRunbookStore {
         .bind(settled.outweighs_a_choice())
         .execute(&self.pool)
         .await?;
-        Ok(written.rows_affected() == 1)
+        if written.rows_affected() == 0 {
+            return Ok(false);
+        }
+        let (now, before) = (settled.allowed, found.agent.allowed);
+        let changed: Vec<&str> = [
+            (
+                "isAiInvestigationEnabled",
+                now.investigation != before.investigation,
+            ),
+            ("aiRemediationMode", now.fixes != before.fixes),
+        ]
+        .into_iter()
+        .filter_map(|(column, is_new)| is_new.then_some(column))
+        .collect();
+        announce_update(table, &[found.id], &changed).await;
+        Ok(true)
     }
 
     /// Adds `line` to the feed of a place. Best-effort, like every feed.

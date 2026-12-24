@@ -4,6 +4,7 @@
 //! services write them, and a page's send result written only while it still says
 //! Sending.
 
+use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email_log::{
     server_email_log_row, EmailAbout, EmailLogRow, MailStatus, ServerEmailLogFacts,
@@ -144,7 +145,10 @@ async fn the_saved_settings_and_an_emails_logs_are_read_and_written_as_nodes() -
     row.status = MailStatus::Success;
     row.status_message = "Email sent successfully.".to_string();
     row.provider_message_id = Some("message-1".to_string());
+    let told = ToldWorkflows::install(&pool);
     store.create_email_log(&row).await?;
+    // The workflows that wait for it start, though a mail sender's service has no emitter.
+    assert_eq!(told.created("EmailLog").len(), 1);
     let (to, subject, status, template, provider): (String, String, String, String, String) =
         sqlx::query_as(
             "SELECT \"toEmail\", subject, status, \"templateType\", \"providerMessageId\" FROM \"EmailLog\"",

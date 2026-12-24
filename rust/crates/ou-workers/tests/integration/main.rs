@@ -5,6 +5,7 @@ mod cron_and_stagger;
 mod cron_lock_keeping;
 mod dashboard_links;
 mod execution_and_leases;
+mod message_log_workflows;
 mod not_ported;
 mod owner_and_user_notifications_parity;
 mod owner_dispatch_and_runtime;

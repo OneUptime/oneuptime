@@ -998,6 +998,9 @@ impl PgScimStore {
                 .execute(&self.pool)
                 .await
                 .map_err(db_fail)?;
+                (self.service)
+                    .announce_insert("StatusPagePrivateUser", &[id])
+                    .await;
 
                 if let Some(mailer) = &self.mailer {
                     let sp_info: Option<(String, bool)> = sqlx::query_as(
@@ -1129,6 +1132,9 @@ impl PgScimStore {
         if res.rows_affected() == 0 {
             return Err(ScimFailure::not_found("User not found"));
         }
+        (self.service)
+            .announce_delete("StatusPagePrivateUser", &[user_id], conn.project_id)
+            .await;
         Ok(())
     }
 }

@@ -24,7 +24,7 @@ use super::resolution::{
 };
 use super::{host_collector_config_hash, HostCollectorConfigStatus, HostCollectorOsType};
 use chrono::{DateTime, Duration, Utc};
-use ou_db_pg::Slug;
+use ou_db_pg::{announce_insert, Slug};
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use rand::Rng;
@@ -507,7 +507,11 @@ impl HostCollectorAgentStore {
                         .fetch_one(&self.pool)
                         .await;
                     match created {
-                        Ok(id) => id,
+                        Ok(id) => {
+                            let made = Uuid::parse_str(&id).ok();
+                            announce_insert("Label", made.as_slice()).await;
+                            id
+                        }
                         Err(error) => sqlx::query_scalar(FIND_LABEL_BY_NAME_SQL)
                             .bind(project_id)
                             .bind(name)

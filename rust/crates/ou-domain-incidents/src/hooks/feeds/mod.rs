@@ -41,9 +41,9 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecord, WorkspaceUpdateKind,
 };
 use ou_db_pg::{
-    find_table, CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError,
-    InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService,
-    UpdateBy,
+    announce_update, find_table, CarryForward, CreateBy, DbError, DeleteBy, HookContext,
+    HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry,
+    PgRow, PgService, UpdateBy,
 };
 use ou_markdown::MarkdownArg;
 use ou_model_hooks::alert_episode_feed::ALERT_EPISODE_FEED;

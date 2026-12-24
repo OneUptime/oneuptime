@@ -60,15 +60,14 @@ pub(super) use ou_db_pg::table_permission::{
     MONITOR_PROBE, MONITOR_STATUS_TIMELINE, MONITOR_TEMPLATE,
 };
 pub(super) use ou_db_pg::{
-    DatabaseRequestType, DeleteBy, InteractionProps, PgService, PlanType, UpdateBy,
+    announce_insert, DatabaseRequestType, DeleteBy, InteractionProps, PgService, PlanType, UpdateBy,
 };
-pub(super) use ou_jobs::{EnqueueJob, PgJobQueue};
+pub(super) use ou_jobs::PgJobQueue;
 use ou_model_hooks::network_device_status::follow_monitor_status;
 pub(super) use ou_workers::executors::monitor_status_follow_up;
-pub(super) use ou_workers::queues::QueueName;
 pub(super) use serde::{Deserialize, Serialize};
 pub(super) use serde_json::{json, Map, Value};
-pub(super) use sqlx::{PgPool, Row as _};
+pub(super) use sqlx::PgPool;
 pub(super) use std::collections::{HashMap, HashSet};
 pub(super) use std::sync::Arc;
 pub(super) use std::time::Duration;
@@ -947,9 +946,8 @@ pub(super) async fn queue_status_change_follow_up(
 ///    queued ([`queue_status_change_follow_up`]), its feed item is filed here, as Node
 ///    follows a status change up where it is made without its queue; its message is then not
 ///    posted.
-/// 2. Triggers enabled, non-archived `Workflow` rows listening on `MonitorStatusTimeline`
-///    create or `Monitor` update (`currentMonitorStatusId`) by writing `WorkflowLog`
-///    and enqueuing `Workflow:Run` on `QueueName::Workflow`.
+/// 2. The workflows that wait for a new `MonitorStatusTimeline` start, and open pages read it.
+///    The monitor's own took its new status where that was written.
 ///
 /// Best-effort: failures are logged and never roll back the committed status transition.
 pub(super) async fn run_monitor_status_change_side_effects(
@@ -975,13 +973,7 @@ pub(super) async fn run_monitor_status_change_side_effects(
         }
     }
 
-    trigger_workflows_for_monitor_status_change(
-        pool,
-        ids.project_id,
-        ids.monitor_id,
-        ids.timeline_id,
-    )
-    .await;
+    announce_insert("MonitorStatusTimeline", &[ids.timeline_id]).await;
 }
 
 /// Files a status change's feed item where it was made, when its job could not be queued.
@@ -1017,6 +1009,7 @@ pub(super) async fn file_status_change_feed_item_here(
         }
     };
     let item = monitor_status_follow_up::status_change_feed_item(&change, &text);
+    let feed_id = Uuid::new_v4();
     let written = sqlx::query(
         r#"INSERT INTO "MonitorFeed" (
                "_id", "projectId", "monitorId", "feedInfoInMarkdown",
@@ -1024,7 +1017,7 @@ pub(super) async fn file_status_change_feed_item_here(
                "userId", "postedAt", "version", "createdAt", "updatedAt"
            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, NOW(), NOW())"#,
     )
-    .bind(Uuid::new_v4())
+    .bind(feed_id)
     .bind(project_id)
     .bind(monitor_id)
     .bind(&item.feed_info_in_markdown)
@@ -1040,172 +1033,16 @@ pub(super) async fn file_status_change_feed_item_here(
     .bind(change.created_at)
     .execute(pool)
     .await;
-    if let Err(err) = written {
-        tracing::error!(%monitor_id, error = %err, "Status change {timeline_id}: its feed item was not written");
+    match written {
+        Ok(_) => announce_insert("MonitorFeed", &[feed_id]).await,
+        Err(err) => {
+            tracing::error!(%monitor_id, error = %err, "Status change {timeline_id}: its feed item was not written");
+        }
     }
     tracing::error!(
         %monitor_id,
         "Status change {timeline_id} of monitor {monitor_id} was not posted to the monitor's Slack, Microsoft Teams and Mattermost channels: its follow-up job could not be queued."
     );
-}
-
-pub(super) async fn trigger_workflows_for_monitor_status_change(
-    pool: &PgPool,
-    project_id: Uuid,
-    monitor_id: Uuid,
-    timeline_id: Uuid,
-) {
-    let workflows = match sqlx::query(
-        r#"SELECT "_id", "triggerId", "triggerArguments"
-           FROM "Workflow"
-           WHERE "projectId" = $1
-             AND "isEnabled" = TRUE
-             AND COALESCE("isArchived", FALSE) = FALSE
-             AND "deletedAt" IS NULL
-             AND "triggerId" IN (
-                 'monitor-status-timeline-on-create',
-                 'monitor-status-timeline-on-create-or-update',
-                 'monitor-on-update',
-                 'monitor-on-create-or-update'
-             )"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(err) => {
-            tracing::warn!(
-                project_id = %project_id,
-                error = %err,
-                "failed to query listening workflows on monitor status change"
-            );
-            return;
-        }
-    };
-
-    if workflows.is_empty() {
-        return;
-    }
-
-    let queue = PgJobQueue::new(pool.clone());
-    let now = Utc::now();
-    let log_time = now.format("%b %-d, %Y, %H:%M:%S UTC").to_string();
-
-    for wf in workflows {
-        let Ok(workflow_id) = wf.try_get::<Uuid, _>("_id") else {
-            continue;
-        };
-        let Ok(trigger_id) = wf.try_get::<String, _>("triggerId") else {
-            continue;
-        };
-        let trigger_args: Value = wf
-            .try_get::<Option<Value>, _>("triggerArguments")
-            .ok()
-            .flatten()
-            .unwrap_or(Value::Null);
-
-        let is_monitor_update =
-            trigger_id == "monitor-on-update" || trigger_id == "monitor-on-create-or-update";
-        if is_monitor_update {
-            // If `listen-on` specifies watched fields, require `currentMonitorStatusId`.
-            if let Some(listen_on) = trigger_args.get("listen-on").and_then(Value::as_object) {
-                if !listen_on.is_empty()
-                    && !listen_on
-                        .get("currentMonitorStatusId")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false)
-                {
-                    continue;
-                }
-            }
-        }
-
-        let mut return_values = Map::new();
-        if is_monitor_update {
-            return_values.insert(
-                "data".to_string(),
-                json!({
-                    "_id": monitor_id.to_string(),
-                    "miscData": {
-                        "updatedFields": ["currentMonitorStatusId"]
-                    }
-                }),
-            );
-            if trigger_id == "monitor-on-create-or-update" {
-                return_values.insert("what-happened".to_string(), json!("updated"));
-            }
-        } else {
-            return_values.insert(
-                "data".to_string(),
-                json!({
-                    "_id": timeline_id.to_string(),
-                    "miscData": {}
-                }),
-            );
-            if trigger_id == "monitor-status-timeline-on-create-or-update" {
-                return_values.insert("what-happened".to_string(), json!("created"));
-            }
-        }
-
-        let workflow_log_id = Uuid::new_v4();
-        let trigger_values_text = Value::Object(return_values.clone()).to_string();
-        let log_line = format!("{log_time}: Workflow Scheduled.");
-        let inserted = sqlx::query(
-            r#"INSERT INTO "WorkflowLog" (
-                   "_id", "projectId", "workflowId", "isTestRun", "canRunAgain",
-                   "triggerValues", "logs", "workflowStatus",
-                   "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES (
-                   $1, $2, $3, FALSE, TRUE,
-                   $4, $5, 'Scheduled',
-                   1, 'System', NOW(), NOW()
-               )"#,
-        )
-        .bind(workflow_log_id)
-        .bind(project_id)
-        .bind(workflow_id)
-        .bind(&trigger_values_text)
-        .bind(&log_line)
-        .execute(pool)
-        .await;
-
-        if let Err(err) = inserted {
-            tracing::warn!(
-                workflow_id = %workflow_id,
-                error = %err,
-                "failed to insert WorkflowLog for monitor status change"
-            );
-            continue;
-        }
-
-        let mut job = EnqueueJob::new(
-            QueueName::Workflow.as_str(),
-            json!({
-                "jobName": "Workflow:Run",
-                "isScheduledRun": false,
-                "dueAt": now.to_rfc3339(),
-                "data": {
-                    "data": Value::Object(return_values),
-                    "workflowLogId": workflow_log_id.to_string(),
-                    "workflowId": workflow_id.to_string(),
-                    "callChain": [],
-                    "runOnlyComponentId": Value::Null,
-                    "isResume": false,
-                },
-            }),
-        );
-        job.max_attempts = QueueName::Workflow.policy().retry.max_attempts;
-        job.idempotency_key = Some(workflow_log_id.to_string());
-        if let Err(err) = queue.enqueue(&job).await {
-            tracing::warn!(
-                workflow_id = %workflow_id,
-                workflow_log_id = %workflow_log_id,
-                error = %err,
-                "failed to enqueue Workflow:Run for monitor status change"
-            );
-        }
-    }
 }
 
 pub(super) fn strip_screenshots_walk(value: &Value, depth: usize) -> Value {

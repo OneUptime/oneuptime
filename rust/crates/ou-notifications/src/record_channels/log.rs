@@ -2,6 +2,7 @@
 //! channel opened or refused, each person invited (Node's `WorkspaceNotificationLogService`). Every
 //! row names the record: its Notification Logs page lists them by its id.
 
+use ou_db_pg::announce_insert;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord, WorkspaceType};
 use ou_markdown::cut_to_length;
 use sqlx::PgPool;
@@ -132,6 +133,7 @@ async fn insert(pool: &PgPool, row: Row<'_>) -> Result<(), sqlx::Error> {
         row.record
             .and_then(|(record_kind, id)| (record_kind == kind).then_some(id))
     };
+    let log_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "WorkspaceNotificationLog"
                ("_id", "projectId", "workspaceType", "channelId", "channelName", "threadId",
@@ -142,7 +144,7 @@ async fn insert(pool: &PgPool, row: Row<'_>) -> Result<(), sqlx::Error> {
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
                    NOW(), NOW(), 1)"#,
     )
-    .bind(Uuid::new_v4())
+    .bind(log_id)
     .bind(row.project_id)
     .bind(row.workspace.as_str())
     .bind(id(row.channel_id))
@@ -161,8 +163,9 @@ async fn insert(pool: &PgPool, row: Row<'_>) -> Result<(), sqlx::Error> {
     .bind(of(WorkspaceEventType::Monitor))
     .bind(of(WorkspaceEventType::OnCallDutyPolicy))
     .execute(pool)
-    .await
-    .map(|_| ())
+    .await?;
+    announce_insert("WorkspaceNotificationLog", &[log_id]).await;
+    Ok(())
 }
 
 /// Writes the row. One that cannot be written is logged: what it says was done all the same.

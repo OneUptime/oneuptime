@@ -1412,7 +1412,8 @@ async fn open_on_call_time_logs_of_member(ctx: &HookContext<'_>, project_id: &st
         match already_open {
             Ok(Some(_)) => continue,
             Ok(None) => {
-                if let Err(err) = sqlx::query(
+                let id = Uuid::new_v4();
+                match sqlx::query(
                     r#"INSERT INTO "OnCallDutyPolicyTimeLog"
                        ("_id", "version", "projectId", "onCallDutyPolicyId",
                         "onCallDutyPolicyEscalationRuleId", "userId", "teamId",
@@ -1420,7 +1421,7 @@ async fn open_on_call_time_logs_of_member(ctx: &HookContext<'_>, project_id: &st
                         "createdAt", "updatedAt")
                        VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, 'System', now(), now())"#,
                 )
-                .bind(Uuid::new_v4())
+                .bind(id)
                 .bind(pid)
                 .bind(policy_id)
                 .bind(rule_id)
@@ -1431,14 +1432,19 @@ async fn open_on_call_time_logs_of_member(ctx: &HookContext<'_>, project_id: &st
                 .execute(pool)
                 .await
                 {
-                    warn!(
+                    Ok(_) => {
+                        ctx.service
+                            .announce_insert("OnCallDutyPolicyTimeLog", &[id])
+                            .await;
+                    }
+                    Err(err) => warn!(
                         project_id = %project_id,
                         user_id = %user_id,
                         policy_id = %policy_id,
                         rule_id = %rule_id,
                         error = %err,
                         "failed to open OnCallDutyPolicyTimeLog on member join"
-                    );
+                    ),
                 }
             }
             Err(err) => {

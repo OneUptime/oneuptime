@@ -22,7 +22,10 @@ use crate::state::{
 };
 use crate::DomainError;
 use async_trait::async_trait;
-use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    announce_update, announce_upsert, find_table, InteractionProps, PgService, PgServiceConfig,
+    SqlxPgExecutor,
+};
 use serde_json::{Map, Value};
 use sqlx::Row;
 use std::sync::Arc;
@@ -90,7 +93,13 @@ impl MonitorStore for PgCoreStore {
         let probes = required_ids(&monitor.probe_ids)?;
         let labels = required_ids(&monitor.label_ids)?;
         let mut tx = self.pool.begin().await.map_err(failed)?;
-        sqlx::query(UPSERT_MONITOR)
+        let before: Option<Value> =
+            sqlx::query_scalar(r#"SELECT to_jsonb(m) FROM "Monitor" m WHERE m."_id" = $1"#)
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(failed)?;
+        let written: Option<Value> = sqlx::query_scalar(UPSERT_MONITOR)
             .bind(id)
             .bind(project)
             .bind(&monitor.name)
@@ -108,7 +117,7 @@ impl MonitorStore for PgCoreStore {
             .bind(template)
             .bind(device)
             .bind(SYSTEM_ACTOR)
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await
             .map_err(failed)?;
         sqlx::query(
@@ -145,7 +154,11 @@ impl MonitorStore for PgCoreStore {
         .execute(&mut *tx)
         .await
         .map_err(failed)?;
-        tx.commit().await.map_err(failed)
+        tx.commit().await.map_err(failed)?;
+        if let Some(written) = written {
+            announce_upsert("Monitor", id, before.as_ref(), &written).await;
+        }
+        Ok(())
     }
 
     async fn get_monitor_status(
@@ -431,24 +444,26 @@ impl MonitorStore for PgCoreStore {
         status_id: &str,
     ) -> Result<(), DomainError> {
         let status = required_id(status_id)?;
-        let changed: Option<(Uuid, Uuid)> = sqlx::query_as(
+        let changed: Option<Uuid> = sqlx::query_scalar(
             r#"UPDATE "Monitor" SET "currentMonitorStatusId" = $2, "version" = "version" + 1,
                "updatedAt" = now()
                WHERE "_id" = $1 AND "deletedAt" IS NULL
                AND "currentMonitorStatusId" IS DISTINCT FROM $2
-               RETURNING "_id", "projectId""#,
+               RETURNING "_id""#,
         )
         .bind(id_of(monitor_id))
         .bind(status)
         .fetch_optional(&self.pool)
         .await
         .map_err(failed)?;
-        if let (Some((monitor, project)), Some(records), Some(monitors)) =
-            (changed, &self.records, find_table("Monitor"))
-        {
-            records
-                .tell_open_pages_of_update(monitors, monitor, project)
-                .await;
+        if let Some(monitor) = changed {
+            let (monitors, columns) = ([monitor], ["currentMonitorStatusId"]);
+            match &self.records {
+                Some(records) => {
+                    (records.announce_update("Monitor", &monitors, &columns)).await;
+                }
+                None => announce_update("Monitor", &monitors, &columns).await,
+            }
         }
         Ok(())
     }
@@ -478,19 +493,23 @@ impl MonitorStore for PgCoreStore {
     ) -> Result<(), DomainError> {
         let monitor = required_id(&row.monitor_id)?;
         let mut tx = self.pool.begin().await.map_err(failed)?;
-        sqlx::query(
+        let ended: Vec<Uuid> = sqlx::query_scalar(
             r#"UPDATE "MonitorStatusTimeline" SET "endsAt" = GREATEST("startsAt", $2),
                "version" = "version" + 1, "updatedAt" = now()
-               WHERE "_id" = $1 AND "monitorId" = $3"#,
+               WHERE "_id" = $1 AND "monitorId" = $3
+                 AND "endsAt" IS DISTINCT FROM GREATEST("startsAt", $2)
+               RETURNING "_id""#,
         )
         .bind(ends.and_then(id_of))
         .bind(at(row.starts_at_ms))
         .bind(monitor)
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await
         .map_err(failed)?;
         write_timeline_row(&mut tx, monitor, &row).await?;
-        tx.commit().await.map_err(failed)
+        tx.commit().await.map_err(failed)?;
+        announce_update("MonitorStatusTimeline", &ended, &["endsAt"]).await;
+        Ok(())
     }
 
     async fn get_monitor_template(

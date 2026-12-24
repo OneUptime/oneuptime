@@ -25,7 +25,7 @@ use ou_realtime::postmortem::{
 use ou_realtime::{publish_postmortem_settle_effects, RealtimeBus};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration as StdDuration, Instant};
 use uuid::Uuid;
@@ -510,10 +510,12 @@ async fn read_episode_text_row(
     .transpose()
 }
 
+/// Writes the texts an episode's templates give for its count, and returns the columns that
+/// changed.
 async fn sync_single_episode_texts(
     ctx: &ProjectRetentionCtx<'_>,
     initial: EpisodeTextRow,
-) -> Result<(), String> {
+) -> Result<Vec<&'static str>, String> {
     let episode_id = initial.id;
     let mut current = Some(initial);
     let cas_sql = format!(
@@ -536,7 +538,7 @@ async fn sync_single_episode_texts(
             Some(row) => row,
             None => match read_episode_text_row(ctx, episode_id).await {
                 Ok(Some(row)) => row,
-                Ok(None) => return Ok(()),
+                Ok(None) => return Ok(Vec::new()),
                 Err(err) => return Err(err.to_string()),
             },
         };
@@ -555,7 +557,7 @@ async fn sync_single_episode_texts(
             .is_some_and(|next| ep.description.as_deref() != Some(next));
 
         if !update_title && !update_desc {
-            return Ok(());
+            return Ok(Vec::new());
         }
 
         let res = sqlx::query(sqlx::AssertSqlSafe(cas_sql.as_str()))
@@ -572,7 +574,10 @@ async fn sync_single_episode_texts(
             .await
             .map_err(|err| err.to_string())?;
         if res.rows_affected() > 0 {
-            return Ok(());
+            let written = [("title", update_title), ("description", update_desc)];
+            return Ok((written.into_iter())
+                .filter_map(|(column, is_new)| is_new.then_some(column))
+                .collect());
         }
     }
 
@@ -582,12 +587,15 @@ async fn sync_single_episode_texts(
         episode_id = %episode_id,
         "Surviving episode templated texts could not be refreshed after repeated concurrent updates"
     );
-    Ok(())
+    Ok(Vec::new())
 }
 
+/// Writes the texts of the episodes that lost members, and adds the columns that changed to
+/// those of each episode in `changed`.
 async fn sync_surviving_episode_texts(
     ctx: &ProjectRetentionCtx<'_>,
     surviving_ep_ids: &[Uuid],
+    changed: &mut HashMap<Uuid, Vec<&'static str>>,
 ) -> Result<(), String> {
     let sql = format!(
         r#"SELECT "_id",
@@ -621,15 +629,20 @@ async fn sync_surviving_episode_texts(
             title_template: row.try_get("titleTemplate").ok().flatten(),
             description_template: row.try_get("descriptionTemplate").ok().flatten(),
         };
-        if let Err(err) = sync_single_episode_texts(ctx, ep).await {
-            tracing::error!(
-                project_id = %ctx.project_id,
-                table = ctx.tables.episode_table,
-                error = %err,
-                "Resolved record retention failed to refresh surviving episode templated texts"
-            );
-            if first_error.is_none() {
-                first_error = Some(err);
+        let episode_id = ep.id;
+        match sync_single_episode_texts(ctx, ep).await {
+            Ok(columns) if columns.is_empty() => {}
+            Ok(columns) => changed.entry(episode_id).or_default().extend(columns),
+            Err(err) => {
+                tracing::error!(
+                    project_id = %ctx.project_id,
+                    table = ctx.tables.episode_table,
+                    error = %err,
+                    "Resolved record retention failed to refresh surviving episode templated texts"
+                );
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
             }
         }
     }
@@ -919,33 +932,50 @@ async fn purge_project_resolved_episodes_and_refresh(
         .collect();
     if !surviving_ep_ids.is_empty() {
         let refresh_sql = format!(
-            r#"UPDATE "{episode_table}" AS e
-               SET "{episode_count_col}" = (
-                       SELECT COUNT(*)::int
-                       FROM "{member_table}" AS m
-                       WHERE m."{member_episode_col}" = e."_id"
-                         AND m."deletedAt" IS NULL
-                   ),
+            r#"WITH counted AS (
+                   SELECT e."_id" AS id,
+                          (SELECT COUNT(*)::int
+                           FROM "{member_table}" AS m
+                           WHERE m."{member_episode_col}" = e."_id"
+                             AND m."deletedAt" IS NULL) AS members
+                   FROM "{episode_table}" AS e
+                   WHERE e."_id" = ANY($1::uuid[])
+                     AND e."projectId" = $2
+                     AND e."deletedAt" IS NULL
+               )
+               UPDATE "{episode_table}" AS e
+               SET "{episode_count_col}" = counted.members,
                    "updatedAt" = NOW()
-               WHERE e."_id" = ANY($1::uuid[])
-                 AND e."projectId" = $2
-                 AND e."deletedAt" IS NULL"#,
+               FROM counted
+               WHERE e."_id" = counted.id
+                 AND e."{episode_count_col}" IS DISTINCT FROM counted.members
+               RETURNING e."_id""#,
             episode_table = ctx.tables.episode_table,
             episode_count_col = ctx.tables.episode_count_col,
             member_table = ctx.tables.member_table,
             member_episode_col = ctx.tables.member_episode_col,
         );
-        match sqlx::query(sqlx::AssertSqlSafe(refresh_sql.as_str()))
+        match sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(refresh_sql.as_str()))
             .bind(&surviving_ep_ids)
             .bind(ctx.project_id)
-            .execute(&ctx.deps.pool)
+            .fetch_all(&ctx.deps.pool)
             .await
         {
-            Ok(_) => {
-                if let Err(err) = sync_surviving_episode_texts(ctx, &surviving_ep_ids).await {
+            Ok(recounted) => {
+                let count = ctx.tables.episode_count_col;
+                let mut changed: HashMap<Uuid, Vec<&'static str>> =
+                    (recounted.into_iter().map(|id| (id, vec![count]))).collect();
+                if let Err(err) =
+                    sync_surviving_episode_texts(ctx, &surviving_ep_ids, &mut changed).await
+                {
                     if first_error.is_none() {
                         first_error = Some(err);
                     }
+                }
+                for (id, columns) in &changed {
+                    (ctx.deps.service)
+                        .announce_update(ctx.tables.episode_table, &[*id], columns)
+                        .await;
                 }
             }
             Err(err) => {

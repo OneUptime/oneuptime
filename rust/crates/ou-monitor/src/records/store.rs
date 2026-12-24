@@ -1085,6 +1085,9 @@ impl MonitorRecords {
                         None,
                     );
                 }
+                self.service
+                    .announce_insert("OnCallDutyPolicyExecutionLog", &[run_id])
+                    .await;
                 self.run_feed
                     .tell_run(run_id, OnCallRunFeedNews::Created)
                     .await;

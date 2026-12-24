@@ -456,7 +456,7 @@ impl ModelHooks for ScheduleHooks {
 
     async fn on_delete_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
@@ -464,21 +464,27 @@ impl ModelHooks for ScheduleHooks {
             return Ok(());
         }
         if let Some(ref pool) = self.postgres {
-            if let Err(err) = sqlx::query(
+            match sqlx::query_scalar::<_, Uuid>(
                 r#"UPDATE "OnCallDutyPolicyTimeLog"
                    SET "endsAt" = NOW(), "updatedAt" = NOW()
                    WHERE "onCallDutyPolicyScheduleId" = ANY($1)
                      AND "endsAt" IS NULL
-                     AND "deletedAt" IS NULL"#,
+                     AND "deletedAt" IS NULL
+                   RETURNING "_id""#,
             )
             .bind(deleted_ids)
-            .execute(pool)
+            .fetch_all(pool)
             .await
             {
-                error!(
+                Ok(ended) => {
+                    ctx.service
+                        .announce_update("OnCallDutyPolicyTimeLog", &ended, &["endsAt"])
+                        .await;
+                }
+                Err(err) => error!(
                     error = %err,
                     "Failed to close open OnCallDutyPolicyTimeLog stints for deleted schedules"
-                );
+                ),
             }
             if let Err(err) = sqlx::query(
                 r#"UPDATE "OnCallDutyPolicyScheduleCalendarFeed"
@@ -1325,7 +1331,8 @@ impl EscalationRuleTargetHooks {
                      AND "onCallDutyPolicyScheduleId" IS NULL
                      AND "userId" = $4
                      AND "endsAt" IS NULL
-                     AND "deletedAt" IS NULL"#,
+                     AND "deletedAt" IS NULL
+                   RETURNING "_id""#,
                 "user",
             ),
             RuleTargetKind::Team => (
@@ -1337,7 +1344,8 @@ impl EscalationRuleTargetHooks {
                      AND "teamId" = $4
                      AND "onCallDutyPolicyScheduleId" IS NULL
                      AND "endsAt" IS NULL
-                     AND "deletedAt" IS NULL"#,
+                     AND "deletedAt" IS NULL
+                   RETURNING "_id""#,
                 "team",
             ),
             RuleTargetKind::Schedule => (
@@ -1349,19 +1357,23 @@ impl EscalationRuleTargetHooks {
                      AND "onCallDutyPolicyScheduleId" = $4
                      AND "teamId" IS NULL
                      AND "endsAt" IS NULL
-                     AND "deletedAt" IS NULL"#,
+                     AND "deletedAt" IS NULL
+                   RETURNING "_id""#,
                 "schedule",
             ),
         };
-        if let Err(err) = sqlx::query(sql)
+        match sqlx::query_scalar::<_, Uuid>(sql)
             .bind(proj_id)
             .bind(policy_id)
             .bind(rule_id)
             .bind(target_id)
-            .execute(pool)
+            .fetch_all(pool)
             .await
         {
-            error!(error = %err, "Failed to close time log for removed escalation {what}");
+            Ok(ended) => announce_update("OnCallDutyPolicyTimeLog", &ended, &["endsAt"]).await,
+            Err(err) => {
+                error!(error = %err, "Failed to close time log for removed escalation {what}");
+            }
         }
     }
 }
@@ -1546,14 +1558,15 @@ pub(super) async fn open_policy_time_log_if_needed(
     if exists {
         return;
     }
-    if let Err(err) = sqlx::query(
+    let id = Uuid::new_v4();
+    match sqlx::query(
         r#"INSERT INTO "OnCallDutyPolicyTimeLog" (
                "_id", "version", "projectId", "onCallDutyPolicyId",
                "onCallDutyPolicyEscalationRuleId", "teamId", "onCallDutyPolicyScheduleId",
                "userId", "startsAt", "createdByActorType", "createdAt", "updatedAt"
            ) VALUES ($1, 1, $2, $3, $4, $5, $6, $7, NOW(), 'System', NOW(), NOW())"#,
     )
-    .bind(Uuid::new_v4())
+    .bind(id)
     .bind(project_id)
     .bind(policy_id)
     .bind(rule_id)
@@ -1563,11 +1576,12 @@ pub(super) async fn open_policy_time_log_if_needed(
     .execute(pool)
     .await
     {
-        tracing::error!(
+        Ok(_) => announce_insert("OnCallDutyPolicyTimeLog", &[id]).await,
+        Err(err) => tracing::error!(
             project_id = %project_id,
             user_id = %user_id,
             error = %err,
             "Failed inserting OnCallDutyPolicyTimeLog entry"
-        );
+        ),
     }
 }

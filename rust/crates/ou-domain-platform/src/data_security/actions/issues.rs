@@ -15,6 +15,7 @@ use crate::data_security::ai::dossier::read_dossier;
 use crate::data_security::ai::engine::read_data_types;
 use crate::data_security::ai::fix_request::data_security_fix_request;
 use crate::data_security::checks::{is_telemetry_finding_check, SECRETS_IN_TELEMETRY};
+use crate::data_security::code_task::keep_fix_on_issues;
 use crate::data_security::feed::{write_issue_line, IssueLine};
 use crate::data_security::kinds::{kind, telemetry_store_key, telemetry_store_key_owner};
 use crate::data_security::reconciler::status as issue_status;
@@ -1046,34 +1047,6 @@ async fn choose_repository(
     })
 }
 
-async fn keep_fix_on_issues(
-    pool: &sqlx::PgPool,
-    project_id: Uuid,
-    issue_ids: &[Uuid],
-    task_id: Uuid,
-) {
-    if issue_ids.is_empty() {
-        return;
-    }
-    if let Err(error) = sqlx::query(
-        r#"UPDATE "DataSecurityIssue"
-           SET "codeFixTaskId" = $1, "updatedAt" = NOW()
-           WHERE "projectId" = $2 AND "_id" = ANY($3) AND "deletedAt" IS NULL"#,
-    )
-    .bind(task_id)
-    .bind(project_id)
-    .bind(issue_ids)
-    .execute(pool)
-    .await
-    {
-        tracing::error!(
-            %task_id,
-            %error,
-            "DataSecurity: could not keep code fix task on the issues it fixes"
-        );
-    }
-}
-
 fn telemetry_fix_feed_message(service_name: &str, issue_count: usize, has_secrets: bool) -> String {
     let who = if service_name.is_empty() {
         "the service"
@@ -1225,7 +1198,7 @@ pub async fn execute_fix_with_ai(
             )
             .await;
         }
-        keep_fix_on_issues(ctx.pool, ctx.project_id, &issue_ids, run_id).await;
+        keep_fix_on_issues(ctx.service, ctx.pool, ctx.project_id, &issue_ids, run_id).await;
 
         let msg = match owner {
             TelemetryOwner::RumApplication { .. } => DATA_SECURITY_APPLICATION_FIX_STARTED_MESSAGE,
@@ -1288,7 +1261,7 @@ pub async fn execute_fix_with_ai(
         user_id_str,
     )
     .await;
-    keep_fix_on_issues(ctx.pool, ctx.project_id, &[issue_id], run_id).await;
+    keep_fix_on_issues(ctx.service, ctx.pool, ctx.project_id, &[issue_id], run_id).await;
 
     Ok(format_fix_result(
         issue_id,

@@ -335,107 +335,73 @@ async fn keep_jobs(
     }
     let mut seen: HashSet<&str> = HashSet::new();
     let table = find_table("DataWarehouseJob").ok_or("The DataWarehouseJob table is unknown.")?;
+    // Through the service, as OneUptime itself: the workflows that wait for a job start.
+    let root = InteractionProps::root();
 
     for planned in &plan.jobs {
         let job = &planned.job;
         seen.insert(job.job_key.as_str());
-        let written_json = Value::Array(
-            planned
-                .written_tables
-                .iter()
-                .map(|(id, name)| json!({ "dataAssetId": id.to_string(), "table": name }))
-                .collect(),
-        );
-        let run_count = i32::try_from(job.runs).unwrap_or(i32::MAX);
-        let failed_run_count = i32::try_from(job.failed_runs).unwrap_or(i32::MAX);
-        let bytes_billed = job.bytes_billed.and_then(|b| i64::try_from(b).ok());
+        let written_tables: Vec<Value> = (planned.written_tables.iter())
+            .map(|(id, name)| json!({ "dataAssetId": id.to_string(), "table": name }))
+            .collect();
+        let mut fields = Map::new();
+        for (column, value) in [
+            ("name", json!(job.name)),
+            ("userName", json!(job.user)),
+            ("warehouseName", json!(job.warehouse)),
+            ("team", json!(job.team)),
+            (
+                "runCount",
+                json!(i32::try_from(job.runs).unwrap_or(i32::MAX)),
+            ),
+            (
+                "failedRunCount",
+                json!(i32::try_from(job.failed_runs).unwrap_or(i32::MAX)),
+            ),
+            ("credits", json!(job.credits)),
+            (
+                "bytesBilled",
+                json!(job.bytes_billed.and_then(|b| i64::try_from(b).ok())),
+            ),
+            ("writtenTables", Value::Array(written_tables)),
+            (
+                "writesOnlyUnusedTables",
+                json!(planned.writes_only_unused_tables),
+            ),
+            ("lastRunAt", json!(planned.last_run_at.map(iso))),
+        ] {
+            fields.insert(column.to_string(), value);
+        }
 
         if let Some(&known_id) = by_key.get(job.job_key.as_str()) {
-            sqlx::query(
-                r#"UPDATE "DataWarehouseJob"
-                   SET "name" = $2,
-                       "userName" = $3,
-                       "warehouseName" = $4,
-                       "team" = $5,
-                       "runCount" = $6,
-                       "failedRunCount" = $7,
-                       "credits" = $8::numeric,
-                       "bytesBilled" = $9,
-                       "writtenTables" = $10,
-                       "writesOnlyUnusedTables" = $11,
-                       "lastRunAt" = $12,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(known_id)
-            .bind(&job.name)
-            .bind(job.user.as_deref())
-            .bind(job.warehouse.as_deref())
-            .bind(job.team.as_deref())
-            .bind(run_count)
-            .bind(failed_run_count)
-            .bind(job.credits.and_then(decimal_column_text))
-            .bind(bytes_billed)
-            .bind(&written_json)
-            .bind(planned.writes_only_unused_tables)
-            .bind(planned.last_run_at)
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
+            service
+                .update_one_by_id(table, known_id, fields, None, &root)
+                .await
+                .map_err(|e| e.to_string())?;
             continue;
         }
-
-        let mut data = Map::new();
-        data.insert("projectId".to_string(), json!(project_id.to_string()));
-        data.insert("dataStoreId".to_string(), json!(data_store_id.to_string()));
-        data.insert("jobKey".to_string(), json!(job.job_key));
-        data.insert("name".to_string(), json!(job.name));
-        if let Some(user) = &job.user {
-            data.insert("userName".to_string(), json!(user));
-        }
-        if let Some(warehouse) = &job.warehouse {
-            data.insert("warehouseName".to_string(), json!(warehouse));
-        }
-        if let Some(team) = &job.team {
-            data.insert("team".to_string(), json!(team));
-        }
-        data.insert("runCount".to_string(), json!(run_count));
-        data.insert("failedRunCount".to_string(), json!(failed_run_count));
-        if let Some(credits) = job.credits {
-            data.insert("credits".to_string(), json!(credits));
-        }
-        if let Some(bytes) = bytes_billed {
-            data.insert("bytesBilled".to_string(), json!(bytes));
-        }
-        data.insert("writtenTables".to_string(), written_json);
-        data.insert(
-            "writesOnlyUnusedTables".to_string(),
-            json!(planned.writes_only_unused_tables),
-        );
-        if let Some(last_run_at) = planned.last_run_at {
-            data.insert("lastRunAt".to_string(), json!(iso(last_run_at)));
+        fields.retain(|_, value| !value.is_null());
+        for (column, value) in [
+            ("projectId", json!(project_id.to_string())),
+            ("dataStoreId", json!(data_store_id.to_string())),
+            ("jobKey", json!(job.job_key)),
+        ] {
+            fields.insert(column.to_string(), value);
         }
         service
-            .create(table, data, &InteractionProps::root(), Vec::new())
+            .create(table, fields, &root, Vec::new())
             .await
             .map_err(|e| e.to_string())?;
     }
 
     // A job that ran in none of the last day is no longer one of the warehouse's.
-    let stale_ids: Vec<Uuid> = by_key
-        .into_iter()
-        .filter(|(key, _)| !seen.contains(key.as_str()))
-        .map(|(_, id)| id)
-        .collect();
-    if !stale_ids.is_empty() {
-        sqlx::query(
-            r#"UPDATE "DataWarehouseJob" SET "deletedAt" = NOW(), "updatedAt" = NOW()
-               WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
-        )
-        .bind(&stale_ids)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    for (key, id) in by_key {
+        if !seen.contains(key.as_str()) {
+            service
+                .delete_one_by_id(table, id, false, &root)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }

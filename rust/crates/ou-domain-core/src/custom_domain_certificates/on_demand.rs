@@ -364,7 +364,24 @@ async fn claim_reissue(
         .bind(now - ChronoDuration::hours(REISSUE_COOLDOWN_IN_HOURS))
         .execute(certs.orders().pool())
         .await?;
-    Ok(claimed.rows_affected() > 0)
+    if claimed.rows_affected() == 0 {
+        return Ok(false);
+    }
+    tell_reissue_time_changed(certs, kind, id).await;
+    Ok(true)
+}
+
+/// Tells the workflows that wait for a change of the domain that its reissue was taken, or
+/// given back.
+async fn tell_reissue_time_changed(
+    certs: &CustomDomainCertificates,
+    kind: CustomDomainKind,
+    id: Uuid,
+) {
+    let columns = ["certificateReissueRequestedAt"];
+    (certs.service())
+        .announce_update(table_name(kind), &[id], &columns)
+        .await;
 }
 
 /// Puts back what [`claim_reissue`] replaced.
@@ -380,12 +397,15 @@ async fn give_reissue_back(
            WHERE "_id" = $1 AND "deletedAt" IS NULL AND "certificateReissueRequestedAt" = $2"#,
         table_name(kind)
     );
-    sqlx::query(sqlx::AssertSqlSafe(sql))
+    let given_back = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(domain.id)
         .bind(claimed_at)
         .bind(domain.certificate_reissue_requested_at)
         .execute(certs.orders().pool())
         .await?;
+    if given_back.rows_affected() > 0 {
+        tell_reissue_time_changed(certs, kind, domain.id).await;
+    }
     Ok(())
 }
 

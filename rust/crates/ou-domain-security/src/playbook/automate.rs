@@ -293,13 +293,14 @@ impl StepContext<'_> {
         let response_body = delivery
             .and_then(|delivery| delivery.response_body.as_deref())
             .map(|body| truncated_for_webhook_log(body, LOGGED_BODY_LIMIT));
+        let log_id = Uuid::new_v4();
         let logged = sqlx::query(
             r#"INSERT INTO "WebhookLog" ("_id", "createdAt", "updatedAt", "version", "projectId",
                    "webhookUrl", "requestBody", "responseStatusCode", "responseBody", "status",
                    "statusMessage", "attempts")
                VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
         )
-        .bind(Uuid::new_v4())
+        .bind(log_id)
         .bind(self.case.project_id)
         .bind(clip(&mask_webhook_address(url), 500))
         .bind(truncated_for_webhook_log(
@@ -313,8 +314,11 @@ impl StepContext<'_> {
         .bind(i32::try_from(attempts).unwrap_or(1))
         .execute(&self.deps.pool)
         .await;
-        if let Err(error) = logged {
-            tracing::error!("SecurityPlaybookActions: a webhook was not kept in the log: {error}");
+        match logged {
+            Ok(_) => (self.deps.service.announce_insert("WebhookLog", &[log_id])).await,
+            Err(error) => tracing::error!(
+                "SecurityPlaybookActions: a webhook was not kept in the log: {error}"
+            ),
         }
     }
 

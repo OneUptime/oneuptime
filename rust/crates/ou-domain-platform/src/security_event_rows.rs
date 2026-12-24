@@ -8,7 +8,7 @@
 use chrono::Utc;
 use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{ClickHouseClient, ClickHouseInsertSettings};
-use ou_db_pg::Slug;
+use ou_db_pg::{announce_insert, Slug};
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_telemetry::retention_edition::RetentionOverrides;
@@ -150,6 +150,7 @@ pub async fn telemetry_service_from_name(
                     &record,
                 )
                 .await;
+                announce_insert("Service", &[id]).await;
             }
             made
         }

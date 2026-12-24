@@ -54,7 +54,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
-use ou_db_pg::PgService;
+use ou_db_pg::{announce_insert, PgService};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1407,27 +1407,33 @@ async fn post_internal_note(
     subject: InvestigationSubject,
     markdown: &str,
 ) {
-    let (sql, subject_id) = match subject {
+    let (table, sql, subject_id) = match subject {
         InvestigationSubject::Incident(id) => (
+            "IncidentInternalNote",
             r#"INSERT INTO "IncidentInternalNote" ("_id", "version", "projectId", "incidentId", "note", "isOwnerNotified")
                VALUES ($1, 1, $2, $3, $4, TRUE)"#,
             id,
         ),
         InvestigationSubject::Alert(id) => (
+            "AlertInternalNote",
             r#"INSERT INTO "AlertInternalNote" ("_id", "version", "projectId", "alertId", "note", "isOwnerNotified")
                VALUES ($1, 1, $2, $3, $4, TRUE)"#,
             id,
         ),
     };
+    let note_id = Uuid::new_v4();
     let posted = sqlx::query(sql)
-        .bind(Uuid::new_v4())
+        .bind(note_id)
         .bind(project_id)
         .bind(subject_id)
         .bind(markdown)
         .execute(pool)
         .await;
-    if let Err(error) = posted {
-        tracing::error!(%subject_id, "AI: failed to file the investigation's report as an internal note: {error}");
+    match posted {
+        Ok(_) => announce_insert(table, &[note_id]).await,
+        Err(error) => {
+            tracing::error!(%subject_id, "AI: failed to file the investigation's report as an internal note: {error}");
+        }
     }
 }
 
@@ -1517,17 +1523,21 @@ async fn post_root_cause_feed(
            )
            VALUES ($1, $2, $2, 1, $3, $4, $5, 'RootCause', '{ROOT_CAUSE_FEED_COLOR}', $2, $6)"#
     );
-    if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(Uuid::new_v4())
+    let feed_id = Uuid::new_v4();
+    let posted = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(feed_id)
         .bind(now)
         .bind(project_id)
         .bind(subject_id)
         .bind(markdown)
         .bind(run_id)
         .execute(pool)
-        .await
-    {
-        tracing::error!("AI: failed to post the investigation report of run {run_id}: {err}");
+        .await;
+    match posted {
+        Ok(_) => announce_insert(table, &[feed_id]).await,
+        Err(err) => {
+            tracing::error!("AI: failed to post the investigation report of run {run_id}: {err}");
+        }
     }
 }
 
