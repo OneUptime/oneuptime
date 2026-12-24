@@ -263,7 +263,7 @@ describe("Project > Subscription > Users", () => {
       if (hasEe()) {
         expect(fs.existsSync(EE_LICENSE_PATH)).toBe(true);
         const eeLicenseSource: string = stripComments(
-          fs.readFileSync(EE_LICENSE_PATH, "utf8"),
+          readRustModuleSource(EE_LICENSE_PATH),
         );
 
         expect(eeLicenseSource).toContain("pub fn evaluate_seat_limit(");

@@ -1138,8 +1138,7 @@ async fn live_executor_env_dispatch_promql_and_all_sql_cell_converters(
         .contains("ClickHouse"));
 
     if let Some((_ch_db, ch_client)) =
-        ou_db_ch::testing::fresh_clickhouse_tables(&[ou_telemetry::otlp_codec::TABLE_METRIC_V3])
-            .await?
+        ou_db_ch::testing::fresh_clickhouse_tables(&["MetricItemV3", "MutableMetricItem"]).await?
     {
         let with_ch = no_ch.clone().with_clickhouse(ch_client);
         let blank_proj = DataSourceQueryRequest {

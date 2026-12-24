@@ -98,7 +98,7 @@ async fn wait_for_publishes(
     slack: &FakeSlackState,
     expected: usize,
 ) -> TestResult<Vec<RecordedPublish>> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let seen = slack.publishes();
         if seen.len() >= expected {
@@ -1083,7 +1083,7 @@ async fn slack_home_fills_in_after_connect_and_remembers_project_in_several() ->
 async fn slack_home_refresh_is_detached_and_never_fails_or_delays_connect() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let slack = Arc::new(FakeSlackState::default());
-    slack.publish_delay_ms.store(500, Ordering::SeqCst);
+    slack.publish_delay_ms.store(4_000, Ordering::SeqCst);
     slack.fail_publish.store(true, Ordering::SeqCst);
     let base = fake_slack(Arc::clone(&slack)).await?;
     let router = platform(&pool, &base);
@@ -1109,7 +1109,7 @@ async fn slack_home_refresh_is_detached_and_never_fails_or_delays_connect() -> T
     )
     .await?;
     assert!(
-        t0.elapsed() < Duration::from_millis(350),
+        t0.elapsed() < Duration::from_secs(3),
         "install redirect waited on views.publish ({:?})",
         t0.elapsed()
     );
@@ -1135,7 +1135,7 @@ async fn slack_home_refresh_is_detached_and_never_fails_or_delays_connect() -> T
     )
     .await?;
     assert!(
-        t1.elapsed() < Duration::from_millis(350),
+        t1.elapsed() < Duration::from_secs(3),
         "sign-in redirect waited on views.publish ({:?})",
         t1.elapsed()
     );

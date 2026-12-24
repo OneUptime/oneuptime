@@ -1131,7 +1131,10 @@ async fn live_pg_ch_valkey_capacity_readers_lease_told_elsewhere_cooldown_and_di
         return Ok(());
     };
     let valkey = Arc::new(ou_cache::ValkeyCacheBackend::connect(&valkey_url).await?);
-    let ch = ou_db_ch::ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new(&ch_url))?;
+    // The one database every ClickHouse has: the disks are the server's.
+    let mut ch_config = ou_db_ch::ClickHouseConfig::new(&ch_url);
+    ch_config.database = "default".to_string();
+    let ch = ou_db_ch::ClickHouseClient::new(ch_config)?;
     let pg_service = Arc::new(ou_db_pg::PgService::new(
         Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
         ou_db_pg::PgServiceConfig::default(),

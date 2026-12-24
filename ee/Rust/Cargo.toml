@@ -108,6 +108,13 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = 0
 
+# What hashes passwords is optimized in tests too, as in rust/Cargo.toml.
+[profile.dev.package.scrypt]
+opt-level = 3
+
+[profile.dev.package.salsa20]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

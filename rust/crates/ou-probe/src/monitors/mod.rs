@@ -2406,8 +2406,8 @@ mod tests {
         let res = run(format!(
             "return axios.get('https://{server}/')
                .then(answer => {{ console.log('answered'); return answer.status; }})
-               .then(status => status === 200 ? 'up' : 'down')
-               .catch(error => 'failed: ' + error.message);"
+               .then(status => ({{ data: status === 200 ? 'up' : 'down' }}))
+               .catch(error => ({{ data: 'failed: ' + error.message }}));"
         ))
         .await?;
         assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);

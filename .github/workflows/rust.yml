@@ -109,37 +109,47 @@ jobs:
         working-directory: rust
         run: cargo deny check bans licenses sources
 
+  # Every test of the workspace, instrumented for coverage, in six parts at the
+  # same time: 24,673 tests in one job took 2 hours 52 minutes on 2026-12-23
+  # (54 minutes to build them, 111 to run them), and a runner that builds and
+  # runs everything has died of it three times (#14398). A part names its
+  # crates, and `others` tests every crate no part names, so a new crate is
+  # tested without a change here. Each part builds only what its crates need.
+  # They take about as long as each other: keep it so when one grows.
+  # Tests/Ops/RustTestParts.test.js holds the parts together.
   check-and-test:
-    name: Rust Tests, Coverage & Migrate
+    name: Rust Tests (${{ matrix.part }})
     runs-on: ubuntu-latest
-    # Every run builds the workspace cold (the cache below keeps the tools,
-    # not the target), instrumented. Then every test runs once, and the
-    # generate, migrate and backup checks take a few more minutes. On
-    # 2026-12-17 that was 13.5 minutes for 678 test binaries and 30 for 11,730
-    # tests; on 2026-12-18 it was 31.5 minutes for 896 binaries, and 18,076
-    # tests at 1.2 s each, four at a time, need about 95 more: 90 minutes
-    # stopped run 50382008397 with 8,000 tests left to run (and 60 stopped
-    # run 49775890758 before). A test that hangs is stopped by nextest after
-    # five minutes (rust/.config/nextest.toml), so this only bounds a job that
-    # is slow throughout. Fewer test binaries would make it faster (#15509).
-    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [domain-platform, ai, core, incidents, server, others]
+    # A test that hangs is stopped by nextest after five minutes
+    # (rust/.config/nextest.toml), so this only bounds a job that is slow
+    # throughout.
+    timeout-minutes: 120
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
       # Cap parallel rustc/linker jobs and link with mold (installed below) so
-      # the full instrumented workspace build fits comfortably inside a 16 GB
-      # ubuntu-latest runner instead of triggering OOM kills (exit 143) when
-      # four large crates compile and link with GNU ld concurrently (#14398).
+      # the instrumented build fits comfortably inside a 16 GB ubuntu-latest
+      # runner instead of triggering OOM kills (exit 143) when four large
+      # crates compile and link with GNU ld concurrently (#14398).
       CARGO_BUILD_JOBS: "2"
       RUSTFLAGS: "-D warnings -C link-arg=-fuse-ld=mold"
       # No line tables in the workspace's crates either (rust/Cargo.toml keeps
-      # them for backtraces): the instrumented build of every test binary is
-      # this job's disk. On 2026-12-17 its 678 binaries took 80 GB of the 129
-      # GB the cleanup leaves; by 2026-12-18 the workspace had a third more,
-      # and run 50349318935 filled the disk during the tests, taking the
-      # runner and the job's log with it. A panic still names its file and
-      # line, which come from the panic's location, not from debug info.
+      # them for backtraces): the instrumented test binaries are this job's
+      # disk, and with line tables they filled it (run 50349318935). A panic
+      # still names its file and line, which come from the panic's location,
+      # not from debug info.
       CARGO_PROFILE_DEV_DEBUG: "0"
+      # The crates of each part but `others`.
+      PARTS: |
+        domain-platform: ou-domain-platform
+        ai: ou-ai ou-notifications
+        core: ou-auth ou-domain-core
+        incidents: ou-domain-incidents ou-ingest ou-monitor ou-workers
+        server: oneuptime ou-ai-eval ou-app ou-cli ou-codegen ou-domain-security ou-frontend-host ou-mcp
       # The servers the tests run against (rust/crates/ou-testkit), started
       # below. OU_TEST_REQUIRE_SERVICES fails a test whose server is missing
       # instead of letting it skip, so a suite that needs one never passes
@@ -151,24 +161,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # A runner starts with about 86 GB free, and this job fills it: every
-      # crate's tests, instrumented, with the datastores' files and the
-      # coverage the tests write. On 2026-12-17 run 50000380172 was out of
-      # space at test 9,407 of 11,342, so PostgreSQL could make no database
-      # and every test after it that needs one failed. So the cleanup always
-      # runs here.
-      - name: Free disk space
+      # A runner starts with about 86 GB free. All six parts together took 55
+      # GB on 2026-12-23, with the swap below, so one has room without the
+      # cleanup, which takes over three minutes.
+      - name: Free disk space if the runner is short of it
         uses: ./.github/actions/free-disk-space
         with:
-          min-free-gb: "110"
-          aggressive: "true"
+          min-free-gb: "60"
 
-      # The cleanup above also removes the runner's own swap file, and two of
-      # the largest crates (`ou-app`'s tests and `oneuptime`) compiling side by
-      # side, instrumented, can need more than the runner's 16 GB of memory:
-      # the runner then dies with exit 143 and no word why (runs 51275327258
-      # and 51303859815). The disk has the room: the run of 2026-12-22 ended
-      # with 92 GB free.
+      # Two of the largest crates (`ou-app`'s tests and `oneuptime`) compiling
+      # side by side, instrumented, can need more than the runner's 16 GB of
+      # memory: the runner then dies with exit 143 and no word why (runs
+      # 51275327258 and 51303859815).
       - name: Add swap for the instrumented build
         run: |
           sudo fallocate -l 16G /swapfile-build
@@ -188,13 +192,19 @@ jobs:
       # PostgreSQL never waits for the disk: each test has a database of its
       # own, a 75 MB copy of the baseline's that is dropped a moment later, and
       # nothing needs to survive a crash. PostgreSQL flushes every copy to the
-      # disk otherwise, and now and then each test running took a minute, all
-      # ending in the same second (run 50000380172).
+      # disk otherwise.
+      #
+      # A test can end while its server still signs in to PostgreSQL. Nobody
+      # finishes that sign-in, and every CREATE and DROP DATABASE waits for it
+      # until PostgreSQL gives it up: a minute, unless told otherwise. Now and
+      # then all tests stood still that long and ended in the same second,
+      # 30 times in the run of 2026-12-23.
       - name: Start PostgreSQL, ClickHouse and Valkey
         run: |
           docker run -d --name ou-test-postgres -p 127.0.0.1:5432:5432 \
             -e POSTGRES_PASSWORD=postgres \
             mirror.gcr.io/library/postgres:15 -c max_connections=400 \
+            -c authentication_timeout=10s \
             -c fsync=off -c full_page_writes=off -c synchronous_commit=off
           docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
             -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
@@ -239,7 +249,9 @@ jobs:
           /usr/sbin/asterisk -V
           echo "OU_TEST_ASTERISK=/usr/sbin/asterisk" >> "$GITHUB_ENV"
 
-      - name: Cache Cargo registry, git, and target
+      # The tools and the downloaded crates, not the target: a part's is over
+      # 10 GB, all that GitHub keeps for the whole repository.
+      - name: Cache Cargo registry, git and tools
         uses: actions/cache@v4
         with:
           path: |
@@ -247,7 +259,6 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            rust/target/
           key: ${{ runner.os }}-cargo-test-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml', 'rust/rust-toolchain.toml') }}
           restore-keys: |
             ${{ runner.os }}-cargo-test-
@@ -289,14 +300,15 @@ jobs:
           echo "The test servers did not come up in two minutes."
           exit 1
 
-      # Every test runs once, instrumented: a failing test fails this step,
-      # after the rest have run, so one run names every failure. A test that
-      # hangs is stopped after five minutes (rust/.config/nextest.toml).
+      # Every test of the part runs once, instrumented: a failing test fails
+      # this step, after the rest have run, so one run names every failure. A
+      # test that hangs is stopped after five minutes
+      # (rust/.config/nextest.toml).
       #
       # Each test is a process of its own, and each would write a coverage
-      # profile of everything its binary holds: 11,342 of them. With no %p in
-      # the name, the processes of one binary add to four files between them
-      # (%4m, one for each CPU), and the report is the same.
+      # profile of everything its binary holds: thousands of them. With no %p
+      # in the name, the processes of one binary add to four files between
+      # them (%4m, one for each CPU), and the report is the same.
       #
       # A run that fills the disk takes the runner down, and the job's log
       # with it (run 50349318935 ended so, with nothing to say what filled
@@ -320,7 +332,22 @@ jobs:
         working-directory: rust
         env:
           LLVM_PROFILE_FILE_NAME: rust-%4m.profraw
+          PART: ${{ matrix.part }}
         run: |
+          crates=()
+          while IFS=': ' read -r part named; do
+            [ -n "$part" ] || continue
+            for crate in $named; do
+              if [ "$part" = "$PART" ]; then
+                crates+=(--package "$crate")
+              elif [ "$PART" = others ]; then
+                crates+=(--exclude "$crate")
+              fi
+            done
+          done <<< "$PARTS"
+          if [ "$PART" = others ]; then
+            crates+=(--workspace)
+          fi
           for name in $(compgen -e | grep '^GITHUB_'); do
             unset "$name"
           done
@@ -346,7 +373,7 @@ jobs:
           watcher=$!
           cargo llvm-cov clean --workspace
           status=0
-          cargo llvm-cov nextest --workspace --all-features --no-fail-fast --summary-only || status=$?
+          cargo llvm-cov nextest "${crates[@]}" --all-features --no-fail-fast --no-report || status=$?
           kill "$watcher" 2>/dev/null || true
           exit "$status"
 
@@ -360,6 +387,32 @@ jobs:
           find rust/target/llvm-cov-target -maxdepth 1 -name '*.profraw' -printf '%s\n' \
             | awk '{ bytes += $1 } END { printf "%d coverage profiles: %.1f GB\n", NR, bytes / 1024 ^ 3 }'
 
+      # The lines this part's tests ran, which the job rust-coverage adds up:
+      # a crate's lines are run by the tests of the crates built on it too.
+      # A test that kills a program can leave a profile half written: that one
+      # is left out (--failure-mode all).
+      - name: Note the lines the tests ran
+        if: ${{ !cancelled() }}
+        working-directory: rust
+        env:
+          LLVM_PROFILE_FILE_NAME: rust-%4m.profraw
+        run: |
+          cargo llvm-cov report --lcov --failure-mode all --output-path "$RUNNER_TEMP/${{ matrix.part }}.lcov"
+          gzip "$RUNNER_TEMP/${{ matrix.part }}.lcov"
+
+      - name: Keep them for the coverage of the whole workspace
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-coverage-${{ matrix.part }}
+          path: ${{ runner.temp }}/${{ matrix.part }}.lcov.gz
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 7
+
+      # The steps from here to the end of the job run the oneuptime binary
+      # that the tests of the part `server` built.
+      #
       # The generated code the repository commits - the TypeScript SDK's
       # models in packages/SDK/src/generated - must be what the generator
       # writes from ou-schema-ir now: a model changed without running
@@ -370,7 +423,7 @@ jobs:
       # one the step above built; it runs when a test has failed too, as it
       # checks something else.
       - name: The committed generated code is what oneuptime generate writes
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'server' }}
         working-directory: rust
         env:
           LLVM_PROFILE_FILE: ${{ runner.temp }}/generate-%p.profraw
@@ -387,7 +440,7 @@ jobs:
       # It runs when a test has failed too, as it checks something else: the
       # binary the step above built, against databases of its own.
       - name: oneuptime migrate applies the frozen baseline and Rust migrations
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'server' }}
         working-directory: rust
         env:
           DATABASE_HOST: 127.0.0.1
@@ -433,7 +486,7 @@ jobs:
       # them. config.env names another DATABASE_NAME, so that the restores
       # leave Docker Compose alone: there is no install to stop and start.
       - name: oneuptime backup and restore round-trip, and with backup.sh and restore.sh
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'server' }}
         env:
           DATABASE_HOST: 127.0.0.1
           DATABASE_PORT: "5432"
@@ -479,7 +532,7 @@ jobs:
       # after download, and a backup made by oneuptime backup to MinIO restores
       # with restore.sh after download (#13967).
       - name: oneuptime backup and backup.sh offsite S3 round-trip against MinIO
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'server' }}
         env:
           DATABASE_HOST: 127.0.0.1
           DATABASE_PORT: "5432"
@@ -561,6 +614,27 @@ jobs:
           sql 'DELETE FROM "BackupCheck"'
           bash ./restore.sh
           expect 30,40
+
+  # How many lines of each crate the tests ran, the parts above taken together.
+  # Nothing fails on it: it is there to be read, in the run's summary.
+  rust-coverage:
+    name: Rust Coverage
+    needs: check-and-test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the lines each part ran
+        uses: actions/download-artifact@v4
+        with:
+          pattern: rust-coverage-*
+          path: ${{ runner.temp }}/coverage
+          merge-multiple: true
+
+      - name: Add them up
+        run: node Scripts/GHA/merge_rust_coverage.js "$RUNNER_TEMP/coverage" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The Enterprise Edition's Rust workspace (ee/Rust, under ee/LICENSE): a
   # workspace and lockfile of its own, built from the crates in rust/crates by
@@ -677,6 +751,7 @@ jobs:
           docker run -d --name ou-test-postgres -p 127.0.0.1:5432:5432 \
             -e POSTGRES_PASSWORD=postgres \
             mirror.gcr.io/library/postgres:15 -c max_connections=400 \
+            -c authentication_timeout=10s \
             -c fsync=off -c full_page_writes=off -c synchronous_commit=off
           docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
             -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
