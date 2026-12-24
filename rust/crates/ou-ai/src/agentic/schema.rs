@@ -1,7 +1,8 @@
 //! JSON schema validation, structured-output extraction, and repair prompts.
 
 use super::*;
-use regex_automata::meta::Regex;
+use regex_automata::meta::{Config, Regex};
+use regex_automata::nfa::thompson::WhichCaptures;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -670,7 +671,10 @@ pub(super) fn schema_pattern(pattern: &str) -> Result<Regex, &'static str> {
     if pattern.encode_utf16().count() > LINEAR_PATTERN_MAX_LENGTH {
         return Err(PATTERN_TOO_LARGE);
     }
-    Regex::new(pattern).map_err(|error| {
+    // Nobody reads its groups, and each can take memory for every step of the pattern.
+    let config = Config::new().which_captures(WhichCaptures::Implicit);
+    let regex = Regex::builder().configure(config).build(pattern);
+    regex.map_err(|error| {
         let back_reference = error
             .syntax_error()
             .is_some_and(|syntax| syntax.to_string().contains("backreferences are not supported"));

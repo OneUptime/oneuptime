@@ -3,7 +3,7 @@
 //! that grows with the text alone - with look-aheads and look-behinds too, which the backtracking
 //! engine reads in steps it runs out of.
 
-use ou_sandbox::js::regexp::JsRegExp;
+use ou_sandbox::js::regexp::{expand_replacement, JsRegExp};
 use std::time::{Duration, Instant};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -13,6 +13,19 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const NODE: &str = include_str!("../fixtures/node_regexp_match_ranges.json");
 
 type Case = (String, String, String, Vec<(usize, usize)>);
+
+/// Random patterns with groups, look-arounds and references back to a group, and what V8
+/// (Node.js 26) captures: `[pattern, flags, text, index, groups, text with "<$1>" for each match]`.
+const NODE_CAPTURES: &str = include_str!("../fixtures/node_regexp_captures.json");
+
+type CaptureCase = (
+    String,
+    String,
+    String,
+    Option<usize>,
+    Option<Vec<Option<String>>>,
+    String,
+);
 
 /// The matches of `pattern` in `text`, as the text of each.
 fn found<'t>(pattern: &str, flags: &str, text: &'t str) -> Result<Vec<&'t str>, String> {
@@ -210,4 +223,36 @@ fn a_pattern_that_refers_back_is_read_as_before() {
         found(r"(\w)\1(?!\w)", "", "aa bcc dde"),
         Ok(vec!["aa", "cc"])
     );
+}
+
+#[test]
+fn an_expression_captures_and_replaces_what_it_does_in_v8() -> TestResult {
+    let cases: Vec<CaptureCase> = serde_json::from_str(NODE_CAPTURES)?;
+    assert!(cases.len() > 400);
+    let mut differences = Vec::new();
+    for (pattern, flags, text, index, groups, replaced) in cases {
+        let expression = JsRegExp::compile(&pattern, &flags)?;
+        let found = expression.exec(&text);
+        let found = found.map(|found| (found.utf16_index, found.groups));
+        let expected = index.zip(groups);
+        if found != expected {
+            differences.push(format!(
+                "/{pattern}/{flags} in {text:?}: {found:?}, and in V8 {expected:?}"
+            ));
+        }
+        let (mut made, mut end) = (String::new(), 0);
+        for found in expression.find_all(&text) {
+            made.push_str(&text[end..found.byte_start]);
+            made.push_str(&expand_replacement("<$1>", &text, &found));
+            end = found.byte_end;
+        }
+        made.push_str(&text[end..]);
+        if made != replaced {
+            differences.push(format!(
+                "/{pattern}/{flags} replaced in {text:?}: {made:?}, and in V8 {replaced:?}"
+            ));
+        }
+    }
+    assert_eq!(differences, Vec::<String>::new());
+    Ok(())
 }
