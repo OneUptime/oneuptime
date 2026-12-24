@@ -57,6 +57,7 @@ pub mod line_items;
 pub mod linear_pattern;
 pub mod llm_costs;
 pub mod metric_type;
+pub mod monitor_fingerprint;
 pub mod monitor_owner_feeds;
 pub mod monitor_probe;
 pub mod monitor_rules;
