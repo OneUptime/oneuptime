@@ -24,6 +24,7 @@ use ou_config::datastores::{DatastoreConfig, PostgresSettings};
 use ou_config::EnvSource;
 use ou_db_pg::password_file::{follow_password_file, PasswordFileNews};
 use ou_db_pg::tls::with_tls;
+use ou_http_kit::{CertificateCheck, CHECKS_NOTHING};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{ConnectOptions, Connection};
 #[cfg(unix)]
@@ -103,6 +104,9 @@ async fn stop_signal() {
 /// The copies from the app, as the container runs them.
 fn from_app(env: Env) -> FromApp {
     let log: Arc<dyn Log> = Arc::new(ConsoleLog);
+    if CertificateCheck::of_process() == CertificateCheck::Skipped {
+        log.say(LogLevel::Warn, CHECKS_NOTHING);
+    }
     let settings = AppSettings::from_env(&env, log.as_ref());
     let paths = Paths::of_container(&env);
     let owner = Arc::new(NginxOwner::new(

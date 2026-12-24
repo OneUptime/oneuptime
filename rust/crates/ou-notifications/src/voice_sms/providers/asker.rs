@@ -185,11 +185,13 @@ impl Asker {
                 let words = format!("{provider}: request failed ({refusal}).");
                 target_error(&refusal, words)
             })?;
-        let builder = match ca_pem {
+        let mut builder = match ca_pem {
             Some(pem) => trusting_only(Client::builder(), pem.as_bytes()),
             None => trusting_process_roots(Client::builder()),
+        };
+        if takes_any_certificate {
+            builder = builder.danger_accept_invalid_certs(true);
         }
-        .danger_accept_invalid_certs(takes_any_certificate);
         Ok(pinned_client(builder, &url, addresses))
     }
 }

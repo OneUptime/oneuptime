@@ -138,7 +138,7 @@ impl DomainReach for LiveDomainReach {
             resolved_ips: addresses,
             headers: HeaderMap::new(),
             body: None,
-            certificate_check: CertificateCheck::Required,
+            certificate_check: CertificateCheck::of_process(),
             tls_options: TlsOptions::default(),
         };
         // The whole request, held to its time: the client's own limit counts each address it

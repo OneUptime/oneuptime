@@ -109,6 +109,13 @@ pub(super) fn of_process() -> Roots {
     Roots::of_process()
 }
 
+pub(super) fn check_of_process() -> CertificateCheck {
+    match Check::of_process() {
+        Check::Skipped => CertificateCheck::Skipped,
+        Check::Required | Check::ChainOnly => CertificateCheck::Required,
+    }
+}
+
 pub(super) fn of_pem(pem: &[u8]) -> Roots {
     Roots::of_pem(pem)
 }

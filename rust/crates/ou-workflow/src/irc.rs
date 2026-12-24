@@ -502,6 +502,7 @@ mod tests {
     use super::*;
     use crate::test_step_context::StepHarness;
     use base64::Engine as _;
+    use ou_http_kit::testing::run_again;
     use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
     use rustls::pki_types::PrivateKeyDer;
     use std::sync::Arc;
@@ -644,6 +645,38 @@ mod tests {
         )?;
         let roots = TrustRoots::web_pki().with_extra([ca_issuer.der().clone()]);
         Ok((TlsAcceptor::from(Arc::new(server_cfg)), roots))
+    }
+
+    /// An IRC server's certificate has a check of its own, as with Node: it stays where the
+    /// installation checks no other (#17957).
+    #[tokio::test]
+    async fn an_irc_server_s_certificate_is_always_checked(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const SETTING: &str = "NODE_TLS_REJECT_UNAUTHORIZED";
+        if std::env::var_os(SETTING).is_none() {
+            let test = "irc::tests::an_irc_server_s_certificate_is_always_checked";
+            run_again(test, &[(SETTING, "0".into())], &[])
+                .await
+                .map_err(|error| error.to_string())?;
+            return Ok(());
+        }
+        let (acceptor, _) = build_test_tls_acceptor()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                let _ = acceptor.accept(stream).await;
+            }
+        });
+        let stream = TcpStream::connect(address).await?;
+        let connector = KitIrcTlsConnector::new()?;
+        let connected = connector.connect("127.0.0.1", stream).await;
+        let refused = connected.err().ok_or("it was taken")?.to_string();
+        assert!(
+            refused.contains("unable to verify the first certificate"),
+            "{refused}"
+        );
+        Ok(())
     }
 
     #[tokio::test]

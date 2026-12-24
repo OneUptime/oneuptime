@@ -251,6 +251,18 @@ fn a_port_no_socket_takes_stops_it_at_start() -> TestResult {
     Ok(())
 }
 
+/// An installation on which no certificate is checked is told so at each start (#17957).
+#[test]
+fn it_says_that_it_checks_no_certificate() -> TestResult {
+    let stopped = command_with_clean_env()
+        .envs([("PORT", "3500.5"), ("NODE_TLS_REJECT_UNAUTHORIZED", "0")])
+        .output()?;
+    let errors = String::from_utf8(stopped.stderr)?;
+    let said = errors.matches(ou_http_kit::CHECKS_NOTHING).count();
+    assert_eq!(said, 1, "{errors}");
+    Ok(())
+}
+
 /// Sends `method`, the `time`th of its kind, for `call_id` from `caller` to the gateway that
 /// listens on `gateway`.
 fn send(

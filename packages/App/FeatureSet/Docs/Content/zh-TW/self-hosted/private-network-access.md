@@ -168,7 +168,7 @@ outboundProxy:
 
 無論 `NO_PROXY` 怎麼設定，OneUptime 自己的服務一律直接連線，因此你不需要把它們列在那裡。它們是 `SERVER_APP_HOSTNAME`、`SERVER_HOME_HOSTNAME`、`DATABASE_HOST`、`CLICKHOUSE_HOST`、`VALKEY_HOST` 和 `TELEMETRY_WRITER_URL` 指定的主機，以及每個 Kubernetes Service：名稱以 `.svc` 或 `.svc.cluster.local` 結尾者（叢集使用其他網域時，則是 `.svc.` 加上該網域）。這台機器（`localhost`、`127.0.0.1` 和 `::1`）也會直接連線，除非代理伺服器就在這台機器上執行。請把你其他的內部主機列在 `NO_PROXY` 中，例如 Webhook 或 Runbook HTTP 步驟所呼叫的 API。
 
-代理伺服器本身也可以透過 TLS 存取：這時它的 URL 以 `https://` 開頭。OneUptime 一律檢查這種代理伺服器的憑證。**允許自簽憑證** 和步驟的 **CA 憑證** 針對的是請求所送往的伺服器，絕不針對代理伺服器。如果代理伺服器的憑證由你自己的憑證授權單位簽署，請依下一節的說明讓 OneUptime 信任該授權單位。
+代理伺服器本身也可以透過 TLS 存取：這時它的 URL 以 `https://` 開頭。OneUptime 也會檢查這種代理伺服器的憑證。**允許自簽憑證** 和步驟的 **CA 憑證** 針對的是請求所送往的伺服器，絕不針對代理伺服器。如果代理伺服器的憑證由你自己的憑證授權單位簽署，請依下一節的說明讓 OneUptime 信任該授權單位。
 
 若要查看伺服器使用的設定，請在 Admin Dashboard 中開啟支援套件。其中的 `outboundProxy` 會以主機和連接埠指出代理伺服器，絕不包含其使用者名稱或密碼，並列出無論 `NO_PROXY` 怎麼設定都會直接連線的主機。
 

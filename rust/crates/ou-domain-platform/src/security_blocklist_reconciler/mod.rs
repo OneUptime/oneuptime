@@ -124,7 +124,7 @@ impl ConnectorTransport for PolicyTransport {
             resolved_ips: ips,
             headers,
             body: body.map(Into::into),
-            certificate_check: CertificateCheck::Required,
+            certificate_check: CertificateCheck::of_process(),
             tls_options: request.tls,
         };
         let answer = tokio::time::timeout(request.timeout, pinned.send(&self.policy, &retry))

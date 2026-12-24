@@ -24,7 +24,7 @@ impl From<StepCertificateCheck<'_>> for CertificateCheck {
         match check {
             StepCertificateCheck::Skipped => Self::Skipped,
             StepCertificateCheck::AsEveryRequest | StepCertificateCheck::ByItsCa(_) => {
-                Self::Required
+                Self::of_process()
             }
         }
     }

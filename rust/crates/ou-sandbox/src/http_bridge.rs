@@ -146,8 +146,9 @@ pub struct HttpBridgeRequest {
     pub timeout_ms: u64,
     /// Maximum remaining response bytes allowed for this call.
     pub max_response_bytes: usize,
-    /// Optional TLS verification flag from `httpsAgent` (`true` by default).
-    pub reject_unauthorized: bool,
+    /// Whether the server's certificate is checked (`rejectUnauthorized`), if the `httpsAgent`
+    /// says so.
+    pub reject_unauthorized: Option<bool>,
     /// Optional TLS configuration extracted from `httpsAgent` (`ca`, `cert`,
     /// `key`, `pfx`, `passphrase`, `ciphers`, `minVersion`, `maxVersion`,
     /// `secureProtocol`, `honorCipherOrder`, `ALPNProtocols`, `servername`).
@@ -447,10 +448,11 @@ impl HttpBridge for PinnedHttpBridge {
             max_response_bytes: request.max_response_bytes,
         };
         // `rejectUnauthorized: false` turns the certificate check off for this
-        // request only.
+        // request only. An agent that says nothing leaves it to the installation.
         let certificate_check = match request.reject_unauthorized {
-            true => CertificateCheck::Required,
-            false => CertificateCheck::Skipped,
+            None => CertificateCheck::of_process(),
+            Some(true) => CertificateCheck::Required,
+            Some(false) => CertificateCheck::Skipped,
         };
         let pinned = PinnedRequest {
             method,
@@ -722,7 +724,7 @@ pub fn validate_and_strip_config(
         headers: BTreeMap::new(),
         timeout_ms: None,
         timeout_text: String::new(),
-        reject_unauthorized: true,
+        reject_unauthorized: None,
         tls_options: AgentTlsOptions::default(),
         accepts_every_status: false,
         max_content_length: MAX_HTTP_RESPONSE_BYTES,
@@ -842,8 +844,10 @@ pub fn validate_and_strip_config(
         .get("httpsAgent")
         .filter(|agent| agent.get("__agentType") == Some(&json!("__https_agent__")))
         .and_then(|agent| agent.get("options"));
-    sanitized.reject_unauthorized =
-        agent_options.and_then(|options| options.get("rejectUnauthorized")) != Some(&json!(false));
+    // Any value but `false` asks for the check, as in Node's `tls.connect`.
+    sanitized.reject_unauthorized = agent_options
+        .and_then(|options| options.get("rejectUnauthorized"))
+        .map(|asked| asked != &json!(false));
     if let Some(opts) = agent_options.and_then(Value::as_object) {
         sanitized.tls_options = extract_agent_tls_options(opts);
     }
@@ -1085,8 +1089,8 @@ pub struct SanitizedAxiosConfig {
     pub timeout_ms: Option<u64>,
     /// The timeout as the script gave it, as axios names it in its error.
     pub timeout_text: String,
-    /// Whether TLS certificate verification is enforced.
-    pub reject_unauthorized: bool,
+    /// Whether the server's certificate is checked, if the script's agent says so.
+    pub reject_unauthorized: Option<bool>,
     /// Per-request TLS options extracted from `httpsAgent.options`.
     pub tls_options: AgentTlsOptions,
     /// Whether every status resolves: `validateStatus` given as a falsy value
