@@ -40,6 +40,8 @@ mod phone_number_providers;
 pub mod playbook_approval;
 mod policy_phone_numbers;
 pub mod project_messaging;
+#[cfg(any(test, feature = "testkit"))]
+pub mod provider_webhooks;
 pub mod public_note_approval;
 pub mod push_support;
 pub(crate) mod record_channels;

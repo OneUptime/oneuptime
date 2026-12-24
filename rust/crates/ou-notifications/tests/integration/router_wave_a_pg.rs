@@ -44,7 +44,9 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::{PgEmailStore, GLOBAL_CONFIG_ID};
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::messaging_push::{ExpoPushClient, TelegramClient};
-use ou_notifications::on_call_answers::{OnCallKeypadAnswers, OnCallKeypadAnswersRelay};
+use ou_notifications::on_call_answers::{
+    AfterKey, KeyPress, OnCallKeypadAnswers, OnCallKeypadAnswersRelay,
+};
 use ou_notifications::project_messaging::ProjectSendChecks;
 use ou_notifications::router::stores::{
     CallLogCallbackRecord, NewCallLog, NewSmsLog, NewWorkspaceLog, NotificationDataStore,
@@ -1141,6 +1143,9 @@ impl OnCallKeypadAnswers for RecordingKeypadAnswers {
     async fn pass_on(&self, id: Uuid) -> Result<bool, DbError> {
         self.passes.lock().push(id);
         Ok(true)
+    }
+    async fn press(&self, _: KeyPress<'_>) -> Result<Option<AfterKey>, DbError> {
+        Ok(None)
     }
 }
 

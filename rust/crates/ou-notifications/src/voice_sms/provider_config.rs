@@ -10,7 +10,7 @@ use super::{
     TWILIO_CALLBACK_RETRY_FRAGMENT,
 };
 use crate::delivery_reports::with_provider_config;
-use crate::router::alt_callbacks::alt_provider_status_callback_url;
+use crate::router::alt_callbacks::{alt_provider_status_callback_url, pressed_key_url};
 use crate::smpp_snpp::{SmppSettings, SnppSettings, DEFAULT_SMPP_PORT, DEFAULT_SNPP_PORT};
 
 /// Structured DTMF keypad prompt configuration carried on an outbound call
@@ -370,7 +370,8 @@ impl AlternativeProviderConfig {
         let (log_id, token) = message
             .log
             .unwrap_or_else(|| (Uuid::new_v4().to_string(), ""));
-        if !token.is_empty() && !base.is_empty() {
+        let hears_back = !token.is_empty() && !base.is_empty();
+        if hears_back {
             self.status_callback_url =
                 alt_provider_status_callback_url(base, self.kind, &log_id, token, is_call)
                     .map(marked);
@@ -384,7 +385,6 @@ impl AlternativeProviderConfig {
                 ))
             });
         }
-        self.call_id = Some(log_id);
         self.about = message.about;
         // The providers speak English when they are told no language.
         let language = message.language.trim();
@@ -393,6 +393,21 @@ impl AlternativeProviderConfig {
             .is_some_and(|start| start.eq_ignore_ascii_case("en"));
         self.locale = (!language.is_empty() && !is_english).then(|| language.to_owned());
         self.dtmf_gather = AlternativeCallGather::of(message.steps).filter(|_| is_call);
+        if let Some(question) = self.dtmf_gather.as_mut().filter(|_| hears_back) {
+            let own = question.action_url.as_deref().and_then(|given| {
+                pressed_key_url(
+                    self.kind,
+                    given,
+                    &format!("{base}/notification/call/pressed-key/{log_id}/{token}"),
+                    self.locale.as_deref(),
+                    self.saved.setting("callVoice").as_deref(),
+                )
+            });
+            if own.is_some() {
+                question.action_url = own;
+            }
+        }
+        self.call_id = Some(log_id);
         self
     }
 

@@ -40,6 +40,20 @@ fn log_words(said: Option<&str>) -> Option<String> {
     said.map(|said| clip_text(said, 500))
 }
 
+fn call_log_of(row: &sqlx::postgres::PgRow) -> CallLogCallbackRecord {
+    let id = |column: &str| row.get::<Option<Uuid>, _>(column).map(|id| id.to_string());
+    let created_at: Option<DateTime<Utc>> = row.try_get("createdAt").ok().flatten();
+    CallLogCallbackRecord {
+        id: row.get::<Uuid, _>("_id").to_string(),
+        project_id: id("projectId"),
+        provider_type: row.get("providerType"),
+        status: row.get("status"),
+        status_callback_token: row.get("statusCallbackToken"),
+        user_on_call_log_timeline_id: id("userOnCallLogTimelineId"),
+        created_at,
+    }
+}
+
 #[async_trait]
 impl NotificationDataStore for PgNotificationDataStore {
     fn pg_pool(&self) -> Option<&PgPool> {
@@ -496,7 +510,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         let row = sqlx::query(
             r#"
             SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId",
-                   "createdAt"
+                   "providerType", "createdAt"
             FROM "CallLog"
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,
@@ -506,19 +520,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
 
-        Ok(row.map(|r| CallLogCallbackRecord {
-            id: r.get::<Uuid, _>("_id").to_string(),
-            project_id: r.get::<Option<Uuid>, _>("projectId").map(|u| u.to_string()),
-            status: r.get::<Option<String>, _>("status"),
-            status_callback_token: r.get::<Option<String>, _>("statusCallbackToken"),
-            user_on_call_log_timeline_id: r
-                .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
-                .map(|u| u.to_string()),
-            created_at: r
-                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("createdAt")
-                .ok()
-                .flatten(),
-        }))
+        Ok(row.as_ref().map(call_log_of))
     }
 
     async fn update_call_log_status(
@@ -941,7 +943,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         let row = sqlx::query(
             r#"
             SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId",
-                   "createdAt"
+                   "providerType", "createdAt"
             FROM "CallLog"
             WHERE "providerCallId" = $1 AND "deletedAt" IS NULL
             ORDER BY "createdAt" DESC
@@ -952,19 +954,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(row.map(|r| CallLogCallbackRecord {
-            id: r.get::<Uuid, _>("_id").to_string(),
-            project_id: r.get::<Option<Uuid>, _>("projectId").map(|u| u.to_string()),
-            status: r.get::<Option<String>, _>("status"),
-            status_callback_token: r.get::<Option<String>, _>("statusCallbackToken"),
-            user_on_call_log_timeline_id: r
-                .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
-                .map(|u| u.to_string()),
-            created_at: r
-                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("createdAt")
-                .ok()
-                .flatten(),
-        }))
+        Ok(row.as_ref().map(call_log_of))
     }
 
     async fn find_call_log_call_data(&self, call_log_id: &str) -> Result<Option<Value>, DbError> {

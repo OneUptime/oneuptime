@@ -17,7 +17,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::provider_webhooks::{
-    posts_forms, telnyx_public_key, vonage_authorization, Webhook, PUBLIC_BASE,
+    posts_forms, telnyx_public_key, vonage_authorization, PostTo, Webhook, PUBLIC_BASE,
 };
 use crate::router_support::{router, BoxError, Reply};
 
@@ -29,7 +29,7 @@ const SERVER_SECRET: &str = "the-server-s-own-secret";
 const NUMBER: &str = "+14155550100";
 
 /// The webhook `provider` posts about somebody calling `number`, signed with `secret`.
-fn new_call(provider: &str, secret: &str, number: &str) -> Result<Webhook, BoxError> {
+fn new_call(provider: &str, secret: &str, number: &str) -> Result<Webhook, String> {
     let (to, from) = if posts_forms(provider) {
         ("To", "From")
     } else {

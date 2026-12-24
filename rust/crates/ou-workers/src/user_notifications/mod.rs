@@ -1031,6 +1031,17 @@ impl ChannelDispatcher {
         self
     }
 
+    /// Sends through the providers besides Twilio with `dispatcher` (one that asks a stand-in for
+    /// them, in tests).
+    #[must_use]
+    pub fn with_alternative_dispatcher(
+        mut self,
+        dispatcher: AlternativeTelephonyDispatcher,
+    ) -> Self {
+        self.alternative_dispatcher = dispatcher;
+        self
+    }
+
     /// Looks the host names of the servers a message goes to up with `resolver` (a test's own,
     /// where the system's resolver knows nothing of its names).
     #[must_use]

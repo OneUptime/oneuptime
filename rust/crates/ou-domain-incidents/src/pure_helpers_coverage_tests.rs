@@ -871,8 +871,9 @@ fn call_keypad_paging_run_text_and_subscriber_audience_parser_cover_all_branches
         let voice = spoken_call_voice(v);
         assert!(!say_twiml("Hello <world> & friends", voice).is_empty());
         assert!(!ask_again_twiml(&prompt, voice, "https://oneuptime.test/cb?x=1&y=2").is_empty());
-        assert!(!call_answer_wrong_key_sentence(voice).is_empty());
-        assert!(!call_answer_not_acknowledged(voice).is_empty());
+        let translator = ServerTranslator::plain(voice.map(|voice| voice.reader_language));
+        assert!(!call_answer_wrong_key_sentence(&translator).is_empty());
+        assert!(!call_answer_not_acknowledged(&translator).is_empty());
     }
     assert!(read_call_keypad_prompt(None).is_none());
     assert!(
@@ -973,7 +974,7 @@ fn call_keypad_paging_run_text_and_subscriber_audience_parser_cover_all_branches
         },
     ] {
         assert!(!pass_on_result_sentence(&result, &tr).is_empty());
-        assert!(!call_answer_escalated(None, "incident", &result).is_empty());
+        assert!(!call_answer_escalated(&tr, "incident", &result).is_empty());
     }
     for r in [
         PassOnRefusal::RecordAcknowledged,
@@ -982,7 +983,7 @@ fn call_keypad_paging_run_text_and_subscriber_audience_parser_cover_all_branches
         PassOnRefusal::NotPaged,
         PassOnRefusal::LevelNotAvailable,
     ] {
-        assert!(!call_answer_not_escalated(None, r, "incident").is_empty());
+        assert!(!call_answer_not_escalated(&tr, r, "incident").is_empty());
     }
 
     // 2. paging_feed/run_text.rs across every status, timeout, early reason & markdown builder!
