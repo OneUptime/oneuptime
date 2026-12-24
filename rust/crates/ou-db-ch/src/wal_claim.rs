@@ -13,7 +13,7 @@
 //! the rest. Node kept these rows in Valkey, where any replica finished the work; this is that,
 //! for a log on disk.
 
-use crate::wal::{list_segment_files, segment_path};
+use crate::wal_segment::{list_segment_files, rename_earlier_segments, segment_path};
 use crate::ClickHouseError;
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -133,6 +133,7 @@ pub fn claim_wal_dir(root: &Path) -> Result<WalDirClaim, ClickHouseError> {
         }
     };
 
+    rename_earlier_segments(&dir)?;
     let first_free = list_segment_files(&dir)?
         .last()
         .map_or(1, |(id, _)| id.saturating_add(1));
@@ -143,6 +144,7 @@ pub fn claim_wal_dir(root: &Path) -> Result<WalDirClaim, ClickHouseError> {
     // A log an earlier release kept in the root itself.
     sources.push((root.to_path_buf(), None));
     for (source, _) in &sources {
+        rename_earlier_segments(source)?;
         let before = next;
         next = take_over_segments(source, &dir, next)?;
         if next > before {
@@ -261,12 +263,39 @@ mod tests {
         Ok(())
     }
 
+    /// Rows as few as these stand in a segment as an earlier release wrote them.
+    fn named_as_an_earlier_release_did(dir: &Path) -> std::io::Result<()> {
+        fs::rename(segment_path(dir, 1), dir.join("wal-00000001.seg"))
+    }
+
+    /// As an update replaces one container after the other.
+    #[test]
+    fn what_the_stopped_processes_of_an_earlier_release_left_is_taken_over() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let first = LocalDiskWal::open(shared(root.path()))?;
+        let second = LocalDiskWal::open(shared(root.path()))?;
+        first.append_sync(&record("first's"))?;
+        second.append_sync(&record("second's"))?;
+        drop((first, second));
+        for replica in ["replica-1", "replica-2"] {
+            named_as_an_earlier_release_did(&root.path().join(replica))?;
+        }
+
+        let started = LocalDiskWal::open(shared(root.path()))?;
+        assert_eq!(
+            bodies(&started)?,
+            vec![r#"{"body":"first's"}"#, r#"{"body":"second's"}"#]
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_log_an_earlier_release_kept_in_the_root_is_taken_over() -> TestResult {
         let root = tempfile::tempdir()?;
         let earlier = LocalDiskWal::open(WalConfig::new(root.path()))?;
         earlier.append_sync(&record("an earlier release's"))?;
         drop(earlier);
+        named_as_an_earlier_release_did(root.path())?;
 
         let started = LocalDiskWal::open(shared(root.path()))?;
         assert_eq!(

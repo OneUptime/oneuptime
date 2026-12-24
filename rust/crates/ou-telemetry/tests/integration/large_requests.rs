@@ -118,13 +118,19 @@ async fn a_large_request_waits_until_the_log_has_room_for_all_of_it() -> TestRes
     let [logs, ..] = requests(&"x".repeat(1024), 300);
     let (signal, _, body) = logs;
     let harness = harness(2 * 1024 * 1024)?;
-    let line = format!("{{\"body\":\"{}\"}}\n", "a".repeat(1_500_000));
+    // Bytes the log cannot compress: they take as many on the disk.
+    let bytes = std::iter::repeat_with(Uuid::new_v4).flat_map(Uuid::into_bytes);
+    let mut line: Vec<u8> = bytes
+        .filter(|byte| *byte != b'\n')
+        .take(1_600_000)
+        .collect();
+    line.push(b'\n');
     harness
         .wal
         .wal()
         .append_batch(&[WalRecord {
             table: TABLE_LOG_V3.to_string(),
-            payload: line.into_bytes(),
+            payload: line,
         }])
         .await?;
 
