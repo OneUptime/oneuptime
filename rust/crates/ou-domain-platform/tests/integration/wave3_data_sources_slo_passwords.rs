@@ -2,9 +2,9 @@
 //! 1. Master-password hash verification + automatic rehash/upgrade on use for BOTH
 //!    Status Pages and Dashboards (under rotated `ENCRYPTION_SECRET_PREVIOUS` and
 //!    legacy SHA-256 v2 hashes) on live PostgreSQL;
-//! 2. ClickHouse `SloHistory` event buckets (`good.count` / `total.count` with
-//!    `ReplacingMergeTree` version deduplication) hydrated by `PgPlatformStore`
-//!    and evaluated by SLO `release-check` and `monthly-report`;
+//! 2. What an SLO reads from ClickHouse: its `release-check` the requests themselves, its
+//!    `monthly-report` the steps kept in `SloHistory` (`good.count` / `total.count` with
+//!    `ReplacingMergeTree` version deduplication);
 //! 3. Production `LiveDataSourceExecutor` wired into `PlatformDomainState::for_server`:
 //!    - Built-in project metrics PromQL (`"oneuptime-metrics"` and dashboard stored
 //!      PromQL widgets) executing against live ClickHouse `MetricItemV3` with
@@ -23,6 +23,7 @@ use ou_db_ch::testing::{client_for, TEST_CLUSTER};
 use ou_db_ch::{apply_clickhouse_baseline, ClickHouseBaseline, ClickHouseClient, ClusterTarget};
 use ou_domain_platform::live_data_source::{validate_read_only_sql, LiveDataSourceExecutor};
 use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::slo_evaluator::event_accumulation_fingerprint;
 use ou_domain_platform::state::*;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_security::InMemoryRateLimitStore;
@@ -369,7 +370,7 @@ async fn master_password_verifies_and_upgrades_hashes_for_status_pages_and_dashb
 }
 
 #[tokio::test]
-async fn slo_event_buckets_hydrated_from_live_clickhouse_with_version_deduplication() -> TestResult
+async fn a_release_check_and_a_monthly_report_read_an_slos_requests_from_clickhouse() -> TestResult
 {
     let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch_client) = ou_testkit::or_skip!(fresh_test_clickhouse().await?);
@@ -394,15 +395,25 @@ async fn slo_event_buckets_hydrated_from_live_clickhouse_with_version_deduplicat
                "_id", "projectId", "name", "slug", "sliType", "targetPercentage",
                "windowType", "windowDays", "multiMonitorMode", "sloStatus",
                "atRiskThresholdPercentage", "deploymentsAllowed",
+               "firstAccumulatedBucketStartAt", "lastAccumulatedBucketEndAt",
+               "eventAccumulationFingerprint",
                "version", "createdByActorType", "createdAt", "updatedAt"
            ) VALUES (
                $1, $2, 'Checkout Success SLO', $3, 'Request Success', 99.0,
-               'Rolling', 7, 'Any Down', 'Healthy', 25, true, 1, 'System', NOW(), NOW()
+               'Rolling', 7, 'Any Down', 'Healthy', 25, true,
+               NOW() - INTERVAL '1 hour', NOW(), $4, 1, 'System', NOW(), NOW()
            )"#,
     )
     .bind(slo_id)
     .bind(project_id)
     .bind(format!("slo-{}", slo_id.simple()))
+    .bind(event_accumulation_fingerprint(
+        "Request Success",
+        &[service_id.to_string()],
+        None,
+        None,
+        None,
+    ))
     .execute(&pool)
     .await?;
 
@@ -482,17 +493,6 @@ async fn slo_event_buckets_hydrated_from_live_clickhouse_with_version_deduplicat
 
     let config = PlatformConfig::default();
     let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &config).with_clickhouse(ch_client));
-    let slo = pg_store
-        .get_slo(&project_id.to_string(), &slo_id.to_string())
-        .await?
-        .ok_or("slo not found")?;
-
-    assert_eq!(slo.event_buckets.len(), 2);
-    assert_eq!(slo.event_buckets[0].good_count, 98);
-    assert_eq!(slo.event_buckets[0].total_count, 100);
-    assert_eq!(slo.event_buckets[1].good_count, 99);
-    assert_eq!(slo.event_buckets[1].total_count, 100);
-
     // Mount HTTP router and verify release-check evaluates live SpanItemV3 counts (overall + canary).
     let state = Arc::new(PlatformDomainState::with_components(
         config,
@@ -570,10 +570,11 @@ async fn slo_event_buckets_hydrated_from_live_clickhouse_with_version_deduplicat
     assert_eq!(rc_v2_json["totalRequestCount"], 10);
 
     // Monthly report sums SloHistory (197/200 = 98.5%) and matches Node sloMonthlyReportToJSON.
+    // The two steps are minutes old: at the start of a month they are in the one before.
     let monthly = send(
         &router,
         Method::GET,
-        &format!("/api/service-level-objective/{slo_id}/monthly-report?months=1"),
+        &format!("/api/service-level-objective/{slo_id}/monthly-report?months=2"),
         &auth,
         None,
     )
@@ -586,9 +587,9 @@ async fn slo_event_buckets_hydrated_from_live_clickhouse_with_version_deduplicat
     assert_eq!(mr_json["total"]["bad"], 3.0);
     assert_eq!(mr_json["total"]["verdict"], "BelowTarget");
     assert_eq!(mr_json["total"]["includesMonthToDate"], true);
-    assert!(mr_json["months"][0]["monthStart"].as_str().is_some());
-    assert!(mr_json["months"][0]["monthEnd"].as_str().is_some());
-    assert_eq!(mr_json["months"][0]["isMonthToDate"], true);
+    assert!(mr_json["months"][1]["monthStart"].as_str().is_some());
+    assert!(mr_json["months"][1]["monthEnd"].as_str().is_some());
+    assert_eq!(mr_json["months"][1]["isMonthToDate"], true);
 
     Ok(())
 }
