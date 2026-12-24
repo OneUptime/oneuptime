@@ -1811,6 +1811,61 @@ mod tests {
     }
 
     #[test]
+    fn a_value_with_its_type_is_written_as_what_it_holds() {
+        let data = json!({
+            "at": { "_type": "DateTime", "value": "2026-12-23T13:52:44.018Z" },
+            "port": { "_type": "Port", "value": 587 },
+            "list": [{ "at": { "_type": "DateTime", "value": "2026-12-23T13:52:44.018Z" } }],
+            // Not what a record holds: a tool's own object, and one of more than a value.
+            "document": { "_type": "_doc", "value": "7" },
+            "steps": { "_type": "MonitorSteps", "value": { "defaultMonitorStatusId": "s" } },
+        });
+        let data = data.as_object().cloned().unwrap_or_default();
+        let as_written =
+            "{\n  \"_type\": \"DateTime\",\n  \"value\": \"2026-12-23T13:52:44.018Z\"\n}";
+        for (template, is_json, rendered) in [
+            // A setting that is text: with .value and without.
+            ("{{at.value}}", false, json!("2026-12-23T13:52:44.018Z")),
+            ("{{at}}", false, json!("2026-12-23T13:52:44.018Z")),
+            (" {{port}} ", false, json!(587)),
+            ("At {{at}}.", false, json!("At 2026-12-23T13:52:44.018Z.")),
+            (
+                "{{#each list}}{{at}} {{at.value}}{{/each}}",
+                false,
+                json!("2026-12-23T13:52:44.018Z 2026-12-23T13:52:44.018Z"),
+            ),
+            // A JSON document: its value inside a string, the object where a value is expected.
+            (
+                r#"{"at": "{{at}}", "v": "{{at.value}}"}"#,
+                true,
+                json!(r#"{"at": "2026-12-23T13:52:44.018Z", "v": "2026-12-23T13:52:44.018Z"}"#),
+            ),
+            (
+                r#"{"at": {{at}}}"#,
+                true,
+                json!(format!(r#"{{"at": {as_written}}}"#)),
+            ),
+            ("{{at}}", true, json!(as_written)),
+            (
+                "{{document}}",
+                false,
+                json!("{\n  \"_type\": \"_doc\",\n  \"value\": \"7\"\n}"),
+            ),
+            (
+                "{{steps}}",
+                false,
+                json!("{\n  \"_type\": \"MonitorSteps\",\n  \"value\": {\n    \"defaultMonitorStatusId\": \"s\"\n  }\n}"),
+            ),
+        ] {
+            assert_eq!(
+                TemplateEngine::render_value(&data, &json!(template), is_json, None).ok(),
+                Some(rendered),
+                "{template} (JSON: {is_json})"
+            );
+        }
+    }
+
+    #[test]
     fn arguments_resolve_as_nodes_replace_value_in_place_does() {
         let data = data();
         let mut empty = EmptyValueOptions::default();

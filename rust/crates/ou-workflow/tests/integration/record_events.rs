@@ -468,7 +468,9 @@ async fn an_update_starts_the_workflows_watching_what_it_wrote() -> TestResult {
     let recolored = &logs[1..];
     assert_eq!(recolored.len(), 2, "{logs:?}");
     let wrote_color = json!({
-        "data": { "_id": label, "miscData": { "updatedFields": { "color": "#000000" } } }
+        "data": { "_id": label, "miscData": { "updatedFields": {
+            "color": { "_type": "Color", "value": "#000000" }
+        } } }
     });
     assert_scheduled(run_of(recolored, &watches_nothing)?, &wrote_color)?;
     let mut either = wrote_color.clone();
@@ -588,13 +590,19 @@ async fn an_updates_secret_columns_reach_the_run_as_the_row_stores_them() -> Tes
     assert_scheduled(
         run_of(&logs, &on_user)?,
         &json!({ "data": { "_id": private_user.to_string(), "miscData": {
-            "updatedFields": { "password": hash, "passwordSalt": salt }
+            "updatedFields": {
+                "password": { "_type": "HashedString", "value": hash },
+                "passwordSalt": salt
+            }
         } } }),
     )?;
     assert_scheduled(
         run_of(&logs, &on_page)?,
         &json!({ "data": { "_id": status_page.to_string(), "miscData": {
-            "updatedFields": { "embeddedOverallStatusToken": cipher, "masterPassword": master_hash }
+            "updatedFields": {
+                "embeddedOverallStatusToken": cipher,
+                "masterPassword": { "_type": "HashedString", "value": master_hash }
+            }
         } } }),
     )?;
     let queued = serde_json::to_string(

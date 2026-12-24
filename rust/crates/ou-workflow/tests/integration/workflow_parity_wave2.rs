@@ -908,7 +908,7 @@ async fn update_merges_custom_fields_4469_and_create_one_supports_template_owner
     );
     assert_eq!(
         created_step.return_values["model"]["createdIncidentTemplateId"],
-        json!(tpl_id)
+        json!({ "_type": "ObjectID", "value": tpl_id })
     );
 
     // Check Update One merged customFields (#4469): `ownerNote` preserved, `jiraKey` updated, `clearMe` set to null!
