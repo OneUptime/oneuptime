@@ -2184,6 +2184,7 @@ async fn audit5_live_clickhouse_dns_previous_check_snmp_anomaly_and_probe_scoped
         &prev_dns_resp,
         now - ChronoDuration::minutes(2),
         7,
+        &[],
     );
     // Probe B saw a different previous answer — must NOT leak into Probe A's check.
     let prev_dns_resp_b = json!({
@@ -2204,6 +2205,7 @@ async fn audit5_live_clickhouse_dns_previous_check_snmp_anomaly_and_probe_scoped
         &prev_dns_resp_b,
         now - ChronoDuration::minutes(1),
         7,
+        &[],
     );
     ch_reader.write_monitor_metrics(&prev_pts_a).await?;
     ch_reader.write_monitor_metrics(&prev_pts_b).await?;

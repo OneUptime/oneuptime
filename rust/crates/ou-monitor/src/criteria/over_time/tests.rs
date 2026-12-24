@@ -263,6 +263,7 @@ async fn keep_checks(
                     &response_of(row, &[&check]),
                     at,
                     30,
+                    &[],
                 ));
             } else if check.minutes_ago > 0 || row.minutes_ago > 0 {
                 let of_probe = matches.entry(probe_id).or_default();
