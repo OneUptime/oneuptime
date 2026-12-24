@@ -127,7 +127,7 @@ async fn a_runner_that_does_not_say_whether_it_takes_code_fixes_is_handed_them()
     assert_eq!(told.1["capabilities"]["canRunCodeFixTasks"], json!(false));
     let path = "/api/ai-agent-task/get-pending-task";
     let (status, answer) = post_json(&code_fixes, path, ask.clone()).await?;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
 
     let picks_it = json!({
         "projectId": project, "name": "web", "slug": "web", "repositoryHostedAt": "GitHub",
