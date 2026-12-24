@@ -26,6 +26,77 @@ pub struct ScalarEntityKeys {
     pub container_entity_key: String,
 }
 
+/// What an attribute was sent as when it was no text: a row keeps the text of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentAs {
+    /// A number, whole or not.
+    Number,
+    /// True or false.
+    Flag,
+    /// A list or a map, kept as its JSON text.
+    Nested {
+        /// Whether each text of digits in that JSON is a whole number: it is kept as a text there.
+        digits_are_numbers: bool,
+    },
+}
+
+impl SentAs {
+    /// None of a text.
+    fn of(value: &AnyValue) -> Option<Self> {
+        match value {
+            AnyValue::Int(_) | AnyValue::Double(_) => Some(Self::Number),
+            AnyValue::Bool(_) => Some(Self::Flag),
+            AnyValue::Array(_) | AnyValue::KvList(_) => Some(Self::Nested {
+                digits_are_numbers: digits_are_numbers(value),
+            }),
+            AnyValue::Empty | AnyValue::String(_) | AnyValue::Bytes(_) => None,
+        }
+    }
+}
+
+/// What the attributes of a row were sent as. A scrub rule that reads keys hides the texts under
+/// them, and keeps numbers, true and false, and the shape of a list or a map. No column.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SentAttributes {
+    /// The row's own attributes that were sent as something else than a text.
+    pub own: BTreeMap<String, SentAs>,
+    /// For each of a span's events, the attributes in which digits are whole numbers. Its JSON
+    /// keeps those as texts, and tells all else by itself.
+    pub numbers_of_events: Vec<BTreeSet<String>>,
+    /// The same for each of a span's links.
+    pub numbers_of_links: Vec<BTreeSet<String>>,
+}
+
+impl SentAttributes {
+    /// Whether one of the row's own attributes was sent as a list or a map.
+    pub fn is_nested(&self, key: &str) -> bool {
+        matches!(self.own.get(key), Some(SentAs::Nested { .. }))
+    }
+}
+
+/// Whether a text is the digits of a whole number.
+pub(crate) fn is_whole_number(text: &str) -> bool {
+    text.parse::<i64>().is_ok()
+}
+
+/// Whether `value` holds a whole number, and no text that reads as one: each text of digits in
+/// what a row keeps of it is a number then. A mixed value answers no, and its digits are texts.
+fn digits_are_numbers(value: &AnyValue) -> bool {
+    let mut holds_a_number = false;
+    let mut to_read = vec![value];
+    while let Some(value) = to_read.pop() {
+        match value {
+            AnyValue::Int(_) => holds_a_number = true,
+            AnyValue::String(text) if is_whole_number(text) => return false,
+            AnyValue::Bytes(_) => return false,
+            AnyValue::Array(items) => to_read.extend(items),
+            AnyValue::KvList(entries) => to_read.extend(entries.iter().map(|entry| &entry.value)),
+            AnyValue::Empty | AnyValue::String(_) | AnyValue::Bool(_) | AnyValue::Double(_) => {}
+        }
+    }
+    holds_a_number
+}
+
 /// Exact ClickHouse `LogItemV3` row (26 columns).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,10 +122,9 @@ pub struct LogItemV3 {
     pub severity_number: i32,
     /// Flattened string-string attribute map.
     pub attributes: BTreeMap<String, String>,
-    /// The attributes sent as a list or a map, of which `attributes` holds the JSON text: a scrub
-    /// rule keeps their shape. No column.
+    /// What the attributes were sent as, of which `attributes` holds the texts. No column.
     #[serde(skip)]
-    pub nested_attributes: BTreeSet<String>,
+    pub sent: SentAttributes,
     /// Sorted list of attribute keys.
     pub attribute_keys: Vec<String>,
     /// Membership entity keys.
@@ -197,10 +267,9 @@ pub struct SpanItemV3 {
     pub trace_state: Option<String>,
     /// Flattened string-string attribute map.
     pub attributes: BTreeMap<String, String>,
-    /// The attributes sent as a list or a map, of which `attributes` holds the JSON text: a scrub
-    /// rule keeps their shape. No column.
+    /// What the attributes were sent as, of which `attributes` holds the texts. No column.
     #[serde(skip)]
-    pub nested_attributes: BTreeSet<String>,
+    pub sent: SentAttributes,
     /// Sorted list of attribute keys.
     pub attribute_keys: Vec<String>,
     /// Membership entity keys.
@@ -608,7 +677,7 @@ const MAX_FLATTEN_DEPTH: usize = 8;
 
 fn insert_flattened_any_value(
     map: &mut BTreeMap<String, String>,
-    nested: &mut BTreeSet<String>,
+    sent: &mut BTreeMap<String, SentAs>,
     key: String,
     value: &AnyValue,
     depth: usize,
@@ -632,16 +701,15 @@ fn insert_flattened_any_value(
                     continue;
                 }
                 let child_key = format!("{key}.{}", child.key);
-                insert_flattened_any_value(map, nested, child_key, &child.value, depth + 1);
+                insert_flattened_any_value(map, sent, child_key, &child.value, depth + 1);
             }
             return;
         }
     }
-    if matches!(value, AnyValue::Array(_) | AnyValue::KvList(_)) {
-        nested.insert(key.clone());
-    } else {
-        nested.remove(&key);
-    }
+    match SentAs::of(value) {
+        Some(sent_as) => sent.insert(key.clone(), sent_as),
+        None => sent.remove(&key),
+    };
     map.insert(key, value.to_attr_string());
 }
 
@@ -653,25 +721,25 @@ pub fn flatten_attributes(
     scope: Option<&InstrumentationScope>,
     record_attrs: &[KeyValue],
 ) -> BTreeMap<String, String> {
-    flatten_attributes_and_nested(resource, scope, record_attrs).0
+    flatten_attributes_as_sent(resource, scope, record_attrs).0
 }
 
-/// [`flatten_attributes`], and the keys of the attributes sent as a list or a map.
-fn flatten_attributes_and_nested(
+/// [`flatten_attributes`], and what they were sent as.
+fn flatten_attributes_as_sent(
     resource: Option<&OtlpResource>,
     scope: Option<&InstrumentationScope>,
     record_attrs: &[KeyValue],
-) -> (BTreeMap<String, String>, BTreeSet<String>) {
+) -> (BTreeMap<String, String>, SentAttributes) {
     let mut map = BTreeMap::new();
-    let mut nested = BTreeSet::new();
+    let mut sent = BTreeMap::new();
     if let Some(res) = resource {
         for kv in &res.attributes {
             let key = format!("resource.{}", kv.key);
-            insert_flattened_any_value(&mut map, &mut nested, key, &kv.value, 0);
+            insert_flattened_any_value(&mut map, &mut sent, key, &kv.value, 0);
         }
     }
     for kv in record_attrs {
-        insert_flattened_any_value(&mut map, &mut nested, kv.key.clone(), &kv.value, 0);
+        insert_flattened_any_value(&mut map, &mut sent, kv.key.clone(), &kv.value, 0);
     }
     // Last, so that no attribute of a record stands for its scope.
     if let Some(sc) = scope {
@@ -683,15 +751,20 @@ fn flatten_attributes_and_nested(
         }
         for kv in &sc.attributes {
             let key = format!("scope.{}", kv.key);
-            insert_flattened_any_value(&mut map, &mut nested, key, &kv.value, 0);
+            insert_flattened_any_value(&mut map, &mut sent, key, &kv.value, 0);
         }
     }
-    (map, nested)
+    let sent = SentAttributes {
+        own: sent,
+        ..SentAttributes::default()
+    };
+    (map, sent)
 }
 
 /// The attributes of a span's event or link as Node wrote them (`TelemetryUtil.getAttributes`):
 /// flat as the span's own, each map in them under dotted keys, and a whole number as its digits.
-fn flat_json_attributes(attributes: &[KeyValue]) -> JsonMap<String, JsonValue> {
+/// With them the keys under which digits are whole numbers ([`digits_are_numbers`]).
+fn flat_json_attributes(attributes: &[KeyValue]) -> (JsonMap<String, JsonValue>, BTreeSet<String>) {
     fn json_of(value: &AnyValue) -> JsonValue {
         match value {
             AnyValue::Int(whole) => JsonValue::String(whole.to_string()),
@@ -704,28 +777,37 @@ fn flat_json_attributes(attributes: &[KeyValue]) -> JsonMap<String, JsonValue> {
             other => other.to_json_value(),
         }
     }
-    fn insert(flat: &mut JsonMap<String, JsonValue>, key: String, value: &AnyValue, depth: usize) {
+    fn insert(
+        flat: &mut JsonMap<String, JsonValue>,
+        numbers: &mut BTreeSet<String>,
+        key: String,
+        value: &AnyValue,
+        depth: usize,
+    ) {
         match value {
             AnyValue::KvList(entries) if depth < MAX_FLATTEN_DEPTH => {
                 for entry in entries.iter().filter(|entry| !entry.key.is_empty()) {
-                    insert(
-                        flat,
-                        format!("{key}.{}", entry.key),
-                        &entry.value,
-                        depth + 1,
-                    );
+                    let entry_key = format!("{key}.{}", entry.key);
+                    insert(flat, numbers, entry_key, &entry.value, depth + 1);
                 }
             }
             _ => {
+                if digits_are_numbers(value) {
+                    numbers.insert(key.clone());
+                } else {
+                    numbers.remove(&key);
+                }
                 flat.insert(key, json_of(value));
             }
         }
     }
     let mut flat = JsonMap::new();
+    let mut numbers = BTreeSet::new();
     for attribute in attributes.iter().filter(|kv| !kv.key.is_empty()) {
-        insert(&mut flat, attribute.key.clone(), &attribute.value, 0);
+        let key = attribute.key.clone();
+        insert(&mut flat, &mut numbers, key, &attribute.value, 0);
     }
-    flat
+    (flat, numbers)
 }
 
 pub(super) fn merge_resource_stamps(
@@ -804,8 +886,7 @@ pub fn log_record_to_row(
     scope: Option<&InstrumentationScope>,
     ctx: &RowMaterializeContext,
 ) -> LogItemV3 {
-    let (mut attributes, nested_attributes) =
-        flatten_attributes_and_nested(resource, scope, &rec.attributes);
+    let (mut attributes, sent) = flatten_attributes_as_sent(resource, scope, &rec.attributes);
     merge_resource_stamps(&mut attributes, &ctx.resource_stamps);
     if !rec.event_name.is_empty() {
         attributes
@@ -835,7 +916,7 @@ pub fn log_record_to_row(
         severity_text,
         severity_number,
         attributes,
-        nested_attributes,
+        sent,
         attribute_keys,
         entity_keys: ctx.entity_keys.clone(),
         scalar_entity_keys: ctx.scalar_entity_keys.clone(),
@@ -872,8 +953,7 @@ pub fn span_to_row(
     scope: Option<&InstrumentationScope>,
     ctx: &RowMaterializeContext,
 ) -> SpanItemV3 {
-    let (mut attributes, nested_attributes) =
-        flatten_attributes_and_nested(resource, scope, &sp.attributes);
+    let (mut attributes, mut sent) = flatten_attributes_as_sent(resource, scope, &sp.attributes);
     merge_resource_stamps(&mut attributes, &ctx.resource_stamps);
     let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
 
@@ -914,11 +994,13 @@ pub fn span_to_row(
             // number would round them.
             let unix_nano = point_time(ev.time_unix_nano, ctx);
             let time = utc_time(unix_nano, ctx.now);
+            let (attributes, numbers) = flat_json_attributes(&ev.attributes);
+            sent.numbers_of_events.push(numbers);
             serde_json::json!({
                 "name": ev.name,
                 "time": time.to_rfc3339_opts(SecondsFormat::Millis, true),
                 "timeUnixNano": unix_nano.to_string(),
-                "attributes": flat_json_attributes(&ev.attributes),
+                "attributes": attributes,
             })
         })
         .collect();
@@ -930,10 +1012,12 @@ pub fn span_to_row(
         .links
         .iter()
         .map(|lk| {
+            let (attributes, numbers) = flat_json_attributes(&lk.attributes);
+            sent.numbers_of_links.push(numbers);
             serde_json::json!({
                 "traceId": lk.trace_id,
                 "spanId": lk.span_id,
-                "attributes": flat_json_attributes(&lk.attributes),
+                "attributes": attributes,
             })
         })
         .collect();
@@ -959,7 +1043,7 @@ pub fn span_to_row(
             Some(parsed_ts.remaining_trace_state)
         },
         attributes,
-        nested_attributes,
+        sent,
         attribute_keys,
         entity_keys: ctx.entity_keys.clone(),
         scalar_entity_keys: ctx.scalar_entity_keys.clone(),

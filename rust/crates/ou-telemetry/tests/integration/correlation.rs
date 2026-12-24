@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use ou_telemetry::correlation::{
     canonicalize_entity_value, entity_key, escape_identity_token, key_for_database_endpoint,
     key_for_message_queue, key_for_openstack_resource, DatabaseCallEntityKeys, EntityType,
     MessagingEntityKeys, OpenStackTraceEntityKeys,
 };
-use ou_telemetry::otlp_codec::{MetricItemV3, ScalarEntityKeys, SpanItemV3};
+use ou_telemetry::otlp_codec::{MetricItemV3, ScalarEntityKeys, SentAttributes, SpanItemV3};
 use ou_telemetry::resource_entities::extract_resource_entity_keys;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -42,7 +42,7 @@ fn blank_span(kind: &str, a: BTreeMap<String, String>) -> SpanItemV3 {
         status_message: None,
         has_exception: false,
         attributes: a,
-        nested_attributes: BTreeSet::new(),
+        sent: SentAttributes::default(),
         attribute_keys: Vec::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),

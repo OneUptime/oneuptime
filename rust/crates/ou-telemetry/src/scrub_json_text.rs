@@ -17,6 +17,7 @@
 //! [`MAX_JSON_TEXTS_INSIDE_STRINGS`] deep. Every structural character of JSON is ASCII, so
 //! positions are bytes.
 
+use crate::otlp_codec::is_whole_number;
 use crate::scrub_json_keys::{
     is_json_list_or_map, is_json_space, scalar_end, skip_space, string_end,
     MAX_JSON_TEXTS_INSIDE_STRINGS,
@@ -126,13 +127,23 @@ pub(crate) fn scrub_list_or_map(
     written.finished()
 }
 
-/// Where the numbers in the JSON text of a list or a map are.
-pub(crate) fn numbers_of_json_text(json: &str) -> Vec<TextRange> {
-    JsonTextReading::new(json)
+/// Where the numbers in the JSON text of a list or a map are, and with `digits_are_numbers` the
+/// texts of digits in it too.
+pub(crate) fn numbers_of_json_text(json: &str, digits_are_numbers: bool) -> Vec<TextRange> {
+    let reading = JsonTextReading::new(json);
+    reading
         .values
         .iter()
-        .filter(|value| is_number(json, value))
-        .map(|value| (value.start, value.end))
+        .filter(|value| {
+            if value.is_string {
+                digits_are_numbers
+                    && !reading.is_key(value)
+                    && is_whole_number(reading.text_of(value))
+            } else {
+                is_number(json, value)
+            }
+        })
+        .map(JsonValue::text_range)
         .collect()
 }
 
