@@ -548,7 +548,7 @@ impl Reader<'_> {
                         key,
                         mut bytes,
                     }) => {
-                        let entry = OBJECT_ENTRY_BYTES.saturating_add(key.capacity());
+                        let entry = OBJECT_ENTRY_BYTES;
                         // A repeated name keeps its first key, with the last value.
                         if entries.insert(key, value).is_none() {
                             bytes += entry;
@@ -566,6 +566,7 @@ impl Reader<'_> {
                         }
                         self.expect(b'}', "Expected ',' or '}' after property value in JSON")?;
                         self.open_bytes -= bytes;
+                        entries.fit();
                         value = JsValue::object_data(entries);
                     }
                 }

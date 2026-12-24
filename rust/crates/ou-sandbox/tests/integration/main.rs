@@ -13,6 +13,8 @@ mod es_language_and_methods;
 mod es_parity_vmrunner;
 mod es_regexp_values_and_runtime;
 mod globals;
+#[cfg(target_os = "linux")]
+mod held_memory;
 mod host_api;
 mod intl;
 mod json;
