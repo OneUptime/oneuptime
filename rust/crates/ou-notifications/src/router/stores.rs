@@ -4,6 +4,7 @@
 //! `/server-test/*` and `/subscriber-notification-preview/*`, and status-page subscriber
 //! preview queries.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -763,11 +764,21 @@ impl PgNotificationDataStore {
     }
 
     /// Reads what sets the server's own SMS and calls up in `env`, and not in the environment of
-    /// the process.
+    /// the process. The keys of its browser push too.
     #[must_use]
     pub fn with_env(mut self, env: EnvSource) -> Self {
         self.env = Some(env);
         self
+    }
+
+    /// The server's settings, each secret that is given as a file read from it.
+    fn settings(&self) -> Result<Cow<'_, EnvSource>, DbError> {
+        if let Some(env) = &self.env {
+            return Ok(Cow::Borrowed(env));
+        }
+        EnvSource::from_process_env()
+            .map(Cow::Owned)
+            .map_err(|error| DbError::Database(format!("Could not read the settings: {error}")))
     }
 
     /// Underlying PostgreSQL pool.
