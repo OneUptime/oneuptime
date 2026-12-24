@@ -5,24 +5,26 @@
 //! `buildErrorResult` gave the agent its `statusCode`, `details` and suggestion. Asked through
 //! `/mcp` with project API keys, on a PostgreSQL database of the test's own.
 
+use crate::pg_stores::backend_on;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
 use ou_base_api::{
-    AuthResolver, InMemoryAuthResolver, PgAuthResolver, PgAuthSettings, ProjectAuthState,
-    SubscriptionPlan,
+    AuthResolver, BaseApiConfig, BaseApiRouter, InMemoryAuthResolver, PgAuthResolver,
+    PgAuthSettings, ProjectAuthState, SubscriptionPlan,
 };
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
-    find_table, parent_access_rule, parent_list_rule, PgService, PgServiceConfig, SqlxPgExecutor,
-    UserPermission, UserTenantAccessPermission,
+    find_table, parent_access_rule, parent_list_rule, InMemoryPgExecutor, PgService,
+    PgServiceConfig, UserPermission, UserTenantAccessPermission,
 };
-use ou_mcp::telemetry_tools::suggestion_for_status;
+use ou_mcp::api_calls::suggestion_for_status;
 use ou_mcp::*;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -83,14 +85,7 @@ async fn mcp(pool: &PgPool) -> Result<Router, Box<dyn std::error::Error>> {
         );
     }
     let auth: Arc<dyn AuthResolver> = Arc::new(resolver);
-    let service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig {
-            encryption_secret: "record-tool-refusals-encryption-secret".to_owned(),
-            ..PgServiceConfig::default()
-        },
-    ));
-    let backend = PgMcpBackend::with_auth_resolver(service, Arc::clone(&auth));
+    let backend = backend_on(pool, PgServiceConfig::default(), &auth);
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
     let oauth = Arc::new(McpOAuthServer::new(
         McpOAuthConfig::new("https", "mcp.oneuptime.test", "test-signing-key"),
@@ -149,7 +144,7 @@ fn assert_refused(answer: &Value, tool: &str, status: u16) {
         "{answer}"
     );
     let error = answer["error"].as_str().unwrap_or_default();
-    let message = answer["details"]["message"].as_str().unwrap_or_default();
+    let message = answer["details"]["error"].as_str().unwrap_or_default();
     assert!(!message.is_empty(), "the route's answer says why: {answer}");
     assert_eq!(error, format!("API request failed: {status} - {message}"));
 }
@@ -324,11 +319,7 @@ async fn pg_api_key_plan_cutoff_and_whoami_reject_invalid_blocked_and_free_keys(
         settings,
         "plan-cutoff-test-signing-key".to_owned(),
     ));
-    let service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
-    ));
-    let backend = PgMcpBackend::with_auth_resolver(service, Arc::clone(&resolver));
+    let backend = backend_on(&pool, PgServiceConfig::default(), &resolver);
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
     let oauth = Arc::new(McpOAuthServer::new(
         McpOAuthConfig::new(
@@ -526,11 +517,26 @@ fn read_of_its_parent(table: &str) -> Option<&'static str> {
 /// role reads.
 #[tokio::test]
 async fn a_list_tool_answers_every_role_that_reads_its_table() -> TestResult {
-    let service = PgService::new(
-        Arc::new(ou_db_pg::InMemoryPgExecutor::new()),
-        PgServiceConfig::default(),
-    );
-    let backend = PgMcpBackend::new(Arc::new(service));
+    let resolver = Arc::new(InMemoryAuthResolver::new("every-role-reads-secret"));
+    resolver.add_project(ProjectAuthState {
+        project_id: PROJECT.to_string(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let executor = Arc::new(InMemoryPgExecutor::new());
+    let service = PgService::new(Arc::clone(&executor) as _, PgServiceConfig::default());
+    let routes = BaseApiRouter::build(BaseApiConfig {
+        executor,
+        auth_resolver: Arc::clone(&resolver) as _,
+        service_config: PgServiceConfig::default(),
+        hooks: HashMap::new(),
+        markdown_files_resolver: None,
+        mount_prefix: "/api".to_owned(),
+    });
+    let backend = PgMcpBackend::new(Arc::new(service))
+        .with_api_client(Arc::new(RouterApiClient::over(routes)));
     let catalog = McpCatalog::build_from_schema_ir();
     let mut refused = Vec::new();
     let mut asked = 0;
@@ -544,9 +550,15 @@ async fn a_list_tool_answers_every_role_that_reads_its_table() -> TestResult {
         let parent = read_of_its_parent(table);
         for role in &tool.required_permissions {
             let held = [Some(role.as_str()), parent].into_iter().flatten();
+            let access = UserTenantAccessPermission {
+                permissions: held.map(UserPermission::allow).collect(),
+                is_sso_sign_in_awaited: false,
+            };
+            let (key, id) = (Uuid::new_v4(), Uuid::new_v4().to_string());
+            resolver.add_project_api_key(key, PROJECT, id, "Agent", access, false);
             let caller = ToolExecutionContext {
                 project_id: Some(PROJECT.to_owned()),
-                permissions: held.map(UserPermission::allow).collect(),
+                api_key: Some(key.to_string()),
                 ..ToolExecutionContext::default()
             };
             asked += 1;

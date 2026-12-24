@@ -37,72 +37,6 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const SECRET: &str = "setup-health-tool-secret";
 const DELEGATION_TOKEN: &str = "delegation-token-of-a-signed-in-client";
 
-/// The app's routes as the MCP server calls them in process (`AppRouterApiClient`).
-#[derive(Debug, Clone)]
-struct Routes(Router);
-
-impl Routes {
-    async fn send(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<Value>,
-        headers: &[(String, String)],
-    ) -> Result<McpApiResponse, String> {
-        let mut request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header(header::ACCEPT, "application/json");
-        if body.is_some() {
-            request = request.header(header::CONTENT_TYPE, "application/json");
-        }
-        for (name, value) in headers {
-            request = request.header(name.as_str(), value.as_str());
-        }
-        let request = request
-            .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
-            .map_err(|e| e.to_string())?;
-        let response = match self.0.clone().oneshot(request).await {
-            Ok(response) => response,
-            Err(never) => match never {},
-        };
-        let status = response.status().as_u16();
-        let bytes = response
-            .into_body()
-            .collect()
-            .await
-            .map_err(|e| e.to_string())?
-            .to_bytes();
-        let body = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes)
-                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
-        };
-        Ok(McpApiResponse { status, body })
-    }
-}
-
-#[async_trait::async_trait]
-impl McpApiClient for Routes {
-    async fn post_json(
-        &self,
-        path: &str,
-        body: Value,
-        headers: &[(String, String)],
-    ) -> Result<McpApiResponse, String> {
-        self.send(Method::POST, path, Some(body), headers).await
-    }
-
-    async fn get_json(
-        &self,
-        path: &str,
-        headers: &[(String, String)],
-    ) -> Result<McpApiResponse, String> {
-        self.send(Method::GET, path, None, headers).await
-    }
-}
-
 /// A project with a status page that shows no monitor, a member who signed in to an MCP client,
 /// and an API key of the project.
 struct Fixture {
@@ -231,10 +165,10 @@ async fn fixture(pool: PgPool) -> TestResult<Fixture> {
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
     ));
-    let backend =
-        PgMcpBackend::new(Arc::clone(&service)).with_api_client(Arc::new(Routes(routes.clone())));
+    let backend = PgMcpBackend::new(Arc::clone(&service))
+        .with_api_client(Arc::new(RouterApiClient::over(routes.clone())));
     let endpoint_backend =
-        PgMcpBackend::new(service).with_api_client(Arc::new(Routes(routes.clone())));
+        PgMcpBackend::new(service).with_api_client(Arc::new(RouterApiClient::over(routes.clone())));
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
     let oauth = Arc::new(McpOAuthServer::new(
         McpOAuthConfig::new("https", "mcp.oneuptime.test", "test-signing-key"),

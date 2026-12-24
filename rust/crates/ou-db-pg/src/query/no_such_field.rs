@@ -1,5 +1,6 @@
-//! What a select or a sort by a field its record does not have is answered: the fields there are,
-//! in the words of Node's `SelectPermission` and `SortValidator`.
+//! What a select, a sort or a filter by a field its record does not have is answered, in the words
+//! of Node's `SelectPermission`, `SortValidator` and `QueryPermission`: for the first two, with the
+//! fields there are.
 
 use super::SortDirection;
 use crate::kept_columns::{kept_to_owners_column_refusal, kept_to_owners_relation_refusal};
@@ -33,6 +34,16 @@ pub(super) fn select_refusal(table: &PgTableDescriptor, field: &str) -> DbError 
         table.singular_name,
         table.field_order().join(", ")
     ))
+}
+
+/// A filter on a field `table` does not have. `is_related` tells that a relation leads to `table`.
+pub(super) fn filter_refusal(table: &PgTableDescriptor, field: &str, is_related: bool) -> DbError {
+    let kind = table.singular_name;
+    DbError::BadData(if is_related {
+        format!("Column {field} not found on {kind}")
+    } else {
+        format!("Invalid column on {kind} - {field}. Column does not exist.")
+    })
 }
 
 /// A sort of `listed` by a field that `table`, which `relations` lead to, does not have. It offers
