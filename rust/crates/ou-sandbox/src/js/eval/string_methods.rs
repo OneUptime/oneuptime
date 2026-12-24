@@ -111,12 +111,11 @@ impl Evaluator {
         let response_config =
             axios::response_config(&lower_method, config_map, &target, &sanitized);
 
-        let final_url = if sanitized.query_params.is_empty() {
+        let query = query_of_config(config_map, &self.host.http_budget)?;
+        let final_url = if query.is_empty() {
             effective_url
         } else {
-            target
-                .query_pairs_mut()
-                .extend_pairs(&sanitized.query_params);
+            target.query_pairs_mut().extend_pairs(query);
             target.into()
         };
 
@@ -153,7 +152,7 @@ impl Evaluator {
 
         let mut headers = std::mem::take(&mut sanitized.headers);
         let body_bytes =
-            builtins::encode_axios_body(body_js, &mut headers, &effective_verb, &self.host.memory)?;
+            builtins::encode_axios_body(body_js, &mut headers, &effective_verb, &self.host)?;
 
         if body_bytes
             .as_ref()
@@ -164,9 +163,8 @@ impl Evaluator {
             ));
         }
 
-        self.host
-            .memory
-            .send_or_read(body_bytes.as_ref().map_or(0, Vec::len))?;
+        let sent_bytes = final_url.len() + body_bytes.as_ref().map_or(0, Vec::len);
+        self.host.memory.send_or_read(sent_bytes)?;
 
         let remaining_ms = self.host.remaining_duration().as_millis() as u64;
         let request_timeout = sanitized.timeout_ms.filter(|t| *t < remaining_ms);
