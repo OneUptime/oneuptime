@@ -719,83 +719,6 @@ struct CachedBranding {
     white_label_active: bool,
 }
 
-/// The template the server's test email is rendered with (`SMTPTest.hbs`).
-pub const SERVER_TEST_EMAIL_TEMPLATE: &str = "SMTPTest.hbs";
-
-/// What the server's test email says when no mail server is set up.
-pub const SERVER_TEST_EMAIL_NOT_SET_UP: &str =
-    "No mail server is configured on this OneUptime server.";
-
-/// How a test send went, as the server's test sends answer it
-/// (`ServerTestSendAnswer`): its channel, its result (`accepted`, `refused`,
-/// `not-set-up`), whom it went to, what sent it and what was said.
-pub fn server_test_send_answer(
-    channel: &str,
-    result: &str,
-    to: &str,
-    sent_through: Option<&str>,
-    message: Option<&str>,
-) -> Value {
-    serde_json::json!({
-        "channel": channel,
-        "result": result,
-        "to": to,
-        "sentThrough": sent_through,
-        "message": message,
-    })
-}
-
-/// The server's test email to `to`, through the server's email settings
-/// (`ServerTestSendService.sendEmail`), as Settings > Emails and OneUptime
-/// Health send it: not sent when no mail server is set up, else taken or
-/// refused by it within 10 seconds.
-pub async fn send_server_test_email(mail_service: &MailService, to: &str) -> Value {
-    let configured = mail_service
-        .is_server_email_configured()
-        .await
-        .unwrap_or(false);
-    if !configured {
-        return server_test_send_answer(
-            "Email",
-            "not-set-up",
-            to,
-            None,
-            Some(SERVER_TEST_EMAIL_NOT_SET_UP),
-        );
-    }
-    let outgoing = OutgoingEmail {
-        to_email: to.to_owned(),
-        envelope: EmailEnvelope {
-            subject: "Test Email from OneUptime".to_owned(),
-            is_subject_literal: true,
-            template_type: Some(SERVER_TEST_EMAIL_TEMPLATE.to_owned()),
-            vars: Map::new(),
-            body: Some(String::new()),
-            language: None,
-        },
-        ..OutgoingEmail::default()
-    };
-    match mail_service
-        .send(
-            &outgoing,
-            &EmailSendOptions {
-                timeout: Some(Duration::from_secs(10)),
-                ..EmailSendOptions::default()
-            },
-        )
-        .await
-    {
-        Ok(()) => server_test_send_answer("Email", "accepted", to, Some("Server Mail"), None),
-        Err(err) => server_test_send_answer(
-            "Email",
-            "refused",
-            to,
-            Some("Server Mail"),
-            Some(&err.to_string()),
-        ),
-    }
-}
-
 /// Node's `MailService`: sends an email and keeps what Node keeps of it.
 #[derive(Debug, Clone)]
 pub struct MailService {
@@ -919,9 +842,7 @@ impl MailService {
 
     /// The server's own email settings, read as a send reads them: the `GLOBAL_EMAIL_`
     /// variables once `GLOBAL_EMAIL_SERVER_TYPE` is set, else the saved ones.
-    pub async fn read_server_email_settings(
-        &self,
-    ) -> Result<ServerEmailSettingsRead, EmailSendError> {
+    pub async fn read_server_email_settings(&self) -> Result<ServerEmailSettingsRead, DbError> {
         let saved = if self.environment.is_set {
             None
         } else {
@@ -1167,12 +1088,7 @@ impl MailService {
     /// Whether the server's own email delivery settings (from `GLOBAL_EMAIL_*` or
     /// `GlobalConfig`) are complete enough to send email.
     pub async fn is_server_email_configured(&self) -> Result<bool, DbError> {
-        let saved = if self.environment.is_set {
-            None
-        } else {
-            self.store.saved_server_email_settings().await?
-        };
-        let read = ServerEmailSettingsRead::new(&self.environment, saved);
+        let read = self.read_server_email_settings().await?;
         let admin = self.admin_dashboard_url.as_str();
         let configured = match email_server_type(&read) {
             Some(EmailServerType::Sendgrid) => sendgrid_config(&read).is_some_and(|config| {
@@ -1841,6 +1757,7 @@ mod email_service_unit_tests {
     };
     use crate::email_store::EmailStore;
     use crate::notification_records::NotificationRecords;
+    use crate::server_test_sends::send_server_test_email;
     use base64::engine::general_purpose::STANDARD;
     use base64::Engine as _;
     use ou_db_pg::{DbError, PgRow};
@@ -1933,8 +1850,8 @@ mod email_service_unit_tests {
         let read_empty = svc_empty.read_server_email_settings().await?;
         let checked_empty = svc_empty.check_server_credentials(&read_empty).await;
         assert!(checked_empty.is_some());
-        let not_set_up = send_server_test_email(&svc_empty, "u@example.test").await;
-        assert_eq!(not_set_up["result"], "not-set-up");
+        let not_set_up = send_server_test_email(&svc_empty, "u@example.test").await?;
+        assert_eq!(not_set_up.to_json()["result"], "not-set-up");
 
         let settings = ServerEmailSettings {
             email_server_type: Some("Sendgrid".to_owned()),
@@ -1963,8 +1880,9 @@ mod email_service_unit_tests {
             checked_sg.map(|c| c.result),
             Some(CredentialsCheckResult::Accepted)
         );
-        let refused = send_server_test_email(&svc_refuse, "u@example.test").await;
-        assert_eq!(refused["result"], "refused");
+        let refused = send_server_test_email(&svc_refuse, "u@example.test").await?;
+        assert_eq!(refused.to_json()["result"], "refused");
+        assert_eq!(refused.to_json()["sentThrough"], "SendGrid");
         assert!(svc_refuse
             .project_smtp_config_server("missing")
             .await?

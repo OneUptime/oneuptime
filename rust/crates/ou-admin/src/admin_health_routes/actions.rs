@@ -700,6 +700,7 @@ async fn send_test_email(
     };
 
     let test_send = test_email.send_test_email(&email).await;
+    let test_send = test_send.map_err(ActionRefusal::Failed)?;
     let result = test_send
         .get("result")
         .and_then(Value::as_str)
