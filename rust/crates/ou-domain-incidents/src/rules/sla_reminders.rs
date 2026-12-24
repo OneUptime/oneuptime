@@ -886,7 +886,8 @@ enum ReminderCause {
 }
 
 /// Writes when a record is next reminded of, counted from `now`, where `cause` asks for it: the
-/// time it worked out.
+/// time it worked out. A time that is new starts the workflows that wait for a change of the
+/// record, unless it follows from its state, whose change has started them already.
 async fn write_next_reminder(
     pool: &PgPool,
     kind: ReminderRecordKind,
@@ -964,17 +965,22 @@ async fn write_next_reminder(
         }
     };
 
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    let written = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "{table_name}"
            SET "nextReminderNotificationAt" = $2,
                "updatedAt" = NOW()
-           WHERE "_id" = $1 AND "deletedAt" IS NULL {condition}"#
+           WHERE "_id" = $1 AND "deletedAt" IS NULL
+             AND "nextReminderNotificationAt" IS DISTINCT FROM $2 {condition}"#
     )))
     .bind(record_id)
     .bind(next_at)
     .execute(pool)
     .await
     .map_err(|e| pg_failed("refresh_reminder_schedule.update", e))?;
+    if written.rows_affected() > 0 && !matches!(cause, ReminderCause::State) {
+        let columns = ["nextReminderNotificationAt"];
+        announce_update(table_name, &[record_id], &columns).await;
+    }
 
     Ok(next_at)
 }

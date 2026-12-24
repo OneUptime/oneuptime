@@ -2020,6 +2020,7 @@ fn a_state_change_does_not_put_off_a_reminder_pg() -> TestResult {
 async fn a_state_change_does_not_put_off_a_reminder() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let p = seed_project(&pool).await?;
+    let told = ToldWorkflows::install(&pool);
     let service = &build_service(&pool)?;
     let root = &InteractionProps::root();
     let create = |name: &'static str, data: Value| {
@@ -2099,6 +2100,12 @@ async fn a_state_change_does_not_put_off_a_reminder() -> TestResult {
         let reopened = reopened.ok_or("a record that is open again is reminded of again")?;
         let after = reopened - Utc::now() - Duration::minutes(60);
         assert_eq!(after.num_minutes(), 0, "{record}");
+
+        // Workflows that watch the record hear of the reminder its rule set. When its state
+        // stops or restarts it, they have started for the change of the state.
+        let mut columns = told.columns_updated(record);
+        columns.retain(|column| column == "nextReminderNotificationAt");
+        assert_eq!(columns.len(), 1, "{record}");
     }
     Ok(())
 }
