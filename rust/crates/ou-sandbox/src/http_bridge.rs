@@ -818,7 +818,7 @@ pub fn validate_and_strip_config(
     // no number fails there, a negative one fails Node's `setTimeout`, and 0
     // sets none.
     if let Some(given) = map.get("timeout").filter(|given| json_is_truthy(given)) {
-        let text = JsValue::from_json(given).to_js_string();
+        let text = JsValue::from_json(&given.into()).to_js_string();
         let ms = parse_int(&text, Some(&JsValue::Number(10.0)));
         if ms.is_nan() {
             return Err(SandboxError::HttpError(

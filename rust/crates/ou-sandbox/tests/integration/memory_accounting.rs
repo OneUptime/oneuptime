@@ -2,6 +2,7 @@
 //! what copies of a value share counted once, and nothing that has been
 //! dropped.
 
+use ou_config::js_json::JsValue;
 use ou_sandbox::js::regexp::JsRegExp;
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
 use serde_json::json;
@@ -519,11 +520,11 @@ async fn adversarial_map_set_weakmap_nested_cycles_and_overwrites_and_fuel() {
          s.add(s); s.add(m); s.add(obj); s.add(arr);\n\
          wm.set(obj, m); wm.set(arr, s); ws.add(obj); ws.add(arr);\n\
          return m.size + s.size + (wm.has(obj) ? 1 : 0) + (ws.has(arr) ? 1 : 0);",
-        &serde_json::json!({}),
+        &JsValue::Null,
         Arc::clone(&host),
     )
     .await;
-    assert_eq!(cycle_res.ok().flatten(), Some(serde_json::json!(9)));
+    assert_eq!(cycle_res.ok().flatten(), Some(JsValue::Number(9.0)));
     assert!(
         host.memory.peak_bytes() >= 1024 * 1024,
         "expected >= 1 MiB tracked peak bytes, got {}",

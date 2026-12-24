@@ -208,7 +208,7 @@ async fn a_saved_workflow_reads_the_value_of_a_records_dates_ids_emails_and_colo
         .execute(ExecuteWorkflowRequest {
             workflow_id: WORKFLOW.to_string(),
             workflow_log_id: None,
-            data: json!({ "_id": ids["IncidentPublicNote"] }),
+            data: json!({ "_id": ids["IncidentPublicNote"] }).into(),
             is_test_run: false,
             is_dry_run: false,
             call_chain: Vec::new(),

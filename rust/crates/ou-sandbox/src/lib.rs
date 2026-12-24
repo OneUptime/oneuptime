@@ -30,9 +30,9 @@ pub use http_bridge::{
 pub use js::eval::{MAX_RECURSION_DEPTH, NO_TOTP_CODES_MESSAGE};
 
 use async_trait::async_trait;
+use ou_config::js_json::{JsObject, JsValue};
 use ou_http_kit::{SsrfPolicy, TrustRoots};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
 use std::fmt::Debug;
 use std::sync::Arc;
 
@@ -51,8 +51,8 @@ pub const DEFAULT_FUEL_LIMIT: u64 = 100_000_000;
 /// Per-invocation options configuring timeouts, budgets, and host capabilities.
 #[derive(Debug, Clone)]
 pub struct SandboxOptions {
-    /// Cloned JSON arguments exposed to the script as `args`.
-    pub args: Value,
+    /// Cloned JSON arguments exposed to the script as `args`, their keys in this order.
+    pub args: JsValue,
     /// Per-script wall-clock timeout in milliseconds.
     pub script_timeout_ms: u64,
     /// Optional remaining workflow budget in milliseconds (`min(script, remaining)` applies).
@@ -84,7 +84,7 @@ pub struct SandboxOptions {
 impl Default for SandboxOptions {
     fn default() -> Self {
         Self {
-            args: json!({}),
+            args: JsObject::new().into(),
             script_timeout_ms: DEFAULT_SCRIPT_TIMEOUT_MS,
             remaining_workflow_ms: None,
             fuel_limit: DEFAULT_FUEL_LIMIT,
@@ -137,8 +137,9 @@ impl SandboxOptions {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SandboxResult {
-    /// Serialized JSON return value (`null` if undefined or on error).
-    pub return_value: Value,
+    /// Serialized JSON return value (`null` if undefined or on error), its keys in the
+    /// script's order.
+    pub return_value: JsValue,
     /// Whether the script returned a value JSON can write, `null` included:
     /// `VMRunner`'s `returnValue` is `undefined` otherwise (no return,
     /// `undefined`, a function), and a caller such as the Runner's JavaScript
@@ -224,7 +225,7 @@ impl ScriptEngineDriver for BoundedJsDriver {
         match exec_res {
             Ok(return_value) => Ok(SandboxResult {
                 has_return_value: return_value.is_some(),
-                return_value: return_value.unwrap_or(Value::Null),
+                return_value: return_value.unwrap_or_default(),
                 log_messages,
                 captured_metrics,
                 script_error: None,
@@ -234,7 +235,7 @@ impl ScriptEngineDriver for BoundedJsDriver {
                 elapsed_ms,
             }),
             Err(err) => Ok(SandboxResult {
-                return_value: Value::Null,
+                return_value: JsValue::Null,
                 has_return_value: false,
                 log_messages,
                 captured_metrics,
@@ -284,7 +285,7 @@ impl SandboxRunner {
         match self.driver.execute(code, options).await {
             Ok(result) => result,
             Err(err) => SandboxResult {
-                return_value: Value::Null,
+                return_value: JsValue::Null,
                 has_return_value: false,
                 log_messages: Vec::new(),
                 captured_metrics: Vec::new(),

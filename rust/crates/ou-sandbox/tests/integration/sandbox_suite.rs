@@ -101,7 +101,7 @@ impl ScriptEngineDriver for FakeWasmDriver {
             return Err(SandboxError::RuntimeError("engine fault\x00!".to_string()));
         }
         Ok(SandboxResult {
-            return_value: json!({ "driver": "quickjs-wasm-stub", "len": code.len() }),
+            return_value: json!({ "driver": "quickjs-wasm-stub", "len": code.len() }).into(),
             has_return_value: true,
             log_messages: vec![],
             captured_metrics: vec![],
@@ -277,7 +277,8 @@ async fn js_language_features_closures_control_flow_and_builtins() {
             "title": "Alert",
             "count": 6,
             "items": ["alpha", "beta"]
-        }),
+        })
+        .into(),
         ..SandboxOptions::default()
     };
 

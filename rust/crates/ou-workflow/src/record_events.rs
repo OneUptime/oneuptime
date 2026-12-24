@@ -341,12 +341,12 @@ pub(crate) fn is_update_watched(
     // `requestData?.miscData || {}`
     let misc = data
         .and_then(|data| data.get("miscData"))
-        .filter(|misc| crate::js::is_truthy(misc))
+        .filter(crate::js::is_truthy)
         .cloned()
         .unwrap_or(json!({}));
     let heard_unwatched = misc.get("heardOnlyWhereWatched") != Some(&Value::Bool(true));
     let listen_on = trigger_arguments.get("listen-on");
-    let Some(listen_on) = listen_on.filter(|listen_on| crate::js::is_truthy(listen_on)) else {
+    let Some(listen_on) = listen_on.filter(crate::js::is_truthy) else {
         return heard_unwatched;
     };
     if js_object_keys(listen_on).is_empty() || js_object_keys(&misc).is_empty() {
@@ -361,7 +361,7 @@ pub(crate) fn is_update_watched(
     };
     let updated: Vec<String> = misc
         .get("updatedFields")
-        .filter(|fields| crate::js::is_truthy(fields))
+        .filter(crate::js::is_truthy)
         .map(js_object_keys)
         .unwrap_or_default();
     if updated.is_empty() {

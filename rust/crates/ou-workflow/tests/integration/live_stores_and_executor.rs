@@ -902,7 +902,7 @@ async fn huntress_webhook_records_state_in_pg_handles_blocked_project_403_and_re
         rv["incident-title"],
         "Huntress: Incident on SRV-09 (Contoso MSP)"
     );
-    assert_eq!(rv["incident-severity-id"], sev_crit.to_string());
+    assert_eq!(rv["incident-severity-id"], json!(sev_crit));
     let created_label_id = rv["organization-label-id"]
         .as_str()
         .ok_or("expected organization-label-id")?;

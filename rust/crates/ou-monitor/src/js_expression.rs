@@ -244,7 +244,7 @@ pub async fn evaluate_javascript_expression(
         }
     };
     let options = SandboxOptions {
-        args: json!({ "storage": storage_text, "placeholders": placeholders_text }),
+        args: json!({ "storage": storage_text, "placeholders": placeholders_text }).into(),
         script_timeout_ms: DEFAULT_SCRIPT_TIMEOUT_MS,
         remaining_workflow_ms: None,
         fuel_limit: DEFAULT_FUEL_LIMIT,
@@ -267,15 +267,7 @@ pub async fn evaluate_javascript_expression(
         return None;
     }
 
-    let truthy = match &result.return_value {
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        Value::Null => false,
-        Value::Array(_) | Value::Object(_) => true,
-    };
-
-    if !truthy {
+    if !ou_config::js::truthy(&result.return_value.into()) {
         return None;
     }
 

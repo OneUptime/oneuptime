@@ -71,11 +71,11 @@ impl Evaluator {
             return Err(axios::function_refused(&path));
         }
         let data_json = match raw_body_val.filter(|body| body.is_truthy()) {
-            Some(body) => body.to_json(&self.host.memory)?,
+            Some(body) => body.to_json(&self.host.memory)?.map(Value::from),
             None => None,
         };
         let config_json = match raw_config_val {
-            Some(config) => config.to_json(&self.host.memory)?,
+            Some(config) => config.to_json(&self.host.memory)?.map(Value::from),
             None => None,
         };
         let config_map: Option<&Map<String, Value>> =

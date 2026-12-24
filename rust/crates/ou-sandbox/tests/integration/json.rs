@@ -139,7 +139,7 @@ async fn parse_errors(texts: &str) -> serde_json::Value {
     ))
     .await;
     assert_eq!(result.script_error, None, "{result:?}");
-    result.return_value
+    result.return_value.into()
 }
 
 #[tokio::test]

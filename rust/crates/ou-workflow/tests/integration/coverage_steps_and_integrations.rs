@@ -14,6 +14,7 @@ use axum::routing::post;
 use axum::Router;
 use base64::Engine as _;
 use chrono::Utc;
+use ou_config::js_json::JsValue;
 use ou_db_pg::InteractionProps;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_sandbox::{DnsLookup, SandboxError, SandboxRunner};
@@ -55,7 +56,7 @@ impl ChildWorkflowInvoker for NoChildren {
     async fn invoke_child(
         &self,
         target_workflow_id: &str,
-        _payload: Value,
+        _payload: JsValue,
     ) -> Result<(), WorkflowError> {
         Err(WorkflowError::NotFound(format!(
             "No child {target_workflow_id}"
@@ -1679,7 +1680,7 @@ async fn openstack_propose_fix_and_record_files_cover_proposer_fallback_and_atta
     )
     .await?;
     assert_eq!(o2.execute_port, "success");
-    assert_eq!(o2.return_values.get("already-waiting"), Some(&json!(true)));
+    assert_eq!(o2.return_values["already-waiting"], json!(true));
 
     // 3. get-files-from-markdown & get-attachments-from-record
     let f1_id = Uuid::new_v4().to_string();
@@ -1805,8 +1806,8 @@ async fn openstack_propose_fix_and_record_files_cover_proposer_fallback_and_atta
             2
         };
         assert_eq!(
-            ok_out.return_values.get("count"),
-            Some(&json!(expected_count)),
+            ok_out.return_values["count"],
+            json!(expected_count),
             "{cid}"
         );
     }
@@ -2451,7 +2452,7 @@ async fn domain_steps_fallback_openstack_tiers_and_record_file_formats() -> Test
     )
     .await?;
     assert_eq!(o_disc.execute_port, "success");
-    assert_eq!(o_disc.return_values.get("tier"), Some(&json!("Riskier")));
+    assert_eq!(o_disc.return_values["tier"], json!("Riskier"));
 
     // Second cloud (ReadOnly) -> ambiguous auto-discovery AND explicit ReadOnly refusal
     models.seed_record(
@@ -2585,11 +2586,11 @@ async fn domain_steps_fallback_openstack_tiers_and_record_file_formats() -> Test
     )
     .await?;
     assert_eq!(att_out.execute_port, "success");
-    assert_eq!(att_out.return_values.get("count"), Some(&json!(20)));
+    assert_eq!(att_out.return_values["count"], json!(20));
     assert!(att_out
         .return_values
         .get("leftOut")
-        .and_then(Value::as_array)
+        .and_then(JsValue::as_array)
         .is_some_and(|arr| !arr.is_empty()));
 
     Ok(())
