@@ -234,25 +234,6 @@ fn ai_run_limits_telemetry_budget_retention_and_ai_context_rules() {
     assert!(apply_telemetry_ingestion_budget_rules(&mut tb).is_ok());
     assert_eq!(tb.get(share_col), Some(&json!(12.5)));
 
-    // Max telemetry retention
-    let mut ret = PgRow::new();
-    ret.insert("maxTelemetryRetentionInDays".to_string(), Value::Null);
-    assert!(apply_project_max_telemetry_retention_rule(&mut ret).is_ok());
-
-    ret.insert("maxTelemetryRetentionInDays".to_string(), json!(" "));
-    assert!(apply_project_max_telemetry_retention_rule(&mut ret).is_ok());
-    assert_eq!(ret.get("maxTelemetryRetentionInDays"), Some(&Value::Null));
-
-    ret.insert("maxTelemetryRetentionInDays".to_string(), json!("nope"));
-    assert!(apply_project_max_telemetry_retention_rule(&mut ret).is_err());
-
-    ret.insert("maxTelemetryRetentionInDays".to_string(), json!(0));
-    assert!(apply_project_max_telemetry_retention_rule(&mut ret).is_err());
-
-    ret.insert("maxTelemetryRetentionInDays".to_string(), json!(90));
-    assert!(apply_project_max_telemetry_retention_rule(&mut ret).is_ok());
-    assert_eq!(ret.get("maxTelemetryRetentionInDays"), Some(&json!(90)));
-
     // AI context
     let mut ctx = PgRow::new();
     ctx.insert("aiContext".to_string(), Value::Null);
@@ -706,4 +687,43 @@ async fn open_state_queries_propagate_database_errors_instead_of_returning_empty
         .await
         .is_err());
     Ok(())
+}
+
+#[test]
+fn the_days_a_project_keeps_telemetry_are_whole_and_within_what_is_allowed() {
+    let most = "maxTelemetryRetentionInDays";
+    let default = "defaultTelemetryRetentionInDays";
+    let saved = |column: &str, days: &Value| {
+        let mut data = PgRow::from_iter([(column.to_string(), days.clone())]);
+        apply_telemetry_retention_days_rules(&mut data)
+            .map(|()| data[column].clone())
+            .map_err(|refused| refused.to_string().replace('\u{a0}', " "))
+    };
+    for column in [most, default] {
+        for (given, kept) in [
+            (json!(1), json!(1)),
+            (json!(90.0), json!(90)),
+            (json!(" 90 "), json!(90)),
+            (json!(3650), json!(3650)),
+            (json!(" "), Value::Null),
+            (Value::Null, Value::Null),
+        ] {
+            assert_eq!(saved(column, &given), Ok(kept), "{column}: {given}");
+        }
+    }
+    // No limit on this project, as the form says it.
+    assert_eq!(saved(most, &json!(0)), Ok(json!(0)));
+
+    for (column, given, why) in [
+        (most, json!("nope"), "Maximum Telemetry Retention (Days) must be a whole number of days."),
+        (most, json!(7.5), "Maximum Telemetry Retention (Days) must be a whole number of days."),
+        (most, json!(-1), "Maximum Telemetry Retention (Days) must be 0 or more days. Use 0 for no limit, or leave it empty for the server maximum."),
+        (most, json!(3651), "Maximum Telemetry Retention (Days) can be at most 3,650 days."),
+        (default, json!(true), "Default Telemetry Retention (Days) must be a whole number of days."),
+        (default, json!(0), "Default Telemetry Retention (Days) must be at least 1 day. Leave it empty for 15 days."),
+        (default, json!(-7), "Default Telemetry Retention (Days) must be at least 1 day. Leave it empty for 15 days."),
+        (default, json!(3651), "Default Telemetry Retention (Days) can be at most 3,650 days."),
+    ] {
+        assert_eq!(saved(column, &given), Err(why.to_string()), "{column}: {given}");
+    }
 }

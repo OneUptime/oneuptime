@@ -788,7 +788,7 @@ async fn async_guards_cover_call_voice_creator_approval_oncall_secrets_retention
     .is_err());
     let over_cfg = PgRow::from_iter([(
         "telemetryRetentionConfig".to_string(),
-        json!({ "logs": 45 }),
+        json!({ "logs": { "default": 45 } }),
     )]);
     let mut upd_ret = make_update_by(project_id, over_cfg.clone());
     assert!(assert_project_telemetry_retention_within_limit(
@@ -802,7 +802,7 @@ async fn async_guards_cover_call_voice_creator_approval_oncall_secrets_retention
     .is_err());
     let ok_cfg = PgRow::from_iter([(
         "telemetryRetentionConfig".to_string(),
-        json!({ "logs": 15 }),
+        json!({ "logs": { "default": 15 } }),
     )]);
     let mut upd_ret_ok = make_update_by(project_id, ok_cfg.clone());
     assert_project_telemetry_retention_within_limit(
