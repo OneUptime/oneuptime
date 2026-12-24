@@ -327,7 +327,7 @@ impl ModelHooks for TimelineHooks {
                                 new_state_id: state_uuid,
                                 starts_at,
                                 had_before,
-                                actor_user_id: on_create.create_by.props.user_id.as_deref(),
+                                changed_by_user_id: change.changed_by_user_id,
                                 checked_monitor: checked_monitor(&on_create.create_by),
                                 grading: &grading,
                             },

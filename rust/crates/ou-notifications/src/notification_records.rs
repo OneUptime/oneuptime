@@ -131,59 +131,6 @@ pub const KEYPAD_ACKNOWLEDGEMENT_MOVES_ON_FROM: [&str; 8] = [
     "Scheduled",
 ];
 
-/// What a key pressed on an on-call page's call does to its notification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeypadAnswer {
-    /// The page is acknowledged, at `at`.
-    Acknowledged {
-        /// When the key was pressed.
-        at: chrono::DateTime<chrono::Utc>,
-    },
-    /// The page is passed on to the next level.
-    PassedOn,
-}
-
-/// Writes a key pressed on the call of an on-call page that another provider than Twilio placed
-/// (Sinch, Azure Communication Services, a SIP voice gateway) with `status_message`: an
-/// acknowledgement while the notification has one of [`KEYPAD_ACKNOWLEDGEMENT_MOVES_ON_FROM`],
-/// a pass-on while it has any status but Acknowledged, and neither once it is acknowledged; at
-/// the version read, through `service` as OneUptime, so the table's hooks draw the run's chat
-/// message and the step's channel list again, as for a key pressed on Twilio's call. Whether it
-/// was written.
-pub async fn record_keypad_answer(
-    service: &PgService,
-    timeline_id: Uuid,
-    answer: KeypadAnswer,
-    status_message: &str,
-) -> Result<bool, DbError> {
-    let mut data = Map::new();
-    data.insert(
-        "statusMessage".to_string(),
-        Value::String(clip_text(status_message, 500)),
-    );
-    match answer {
-        KeypadAnswer::Acknowledged { at } => {
-            data.insert("status".to_string(), Value::String("Acknowledged".into()));
-            data.insert("isAcknowledged".to_string(), Value::Bool(true));
-            data.insert(
-                "acknowledgedAt".to_string(),
-                Value::String(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
-            );
-            write_while_unacknowledged(service, timeline_id, &data, &|current| {
-                KEYPAD_ACKNOWLEDGEMENT_MOVES_ON_FROM.contains(&current)
-            })
-            .await
-        }
-        KeypadAnswer::PassedOn => {
-            data.insert("status".to_string(), Value::String("Passed On".into()));
-            write_while_unacknowledged(service, timeline_id, &data, &|current| {
-                current != "Acknowledged"
-            })
-            .await
-        }
-    }
-}
-
 /// Writes `data` to the notification `timeline_id` while it is not acknowledged and its status
 /// is one `moves_on_from` accepts, at the version read, through `service` as OneUptime, reading
 /// it again when it changed under the write. That a page arrived is not written over that it was
