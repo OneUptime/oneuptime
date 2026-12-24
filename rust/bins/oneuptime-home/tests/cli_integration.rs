@@ -41,6 +41,23 @@ fn check_config_reads_the_env_file() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Nobody reads the log of a container while its node is too busy to keep it. Neither the health
+/// check nor the end waits for that (#18362).
+#[cfg(unix)]
+#[test]
+fn it_answers_and_stops_while_nobody_reads_its_log() -> Result<(), Box<dyn std::error::Error>> {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime-home"));
+    server
+        .args(["--port", &port.to_string(), "--disable-background-jobs"])
+        .env("BIND_HOST", "127.0.0.1");
+    let ended = ou_runtime::testing::run_unread(server, port, "/status/live")?;
+    assert!(ended.success(), "{ended}");
+    Ok(())
+}
+
 /// Kills the server if a test gives up on it, so a failure never leaves it running.
 #[cfg(unix)]
 struct Server(std::process::Child);

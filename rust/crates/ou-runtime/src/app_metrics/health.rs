@@ -43,6 +43,12 @@ pub static LOG_COUNT: Metric = counter(
     &["severity"],
     "Number of log records emitted by this service, partitioned by severity.",
 );
+pub static LOG_DROPPED: Metric = counter(
+    "oneuptime.log.dropped.count",
+    "1",
+    &[],
+    "Number of log lines this service did not print, because its output was read more slowly than it logged.",
+);
 pub static FAULT_COUNT: Metric = counter(
     "oneuptime.fault.count",
     "1",
@@ -69,7 +75,7 @@ pub static LOG_QUEUE_CAPACITY: Metric = gauge(
 );
 
 /// Every metric of the page's health checks, logs and faults table, in its order.
-pub static ALL: [&Metric; 11] = [
+pub static ALL: [&Metric; 12] = [
     &CHECK_SUCCESS,
     &READY_SUCCESS,
     &READY_FAILED,
@@ -77,6 +83,7 @@ pub static ALL: [&Metric; 11] = [
     &LIVE_FAILED,
     &DEPENDENCY_CHECK_COUNT,
     &LOG_COUNT,
+    &LOG_DROPPED,
     &FAULT_COUNT,
     &LOG_PROCESSED,
     &LOG_QUEUE_SIZE,
@@ -128,6 +135,11 @@ pub fn record_log_line(level: &Level) {
         _ => "trace",
     };
     LOG_COUNT.add(1.0, &[("severity", severity)]);
+}
+
+/// Counts one line that was dropped on its way to the process's output ([`crate::printing`]).
+pub fn record_dropped_log_line() {
+    LOG_DROPPED.add(1.0, &[]);
 }
 
 /// Counts `count` log records processed by the OTLP log export queue
