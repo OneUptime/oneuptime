@@ -3,11 +3,13 @@
 //! - Prototype-pollution & unsafe-key sanitization (`JSONFunctions.ts`)
 //! - HTTP error response envelopes, `ExceptionCode` status mappings, and 5xx references
 //! - Pagination envelopes (`ListData`) and wire header sanitizers
+//! - Whole numbers, however a body writes them ([`numbers`])
 //! - Stored JSON: made so that PostgreSQL takes it, and read back however deep it nests
 //!   ([`stored_json`])
 
 pub mod codec;
 pub mod error;
+pub mod numbers;
 pub mod object_type;
 pub mod pagination;
 pub mod sanitize;
@@ -18,6 +20,7 @@ pub use error::{
     build_error_response, is_empty_error_phrase, is_valid_http_status, to_error_reference,
     with_server_error_reference, ErrorField, ExceptionCode, WireErrorResponse,
 };
+pub use numbers::{read_whole_numbers, whole_number, whole_numbers_in_json};
 pub use object_type::ObjectType;
 pub use pagination::{
     fields_left_out_note, format_fields_left_out, is_valid_request_id, sanitize_write_warning,

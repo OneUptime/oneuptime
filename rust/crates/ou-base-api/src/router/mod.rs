@@ -31,9 +31,9 @@ use ou_runtime::app_metrics::health::{self as fault_metrics, FaultClass, Recorde
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use ou_security::LARGE_REQUEST_BODY_BYTES;
 use ou_wire::{
-    build_error_response, deserialize_value, format_fields_left_out, serialize_value, ErrorField,
-    ExceptionCode, ListData, PaginationQuery, WireErrorResponse, DEFAULT_LIMIT,
-    HEADER_FIELDS_LEFT_OUT, LIMIT_PER_PROJECT,
+    build_error_response, deserialize_value, format_fields_left_out, read_whole_numbers,
+    serialize_value, ErrorField, ExceptionCode, ListData, PaginationQuery, WireErrorResponse,
+    DEFAULT_LIMIT, HEADER_FIELDS_LEFT_OUT, LIMIT_PER_PROJECT,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
