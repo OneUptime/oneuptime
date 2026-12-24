@@ -1,5 +1,6 @@
 //! MetricPipelineRuleService and LLM pricing / GenAI span enrichment.
 
+use super::room_for_rules::{bytes_of_attributes, RoomForRules};
 use super::*;
 use crate::llm_calls::{
     issues_of_row, llm_provider_of_call, IssuesOfRow, LlmCallKind, TEAM_KEYS, TEAM_NAME_KEYS,
@@ -181,9 +182,11 @@ impl MetricPipelineRuleService {
         project_rules.sort_by_key(|r| r.sort_order);
 
         let mut dirty_keys = false;
+        let mut room = RoomForRules::in_a_record(bytes_of_attributes(&row.attributes));
         for rule in service_rules.into_iter().chain(project_rules) {
-            row = Self::apply_one(row, rule, &mut dirty_keys, random_unit_fn)?;
+            row = Self::apply_one(row, rule, &mut dirty_keys, &mut room, random_unit_fn)?;
         }
+        room.say(&row.project_id);
 
         if row.name != original_name && is_reserved_metric_name(&row.name) {
             return None;
@@ -198,10 +201,11 @@ impl MetricPipelineRuleService {
         Some(row)
     }
 
-    pub(super) fn apply_one(
+    fn apply_one(
         mut row: MetricItemV3,
         rule: &MetricPipelineRule,
         dirty_keys: &mut bool,
+        room: &mut RoomForRules,
         random_unit_fn: &mut dyn FnMut() -> f64,
     ) -> Option<MetricItemV3> {
         if !Self::matches_rule(&row, rule) {
@@ -244,10 +248,8 @@ impl MetricPipelineRuleService {
             }
             MetricPipelineRuleType::AddAttribute => {
                 if let Some(key) = rule.add_attribute_key.as_deref().filter(|s| !s.is_empty()) {
-                    row.attributes.insert(
-                        key.to_string(),
-                        rule.add_attribute_value.clone().unwrap_or_default(),
-                    );
+                    let value = rule.add_attribute_value.as_deref().unwrap_or_default();
+                    room.write(&mut row.attributes, &[key], value, true);
                     *dirty_keys = true;
                 }
                 Some(row)
