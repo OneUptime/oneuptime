@@ -37,6 +37,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::daily_limits::to_iso_string;
+use crate::investigation_report::analysis_of;
 use crate::llm_connections::test_results::{from_error, TestFailure};
 use crate::llm_connections::{
     merge_secrets, test_connection, validate_settings, Settings, TestedProvider,
@@ -501,17 +502,12 @@ fn first_section(sections: &[(ReportSection, String)], wanted: ReportSection) ->
         .find(|text| !text.is_empty())
 }
 
-/// A report's sections in order, and the text before the first.
+/// A report's sections in order, and the text before the first, as the model wrote them.
 fn report_sections(markdown: &str) -> (Vec<(ReportSection, String)>, String) {
     let mut sections: Vec<(ReportSection, Vec<String>)> = Vec::new();
     let mut body: Vec<String> = Vec::new();
-    for line in markdown.replace("\r\n", "\n").replace('\r', "\n").lines() {
-        if line
-            .trim_start()
-            .starts_with("Investigated automatically by OneUptime AI")
-        {
-            continue;
-        }
+    let markdown = markdown.replace("\r\n", "\n").replace('\r', "\n");
+    for line in analysis_of(&markdown).lines() {
         if let Some((section, after)) = section_label_line(line) {
             let mut lines = Vec::new();
             if !after.is_empty() {
@@ -1031,6 +1027,8 @@ pub(crate) async fn llm_observability_connection_read_now(
 
 #[cfg(test)]
 mod tests {
+    use crate::investigation_report::{build_branded_report, ReportCitation};
+
     use super::*;
 
     fn row(id: &str, severity: &str, last_seen_hours_ago: i64) -> AiInsightHighlightRow {
@@ -1124,6 +1122,28 @@ mod tests {
         );
         assert_eq!(report_summary("## Evidence\n- one"), None);
         assert_eq!(report_summary("Too short."), None);
+        // What OneUptime puts around a report is no part of what it found.
+        let written = "The database ran out of connections at noon.";
+        for (report, citations) in [
+            (written.to_string(), vec![]),
+            (format!("## Summary\n{written}"), vec![]),
+            (
+                format!("{written} [C1]"),
+                vec![ReportCitation {
+                    id: "C1".to_string(),
+                    tool_name: "query_metrics".to_string(),
+                    label: "Metrics query".to_string(),
+                    row_count: 4,
+                }],
+            ),
+        ] {
+            let posted = build_branded_report(&report, None, &citations, 1, Some("lab-model"));
+            assert_eq!(
+                report_summary(&posted).as_deref(),
+                Some(written),
+                "{posted}"
+            );
+        }
         let long = format!("## Summary\n{}", "word ".repeat(200));
         let summary = report_summary(&long).unwrap_or_default();
         assert!(summary.ends_with('\u{2026}'));
