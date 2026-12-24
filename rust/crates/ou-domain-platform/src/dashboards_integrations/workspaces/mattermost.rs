@@ -41,6 +41,9 @@ use ou_notifications::public_note_approval::{
 };
 use ou_notifications::router::connect_prompt_in_mattermost;
 use ou_notifications::webhook_target::MATTERMOST_SERVER_ADDRESS;
+use ou_notifications::workflow_approval::{
+    decide_in_chat, is_workflow_approval_action, WorkflowApprovalAnswer, WorkflowApprovalChatPress,
+};
 use ou_notifications::workspace_bot_posts::{
     encode_mattermost_dialog_state, verify_mattermost_action_press, verify_mattermost_dialog_state,
     MattermostPressedAction,
@@ -1327,6 +1330,37 @@ async fn public_note_pressed(
     }
 }
 
+/// Approve or Dismiss pressed on the message of a workflow's request: decides it at once, and says
+/// so only to whoever pressed.
+async fn workflow_request_pressed(
+    state: &PlatformDomainState,
+    pool: &PgPool,
+    payload: &Value,
+    pressed: &MattermostPressedAction,
+) -> Response {
+    let press = WorkflowApprovalChatPress {
+        workspace: ChatWorkspace::Mattermost(&pressed.team_id),
+        chat_user_id: mattermost_user_of(payload),
+        channel_id: payload.get("channel_id").and_then(Value::as_str),
+        value: &pressed.value,
+    };
+    let answer = decide_in_chat(
+        pool,
+        state.auth_resolver.as_deref(),
+        &state.config.token_signing_key,
+        state.workflow_approvals.as_deref(),
+        press,
+    );
+    let text = match answer.await {
+        WorkflowApprovalAnswer::Said(answer) => message_text(answer.as_str(), &[]),
+        WorkflowApprovalAnswer::Connect { project_id } => {
+            let refusal = ChatRefusal::NotConnected;
+            refused_in(state, pool, pressed, Some(project_id), &refusal).await
+        }
+    };
+    Json(json!({ "ephemeral_text": text })).into_response()
+}
+
 /// Opens `dialog` for whoever pressed a button. `sends` is what it is sent back as, signed. An
 /// error is what they are told instead.
 async fn open_dialog(
@@ -1499,6 +1533,9 @@ pub(in super::super) async fn mattermost_interactive(
     };
     if is_public_note_approval_action(&press.action_id) {
         return public_note_pressed(&state, pool, &payload, press).await;
+    }
+    if is_workflow_approval_action(&press.action_id) {
+        return workflow_request_pressed(&state, pool, &payload, &press).await;
     }
     if let Some(form) = MattermostForm::opened_by(&press.action_id) {
         return record_forms::opened(&state, pool, &payload, press, form).await;

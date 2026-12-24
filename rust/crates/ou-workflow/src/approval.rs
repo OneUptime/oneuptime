@@ -18,7 +18,14 @@
 //! and the mail for the targets in Notify Channels itself, and sends them.
 //! Here the targets are read as Node reads them, and each is handed a plain
 //! card through the integration backend (`request-approval-notify`), which
-//! delivers it. The step reports what it delivered, as Node's does.
+//! delivers it. The step reports what it delivered, as Node's does. Where each
+//! card went is kept with the request, so that it says what became of the
+//! request once somebody decided or its time ran out ([`messages`]).
+
+mod messages;
+
+pub use self::messages::ApprovalMessage;
+pub(crate) use self::messages::{redraw_messages, NOTIFY, UPDATE};
 
 #[cfg(any(test, feature = "testkit"))]
 use crate::approval_storage::InMemoryApprovalStorage;
@@ -83,7 +90,7 @@ pub enum ApprovalStatus {
 
 impl ApprovalStatus {
     /// Whether people can still decide (`isUnifiedApprovalActionableStatus`).
-    fn is_actionable(self) -> bool {
+    pub fn is_actionable(self) -> bool {
         matches!(self, Self::Pending | Self::AwaitingSecondApproval)
     }
 
@@ -168,6 +175,9 @@ pub struct ApprovalRecord {
     /// Targets an approval card was delivered to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notified_channels: Option<Vec<String>>,
+    /// The messages in chats that ask for the decision, to say what became of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<ApprovalMessage>,
     /// How many times the request was written: each change adds one.
     pub revision: u64,
     /// What else Node keeps with the request, kept as it is.
@@ -371,13 +381,15 @@ impl ApprovalStore {
         }
     }
 
-    /// Notes the targets a card was delivered to (`updateNotifiedChannels`):
-    /// the request as it is then, `None` when it is no longer kept.
+    /// Notes the targets a card was delivered to (`updateNotifiedChannels`),
+    /// and the `messages` it went out as: the request as it is then, `None`
+    /// when it is no longer kept.
     pub async fn update_notified_channels(
         &self,
         project_id: &str,
         approval_id: &str,
         notified_channels: &[String],
+        messages: &[ApprovalMessage],
         now: DateTime<Utc>,
     ) -> Result<Option<ApprovalRecord>, WorkflowError> {
         for _ in 0..MAX_CAS_ATTEMPTS {
@@ -386,6 +398,7 @@ impl ApprovalStore {
             };
             let mut next = entry.record.clone();
             next.notified_channels = Some(notified_channels.to_vec());
+            next.messages = messages.to_vec();
             next.revision += 1;
             let ttl_seconds = remaining_ttl_seconds(entry.record.expires_at, now);
             if self
@@ -604,6 +617,8 @@ pub(crate) struct ApprovalStep<'a> {
     pub(crate) now: DateTime<Utc>,
     pub(crate) store: &'a ApprovalStore,
     pub(crate) notifier: &'a dyn IntegrationBackend,
+    /// Has the messages of a request say how it stands.
+    pub(crate) redraw: &'a (dyn Fn(&ApprovalRecord) + Send + Sync),
 }
 
 /// Runs a Request Approval step.
@@ -611,6 +626,7 @@ pub(crate) async fn run_request_approval(
     args: &Map<String, Value>,
     ctx: &mut ComponentRunContext<'_>,
 ) -> ComponentRunOutcome {
+    let (store, backend) = (&ctx.approval_store, &ctx.integration_backend);
     let step = ApprovalStep {
         project_id: ctx.project_id,
         workflow_id: ctx.workflow_id,
@@ -619,8 +635,9 @@ pub(crate) async fn run_request_approval(
         node_id: ctx.node_id,
         is_resume: ctx.is_resume,
         now: to_millis(ctx.now),
-        store: &ctx.approval_store,
-        notifier: ctx.integration_backend.as_ref(),
+        store,
+        notifier: backend.as_ref(),
+        redraw: &|record| redraw_messages(store, backend, record),
     };
     request_approval(args, &step, ctx.logs).await
 }
@@ -681,6 +698,7 @@ async fn decide(
                 .await
                 .map_err(|error| error.to_string())?
                 .unwrap_or(record);
+            (step.redraw)(&record);
         }
         return Ok(route(&record, step.now, logs));
     }
@@ -973,6 +991,7 @@ async fn make_request(
         decided_by_user_id: None,
         decision_reason: None,
         notified_channels: None,
+        messages: Vec::new(),
         revision: 1,
         other_fields: Map::new(),
     };
@@ -1105,6 +1124,7 @@ async fn notify(
     logs: &mut StepLog,
 ) -> Result<(), String> {
     let mut delivered: Vec<String> = Vec::new();
+    let mut messages: Vec<ApprovalMessage> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
     for target in parse_notify_targets(raw) {
         let card = ApprovalStore::build_interactive_card(record, target.kind, &target.target);
@@ -1113,23 +1133,31 @@ async fn notify(
         } else {
             let card = card.as_object().cloned().unwrap_or_default();
             step.notifier
-                .execute_integration("request-approval-notify", step.project_id, &card)
+                .execute_integration(NOTIFY, step.project_id, &card)
                 .await
                 .map_err(|err| err.to_string())
         };
         match sent {
-            Ok(_) => delivered.push(target.raw()),
+            Ok(answer) => {
+                delivered.push(target.raw());
+                messages.extend(ApprovalMessage::sent(&answer));
+            }
             Err(error) => failed.push(format!("{}: {error}", target.raw())),
         }
     }
     if !delivered.is_empty() {
+        let (project_id, now) = (step.project_id, step.now);
         let updated = step
             .store
-            .update_notified_channels(step.project_id, &record.approval_id, &delivered, step.now)
+            .update_notified_channels(project_id, &record.approval_id, &delivered, &messages, now)
             .await
             .map_err(|error| error.to_string())?;
         if let Some(updated) = updated {
             *record = updated;
+        }
+        // Somebody was asked first and decided while the others were being asked.
+        if record.status != ApprovalStatus::Pending {
+            (step.redraw)(record);
         }
     }
     if !failed.is_empty() {
@@ -1173,6 +1201,12 @@ mod tests {
     #[derive(Debug, Default)]
     struct Notifier {
         cards: Mutex<Vec<(String, String, Value)>>,
+        /// The message a card in a chat goes out as, where it is told.
+        sent_as: Option<Value>,
+        /// How each request stood whose messages were to be drawn again.
+        redrawn: Mutex<Vec<ApprovalStatus>>,
+        /// Whoever approves the request as its card goes out, and where it is kept.
+        approves: Option<(&'static str, ApprovalStore)>,
     }
 
     #[async_trait]
@@ -1185,13 +1219,22 @@ mod tests {
         ) -> Result<Value, WorkflowError> {
             let card = Value::Object(args.clone());
             let channel = card["channel"].as_str().unwrap_or_default().to_string();
+            let is_email = card["kind"] == "email";
             self.cards
                 .lock()
                 .push((component_id.to_string(), project_id.to_string(), card));
             if channel.contains("fail") {
                 return Err(WorkflowError::Internal(format!("boom {channel}")));
             }
-            Ok(json!({}))
+            if let Some((approver, store)) = &self.approves {
+                store
+                    .record_decision(&decision(approver, true), at(0))
+                    .await?;
+            }
+            match &self.sent_as {
+                Some(message) if !is_email => Ok(json!({ "message": message })),
+                _ => Ok(json!({})),
+            }
         }
     }
 
@@ -1227,6 +1270,7 @@ mod tests {
             now: at(ms),
             store,
             notifier,
+            redraw: &|record| notifier.redrawn.lock().push(record.status),
         };
         let mut logs = StepLog::default();
         let args = args.as_object().cloned().unwrap_or_default();
@@ -1558,6 +1602,7 @@ mod tests {
                 decided_by_user_id: None,
                 decision_reason: None,
                 notified_channels: None,
+                messages: Vec::new(),
                 revision: 1,
                 other_fields: Map::new(),
             }))
@@ -2247,6 +2292,46 @@ mod tests {
                 })
             )]
         );
+    }
+
+    /// #18296: a message in a chat is kept with the request, and drawn again as soon as it no
+    /// longer says how the request stands.
+    #[tokio::test]
+    async fn the_messages_of_a_request_are_kept_to_say_what_became_of_it(
+    ) -> Result<(), WorkflowError> {
+        let message = json!({ "kind": "slack", "channel": "C0OPS", "messageId": "1767225600.1" });
+        let args = settings(json!({ "notify-channels": "slack:#ops, email:ops@example.com" }));
+
+        let store = ApprovalStore::default();
+        let notifier = Notifier {
+            sent_as: Some(message.clone()),
+            ..Notifier::default()
+        };
+        run_node(&args, "approval-1", &store, &notifier, 0).await;
+        let kept = store.get(PROJECT, APPROVAL).await?;
+        let messages = kept.map(|record| record.messages).unwrap_or_default();
+        assert_eq!(json!(messages), json!([message]));
+        // A run that comes back while people can still decide changes nothing.
+        let back = (MINUTE, true);
+        run_step(&args, "approval-1", &store, &notifier, back).await;
+        assert!(notifier.redrawn.lock().is_empty());
+        let over = (60 * MINUTE, true);
+        let (outcome, _) = run_step(&args, "approval-1", &store, &notifier, over).await;
+        assert_eq!(outcome.execute_port, "timed-out");
+        assert_eq!(*notifier.redrawn.lock(), [ApprovalStatus::Expired]);
+
+        // Somebody approves it before every card is out: the first ones went out as pending.
+        let storage = Arc::new(InMemoryApprovalStorage::default());
+        let store = ApprovalStore::new(storage.clone());
+        let notifier = Notifier {
+            sent_as: Some(message),
+            approves: Some((FIRST, ApprovalStore::new(storage))),
+            ..Notifier::default()
+        };
+        let args = settings(json!({ "notify-channels": "slack:#ops" }));
+        run_node(&args, "approval-1", &store, &notifier, 0).await;
+        assert_eq!(*notifier.redrawn.lock(), [ApprovalStatus::Approved]);
+        Ok(())
     }
 
     /// What Node's own store kept for the same requests and decisions

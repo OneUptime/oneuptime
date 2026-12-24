@@ -208,6 +208,8 @@ export interface UnifiedApprovalEligibilityResult {
 export interface UnifiedApprovalListOptions {
   engines?: Array<UnifiedApprovalEngine> | undefined;
   riskLevels?: Array<UnifiedApprovalRiskLevel> | undefined;
+  // Only what waits on this record: an item's subjectId.
+  subjectId?: string | undefined;
   onlyActionableByCurrentUser?: boolean | undefined;
   limit?: number | undefined;
   now?: Date | undefined;

@@ -3,29 +3,32 @@
 //! registers (`FeatureSet/Workflow/Index.ts`) queues the run.
 
 use async_trait::async_trait;
-use axum::extract::State as AxumState;
+use axum::extract::{Path, State as AxumState};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json as AxumJson, Router};
+use chrono::{Duration as ChronoDuration, Utc};
 use fred::prelude::KeysInterface;
 use ou_cache::ValkeyCacheBackend;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::workspace_bot_posts::verify_mattermost_action_press;
 use ou_notifications::{
     EmailError, EmailMessage, MailTransport, MicrosoftTeamsClient, MicrosoftTeamsCloud, SlackClient,
 };
 use ou_workflow::{
-    verify_unified_approval_action_payload, ApprovalDecision, ApprovalStatus, ApprovalStore,
-    ExecuteWorkflowRequest, InMemoryWorkflowQueue, InMemoryWorkflowStore, IntegrationBackend,
-    LiveIntegrationBackend, QueuedWorkflowJob, ValkeyApprovalStorage, WorkflowDefinition,
-    WorkflowEdge, WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowNode, WorkflowQueue,
-    WorkflowRunAs, WorkflowStatus, WorkspaceAuthLoader, WorkspaceAuthRecord,
-    UNIFIED_APPROVAL_APPROVE_ACTION_ID, UNIFIED_APPROVAL_DISMISS_ACTION_ID,
+    verify_unified_approval_action_payload, ApprovalDecision, ApprovalMessage, ApprovalRecord,
+    ApprovalStatus, ApprovalStore, ExecuteWorkflowRequest, InMemoryWorkflowQueue,
+    InMemoryWorkflowStore, IntegrationBackend, LiveIntegrationBackend, QueuedWorkflowJob,
+    ValkeyApprovalStorage, WorkflowDefinition, WorkflowEdge, WorkflowEngine, WorkflowError,
+    WorkflowGraph, WorkflowNode, WorkflowQueue, WorkflowRunAs, WorkflowStatus, WorkspaceAuthLoader,
+    WorkspaceAuthRecord, UNIFIED_APPROVAL_APPROVE_ACTION_ID, UNIFIED_APPROVAL_DISMISS_ACTION_ID,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
 
 const PROJECT: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
@@ -483,15 +486,20 @@ impl MailTransport for RecordingMailTransport {
     }
 }
 
-/// Regression test for #16602 (`R3-T7-05`): `LiveIntegrationBackend` must implement
-/// `"request-approval-notify"` so `RequestApproval`'s `notify-channels` delivers real Slack,
-/// Microsoft Teams, Mattermost, and Email approval notifications instead of returning
-/// `Unsupported integration component`.
-#[tokio::test]
-async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
-) -> Result<(), Box<dyn std::error::Error>> {
-    type CapturedCalls = Arc<Mutex<Vec<(String, Value)>>>;
-    let calls: CapturedCalls = Arc::new(Mutex::new(Vec::new()));
+/// What the chats were asked, in order: a message to post as the chat's name, one to change as the
+/// name and which it is.
+type AskedOfChats = Arc<Mutex<Vec<(String, Value)>>>;
+
+const SLACK_MESSAGE: &str = "1700000000.0001";
+const TEAMS_CONVERSATION: &str = "19:ops-channel@thread.tacv2";
+const TEAMS_MESSAGE: &str = "act-1";
+const MATTERMOST_CHANNEL: &str = "mmchan12345678901234567890";
+const MATTERMOST_MESSAGE: &str = "thecardthatwasposted123456";
+
+/// Slack, Microsoft Teams and Mattermost, which take every message and every change of one.
+async fn chats(asked: &AskedOfChats) -> Result<String, std::io::Error> {
+    type Asked = AxumState<AskedOfChats>;
+    type Said = AxumJson<Value>;
     let router = Router::new()
         .route(
             "/api/conversations.list",
@@ -501,64 +509,101 @@ async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
         )
         .route(
             "/api/chat.postMessage",
-            post(
-                |AxumState(log): AxumState<CapturedCalls>, AxumJson(body): AxumJson<Value>| async move {
-                    log.lock().push(("slack".to_owned(), body));
-                    AxumJson(json!({ "ok": true, "ts": "1700000000.0001", "channel": "C12345" }))
-                },
-            ),
+            post(|AxumState(log): Asked, AxumJson(body): Said| async move {
+                log.lock().push(("slack".to_owned(), body));
+                AxumJson(json!({ "ok": true, "ts": SLACK_MESSAGE, "channel": "C12345" }))
+            }),
         )
         .route(
-            "/v3/conversations/{conv_id}/activities",
-            post(
-                |AxumState(log): AxumState<CapturedCalls>, AxumJson(body): AxumJson<Value>| async move {
-                    log.lock().push(("teams".to_owned(), body));
-                    AxumJson(json!({ "id": "act-1" }))
+            "/api/chat.update",
+            post(|AxumState(log): Asked, AxumJson(body): Said| async move {
+                let message = format!("slack {} {}", body["channel"], body["ts"]);
+                log.lock().push((message.replace('"', ""), body));
+                AxumJson(json!({ "ok": true }))
+            }),
+        )
+        .route(
+            "/v3/conversations/{conversation}/activities",
+            post(|AxumState(log): Asked, AxumJson(body): Said| async move {
+                log.lock().push(("teams".to_owned(), body));
+                AxumJson(json!({ "id": TEAMS_MESSAGE }))
+            }),
+        )
+        .route(
+            "/v3/conversations/{conversation}/activities/{activity}",
+            put(
+                |Path((conversation, activity)): Path<(String, String)>,
+                 AxumState(log): Asked,
+                 AxumJson(body): Said| async move {
+                    let message = format!("teams {conversation} {activity}");
+                    log.lock().push((message, body));
+                    AxumJson(json!({ "id": activity }))
                 },
             ),
         )
         .route(
             &format!("/api/v4/teams/{MATTERMOST_TEAM}/channels/name/oncall"),
-            get(|| async { AxumJson(json!({ "id": "mmchan12345678901234567890" })) }),
+            get(|| async { AxumJson(json!({ "id": MATTERMOST_CHANNEL })) }),
         )
         .route(
             "/api/v4/posts",
-            post(
-                |AxumState(log): AxumState<CapturedCalls>, AxumJson(body): AxumJson<Value>| async move {
-                    log.lock().push(("mattermost".to_owned(), body));
-                    AxumJson(json!({ "id": "thecardthatwasposted123456" }))
+            post(|AxumState(log): Asked, AxumJson(body): Said| async move {
+                log.lock().push(("mattermost".to_owned(), body));
+                AxumJson(json!({ "id": MATTERMOST_MESSAGE }))
+            }),
+        )
+        .route(
+            "/api/v4/posts/{post}/patch",
+            put(
+                |Path(post): Path<String>, AxumState(log): Asked, AxumJson(body): Said| async move {
+                    log.lock().push((format!("mattermost {post}"), body));
+                    AxumJson(json!({ "id": post }))
                 },
             ),
         )
-        .with_state(Arc::clone(&calls));
-
+        .with_state(Arc::clone(asked));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let base_url = format!("http://{addr}");
-    let server_handle = tokio::spawn(async move {
+    let base_url = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
+    Ok(base_url)
+}
 
-    let mail = Arc::new(RecordingMailTransport::default());
+/// What sends the messages to the chats at `base_url`, with their buttons signed under
+/// `signing_key`.
+fn live_in_chats(base_url: &str, signing_key: &str) -> LiveIntegrationBackend {
     let permissive_ssrf = SsrfPolicy {
         allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_owned())],
         ..SsrfPolicy::default()
     };
-
-    let signing_key = "test-workflow-approval-signing-key";
-    let live = LiveIntegrationBackend::new()
+    LiveIntegrationBackend::new()
         .with_slack_client(Arc::new(SlackClient::new(format!("{base_url}/api"), false)))
         .with_teams_client(Arc::new(MicrosoftTeamsClient::new(
             MicrosoftTeamsCloud::Commercial,
             false,
         )))
         .with_workspace_auth_loader(Arc::new(StaticWorkspaceAuth {
-            base_url: base_url.clone(),
+            base_url: base_url.to_owned(),
         }))
-        .with_mail_transport(Arc::clone(&mail) as Arc<dyn MailTransport>)
         .with_dashboard_url("https://oneuptime.example")
         .with_token_signing_key(signing_key)
-        .with_ssrf_policy(permissive_ssrf);
+        .with_ssrf_policy(permissive_ssrf)
+}
+
+/// Regression test for #16602 (`R3-T7-05`): `LiveIntegrationBackend` must implement
+/// `"request-approval-notify"` so `RequestApproval`'s `notify-channels` delivers real Slack,
+/// Microsoft Teams, Mattermost, and Email approval notifications instead of returning
+/// `Unsupported integration component`.
+#[tokio::test]
+async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let calls = AskedOfChats::default();
+    let base_url = chats(&calls).await?;
+    let mail = Arc::new(RecordingMailTransport::default());
+    let signing_key = "test-workflow-approval-signing-key";
+    let live = live_in_chats(&base_url, signing_key)
+        .with_mail_transport(Arc::clone(&mail) as Arc<dyn MailTransport>);
 
     let store = Arc::new(InMemoryWorkflowStore::default());
     let queue = Arc::new(InMemoryWorkflowQueue::default());
@@ -573,7 +618,6 @@ async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
     store.upsert_workflow(wf);
 
     let waiting = engine.execute(start(false)).await?;
-    server_handle.abort();
 
     assert_eq!(waiting.workflow_status, WorkflowStatus::Waiting);
     assert!(
@@ -691,17 +735,14 @@ async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
         mm_actions[0]["integration"]["url"],
         json!("https://oneuptime.example/api/mattermost/interactive")
     );
-    assert_eq!(
-        mm_actions[0]["integration"]["context"]["action_id"],
-        json!(UNIFIED_APPROVAL_APPROVE_ACTION_ID)
-    );
-    let mm_approve = verify_unified_approval_action_payload(
-        mm_actions[0]["integration"]["context"]["payload"]
-            .as_str()
-            .unwrap_or_default(),
-        signing_key,
-    )
-    .ok_or("Mattermost Approve button must carry valid signed ua1 token")?;
+    // A press counts only with a context that is signed for the team it was posted in.
+    let context = Some(&mm_actions[0]["integration"]["context"]);
+    let mm_press =
+        verify_mattermost_action_press(signing_key, context, Some(MATTERMOST_TEAM), None)
+            .ok_or("a press of the Mattermost Approve button must be known as one")?;
+    assert_eq!(mm_press.action_id, UNIFIED_APPROVAL_APPROVE_ACTION_ID);
+    let mm_approve = verify_unified_approval_action_payload(&mm_press.value, signing_key)
+        .ok_or("Mattermost Approve button must carry valid signed ua1 token")?;
     assert_eq!(mm_approve.source_record_id, approval_id);
     assert_eq!(mm_approve.action, "Approve");
 
@@ -713,6 +754,135 @@ async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
         .text
         .as_deref()
         .is_some_and(|b| b.contains("https://oneuptime.example/dashboard/")));
+    Ok(())
+}
+
+/// What a chat is asked when `message` is changed, as [`chats`] keeps it.
+fn change_of(message: &ApprovalMessage) -> String {
+    let (channel, id) = (&message.channel, &message.message_id);
+    match message.kind.as_str() {
+        "slack" => format!("slack {channel} {id}"),
+        // A message in a channel is changed in the conversation it began there.
+        "teams" => format!("teams {channel};messageid={id} {id}"),
+        _ => format!("mattermost {id}"),
+    }
+}
+
+/// `messages` as their chats were last asked to show them, once each of them `says` so.
+async fn each_says(
+    asked: &AskedOfChats,
+    messages: &[ApprovalMessage],
+    says: &str,
+) -> Result<Vec<Value>, String> {
+    for _ in 0..200 {
+        let so_far = asked.lock().clone();
+        let last = |message: &ApprovalMessage| {
+            let change = change_of(message);
+            let (_, shown) = so_far.iter().rfind(|(what, _)| *what == change)?;
+            shown.to_string().contains(says).then(|| shown.clone())
+        };
+        if let Some(shown) = messages.iter().map(last).collect::<Option<Vec<_>>>() {
+            return Ok(shown);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let asked = asked.lock().clone();
+    Err(format!("not every message says \"{says}\": {asked:?}"))
+}
+
+/// How many buttons a chat was asked to show with a message.
+fn buttons_of(shown: &Value) -> usize {
+    let blocks = shown["blocks"].as_array().into_iter().flatten();
+    let in_slack = blocks
+        .filter(|block| block["type"] == json!("actions"))
+        .map(|block| &block["elements"]);
+    let elsewhere = [
+        shown.pointer("/attachments/0/content/actions"),
+        shown.pointer("/props/attachments/0/actions"),
+    ];
+    in_slack
+        .chain(elsewhere.into_iter().flatten())
+        .filter_map(Value::as_array)
+        .map(Vec::len)
+        .sum()
+}
+
+/// #18296: every message that asked for a decision says how its request stands. It has its
+/// buttons as long as somebody can decide, and none once it was decided or its time ran out.
+#[tokio::test]
+async fn the_messages_say_what_became_of_a_request() -> Result<(), Box<dyn std::error::Error>> {
+    let asked = AskedOfChats::default();
+    let base_url = chats(&asked).await?;
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let mut engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
+    engine.integration_backend = Arc::new(live_in_chats(&base_url, "signing-key"));
+    let mut workflow = approval_workflow(true);
+    workflow.graph.nodes[1].arguments.insert(
+        "notify-channels".to_owned(),
+        json!(format!(
+            "slack:#ops, teams:{TEAMS_CONVERSATION}, mattermost:#oncall"
+        )),
+    );
+    store.upsert_workflow(workflow);
+    let waiting = engine.execute(start(false)).await?;
+    let approval_id = format!("{}:appr", waiting.id);
+    let request = engine.approval_store.get(PROJECT, &approval_id).await?;
+    let request = request.ok_or("no request is kept")?;
+    let sent = |kind: &str, channel: &str, message_id: &str, team_id: Option<&str>| {
+        let (kind, channel) = (kind.to_owned(), channel.to_owned());
+        ApprovalMessage {
+            kind,
+            channel,
+            message_id: message_id.to_owned(),
+            team_id: team_id.map(str::to_owned),
+            is_direct: false,
+        }
+    };
+    assert_eq!(
+        request.messages,
+        [
+            sent("slack", "C12345", SLACK_MESSAGE, None),
+            sent("teams", TEAMS_CONVERSATION, TEAMS_MESSAGE, None),
+            sent(
+                "mattermost",
+                MATTERMOST_CHANNEL,
+                MATTERMOST_MESSAGE,
+                Some(MATTERMOST_TEAM)
+            ),
+        ]
+    );
+
+    engine
+        .decide_approval(decision(&approval_id, FIRST, true))
+        .await?;
+    for shown in each_says(&asked, &request.messages, "Approved, waiting for 1 more").await? {
+        assert!(buttons_of(&shown) >= 2, "{shown}");
+    }
+    engine
+        .decide_approval(decision(&approval_id, SECOND, true))
+        .await?;
+    for shown in each_says(&asked, &request.messages, "✅ Approved").await? {
+        assert_eq!(buttons_of(&shown), 0, "{shown}");
+    }
+
+    // Nobody decided in time, and somebody comes to the message after that.
+    let mut late = ApprovalRecord {
+        approval_id: "an-earlier-run:appr".to_owned(),
+        created_at: Utc::now() - ChronoDuration::hours(2),
+        expires_at: Utc::now() - ChronoDuration::hours(1),
+        ..request
+    };
+    for message in &mut late.messages {
+        message.message_id = "alateone12345678901234567".to_owned();
+    }
+    engine.approval_store.create(&late).await?;
+    let found = engine.approval_asked_about(PROJECT, &late.approval_id);
+    let status = found.await?.map(|request| request.status);
+    assert_eq!(status, Some(ApprovalStatus::Expired));
+    for shown in each_says(&asked, &late.messages, "Ran out of time").await? {
+        assert_eq!(buttons_of(&shown), 0, "{shown}");
+    }
     Ok(())
 }
 

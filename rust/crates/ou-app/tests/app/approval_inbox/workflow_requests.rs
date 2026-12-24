@@ -227,7 +227,7 @@ impl Inbox {
         Ok(())
     }
 
-    async fn status_of(&self, request: &str) -> TestResult<ApprovalStatus> {
+    pub(super) async fn status_of(&self, request: &str) -> TestResult<ApprovalStatus> {
         let kept = self
             .workflow_engine
             .approval_store
@@ -306,6 +306,46 @@ async fn a_role_limited_to_a_label_decides_the_requests_of_its_workflows() -> Te
         .await?;
     let waiting = [&of_production, &of_unlabelled];
     inbox.assert_shown(&owner, &waiting).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_workflows_page_lists_the_requests_of_that_workflow() -> TestResult {
+    let inbox = ou_testkit::or_skip!(inbox().await?);
+    let deploy = inbox.workflow("Deploy", "Default", None).await?;
+    let rotate = inbox.workflow("Rotate keys", "Default", None).await?;
+    let quiet = inbox.workflow("Clean up", "Default", None).await?;
+    let of_deploy = inbox.request(deploy, "deploy").await?;
+    let of_rotate = inbox.request(rotate, "rotate").await?;
+    let person = inbox
+        .person(vec![UserPermission::allow("WorkflowMember")])
+        .await?;
+
+    // A short list: what waits on the other workflows takes no place in it.
+    for (workflow, waiting) in [
+        (deploy, vec![of_deploy.as_str()]),
+        (rotate, vec![of_rotate.as_str()]),
+        (quiet, Vec::new()),
+    ] {
+        let (status, listing) = inbox
+            .post_as(
+                &person.token,
+                "/api/unified-approval/list",
+                json!({
+                    "engines": ["Workflow"],
+                    "subjectId": workflow.to_string().to_uppercase(),
+                    "limit": 1
+                }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{listing}");
+        assert_eq!(listing["totalCount"], json!(waiting.len()), "{listing}");
+        assert_eq!(
+            ids(&listing["items"]),
+            BTreeSet::from_iter(waiting),
+            "{listing}"
+        );
+    }
     Ok(())
 }
 
