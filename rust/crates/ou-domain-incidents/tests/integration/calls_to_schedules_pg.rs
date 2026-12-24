@@ -314,7 +314,7 @@ async fn a_call_outside_a_schedule_s_hours_goes_to_the_next_rule() -> TestResult
     )
     .fetch_one(&world.pool)
     .await?;
-    assert_eq!(status, "No on-call engineer available.");
+    assert_eq!(status, "No on-call user available in any escalation rule");
 
     exec(
         &world.pool,
