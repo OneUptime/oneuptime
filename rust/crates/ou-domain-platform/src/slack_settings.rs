@@ -694,6 +694,7 @@ async fn enterprise_id_of_workspace(
     );
     let answer = pinned_json_call(
         &state.slack_connect.ssrf_policy,
+        "Slack address",
         Method::POST,
         &url,
         Some(&connection.auth_token),

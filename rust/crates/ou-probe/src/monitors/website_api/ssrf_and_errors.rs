@@ -489,6 +489,7 @@ fn map_ssrf_validation_error(
             }
         }
         SsrfError::ResolutionFailed(msg) => (msg, Refusal::Unreachable),
+        SsrfError::Unreachable => (SsrfError::Unreachable.to_string(), Refusal::Unreachable),
         SsrfError::DisallowedProtocol(msg) | SsrfError::InvalidUrl(msg) => {
             (msg, Refusal::InvalidTarget)
         }

@@ -1,34 +1,9 @@
 use super::*;
+use crate::smtp_egress::SystemResolver;
+use crate::webhook_target::{
+    allowed_webhook_target, MATRIX_HOMESERVER_ADDRESS, MATTERMOST_SERVER_ADDRESS,
+};
 use ou_runtime::job_places::WaitsOutside;
-
-/// Resolves all IP addresses of `parsed`'s host for SSRF validation and DNS pinning.
-async fn resolve_workspace_host_ips(parsed: &Url) -> Result<Vec<IpAddr>, String> {
-    let Some(host) = parsed.host() else {
-        return Err("Workspace server URL has no host".to_owned());
-    };
-    match host {
-        Host::Ipv4(v4) => Ok(vec![IpAddr::V4(v4)]),
-        Host::Ipv6(v6) => Ok(vec![IpAddr::V6(v6)]),
-        Host::Domain(domain) => {
-            let port = parsed.port_or_known_default().unwrap_or(443);
-            let addrs = tokio::net::lookup_host((domain, port))
-                .await
-                .map_err(|err| format!("Failed to resolve workspace host '{domain}': {err}"))?;
-            let mut ips = Vec::new();
-            for addr in addrs {
-                if !ips.contains(&addr.ip()) {
-                    ips.push(addr.ip());
-                }
-            }
-            if ips.is_empty() {
-                return Err(format!(
-                    "Workspace host '{domain}' resolved to no IP addresses"
-                ));
-            }
-            Ok(ips)
-        }
-    }
-}
 
 /// Executes one Mattermost or Matrix API call after validating `server_url + path` and
 /// `resolved_ips` against `ssrf_policy`, pinning DNS resolution to `resolved_ips` and
@@ -139,11 +114,15 @@ impl WorkspaceBotPosts {
             code: String::new(),
             message,
         };
-        let parsed = self
-            .ssrf_policy
-            .validate_url(&full_url)
-            .map_err(|err| refused(err.to_string()))?;
-        let resolved_ips = resolve_workspace_host_ips(&parsed).await.map_err(refused)?;
+        let called = if workspace_type == WorkspaceType::Matrix {
+            MATRIX_HOMESERVER_ADDRESS
+        } else {
+            MATTERMOST_SERVER_ADDRESS
+        };
+        let (_, resolved_ips) =
+            allowed_webhook_target(&self.ssrf_policy, &SystemResolver, called, &full_url)
+                .await
+                .map_err(refused)?;
         call_pinned_server(
             &self.ssrf_policy,
             PinnedServerCall {

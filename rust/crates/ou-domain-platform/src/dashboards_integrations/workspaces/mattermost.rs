@@ -33,6 +33,7 @@ use ou_notifications::router::{
     add_chat_record_note, assert_may_add_chat_record_note, execute_chat_record_move,
     is_chat_record_move_action,
 };
+use ou_notifications::webhook_target::MATTERMOST_SERVER_ADDRESS;
 use ou_notifications::workspace_bot_posts::{
     encode_mattermost_dialog_state, verify_mattermost_action_press, verify_mattermost_dialog_state,
     MattermostPressedAction,
@@ -155,6 +156,7 @@ async fn fetch_mattermost_bot(base: &str, access_token: &str) -> Result<Mattermo
     let policy = webhook_ssrf_policy_from_process_env();
     match pinned_json_call(
         &policy,
+        MATTERMOST_SERVER_ADDRESS,
         Method::GET,
         &format!("{base}/api/v4/users/me"),
         Some(access_token),
@@ -180,6 +182,7 @@ async fn fetch_mattermost_teams(
     let policy = webhook_ssrf_policy_from_process_env();
     match pinned_json_call(
         &policy,
+        MATTERMOST_SERVER_ADDRESS,
         Method::GET,
         &format!("{base}/api/v4/users/me/teams"),
         Some(access_token),
@@ -850,6 +853,7 @@ pub(in super::super) async fn mattermost_list_channels(
     let public_url = format!("{server_url}/api/v4/teams/{encoded_team_id}/channels?per_page=200");
     let public_channels = match pinned_json_call(
         &policy,
+        MATTERMOST_SERVER_ADDRESS,
         Method::GET,
         &public_url,
         Some(&access_token),
@@ -872,6 +876,7 @@ pub(in super::super) async fn mattermost_list_channels(
     let my_url = format!("{server_url}/api/v4/users/me/teams/{encoded_team_id}/channels");
     let my_channels = match pinned_json_call(
         &policy,
+        MATTERMOST_SERVER_ADDRESS,
         Method::GET,
         &my_url,
         Some(&access_token),
@@ -992,6 +997,7 @@ pub(in super::super) async fn mattermost_test_channel(
     .to_string();
     match pinned_json_call(
         &policy,
+        MATTERMOST_SERVER_ADDRESS,
         Method::POST,
         &format!("{server_url}/api/v4/posts"),
         Some(&access_token),
@@ -1064,8 +1070,16 @@ pub(in super::super) async fn mattermost_account_suggestion(
         let policy = webhook_ssrf_policy_from_process_env();
         let encoded_email = encode_path_segment(&email_str);
         let url = format!("{server_url}/api/v4/users/email/{encoded_email}");
-        if let Ok((st, val)) =
-            pinned_json_call(&policy, Method::GET, &url, Some(&access_token), None, None).await
+        if let Ok((st, val)) = pinned_json_call(
+            &policy,
+            MATTERMOST_SERVER_ADDRESS,
+            Method::GET,
+            &url,
+            Some(&access_token),
+            None,
+            None,
+        )
+        .await
         {
             let is_bot = val.get("is_bot").and_then(Value::as_bool).unwrap_or(false);
             if st.is_success() && !is_bot {
@@ -1259,9 +1273,9 @@ pub(in super::super) async fn mattermost_interactive(
                 }
             })
             .to_string();
-            let policy = webhook_ssrf_policy_from_process_env();
             return match pinned_json_call(
-                &policy,
+                &webhook_ssrf_policy_from_process_env(),
+                MATTERMOST_SERVER_ADDRESS,
                 Method::POST,
                 &format!("{server_url}/api/v4/actions/dialogs/open"),
                 Some(&access_token),
@@ -1410,9 +1424,9 @@ pub(in super::super) async fn mattermost_interactive(
             }
         })
         .to_string();
-        let policy = webhook_ssrf_policy_from_process_env();
         return match pinned_json_call(
-            &policy,
+            &webhook_ssrf_policy_from_process_env(),
+            MATTERMOST_SERVER_ADDRESS,
             Method::POST,
             &format!("{server_url}/api/v4/actions/dialogs/open"),
             Some(&access_token),

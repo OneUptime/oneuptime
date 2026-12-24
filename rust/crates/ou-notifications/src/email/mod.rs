@@ -37,7 +37,7 @@ pub(super) use serde_json::{json, Value};
 pub(super) use sha2::{Digest, Sha256};
 pub(super) use std::collections::{BTreeMap, HashMap};
 pub(super) use std::future::Future;
-pub(super) use std::net::{IpAddr, Ipv4Addr};
+pub(super) use std::net::Ipv4Addr;
 pub(super) use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 pub(super) use std::sync::Arc;
 pub(super) use std::time::Duration;

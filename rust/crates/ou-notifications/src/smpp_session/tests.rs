@@ -782,12 +782,15 @@ async fn an_account_s_own_enquire_link_interval_and_response_timeout_are_kept() 
 /// the allowlist names them exactly.
 #[tokio::test]
 async fn a_private_smsc_is_reached_where_the_instance_allows_private_targets() -> TestResult {
-    use crate::custom_channel::ssrf_policy_from_webhook_env;
+    use crate::custom_channel::webhook_ssrf_policy;
     use crate::smpp_snpp::resolve_validated_tcp_target;
 
-    let strict = ssrf_policy_from_webhook_env(None, None);
-    let private = ssrf_policy_from_webhook_env(Some("true"), None);
-    let listed = ssrf_policy_from_webhook_env(None, Some("10.20.30.40"));
+    let installation = |pairs: &[(&str, &str)]| {
+        webhook_ssrf_policy(&ou_config::EnvSource::from_pairs(pairs.iter().copied()))
+    };
+    let strict = installation(&[]);
+    let private = installation(&[("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true")]);
+    let listed = installation(&[("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "10.20.30.40")]);
 
     let refused = resolve_validated_tcp_target(&strict, "10.20.30.40", 2775, "SMPP").await;
     let said = refused.err().map(|err| err.to_string()).unwrap_or_default();

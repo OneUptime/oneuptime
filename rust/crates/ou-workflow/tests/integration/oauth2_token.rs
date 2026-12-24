@@ -1386,11 +1386,10 @@ async fn a_token_url_on_this_machine_is_never_sent_credentials_by_a_server() -> 
     let Err(WorkflowError::BadData(reason)) = refused else {
         return Err(format!("not refused: {refused:?}").into());
     };
-    assert!(
-        reason.starts_with(
-            "Could not reach the token endpoint: OneUptime does not send OAuth credentials there: "
-        ),
-        "{reason}"
+    assert_eq!(
+        reason,
+        "Could not reach the token endpoint: OAuth token URL host 127.0.0.1 is not allowed: \
+         loopback address."
     );
     assert!(provider.heard().is_empty());
     let row = stored(&harness, &variable).await?;

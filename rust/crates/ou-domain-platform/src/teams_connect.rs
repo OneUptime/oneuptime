@@ -542,6 +542,7 @@ async fn token_request(
     let url = format!("{}/oauth2/v2.0/token", app.authority_url(tenant));
     match pinned_json_call(
         &app.ssrf_policy,
+        "Microsoft address",
         Method::POST,
         &url,
         None,
@@ -567,7 +568,17 @@ async fn graph_read(
     token: &str,
     what: &str,
 ) -> Result<Value, Refusal> {
-    match pinned_json_call(&app.ssrf_policy, Method::GET, url, Some(token), None, None).await {
+    match pinned_json_call(
+        &app.ssrf_policy,
+        "Microsoft address",
+        Method::GET,
+        url,
+        Some(token),
+        None,
+        None,
+    )
+    .await
+    {
         Ok((status, answer)) if status.is_success() => Ok(answer),
         Ok((status, _)) => Err(could_not_finish(format!(
             "Microsoft answered {what} with HTTP {status}."

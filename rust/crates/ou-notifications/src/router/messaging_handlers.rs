@@ -13,9 +13,11 @@ use crate::router::stores::NewWebhookLog;
 use crate::rules::js_number;
 use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
 use crate::slack::{build_slack_blocks, SlackBlockInput};
+use crate::smtp_egress::SystemResolver;
 use crate::teams::TeamsCardButton;
 use crate::telegram_updates::{handle_telegram_update, TelegramUpdateContext};
 use crate::webhook_address::{mask_webhook_address, mask_webhook_address_in};
+use crate::webhook_target::allowed_webhook_target;
 use crate::whatsapp_store::{
     build_whatsapp_status_message, WhatsAppSentRecord, WhatsAppStatusTransition,
 };
@@ -31,7 +33,6 @@ use ou_wire::ExceptionCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -1275,37 +1276,6 @@ async fn record_webhook_outcome(
     }
 }
 
-/// Resolves the outbound webhook target's IP addresses on the server so caller-supplied
-/// `resolved_ips` can never bypass [`SsrfPolicy`] (`#13926`).
-async fn resolve_webhook_target_ips(raw_url: &str) -> Result<Vec<IpAddr>, String> {
-    let parsed =
-        reqwest::Url::parse(raw_url.trim()).map_err(|e| format!("Invalid webhook URL: {e}"))?;
-    match parsed.host() {
-        Some(url::Host::Ipv4(ip)) => Ok(vec![IpAddr::V4(ip)]),
-        Some(url::Host::Ipv6(ip)) => Ok(vec![IpAddr::V6(ip)]),
-        Some(url::Host::Domain(domain)) => {
-            let port = parsed.port_or_known_default().unwrap_or(443);
-            let addrs = tokio::net::lookup_host((domain, port))
-                .await
-                .map_err(|e| format!("Failed to resolve webhook host `{domain}`: {e}"))?;
-            let mut ips = Vec::new();
-            for addr in addrs {
-                let ip = addr.ip();
-                if !ips.contains(&ip) {
-                    ips.push(ip);
-                }
-            }
-            if ips.is_empty() {
-                return Err(format!(
-                    "Webhook host `{domain}` resolved to no IP addresses"
-                ));
-            }
-            Ok(ips)
-        }
-        None => Err("Webhook URL is missing a host".to_owned()),
-    }
-}
-
 pub(super) async fn handle_outgoing_webhook_send(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
@@ -1363,8 +1333,15 @@ pub(super) async fn handle_outgoing_webhook_send(
             return answers::exception_answer(ExceptionCode::BadDataException, &msg, &request_id);
         }
     };
-    let ips = match resolve_webhook_target_ips(&req.url).await {
-        Ok(ips) => ips,
+    // Looked up here, so that no caller can name the addresses itself (`#13926`).
+    let checked = allowed_webhook_target(
+        &state.webhook_ssrf_policy,
+        &SystemResolver,
+        "Webhook URL",
+        &req.url,
+    );
+    let ips = match checked.await {
+        Ok((_, ips)) => ips,
         Err(msg) => {
             delivery.end_as_sent(false);
             let log = build_webhook_log(
