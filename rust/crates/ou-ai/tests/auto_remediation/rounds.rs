@@ -64,7 +64,7 @@ impl On {
 pub(crate) struct Site {
     pub(crate) world: World,
     on: On,
-    id: Uuid,
+    pub(crate) id: Uuid,
     monitor: Uuid,
     pub(crate) agent: FakeAgent,
 }

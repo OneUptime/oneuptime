@@ -244,6 +244,25 @@ async fn a_rollback_is_the_first_step_of_the_plan_and_in_it_once() -> TestResult
     Ok(())
 }
 
+/// Approving the plan runs each of its commands.
+#[tokio::test]
+async fn a_command_proposed_twice_is_in_the_plan_once() -> TestResult {
+    let shop = ou_testkit::or_skip!(Shop::new().await?);
+    let toolkit = shop.toolkit(ToolkitMode::Suggest, &shop.reads);
+    let restart_api = "kubectl rollout restart deployment/api -n web";
+    let asked = [RESTART_CACHE, restart_api, RESTART_CACHE];
+    let recorded = propose(&shop, &toolkit, &asked).await;
+    assert!(recorded.success && recorded.row_count == 2, "{recorded:?}");
+    let told = "A command that you gave more than once is in the plan once, where it came first.";
+    assert!(recorded.text.contains(told), "{}", recorded.text);
+    let plan = toolkit.proposed_commands().await;
+    assert_eq!(steps(&plan), [(1, RESTART_CACHE), (2, restart_api)]);
+
+    let recorded = propose(&shop, &toolkit, &[RESTART_CACHE, restart_api]).await;
+    assert!(!recorded.text.contains(told), "{}", recorded.text);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_rollback_counts_as_one_of_the_commands_a_plan_may_contain() -> TestResult {
     let shop = ou_testkit::or_skip!(Shop::new().await?);
