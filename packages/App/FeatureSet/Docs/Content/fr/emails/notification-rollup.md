@@ -83,7 +83,7 @@ Seul l'e-mail est concerné. Les SMS, appels téléphoniques, notifications push
 
 Le plafond horaire est appliqué par la base de données, pas par un minuteur, il tient donc même pendant une tempête qui dure des heures.
 
-When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+Quand le serveur de messagerie n'accepte pas un e-mail de regroupement, rien n'est perdu : ses notifications restent en file et partent dans le regroupement suivant, cinq minutes plus tard, avec tout ce qui a été retenu depuis. OneUptime réessaie pendant une journée, ou pendant une heure quand le serveur de messagerie refuse l'e-mail lui-même.
 
 ## Désactiver le regroupement pour vous-même
 

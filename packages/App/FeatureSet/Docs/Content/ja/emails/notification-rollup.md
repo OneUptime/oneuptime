@@ -83,7 +83,7 @@ flowchart TB
 
 1 時間あたりの上限はタイマーではなくデータベースが保証するため、何時間も続く集中的な通知の間も守られます。
 
-When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+メールサーバーがまとめメールを受け付けなくても、何も失われません。その通知はキューに残り、5 分後の次のまとめメールで、それ以降に保留されたものと一緒に送られます。OneUptime は 1 日の間、送信を試み続けます。メールサーバーがメールそのものを拒否した場合は 1 時間です。
 
 ## 自分だけまとめをオフにする
 
