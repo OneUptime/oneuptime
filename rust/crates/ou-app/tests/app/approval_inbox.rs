@@ -3,6 +3,8 @@
 //! and a workflow's Request Approval step is approved and its run queued to resume on its
 //! Approved port. Another project's runs are not this project's.
 
+mod workflow_requests;
+
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -10,9 +12,15 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
+use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::closed_loop::{build_closed_loop_router, ClosedLoopState};
+use ou_ai::code_task::CodeTaskApiState;
+use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::governance::{AIBillingService, AlwaysSucceedCharger};
 use ou_ai::llm::LLMClient;
-use ou_ai::unified_approval::build_unified_approval_router;
+use ou_ai::store::pg::PgAiStore;
+use ou_ai::unified_approval::{build_unified_approval_router, UnifiedApprovalState};
+use ou_ai::usage::AiUsage;
 use ou_ai::{AiState, LLMProviderConfig, LlmType, PgAiPipelinesStore};
 use ou_app::approval_inbox::{approval_inbox_state, ApprovalInboxParts};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
@@ -30,7 +38,7 @@ use ou_runbook::{
 use ou_testkit::TestPgDatabase;
 use ou_workflow::{
     ApprovalRecord, ApprovalStatus, ApprovalStore, InMemoryApprovalStorage, InMemoryWorkflowQueue,
-    InMemoryWorkflowStore, WorkflowEngine,
+    PgWorkflowStore, WorkflowEngine,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -44,6 +52,8 @@ const SECRET: &str = "approval-inbox-secret";
 struct Inbox {
     _db: TestPgDatabase,
     pool: PgPool,
+    auth: Arc<InMemoryAuthResolver>,
+    /// The inbox's routes, and the overview of OneUptime AI over the same inbox.
     app: Router,
     project: Uuid,
     owner: Uuid,
@@ -165,13 +175,18 @@ async fn seed_waiting_run(
     Ok(run)
 }
 
-fn workflow_request(project: Uuid, node_id: &str) -> Result<ApprovalRecord, serde_json::Error> {
+/// What the step `node_id` of a run of `workflow` asks people to approve.
+fn workflow_request(
+    project: Uuid,
+    workflow: Uuid,
+    node_id: &str,
+) -> Result<ApprovalRecord, serde_json::Error> {
     let now = Utc::now();
     let log = "8d1f6a52-0d7e-4c55-9a3b-5f2f3f1c2b11";
     serde_json::from_value(json!({
         "approvalId": format!("{log}:{node_id}"),
         "projectId": project.to_string(),
-        "workflowId": "0b6c7a1e-63c5-4b1e-9f50-7c1a3a0e9d22",
+        "workflowId": workflow.to_string(),
         "workflowName": "Deploy",
         "workflowLogId": log,
         "nodeId": node_id,
@@ -188,6 +203,41 @@ fn workflow_request(project: Uuid, node_id: &str) -> Result<ApprovalRecord, serd
         "expiresAt": (now + Duration::hours(1)).to_rfc3339(),
         "revision": 1
     }))
+}
+
+/// The overview of OneUptime AI over `approvals`, the inbox's own state.
+fn overview(
+    ai: Arc<AiState>,
+    approvals: Arc<UnifiedApprovalState>,
+    auth: Arc<InMemoryAuthResolver>,
+    pool: &PgPool,
+    service: &Arc<PgService>,
+) -> Router {
+    let store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(service)));
+    let usage = AiUsage::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        AiDailyUsageCounter::without_valkey(),
+        false,
+    );
+    let billing = AiBilling::new(store.clone(), RechargeGuard::without_valkey(), false, None);
+    let code = CodeTaskApiState::new(
+        auth,
+        Arc::clone(service),
+        pool.clone(),
+        store.clone(),
+        store,
+        usage,
+        billing,
+    );
+    build_closed_loop_router(Arc::new(ClosedLoopState::new(
+        ai,
+        approvals,
+        Arc::new(code),
+        Arc::clone(service),
+        Arc::new(LocalCacheBackend::new(100)),
+    )))
 }
 
 async fn inbox() -> Result<Option<Inbox>, Box<dyn std::error::Error + Send + Sync>> {
@@ -263,7 +313,12 @@ async fn inbox() -> Result<Option<Inbox>, Box<dyn std::error::Error + Send + Syn
     let runbook_engine = Arc::new(engine.with_pg_store(Arc::clone(&runbook_store)));
     let workflow_queue = Arc::new(InMemoryWorkflowQueue::default());
     let mut workflow = WorkflowEngine::in_memory(
-        Arc::new(InMemoryWorkflowStore::default()),
+        Arc::new(PgWorkflowStore::new(
+            pool.clone(),
+            Arc::clone(&service),
+            SECRET,
+            None,
+        )),
         Arc::clone(&workflow_queue) as Arc<dyn ou_workflow::WorkflowQueue>,
     );
     workflow.approval_store = Arc::new(ApprovalStore::new(Arc::new(
@@ -290,26 +345,34 @@ async fn inbox() -> Result<Option<Inbox>, Box<dyn std::error::Error + Send + Syn
             Arc::new(LLMClient::new()),
             Arc::new(PgAiPipelinesStore::new(pool.clone())),
         )
-        .with_auth_resolver(auth),
+        .with_auth_resolver(auth.clone()),
     );
-    let state = approval_inbox_state(
-        ai,
+    let state = Arc::new(approval_inbox_state(
+        Arc::clone(&ai),
         ApprovalInboxParts {
             service: Arc::clone(&service),
             pool: pool.clone(),
             runbook_store: Arc::clone(&runbook_store),
             runbook_engine,
             workflow_engine: Arc::clone(&workflow_engine),
-            products: ServerProducts::new(service, "", false),
+            products: ServerProducts::new(Arc::clone(&service), "", false),
             workspace_messaging: Arc::new(WorkspaceMessagingRelay::new()),
             dashboard_url: Some("https://oneuptime.example".to_string()),
             product_name: None,
         },
-    );
+    ));
+    let app = build_unified_approval_router(Arc::clone(&state)).merge(overview(
+        ai,
+        state,
+        auth.clone(),
+        &pool,
+        &service,
+    ));
     Ok(Some(Inbox {
         _db: db,
         pool,
-        app: build_unified_approval_router(Arc::new(state)),
+        auth,
+        app,
         project,
         owner,
         second_owner,
@@ -453,13 +516,14 @@ async fn a_skipped_runbook_step_is_skipped() -> TestResult {
 #[tokio::test]
 async fn a_workflow_approval_is_approved_and_its_run_resumes() -> TestResult {
     let inbox = ou_testkit::or_skip!(inbox().await?);
-    let request = workflow_request(inbox.project, "approve-deploy")?;
+    let workflow = inbox.workflow("Deploy", "Default", None).await?;
+    let request = workflow_request(inbox.project, workflow, "approve-deploy")?;
     inbox
         .workflow_engine
         .approval_store
         .create(&request)
         .await?;
-    let theirs = workflow_request(Uuid::new_v4(), "their-step")?;
+    let theirs = workflow_request(Uuid::new_v4(), Uuid::new_v4(), "their-step")?;
     inbox.workflow_engine.approval_store.create(&theirs).await?;
 
     let (status, listing) = inbox.post("/api/unified-approval/list", json!({})).await?;
