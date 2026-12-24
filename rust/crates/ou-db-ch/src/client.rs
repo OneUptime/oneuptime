@@ -13,6 +13,10 @@ pub use behind::RowsLeft;
 pub use deserializer::*;
 pub use wal_flush::*;
 
+mod on_cluster;
+pub(crate) use on_cluster::late_hosts;
+use on_cluster::on_cluster_settings;
+
 use crate::read_refusals::{
     error_at_the_end, exception_of, no_answer, ReadBounds, ReadLimit, EXCEPTION_MARKER,
 };
@@ -1071,7 +1075,8 @@ impl ClickHouseClient {
         result
     }
 
-    /// Executes a raw DDL/DML statement against ClickHouse.
+    /// Executes a raw DDL/DML statement against ClickHouse. For one that is `ON CLUSTER` the answer
+    /// has a line for each host; one that is late, busy or away does it later, and is no error.
     pub async fn execute(&self, sql: &str) -> Result<String, ClickHouseError> {
         self.post(&format!("/?database={}", self.config.database), sql)
             .await
@@ -1119,13 +1124,18 @@ impl ClickHouseClient {
         sql: &str,
         extra_settings: &[(&str, &str)],
     ) -> Result<String, ClickHouseError> {
+        let configured = &self.config.statement_settings;
+        let named = extra_settings.iter().map(|(name, _)| *name);
+        let named = named.chain(configured.iter().map(|(name, _)| *name));
+        let on_cluster = on_cluster_settings(sql, self.config.request_timeout, named);
         let op = db_metrics::summarize_sql_operation(sql);
         let started = Instant::now();
         let result = async {
             let _turn = self.request_turn().await?;
             let mut req = self
                 .statement_post(path, sql)
-                .query(&self.config.statement_settings);
+                .query(&self.config.statement_settings)
+                .query(&on_cluster);
             if !extra_settings.is_empty() {
                 req = req.query(extra_settings);
             }
@@ -1373,6 +1383,11 @@ impl ClickHouseClient {
         }
         for &(k, v) in extra_http_params {
             control_pairs.push((k.to_string(), v.to_string()));
+        }
+        // The statement's own SETTINGS win over these too.
+        let named = extra_http_params.iter().map(|(name, _)| *name);
+        for (setting, value) in on_cluster_settings(&sql, self.config.request_timeout, named) {
+            control_pairs.push((setting.to_string(), value));
         }
 
         let types = placeholder_types(&sql);
