@@ -16,8 +16,8 @@
 //!   entry, and author-attributed mention notifications).
 
 pub(super) use crate::collaborative_document::{
-    check_nesting, check_update, create_ydoc_from_markdown, create_ydoc_from_state,
-    encode_ydoc_state, get_mention_context, get_mentioned_ids_from_state,
+    check_document, check_state_vector, check_update, create_ydoc_from_markdown,
+    create_ydoc_from_state, encode_ydoc_state, get_mention_context, get_mentioned_ids_from_state,
     get_mentioned_ids_inserted_by, group_mentions_by_author, merge_note_into_state,
     rebase_editing_started_markdown, to_mentioned_by_user_ids_json, ydoc_to_markdown,
 };
@@ -514,14 +514,17 @@ fn check_nesting_with(
     let before = merge_edit_log(state, edits)?;
     let parts = [before.as_slice(), update];
     let document = merge_updates_v1(parts.into_iter().filter(|part| !part.is_empty()));
-    check_nesting(&document.map_err(failed)?).map_err(|_| PostmortemDocumentRefusal::InvalidRequest)
+    match check_document(&document.map_err(failed)?) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(PostmortemDocumentRefusal::InvalidRequest),
+    }
 }
 
 /// A document stored compacted, as a document made of it writes itself
 /// (`encodeYDocState(createYDocFromState(...))`): what was deleted is collected.
 fn compacted(document: &[u8]) -> Result<Vec<u8>, PostmortemDocumentRefusal> {
-    check_nesting(document).map_err(failed)?;
-    let read = Update::decode_v1(document).map_err(failed)?;
+    let document = check_document(document).map_err(failed)?;
+    let read = Update::decode_v1(&document).map_err(failed)?;
     let doc = Doc::new();
     doc.transact_mut().apply_update(read).map_err(failed)?;
     Ok(encode_ydoc_state(&doc))
@@ -547,7 +550,9 @@ fn opening(
     let lacking = match client_state_vector {
         [] => document.to_vec(),
         // A state vector that does not read: the page gets all of it.
-        known => diff_updates_v1(document, known).unwrap_or_else(|_| document.to_vec()),
+        known => check_state_vector(known)
+            .and_then(|()| diff_updates_v1(document, known))
+            .unwrap_or_else(|_| document.to_vec()),
     };
     Ok((STANDARD.encode(lacking), STANDARD.encode(state_vector)))
 }
