@@ -66,7 +66,6 @@ const RUN_NOT_FOUND_MESSAGE: &str =
     "OneUptime could not find this runbook run. It may have been deleted.";
 const STEP_NOT_FOUND_MESSAGE: &str = "OneUptime could not find this step in its runbook run. Refresh the run to see the steps waiting for approval.";
 const STEP_CHANGED_MESSAGE: &str = "This runbook step changed since it was shown to you, so nothing was updated. Refresh and review the latest version.";
-const RUN_CHANGED_MESSAGE: &str = "This execution changed while your request was being handled, so nothing was updated. Someone may have just acted on it — refresh and try again.";
 const SOURCE_RECORD_FORMAT_MESSAGE: &str =
     "Runbook step approval sourceRecordId must have the format \"<executionId>:<stepId>\".";
 
@@ -378,7 +377,7 @@ fn engine_refusal(error: EngineError) -> ApprovalError {
         EngineError::ProjectMismatch => {
             ApprovalError::not_authorized("You are not authorized to access this project's data.")
         }
-        EngineError::Conflict(_) => ApprovalError::bad_data(RUN_CHANGED_MESSAGE),
+        EngineError::Conflict(why) => ApprovalError::bad_data(why),
         EngineError::QueueDispatchFailed(error) => {
             tracing::error!(%error, "a runbook run could not be queued to go on");
             ApprovalError::Ai(AiError::Failed(NOT_QUEUED_MESSAGE.to_string()))
@@ -1027,7 +1026,11 @@ mod tests {
         let _ = engine_refusal(EngineError::ExecutionNotFound);
         let _ = engine_refusal(EngineError::StepNotFound);
         let _ = engine_refusal(EngineError::ProjectMismatch);
-        let _ = engine_refusal(EngineError::Conflict("v".into()));
+        let why = "Step \"Restart the queue\" is already Completed.";
+        assert_eq!(
+            engine_refusal(EngineError::Conflict(why.into())).to_string(),
+            ApprovalError::bad_data(why).to_string()
+        );
         let _ = engine_refusal(EngineError::QueueDispatchFailed("q".into()));
         let _ = engine_refusal(EngineError::NoSteps);
 

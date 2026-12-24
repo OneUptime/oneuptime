@@ -12,6 +12,7 @@ use crate::engine::{
 use crate::governance::{
     RunbookStepType, RunnerJob, RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, JOB_LEASE_MS,
 };
+use crate::runner_choice::RunnerChoiceRefusal;
 use crate::server_api::{
     ExternalMcpServerConfig, RegisteredKubernetesAiAgent, RegisteredResourceAiAgent,
     RegisteredRunner, RunbookServerState, RunnerCapabilitySet, ServerSecurityConfig,
@@ -901,52 +902,43 @@ impl PgRunbookStore {
         Ok(usize::try_from(count.max(0)).unwrap_or(0))
     }
 
-    /// Verifies that any provided linked incident, alert, or scheduled maintenance
-    /// belongs to `project_id` and is not soft-deleted.
-    pub async fn verify_linked_records_in_project(
+    /// The kind of the first of the linked records that is not `project_id`'s: another project's,
+    /// a deleted one, or none there is.
+    pub async fn linked_record_of_another_project(
         &self,
         project_id: Uuid,
         incident_id: Option<Uuid>,
         alert_id: Option<Uuid>,
         scheduled_maintenance_id: Option<Uuid>,
-    ) -> Result<bool, PgRunbookStoreError> {
-        if let Some(id) = incident_id {
-            let ok: bool = sqlx::query_scalar(
+    ) -> Result<Option<&'static str>, PgRunbookStoreError> {
+        for (kind, id, sql) in [
+            (
+                "Incident",
+                incident_id,
                 r#"SELECT EXISTS(SELECT 1 FROM "Incident" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL)"#,
-            )
-            .bind(id)
-            .bind(project_id)
-            .fetch_one(&self.pool)
-            .await?;
-            if !ok {
-                return Ok(false);
-            }
-        }
-        if let Some(id) = alert_id {
-            let ok: bool = sqlx::query_scalar(
+            ),
+            (
+                "Alert",
+                alert_id,
                 r#"SELECT EXISTS(SELECT 1 FROM "Alert" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL)"#,
-            )
-            .bind(id)
-            .bind(project_id)
-            .fetch_one(&self.pool)
-            .await?;
-            if !ok {
-                return Ok(false);
-            }
-        }
-        if let Some(id) = scheduled_maintenance_id {
-            let ok: bool = sqlx::query_scalar(
+            ),
+            (
+                "Scheduled Maintenance",
+                scheduled_maintenance_id,
                 r#"SELECT EXISTS(SELECT 1 FROM "ScheduledMaintenance" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL)"#,
-            )
-            .bind(id)
-            .bind(project_id)
-            .fetch_one(&self.pool)
-            .await?;
-            if !ok {
-                return Ok(false);
+            ),
+        ] {
+            let Some(id) = id else { continue };
+            let is_the_projects: bool = sqlx::query_scalar(sql)
+                .bind(id)
+                .bind(project_id)
+                .fetch_one(&self.pool)
+                .await?;
+            if !is_the_projects {
+                return Ok(Some(kind));
             }
         }
-        Ok(true)
+        Ok(None)
     }
 }
 

@@ -35,6 +35,7 @@ mod engine_http_step_tests;
 mod engine_jobs_tests;
 mod engine_operator_tests;
 mod engine_run_tests;
+mod engine_step_checks_tests;
 mod engine_step_timeout_tests;
 mod engine_step_type_tests;
 mod engine_sweeper_tests;

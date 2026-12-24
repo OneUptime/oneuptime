@@ -9,6 +9,7 @@ use crate::governance::{
 };
 use crate::js_json::js_truthy;
 use crate::pg_store::{PgRunbookStore, PgRunbookStoreError, StepRunnerResolution};
+use crate::runner_choice::RunnerChoiceRefusal;
 use crate::variables::{
     describe_runbook_variable_problems, fill_http_step_payload,
     get_http_step_ca_certificate_run_refusal, get_http_step_ca_certificate_variable,
@@ -25,6 +26,9 @@ use ou_http_kit::egress::check_address;
 use ou_http_kit::{
     outbound_user_agent, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy,
     StepCaVariable, StepCertificateCheck, StepRequest, TlsOptions,
+};
+use ou_model_hooks::runner_job_timeout::{
+    describe_seconds, RunnerJobTimeoutKind, TimedOutRunnerJob, GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS,
 };
 use ou_runtime::app_metrics::automation;
 use parking_lot::RwLock;
@@ -56,9 +60,6 @@ pub const DEFAULT_STEP_TIMEOUT_MS: u64 = 30_000;
 pub const MIN_STEP_TIMEOUT_MS: u64 = 1_000;
 /// Longest step execution timeout (1 hour).
 pub const MAX_STEP_TIMEOUT_MS: u64 = 3_600_000;
-/// Longest a global Runner runs a step (5 minutes), Node's
-/// `GLOBAL_RUNNER_MAX_EXECUTION_TIMEOUT_IN_MS` (GlobalRunnerWork.ts).
-pub const GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS: u64 = 300_000;
 /// Default Runner alive window before `Runner:UpdateLiveStatus` marks it disconnected (5 minutes).
 pub const RUNNER_ALIVE_WINDOW_MS: i64 = 300_000;
 /// Grace window before `Runbook:RequeueLostScheduledRuns` requeues an unstarted `Scheduled` run.
@@ -321,13 +322,6 @@ pub fn has_approval_after_step(step: &RunbookStep) -> bool {
     can_step_type_require_approval(&step.step_type) && step.require_approval
 }
 
-/// Returns `true` when `step` stops the run for a person (Manual, pre-step approval, or legacy post-step approval).
-pub fn is_step_a_stop_for_a_person(step: &RunbookStep) -> bool {
-    !can_step_type_require_approval(&step.step_type)
-        || step_requires_approval_before_running(step)
-        || has_approval_after_step(step)
-}
-
 /// Computes the deterministic ID for a Manual approval step appended after the last step.
 pub fn get_approval_after_last_step_id(last_step_id: &str, taken_ids: &[String]) -> String {
     let base = if last_step_id.trim().is_empty() {
@@ -538,14 +532,15 @@ impl Serialize for RunbookStep {
             config.remove("runnerId");
             config.insert("agentId".to_string(), Value::String(runner_id.to_string()));
         } else {
-            // Preserve explicit "" or "global" choice, but drop stale UUIDs if runner_id was cleared.
-            let keep_choice = config
-                .get("agentId")
-                .and_then(Value::as_str)
-                .is_some_and(|s| s.is_empty() || s.eq_ignore_ascii_case("global"));
-            if !keep_choice {
-                config.remove("agentId");
-                config.remove("runnerId");
+            // A choice of "", of "global" or of what is no ID stays: the run goes by it. A stale
+            // ID goes, as runner_id was cleared.
+            for field in ["agentId", "runnerId"] {
+                let is_choice = config.get(field).is_some_and(|choice| {
+                    choice.is_string() && parse_step_opt_runner_uuid(choice).is_none()
+                });
+                if !is_choice {
+                    config.remove(field);
+                }
             }
         }
         if self.timeout_in_ms != DEFAULT_STEP_TIMEOUT_MS || config.contains_key("timeoutInMs") {
@@ -1061,6 +1056,9 @@ pub enum EngineError {
     /// Runbook belongs to a different project.
     #[error("resource belongs to a different project")]
     ProjectMismatch,
+    /// The run was to be linked to a record that is not its project's: which kind of record.
+    #[error("{0} does not belong to this project")]
+    LinkedRecordOfAnotherProject(&'static str),
     /// Runbook is disabled.
     #[error("runbook is disabled")]
     RunbookDisabled,
@@ -1073,7 +1071,8 @@ pub enum EngineError {
     /// Step not found on execution.
     #[error("step not found on execution")]
     StepNotFound,
-    /// Optimistic CAS conflict (version mismatch or execution not waiting for manual step).
+    /// The run does not let its step be completed or skipped, or changed meanwhile: why, in words
+    /// for the person who asked.
     #[error("execution state conflict: {0}")]
     Conflict(String),
     /// Input JSON validation failed.
@@ -1101,6 +1100,8 @@ mod executor;
 mod jobs_and_sweeps;
 mod pass;
 mod records;
+mod step_action;
+mod step_checks;
 mod step_type;
 mod trigger;
 
@@ -1108,6 +1109,8 @@ use backends::failed_step_result;
 pub use backends::*;
 use executor::RUN_CHANGED_MESSAGE;
 use jobs_and_sweeps::*;
+use step_action::decide_step_action;
+use step_checks::refusal_of_step;
 pub use step_type::AuthoredStepType;
 pub use trigger::RunbookTriggerType;
 
