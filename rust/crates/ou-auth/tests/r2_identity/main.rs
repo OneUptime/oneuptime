@@ -6,6 +6,7 @@ mod account_writes;
 mod attempt_limits;
 mod attribution_and_mobile_social;
 mod audit4_regressions;
+mod browser_after_the_app;
 mod captcha;
 mod client_bodies;
 mod common;

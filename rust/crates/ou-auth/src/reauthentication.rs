@@ -122,7 +122,7 @@ pub enum ReauthenticationWebAuthnKind {
     SecurityKey,
     /// A passkey on its own, which must check its person
     /// (`userVerification: "required"`). A key registered as a second step
-    /// only (`is_passkey: false`) is neither offered nor accepted.
+    /// only is neither offered nor accepted.
     Passkey,
 }
 
@@ -167,7 +167,7 @@ impl ReauthenticationWebAuthnKind {
 
     /// Whether `credential`, one of `user_id`'s, may answer for this kind.
     fn offers(self, credential: &StoredWebAuthnCredential, user_id: &str) -> bool {
-        credential.user_id == user_id && (self == Self::SecurityKey || credential.is_passkey)
+        credential.user_id == user_id && (self == Self::SecurityKey || credential.may_be_passkey())
     }
 }
 

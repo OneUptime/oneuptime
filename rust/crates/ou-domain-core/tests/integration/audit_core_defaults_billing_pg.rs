@@ -2643,7 +2643,7 @@ async fn github_webhooks_oauth_and_code_hosts_cover_full_lifecycle() -> TestResu
         .ok_or("choose loc")?;
     let choice_token = url::Url::parse(choose_loc)?
         .query_pairs()
-        .find(|(k, _)| k == "choice")
+        .find(|(k, _)| k == "github_installations")
         .map(|(_, v)| v.into_owned())
         .ok_or("choice token")?;
 

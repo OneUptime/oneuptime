@@ -28,7 +28,10 @@ use ou_auth::oidc::{
     GoogleSignInConfig, Jwk, JwkSet, MicrosoftSignInConfig, OidcDiscoveryDocument, OidcHttpFetcher,
     OidcHttpResponse, MICROSOFT_CONSUMER_TENANT_ID,
 };
-use ou_auth::passkeys::{challenge_keys::sha256_b64url, ChallengeStore, InMemoryChallengeStore};
+use ou_auth::passkeys::{
+    challenge_keys::{self, sha256_b64url},
+    ChallengeStore, InMemoryChallengeStore,
+};
 use ou_auth::project_sso_confirmation::confirmation_signature;
 use ou_auth::router::{
     build_identity_router, EmailVerificationTokenRecord, GlobalAuthSettings, IdentityAppState,
@@ -3306,21 +3309,24 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         )
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    app.challenges
-        .set(
-            "mobile-passkey-enrolment-badjson",
-            "{bad".to_string(),
-            std::time::Duration::from_secs(60),
-        )
-        .await?;
-    let (st, _, _) = app
-        .post_json(
-            "/api/identity/mobile-passkey-enrolment-options",
-            json!({"handOffId":"badjson"}),
-            &[origin],
-        )
-        .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let hand_off_id = "h".repeat(43);
+    for unreadable in ["{bad", "[]", r#"{"options":[]}"#] {
+        app.challenges
+            .set(
+                &challenge_keys::mobile_passkey_enrolment(&hand_off_id),
+                unreadable.to_string(),
+                std::time::Duration::from_secs(60),
+            )
+            .await?;
+        let (st, _, _) = app
+            .post_json(
+                "/api/identity/mobile-passkey-enrolment-options",
+                json!({ "handOffId": hand_off_id }),
+                &[origin],
+            )
+            .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
 
     // Passkey login error paths + non-mobile browser passkey login!
     let (st, _, _) = app

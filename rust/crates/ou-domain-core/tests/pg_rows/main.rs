@@ -637,7 +637,8 @@ async fn users_are_one_table_with_ou_auth() -> TestResult {
         credential_id: "Y3JlZA".to_string(),
         public_key: "cHVibGlj".to_string(),
         counter: 3,
-        is_passkey: true,
+        // From before OneUptime recorded what a key is for.
+        is_passkey: None,
         transports: vec!["internal".to_string()],
         is_verified: true,
     }];
@@ -675,6 +676,10 @@ async fn users_are_one_table_with_ou_auth() -> TestResult {
         "9"
     );
     store.set_webauthn_counter("nope", key, 1).await?;
+    assert_eq!(
+        column::<Option<bool>>(&pool, r#"SELECT "isPasskey" FROM "UserWebAuthn""#).await?,
+        None
+    );
 
     // Cleared: the rows go.
     let mut cleared = store.get_user(USER).await?.ok_or("no user")?;

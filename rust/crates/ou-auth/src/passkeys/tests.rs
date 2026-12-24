@@ -231,7 +231,7 @@ async fn webauthn_es256_and_ed25519_registration_and_login_end_to_end(
         credential_id: cred_id_b64.clone(),
         public_key_cose_b64: URL_SAFE_NO_PAD.encode(&cose_key),
         counter: 1,
-        is_passkey: true,
+        is_passkey: Some(true),
         name: "MacBook Touch ID".to_string(),
         transports: vec!["internal".to_string()],
     };
@@ -664,7 +664,7 @@ async fn passkeys_rs256_cose_cache_store_expiry_and_error_branches(
         public_key_cose_b64: "!!!bad!!!".to_string(),
         counter: 0,
         transports: vec!["usb".to_string()],
-        is_passkey: false,
+        is_passkey: Some(false),
     };
     let (reg_opts, _) = generate_registration_options(
         &mem,

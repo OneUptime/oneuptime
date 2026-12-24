@@ -33,8 +33,8 @@ mod webauthn;
 use cbor_and_mobile::{decode_cbor, CborItem};
 pub use cbor_and_mobile::{
     encode_rsa_pkcs1_public_key_der, is_valid_b64url_32, is_valid_pkce_value,
-    parse_cose_public_key, MobilePasskeyContext, MobilePasskeyExchangeRequest, MobilePasskeyLogin,
-    MobilePasskeyRequest,
+    parse_cose_public_key, MobilePasskeyContext, MobilePasskeyEnrolment,
+    MobilePasskeyExchangeRequest, MobilePasskeyLogin, MobilePasskeyRequest,
 };
 pub use webauthn::{
     generate_passkey_authentication_options, generate_registration_options,
@@ -63,6 +63,11 @@ pub const PASSKEY_LOGIN_ERROR: &str =
 /// Mobile passkey hand-off error message (matches `MobilePasskeyLoginService.ts`).
 pub const MOBILE_PASSKEY_HANDOFF_ERROR: &str =
     "Unable to complete mobile passkey sign-in. Please start again in the app.";
+
+/// What a phone's browser page is told whose passkey options are read already or gone (Node's
+/// `MOBILE_PASSKEY_ENROLMENT_EXPIRED_MESSAGE`).
+pub const MOBILE_PASSKEY_ENROLMENT_EXPIRED_MESSAGE: &str =
+    "This passkey setup has expired or was already used. Return to the app and start again.";
 
 /// Mobile passkey fixed callback scheme.
 pub const MOBILE_PASSKEY_CALLBACK_URL: &str = "oneuptime://passkey";
@@ -97,6 +102,12 @@ pub mod challenge_keys {
     /// Mobile passkey one-time code key: `mobile-passkey-code-<s256(code)>`.
     pub fn mobile_passkey_code(code: &str) -> String {
         format!("mobile-passkey-code-{}", sha256_b64url(code))
+    }
+
+    /// The options of a passkey set up from the mobile app:
+    /// `mobile-passkey-enrolment-<s256(handOffId)>`.
+    pub fn mobile_passkey_enrolment(hand_off_id: &str) -> String {
+        format!("mobile-passkey-enrolment-{}", sha256_b64url(hand_off_id))
     }
 
     /// SHA-256 base64url (no padding) matching `MobilePasskeyLoginService.hash`.

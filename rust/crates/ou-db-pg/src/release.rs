@@ -47,6 +47,15 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
                 .to_string(),
             non_transactional: false,
         },
+        SqlMigration {
+            timestamp: 1_809_355_100_000,
+            name: "OlderWebAuthnKeysSayNothingOfTheirPurpose".to_string(),
+            sql: include_str!(
+                "../migrations/1809355100000-OlderWebAuthnKeysSayNothingOfTheirPurpose.sql"
+            )
+            .to_string(),
+            non_transactional: false,
+        },
     ]
 }
 

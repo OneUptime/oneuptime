@@ -261,7 +261,7 @@ pub(super) async fn handle_verify_webauthn_auth(
         Ok::<_, AuthError>((cred, new_cnt))
     }
     .await;
-    let (mut cred, new_cnt) = match verified {
+    let (cred, new_cnt) = match verified {
         Ok(verified) => verified,
         Err(error) => {
             record_if_key_refused(&state, &user, &error, data, &meta.origin);
@@ -270,8 +270,7 @@ pub(super) async fn handle_verify_webauthn_auth(
     };
     // Spend any carried sign-in link BEFORE persisting the updated authenticator counter (#14490).
     spend_link_carried(&state, &mut user, data).await?;
-    cred.counter = new_cnt;
-    state.store.save_webauthn_credential(cred).await?;
+    state.store.set_webauthn_counter(&cred.id, new_cnt).await?;
     finish_second_step(&state, &mut user).await;
 
     let device = extract_device_info(&headers, Some(&body));
@@ -289,7 +288,8 @@ pub(super) async fn handle_security_key_enrolment_options(
     let data = payload_data(&body);
     let user = verify_primary_credentials(&state, data, &client, &meta.origin).await?;
     assert_may_enrol_second_step(&state, &user, data, &meta.origin).await?;
-    let is_passkey = data.get("mobileHandOff").and_then(Value::as_bool) == Some(true);
+    // The app asks for a passkey, for the phone's own browser. It says so beside `data`.
+    let is_passkey = body.get("mobileHandOff") == Some(&Value::Bool(true));
     if is_passkey && !state.config.protocol.is_https() {
         return Err(AuthError::BadData(
             second_step::PASSKEY_NEEDS_HTTPS_MESSAGE.to_string(),
@@ -308,20 +308,11 @@ pub(super) async fn handle_security_key_enrolment_options(
     .await?;
 
     if is_passkey {
-        let hand_off_id = generate_opaque_token();
-        state
-            .challenges
-            .set(
-                &format!("mobile-passkey-enrolment-{hand_off_id}"),
-                options.to_string(),
-                Duration::from_secs(300),
-            )
-            .await?;
-        return Ok((
-            StatusCode::OK,
-            Json(json!({ "handOffId": hand_off_id, "options": options })),
-        )
-            .into_response());
+        let hand_off_id =
+            MobilePasskeyEnrolment::store_options(state.challenges.as_ref(), &options).await?;
+        return Ok(never_cached(
+            Json(json!({ "handOffId": hand_off_id })).into_response(),
+        ));
     }
     Ok((StatusCode::OK, Json(json!({ "options": options }))).into_response())
 }
@@ -338,21 +329,12 @@ pub(super) async fn handle_mobile_passkey_enrolment_options(
         &state.rp.origin,
     )?;
     let data = payload_data(&body);
-    let hand_off_id =
-        CredentialGuard::assert_present(field_str(data, "handOffId"), "Hand-Off ID", None)?;
-    let raw = state
-        .challenges
-        .take(&format!("mobile-passkey-enrolment-{hand_off_id}"))
-        .await?
-        .ok_or_else(|| {
-            AuthError::BadData(
-                "This passkey setup has expired or was already used. Return to the app and start again."
-                    .to_string(),
-            )
-        })?;
-    let options: Value = serde_json::from_str(&raw)
-        .map_err(|_| AuthError::BadData("Invalid mobile enrolment options.".to_string()))?;
-    Ok((StatusCode::OK, Json(json!({ "options": options }))).into_response())
+    let hand_off_id = field_str(data, "handOffId").unwrap_or_default();
+    let options =
+        MobilePasskeyEnrolment::take_options(state.challenges.as_ref(), hand_off_id).await?;
+    Ok(never_cached(
+        Json(json!({ "options": options })).into_response(),
+    ))
 }
 
 pub(super) async fn handle_verify_security_key_enrolment(
@@ -392,7 +374,7 @@ pub(super) async fn handle_verify_security_key_enrolment(
             credential_id: URL_SAFE_NO_PAD.encode(cred_id),
             public_key_cose_b64: URL_SAFE_NO_PAD.encode(cose_bytes),
             counter,
-            is_passkey,
+            is_passkey: Some(is_passkey),
             // Nobody types a name while signing in: the profile lists it by
             // Node's, which its person can change there.
             name: if is_passkey {
@@ -493,11 +475,12 @@ pub(super) async fn handle_passkey_login(
     let assertion = AuthenticationAssertionPayload::from_browser_json(&data["credential"])
         .ok_or_else(|| AuthError::BadData(crate::passkeys::PASSKEY_LOGIN_ERROR.to_string()))?;
 
-    let mut cred = state
+    // Whatever it was registered as: a key signs in on its own once its device has checked the
+    // person, which the assertion says.
+    let cred = state
         .store
         .find_webauthn_credential_by_cred_id(&assertion.id)
         .await?
-        .filter(|c| c.is_passkey)
         .ok_or_else(|| AuthError::BadData(crate::passkeys::PASSKEY_LOGIN_ERROR.to_string()))?;
     let new_cnt = verify_authentication_assertion(
         &state.rp,
@@ -507,13 +490,15 @@ pub(super) async fn handle_passkey_login(
         &assertion,
         true,
     )?;
-    cred.counter = new_cnt;
-    let user_id = cred.user_id.clone();
-    state.store.save_webauthn_credential(cred).await?;
+    if !state.store.set_webauthn_counter(&cred.id, new_cnt).await? {
+        return Err(AuthError::BadData(
+            crate::passkeys::PASSKEY_LOGIN_ERROR.to_string(),
+        ));
+    }
 
     let user = state
         .store
-        .find_user_by_id(&user_id)
+        .find_user_by_id(&cred.user_id)
         .await?
         .filter(|u| u.is_email_verified && !u.is_blocked)
         .ok_or_else(|| AuthError::BadData(crate::passkeys::PASSKEY_LOGIN_ERROR.to_string()))?;
@@ -709,7 +694,7 @@ pub(super) async fn handle_webauthn_verify_reg(
             credential_id: URL_SAFE_NO_PAD.encode(cred_id),
             public_key_cose_b64: URL_SAFE_NO_PAD.encode(cose_bytes),
             counter,
-            is_passkey,
+            is_passkey: Some(is_passkey),
             name: field_str(data, "name")
                 .unwrap_or("Security Key")
                 .to_string(),

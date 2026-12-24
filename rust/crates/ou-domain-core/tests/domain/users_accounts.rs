@@ -55,7 +55,7 @@ fn owner_with_credentials(fx: &Fixture) -> Res<String> {
         credential_id: "cGFzc2tleS0x".to_string(),
         public_key: String::new(),
         counter: 0,
-        is_passkey: true,
+        is_passkey: Some(true),
         transports: Vec::new(),
         is_verified: true,
     }];

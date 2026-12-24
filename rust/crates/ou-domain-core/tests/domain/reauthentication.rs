@@ -102,7 +102,12 @@ impl Key {
 
     /// The key as an account keeps it (Node's `UserWebAuthn` row): its
     /// public key in COSE, in standard base64.
-    fn row(&self, id: &str, is_passkey: bool, counter: u32) -> UserWebAuthnCredential {
+    fn row(
+        &self,
+        id: &str,
+        is_passkey: impl Into<Option<bool>>,
+        counter: u32,
+    ) -> UserWebAuthnCredential {
         let point = self.pair.public_key().as_ref();
         let mut cose = vec![0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20];
         cose.extend(point.iter().skip(1).take(32));
@@ -115,7 +120,7 @@ impl Key {
             credential_id: self.credential_id.clone(),
             public_key: STANDARD.encode(cose),
             counter,
-            is_passkey,
+            is_passkey: is_passkey.into(),
             transports: vec!["internal".to_string()],
             is_verified: true,
         }
@@ -545,16 +550,26 @@ async fn the_status_says_what_each_account_confirms_with() -> TestResult {
         }];
     })?;
     assert_eq!(status(&fx).await?["methods"]["secondStep"], Value::Null);
-    // A password OneUptime generated is no password; a verified passkey is one.
-    owner(&fx, |owner| {
-        owner.is_password_generated = true;
-        owner.webauthn_credentials =
-            vec![passkey.row("0f000000-0000-4000-8000-0000000000b2", true, 0)];
-    })?;
-    assert_eq!(
-        status(&fx).await?["methods"],
-        json!({ "password": false, "secondStep": null, "passkey": true, "signInAgain": false })
-    );
+    // A password OneUptime generated is no password; a verified passkey is
+    // one, and so may be a key from before OneUptime recorded what it was
+    // registered as (#17003).
+    for (registered_as, confirms) in [(Some(true), true), (None, true), (Some(false), false)] {
+        owner(&fx, |owner| {
+            owner.is_password_generated = true;
+            owner.webauthn_credentials =
+                vec![passkey.row("0f000000-0000-4000-8000-0000000000b2", registered_as, 0)];
+        })?;
+        assert_eq!(
+            status(&fx).await?["methods"],
+            json!({
+                "password": false,
+                "secondStep": null,
+                "passkey": confirms,
+                "signInAgain": !confirms,
+            }),
+            "{registered_as:?}"
+        );
+    }
 
     // The server's requirement of master admins asks them for their second step.
     let strict = Fixture::new()?;

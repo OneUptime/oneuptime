@@ -32,6 +32,11 @@ use uuid::Uuid;
 const ORIGIN: &str = "https://oneuptime.example.com";
 const PERSON: &str = "3c8e2f4a-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
 
+/// What an authenticator says of the person at it: somebody touched it.
+const PRESENT: u8 = 0x01;
+/// It checked who they are, with their finger, face or PIN.
+const VERIFIED: u8 = 0x04;
+
 struct Authenticator {
     key: EcdsaKeyPair,
     credential_id: String,
@@ -59,7 +64,7 @@ impl Authenticator {
             credential_id: self.credential_id.clone(),
             public_key_cose_b64: URL_SAFE_NO_PAD.encode(cose),
             counter: 0,
-            is_passkey: true,
+            is_passkey: Some(true),
             name: "Phone".to_string(),
             transports: vec!["internal".to_string()],
         }
@@ -73,10 +78,20 @@ impl Authenticator {
         challenge: &str,
         counter: u32,
     ) -> Result<Value, Box<dyn std::error::Error>> {
+        self.assert_with(PRESENT | VERIFIED, user_id, challenge, counter)
+    }
+
+    fn assert_with(
+        &self,
+        flags: u8,
+        user_id: &str,
+        challenge: &str,
+        counter: u32,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
         let client_data =
             json!({ "type": "webauthn.get", "challenge": challenge, "origin": ORIGIN }).to_string();
         let mut auth_data = Sha256::digest(HOST.as_bytes()).to_vec();
-        auth_data.push(0x05);
+        auth_data.push(flags);
         auth_data.extend(counter.to_be_bytes());
         let mut signed = auth_data.clone();
         signed.extend(Sha256::digest(client_data.as_bytes()));
@@ -221,6 +236,129 @@ async fn a_passkey_sign_in_builds_its_persons_permissions_first() -> TestResult 
         .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(app.refreshed.users(), [account.id.clone(), account.id]);
+    Ok(())
+}
+
+/// A key registered before OneUptime recorded what for (13.0.1) may be a passkey. Like Node, a
+/// key signs its person in on its own whatever was recorded, once its device has checked them,
+/// and no sign-in writes down what it was registered as (#17003).
+async fn a_key_signs_in_on_its_own_whatever_it_was_registered_as() -> TestResult {
+    let app = App::new()?;
+    for (address, registered_as) in [
+        ("passkey@example.com", Some(true)),
+        ("older-key@example.com", None),
+        ("security-key@example.com", Some(false)),
+    ] {
+        let mut account = user(address, "Key-Password-1")?;
+        account.enable_two_factor_auth = true;
+        let account = app.store.upsert_user(account).await?;
+        let mut authenticator = Authenticator::new()?;
+        authenticator.credential_id = URL_SAFE_NO_PAD.encode(address);
+        let mut key = authenticator.credential(&account.id);
+        key.is_passkey = registered_as;
+        app.store.save_webauthn_credential(key.clone()).await?;
+
+        let (challenge, cookie) = options(&app, json!({})).await?;
+        let touched = authenticator.assert_with(PRESENT, &account.id, &challenge, 1)?;
+        let (status, _, answer) = app
+            .post(
+                "/api/identity/passkey-login",
+                json!({ "data": { "credential": touched } }),
+                &[("origin", ORIGIN), ("cookie", cookie.as_str())],
+            )
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+
+        let (status, answer) = sign_in(&app, (&authenticator, &account.id), json!({}), 2).await?;
+        assert_eq!(status, StatusCode::OK, "{registered_as:?}: {answer}");
+        key.counter = 2;
+        assert_eq!(
+            app.store.list_webauthn_credentials(&account.id).await?,
+            [key.clone()]
+        );
+
+        // As the second step after the password.
+        let password = json!({ "email": address, "password": "Key-Password-1" });
+        let (status, _, answer) = app
+            .post("/api/identity/login", json!({ "data": password }), &[])
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            answer["_miscData"]["webAuthnList"][0]["isPasskey"],
+            json!(registered_as)
+        );
+        let (status, _, asked) = app
+            .post(
+                "/api/identity/security-key-sign-in-options",
+                json!({ "data": password }),
+                &[],
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{asked}");
+        let challenge = asked["options"]["challenge"].as_str().ok_or("challenge")?;
+        let mut second_step = password;
+        second_step["credential"] = authenticator.assert(&account.id, challenge, 3)?;
+        let (status, _, answer) = app
+            .post(
+                "/api/identity/verify-webauthn-auth",
+                json!({ "data": second_step }),
+                &[],
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        key.counter = 3;
+        assert_eq!(
+            app.store.list_webauthn_credentials(&account.id).await?,
+            [key]
+        );
+    }
+    Ok(())
+}
+
+/// Until #17003, using a key wrote "a security key" over one that said nothing. Nobody could say
+/// what a key is before the day the column came: those say nothing again.
+#[tokio::test]
+async fn a_key_from_before_its_purpose_was_recorded_says_nothing_again() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let person = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "slug", "email")
+           VALUES ($1, 1, 'somebody', 'somebody@example.com')"#,
+    )
+    .bind(person)
+    .execute(&pool)
+    .await?;
+    let keys = [
+        ("2026-08-01", Some(false), None),
+        ("2026-08-02", None, None),
+        ("2026-08-03", Some(true), Some(true)),
+        ("2026-09-11 11:00+00", Some(false), None),
+        ("2026-09-11 12:00+00", Some(false), Some(false)),
+        ("2026-09-12", Some(true), Some(true)),
+    ];
+    for (registered_at, was, _) in keys {
+        sqlx::query(
+            r#"INSERT INTO "UserWebAuthn" ("version", "userId", "name", "credentialId", "publicKey", "counter", "isVerified", "isPasskey", "createdAt")
+               VALUES (1, $1, $2, $2, 'a-key', '1', true, $3, $2::text::timestamptz)"#,
+        )
+        .bind(person)
+        .bind(registered_at)
+        .bind(was)
+        .execute(&pool)
+        .await?;
+    }
+    let migration = include_str!(
+        "../../../ou-db-pg/migrations/1809355100000-OlderWebAuthnKeysSayNothingOfTheirPurpose.sql"
+    );
+    for _ in 0..2 {
+        sqlx::raw_sql(migration).execute(&pool).await?;
+        let now: Vec<(String, Option<bool>)> =
+            sqlx::query_as(r#"SELECT "name", "isPasskey" FROM "UserWebAuthn" ORDER BY "name""#)
+                .fetch_all(&pool)
+                .await?;
+        let expected = keys.map(|(registered_at, _, is)| (registered_at.to_string(), is));
+        assert_eq!(now, expected);
+    }
     Ok(())
 }
 
@@ -436,6 +574,7 @@ async fn options_name_each_keys_transports() -> TestResult {
 
 ou_auth::twin_tests!(
     a_blocked_person_signs_in_with_no_passkey,
+    a_key_signs_in_on_its_own_whatever_it_was_registered_as,
     a_passkey_sign_in_builds_its_persons_permissions_first,
     a_person_whose_address_is_unverified_signs_in_with_no_passkey,
     while_sso_is_required_only_a_master_admin_signs_in_with_a_passkey,

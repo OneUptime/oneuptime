@@ -576,6 +576,16 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(())
     }
 
+    async fn set_webauthn_counter(&self, id: &str, counter: u32) -> Result<bool, AuthError> {
+        let mut inner = self.inner.write();
+        let key = inner.webauthn.iter_mut().find(|key| key.id == id);
+        let is_kept = key.is_some();
+        if let Some(key) = key {
+            key.counter = counter;
+        }
+        Ok(is_kept)
+    }
+
     async fn list_totp_authenticators(
         &self,
         user_id: &str,

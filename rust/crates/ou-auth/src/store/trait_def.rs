@@ -270,11 +270,14 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Spends the unspent code whose digest is `code_hash`, once: `true` when
     /// this call spent it (`UserTwoFactorBackupCodeService.consumeCode`).
     async fn consume_backup_code(&self, user_id: &str, code_hash: &str) -> Result<bool, AuthError>;
-    /// Saves or updates a WebAuthn credential (e.g. registration or updated `signCount`).
+    /// Keeps a key that was just registered.
     async fn save_webauthn_credential(
         &self,
         cred: StoredWebAuthnCredential,
     ) -> Result<(), AuthError>;
+    /// Keeps the sign count the key with this row id answered with, and changes nothing else of
+    /// it. Whether the account still has the key.
+    async fn set_webauthn_counter(&self, id: &str, counter: u32) -> Result<bool, AuthError>;
 
     /// Looks up a pending invitation by token.
     async fn find_invitation(&self, token: &str) -> Result<Option<InvitationRecord>, AuthError>;

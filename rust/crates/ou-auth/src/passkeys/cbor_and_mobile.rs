@@ -337,6 +337,55 @@ pub fn is_valid_pkce_value(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'-'))
 }
 
+/// A passkey set up from the mobile app (Node's `MobilePasskeyEnrolmentService`): its options wait
+/// for the page in the phone's browser under a random id, which is all the app is answered.
+#[derive(Debug, Clone, Copy)]
+pub struct MobilePasskeyEnrolment;
+
+impl MobilePasskeyEnrolment {
+    /// Keeps `options` as long as their challenge lives. The id is 43 characters of base64url: the
+    /// app and the page take no other.
+    pub async fn store_options(
+        store: &dyn ChallengeStore,
+        options: &Value,
+    ) -> Result<String, AuthError> {
+        let hand_off_id = generate_webauthn_challenge();
+        let is_kept = store
+            .set_nx(
+                &challenge_keys::mobile_passkey_enrolment(&hand_off_id),
+                json!({ "options": options }).to_string(),
+                WEBAUTHN_CHALLENGE_TTL,
+            )
+            .await?;
+        if is_kept {
+            Ok(hand_off_id)
+        } else {
+            Err(Self::expired())
+        }
+    }
+
+    /// The options kept under this id, which can be read once.
+    pub async fn take_options(
+        store: &dyn ChallengeStore,
+        hand_off_id: &str,
+    ) -> Result<Value, AuthError> {
+        if !is_valid_b64url_32(hand_off_id) {
+            return Err(Self::expired());
+        }
+        let key = challenge_keys::mobile_passkey_enrolment(hand_off_id);
+        let kept = store.take(&key).await?.ok_or_else(Self::expired)?;
+        let mut kept: Value = serde_json::from_str(&kept).map_err(|_| Self::expired())?;
+        kept.get_mut("options")
+            .map(Value::take)
+            .filter(Value::is_object)
+            .ok_or_else(Self::expired)
+    }
+
+    fn expired() -> AuthError {
+        AuthError::BadData(MOBILE_PASSKEY_ENROLMENT_EXPIRED_MESSAGE.to_string())
+    }
+}
+
 /// Mobile Passkey PKCE `S256` flow (`mobile-passkey-challenge-*` 300s -> `mobile-passkey-code-*` 120s).
 #[derive(Debug, Clone, Copy)]
 pub struct MobilePasskeyLogin;

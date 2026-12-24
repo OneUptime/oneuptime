@@ -13,13 +13,13 @@ use in_memory::{insert_account, InMemoryInvitationMeta};
 
 use crate::attribution::SignUpAttribution;
 use crate::crypto_tokens::generate_opaque_token;
-use crate::identity_provider_sign_out::OidcSessionSignIn;
+use crate::identity_provider_sign_out::{is_usable_saml_sign_out_value, OidcSessionSignIn};
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::request_origin::{
     build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
     RequestDeviceInfo, RequestOrigin, SessionSignIn, SHORT_TEXT_LIMIT,
 };
-use crate::saml::{GlobalSsoAttachment, SamlSigningKey, SsoTeamMembershipOutcome};
+use crate::saml::{GlobalSsoAttachment, SamlNameId, SamlSigningKey, SsoTeamMembershipOutcome};
 use crate::server_sending::{
     can_send_email_publicly as eval_can_send_email_publicly,
     is_email_known_not_set_up as eval_is_email_known_not_set_up, ServerEmailConfig,
@@ -361,13 +361,37 @@ pub struct SamlSessionSignIn {
     pub provider_type: String,
     /// The provider's id.
     pub provider_id: String,
-    /// The assertion's `<NameID>`.
-    pub name_id: String,
+    /// The assertion's `<NameID>`, with its format and qualifiers: the provider compares them all
+    /// with the name a sign-out request gives.
+    pub name_id: SamlNameId,
     /// The assertion's `SessionIndex`, when it had one.
     pub session_index: Option<String>,
 }
 
 impl SamlSessionSignIn {
+    /// What a session keeps of an assertion (Node's `forSamlSignIn`), or `None` when no sign-out
+    /// request can carry its Name ID. Another value that none can is left out.
+    pub fn read(
+        provider_type: &str,
+        provider_id: &str,
+        name_id: SamlNameId,
+        session_index: Option<String>,
+    ) -> Option<Self> {
+        let usable =
+            |value: Option<String>| value.filter(|value| is_usable_saml_sign_out_value(value));
+        Some(Self {
+            provider_type: provider_type.to_string(),
+            provider_id: provider_id.to_string(),
+            name_id: SamlNameId {
+                value: usable(Some(name_id.value))?,
+                format: usable(name_id.format),
+                name_qualifier: usable(name_id.name_qualifier),
+                sp_name_qualifier: usable(name_id.sp_name_qualifier),
+            },
+            session_index: usable(session_index),
+        })
+    }
+
     /// Whether `provider_type`'s `provider_id` gave this sign-in, and its
     /// sign-out request (naming `name_id` and, when it names any,
     /// `session_indexes`) names it (Node's `SamlSingleLogout.isNamedBy`).
@@ -384,7 +408,7 @@ impl SamlSessionSignIn {
             (Some(index), false) => session_indexes.contains(index),
             _ => true,
         };
-        from_provider && self.name_id == name_id && names_session
+        from_provider && self.name_id.value == name_id && names_session
     }
 }
 

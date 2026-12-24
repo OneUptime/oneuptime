@@ -518,13 +518,22 @@ impl SecurityKey {
     /// `WebAuthn.register`'s answer to options holding `challenge`, as the
     /// browser posts it: a `none` attestation, as the options ask for.
     pub fn register(&self, challenge: &str) -> Value {
+        self.registration(0x41, challenge)
+    }
+
+    /// The same of a passkey, whose device checked who holds it.
+    pub fn register_passkey(&self, challenge: &str) -> Value {
+        self.registration(0x45, challenge)
+    }
+
+    fn registration(&self, flags: u8, challenge: &str) -> Value {
         let id = URL_SAFE_NO_PAD.encode(&self.id);
         let client_data = json!({
             "type": "webauthn.create",
             "challenge": challenge,
             "origin": format!("https://{HOST}"),
         });
-        let auth_data = self.auth_data(0x41, 0, true);
+        let auth_data = self.auth_data(flags, 0, true);
         let mut object = vec![0xa3, 0x63];
         object.extend(b"fmt");
         object.push(0x64);

@@ -37,8 +37,9 @@ use crate::request_origin::{
     RequestDeviceInfo, SHORT_TEXT_LIMIT,
 };
 use crate::saml::{
-    filter_project_teams, GlobalSsoAttachment, SamlSigningKey, SsoTeamMembershipOutcome,
-    SAML_SIGNING_CERTIFICATE_COMMON_NAME, UNUSABLE_SAML_SIGNING_KEY_MESSAGE,
+    filter_project_teams, GlobalSsoAttachment, SamlNameId, SamlSigningKey,
+    SsoTeamMembershipOutcome, SAML_SIGNING_CERTIFICATE_COMMON_NAME,
+    UNUSABLE_SAML_SIGNING_KEY_MESSAGE,
 };
 use crate::server_sending::{
     can_send_email_publicly as eval_can_send_email_publicly,

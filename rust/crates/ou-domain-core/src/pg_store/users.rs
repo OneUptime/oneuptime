@@ -173,7 +173,7 @@ fn key_from(row: &PgRow) -> Result<(Uuid, UserWebAuthnCredential), sqlx::Error> 
             credential_id: text(row, "credentialId")?,
             public_key: text(row, "publicKey")?,
             counter: text(row, "counter")?.trim().parse().unwrap_or(0),
-            is_passkey: flag(row, "isPasskey")?,
+            is_passkey: row.try_get("isPasskey")?,
             transports,
             is_verified: flag(row, "isVerified")?,
         },
