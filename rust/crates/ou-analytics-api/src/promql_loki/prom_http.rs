@@ -86,7 +86,7 @@ pub(super) fn build_prom_range_timestamps(
         return Err("end timestamp must not be before start timestamp");
     }
     if step_ms <= 0 {
-        return Err("invalid step parameter");
+        return Err("The step must be longer than zero, such as 15s or 60.");
     }
     let span_ms = i128::from(end_ms) - i128::from(start_ms);
     let step_count = (span_ms / i128::from(step_ms)) + 1;
@@ -496,7 +496,13 @@ impl AskedRange {
         let step = given("step").ok_or("The step parameter is required, such as 15s.")?;
         let start_ms = parse_prom_time_ms(Some(start), 0)?;
         let end_ms = parse_prom_time_ms(Some(end), 0)?;
-        let step_ms = parse_duration_ms(step).map_err(|_| "invalid step parameter")?;
+        let step_ms = parse_duration_ms(step).ok_or_else(|| {
+            let step = step.trim();
+            format!(
+                "The step parameter \"{step}\" is not a duration. Send seconds, such as 15, or a \
+                 duration, such as 15s or 1m."
+            )
+        })?;
         Ok(Self {
             start_ms,
             end_ms,

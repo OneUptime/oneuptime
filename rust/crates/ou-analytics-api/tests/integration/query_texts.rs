@@ -1,6 +1,6 @@
 //! What a query may be written with, on a real ClickHouse server (`OU_TEST_CLICKHOUSE_URL`;
 //! skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`): texts and names in quotes in PromQL
-//! and in LogQL, and what the selector of a log query has to ask for (#17233).
+//! and in LogQL, what the selector of a log query has to ask for (#17233), and durations (#17572).
 
 use std::sync::Arc;
 
@@ -199,7 +199,7 @@ async fn lines(router: &Router, query: &str) -> Result<String, Box<dyn std::erro
     )
     .await?;
     if status != StatusCode::OK {
-        return Ok(format!("{} {answer}", status.as_u16()));
+        return Ok(format!("{} {}", status.as_u16(), answer.trim_end()));
     }
     let answer: Value = serde_json::from_str(&answer)?;
     let streams = answer["data"]["result"].as_array().into_iter().flatten();
@@ -274,6 +274,70 @@ async fn a_logql_query_has_its_texts_in_quotes_and_asks_for_a_value() -> TestRes
         ),
     ] {
         assert_eq!(lines(&router, query).await?, found, "{query}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_duration_has_its_units_from_the_largest_to_the_smallest_each_once() -> TestResult {
+    let tables = ["MetricItemV3", "MutableMetricItem", "LogItemV3"];
+    let (_db, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+    store_metrics(&clickhouse, &[("up", json!({}), 1)]).await?;
+    let router = router(clickhouse);
+
+    let no_duration = |text: &str, what: &str| {
+        format!("400 \"{text}\" is not a duration. Write the {what} as 30s, 5m, 1h or 1h30m.")
+    };
+    for (query, found) in [
+        ("count_over_time(up[1h5m])", "1".to_string()),
+        // A number alone is seconds.
+        ("count_over_time(up[300])", "1".to_string()),
+        ("count_over_time(up[1h:60])", "1".to_string()),
+        ("up offset 0", "1".to_string()),
+        ("rate(up[5m1h])", no_duration("5m1h", "range")),
+        ("rate(up[1m1m])", no_duration("1m1m", "range")),
+        ("max_over_time(up[5m1h:1m])", no_duration("5m1h", "range")),
+        (
+            "max_over_time(up[1h:5s1m])",
+            no_duration("5s1m", "subquery step"),
+        ),
+        ("up offset 5m1h", no_duration("5m1h", "offset")),
+        (
+            "rate(up[0s])",
+            "400 The range must be longer than zero.".to_string(),
+        ),
+        (
+            "max_over_time(up[1h:0s])",
+            "400 The subquery step must be longer than zero.".to_string(),
+        ),
+    ] {
+        assert_eq!(told(&router, query).await?, found, "{query}");
+    }
+
+    for (query, column, refusal) in [
+        (
+            r#"count_over_time({service_name="web"}[5m1h])"#,
+            38,
+            r#""5m1h" is not a duration a range can be, such as 5m or 1h."#,
+        ),
+        (
+            r#"count_over_time({service_name="web"}[ 300 ])"#,
+            39,
+            r#""300" is not a duration a range can be, such as 5m or 1h."#,
+        ),
+        (
+            r#"count_over_time({service_name="web"}[0s])"#,
+            38,
+            r#""0s" is not a duration a range can be, such as 5m or 1h."#,
+        ),
+        (
+            r#"count_over_time({service_name="web"}[5m] offset 5m1h)"#,
+            49,
+            r#""5m1h" is not a duration."#,
+        ),
+    ] {
+        let refusal = format!("400 parse error at line 1, col {column}: {refusal}");
+        assert_eq!(lines(&router, query).await?, refusal, "{query}");
     }
     Ok(())
 }
