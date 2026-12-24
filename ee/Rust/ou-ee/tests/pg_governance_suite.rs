@@ -2956,6 +2956,127 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
     Ok(())
 }
 
+/// **Send a test entry** says of a syslog receiver whether it took the entry, and else what to
+/// check. The entry names the installation it comes from and has the version the export sends.
+#[tokio::test]
+async fn a_test_entry_says_whether_a_syslog_receiver_took_it() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+    let store = Arc::new(PgGovernanceStore::new(pool.clone(), ch, None));
+    store.set_webhook_ssrf_policy(SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    });
+    store.set_backup_env(EnvSource::from_pairs([("HOST", "oneuptime.example.com")]));
+    let ids = Identities::new();
+    let admin = ids.master_admin()?;
+    let state = Arc::new(PgGovernanceApiState {
+        is_billing_enabled: false,
+        license: make_license_provider(true, true)?,
+        internal_service_secret: "sec".to_string(),
+        store,
+    });
+    let router = build_pg_audit_export_router(state, ids.auth());
+    let test = |body: Value| {
+        let router = router.clone();
+        async move {
+            let at = "/audit-log-export/instance/test";
+            let (status, told) = send(&router, "POST", at, &[admin], Some(body)).await?;
+            assert_eq!(status, StatusCode::OK, "{told}");
+            assert_eq!(told["ok"], told["isSuccessful"]);
+            let message = told["message"].as_str().unwrap_or_default().to_string();
+            Ok::<_, Box<dyn std::error::Error>>((told["isSuccessful"] == json!(true), message))
+        }
+    };
+    let receiver = |protocol: &str, port: u16| json!({ "host": "127.0.0.1", "port": port, "protocol": protocol });
+
+    // One that resets the connection, at once or after the first bytes, and two that are not there.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let resetting = tokio::spawn(async move {
+        for bytes in [0, 10] {
+            let (mut socket, _) = listener.accept().await?;
+            socket.read_exact(&mut vec![0; bytes]).await?;
+            socket.set_zero_linger()?;
+        }
+        std::io::Result::Ok(())
+    });
+    let closed = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+    let closed_port = closed.local_addr()?.port();
+    drop(closed);
+    let reset = format!("The connection to the syslog receiver at 127.0.0.1:{port} failed (E");
+    for (config, words) in [
+        (receiver("tcp", port), reset.clone()),
+        (receiver("tcp", port), reset),
+        (
+            receiver("tcp", closed_port),
+            format!("Nothing accepted the connection at 127.0.0.1:{closed_port} (ECONNREFUSED). Check the host, the port and the protocol."),
+        ),
+        (
+            receiver("udp", closed_port),
+            format!("Nothing receives syslog over UDP at 127.0.0.1:{closed_port}: its host answered that the port is closed (ECONNREFUSED). Check the host, the port and the protocol."),
+        ),
+    ] {
+        let (is_sent, message) = test(json!({ "destinationType": "syslog", "config": config })).await?;
+        assert!(!is_sent && message.starts_with(&words), "{message}");
+    }
+    resetting.await??;
+
+    // One that takes it, in each version that can be asked for; a saved export sends its own.
+    let saved = Uuid::new_v4();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    sqlx::query(
+        r#"INSERT INTO "AuditLogExport" (_id, version, name, "destinationType", config, secrets, "isEnabled", "schemaVersion")
+           VALUES ($1, 1, 'SIEM', 'syslog', $2, '{}', true, 2)"#,
+    )
+    .bind(saved)
+    .bind(receiver("tcp", port))
+    .execute(&pool)
+    .await?;
+    let (unsaved, saved) = (
+        json!({ "destinationType": "syslog", "config": receiver("tcp", port) }),
+        json!({ "exportId": saved }),
+    );
+    let versions = [
+        (&unsaved, Value::Null, 3),
+        (&unsaved, json!(1), 1),
+        (&unsaved, json!("2"), 2),
+        (&unsaved, json!("newest"), 1),
+        (&unsaved, json!(9), 1),
+        (&unsaved, json!([]), 1),
+        (&saved, Value::Null, 2),
+        (&saved, json!(3), 3),
+    ];
+    let count = versions.len();
+    let taking = tokio::spawn(async move {
+        let mut got = Vec::new();
+        for _ in 0..count {
+            let (mut socket, _) = listener.accept().await?;
+            let mut message = String::new();
+            socket.read_to_string(&mut message).await?;
+            got.push(message);
+        }
+        std::io::Result::Ok(got)
+    });
+    let sent = format!("A test entry was sent to syslog://127.0.0.1:{port}. Its action is Test.");
+    for (body, version, _) in &versions {
+        let mut body = (*body).clone();
+        body["schemaVersion"] = version.clone();
+        assert_eq!(test(body).await?, (true, sent.clone()));
+    }
+    for (message, (_, asked, version)) in taking.await??.iter().zip(&versions) {
+        let entry = format!(" oneuptime.example.com oneuptime - audit-log - {{\"schemaVersion\":{version},\"id\":\"");
+        assert!(message.contains(&entry), "{asked}: {message}");
+        assert!(message.contains(r#""action":"Test","resourceType":"Audit Log Export""#));
+    }
+    Ok(())
+}
+
 /// AuditLogExport routes enforce `ProjectOwner`/`ProjectAdmin` permissions, block read-only
 /// credentials on `/test`, enforce Cloud Enterprise plan & paid subscription gates, drop
 /// stored decrypted secrets whenever `/test` changes destination target fields (preventing
