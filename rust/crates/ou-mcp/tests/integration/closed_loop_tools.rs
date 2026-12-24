@@ -32,13 +32,13 @@ use ou_db_pg::{
     DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission,
     UserPermission, UserTenantAccessPermission,
 };
+use ou_mcp::api_calls::suggestion_for_status;
 use ou_mcp::catalog::McpToolFailure;
 use ou_mcp::closed_loop_tools::{
     CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME, LIST_AI_INSIGHTS_TOOL_NAME,
     LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME, LIST_CODE_TASKS_TOOL_NAME,
     READ_ONLY_CONNECTION_REFUSAL, RECORD_DEPLOYMENT_TOOL_NAME, START_CODE_TASK_TOOL_NAME,
 };
-use ou_mcp::telemetry_tools::suggestion_for_status;
 use ou_mcp::*;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -64,50 +64,6 @@ const BLOCKED_TOKEN: &str = "delegation-token-of-a-blocked-user";
 const STRANGER_TOKEN: &str = "delegation-token-of-someone-not-in-the-project";
 const DASHBOARD: &str = "https://oneuptime.test/dashboard";
 const DAY_SECONDS: i64 = 86_400;
-
-/// The app's routes as the MCP server calls them in process (`AppRouterApiClient`).
-#[derive(Debug, Clone)]
-struct Routes(Router);
-
-#[async_trait::async_trait]
-impl McpApiClient for Routes {
-    async fn post_json(
-        &self,
-        path: &str,
-        body: Value,
-        headers: &[(String, String)],
-    ) -> Result<McpApiResponse, String> {
-        let mut request = Request::builder()
-            .method(Method::POST)
-            .uri(path)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "application/json");
-        for (name, value) in headers {
-            request = request.header(name.as_str(), value.as_str());
-        }
-        let request = request
-            .body(Body::from(body.to_string()))
-            .map_err(|e| e.to_string())?;
-        let response = match self.0.clone().oneshot(request).await {
-            Ok(response) => response,
-            Err(never) => match never {},
-        };
-        let status = response.status().as_u16();
-        let bytes = response
-            .into_body()
-            .collect()
-            .await
-            .map_err(|e| e.to_string())?
-            .to_bytes();
-        let body = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes)
-                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
-        };
-        Ok(McpApiResponse { status, body })
-    }
-}
 
 /// What `PgAuthResolver` refuses a key of a project whose plan has no API keys with
 /// (`PlanCutoffCredentialAccess`).
@@ -383,7 +339,7 @@ fn mcp(pool: &PgPool, client: ClickHouseClient) -> Result<Mcp, Box<dyn std::erro
         billing,
     ));
     let backend = PgMcpBackend::with_auth_resolver(service, Arc::clone(&auth))
-        .with_api_client(Arc::new(Routes(routes)))
+        .with_api_client(Arc::new(RouterApiClient::over(routes)))
         .with_dashboard_base_url(DASHBOARD)
         .with_code_tasks(code_tasks);
 

@@ -9,12 +9,12 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::api_calls::credential_headers;
 use crate::api_client::McpApiClient;
 use crate::catalog::{
     McpOperation, McpToolAccess, McpToolDescriptor, McpToolFailure, ToolAnnotations,
     ToolExecutionContext,
 };
-use crate::telemetry_tools::credential_headers;
 
 /// `get_setup_health`.
 pub const GET_SETUP_HEALTH_TOOL_NAME: &str = "get_setup_health";
@@ -55,7 +55,6 @@ pub fn setup_health_tool_descriptors() -> Vec<McpToolDescriptor> {
         table_name: None,
         crud_api_path: None,
         required_permissions: Vec::new(),
-        readable_columns: Vec::new(),
         is_analytics: false,
     }]
 }

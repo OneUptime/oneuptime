@@ -9,8 +9,8 @@ use ou_db_pg::{DbError, InteractionProps};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use uuid::Uuid;
 
+use crate::api_calls::credential_headers;
 use crate::catalog::{McpToolFailure, ToolExecutionContext};
-use crate::telemetry_tools::credential_headers;
 
 /// What a read-only connection is told of a tool that makes changes (`resolveClosedLoopContext`).
 pub const READ_ONLY_CONNECTION_REFUSAL: &str = "This connection was authorized as read-only, and this tool makes changes. The user must authorize read and write access to use it.";
