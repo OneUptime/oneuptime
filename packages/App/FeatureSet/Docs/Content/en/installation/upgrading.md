@@ -598,6 +598,32 @@ you are still on 16, do 16 → 17 first.
     Ingestion Budgets** or on the project's own **Ingestion Budgets** page.
     The budgets of ingestion keys, teams and labels count the same way. Rate
     limits go on counting what arrives.
+12. **If a dashboard or an alert of your own reads a metric that only
+    Node.js has, change it.** OneUptime no longer runs on Node.js, so from
+    18.8.0 on it no longer records
+    `process.runtime.nodejs.memory.heap.used`,
+    `process.runtime.nodejs.memory.heap.total`,
+    `process.runtime.nodejs.memory.heap.limit`,
+    `process.runtime.nodejs.memory.heap.utilization`,
+    `process.runtime.nodejs.memory.external`,
+    `process.runtime.nodejs.memory.array_buffers`,
+    `process.runtime.nodejs.gc.duration`,
+    `process.runtime.nodejs.active_resources`,
+    `oneuptime.process.uncaught_exception.count` and
+    `oneuptime.process.unhandled_rejection.count`. An alert on one of them
+    never fires again. Watch `process.runtime.nodejs.memory.rss` against the
+    container's memory limit instead. The other metrics keep their names:
+    see [Monitor OneUptime](/docs/self-hosted/monitor-oneuptime).
+13. **If people call a Twilio number to reach whoever is on call, change
+    that number after you upgrade.** From 18.8.0, Twilio tells OneUptime
+    when a call is over, so a caller who hangs up while a message is read to
+    them is a missed call at once. A number you add to an incoming call
+    policy from then on is set up for it. Each number you added before needs
+    it by hand: open it in the Twilio Console and set **Call status
+    changes** to `https://<your host>/notification/incoming-call/ended`,
+    with HTTP POST. Until then, the policy's owners hear of such a call only
+    after 26 hours. See
+    [Incoming Call Policy](/docs/on-call/incoming-call-policy).
 
 ### Other changes in 18
 

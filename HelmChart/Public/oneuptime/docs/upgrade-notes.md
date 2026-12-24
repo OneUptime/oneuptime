@@ -79,6 +79,19 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 18.7.0)** — **Metrics that only Node.js has are gone.**
+  OneUptime no longer runs on Node.js, so its metrics no longer include
+  `process_runtime_nodejs_memory_heap_*`,
+  `process_runtime_nodejs_memory_external`,
+  `process_runtime_nodejs_memory_array_buffers`,
+  `process_runtime_nodejs_gc_duration_*`,
+  `process_runtime_nodejs_active_resources`,
+  `oneuptime_process_uncaught_exception_*` and
+  `oneuptime_process_unhandled_rejection_*`. A Prometheus rule of your own on
+  one of them never fires again: watch `process_runtime_nodejs_memory_rss`
+  against the container's memory limit instead. If you imported the chart's
+  Grafana dashboard by hand, import it again. The chart's own rules and the
+  other metrics are as they were.
 - **Unreleased (after 18.7.0)** — **A probe runs as user `65532`, no longer as
   root.** It still reads the files you give it from a Secret or a ConfigMap, a
   Kerberos ticket with `defaultMode: 0400` too: the chart sets the `fsGroup` of
