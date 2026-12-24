@@ -1214,7 +1214,7 @@ async fn finish_slack_connect_request(
         )];
     };
 
-    let (outcome, answer_text) =
+    let (outcome, answer) =
         oauth_state::complete_connect_request(state, pool, project, user, &request).await;
 
     let mut delivered = false;
@@ -1230,8 +1230,8 @@ async fn finish_slack_connect_request(
                     &connection.auth_token,
                     channel_id,
                     &request.workspace_user_id,
-                    &answer_text,
-                    None,
+                    &answer.text,
+                    Some(&answer.slack_blocks().blocks),
                     request.slack.as_ref().and_then(|s| s.thread_ts.as_deref()),
                 )
                 .await

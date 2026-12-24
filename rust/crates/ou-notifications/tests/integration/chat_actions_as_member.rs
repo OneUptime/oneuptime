@@ -19,7 +19,7 @@ use axum::http::{Request, StatusCode};
 use axum::Router;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::router::NotificationRouterState;
@@ -485,9 +485,9 @@ async fn other_records(world: &World) -> Result<[Uuid; 4], sqlx::Error> {
         r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version")
            SELECT gen_random_uuid(), s."projectId", s."name", s."slug", s."color", s."order", 1
            FROM "IncidentSeverity" s JOIN "Incident" i ON i."projectId" = s."projectId" WHERE i."_id" = $1"#,
-        r#"INSERT INTO "ScheduledMaintenanceState" ("_id", "projectId", "name", "slug", "color", "order", "isScheduledState", "isOngoingState", "isEndedState", "version")
-           SELECT gen_random_uuid(), i."projectId", s.name, s.name, '#000000', s.nth, s.nth = 1, s.nth = 2, s.nth = 3, 1
-           FROM "Incident" i, (VALUES ('Scheduled', 1), ('Ongoing', 2), ('Ended', 3)) AS s(name, nth) WHERE i."_id" = $1"#,
+        r#"INSERT INTO "ScheduledMaintenanceState" ("_id", "projectId", "name", "slug", "color", "order", "isScheduledState", "isOngoingState", "isEndedState", "isResolvedState", "version")
+           SELECT gen_random_uuid(), i."projectId", s.name, s.name, '#000000', s.nth, s.nth = 1, s.nth = 2, s.nth = 3, s.nth = 4, 1
+           FROM "Incident" i, (VALUES ('Scheduled', 1), ('Ongoing', 2), ('Ended', 3), ('Completed', 4)) AS s(name, nth) WHERE i."_id" = $1"#,
     ] {
         exec(&world.pool, states, std::slice::from_ref(&incident)).await?;
     }
@@ -558,7 +558,7 @@ async fn a_slack_button_acknowledges_an_incident_as_the_member_who_pressed_it() 
     )
     .await?;
 
-    assert_eq!(message(&answer), "Incident marked as Acknowledged.");
+    assert_eq!(message(&answer), "You acknowledged Incident");
     assert_eq!(
         timeline(&world.pool, world.incident).await?,
         vec![(world.acknowledged, Some(world.responder))]
@@ -566,8 +566,8 @@ async fn a_slack_button_acknowledges_an_incident_as_the_member_who_pressed_it() 
     Ok(())
 }
 
-/// Somebody was faster, or pressed twice: what the incident is already is said in short, also in
-/// a state of the project's own that is placed after it, and nothing is written.
+/// Somebody was faster, or pressed twice: what the incident is already is said, also in a state of
+/// the project's own that is placed after it, and nothing is written.
 #[tokio::test]
 async fn a_button_on_an_incident_that_is_there_already_says_so() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
@@ -605,39 +605,35 @@ async fn a_button_on_an_incident_that_is_there_already_says_so() -> TestResult {
         (
             "Created",
             "AcknowledgeIncident",
-            "Incident marked as Acknowledged.",
+            "You acknowledged Incident",
         ),
         (
             "Acknowledged",
             "AcknowledgeIncident",
-            "Incident is already acknowledged.",
+            "Incident is already acknowledged",
         ),
         (
             "Monitoring",
             "AcknowledgeIncident",
-            "Incident is already acknowledged.",
+            "Incident is already acknowledged",
         ),
-        (
-            "Monitoring",
-            "ResolveIncident",
-            "Incident marked as Resolved.",
-        ),
+        ("Monitoring", "ResolveIncident", "You resolved Incident"),
         (
             "Resolved",
             "AcknowledgeIncident",
-            "Incident is already resolved.",
+            "Incident is already resolved",
         ),
         (
             "Resolved",
             "ResolveIncident",
-            "Incident is already resolved.",
+            "Incident is already resolved",
         ),
         (
             "Closed",
             "AcknowledgeIncident",
-            "Incident is already resolved.",
+            "Incident is already resolved",
         ),
-        ("Closed", "ResolveIncident", "Incident is already resolved."),
+        ("Closed", "ResolveIncident", "Incident is already resolved"),
     ] {
         exec(
             &world.pool,
@@ -656,7 +652,7 @@ async fn a_button_on_an_incident_that_is_there_already_says_so() -> TestResult {
         assert_eq!(message(&answer), said, "{action} in {state}");
         assert_eq!(
             timeline(&world.pool, world.incident).await?.len(),
-            usize::from(said.contains("marked as")),
+            usize::from(said.starts_with("You ")),
             "{action} in {state}"
         );
     }
@@ -785,10 +781,7 @@ async fn notification_logs_name_who_moved_a_record_with_a_button() -> TestResult
     ] {
         for (action, button) in moves {
             let answer = press(&app, RESPONDER, action, &record.to_string()).await?;
-            assert!(
-                message(&answer).contains(" marked as "),
-                "{action}: {answer}"
-            );
+            assert!(message(&answer).starts_with("You "), "{action}: {answer}");
             expected.push((
                 format!("User pressed button: {button}"),
                 "Slack".to_owned(),
@@ -800,6 +793,152 @@ async fn notification_logs_name_who_moved_a_record_with_a_button() -> TestResult
     }
 
     assert_eq!(pressed(&world.pool).await?, expected);
+    Ok(())
+}
+
+/// What Slack shows somebody who pressed a button with a response URL: the text of its blocks.
+async fn told_in_slack(
+    app: &Router,
+    slack: &FakeProvider,
+    person: &str,
+    action_id: &str,
+    record: Uuid,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let payload = json!({
+        "type": "block_actions",
+        "team": { "id": SLACK_TEAM },
+        "user": { "id": person },
+        "channel": { "id": CHANNEL },
+        "trigger_id": Uuid::new_v4(),
+        "response_url": format!("{}/answers", slack.base_url),
+        "actions": [{ "action_id": action_id, "value": record.to_string() }]
+    });
+    let payload = payload.to_string();
+    let body: String = url::form_urlencoded::byte_serialize(payload.as_bytes()).collect();
+    let body = format!("payload={body}");
+    let form = "application/x-www-form-urlencoded";
+    let reply = slack_post(app, "/api/slack/actions", &body, form).await?;
+    assert_eq!(reply.status, StatusCode::OK);
+    let requests = slack.requests();
+    let answered = requests.last().ok_or("nothing was answered")?;
+    assert_eq!(answered.path, "/answers");
+    let answer: Value = serde_json::from_slice(&answered.body)?;
+    assert_eq!(answer["response_type"], "ephemeral");
+    let text = answer["blocks"][0]["text"]["text"].as_str();
+    Ok(text.unwrap_or_default().to_owned())
+}
+
+/// Puts a record in the state its newest timeline row names, as the domain that keeps the records
+/// does: it is not in this crate.
+async fn follow_the_timeline(pool: &PgPool, table: &str, record: Uuid) -> Result<(), sqlx::Error> {
+    let kind = if table == "Incident" {
+        "incident"
+    } else {
+        "scheduledMaintenance"
+    };
+    let update = format!(
+        r#"UPDATE "{table}" SET "current{table}StateId" =
+               (SELECT "{kind}StateId" FROM "{table}StateTimeline" WHERE "{kind}Id" = $1
+                ORDER BY "createdAt" DESC LIMIT 1)
+           WHERE "_id" = $1"#
+    );
+    exec(pool, &update, &[s(record)]).await
+}
+
+/// The moment Slack draws in each reader's zone, with what it shows where it cannot.
+fn slack_time(at: DateTime<Utc>) -> String {
+    let clock = at.format("%H:%M UTC");
+    format!("<!date^{}^{{time}}|{clock}>", at.timestamp())
+}
+
+/// Whoever comes too late is told who was first and when, and nothing changes; whoever may not do
+/// it is told that and no more (#16932).
+#[tokio::test]
+async fn a_late_press_says_who_was_first_and_when() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let world = world(pool).await?;
+    let slack = FakeProvider::start(StatusCode::OK, r#"{"ok":true}"#).await?;
+    let app = app(&world, &slack, None);
+    let (incident, me) = (world.incident, RESPONDER);
+    let name = r#"SELECT "name" FROM "User" WHERE "_id" = $1"#;
+    let name: String = sqlx::query_scalar(name)
+        .bind(world.responder)
+        .fetch_one(&world.pool)
+        .await?;
+
+    let told = told_in_slack(&app, &slack, me, "AcknowledgeIncident", incident).await?;
+    assert_eq!(told, "✅ You acknowledged *Incident*.");
+    follow_the_timeline(&world.pool, "Incident", incident).await?;
+    let since = r#"SELECT MAX(COALESCE("startsAt", "createdAt")) FROM "IncidentStateTimeline"
+                   WHERE "incidentId" = $1"#;
+    let acknowledged: DateTime<Utc> = sqlx::query_scalar(since)
+        .bind(incident)
+        .fetch_one(&world.pool)
+        .await?;
+    let told = told_in_slack(&app, &slack, me, "AcknowledgeIncident", incident).await?;
+    let at = slack_time(acknowledged);
+    assert_eq!(
+        told,
+        format!("✅ *Incident* was already acknowledged by *{name}* at {at}.")
+    );
+
+    told_in_slack(&app, &slack, me, "ResolveIncident", incident).await?;
+    follow_the_timeline(&world.pool, "Incident", incident).await?;
+    for late in ["AcknowledgeIncident", "ResolveIncident"] {
+        let told = told_in_slack(&app, &slack, me, late, incident).await?;
+        let expected = format!("✅ *Incident* was already resolved by *{name}* at ");
+        assert!(told.starts_with(&expected), "{late}: {told}");
+    }
+    let told = told_in_slack(&app, &slack, VIEWER, "AcknowledgeIncident", incident).await?;
+    assert!(
+        told.starts_with("You do not have permission to acknowledge this incident."),
+        "{told}"
+    );
+
+    assert_eq!(timeline(&world.pool, incident).await?.len(), 2);
+    // Notification Logs have what was done, and nothing of the late ones.
+    assert_eq!(pressed(&world.pool).await?.len(), 2);
+    Ok(())
+}
+
+/// Mark as Completed completes a maintenance event, as the Dashboard's button does, also one that
+/// has ended; on one that is complete it says who completed it and when (#17049).
+#[tokio::test]
+async fn mark_as_completed_completes_a_maintenance_event() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let world = world(pool).await?;
+    let slack = FakeProvider::start(StatusCode::OK, r#"{"ok":true}"#).await?;
+    let app = app(&world, &slack, None);
+    let [_, _, _, event] = other_records(&world).await?;
+    let end = r#"UPDATE "ScheduledMaintenance" SET "currentScheduledMaintenanceStateId" =
+                     (SELECT "_id" FROM "ScheduledMaintenanceState" WHERE "isEndedState")
+                 WHERE "_id" = $1"#;
+    exec(&world.pool, end, &[s(event)]).await?;
+
+    let told = told_in_slack(&app, &slack, RESPONDER, "MarkAsOngoing", event).await?;
+    assert_eq!(told, "✅ *Scheduled Maintenance* has already started.");
+    let told = told_in_slack(&app, &slack, RESPONDER, "MarkAsComplete", event).await?;
+    assert_eq!(told, "✅ You completed *Scheduled Maintenance*.");
+    let states: Vec<String> = sqlx::query_scalar(
+        r#"SELECT s."name" FROM "ScheduledMaintenanceStateTimeline" t
+           JOIN "ScheduledMaintenanceState" s ON s."_id" = t."scheduledMaintenanceStateId"
+           WHERE t."scheduledMaintenanceId" = $1"#,
+    )
+    .bind(event)
+    .fetch_all(&world.pool)
+    .await?;
+    assert_eq!(states, ["Completed"]);
+    follow_the_timeline(&world.pool, "ScheduledMaintenance", event).await?;
+
+    let told = told_in_slack(&app, &slack, RESPONDER, "MarkAsComplete", event).await?;
+    assert!(
+        told.starts_with("✅ *Scheduled Maintenance* was already completed by *"),
+        "{told}"
+    );
     Ok(())
 }
 
@@ -818,7 +957,7 @@ async fn a_button_works_while_notification_logs_cannot_be_written() -> TestResul
     let incident = world.incident.to_string();
     let answer = press(&app, RESPONDER, "AcknowledgeIncident", &incident).await?;
 
-    assert_eq!(message(&answer), "Incident marked as Acknowledged.");
+    assert_eq!(message(&answer), "You acknowledged Incident");
     assert_eq!(
         timeline(&world.pool, world.incident).await?,
         vec![(world.acknowledged, Some(world.responder))]
@@ -1304,7 +1443,7 @@ async fn a_teams_button_acts_only_as_a_connected_member_who_may_act() -> TestRes
     )
     .await?;
     assert!(
-        responder.contains("Incident marked as Acknowledged."),
+        responder.contains("✅ You acknowledged **Incident**."),
         "{responder}"
     );
     assert_eq!(
@@ -1493,7 +1632,7 @@ async fn a_teams_button_sent_as_a_message_is_pressed_and_answered_in_the_convers
     assert!(
         replies[1]
             .to_string()
-            .contains("Incident marked as Acknowledged."),
+            .contains("✅ You acknowledged **Incident**."),
         "{}",
         replies[1]
     );

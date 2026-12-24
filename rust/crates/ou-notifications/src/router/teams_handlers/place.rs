@@ -19,7 +19,7 @@ use crate::connect_requests::{
 };
 use crate::router::workspace_common::{database_of, product_name_of};
 use crate::router::NotificationRouterState;
-use crate::teams::answer_card::{answer_card, CardLink, CardMention};
+use crate::teams::answer_card::{answer_card, CardLink};
 use crate::teams::{MicrosoftTeamsClient, TeamsError, TeamsMember};
 
 /// Where the bot answers somebody.
@@ -61,14 +61,6 @@ impl<'a> TeamsPlace<'a> {
         })
     }
 
-    /// Whom an answer mentions, so that Teams tells them.
-    fn sender(&self) -> Option<CardMention> {
-        CardMention::new(
-            self.message.text_at("/from/id")?,
-            self.message.text_at("/from/name")?,
-        )
-    }
-
     /// Posts a card. `summary` is what the list of chats says of it.
     async fn post(&self, card: &Value, summary: Option<&str>) -> Result<(), TeamsError> {
         self.teams
@@ -94,7 +86,7 @@ impl<'a> TeamsPlace<'a> {
 
     /// Answers whoever sent the message, with `links` under it.
     pub(super) async fn answer(&self, answer: &ChatAnswer, links: &[CardLink]) -> bool {
-        let card = answer_card(&answer.markdown, self.sender().as_ref(), links);
+        let card = answer_card(&answer.markdown, self.message.sender().as_ref(), links);
         self.show(&card, Some(&answer.text)).await
     }
 
