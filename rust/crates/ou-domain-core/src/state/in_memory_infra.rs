@@ -273,7 +273,9 @@ impl MonitorStore for InMemoryCoreStore {
         &self,
         monitor_id: &str,
     ) -> Result<Option<MonitorStatusTimelineRow>, DomainError> {
-        Ok(self.list_monitor_timeline(monitor_id).await?.pop())
+        let rows = self.list_monitor_timeline(monitor_id).await?;
+        let latest = rows.iter().rfind(|row| row.ends_at_ms.is_none());
+        Ok(latest.or(rows.last()).cloned())
     }
 
     async fn append_monitor_timeline_row(
@@ -300,7 +302,7 @@ impl MonitorStore for InMemoryCoreStore {
             rows.iter_mut()
                 .find(|existing| existing.id.eq_ignore_ascii_case(ends))
         }) {
-            ended.ends_at_ms = Some(row.starts_at_ms);
+            ended.ends_at_ms = Some(row.starts_at_ms.max(ended.starts_at_ms));
         }
         rows.push(row);
         Ok(())

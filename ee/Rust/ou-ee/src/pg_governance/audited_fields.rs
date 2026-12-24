@@ -352,14 +352,12 @@ impl<'a> AuditedFields<'a> {
         let column = self.table.and_then(|table| table.find_column(name));
         let relation = self.table.and_then(|table| relation_named(table, name));
         let access = declared_access(column, relation);
-        let is_unreadable = access.is_some_and(|access| access.read.is_empty());
-        let is_left_out = is_unreadable || self.is_left_out(table_name, name, column, access);
+        let is_left_out = access.is_some_and(DeclaredAccess::is_unreadable)
+            || self.is_left_out(table_name, name, column, access);
         if is_left_out && !self.named_by_write.contains(&name) {
             return None;
         }
-        // A relation names a record, and so holds no secret whatever it is called.
-        let is_secret = relation.is_none() && is_audit_secret_column(table_name, name, column);
-        Some(if is_unreadable || is_secret {
+        Some(if is_never_told(self.table, name) {
             Held::Marker
         } else if relation.is_some() {
             Held::Reference
@@ -395,12 +393,32 @@ impl<'a> AuditedFields<'a> {
     }
 }
 
+/// Whether no entry about a record of `table` may hold the value of the field `name`, whoever wrote
+/// it, and when: nobody may read the field, or it is a secret. A relation names a record, and so
+/// holds no secret whatever it is called.
+pub(super) fn is_never_told(table: Option<&PgTableDescriptor>, name: &str) -> bool {
+    if table.is_some_and(is_personal) {
+        return !PERSONAL_RECORD_FACTS.contains(&name);
+    }
+    let table_name = table.map_or("", |table| table.table_name);
+    let column = table.and_then(|table| table.find_column(name));
+    let relation = table.and_then(|table| relation_named(table, name));
+    declared_access(column, relation).is_some_and(DeclaredAccess::is_unreadable)
+        || (relation.is_none() && is_audit_secret_column(table_name, name, column))
+}
+
 /// The permissions a model says a field may be set on a create, read and changed with.
 #[derive(Clone, Copy)]
 struct DeclaredAccess {
     create: &'static [&'static str],
     read: &'static [&'static str],
     update: &'static [&'static str],
+}
+
+impl DeclaredAccess {
+    fn is_unreadable(self) -> bool {
+        self.read.is_empty()
+    }
 }
 
 fn declared_access(

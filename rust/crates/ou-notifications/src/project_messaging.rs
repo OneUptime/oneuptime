@@ -523,6 +523,16 @@ async fn email_project_owners_billing_notice(
     sent_any
 }
 
+/// What a project is called, which a gateway is told with the project's messages.
+pub async fn project_name(pool: &PgPool, project_id: Uuid) -> Result<Option<String>, sqlx::Error> {
+    let name: Option<Option<String>> =
+        sqlx::query_scalar(r#"SELECT "name" FROM "Project" WHERE "_id" = $1"#)
+            .bind(project_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(name.flatten())
+}
+
 /// Atomically deducts `cost_cents` from `"Project"."smsOrCallCurrentBalanceInUSDCents"`
 /// after a provider accepted a billed message. Never fails the send on DB error.
 pub async fn deduct_project_messaging_balance(

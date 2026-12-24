@@ -363,6 +363,8 @@ pub(crate) struct IncidentStateFollowUp<'a> {
     pub(crate) starts_at: DateTime<Utc>,
     pub(crate) had_before: bool,
     pub(crate) actor_user_id: Option<&'a str>,
+    /// The monitor whose own check changed the state, when that check decides its status.
+    pub(crate) checked_monitor: Option<Uuid>,
     pub(crate) grading: &'a ResolveGrading,
 }
 
@@ -380,6 +382,7 @@ pub(crate) async fn run_incident_state_change_follow_ups(
         starts_at,
         had_before,
         actor_user_id,
+        checked_monitor,
         grading,
     } = follow_up;
     let states = match load_state_definitions(pool, "IncidentState", project_id).await {
@@ -460,6 +463,7 @@ pub(crate) async fn run_incident_state_change_follow_ups(
             project_id,
             incident_id,
             starts_at,
+            checked_monitor,
         )
         .await
         {

@@ -2,7 +2,7 @@
 //! its row says it as whoever started it wrote it, until the run is over and after.
 
 use crate::run_access_pg_tests::row;
-use crate::runs_at_work_tests::{database, runner, Server, TestResult, RUNNER_KEY};
+use crate::runs_at_work_tests::{database, runner, runner_key, Server, TestResult};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::Utc;
@@ -44,9 +44,9 @@ async fn a_script_is_told_what_started_its_run() -> TestResult {
     tokio::spawn(async move {
         let _ = axum::serve(listener, routes).await;
     });
-    let client = RunnerIngestClient::new(&address, runner, RUNNER_KEY)?;
+    let client = RunnerIngestClient::new(&address, runner, runner_key(runner))?;
     let config = RunnerConfig::from_env(&EnvSource::new())?;
-    let scripts = RunnerStepExecutor::new(config, RUNNER_KEY);
+    let scripts = RunnerStepExecutor::new(config, runner_key(runner));
 
     let runbook = json!({ "projectId": project, "name": "Restart the API", "slug": "restart" });
     let runbook = row(&pool, "Runbook", runbook).await?;

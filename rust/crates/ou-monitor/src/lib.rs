@@ -82,6 +82,7 @@ mod silent_series;
 pub mod snmp_rates;
 pub mod snmp_tables;
 pub mod snmp_transceivers;
+pub mod snmp_trap_queue;
 pub mod snmp_trap_routing;
 mod stored_check;
 pub mod syslog_device_matcher;

@@ -16,7 +16,7 @@
 //!   emails, `TeamMember:SyncSubscriptionSeats`, and `TeamMember`/`Monitor` job-enqueueing hooks).
 //! - `#13892` & `#14194`: `StripeApi` `get_payment_intent` / `should_send_invoices_by_email` /
 //!   `pay_invoice_with_options`, `EnterpriseBillingProvider` (prepaid invoice email + cloud
-//!   marketplace `"AI"` & `"SMS/Call"` recharge recording), and `PgNotificationRechargeService`.
+//!   marketplace `"AI"` & `"SmsOrCall"` recharge recording), and `PgNotificationRechargeService`.
 
 #[path = "support/fake_valkey.rs"]
 mod fake_valkey;
@@ -61,12 +61,12 @@ use ou_domain_core::billing_projects::BalanceRechargesRelay;
 use ou_domain_core::hooks::{ProjectBillingConfig, ProjectHooks};
 use ou_ee::billing::{
     amount_in_major_units, billing_settings_from_env, build_pg_billing_router,
-    derive_marketing_event, inactive_marketplace_purchase_message, is_subscription_status_active,
-    parse_email_list, parse_subscription_status, send_invoice_email, sign_stripe_webhook_payload,
-    status_to_store, subscription_plans_from_env, BillingMailer, BillingMarketingEvent,
-    EnterpriseBillingProvider, LoggingMarketingEventSink, MarketingEventSink,
-    NotificationBillingMailer, NotificationRechargeRequest, PaygVerdict, PgBillingApiState,
-    PgBillingStore, PgMeteredPaymentCheck, PgNotificationRechargeService, PgPayAsYouGoService,
+    derive_marketing_event, is_subscription_status_active, parse_email_list,
+    parse_subscription_status, send_invoice_email, sign_stripe_webhook_payload, status_to_store,
+    subscription_plans_from_env, BillingMailer, BillingMarketingEvent, EnterpriseBillingProvider,
+    LoggingMarketingEventSink, MarketingEventSink, NotificationBillingMailer,
+    NotificationRechargeRequest, PaygVerdict, PgBillingApiState, PgBillingStore,
+    PgMeteredPaymentCheck, PgNotificationRechargeService, PgPayAsYouGoService,
     StripeBillingProvider, StripeInvoiceEmailDetails, StripeWebhookEvent, METERED_REPORT_PASS_KEY,
     SUBSCRIPTION_STATUS_PASS_KEY,
 };
@@ -327,14 +327,6 @@ async fn stripe_provider_payment_intent_invoice_email_and_pay_failover() -> Test
         payment_not_completed_message("   "),
         "Your payment could not be completed: The payment provider did not accept this payment. Please update your payment method in Project Settings > Billing and Invoices > Billing and try again."
     );
-    assert!(inactive_marketplace_purchase_message(Some("aws")).contains("AWS Marketplace"));
-    assert!(inactive_marketplace_purchase_message(Some("azure"))
-        .contains("Microsoft Azure Marketplace"));
-    assert!(inactive_marketplace_purchase_message(Some("gcp")).contains("Google Cloud Marketplace"));
-    assert!(inactive_marketplace_purchase_message(Some("google-cloud"))
-        .contains("Google Cloud Marketplace"));
-    assert!(inactive_marketplace_purchase_message(Some("vercel")).contains("Vercel Marketplace"));
-    assert!(inactive_marketplace_purchase_message(None).contains("its cloud marketplace"));
 
     assert_eq!(
         parse_email_list("Finance@Example.com, bad-email; finance@example.com  ops@test.io"),
@@ -1080,7 +1072,7 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
         None,
         Some("active"),
         None,
-        Some("aws"),
+        Some("AWS"),
     )
     .await?;
     let mp_pid_str = mp_project.to_string();
@@ -1124,7 +1116,7 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
     sqlx::query(
         r#"INSERT INTO "MarketplaceSubscription"
            (_id, version, "projectId", marketplace, "externalCustomerId", "externalSubscriptionId", status)
-           VALUES ($1, 1, $2, 'aws', 'aws_c1', 'aws_s1', 'canceled')"#,
+           VALUES ($1, 1, $2, 'AWS', 'aws_c1', 'aws_s1', 'Cancelled')"#,
     )
     .bind(sub_row_id)
     .bind(mp_project)
@@ -1143,7 +1135,7 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
     ));
 
     // Unknown marketplace string while active.
-    sqlx::query(r#"UPDATE "MarketplaceSubscription" SET status = 'active', marketplace = 'unknown' WHERE _id = $1"#)
+    sqlx::query(r#"UPDATE "MarketplaceSubscription" SET status = 'Active', marketplace = 'unknown' WHERE _id = $1"#)
         .bind(sub_row_id)
         .execute(&pool)
         .await?;
@@ -1156,11 +1148,11 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
                 is_automatic: false,
             })
             .await,
-        Err(BillingError::BadData(_))
+        Err(BillingError::BadData(msg)) if msg.contains("its cloud marketplace")
     ));
 
     // Active AWS purchase records AI charge!
-    sqlx::query(r#"UPDATE "MarketplaceSubscription" SET marketplace = 'aws' WHERE _id = $1"#)
+    sqlx::query(r#"UPDATE "MarketplaceSubscription" SET marketplace = 'AWS' WHERE _id = $1"#)
         .bind(sub_row_id)
         .execute(&pool)
         .await?;
@@ -1316,7 +1308,7 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
         Err(BillingError::BadData(msg)) if msg == "Payment Provider customer not found"
     ));
 
-    // Marketplace SMS/Call recharge credits balance atomically and creates MarketplaceCharge("SMS/Call")!
+    // Marketplace SMS/Call recharge credits balance atomically and creates MarketplaceCharge("SmsOrCall")!
     let mp_bal = recharge_svc
         .recharge_balance(
             NotificationRechargeRequest {
@@ -1331,7 +1323,7 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
         .await?;
     assert_eq!(mp_bal, 3000);
     let sms_mp_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "MarketplaceCharge" WHERE "projectId" = $1 AND "balanceType" = 'SMS/Call'"#,
+        r#"SELECT COUNT(*) FROM "MarketplaceCharge" WHERE "projectId" = $1 AND "balanceType" = 'SmsOrCall'"#,
     )
     .bind(mp_project)
     .fetch_one(&pool)

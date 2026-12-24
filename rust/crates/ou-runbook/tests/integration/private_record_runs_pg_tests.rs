@@ -24,7 +24,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const SECRET: &str = concat!("runs-", "about-", "private-", "records");
 
 /// A row of `table` holding `columns`, written as the database holds it: its id.
-async fn row(pool: &PgPool, table: &str, columns: Value) -> TestResult<Uuid> {
+pub(super) async fn row(pool: &PgPool, table: &str, columns: Value) -> TestResult<Uuid> {
     let id = Uuid::new_v4();
     let mut row = columns.as_object().cloned().unwrap_or_default();
     row.insert("_id".to_string(), json!(id));

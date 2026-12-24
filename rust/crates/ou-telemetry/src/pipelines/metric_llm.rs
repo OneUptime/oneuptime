@@ -1,7 +1,10 @@
 //! MetricPipelineRuleService and LLM pricing / GenAI span enrichment.
 
 use super::*;
-use crate::llm_calls::{issues_of_row, IssuesOfRow, LlmCallKind, TOOL_NAME_KEYS};
+use crate::llm_calls::{
+    issues_of_row, llm_provider_of_call, IssuesOfRow, LlmCallKind, TEAM_KEYS, TEAM_NAME_KEYS,
+    TOOL_NAME_KEYS, USER_EMAIL_KEYS, USER_ID_KEYS,
+};
 use MetricFilterConditionType as Condition;
 
 // ============================================================================
@@ -447,6 +450,21 @@ pub(super) fn matches_in_other_readings(re: &JsRegExp, value: &str) -> bool {
     false
 }
 
+/// The built-in scrub pattern a Matches Pattern Type filter names (`METRIC_FILTER_PATTERN_TYPES`):
+/// those that find a value's own shape. Any other name is none, and the filter never matches.
+pub(crate) fn metric_filter_pattern_type(name: &str) -> Option<ScrubPatternType> {
+    Some(match name {
+        "email" => ScrubPatternType::Email,
+        "creditCard" => ScrubPatternType::CreditCard,
+        "ssn" => ScrubPatternType::Ssn,
+        "phoneNumber" => ScrubPatternType::PhoneNumber,
+        "ipAddress" => ScrubPatternType::IpAddress,
+        "postalCode" => ScrubPatternType::PostalCode,
+        "coordinates" => ScrubPatternType::Coordinates,
+        _ => return None,
+    })
+}
+
 /// Whether a value holds what the built-in scrub pattern `pattern_type` names finds
 /// (`holdsPatternType`): the very finder a log or trace scrub rule of that type runs - what Data
 /// Security calls an IP address, an email address, a card number, a phone number, a Social
@@ -456,15 +474,8 @@ pub(super) fn matches_in_other_readings(re: &JsRegExp, value: &str) -> bool {
 /// a log or trace rule reads one (`key`, #11383): `02012345678` under `user.phone`. A value that
 /// names no such pattern type, and an empty value, match nothing.
 pub(super) fn builtin_pattern_holds(pattern_type: &str, value: &str, key: Option<&str>) -> bool {
-    let pattern_type = match pattern_type {
-        "email" => ScrubPatternType::Email,
-        "creditCard" => ScrubPatternType::CreditCard,
-        "ssn" => ScrubPatternType::Ssn,
-        "phoneNumber" => ScrubPatternType::PhoneNumber,
-        "ipAddress" => ScrubPatternType::IpAddress,
-        "postalCode" => ScrubPatternType::PostalCode,
-        "coordinates" => ScrubPatternType::Coordinates,
-        _ => return false,
+    let Some(pattern_type) = metric_filter_pattern_type(pattern_type) else {
+        return false;
     };
     if value.is_empty() {
         return false;
@@ -477,526 +488,10 @@ pub(super) fn builtin_pattern_holds(pattern_type: &str, value: &str, key: Option
 }
 
 // ============================================================================
-// 7. LlmModelPriceService & 17-Column OTel GenAI Span Extraction
+// 7. 17-Column OTel GenAI Span Extraction
 // ============================================================================
 
-/// Model pricing entry (USD per 1,000,000 tokens).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LlmModelPrice {
-    /// Lowercase normalized model prefix (e.g. `"gpt-4o-mini"`, `"claude-sonnet-4-5"`).
-    pub model_prefix: String,
-    /// Input price USD / 1M tokens.
-    pub input_price_per_million: f64,
-    /// Output price USD / 1M tokens.
-    pub output_price_per_million: f64,
-    /// Optional prompt-cache read price USD / 1M tokens.
-    pub cache_read_price_per_million: Option<f64>,
-    /// Optional prompt-cache write price USD / 1M tokens.
-    pub cache_write_price_per_million: Option<f64>,
-}
-
-/// JavaScript's `text.trim().toLowerCase()`.
-pub(super) fn js_lowercase_trim(text: &str) -> String {
-    text.trim_matches(is_js_space).to_lowercase()
-}
-
-/// A string's length as JavaScript counts it, in UTF-16 units.
-pub(super) fn utf16_len(text: &str) -> usize {
-    text.encode_utf16().count()
-}
-
-pub(super) fn push_unique(cands: &mut Vec<String>, cand: String) {
-    if !cands.contains(&cand) {
-        cands.push(cand);
-    }
-}
-
-pub(super) const ROUTING_PREFIX_TOKENS: &[&str] = &[
-    "us",
-    "eu",
-    "apac",
-    "jp",
-    "au",
-    "global",
-    "anthropic",
-    "openai",
-    "google",
-    "meta",
-    "amazon",
-    "mistral",
-    "mistralai",
-    "cohere",
-    "ai21",
-    "deepseek",
-    "xai",
-    "azure",
-    "models",
-];
-
-/// Built-in LLM list-price catalog matching `LlmCostCatalog.ts`.
-pub fn builtin_llm_pricing_catalog() -> &'static [LlmModelPrice] {
-    static CATALOG: OnceLock<Vec<LlmModelPrice>> = OnceLock::new();
-    CATALOG.get_or_init(|| {
-        vec![
-            // OpenAI
-            LlmModelPrice {
-                model_prefix: "gpt-5.4-pro".into(),
-                input_price_per_million: 30.0,
-                output_price_per_million: 180.0,
-                cache_read_price_per_million: None,
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "gpt-5.4-mini".into(),
-                input_price_per_million: 0.75,
-                output_price_per_million: 4.5,
-                cache_read_price_per_million: Some(0.075),
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "gpt-5.4-nano".into(),
-                input_price_per_million: 0.2,
-                output_price_per_million: 1.25,
-                cache_read_price_per_million: Some(0.02),
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "gpt-5.4".into(),
-                input_price_per_million: 2.5,
-                output_price_per_million: 15.0,
-                cache_read_price_per_million: Some(0.25),
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "gpt-5-mini".into(),
-                input_price_per_million: 0.25,
-                output_price_per_million: 2.0,
-                cache_read_price_per_million: Some(0.025),
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "gpt-5-nano".into(),
-                input_price_per_million: 0.05,
-                output_price_per_million: 0.4,
-                cache_read_price_per_million: Some(0.005),
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "gpt-5".into(),
-                input_price_per_million: 1.25,
-                output_price_per_million: 10.0,
-                cache_read_price_per_million: Some(0.125),
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "gpt-4.1-mini".into(),
-                input_price_per_million: 0.4,
-                output_price_per_million: 1.6,
-                cache_read_price_per_million: Some(0.1),
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "gpt-4.1-nano".into(),
-                input_price_per_million: 0.1,
-                output_price_per_million: 0.4,
-                cache_read_price_per_million: Some(0.025),
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "gpt-4.1".into(),
-                input_price_per_million: 2.0,
-                output_price_per_million: 8.0,
-                cache_read_price_per_million: Some(0.5),
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "gpt-4o-mini".into(),
-                input_price_per_million: 0.15,
-                output_price_per_million: 0.6,
-                cache_read_price_per_million: Some(0.075),
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "gpt-4o-2024-05-13".into(),
-                input_price_per_million: 5.0,
-                output_price_per_million: 15.0,
-                cache_read_price_per_million: None,
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "gpt-4o".into(),
-                input_price_per_million: 2.5,
-                output_price_per_million: 10.0,
-                cache_read_price_per_million: Some(1.25),
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "gpt-4-turbo".into(),
-                input_price_per_million: 10.0,
-                output_price_per_million: 30.0,
-                cache_read_price_per_million: None,
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "gpt-4".into(),
-                input_price_per_million: 30.0,
-                output_price_per_million: 60.0,
-                cache_read_price_per_million: None,
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "gpt-3.5-turbo".into(),
-                input_price_per_million: 0.5,
-                output_price_per_million: 1.5,
-                cache_read_price_per_million: None,
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "o3-mini".into(),
-                input_price_per_million: 1.1,
-                output_price_per_million: 4.4,
-                cache_read_price_per_million: Some(0.55),
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "o3".into(),
-                input_price_per_million: 2.0,
-                output_price_per_million: 8.0,
-                cache_read_price_per_million: Some(0.5),
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "o4-mini".into(),
-                input_price_per_million: 1.1,
-                output_price_per_million: 4.4,
-                cache_read_price_per_million: Some(0.275),
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "text-embedding-3-small".into(),
-                input_price_per_million: 0.02,
-                output_price_per_million: 0.0,
-                cache_read_price_per_million: None,
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "text-embedding-3-large".into(),
-                input_price_per_million: 0.13,
-                output_price_per_million: 0.0,
-                cache_read_price_per_million: None,
-                cache_write_price_per_million: None,
-            },
-            // Anthropic
-            LlmModelPrice {
-                model_prefix: "claude-opus-5".into(),
-                input_price_per_million: 5.0,
-                output_price_per_million: 25.0,
-                cache_read_price_per_million: Some(0.5),
-                cache_write_price_per_million: Some(6.25),
-            },
-            LlmModelPrice {
-                model_prefix: "claude-opus-4-8".into(),
-                input_price_per_million: 5.0,
-                output_price_per_million: 25.0,
-                cache_read_price_per_million: Some(0.5),
-                cache_write_price_per_million: Some(6.25),
-            },
-            LlmModelPrice {
-                model_prefix: "claude-opus-4-7".into(),
-                input_price_per_million: 5.0,
-                output_price_per_million: 25.0,
-                cache_read_price_per_million: Some(0.5),
-                cache_write_price_per_million: Some(6.25),
-            },
-            LlmModelPrice {
-                model_prefix: "claude-opus-4-6".into(),
-                input_price_per_million: 5.0,
-                output_price_per_million: 25.0,
-                cache_read_price_per_million: Some(0.5),
-                cache_write_price_per_million: Some(6.25),
-            },
-            LlmModelPrice {
-                model_prefix: "claude-opus-4-5".into(),
-                input_price_per_million: 5.0,
-                output_price_per_million: 25.0,
-                cache_read_price_per_million: Some(0.5),
-                cache_write_price_per_million: Some(6.25),
-            },
-            LlmModelPrice {
-                model_prefix: "claude-opus-4-1".into(),
-                input_price_per_million: 15.0,
-                output_price_per_million: 75.0,
-                cache_read_price_per_million: Some(1.5),
-                cache_write_price_per_million: Some(18.75),
-            },
-            LlmModelPrice {
-                model_prefix: "claude-opus-4".into(),
-                input_price_per_million: 15.0,
-                output_price_per_million: 75.0,
-                cache_read_price_per_million: Some(1.5),
-                cache_write_price_per_million: Some(18.75),
-            },
-            LlmModelPrice {
-                model_prefix: "claude-sonnet-4-6".into(),
-                input_price_per_million: 3.0,
-                output_price_per_million: 15.0,
-                cache_read_price_per_million: Some(0.3),
-                cache_write_price_per_million: Some(3.75),
-            },
-            LlmModelPrice {
-                model_prefix: "claude-sonnet-4-5".into(),
-                input_price_per_million: 3.0,
-                output_price_per_million: 15.0,
-                cache_read_price_per_million: Some(0.3),
-                cache_write_price_per_million: Some(3.75),
-            },
-            LlmModelPrice {
-                model_prefix: "claude-sonnet-4".into(),
-                input_price_per_million: 3.0,
-                output_price_per_million: 15.0,
-                cache_read_price_per_million: Some(0.3),
-                cache_write_price_per_million: Some(3.75),
-            },
-            LlmModelPrice {
-                model_prefix: "claude-haiku-4-5".into(),
-                input_price_per_million: 1.0,
-                output_price_per_million: 5.0,
-                cache_read_price_per_million: Some(0.1),
-                cache_write_price_per_million: Some(1.25),
-            },
-            LlmModelPrice {
-                model_prefix: "claude-3-7-sonnet".into(),
-                input_price_per_million: 3.0,
-                output_price_per_million: 15.0,
-                cache_read_price_per_million: Some(0.3),
-                cache_write_price_per_million: Some(3.75),
-            },
-            LlmModelPrice {
-                model_prefix: "claude-3-5-sonnet".into(),
-                input_price_per_million: 3.0,
-                output_price_per_million: 15.0,
-                cache_read_price_per_million: Some(0.3),
-                cache_write_price_per_million: Some(3.75),
-            },
-            LlmModelPrice {
-                model_prefix: "claude-3-5-haiku".into(),
-                input_price_per_million: 0.8,
-                output_price_per_million: 4.0,
-                cache_read_price_per_million: Some(0.08),
-                cache_write_price_per_million: Some(1.0),
-            },
-            // Google Gemini
-            LlmModelPrice {
-                model_prefix: "gemini-2.5-pro".into(),
-                input_price_per_million: 1.25,
-                output_price_per_million: 10.0,
-                cache_read_price_per_million: Some(0.125),
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "gemini-2.5-flash".into(),
-                input_price_per_million: 0.3,
-                output_price_per_million: 2.5,
-                cache_read_price_per_million: Some(0.03),
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "gemini-2.0-flash".into(),
-                input_price_per_million: 0.1,
-                output_price_per_million: 0.4,
-                cache_read_price_per_million: Some(0.025),
-                cache_write_price_per_million: None,
-            },
-            // Meta Llama
-            LlmModelPrice {
-                model_prefix: "llama-3.3-70b".into(),
-                input_price_per_million: 0.72,
-                output_price_per_million: 0.72,
-                cache_read_price_per_million: None,
-                cache_write_price_per_million: None,
-            },
-            LlmModelPrice {
-                model_prefix: "llama-3.1-8b".into(),
-                input_price_per_million: 0.22,
-                output_price_per_million: 0.22,
-                cache_read_price_per_million: None,
-                cache_write_price_per_million: None,
-            },
-        ]
-    })
-}
-
-/// LLM model pricing lookup and 17-column GenAI span extractor.
-#[derive(Debug, Default)]
-pub struct LlmModelPriceService;
-
 impl LlmModelPriceService {
-    /// Expands a decorated model ID (`us.anthropic.claude-3-5-sonnet-20241022-v2:0`,
-    /// `models/gemini-2.5-pro`, `anthropic/claude-sonnet-4.5`) into normalized
-    /// candidates, as Node's `normalizedCandidates` does - except that a
-    /// dotted Claude ID is dashed here where Node canonicalizes it with
-    /// `ClaudeModelId` (not ported).
-    pub fn normalized_candidates(model: &str) -> Vec<String> {
-        let norm = js_lowercase_trim(model);
-        if norm.is_empty() {
-            return Vec::new();
-        }
-        let mut cands = vec![norm.clone()];
-        let last_seg = norm
-            .rsplit_once('/')
-            .map_or(norm.as_str(), |(_, last)| last);
-        if !last_seg.is_empty() {
-            push_unique(&mut cands, last_seg.to_string());
-        }
-        for base in cands.clone() {
-            let mut rem = base.as_str();
-            while let Some(dot) = rem.find('.').filter(|&dot| dot > 0) {
-                if !ROUTING_PREFIX_TOKENS.contains(&&rem[..dot]) {
-                    break;
-                }
-                rem = &rem[dot + 1..];
-                if !rem.is_empty() {
-                    push_unique(&mut cands, rem.to_string());
-                }
-            }
-        }
-        // Normalize dotted Claude 4.x minor version (e.g. `claude-sonnet-4.5` -> `claude-sonnet-4-5`)
-        for c in cands.clone() {
-            if c.starts_with("claude-") && c.contains('.') {
-                push_unique(&mut cands, c.replace('.', "-"));
-            }
-        }
-        cands
-    }
-
-    /// Word-boundary & later-version guard for built-in catalog entries:
-    /// `"gpt-5"` matches `"gpt-5"` / `"gpt-5-20250807"` but NEVER `"gpt-5.4"` or `"gpt-5-mini"`.
-    pub fn builtin_prefix_matches(prefix: &str, candidate: &str) -> bool {
-        if prefix.is_empty() || !candidate.starts_with(prefix) {
-            return false;
-        }
-        let rest = &candidate[prefix.len()..];
-        if rest.is_empty() {
-            return true;
-        }
-        // Continues the same word? (e.g. "gpt-4" vs "gpt-4o")
-        if rest
-            .as_bytes()
-            .first()
-            .is_some_and(|b| b.is_ascii_alphanumeric())
-        {
-            return false;
-        }
-        // Prefix ends in a digit and rest starts with a minor version `.N` or `-1..99` (not date/0-prefixed)?
-        let ends_digit = prefix.as_bytes().last().is_some_and(u8::is_ascii_digit);
-        if ends_digit {
-            if rest.starts_with('.') && rest.as_bytes().get(1).is_some_and(u8::is_ascii_digit) {
-                return false;
-            }
-            if let Some(after_dash) = rest.strip_prefix('-') {
-                let digits_len = after_dash.bytes().take_while(u8::is_ascii_digit).count();
-                if (1..=2).contains(&digits_len)
-                    && !after_dash.starts_with('0')
-                    && after_dash
-                        .as_bytes()
-                        .get(digits_len)
-                        .is_none_or(|b| !b.is_ascii_alphanumeric())
-                {
-                    return false;
-                }
-            }
-        }
-        true
-    }
-
-    /// Finds the best price entry across project custom overrides and the
-    /// built-in catalog, as Node's `findPriceForModel`: the longest prefix
-    /// wins (in UTF-16 units); on equal length, a project override beats a
-    /// built-in entry.
-    pub fn find_price(model: &str, overrides: &[LlmModelPrice]) -> Option<LlmModelPrice> {
-        let overrides = Self::sanitize_overrides(overrides);
-        let mut best: Option<(&LlmModelPrice, bool)> = None;
-        for cand in Self::normalized_candidates(model) {
-            for entry in &overrides {
-                if cand.starts_with(&entry.model_prefix)
-                    && best.is_none_or(|(b, is_override)| {
-                        let (len, best_len) =
-                            (utf16_len(&entry.model_prefix), utf16_len(&b.model_prefix));
-                        len > best_len || (len == best_len && !is_override)
-                    })
-                {
-                    best = Some((entry, true));
-                }
-            }
-            for entry in builtin_llm_pricing_catalog() {
-                if Self::builtin_prefix_matches(&entry.model_prefix, &cand)
-                    && best.is_none_or(|(b, _)| {
-                        utf16_len(&entry.model_prefix) > utf16_len(&b.model_prefix)
-                    })
-                {
-                    best = Some((entry, false));
-                }
-            }
-        }
-        best.map(|(price, _)| price.clone())
-    }
-
-    /// Node's `sanitizeOverrides`: an override keeps its prefix, trimmed and
-    /// lowercased, and its input and output prices if both are finite and
-    /// not negative - and nothing else, so its cached tokens are priced as
-    /// input.
-    pub(super) fn sanitize_overrides(overrides: &[LlmModelPrice]) -> Vec<LlmModelPrice> {
-        let usable = |price: f64| price.is_finite() && price >= 0.0;
-        overrides
-            .iter()
-            .map(|ov| LlmModelPrice {
-                model_prefix: js_lowercase_trim(&ov.model_prefix),
-                input_price_per_million: ov.input_price_per_million,
-                output_price_per_million: ov.output_price_per_million,
-                cache_read_price_per_million: None,
-                cache_write_price_per_million: None,
-            })
-            .filter(|ov| {
-                !ov.model_prefix.is_empty()
-                    && usable(ov.input_price_per_million)
-                    && usable(ov.output_price_per_million)
-            })
-            .collect()
-    }
-
-    /// Computes estimated USD cost rounded to 8 decimal places, or `None` if model unknown/0 tokens.
-    pub fn compute_cost_usd(
-        model: &str,
-        input_tokens: i32,
-        output_tokens: i32,
-        cache_read_tokens: i32,
-        cache_write_tokens: i32,
-        overrides: &[LlmModelPrice],
-    ) -> Option<f64> {
-        let cr = cache_read_tokens.max(0) as f64;
-        let cw = cache_write_tokens.max(0) as f64;
-        let out = output_tokens.max(0) as f64;
-        let prompt = (input_tokens.max(0) as f64).max(cr + cw);
-        if prompt == 0.0 && out == 0.0 {
-            return None;
-        }
-        let price = Self::find_price(model, overrides)?;
-        let uncached = (prompt - cr - cw).max(0.0);
-        let cr_rate = price
-            .cache_read_price_per_million
-            .unwrap_or(price.input_price_per_million);
-        let cw_rate = price
-            .cache_write_price_per_million
-            .unwrap_or(price.input_price_per_million);
-        let cost = (uncached * price.input_price_per_million
-            + cr * cr_rate
-            + cw * cw_rate
-            + out * price.output_price_per_million)
-            / 1_000_000.0;
-        Some((cost * 1e8).round() / 1e8)
-    }
-
     /// Fills the AI columns of `span` from what its instrumentation sent, once, before scrub
     /// rules and pipelines can change its texts: what a call did and what went wrong with its
     /// answer are read off the call itself. The preview of the question is not among them, since
@@ -1009,7 +504,7 @@ impl LlmModelPriceService {
         let attrs = &span.attributes;
         let raw_system = first_attr(attrs, &LLM_SYSTEM_KEYS);
         let address = |key: &str| attrs.get(key).map(String::as_str).unwrap_or_default();
-        let system = normalize_llm_provider(
+        let system = llm_provider_of_call(
             &raw_system,
             &[address("server.address"), address("gen_ai.openai.api_base")],
         );
@@ -1200,46 +695,26 @@ impl LlmModelPriceService {
 pub(super) fn copy_llm_identity(span: &mut SpanItemV3) {
     let attrs = &span.attributes;
     let conversation_id = first_attr(attrs, &LLM_CONVERSATION_ID_ATTRIBUTE_KEYS);
-    // Employee identity ONLY (never gen_ai.user / llm.user / end_user_id!)
-    let user_id = first_attr(
-        attrs,
-        &[
-            "user.id",
-            "enduser.id",
-            "litellm.metadata.user_api_key_user_id",
-            "metadata.user_api_key_user_id",
-            "traceloop.association.properties.user_id",
-            "langfuse.user.id",
-            "resource.user.id",
-            "resource.enduser.id",
-        ],
-    );
-    let user_email = first_attr(
-        attrs,
-        &[
-            "user.email",
-            "litellm.metadata.user_api_key_user_email",
-            "metadata.user_api_key_user_email",
-            "resource.user.email",
-        ],
-    );
-    let team = first_attr(
-        attrs,
-        &[
-            "team.id",
-            "team.name",
-            "cost_center",
-            "litellm.metadata.user_api_key_team_alias",
-            "metadata.user_api_key_team_alias",
-            "resource.team.id",
-            "resource.team.name",
-            "resource.cost_center",
-        ],
-    );
+    let user_id = first_attr_of_call(attrs, USER_ID_KEYS);
+    let user_email = first_attr_of_call(attrs, USER_EMAIL_KEYS);
+    let team =
+        first_attr_of_call(attrs, TEAM_KEYS).or_else(|| first_attr_of_call(attrs, TEAM_NAME_KEYS));
     span.llm_conversation_id = conversation_id;
-    span.llm_user_id = (!user_id.is_empty()).then_some(user_id);
-    span.llm_user_email = (!user_email.is_empty()).then_some(user_email);
-    span.llm_team = (!team.is_empty()).then_some(team);
+    span.llm_user_id = user_id;
+    span.llm_user_email = user_email;
+    span.llm_team = team;
+}
+
+/// The first of `keys` that a call carries, else the first its resource does: a coding agent says
+/// whose it is in `OTEL_RESOURCE_ATTRIBUTES`, which arrive as `resource.team.id`.
+fn first_attr_of_call(attrs: &BTreeMap<String, String>, keys: &[&str]) -> Option<String> {
+    let of_call = first_attr(attrs, keys);
+    if !of_call.is_empty() {
+        return Some(of_call);
+    }
+    keys.iter()
+        .map(|key| first_attr(attrs, &[&format!("resource.{key}")]))
+        .find(|of_resource| !of_resource.is_empty())
 }
 
 /// The provider, as the conventions, OpenLLMetry and OpenInference name it.
@@ -1328,20 +803,4 @@ pub(super) fn first_f64(attrs: &BTreeMap<String, String>, keys: &[&str]) -> Opti
         }
     }
     None
-}
-
-pub(super) fn normalize_llm_provider(reported: &str, addresses: &[&str]) -> String {
-    let lower = reported.trim().to_ascii_lowercase();
-    for addr in addresses {
-        let a = addr.to_ascii_lowercase();
-        if a.contains(".openai.azure.com") || a.contains(".services.ai.azure.com") {
-            return "azure.ai.openai".to_string();
-        }
-    }
-    match lower.as_str() {
-        "az.ai.openai" | "azure_openai" => "azure.ai.openai".to_string(),
-        "bedrock" | "aws_bedrock" => "aws.bedrock".to_string(),
-        "vertex" | "vertex_ai" | "google_vertex" => "gcp.vertex_ai".to_string(),
-        other => other.to_string(),
-    }
 }

@@ -289,7 +289,7 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
             },
             version: Some("18.8.0".to_string()),
             host_info: json!({ "os": "linux" }),
-            takes_code_fixes: false,
+            takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(now),
             diagnostic_log_lines: vec!["line-1".to_string()],
@@ -301,7 +301,7 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
             now,
             Some("18.8.1"),
             Some(&json!({ "ok": true })),
-            false,
+            None,
         )
         .await?;
     let loaded_runner = store
@@ -636,7 +636,7 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
     );
 
     // 8. mark_runner_disconnected
-    store.mark_runner_disconnected(runner_id, now).await?;
+    store.mark_runner_disconnected(runner_id).await?;
 
     // 9. RunbookJobExecutor::with_pg_store — active execution AND cross-replica already-cancelled execution!
     let (engine, _q) = RunbookExecutionEngine::in_memory();
@@ -1388,7 +1388,7 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
             },
             version: Some("18.8.0".to_string()),
             host_info: json!({}),
-            takes_code_fixes: false,
+            takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
             diagnostic_log_lines: Vec::new(),
@@ -1514,7 +1514,7 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
             capabilities: RunnerCapabilitySet::default(),
             version: None,
             host_info: json!({}),
-            takes_code_fixes: false,
+            takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
             diagnostic_log_lines: Vec::new(),
@@ -3010,7 +3010,7 @@ async fn pg_outage_fails_closed_across_ingress_operator_and_engine_paths() -> Te
         },
         version: Some("18.8.0".to_string()),
         host_info: json!({}),
-        takes_code_fixes: false,
+        takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(Utc::now()),
         diagnostic_log_lines: Vec::new(),
@@ -3215,7 +3215,8 @@ async fn pg_outage_fails_closed_across_ingress_operator_and_engine_paths() -> Te
         json!({ "agentId": runner_id, "agentKey": runner_key }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    // Whether a code repository works on the Runner cannot be read: it is not told that none does.
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
     let (st, _) = send_json(
         &router,
         Method::POST,

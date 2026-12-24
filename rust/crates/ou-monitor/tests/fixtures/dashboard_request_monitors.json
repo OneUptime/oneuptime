@@ -1,0 +1,287 @@
+{
+  "Alertmanager": {
+    "_type": "MonitorSteps",
+    "value": {
+      "monitorStepsInstanceArray": [
+        {
+          "_type": "MonitorStep",
+          "value": {
+            "id": "5f2817ac-12ee-4573-a482-8b36330ced76",
+            "monitorCriteria": {
+              "_type": "MonitorCriteria",
+              "value": {
+                "monitorCriteriaInstanceArray": [
+                  {
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                      "id": "18740994-e776-4509-84ea-ea8d72a065a0",
+                      "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+                      "filterCondition": "Any",
+                      "filters": [
+                        {
+                          "checkOn": "Request Body",
+                          "filterType": "Contains",
+                          "value": "\"status\":\"firing\""
+                        }
+                      ],
+                      "incidents": [
+                        {
+                          "title": "{{requestBody.commonLabels.alertname}} on {{requestBody.commonLabels.instance}}",
+                          "description": "Alertmanager is currently offline. The request body contains \"error\".",
+                          "incidentSeverityId": {
+                            "_type": "ObjectID",
+                            "value": "33333333-3333-4333-8333-333333333333"
+                          },
+                          "autoResolveIncident": true,
+                          "id": "d86e1428-a370-4789-bf69-d9489736a953",
+                          "onCallPolicyIds": []
+                        }
+                      ],
+                      "alerts": [
+                        {
+                          "title": "{{requestBody.commonLabels.alertname}} on {{requestBody.commonLabels.instance}}",
+                          "description": "Alertmanager is currently offline. The request body contains \"error\".",
+                          "alertSeverityId": {
+                            "_type": "ObjectID",
+                            "value": "44444444-4444-4444-8444-444444444444"
+                          },
+                          "autoResolveAlert": true,
+                          "id": "277fd0a7-03c0-4e7c-801a-6aadcdcf98f6",
+                          "onCallPolicyIds": []
+                        }
+                      ],
+                      "createAlerts": true,
+                      "changeMonitorStatus": true,
+                      "createIncidents": true,
+                      "incidentGrouping": {
+                        "groupByJSONPath": "requestBody.alerts[*].fingerprint",
+                        "resolvedWhenJSONPath": "requestBody.alerts[*].status",
+                        "resolvedWhenValue": "resolved"
+                      },
+                      "name": "Check if Alertmanager is offline",
+                      "description": "This criteria checks if the request body of Alertmanager contains \"error\""
+                    }
+                  },
+                  {
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                      "id": "d0289fac-c71d-412a-ab6f-52e7f6632489",
+                      "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+                      "filterCondition": "All",
+                      "filters": [
+                        {
+                          "checkOn": "Request Body",
+                          "filterType": "Contains",
+                          "value": "\"status\":\"resolved\""
+                        }
+                      ],
+                      "incidents": [],
+                      "alerts": [],
+                      "createAlerts": false,
+                      "changeMonitorStatus": true,
+                      "createIncidents": false,
+                      "name": "Check if Alertmanager is online",
+                      "description": "This criteria checks if the request body of Alertmanager does not contain \"error\""
+                    }
+                  }
+                ]
+              }
+            },
+            "requestType": "GET"
+          }
+        }
+      ],
+      "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+  },
+  "Grafana": {
+    "_type": "MonitorSteps",
+    "value": {
+      "monitorStepsInstanceArray": [
+        {
+          "_type": "MonitorStep",
+          "value": {
+            "id": "f7a1bca4-f751-4da3-8d9b-21693236e02c",
+            "monitorCriteria": {
+              "_type": "MonitorCriteria",
+              "value": {
+                "monitorCriteriaInstanceArray": [
+                  {
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                      "id": "9128f629-f25b-4fbb-b6a5-1aa3f15b9320",
+                      "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+                      "filterCondition": "Any",
+                      "filters": [
+                        {
+                          "checkOn": "Request Body",
+                          "filterType": "Contains",
+                          "value": "\"status\":\"firing\""
+                        }
+                      ],
+                      "incidents": [
+                        {
+                          "title": "{{requestBody.commonLabels.alertname}}",
+                          "description": "Grafana is currently offline. The request body contains \"error\".",
+                          "incidentSeverityId": {
+                            "_type": "ObjectID",
+                            "value": "33333333-3333-4333-8333-333333333333"
+                          },
+                          "autoResolveIncident": true,
+                          "id": "e6b8fbab-606d-4033-9b40-2a8474e50ccb",
+                          "onCallPolicyIds": []
+                        }
+                      ],
+                      "alerts": [
+                        {
+                          "title": "{{requestBody.commonLabels.alertname}}",
+                          "description": "Grafana is currently offline. The request body contains \"error\".",
+                          "alertSeverityId": {
+                            "_type": "ObjectID",
+                            "value": "44444444-4444-4444-8444-444444444444"
+                          },
+                          "autoResolveAlert": true,
+                          "id": "af3fff10-97db-465a-9d5c-6637d893ffca",
+                          "onCallPolicyIds": []
+                        }
+                      ],
+                      "createAlerts": true,
+                      "changeMonitorStatus": true,
+                      "createIncidents": true,
+                      "incidentGrouping": {
+                        "groupByJSONPath": "requestBody.alerts[*].fingerprint",
+                        "resolvedWhenJSONPath": "requestBody.alerts[*].status",
+                        "resolvedWhenValue": "resolved"
+                      },
+                      "name": "Check if Grafana is offline",
+                      "description": "This criteria checks if the request body of Grafana contains \"error\""
+                    }
+                  },
+                  {
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                      "id": "0ae0ca7c-9bd1-4fc3-bb4e-9b46159c2b49",
+                      "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+                      "filterCondition": "All",
+                      "filters": [
+                        {
+                          "checkOn": "Request Body",
+                          "filterType": "Contains",
+                          "value": "\"status\":\"resolved\""
+                        }
+                      ],
+                      "incidents": [],
+                      "alerts": [],
+                      "createAlerts": false,
+                      "changeMonitorStatus": true,
+                      "createIncidents": false,
+                      "name": "Check if Grafana is online",
+                      "description": "This criteria checks if the request body of Grafana does not contain \"error\""
+                    }
+                  }
+                ]
+              }
+            },
+            "requestType": "GET"
+          }
+        }
+      ],
+      "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+  },
+  "By name": {
+    "_type": "MonitorSteps",
+    "value": {
+      "monitorStepsInstanceArray": [
+        {
+          "_type": "MonitorStep",
+          "value": {
+            "id": "ed36c3bd-9c3d-4ac1-a51d-2120b554d30c",
+            "monitorCriteria": {
+              "_type": "MonitorCriteria",
+              "value": {
+                "monitorCriteriaInstanceArray": [
+                  {
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                      "id": "03f4fa84-1016-46d6-86a4-a14648ae4cf2",
+                      "monitorStatusId": "22222222-2222-4222-8222-222222222222",
+                      "filterCondition": "Any",
+                      "filters": [
+                        {
+                          "checkOn": "Request Body",
+                          "filterType": "Contains",
+                          "value": "\"status\":\"firing\""
+                        }
+                      ],
+                      "incidents": [
+                        {
+                          "title": "{{alertname}} fires",
+                          "description": "By name is currently offline. The request body contains \"error\".",
+                          "incidentSeverityId": {
+                            "_type": "ObjectID",
+                            "value": "33333333-3333-4333-8333-333333333333"
+                          },
+                          "autoResolveIncident": true,
+                          "id": "8cef0b17-7902-40d6-80af-f19bfe91ba5e",
+                          "onCallPolicyIds": []
+                        }
+                      ],
+                      "alerts": [
+                        {
+                          "title": "{{alertname}} fires",
+                          "description": "By name is currently offline. The request body contains \"error\".",
+                          "alertSeverityId": {
+                            "_type": "ObjectID",
+                            "value": "44444444-4444-4444-8444-444444444444"
+                          },
+                          "autoResolveAlert": true,
+                          "id": "6c86de7c-fedc-4d46-988a-d75677f06eae",
+                          "onCallPolicyIds": []
+                        }
+                      ],
+                      "createAlerts": true,
+                      "changeMonitorStatus": true,
+                      "createIncidents": true,
+                      "incidentGrouping": {
+                        "groupByJSONPath": "{{requestBody.alerts[*].labels.alertname}}",
+                        "resolvedWhenJSONPath": "{{requestBody.alerts[*].status}}",
+                        "resolvedWhenValue": "resolved"
+                      },
+                      "name": "Check if By name is offline",
+                      "description": "This criteria checks if the request body of By name contains \"error\""
+                    }
+                  },
+                  {
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                      "id": "9327e342-febf-4cbf-9039-5caae7559923",
+                      "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+                      "filterCondition": "All",
+                      "filters": [
+                        {
+                          "checkOn": "Request Body",
+                          "filterType": "Contains",
+                          "value": "\"status\":\"resolved\""
+                        }
+                      ],
+                      "incidents": [],
+                      "alerts": [],
+                      "createAlerts": false,
+                      "changeMonitorStatus": true,
+                      "createIncidents": false,
+                      "name": "Check if By name is online",
+                      "description": "This criteria checks if the request body of By name does not contain \"error\""
+                    }
+                  }
+                ]
+              }
+            },
+            "requestType": "GET"
+          }
+        }
+      ],
+      "defaultMonitorStatusId": "11111111-1111-4111-8111-111111111111"
+    }
+  }
+}

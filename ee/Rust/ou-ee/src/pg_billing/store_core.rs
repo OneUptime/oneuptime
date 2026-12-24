@@ -185,6 +185,10 @@ pub struct MeteredReportPassState {
     pub completed_at: Option<DateTime<Utc>>,
     /// Projects processed across runs of this pass.
     pub projects_reported: u64,
+    /// Whether the last run left a report the payment provider never answered, for the next one
+    /// to send again. Runs look for one all the same while the pass is not done.
+    #[serde(default)]
+    pub has_unanswered_reports: bool,
 }
 
 pub(super) fn billing_err_str(err: impl fmt::Display) -> String {

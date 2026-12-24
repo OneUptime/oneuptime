@@ -1167,13 +1167,15 @@ pub async fn apply_monitors_on_incident_create(
 }
 
 /// Releases the monitors an incident holds when it resolves: it holds nothing from here, also
-/// when it is reopened.
+/// when it is reopened. The monitor whose own check resolved it (`checked`) keeps the status
+/// that check decides, unless something else holds it in one.
 pub async fn release_monitors_on_incident_resolve(
     service: &PgService,
     pool: &PgPool,
     project_id: Uuid,
     incident_id: Uuid,
     starts_at: DateTime<Utc>,
+    checked: Option<Uuid>,
 ) -> Result<(), DomainError> {
     let released: Option<Uuid> = sqlx::query_scalar(
         r#"UPDATE "Incident"
@@ -1198,10 +1200,14 @@ pub async fn release_monitors_on_incident_resolve(
             .fetch_all(pool)
             .await
             .map_err(|e| pg_failed("incident_resolve.monitors", e))?;
+    let (checked, others): (Vec<Uuid>, Vec<Uuid>) = monitor_ids
+        .into_iter()
+        .partition(|monitor| checked == Some(*monitor));
+    sync_monitors(service, pool, project_id, &checked).await?;
     let let_go = LetGo::Incident {
         starts_at: Some(starts_at),
     };
-    give_monitors_back(service, pool, project_id, &monitor_ids, let_go).await
+    give_monitors_back(service, pool, project_id, &others, let_go).await
 }
 
 /// What a maintenance event that starts does to its monitors ([`hold_monitors_in_maintenance`]).

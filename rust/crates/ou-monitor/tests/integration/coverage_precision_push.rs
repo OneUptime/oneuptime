@@ -12,6 +12,7 @@
 //!   `probe_agreement.rs`, `probe_behind.rs`, `syslog_device_matcher.rs`, `probe_flow_syslog.rs`,
 //!   `subscription_confirmation.rs`, `evidence_redaction.rs`, `grouping.rs`, `receiving_coverage.rs`
 
+use crate::snmp_traps::process_snmp_trap;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use fred::interfaces::KeysInterface as _;
@@ -74,7 +75,6 @@ use ou_monitor::receiving_coverage::{
 };
 use ou_monitor::records::MonitorRecords;
 use ou_monitor::schedule::next_execution;
-use ou_monitor::snmp_trap_routing::process_snmp_trap;
 use ou_monitor::subscription_confirmation::{
     apply_fields_to_keep, find as find_sub_confirmation, get_fields_to_keep,
     has_expired as sub_confirmation_expired, IncomingRequestSubscriptionConfirmation,
@@ -483,32 +483,33 @@ async fn per_series_wildcards_agreement_extras_redaction_and_sub_confirmation() 
     ));
     let bad_path_grp = obj(json!({
         "id": "c-bp",
-        "incidentGrouping": { "groupByJSONPath": "requestBody", "recoveryPath": "status", "recoveryValue": "ok" }
+        "incidentGrouping": {
+            "groupByJSONPath": "requestBody",
+            "resolvedWhenJSONPath": "requestBody.status",
+            "resolvedWhenValue": "ok"
+        }
     }));
-    let _ = decide_for_matched_criteria(
-        &json!({ "requestBody": { "status": "ok" } }),
-        &bad_path_grp,
-        false,
-    );
-    let _ = decide_for_matched_criteria(
-        &json!({ "requestBody": { "status": "bad" } }),
-        &bad_path_grp,
-        false,
-    );
     let arr_grp = obj(json!({
         "id": "c-arr",
-        "incidentGrouping": { "groupByJSONPath": "items[*].id", "recoveryPath": "status", "recoveryValue": "ok" }
+        "incidentGrouping": {
+            "groupByJSONPath": "requestBody.items[*].id",
+            "resolvedWhenJSONPath": "requestBody.status",
+            "resolvedWhenValue": "ok"
+        }
     }));
-    let _ = decide_for_matched_criteria(
-        &json!({ "requestBody": { "items": "not-array", "status": "ok" } }),
-        &arr_grp,
-        false,
-    );
-    let _ = decide_for_matched_criteria(
-        &json!({ "requestBody": { "items": "not-array", "status": "bad" } }),
-        &arr_grp,
-        false,
-    );
+    for grouped in [&bad_path_grp, &arr_grp] {
+        let decide = |status: &str| {
+            let body = json!({ "items": "not-array", "status": status });
+            decide_for_matched_criteria(&json!({ "requestBody": body }), grouped, false)
+        };
+        assert_eq!(decide("ok"), GroupingDecision::NoNew);
+        assert!(matches!(
+            decide("bad"),
+            GroupingDecision::WholeMonitor {
+                root_cause_note: Some(_)
+            }
+        ));
+    }
 
     // --- receiving_coverage pure helpers ---
     let gaps = vec![ReceivingGap {

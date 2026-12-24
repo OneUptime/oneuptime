@@ -101,7 +101,7 @@ fn what_the_runbook_server_holds_secret_is_never_printed() -> TestResult {
         capabilities: RunnerCapabilitySet::default(),
         version: Some("18.8.0".to_string()),
         host_info: json!({ "hostname": "runner-01" }),
-        takes_code_fixes: true,
+        takes_code_fixes: Some(true),
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(Utc::now()),
         diagnostic_log_lines: Vec::new(),

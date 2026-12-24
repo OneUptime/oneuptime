@@ -248,7 +248,8 @@ pub(super) fn billing_error_to_db_error(err: BillingError) -> DbError {
         BillingError::ServiceUnavailable(msg) | BillingError::UsageWriteOutcomeUnknown(msg) => {
             DbError::ServiceUnavailable(msg)
         }
-        BillingError::StripeApi { message, .. } => DbError::BadData(message),
+        BillingError::StripeApi { message, .. }
+        | BillingError::UsageWriteRefused { message, .. } => DbError::BadData(message),
         other => DbError::Database(other.to_string()),
     }
 }

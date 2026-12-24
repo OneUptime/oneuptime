@@ -78,7 +78,7 @@ pub struct InvoiceEmailOptions<'a> {
 pub enum MarketplaceBalanceType {
     /// AI credit balance (`"AI"`).
     Ai,
-    /// SMS/Call/WhatsApp/Telegram notification balance (`"SMS/Call"`).
+    /// SMS/Call/WhatsApp/Telegram notification balance (`"SmsOrCall"`).
     SmsOrCall,
 }
 
@@ -87,7 +87,7 @@ impl MarketplaceBalanceType {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ai => "AI",
-            Self::SmsOrCall => "SMS/Call",
+            Self::SmsOrCall => "SmsOrCall",
         }
     }
 }
@@ -403,7 +403,7 @@ mod tests {
         assert!(format!("{page:?}").contains("sub_1"));
 
         assert_eq!(MarketplaceBalanceType::Ai.as_str(), "AI");
-        assert_eq!(MarketplaceBalanceType::SmsOrCall.as_str(), "SMS/Call");
+        assert_eq!(MarketplaceBalanceType::SmsOrCall.as_str(), "SmsOrCall");
         let email_opts = InvoiceEmailOptions {
             send_invoice_by_email: true,
             recipient_emails: &["finance@example.com"],

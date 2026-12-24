@@ -2,6 +2,7 @@ use super::super::analytics_sink::{
     INCIDENT_COUNT, INCIDENT_SEVERITY_CHANGE, INCIDENT_TIME_IN_STATE, INCIDENT_TTR,
 };
 use super::*;
+use ou_cache::CacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{ChParamType, ClickHouseConfig, ClickHouseError, QuerySettings, Statement};
 use ou_db_pg::testing::fresh_pool;
@@ -9,6 +10,9 @@ use ou_db_pg::{find_table, InteractionProps, PgHookRegistry, PgServiceConfig, Sq
 use ou_domain_incidents::hooks::{
     register_model_hooks, FormFollowUpStateChangeNotifier, FormFollowUpStateChangeRelay,
     IncidentsHookDeps,
+};
+use ou_telemetry::metric_catalog::{
+    fence_key, METRIC_TYPE_CATALOG_GENERATION_NAMESPACE, METRIC_TYPE_FENCE_NAMESPACE,
 };
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
 use serde_json::{json, Map, Value};
@@ -116,6 +120,7 @@ struct Setup {
     _analytics: TestClickHouseDatabase,
     /// Straight to ClickHouse.
     clickhouse: ClickHouseClient,
+    valkey: Option<Arc<ValkeyCacheBackend>>,
     gate: Gate,
     metrics: MetricsBehind,
     service: Arc<PgService>,
@@ -140,7 +145,12 @@ async fn set_up(request_timeout: Duration) -> TestResult<Option<Setup>> {
     config.username = analytics.server().username.clone();
     config.password = analytics.server().password.clone();
     config.request_timeout = request_timeout;
-    let metrics = MetricsBehind::new(pool.clone(), ClickHouseClient::new(config)?);
+    let valkey = match ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? {
+        Some(url) => Some(Arc::new(ValkeyCacheBackend::connect(&url).await?)),
+        None => None,
+    };
+    let behind_gate = ClickHouseClient::new(config)?;
+    let metrics = MetricsBehind::new(pool.clone(), behind_gate, valkey.clone());
 
     let [project, created, resolved, minor, major] = std::array::from_fn(|_| Uuid::new_v4());
     sqlx::query(
@@ -200,6 +210,7 @@ async fn set_up(request_timeout: Duration) -> TestResult<Option<Setup>> {
         _database: database,
         clickhouse,
         _analytics: analytics,
+        valkey,
         gate,
         metrics,
         service,
@@ -335,6 +346,32 @@ async fn the_metrics_of_an_incident_follow_its_changes_and_go_with_it() -> TestR
     ] {
         assert_eq!(setup.points(incident, metric).await?, 0, "{metric}");
     }
+    Ok(())
+}
+
+/// #17152: each metric was listed as if the server had no cache. So every process asked
+/// PostgreSQL about it again, and the log said that the cache is not connected.
+#[tokio::test]
+async fn an_incidents_metrics_are_listed_once_for_every_server() -> TestResult {
+    let setup = ou_testkit::or_skip!(set_up(Duration::from_secs(30)).await?);
+    let valkey = ou_testkit::or_skip!(setup.valkey.clone());
+    let incident = setup.open_incident().await?;
+    setup.resolve(incident).await?;
+    setup.finished().await?;
+    let project = setup.project.to_string();
+    for metric in [
+        INCIDENT_COUNT,
+        INCIDENT_TTR,
+        INCIDENT_TIME_IN_STATE,
+        "oneuptime.incident.open-for",
+    ] {
+        let claim = fence_key(&project, metric, &[]);
+        let claim = format!("{METRIC_TYPE_FENCE_NAMESPACE}-{claim}");
+        assert!(valkey.get(&claim).await?.is_some(), "{metric}");
+    }
+    // The other servers are told of the new metrics; the log complained when they could not be.
+    let told = format!("{METRIC_TYPE_CATALOG_GENERATION_NAMESPACE}-{project}");
+    assert!(valkey.get(&told).await?.is_some());
     Ok(())
 }
 

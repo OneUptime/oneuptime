@@ -35,6 +35,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 try:
@@ -85,6 +86,10 @@ CFG_TEST_RE = re.compile(
     r"^\s*#\[\s*cfg\s*\(\s*(?:all\s*\([^)]*\btest\b[^)]*\)|test)\s*\)\s*\]\s*$"
 )
 MOD_DECL_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*")
+# A module with a `#[path = "..."]`, as `strip_rust_comments_and_literals` leaves it.
+MOD_WITH_PATH_RE = re.compile(
+    r'#\[path\s*=\s*""\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s'
+)
 FN_DECL_RE = re.compile(
     r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?"
     r"(?:unsafe\s+)?(?:extern\s+\"[^\"]*\"\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b"
@@ -120,10 +125,11 @@ def _is_ident_char(ch: str) -> bool:
     return ch.isalnum() or ch == "_"
 
 
-def strip_rust_comments_and_literals(source: str) -> str:
+def strip_rust_comments_and_literals(source: str, strings: Optional[List[str]] = None) -> str:
     """Replaces Rust line/block comments, normal/raw/byte/C string literals, and
     char/byte literals with neutral placeholders while preserving exact line breaks
-    and lifetimes (e.g. `'a`, `'static`).
+    and lifetimes (e.g. `'a`, `'static`). Appends to `strings` what each string literal
+    holds: one entry for each `""` of the result.
     """
     out: List[str] = []
     i = 0
@@ -181,11 +187,13 @@ def strip_rust_comments_and_literals(source: str) -> str:
                 out.append('""')
                 while i < n:
                     if source.startswith(end_delim, i):
-                        i += len(end_delim)
                         break
                     if source[i] == "\n":
                         out.append("\n")
                     i += 1
+                if strings is not None:
+                    strings.append(source[j + 1 : i])
+                i += len(end_delim)
                 continue
 
         # Byte/C string literal (`b"..."`, `c"..."`) or normal string (`"..."`).
@@ -210,12 +218,14 @@ def strip_rust_comments_and_literals(source: str) -> str:
                         out.append("\n")
                     i += 2
                 elif cur == '"':
-                    i += 1
                     break
                 else:
                     if cur == "\n":
                         out.append("\n")
                     i += 1
+            if strings is not None:
+                strings.append(source[str_start:i])
+            i += 1
             continue
 
         # Byte character literal: `b'...'`, `b'\''`, `b'\x7b'`.
@@ -608,6 +618,53 @@ def collect_crate_dependencies(
     return deps, dev_deps, build_deps, ws_used
 
 
+def modules_with_a_path(rs_file: pathlib.Path, source: str) -> List[Tuple[int, pathlib.Path]]:
+    """The files that `#[path = "..."]` names as modules of `source`, each with the line of its `mod`."""
+    if "#[path" not in source:
+        return []
+    strings: List[str] = []
+    code = strip_rust_comments_and_literals(source, strings)
+    modules: List[Tuple[int, pathlib.Path]] = []
+    for m in MOD_WITH_PATH_RE.finditer(code):
+        path = strings[code.count('""', 0, m.start())]
+        modules.append((code.count("\n", 0, m.end()) + 1, (rs_file.parent / path).resolve()))
+    return modules
+
+
+def read_crate_code(crate_dir: pathlib.Path) -> Tuple[str, str]:
+    """Returns `(production code, test code)` of a crate without comments and string contents:
+    of its own files, and of the files of other crates that a `#[path = "..."]` makes its modules.
+    """
+    crate_dir = crate_dir.resolve()
+    prod_chunks: List[str] = []
+    test_chunks: List[str] = []
+    from_elsewhere: Set[Tuple[pathlib.Path, bool]] = set()
+
+    def add(rs_file: pathlib.Path, is_test: bool) -> None:
+        raw = rs_file.read_text(encoding="utf-8", errors="replace")
+        test_linenos: Set[int] = set()
+        if is_test:
+            test_chunks.append(strip_rust_comments_and_literals(raw))
+        else:
+            prod_lines, test_lines = split_prod_and_test_lines(raw)
+            prod_chunks.append("\n".join(code for _, code in prod_lines))
+            test_chunks.append("\n".join(code for _, code in test_lines))
+            test_linenos = {lineno for lineno, _ in test_lines}
+        for lineno, path in modules_with_a_path(rs_file, raw):
+            module = (path, is_test or lineno in test_linenos)
+            if crate_dir in path.parents or module in from_elsewhere or not path.is_file():
+                continue
+            from_elsewhere.add(module)
+            add(*module)
+
+    for rs_file in sorted((crate_dir / "src").rglob("*.rs")):
+        add(rs_file, is_test_only_path(rs_file))
+    for sub in ("tests", "benches", "examples"):
+        for rs_file in sorted((crate_dir / sub).rglob("*.rs")):
+            add(rs_file, True)
+    return "\n".join(prod_chunks), "\n".join(test_chunks)
+
+
 def check_unused_deps_in_workspace(ws_dir: pathlib.Path, root: pathlib.Path) -> Tuple[int, List[str]]:
     """Audits one Cargo workspace (`rust/` or `ee/Rust/`) for unused/test-only/orphaned deps."""
     ws_cargo = load_toml(ws_dir / "Cargo.toml")
@@ -640,8 +697,6 @@ def check_unused_deps_in_workspace(ws_dir: pathlib.Path, root: pathlib.Path) -> 
         deps, dev_deps, build_deps, member_ws_used = collect_crate_dependencies(cargo)
         ws_used_deps.update(member_ws_used)
 
-        prod_chunks: List[str] = []
-        test_chunks: List[str] = []
         build_chunks: List[str] = []
 
         build_rs = crate_dir / "build.rs"
@@ -652,26 +707,9 @@ def check_unused_deps_in_workspace(ws_dir: pathlib.Path, root: pathlib.Path) -> 
                 )
             )
 
-        src_dir = crate_dir / "src"
-        if src_dir.is_dir():
-            for rs_file in sorted(src_dir.rglob("*.rs")):
-                raw = rs_file.read_text(encoding="utf-8", errors="replace")
-                if is_test_only_path(rs_file):
-                    test_chunks.append(strip_rust_comments_and_literals(raw))
-                else:
-                    prod_lines, test_lines = split_prod_and_test_lines(raw)
-                    prod_chunks.append("\n".join(code for _, code in prod_lines))
-                    test_chunks.append("\n".join(code for _, code in test_lines))
-
-        for sub in ("tests", "benches", "examples"):
-            sub_dir = crate_dir / sub
-            if sub_dir.is_dir():
-                for rs_file in sorted(sub_dir.rglob("*.rs")):
-                    raw = rs_file.read_text(encoding="utf-8", errors="replace")
-                    test_chunks.append(strip_rust_comments_and_literals(raw))
-
-        prod_refs = extract_referenced_crate_idents("\n".join(prod_chunks))
-        test_refs = extract_referenced_crate_idents("\n".join(test_chunks))
+        prod_code, test_code = read_crate_code(crate_dir)
+        prod_refs = extract_referenced_crate_idents(prod_code)
+        test_refs = extract_referenced_crate_idents(test_code)
         all_refs = prod_refs | test_refs
         build_refs = extract_referenced_crate_idents("\n".join(build_chunks))
         rel_manifest = cargo_path.relative_to(root).as_posix()
@@ -1111,6 +1149,47 @@ def run_self_test() -> int:
                 file=sys.stderr,
             )
             return 1
+
+    # A module can come from another crate's folder: what it uses, this crate uses.
+    total_tests += 1
+    crate_files = {
+        "Cargo.toml": '[workspace]\nmembers = ["shop"]\n',
+        "shop/Cargo.toml": (
+            '[package]\nname = "shop"\n[dependencies]\nin-a-test-module = "1"\n'
+            '[dev-dependencies]\nin-a-module = "1"\nin-its-module = "1"\n'
+            'in-a-comment = "1"\nnowhere = "1"\n'
+        ),
+        "shop/src/lib.rs": (
+            '#[cfg(test)]\n#[path = "../../kit/tests/clock.rs"]\nmod clock;\n'
+        ),
+        "shop/tests/orders.rs": (
+            '#[path = "../../kit/tests/logged/mod.rs"]\nmod logged;\n'
+            '// #[path = "../../kit/tests/old.rs"]\n// mod old;\n'
+        ),
+        "kit/tests/clock.rs": "use in_a_test_module::Clock;\n",
+        "kit/tests/logged/mod.rs": (
+            '#[path = "../lines.rs"]\npub mod lines;\nuse in_a_module::Layer;\n'
+        ),
+        "kit/tests/lines.rs": (
+            '#[path = "logged/mod.rs"]\nmod logged;\nuse in_its_module::Line;\n'
+        ),
+        "kit/tests/old.rs": "use in_a_comment::Nothing;\n",
+    }
+    with tempfile.TemporaryDirectory() as folder:
+        for name, text in crate_files.items():
+            path = pathlib.Path(folder, name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        _, found = check_unused_deps_in_workspace(pathlib.Path(folder), pathlib.Path(folder))
+    expected_findings = [
+        "shop/Cargo.toml: [dependencies] `in-a-test-module` is only used in tests"
+        " — move it to [dev-dependencies]",
+        "shop/Cargo.toml: [dev-dependencies] `in-a-comment` is unused",
+        "shop/Cargo.toml: [dev-dependencies] `nowhere` is unused",
+    ]
+    if found != expected_findings:
+        print("FAIL module_with_a_path self-test: {}".format(found), file=sys.stderr)
+        return 1
 
     # Verify fallback TOML parser handles workspace & target dependency sections.
     total_tests += 1

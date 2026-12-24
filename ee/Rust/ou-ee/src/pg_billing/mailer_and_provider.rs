@@ -10,6 +10,8 @@ use crate::billing::{
     SubscribeToPlan, SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus,
     SubscriptionStatusPage,
 };
+use crate::cloud_marketplace_adapters::PurchaseStatus;
+use crate::marketplace::CloudMarketplaceKind;
 use crate::pg_marketplace::PgMarketplaceStore;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -623,7 +625,6 @@ pub fn derive_marketing_event(
 pub struct EnterpriseBillingProvider {
     stripe: Arc<StripeBillingProvider>,
     marketplace: Arc<PgMarketplaceStore>,
-    pool: PgPool,
     mailer: Option<Arc<dyn BillingMailer>>,
     dashboard_url: String,
 }
@@ -644,15 +645,22 @@ impl EnterpriseBillingProvider {
         mailer: Option<Arc<dyn BillingMailer>>,
         dashboard_url: impl Into<String>,
     ) -> Self {
-        let marketplace = Arc::new(PgMarketplaceStore::new(pool.clone()));
         Self {
             stripe,
-            marketplace,
-            pool,
+            marketplace: Arc::new(PgMarketplaceStore::new(pool)),
             mailer,
             dashboard_url: dashboard_url.into(),
         }
     }
+}
+
+/// Why a project that `marketplace` pays for cannot be charged there now
+/// (`MarketplaceChargeService.getInactivePurchaseMessage`).
+fn inactive_purchase_message(marketplace: Option<CloudMarketplaceKind>) -> String {
+    let name = marketplace.map_or("its cloud marketplace", CloudMarketplaceKind::display_name);
+    format!(
+        "This project is billed through {name}, and its subscription there is not active. Resolve it on {name}, then try again."
+    )
 }
 
 #[async_trait]
@@ -918,39 +926,25 @@ impl BillingProvider for EnterpriseBillingProvider {
         }
         let project_id = Uuid::parse_str(recharge.project_id)
             .map_err(|_| BillingError::BadData("Invalid project ID".to_string()))?;
-        let row: Option<(Uuid, String, String)> = sqlx::query_as(
-            r#"SELECT "_id", "marketplace", "status"
-               FROM "MarketplaceSubscription"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" DESC
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| BillingError::Api(e.to_string()))?;
-
-        let Some((sub_id, marketplace_raw, status)) = row else {
-            return Err(BillingError::BadData(
-                inactive_marketplace_purchase_message(None),
-            ));
-        };
-        if status != "active" {
-            return Err(BillingError::BadData(
-                inactive_marketplace_purchase_message(Some(&marketplace_raw)),
-            ));
-        }
-        let Some(kind) = parse_marketplace_kind(&marketplace_raw) else {
-            return Err(BillingError::BadData(
-                inactive_marketplace_purchase_message(Some(&marketplace_raw)),
-            ));
+        let purchase = self
+            .marketplace
+            .purchase_of_project(project_id)
+            .await
+            .map_err(BillingError::Api)?;
+        let marketplace = purchase.as_ref().map(|purchase| purchase.marketplace);
+        let Some(purchase) =
+            purchase.filter(|purchase| purchase.status == Some(PurchaseStatus::Active))
+        else {
+            return Err(BillingError::BadData(inactive_purchase_message(
+                marketplace,
+            )));
         };
         let charge_id = self
             .marketplace
             .record_charge(
-                sub_id,
+                purchase.id,
                 project_id,
-                kind,
+                purchase.marketplace,
                 recharge.balance_type.as_str(),
                 recharge.amount_in_usd,
                 recharge.is_automatic,

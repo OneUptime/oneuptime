@@ -3,11 +3,14 @@
 //! `LlmMetricUsage.ts`, `LlmUsage.ts`).
 
 use super::*;
+use crate::llm_conversations::{
+    append_llm_person_sql, append_llm_team_sql, is_scrub_placeholder, LLM_USAGE_HIDDEN_GROUP_KEY,
+};
+use ou_telemetry::llm_calls::{llm_provider_name, llm_provider_stored_values};
 use std::collections::BTreeSet;
 
 const LLM_USAGE_MAX_ROWS: usize = 20_000;
 const GROUP_PREFIX: &str = "g:";
-const LLM_USAGE_HIDDEN_GROUP_KEY: &str = "__hidden__";
 const LLM_CARRIER_WINDOW_BEFORE_MS: i64 = 10 * 60 * 1000;
 const LLM_CARRIER_WINDOW_AFTER_MS: i64 = 6 * 60 * 60 * 1000;
 
@@ -114,161 +117,6 @@ const LLM_FIGURES_CARRIED_SQL: &str = "arrayFilter(carriedTag -> carriedTag != '
      [if((llmInputTokens > 0 OR llmOutputTokens > 0 OR llmTotalTokens > 0), 't', ''), \
       if(llmCost > 0, 'c', '')])";
 
-struct LlmProviderDef {
-    name: &'static str,
-    title: &'static str,
-    aliases: &'static [&'static str],
-}
-
-const LLM_PROVIDERS: &[LlmProviderDef] = &[
-    LlmProviderDef {
-        name: "openai",
-        title: "OpenAI",
-        aliases: &[],
-    },
-    LlmProviderDef {
-        name: "azure.ai.openai",
-        title: "Azure OpenAI",
-        aliases: &[
-            "az.ai.openai",
-            "azure_openai",
-            "azure-openai",
-            "azure.openai",
-            "azureopenai",
-            "azure",
-        ],
-    },
-    LlmProviderDef {
-        name: "azure.ai.inference",
-        title: "Azure AI Inference",
-        aliases: &[
-            "az.ai.inference",
-            "azure_ai_inference",
-            "azure-ai-inference",
-        ],
-    },
-    LlmProviderDef {
-        name: "anthropic",
-        title: "Anthropic",
-        aliases: &[],
-    },
-    LlmProviderDef {
-        name: "aws.bedrock",
-        title: "Amazon Bedrock",
-        aliases: &["aws_bedrock", "aws-bedrock", "bedrock"],
-    },
-    LlmProviderDef {
-        name: "gcp.vertex_ai",
-        title: "Google Vertex AI",
-        aliases: &["vertex_ai", "vertexai", "gcp.vertexai"],
-    },
-    LlmProviderDef {
-        name: "gcp.gemini",
-        title: "Gemini API",
-        aliases: &["gemini"],
-    },
-    LlmProviderDef {
-        name: "gcp.gen_ai",
-        title: "Google Gen AI",
-        aliases: &[],
-    },
-    LlmProviderDef {
-        name: "cohere",
-        title: "Cohere",
-        aliases: &[],
-    },
-    LlmProviderDef {
-        name: "deepseek",
-        title: "DeepSeek",
-        aliases: &[],
-    },
-    LlmProviderDef {
-        name: "groq",
-        title: "Groq",
-        aliases: &[],
-    },
-    LlmProviderDef {
-        name: "ibm.watsonx.ai",
-        title: "IBM watsonx.ai",
-        aliases: &["ibm_watsonx_ai", "watsonx"],
-    },
-    LlmProviderDef {
-        name: "mistral_ai",
-        title: "Mistral AI",
-        aliases: &["mistralai", "mistral"],
-    },
-    LlmProviderDef {
-        name: "perplexity",
-        title: "Perplexity",
-        aliases: &[],
-    },
-    LlmProviderDef {
-        name: "x_ai",
-        title: "xAI",
-        aliases: &["xai"],
-    },
-    LlmProviderDef {
-        name: "github",
-        title: "GitHub",
-        aliases: &[],
-    },
-    LlmProviderDef {
-        name: "cursor",
-        title: "Cursor",
-        aliases: &[],
-    },
-    LlmProviderDef {
-        name: "microsoft.copilot",
-        title: "Microsoft 365 Copilot",
-        aliases: &[],
-    },
-    LlmProviderDef {
-        name: "openrouter",
-        title: "OpenRouter",
-        aliases: &[],
-    },
-    LlmProviderDef {
-        name: "ollama",
-        title: "Ollama",
-        aliases: &[],
-    },
-];
-
-/// Canonical GenAI provider name across all aliases (`LlmProviders.ts:normalizeLlmProvider`).
-pub(super) fn normalize_llm_provider(value: &str) -> String {
-    let trimmed = value.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    LLM_PROVIDERS
-        .iter()
-        .find(|p| p.name == lower || p.aliases.contains(&lower.as_str()))
-        .map_or_else(|| trimmed.to_string(), |p| p.name.to_string())
-}
-
-/// Every spelling a provider can be stored under (`LlmProviders.ts:getLlmProviderStoredValues`).
-pub(super) fn llm_provider_stored_values(value: &str) -> Vec<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let Some(def) = LLM_PROVIDERS
-        .iter()
-        .find(|p| p.name == lower || p.aliases.contains(&lower.as_str()))
-    else {
-        return vec![trimmed.to_string()];
-    };
-    let mut out = Vec::new();
-    for cand in std::iter::once(def.name)
-        .chain(def.aliases.iter().copied())
-        .chain([def.title, trimmed])
-    {
-        if !out.iter().any(|existing| existing == cand) {
-            out.push(cand.to_string());
-        }
-    }
-    out
-}
-
 /// All GenAI usage metric names read by `llm_metric_usage`, `llm_usage`, and `llm_setup_check`.
 pub(super) fn all_llm_usage_metric_names() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -318,16 +166,22 @@ impl LlmUsageDimension {
         }
     }
 
-    fn span_group_sql(self) -> Option<&'static str> {
-        match self {
-            Self::Employee => {
-                Some("if(ifNull(llmUserEmail, '') != '', llmUserEmail, ifNull(llmUserId, ''))")
-            }
-            Self::Team => Some("ifNull(llmTeam, '')"),
-            Self::Model => Some("ifNull(llmRequestModel, '')"),
-            Self::Provider => Some("ifNull(llmSystem, '')"),
-            Self::Service | Self::None => None,
-        }
+    /// Whether the calls of a service are told apart further. A service is every row's own.
+    fn groups_calls(self) -> bool {
+        !matches!(self, Self::Service | Self::None)
+    }
+
+    /// What a call is grouped by. A person and a team are read as the conversations read them, so
+    /// that what a scrub rule left of a name is never somebody's spend.
+    fn append_call_group_sql(self, stmt: &mut Statement) {
+        let column = match self {
+            Self::Employee => return append_llm_person_sql(stmt),
+            Self::Team => return append_llm_team_sql(stmt),
+            Self::Model => "ifNull(llmRequestModel, '')",
+            Self::Provider => "ifNull(llmSystem, '')",
+            Self::Service | Self::None => "''",
+        };
+        stmt.push_sql(column);
     }
 }
 
@@ -352,17 +206,10 @@ fn token_direction(metric: &str, token_type: &str) -> Option<TokenDirection> {
     }
 }
 
-fn is_scrub_placeholder(value: &str) -> bool {
-    let trimmed = value.trim();
-    trimmed == "[REDACTED]"
-        || trimmed.starts_with("[HASHED:")
-        || (trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.contains("REDACTED"))
-}
-
 fn normalize_group_value(dim: LlmUsageDimension, raw: &str) -> String {
     let trimmed = raw.trim();
     if dim == LlmUsageDimension::Provider && !trimmed.is_empty() {
-        return normalize_llm_provider(trimmed);
+        return llm_provider_name(trimmed);
     }
     if matches!(dim, LlmUsageDimension::Employee | LlmUsageDimension::Team)
         && is_scrub_placeholder(trimmed)
@@ -801,7 +648,7 @@ fn append_covered_condition(stmt: &mut Statement, q: &SpanUsageQuery<'_>, tag: &
 }
 
 fn build_span_usage_statement(q: &SpanUsageQuery<'_>) -> Statement {
-    let group_sql = q.dimension.span_group_sql();
+    let grouped = q.dimension.groups_calls();
     let mut stmt = Statement::from_sql(
         "SELECT serviceKey, groupKey, \
          count() AS calls, countIf(statusCode = 2) AS erroredCalls, \
@@ -811,8 +658,10 @@ fn build_span_usage_statement(q: &SpanUsageQuery<'_>) -> Statement {
          sum(if(costCovered, 0, llmCost)) AS costUsd \
          FROM (SELECT toString(primaryEntityId) AS serviceKey, ",
     );
-    if let Some(expr) = group_sql {
-        stmt.push_sql(&format!("concat('{GROUP_PREFIX}', {expr}) AS groupKey, "));
+    if grouped {
+        stmt.push_sql(&format!("concat('{GROUP_PREFIX}', "));
+        q.dimension.append_call_group_sql(&mut stmt);
+        stmt.push_sql(") AS groupKey, ");
     } else {
         stmt.push_sql("'' AS groupKey, ");
     }
@@ -856,7 +705,7 @@ fn build_span_usage_statement(q: &SpanUsageQuery<'_>) -> Statement {
         stmt.push_text_param(model, ParamOptions::plain());
     }
 
-    if group_sql.is_some() {
+    if grouped {
         stmt.push_sql(") GROUP BY GROUPING SETS ((serviceKey), (serviceKey, groupKey))");
     } else {
         stmt.push_sql(") GROUP BY serviceKey, groupKey");
@@ -1333,8 +1182,44 @@ mod tests {
         assert!((folded["totals"]["costUsd"].as_f64().unwrap_or(0.0) - 0.5).abs() < 1e-9);
         assert_eq!(folded["totals"]["inputTokens"], json!(1200));
         assert_eq!(folded["totals"]["outputTokens"], json!(300));
-        assert_eq!(normalize_llm_provider("az.ai.openai"), "azure.ai.openai");
-        assert!(llm_provider_stored_values("azure.ai.openai").contains(&"Azure OpenAI".to_string()));
+        let provider = |sent| normalize_group_value(LlmUsageDimension::Provider, sent);
+        assert_eq!(provider("az.ai.openai"), "azure.ai.openai");
+    }
+
+    #[test]
+    fn whoever_a_scrub_rule_hid_is_one_group_of_the_metrics() {
+        let cost_of = |person: &str| MetricRow {
+            metric: "claude_code.cost.usage".into(),
+            service: "svc-claude".into(),
+            group: person.into(),
+            is_total: false,
+            token_type: String::new(),
+            value: 1.0,
+        };
+        let rows = [
+            "[REDACTED]",
+            "a***@acme.io",
+            "[HASHED:0123456789abcdef]",
+            "auth0|[HASHED:deadbeef]",
+            "ann@acme.io",
+            "[HASHED:tag]",
+        ]
+        .map(cost_of);
+        let folded = fold_metric_rows(&rows, LlmUsageDimension::Employee, false);
+        let groups: Vec<(&str, f64)> = folded["groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|group| {
+                let cost = group["costUsd"].as_f64().unwrap_or_default();
+                (group["key"].as_str().unwrap_or("no key"), cost)
+            })
+            .collect();
+        let hidden = ("[REDACTED]", 4.0);
+        assert_eq!(
+            groups,
+            [hidden, ("[HASHED:tag]", 1.0), ("ann@acme.io", 1.0)]
+        );
     }
 
     #[test]

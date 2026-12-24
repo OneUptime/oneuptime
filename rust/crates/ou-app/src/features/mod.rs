@@ -1584,7 +1584,7 @@ pub(crate) use ai_and_analytics::{
 };
 pub(crate) use core_and_notifications::project_send_checks;
 pub use core_and_notifications::{read_docs_nav, DOCS_NAV_FILE};
-pub(crate) use runbook_and_jobs::runbook_step_executor;
+pub(crate) use runbook_and_jobs::{runbook_step_executor, runbook_store};
 pub(crate) use shared_wiring::{SharedWiring, WiringParts};
 
 use ai_and_analytics::mcp;

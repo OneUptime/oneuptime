@@ -368,7 +368,6 @@ pub(super) async fn snmp_trap_receiver(
             Json(json!({
                 "probeId": probe.id,
                 "users": [],
-                "receivers": [],
                 "isReportKept": false,
             })),
         )
@@ -383,7 +382,6 @@ pub(super) async fn snmp_trap_receiver(
         Json(json!({
             "probeId": probe.id,
             "users": users,
-            "receivers": users,
             "isReportKept": is_report_kept,
         })),
     )

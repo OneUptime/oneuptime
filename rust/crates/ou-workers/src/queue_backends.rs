@@ -204,6 +204,12 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
         Ok(0)
     }
 
+    /// Queues a job for each list of raw partition `raw_queue` that has items and no job left to
+    /// work them ([`PgJobQueue::queue_lists_left`]): how many.
+    async fn queue_lists_left(&self, _raw_queue: &str) -> Result<u64, WorkerError> {
+        Ok(0)
+    }
+
     /// The names of the queues jobs are queued on from now on, as they are
     /// queued; `None` where the backend cannot say.
     async fn job_wakeups(&self)
@@ -240,7 +246,7 @@ impl PgQueueBackend {
         Self { pool, inner }
     }
 
-    /// Ensures the `ou_jobs`, `ou_job_dead_letters`, and `ou_cron_leases` tables exist.
+    /// Ensures the queue's tables exist ([`PgJobQueue::ensure_schema`]).
     pub async fn ensure_schema(&self) -> Result<(), WorkerError> {
         self.inner
             .ensure_schema()
@@ -569,6 +575,13 @@ impl WorkerQueueBackend for PgQueueBackend {
         retention: &QueueRetention,
     ) -> Result<u64, WorkerError> {
         pg_queue::trim_finished_for_name(&self.pool, raw_queue, retention).await
+    }
+
+    async fn queue_lists_left(&self, raw_queue: &str) -> Result<u64, WorkerError> {
+        self.inner
+            .queue_lists_left(raw_queue)
+            .await
+            .map_err(|e| WorkerError::Queue(e.to_string()))
     }
 
     async fn job_wakeups(

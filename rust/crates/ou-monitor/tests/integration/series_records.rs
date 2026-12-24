@@ -483,9 +483,9 @@ async fn a_record_of_many_values_of_a_request_resolves_with_the_last_of_them() -
         "value": "alerts"
     }]);
     firing["incidentGrouping"] = json!({
-        "groupByJSONPath": "$.requestBody.alerts[*].host",
-        "recoveryPath": "$.requestBody.alerts[*].status",
-        "recoveryValue": "resolved"
+        "groupByJSONPath": "requestBody.alerts[*].host",
+        "resolvedWhenJSONPath": "requestBody.alerts[*].status",
+        "resolvedWhenValue": "resolved"
     });
     let fleet = Fleet::watched_by(pool, &node, "Incoming Request", &[firing]).await?;
     let say = |numbers: RangeInclusive<usize>, is_firing: bool| {

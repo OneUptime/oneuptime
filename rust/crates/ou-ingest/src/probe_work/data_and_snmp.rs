@@ -1,4 +1,5 @@
 use super::*;
+use sqlx::postgres::PgRow;
 
 impl PgProbeWorkStore {
     /// Claims due self-managed `"DataStore"` rows for Data Security scanning
@@ -507,6 +508,30 @@ impl PgProbeWorkStore {
         Ok(out)
     }
 
+    /// A device's own SNMP columns, `snmpV3Auth` included: the older releases kept the SNMPv3
+    /// login there.
+    pub(super) fn device_snmp_carrier(
+        &self,
+        row: &PgRow,
+    ) -> Result<SnmpCredentialCarrier, sqlx::Error> {
+        Ok(SnmpCredentialCarrier {
+            snmp_version: row.try_get("snmpVersion")?,
+            snmp_community_string: self.reveal_opt(row.try_get("snmpCommunityString")?),
+            snmp_port: row.try_get("snmpPort")?,
+            snmp_v3_security_level: row.try_get("snmpV3SecurityLevel")?,
+            snmp_v3_username: row.try_get("snmpV3Username")?,
+            snmp_v3_auth_protocol: row.try_get("snmpV3AuthProtocol")?,
+            snmp_v3_auth_key: self.reveal_opt(row.try_get("snmpV3AuthKey")?),
+            snmp_v3_priv_protocol: row.try_get("snmpV3PrivProtocol")?,
+            snmp_v3_priv_key: self.reveal_opt(row.try_get("snmpV3PrivKey")?),
+            legacy_snmp_v3_auth: self.reveal_json_opt(
+                "NetworkDevice",
+                "snmpV3Auth",
+                row.try_get("snmpV3Auth")?,
+            ),
+        })
+    }
+
     pub(super) async fn load_device_snmp_configs(
         &self,
         device_ids: &[Uuid],
@@ -544,22 +569,7 @@ impl PgProbeWorkStore {
             if let Some(sid) = site_id {
                 site_ids.insert(sid);
             }
-            let carrier = SnmpCredentialCarrier {
-                snmp_version: row.try_get("snmpVersion")?,
-                snmp_community_string: self.reveal_opt(row.try_get("snmpCommunityString")?),
-                snmp_port: row.try_get("snmpPort")?,
-                snmp_v3_security_level: row.try_get("snmpV3SecurityLevel")?,
-                snmp_v3_username: row.try_get("snmpV3Username")?,
-                snmp_v3_auth_protocol: row.try_get("snmpV3AuthProtocol")?,
-                snmp_v3_auth_key: self.reveal_opt(row.try_get("snmpV3AuthKey")?),
-                snmp_v3_priv_protocol: row.try_get("snmpV3PrivProtocol")?,
-                snmp_v3_priv_key: self.reveal_opt(row.try_get("snmpV3PrivKey")?),
-                legacy_snmp_v3_auth: self.reveal_json_opt(
-                    "NetworkDevice",
-                    "snmpV3Auth",
-                    row.try_get("snmpV3Auth")?,
-                ),
-            };
+            let carrier = self.device_snmp_carrier(&row)?;
             let ctx: Option<String> = row.try_get("snmpV3ContextName")?;
             entries.push((id, project_id, hostname, site_id, profile_id, carrier, ctx));
         }
@@ -589,6 +599,7 @@ impl PgProbeWorkStore {
     }
 }
 
+/// The credentials a device is polled with: the first of [`usable_snmp_carriers`].
 pub(super) fn resolve_snmp_carrier(
     project_id: Uuid,
     profile_id: Option<Uuid>,
@@ -597,41 +608,49 @@ pub(super) fn resolve_snmp_carrier(
     sites: &HashMap<Uuid, (Uuid, Option<Uuid>, Option<Uuid>)>,
     profiles: &HashMap<Uuid, (Uuid, SnmpCredentialCarrier)>,
 ) -> Option<SnmpCredentialCarrier> {
-    // 1. Device's own credential profile (must belong to same project).
-    if let Some(pid) = profile_id {
-        if let Some((prof_proj, carrier)) = profiles.get(&pid) {
-            if *prof_proj == project_id && carrier.has_usable_credentials() {
-                return Some(carrier.clone());
+    usable_snmp_carriers(project_id, profile_id, inline, site_id, sites, profiles)
+        .first()
+        .map(|&carrier| carrier.clone())
+}
+
+/// Every usable credential a device has, in the order a poll prefers them: those of the profile
+/// it names, its own, and those handed down by the nearest site above it that has any.
+pub(super) fn usable_snmp_carriers<'a>(
+    project_id: Uuid,
+    profile_id: Option<Uuid>,
+    inline: &'a SnmpCredentialCarrier,
+    site_id: Option<Uuid>,
+    sites: &HashMap<Uuid, (Uuid, Option<Uuid>, Option<Uuid>)>,
+    profiles: &'a HashMap<Uuid, (Uuid, SnmpCredentialCarrier)>,
+) -> Vec<&'a SnmpCredentialCarrier> {
+    // A profile of another project is never used, whoever names it.
+    let of_profile = |profile_id: Option<Uuid>| {
+        let (of_project, carrier) = profiles.get(&profile_id?)?;
+        (*of_project == project_id && carrier.has_usable_credentials()).then_some(carrier)
+    };
+    let of_sites = || {
+        let mut current = site_id;
+        let mut visited = HashSet::new();
+        while let Some(site_id) = current.filter(|site_id| visited.insert(*site_id)) {
+            let &(of_project, parent, profile_id) = sites.get(&site_id)?;
+            if of_project != project_id {
+                return None;
             }
-        }
-    }
-    // 2. Device's own inline SNMP columns.
-    if inline.has_usable_credentials() {
-        return Some(inline.clone());
-    }
-    // 3. Site hierarchy profile (same project, bounded depth).
-    let mut current = site_id;
-    let mut visited = HashSet::new();
-    while let Some(sid) = current {
-        if !visited.insert(sid) {
-            break;
-        }
-        let Some(&(site_proj, parent, site_prof)) = sites.get(&sid) else {
-            break;
-        };
-        if site_proj != project_id {
-            break;
-        }
-        if let Some(pid) = site_prof {
-            if let Some((prof_proj, carrier)) = profiles.get(&pid) {
-                if *prof_proj == project_id && carrier.has_usable_credentials() {
-                    return Some(carrier.clone());
-                }
+            if let Some(carrier) = of_profile(profile_id) {
+                return Some(carrier);
             }
+            current = parent;
         }
-        current = parent;
-    }
-    None
+        None
+    };
+    [
+        of_profile(profile_id),
+        inline.has_usable_credentials().then_some(inline),
+        of_sites(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// Default scan time limit per store sent to the probe

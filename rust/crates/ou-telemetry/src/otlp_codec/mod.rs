@@ -21,7 +21,7 @@ pub(super) use base64::engine::general_purpose::{
 };
 pub(super) use base64::engine::DecodePaddingMode;
 pub(super) use base64::Engine as _;
-pub(super) use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
+pub(super) use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, TimeZone, Utc};
 pub(super) use serde::{Deserialize, Serialize};
 pub(super) use serde_json::{Map as JsonMap, Value as JsonValue};
 pub(super) use sha2::{Digest, Sha256};

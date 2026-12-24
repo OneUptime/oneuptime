@@ -21,6 +21,9 @@
 //! - [`discovery_scans`]: subnet discovery scans kept honest every minute: silent ones failed,
 //!   due recurring ones queued again, unclaimed ones explained
 //!   (`NetworkDeviceDiscovery:RequeueRecurringScans`).
+//! - [`inventory_items`]: network devices, cloud resources, functions, apps, IoT devices and
+//!   container hosts, copied to their items in the asset inventory every fifteen minutes
+//!   (`TelemetryEntity:SyncInventoryEntities`).
 //! - [`packet_capture`]: the two clocks of a packet capture, `PacketCapture:FailStaleCaptures`
 //!   and `PacketCapture:DeleteExpiredCaptures`.
 //! - [`site_rollups`]: network sites' health rolled up, a project's due sites at a time
@@ -36,6 +39,7 @@ pub mod discovered_device_age_out;
 pub mod discovered_inventory;
 pub mod discovery_imports;
 pub mod discovery_scans;
+pub mod inventory_items;
 pub mod openstack;
 pub mod openstack_budgets;
 pub mod openstack_capacity;
@@ -62,6 +66,7 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     discovered_inventory::register_executors(registry, deps);
     discovery_imports::register_executors(registry, deps);
     discovery_scans::register_executors(registry, deps);
+    inventory_items::register_executors(registry, deps);
     openstack::register_executors(registry, deps);
     packet_capture::register_executors(registry, deps);
     site_rollups::register_executors(registry, deps);

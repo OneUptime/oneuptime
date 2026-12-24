@@ -53,14 +53,16 @@ struct Event {
 }
 
 /// A project whose person declares incidents and runs maintenance on its monitors.
-struct World {
+pub(super) struct World {
     _db: ou_testkit::TestPgDatabase,
-    pool: PgPool,
-    service: PgService,
+    pub(super) pool: PgPool,
+    pub(super) service: Arc<PgService>,
+    /// Where a monitor's status is locked while it changes.
+    pub(super) locks: Arc<LocalCacheBackend>,
     workflows: Arc<RecordingWorkflowEmitter>,
-    project: Uuid,
+    pub(super) project: Uuid,
     person: Uuid,
-    severity: Uuid,
+    pub(super) severity: Uuid,
     incident_resolved: Uuid,
     scheduled: Uuid,
     ongoing: Uuid,
@@ -68,13 +70,13 @@ struct World {
     ended: Uuid,
     reviewing: Uuid,
     completed: Uuid,
-    operational: Uuid,
-    degraded: Uuid,
-    down: Uuid,
+    pub(super) operational: Uuid,
+    pub(super) degraded: Uuid,
+    pub(super) down: Uuid,
 }
 
 impl World {
-    async fn start() -> TestResult<Option<Self>> {
+    pub(super) async fn start() -> TestResult<Option<Self>> {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -157,9 +159,10 @@ impl World {
             .with_postgres(pool.clone())
             .with_encryption_secret("holds-test-secret");
         register_model_hooks(&mut hooks, &deps)?;
+        let locks = Arc::new(LocalCacheBackend::new(1_000));
         register_monitor_status_hooks(
             &mut hooks,
-            Arc::new(LocalCacheBackend::new(1_000)),
+            locks.clone(),
             DashboardUrl::new(false, "localhost"),
         )?;
         register_monitor_pause_hooks(&mut hooks, &pool)?;
@@ -176,7 +179,8 @@ impl World {
         Ok(Some(Self {
             _db: db,
             pool,
-            service,
+            service: Arc::new(service),
+            locks,
             workflows,
             project,
             person,
@@ -217,7 +221,7 @@ impl World {
     }
 
     /// A Manual monitor in `status` since an hour ago.
-    async fn monitor(&self, name: &str, status: Uuid) -> TestResult<Uuid> {
+    pub(super) async fn monitor(&self, name: &str, status: Uuid) -> TestResult<Uuid> {
         let monitor: Uuid = sqlx::query_scalar(
             r#"INSERT INTO "Monitor"
                  ("version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
@@ -338,7 +342,7 @@ impl World {
         self.service.update_by(table, update).await.map(|_| ())
     }
 
-    async fn status_of(&self, monitor: Uuid) -> TestResult<Uuid> {
+    pub(super) async fn status_of(&self, monitor: Uuid) -> TestResult<Uuid> {
         Ok(
             sqlx::query_scalar(
                 r#"SELECT "currentMonitorStatusId" FROM "Monitor" WHERE "_id" = $1"#,

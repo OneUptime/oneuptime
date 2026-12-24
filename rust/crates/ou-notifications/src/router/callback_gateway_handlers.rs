@@ -1,11 +1,13 @@
 //! Twilio status/AMD/incoming-call callbacks and Call & SMS Gateway send/test/callback handlers.
 
+use super::alt_callbacks::{project_call_sms_config_to_alternative_config, provider_kind_db_name};
 use super::*;
+use crate::delivery_reports::provider_config_of_query;
 use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
 use crate::voice_sms::{
     build_call_and_sms_gateway_payload, verify_gateway_status_callback,
     verify_twilio_webhook_signature, CallAndSmsGatewayClient, CallAndSmsGatewayEvent,
-    GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput,
+    GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput, TelephonyProviderKind,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, State};
@@ -219,7 +221,7 @@ pub(super) async fn handle_sms_status_callback_per_log(
         };
         // How it ended, for OneUptime Health > Delivery: once, by the callback that moved its
         // log into it, on the account its callback's address names (`recordDelivery`).
-        let config = crate::delivery_reports::provider_config_of_query(uri.query());
+        let config = provider_config_of_query(uri.query());
         if moved {
             crate::delivery_reports::count_sms_report(
                 log.status.as_deref(),
@@ -344,7 +346,7 @@ pub(super) async fn handle_call_status_callback_per_log(
     // an answered call too.
     let message = crate::delivery_reports::ReportedMessage {
         provider: DeliveryProvider::Twilio,
-        config: crate::delivery_reports::provider_config_of_query(uri.query()),
+        config: provider_config_of_query(uri.query()),
         is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
         project_id: log.project_id.as_deref(),
         written_at: log.created_at,
@@ -732,48 +734,62 @@ fn map_gateway_call_status(raw: &str) -> Option<&'static str> {
     }
 }
 
+/// The secrets a report about an SMS of `project_id`, or about a call when `is_call`, may be
+/// signed with (Node `getCandidateGatewaySecrets`): those of the server's gateways and of the
+/// project's.
 async fn collect_gateway_candidate_secrets(
     state: &NotificationRouterState,
     store: &dyn stores::NotificationDataStore,
     project_id: Option<&str>,
+    is_call: bool,
 ) -> Vec<String> {
     let mut secrets = Vec::new();
     if let Some(client) = &state.gateway_client {
-        if !client.secret.is_empty() {
-            secrets.push(client.secret.clone());
+        secrets.push(client.secret.clone());
+    }
+    if let Ok(server) = store.load_server_telephony_config().await {
+        secrets.extend(server.gateway_config().map(|(_, secret)| secret));
+        let provider = if is_call {
+            server.call_alt_provider
+        } else {
+            server.sms_alt_provider
+        };
+        secrets.extend(
+            provider
+                .filter(|provider| provider.kind == TelephonyProviderKind::Gateway)
+                .map(|gateway| gateway.api_key),
+        );
+    }
+    if project_id.is_some() {
+        let gateway = provider_kind_db_name(TelephonyProviderKind::Gateway);
+        if let Ok(configs) = store
+            .list_call_sms_configs_by_provider(project_id, gateway)
+            .await
+        {
+            secrets.extend(
+                configs
+                    .iter()
+                    .filter_map(project_call_sms_config_to_alternative_config)
+                    .map(|gateway| gateway.api_key),
+            );
         }
     }
-    if let Ok(server_cfg) = store.load_server_telephony_config().await {
-        if let Some((_, sec)) = server_cfg.gateway_config() {
-            if !sec.is_empty() && !secrets.iter().any(|s| s == &sec) {
-                secrets.push(sec);
-            }
-        }
-    }
-    if let Ok(configs) = store
-        .list_call_sms_configs_by_provider(project_id, "CallAndSmsGateway")
-        .await
-    {
-        for cfg in configs {
-            if let Some(sec_json) = cfg.provider_secrets.as_deref() {
-                if let Ok(parsed) = serde_json::from_str::<Value>(sec_json) {
-                    for key in ["gatewaySecret", "sharedSecret", "secret"] {
-                        if let Some(val) = parsed
-                            .get(key)
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        {
-                            if !secrets.iter().any(|s| s == val) {
-                                secrets.push(val.to_owned());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    secrets.retain(|secret| !secret.is_empty());
     secrets
+}
+
+/// Writes how the server's own gateway does. A project's says nothing about it.
+async fn note_server_health(
+    store: &dyn stores::NotificationDataStore,
+    config: DeliveryConfig,
+    outcome: Option<ServerSendingOutcome>,
+) {
+    let Some(outcome) = outcome.filter(|_| config == DeliveryConfig::Server) else {
+        return;
+    };
+    if let Err(error) = store.record_server_sending_health(&outcome).await {
+        tracing::warn!(%error, "what a gateway reported could not be noted for the server");
+    }
 }
 
 /// `POST /call-and-sms-gateway/status-callback/{channel}/{log_id}/{token}` (`#14455` Finding 4):
@@ -782,9 +798,12 @@ async fn collect_gateway_candidate_secrets(
 pub(super) async fn handle_gateway_status_callback_per_log(
     State(state): State<Arc<NotificationRouterState>>,
     Path((channel, log_id, token)): Path<(String, String, String)>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    // Whose gateway reports: what a project's own does says nothing about the server's.
+    let config = provider_config_of_query(uri.query());
     let channel_lower = channel.trim().to_ascii_lowercase();
     if channel_lower != "sms" && channel_lower != "call" {
         return json_error(StatusCode::BAD_REQUEST, "invalid gateway channel");
@@ -821,9 +840,13 @@ pub(super) async fn handle_gateway_status_callback_per_log(
         let Some(expected_token) = log.status_callback_token.as_deref() else {
             return json_error(StatusCode::FORBIDDEN, "invalid callback token");
         };
-        let secrets =
-            collect_gateway_candidate_secrets(&state, store.as_ref(), log.project_id.as_deref())
-                .await;
+        let secrets = collect_gateway_candidate_secrets(
+            &state,
+            store.as_ref(),
+            log.project_id.as_deref(),
+            false,
+        )
+        .await;
         let authorized = !secrets.is_empty()
             && secrets
                 .iter()
@@ -859,14 +882,14 @@ pub(super) async fn handle_gateway_status_callback_per_log(
                         );
                     }
                 };
-                // The server's own gateway's report, counted once (`recordDelivery`).
+                // Counted once (`recordDelivery`).
                 if moved {
                     crate::delivery_reports::count_sms_report(
                         log.status.as_deref(),
                         next_status,
                         crate::delivery_reports::ReportedMessage {
                             provider: DeliveryProvider::SmsAndCallGateway,
-                            config: DeliveryConfig::Server,
+                            config,
                             is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
                             project_id: log.project_id.as_deref(),
                             written_at: log.created_at,
@@ -889,34 +912,19 @@ pub(super) async fn handle_gateway_status_callback_per_log(
                             );
                         }
                     }
-                    if next_status == "Delivered" {
-                        if let Err(err) = store
-                            .record_server_sending_health(&ServerSendingOutcome::success(
-                                ServerSendingChannel::Sms,
-                            ))
-                            .await
-                        {
-                            tracing::warn!(
-                                error = %err,
-                                "Failed recording gateway SMS server sending health success"
-                            );
+                    let health = match next_status {
+                        "Delivered" => {
+                            Some(ServerSendingOutcome::success(ServerSendingChannel::Sms))
                         }
-                    } else if matches!(next_status, "Failed" | "Undelivered") {
-                        if let Err(err) = store
-                            .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
-                                ServerSendingChannel::Sms,
-                                "",
-                                msg,
-                                error_code.map(str::to_owned),
-                            ))
-                            .await
-                        {
-                            tracing::warn!(
-                                error = %err,
-                                "Failed recording gateway SMS server sending health failure"
-                            );
-                        }
-                    }
+                        "Failed" | "Undelivered" => Some(ServerSendingOutcome::recipient_refusal(
+                            ServerSendingChannel::Sms,
+                            "",
+                            msg,
+                            error_code.map(str::to_owned),
+                        )),
+                        _ => None,
+                    };
+                    note_server_health(store.as_ref(), config, health).await;
                 }
             }
         }
@@ -930,7 +938,8 @@ pub(super) async fn handle_gateway_status_callback_per_log(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     };
     let secrets =
-        collect_gateway_candidate_secrets(&state, store.as_ref(), log.project_id.as_deref()).await;
+        collect_gateway_candidate_secrets(&state, store.as_ref(), log.project_id.as_deref(), true)
+            .await;
     let authorized = !secrets.is_empty()
         && secrets
             .iter()
@@ -967,12 +976,12 @@ pub(super) async fn handle_gateway_status_callback_per_log(
                 }
             };
             if moved {
-                // How the call ended on the server's own gateway (`recordCallEnd`).
+                // How the call ended (`recordCallEnd`).
                 crate::delivery_reports::count_call_report(
                     next_status,
                     crate::delivery_reports::ReportedMessage {
                         provider: DeliveryProvider::SmsAndCallGateway,
-                        config: DeliveryConfig::Server,
+                        config,
                         is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
                         project_id: log.project_id.as_deref(),
                         written_at: log.created_at,
@@ -994,34 +1003,17 @@ pub(super) async fn handle_gateway_status_callback_per_log(
                         );
                     }
                 }
-                if next_status == "Success" {
-                    if let Err(err) = store
-                        .record_server_sending_health(&ServerSendingOutcome::success(
-                            ServerSendingChannel::Call,
-                        ))
-                        .await
-                    {
-                        tracing::warn!(
-                            error = %err,
-                            "Failed recording gateway call server sending health success"
-                        );
-                    }
-                } else if next_status == "Error" {
-                    if let Err(err) = store
-                        .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
-                            ServerSendingChannel::Call,
-                            "",
-                            msg,
-                            error_code.map(str::to_owned),
-                        ))
-                        .await
-                    {
-                        tracing::warn!(
-                            error = %err,
-                            "Failed recording gateway call server sending health failure"
-                        );
-                    }
-                }
+                let health = match next_status {
+                    "Success" => Some(ServerSendingOutcome::success(ServerSendingChannel::Call)),
+                    "Error" => Some(ServerSendingOutcome::recipient_refusal(
+                        ServerSendingChannel::Call,
+                        "",
+                        msg,
+                        error_code.map(str::to_owned),
+                    )),
+                    _ => None,
+                };
+                note_server_health(store.as_ref(), config, health).await;
             }
         }
     }

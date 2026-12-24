@@ -27,9 +27,10 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 /// What OneUptime's own queue holds is not restored with a backup: what waited to run when it
 /// was made has run since, and would run again. (Node's queue was in Valkey, which a backup never
 /// held.)
-const DUMP_WITHOUT_DATA_OF: [&str; 3] = [
+const DUMP_WITHOUT_DATA_OF: [&str; 4] = [
     "--exclude-table-data=public.ou_jobs",
     "--exclude-table-data=public.ou_job_dead_letters",
+    "--exclude-table-data=public.ou_job_list_items",
     "--exclude-table-data=public.ou_cron_leases",
 ];
 

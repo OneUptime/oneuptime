@@ -32,6 +32,7 @@ use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, generate_time_ordered_id,
     ChParamType, ClickHouseClient, ParamOptions, QuerySettings, Statement, TimeoutOverflowMode,
 };
+use ou_telemetry::llm_calls::{llm_provider_name, llm_provider_stored_values};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -121,167 +122,6 @@ pub const LLM_METRIC_MODEL_ATTRIBUTE_KEYS: &[&str] = &[
     "resource.model",
     "resource.cursor.model.name",
 ];
-
-/// A provider as the GenAI conventions name it, and the other spellings it is known by
-/// (Node's `LlmProviders`).
-struct LlmProviderDefinition {
-    name: &'static str,
-    title: &'static str,
-    aliases: &'static [&'static str],
-}
-
-const LLM_PROVIDERS: &[LlmProviderDefinition] = &[
-    LlmProviderDefinition {
-        name: "openai",
-        title: "OpenAI",
-        aliases: &[],
-    },
-    LlmProviderDefinition {
-        name: "azure.ai.openai",
-        title: "Azure OpenAI",
-        aliases: &[
-            "az.ai.openai",
-            "azure_openai",
-            "azure-openai",
-            "azure.openai",
-            "azureopenai",
-            "azure",
-        ],
-    },
-    LlmProviderDefinition {
-        name: "azure.ai.inference",
-        title: "Azure AI Inference",
-        aliases: &[
-            "az.ai.inference",
-            "azure_ai_inference",
-            "azure-ai-inference",
-        ],
-    },
-    LlmProviderDefinition {
-        name: "anthropic",
-        title: "Anthropic",
-        aliases: &[],
-    },
-    LlmProviderDefinition {
-        name: "aws.bedrock",
-        title: "Amazon Bedrock",
-        aliases: &["aws_bedrock", "aws-bedrock", "bedrock"],
-    },
-    LlmProviderDefinition {
-        name: "gcp.vertex_ai",
-        title: "Google Vertex AI",
-        aliases: &["vertex_ai", "vertexai", "gcp.vertexai"],
-    },
-    LlmProviderDefinition {
-        name: "gcp.gemini",
-        title: "Gemini API",
-        aliases: &["gemini"],
-    },
-    LlmProviderDefinition {
-        name: "gcp.gen_ai",
-        title: "Google Gen AI",
-        aliases: &[],
-    },
-    LlmProviderDefinition {
-        name: "cohere",
-        title: "Cohere",
-        aliases: &[],
-    },
-    LlmProviderDefinition {
-        name: "deepseek",
-        title: "DeepSeek",
-        aliases: &[],
-    },
-    LlmProviderDefinition {
-        name: "groq",
-        title: "Groq",
-        aliases: &[],
-    },
-    LlmProviderDefinition {
-        name: "ibm.watsonx.ai",
-        title: "IBM watsonx.ai",
-        aliases: &["ibm_watsonx_ai", "watsonx"],
-    },
-    LlmProviderDefinition {
-        name: "mistral_ai",
-        title: "Mistral AI",
-        aliases: &["mistralai", "mistral"],
-    },
-    LlmProviderDefinition {
-        name: "perplexity",
-        title: "Perplexity",
-        aliases: &[],
-    },
-    LlmProviderDefinition {
-        name: "x_ai",
-        title: "xAI",
-        aliases: &["xai"],
-    },
-    LlmProviderDefinition {
-        name: "github",
-        title: "GitHub",
-        aliases: &[],
-    },
-    LlmProviderDefinition {
-        name: "cursor",
-        title: "Cursor",
-        aliases: &[],
-    },
-    LlmProviderDefinition {
-        name: "microsoft.copilot",
-        title: "Microsoft 365 Copilot",
-        aliases: &[],
-    },
-    LlmProviderDefinition {
-        name: "openrouter",
-        title: "OpenRouter",
-        aliases: &[],
-    },
-    LlmProviderDefinition {
-        name: "ollama",
-        title: "Ollama",
-        aliases: &[],
-    },
-];
-
-/// The name the GenAI conventions give the provider `value` names, under any of its spellings;
-/// the value itself, trimmed, when no provider is known by it (Node's `normalizeLlmProvider`
-/// with no address).
-pub fn llm_provider_name(value: &str) -> String {
-    let trimmed = value.trim();
-    let spelling = trimmed.to_lowercase();
-    LLM_PROVIDERS
-        .iter()
-        .find(|known| known.name == spelling || known.aliases.contains(&spelling.as_str()))
-        .map_or_else(|| trimmed.to_string(), |known| known.name.to_string())
-}
-
-/// Every value a provider can be stored under: its name, its aliases, its title and the
-/// value as given; a value no provider is known by matches itself only (Node's
-/// `getLlmProviderStoredValues`).
-pub fn llm_provider_stored_values(value: &str) -> Vec<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    let spelling = trimmed.to_lowercase();
-    let Some(definition) = LLM_PROVIDERS
-        .iter()
-        .find(|known| known.name == spelling || known.aliases.contains(&spelling.as_str()))
-    else {
-        return vec![trimmed.to_string()];
-    };
-    let mut values: Vec<String> = Vec::new();
-    let spellings = std::iter::once(definition.name)
-        .chain(definition.aliases.iter().copied())
-        .chain([definition.title, trimmed]);
-    for candidate in spellings {
-        if !values.iter().any(|known| known == candidate) {
-            values.push(candidate.to_string());
-        }
-    }
-    values
-}
 
 /// An enabled budget, as the sweep reads it.
 #[derive(Debug, Clone, PartialEq)]
@@ -1558,30 +1398,6 @@ mod tests {
     }
 
     #[test]
-    fn a_provider_is_matched_under_every_spelling_it_is_stored_as() {
-        assert_eq!(
-            llm_provider_stored_values(" Azure.AI.OpenAI "),
-            vec![
-                "azure.ai.openai",
-                "az.ai.openai",
-                "azure_openai",
-                "azure-openai",
-                "azure.openai",
-                "azureopenai",
-                "azure",
-                "Azure OpenAI",
-                "Azure.AI.OpenAI",
-            ]
-        );
-        assert_eq!(
-            llm_provider_stored_values("openai"),
-            vec!["openai", "OpenAI"]
-        );
-        assert_eq!(llm_provider_stored_values("my-gateway"), vec!["my-gateway"]);
-        assert!(llm_provider_stored_values("  ").is_empty());
-    }
-
-    #[test]
     fn the_percent_used_is_to_a_hundredth_and_0_for_what_is_not_a_number() {
         assert_eq!(compute_percent_used(6.5, 10.0), 65.0);
         assert_eq!(compute_percent_used(1.0, 3.0), 33.33);
@@ -1811,9 +1627,6 @@ mod tests {
 
     #[test]
     fn a_provider_budget_reads_the_bill_of_its_provider_and_model() {
-        assert_eq!(llm_provider_name("OpenAI"), "openai");
-        assert_eq!(llm_provider_name(" bedrock "), "aws.bedrock");
-        assert_eq!(llm_provider_name("my-gateway"), "my-gateway");
         let now = Utc::now();
         let statement = build_provider_spend_statement(
             Uuid::nil(),

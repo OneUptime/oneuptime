@@ -15,6 +15,13 @@ pub const WAITING_TIMEOUT_SECS: i64 = 10 * 60;
 /// Minimum stale threshold for `Running` zombie runs (`10 minutes`).
 pub const MIN_RUNNING_STALE_TIMEOUT_MS: u64 = 10 * 60 * 1000;
 
+/// The last line of a run whose job was not taken in time.
+pub(super) const NOT_PICKED_UP_LINE: &str =
+    "Workflow was not picked up by the runner and has timed out.";
+/// The last line of a run whose worker stopped in the middle.
+pub(super) const WORKER_STOPPED_LINE: &str =
+    "Workflow execution timed out because the worker stopped before completing it.";
+
 /// Computes the stale threshold for `Running` workflows: `max(2 * workflow_timeout_ms, 10m)`.
 pub fn running_workflow_stale_threshold_ms(workflow_timeout_ms: u64) -> u64 {
     workflow_timeout_ms
@@ -84,7 +91,7 @@ impl TimeoutJobsSweeper {
                 WorkflowStatus::Scheduled,
                 scheduled_cutoff,
                 false,
-                "Workflow was not picked up by the runner and has timed out.",
+                NOT_PICKED_UP_LINE,
                 now,
             )
             .await?;
@@ -111,7 +118,7 @@ impl TimeoutJobsSweeper {
                 WorkflowStatus::Running,
                 running_cutoff,
                 true,
-                "Workflow execution timed out because the worker stopped before completing it.",
+                WORKER_STOPPED_LINE,
                 now,
             )
             .await?;

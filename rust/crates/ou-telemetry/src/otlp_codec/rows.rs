@@ -1,6 +1,7 @@
 //! ClickHouse V3 row models and OTLP conversion helpers.
 
 use super::*;
+use ou_config::js::json_number;
 
 // ============================================================================
 // 6. Exact ClickHouse JSONEachRow Row Models (Schema-IR Compliant)
@@ -505,16 +506,21 @@ pub struct ScrubRuleValueCountV1 {
 // 7. Conversion Helpers (OTLP -> ClickHouse V3 Rows)
 // ============================================================================
 
+/// The time `unix_nano` says; `fallback` when it says none.
+fn utc_time(unix_nano: u64, fallback: DateTime<Utc>) -> DateTime<Utc> {
+    if unix_nano == 0 {
+        return fallback;
+    }
+    let secs = i64::try_from(unix_nano / 1_000_000_000).unwrap_or(fallback.timestamp());
+    let nanos = (unix_nano % 1_000_000_000) as u32;
+    Utc.timestamp_opt(secs, nanos).single().unwrap_or(fallback)
+}
+
 /// Formats Unix nanoseconds into ClickHouse `DateTime64(6)` UTC string (`YYYY-MM-DD HH:MM:SS.ffffff`).
 pub fn format_ch_datetime64(unix_nano: u64, fallback: DateTime<Utc>) -> String {
-    let dt = if unix_nano == 0 {
-        fallback
-    } else {
-        let secs = i64::try_from(unix_nano / 1_000_000_000).unwrap_or(fallback.timestamp());
-        let nanos = (unix_nano % 1_000_000_000) as u32;
-        Utc.timestamp_opt(secs, nanos).single().unwrap_or(fallback)
-    };
-    dt.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
+    utc_time(unix_nano, fallback)
+        .format("%Y-%m-%d %H:%M:%S%.6f")
+        .to_string()
 }
 
 /// Formats a `DateTime<Utc>` into ClickHouse `DateTime` UTC string (`YYYY-MM-DD HH:MM:SS`).
@@ -597,6 +603,9 @@ pub fn normalize_severity_text(severity_text: &str, severity_number: i32) -> (St
     (canonical.to_string(), resolved_num)
 }
 
+/// How deep a map in an attribute is flattened under its key; one nested deeper stays whole.
+const MAX_FLATTEN_DEPTH: usize = 8;
+
 fn insert_flattened_any_value(
     map: &mut BTreeMap<String, String>,
     nested: &mut BTreeSet<String>,
@@ -604,7 +613,6 @@ fn insert_flattened_any_value(
     value: &AnyValue,
     depth: usize,
 ) {
-    const MAX_FLATTEN_DEPTH: usize = 8;
     if let AnyValue::KvList(entries) = value {
         // Keep GenAI structured message lists as JSON text so scrub rules & conversation readers reach them.
         // A map numbered as a list is not one: its messages are read under `gen_ai.prompt.0.role`.
@@ -678,6 +686,45 @@ fn flatten_attributes_and_nested(
         insert_flattened_any_value(&mut map, &mut nested, kv.key.clone(), &kv.value, 0);
     }
     (map, nested)
+}
+
+/// The attributes of a span's event or link as Node wrote them (`TelemetryUtil.getAttributes`):
+/// flat as the span's own, each map in them under dotted keys, and a whole number as its digits.
+fn flat_json_attributes(attributes: &[KeyValue]) -> JsonMap<String, JsonValue> {
+    fn json_of(value: &AnyValue) -> JsonValue {
+        match value {
+            AnyValue::Int(whole) => JsonValue::String(whole.to_string()),
+            AnyValue::Double(number) => json_number(*number),
+            AnyValue::Array(items) => items.iter().map(json_of).collect(),
+            AnyValue::KvList(entries) => entries
+                .iter()
+                .map(|entry| (entry.key.clone(), json_of(&entry.value)))
+                .collect(),
+            other => other.to_json_value(),
+        }
+    }
+    fn insert(flat: &mut JsonMap<String, JsonValue>, key: String, value: &AnyValue, depth: usize) {
+        match value {
+            AnyValue::KvList(entries) if depth < MAX_FLATTEN_DEPTH => {
+                for entry in entries.iter().filter(|entry| !entry.key.is_empty()) {
+                    insert(
+                        flat,
+                        format!("{key}.{}", entry.key),
+                        &entry.value,
+                        depth + 1,
+                    );
+                }
+            }
+            _ => {
+                flat.insert(key, json_of(value));
+            }
+        }
+    }
+    let mut flat = JsonMap::new();
+    for attribute in attributes.iter().filter(|kv| !kv.key.is_empty()) {
+        insert(&mut flat, attribute.key.clone(), &attribute.value, 0);
+    }
+    flat
 }
 
 pub(super) fn merge_resource_stamps(
@@ -855,24 +902,22 @@ pub fn span_to_row(
     let is_root_span = effective_parent_span_id.is_none();
     let kind_str = span_kind_to_str(sp.kind);
     let is_entry_span = compute_is_entry_span(is_root_span, Some(kind_str));
-    let duration_unix_nano = sp
-        .end_time_unix_nano
-        .saturating_sub(sp.start_time_unix_nano);
+    let start_time_unix_nano = point_time(sp.start_time_unix_nano, ctx);
+    let end_time_unix_nano = point_time(sp.end_time_unix_nano, ctx);
 
     let events: Vec<JsonValue> = sp
         .events
         .iter()
         .map(|ev| {
-            let ev_attrs: JsonMap<String, JsonValue> = ev
-                .attributes
-                .iter()
-                .map(|kv| (kv.key.clone(), kv.value.to_json_value()))
-                .collect();
+            // The time as JSON says one, with its zone, and all its digits as text: a reader's
+            // number would round them.
+            let unix_nano = point_time(ev.time_unix_nano, ctx);
+            let time = utc_time(unix_nano, ctx.now);
             serde_json::json!({
                 "name": ev.name,
-                "time": format_ch_datetime64(ev.time_unix_nano, ctx.now),
-                "timeUnixNano": ev.time_unix_nano,
-                "attributes": ev_attrs,
+                "time": time.to_rfc3339_opts(SecondsFormat::Millis, true),
+                "timeUnixNano": unix_nano.to_string(),
+                "attributes": flat_json_attributes(&ev.attributes),
             })
         })
         .collect();
@@ -884,15 +929,10 @@ pub fn span_to_row(
         .links
         .iter()
         .map(|lk| {
-            let lk_attrs: JsonMap<String, JsonValue> = lk
-                .attributes
-                .iter()
-                .map(|kv| (kv.key.clone(), kv.value.to_json_value()))
-                .collect();
             serde_json::json!({
                 "traceId": lk.trace_id,
                 "spanId": lk.span_id,
-                "attributes": lk_attrs,
+                "attributes": flat_json_attributes(&lk.attributes),
             })
         })
         .collect();
@@ -903,11 +943,11 @@ pub fn span_to_row(
         project_id: ctx.project_id.clone(),
         primary_entity_id: ctx.primary_entity_id.clone(),
         primary_entity_type: Some(ctx.primary_entity_type.clone()),
-        start_time: format_ch_datetime64(sp.start_time_unix_nano, ctx.now),
-        end_time: format_ch_datetime64(sp.end_time_unix_nano, ctx.now),
-        start_time_unix_nano: sp.start_time_unix_nano,
-        duration_unix_nano,
-        end_time_unix_nano: sp.end_time_unix_nano,
+        start_time: format_ch_datetime64(start_time_unix_nano, ctx.now),
+        end_time: format_ch_datetime64(end_time_unix_nano, ctx.now),
+        start_time_unix_nano,
+        duration_unix_nano: end_time_unix_nano.saturating_sub(start_time_unix_nano),
+        end_time_unix_nano,
         trace_id: sp.trace_id.clone(),
         span_id: sp.span_id.clone(),
         session_id,
@@ -954,8 +994,9 @@ pub fn span_to_row(
     }
 }
 
-/// When a data point was read, in nanoseconds: when it arrived, for a point that does not say
-/// (Node's `safeParseUnixNano`). The row's `time` says the same.
+/// When a data point was read, a span began or ended, or an event of it happened, in nanoseconds:
+/// when it arrived, for one that does not say (Node's `safeParseUnixNano`). Its other columns of
+/// that time say the same.
 fn point_time(time_unix_nano: u64, ctx: &RowMaterializeContext) -> u64 {
     if time_unix_nano > 0 {
         time_unix_nano

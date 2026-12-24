@@ -9,6 +9,13 @@
 //! when its last attempt started, the worker that ran it, and the options it
 //! ran with; a job that runs out of attempts takes them into
 //! `ou_job_dead_letters` ([`PgJobQueue::latest_dead_letters`]).
+//!
+//! What must be worked in the order it came waits in a list with a job of its own
+//! ([`PgJobQueue::push_to_lists`]).
+
+mod lists;
+
+pub use lists::{list_job, list_of_job, FirstInList, ListItem, ListItems};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
@@ -478,10 +485,11 @@ const JOB_TABLES: &[(&str, &str)] = &[
         "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )"#,
     ),
+    lists::TABLE,
 ];
 
-/// The indexes of `ou_jobs`, made after its columns ([`JOB_FAILURE_COLUMNS`]), one of which two
-/// of them read.
+/// The indexes of those tables, made after the columns of `ou_jobs` ([`JOB_FAILURE_COLUMNS`]), one
+/// of which two of them read.
 const JOB_INDEXES: &[(&str, &str)] = &[
     // One active job of an idempotency key in each queue.
     (
@@ -517,6 +525,7 @@ const JOB_INDEXES: &[(&str, &str)] = &[
         ON "ou_jobs" ("queue", "waiting_dedup_key")
         WHERE "waiting_dedup_key" IS NOT NULL AND "status" = 'running'"#,
     ),
+    lists::INDEX,
 ];
 
 /// The statement that adds `column`, one of [`JOB_FAILURE_COLUMNS`], to its table.
@@ -591,7 +600,7 @@ impl PgJobQueue {
 
     /// Makes what the job queue lacks in this database: its tables ([`JOB_TABLES`]), the columns
     /// a failed job keeps in tables an earlier release created ([`JOB_FAILURE_COLUMNS`]), and the
-    /// indexes of `ou_jobs` ([`JOB_INDEXES`]).
+    /// tables' indexes ([`JOB_INDEXES`]).
     ///
     /// What is there is not asked for again: `CREATE INDEX IF NOT EXISTS` locks the table though
     /// the index is there, which ends an autovacuum of it and holds up every job meanwhile

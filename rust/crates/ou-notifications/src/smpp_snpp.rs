@@ -299,6 +299,9 @@ pub struct SmppSettings {
     pub dest_addr_npi: Option<u8>,
 }
 
+/// Default SMPP port (`2775`).
+pub(crate) const DEFAULT_SMPP_PORT: u16 = 2775;
+
 /// Parameters for sending an SMS over SMPP v3.4.
 #[derive(Clone)]
 pub struct SmppSendRequest {

@@ -168,6 +168,7 @@ async fn start_due_runs(
                 request: scheduled_run(workflow_id),
                 delay_ms: u64::try_from(wait_for(second)).unwrap_or_default(),
                 idempotency_key: Some(format!("{key}:{second}")),
+                is_resume: false,
             })
             .await?;
         report.enqueued += 1;

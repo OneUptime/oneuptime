@@ -11,7 +11,7 @@
 //! before the second and ten before the third).
 
 use crate::evaluation_summary::OnCallPageTiming;
-use crate::evaluator::{Evaluation, EvaluationError, PgMonitorEvaluator};
+use crate::evaluator::{id_in, Evaluation, EvaluationError, PgMonitorEvaluator};
 use crate::json::is_uuid;
 use crate::url_in_text::write_probe_response;
 use async_trait::async_trait;
@@ -161,6 +161,11 @@ pub trait IngestJob: Send + Sync + std::fmt::Debug {
         let _ = is_final_attempt;
         self.apply(data).await
     }
+    /// Gives up a report whose last attempt failed with `error`: says so where the people of its
+    /// monitor look. A job that carries no report has none to give up.
+    async fn give_up(&self, data: &Value, error: &str) {
+        let _ = (data, error);
+    }
 }
 
 /// Runs a monitor report's job: a report applied or dropped completes it, one
@@ -187,6 +192,9 @@ impl WorkerJobHandler for IngestJobHandler {
                     attempt = ctx.attempt,
                     "{error} The report is tried again unless this was its last attempt."
                 );
+                if is_final_attempt {
+                    self.job.give_up(&data, &error).await;
+                }
                 Err(HandlerError::Failed(error))
             }
         }
@@ -314,5 +322,11 @@ impl IngestJob for ProbeCheckJob {
         );
         let evaluation = self.evaluator.evaluate_probe_response(&check, now).await?;
         Ok(Some(evaluation))
+    }
+
+    async fn give_up(&self, data: &Value, error: &str) {
+        let check = data.get("probeMonitorResponse");
+        let monitor_id = check.and_then(|check| id_in(check, "monitorId"));
+        self.evaluator.give_up_check(monitor_id, error).await;
     }
 }

@@ -563,6 +563,24 @@ impl PgMarketplaceStore {
         Ok(row.as_ref().and_then(purchase_of))
     }
 
+    /// The purchase that bills a project (`findPurchaseForProject`): the one still in force if
+    /// there is one, else the last one that did.
+    pub(crate) async fn purchase_of_project(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Option<MarketplacePurchase>, String> {
+        let row = sqlx::query(select_purchases!(
+            r#""projectId" = $1
+               ORDER BY LOWER("status") IN ('cancelled', 'canceled'), "linkedAt" DESC NULLS LAST
+               LIMIT 1"#
+        ))
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(mp_err_str)?;
+        Ok(row.as_ref().and_then(purchase_of))
+    }
+
     /// Links the purchase to the project the buyer chose, with what the marketplace answered
     /// while activating it - its plan, entitlement and usage reporting ID - in one
     /// transaction (`MarketplacePurchases.linkToProject`, `createProject` and the database

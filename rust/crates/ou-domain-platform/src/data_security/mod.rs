@@ -79,7 +79,6 @@ pub mod row_changes;
 pub mod rum_session_places;
 pub mod scan_now;
 pub mod schedules;
-pub mod scrub_pattern_of_data_type;
 pub mod search_connection;
 pub mod settings;
 pub mod similar_findings;
@@ -89,3 +88,5 @@ pub mod store_telemetry_retention;
 pub mod telemetry;
 pub mod telemetry_scrub_coverage;
 pub mod telemetry_scrub_target;
+
+pub use ou_telemetry::scrub_pattern_of_data_type;

@@ -72,6 +72,7 @@ ou-ee = { path = "ou-ee" }
 # The Community Edition's crates, from rust/crates (Apache-2.0).
 oneuptime = { path = "../../rust/bins/oneuptime" }
 ou-ai = { path = "../../rust/crates/ou-ai" }
+ou-analytics-api = { path = "../../rust/crates/ou-analytics-api" }
 ou-app = { path = "../../rust/crates/ou-app" }
 ou-auth = { path = "../../rust/crates/ou-auth" }
 ou-base-api = { path = "../../rust/crates/ou-base-api" }
@@ -96,6 +97,7 @@ ou-telemetry-jobs = { path = "../../rust/crates/ou-telemetry-jobs" }
 ou-testkit = { path = "../../rust/crates/ou-testkit" }
 ou-wire = { path = "../../rust/crates/ou-wire" }
 ou-workers = { path = "../../rust/crates/ou-workers" }
+ou-workflow = { path = "../../rust/crates/ou-workflow" }
 
 # rust/Cargo.toml's release profile, which must stay the same as it is
 # there. A profile is the building workspace's, not the built crate's, and

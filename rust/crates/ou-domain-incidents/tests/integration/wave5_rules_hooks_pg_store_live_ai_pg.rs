@@ -1831,7 +1831,8 @@ async fn wave5_monitor_pause_precedence_and_alert_flapping_grouping_pg() -> Test
         .bind(env.inc_resolved)
         .execute(&pool)
         .await?;
-    release_monitors_on_incident_resolve(&service, &pool, env.project_id, inc_down, now).await?;
+    release_monitors_on_incident_resolve(&service, &pool, env.project_id, inc_down, now, None)
+        .await?;
     sync_monitors(&service, &pool, env.project_id, &[env.monitor_id]).await?;
 
     // Resolve inc_deg -> monitor returns to Operational & unpaused!
@@ -1840,7 +1841,8 @@ async fn wave5_monitor_pause_precedence_and_alert_flapping_grouping_pg() -> Test
         .bind(env.inc_resolved)
         .execute(&pool)
         .await?;
-    release_monitors_on_incident_resolve(&service, &pool, env.project_id, inc_deg, now).await?;
+    release_monitors_on_incident_resolve(&service, &pool, env.project_id, inc_deg, now, None)
+        .await?;
     give_monitors_back(
         &service,
         &pool,

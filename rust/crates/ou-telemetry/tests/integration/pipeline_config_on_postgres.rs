@@ -543,6 +543,7 @@ async fn traces_get_their_pipelines_drop_filters_and_model_prices() -> TestResul
             json!({ "sourceKey": "outcome", "mappings": [
                 { "matchValue": "failed", "statusCode": 2, "statusMessage": "failed" },
                 { "matchValue": "odd", "statusCode": "two", "statusMessage": 5 },
+                { "matchValue": "digits", "statusCode": "2" },
                 { "matchValue": "plain", "statusCode": 1, "statusMessage": null }
             ] }),
         ),
@@ -657,6 +658,11 @@ async fn traces_get_their_pipelines_drop_filters_and_model_prices() -> TestResul
                         status_message: Some("5".to_string()),
                     },
                     SpanStatusMapping {
+                        match_value: "digits".to_string(),
+                        status_code: 2,
+                        status_message: None,
+                    },
+                    SpanStatusMapping {
                         match_value: "plain".to_string(),
                         status_code: 1,
                         status_message: None,
@@ -710,6 +716,7 @@ async fn traces_get_their_pipelines_drop_filters_and_model_prices() -> TestResul
         output_price_per_million: output,
         cache_read_price_per_million: None,
         cache_write_price_per_million: None,
+        long_prompt: None,
     };
     // Trimmed and in lower case, in the order of their prefixes.
     assert_eq!(
@@ -1445,6 +1452,90 @@ async fn the_otlp_routes_run_the_pipelines_node_saved() -> TestResult {
     let metrics = of("MetricItemV3");
     assert_eq!(metrics.len(), 1);
     assert_eq!(metrics[0]["name"], "cpu.renamed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_grok_pattern_that_cannot_run_is_said_once_for_each_processor() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let project = db.project_id.as_str();
+    let id = pipeline(
+        &db.pool,
+        "LogPipeline",
+        project,
+        &PipelineRow::of("lines", 0),
+    )
+    .await?;
+    for (order, (name, pattern)) in [
+        ("a type", " %{WORD:w:decimal} "),
+        ("the same", " %{WORD:w:decimal} "),
+        ("inside", "(?=%{WORD:w})a"),
+        ("runs", "%{WORD:w:text}"),
+        // One without a pattern has nothing to say.
+        ("empty", "  "),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        processor(
+            &db.pool,
+            project,
+            Of::Log(&id),
+            (name, "GrokParser"),
+            json!({ "pattern": pattern }),
+            i32::try_from(order)?,
+            true,
+        )
+        .await?;
+    }
+    let ids: Vec<(String, String)> =
+        sqlx::query_as(r#"SELECT name, _id::text FROM "LogPipelineProcessor""#)
+            .fetch_all(&db.pool)
+            .await?;
+    let id_of = |name: &str| {
+        ids.iter()
+            .find(|(known, _)| known == name)
+            .map_or("", |(_, id)| id.as_str())
+    };
+    let (logged, _guard) = Logged::start();
+    let clock = ManualClock::new();
+    let (provider, versions) = provider_on(&db.pool, &clock);
+    for _ in 0..3 {
+        let config = provider
+            .get_project_config(project, BudgetSignal::Logs)
+            .await;
+        let patterns: Vec<&str> = config.log_pipelines[0]
+            .processors
+            .iter()
+            .map(|processor| match processor {
+                LogPipelineProcessor::GrokParser { pattern, .. } => pattern.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(patterns, ["%{WORD:w:text}", "  "]);
+        // Read again, as after a write.
+        versions
+            .changed(TelemetryConfigKind::LogPipelines, &[project.to_string()])
+            .await;
+    }
+    let said: Vec<String> = logged
+        .with("has a pattern that does not compile")
+        .iter()
+        .map(|line| line.trim_start().to_string())
+        .collect();
+    let a_type = "Unknown grok field type \"decimal\". Supported types are: int, long, float, double, boolean, string.";
+    let inside = "This grok pattern captures a group inside a look-ahead or look-behind. Use a non-capturing group (?:...) there.";
+    assert_eq!(
+        said,
+        [("a type", a_type), ("the same", a_type), ("inside", inside)].map(|(name, reason)| {
+            format!(
+                "ERROR ou_telemetry::pipeline_config: Grok processor \"{name}\" ({}) has a pattern that does not compile and will not run: {reason}",
+                id_of(name)
+            )
+        })
+    );
     Ok(())
 }
 

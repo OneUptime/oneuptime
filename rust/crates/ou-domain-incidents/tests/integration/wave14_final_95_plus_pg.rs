@@ -1967,7 +1967,8 @@ async fn wave14_domain_jobs_rule_run_owner_reminders_monitor_pause_and_page_agai
         hold_incs.push(iid);
     }
     let live_svc = build_hooked_service(&pool, pool.clone())?;
-    release_monitors_on_incident_resolve(&live_svc, &pool, s.project_id, hold_incs[0], now).await?;
+    release_monitors_on_incident_resolve(&live_svc, &pool, s.project_id, hold_incs[0], now, None)
+        .await?;
 
     // 2. owner_reminders.rs:418-439 (raced CAS retry via RaceReminderHook on IncidentFeed!)
     let rem_inc = hold_incs[1];

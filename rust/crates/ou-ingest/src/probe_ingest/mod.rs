@@ -60,6 +60,7 @@ use ou_monitor::probe_store::{
     claim_limit, monitors_due_header, read_synthetic_limit, reported_version_of,
     GlobalProbeRegistration, PgProbeStore, ProbeHeartbeat, ProbeStoreError, StoredProbe,
 };
+use ou_monitor::snmp_trap_queue;
 use ou_monitor::telemetry_monitor::extra_ingest_jobs;
 use ou_network_events::mark_network_event;
 use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
