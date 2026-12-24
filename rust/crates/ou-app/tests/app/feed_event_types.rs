@@ -43,11 +43,6 @@ const WRITTEN_BY_NOTHING: &[(&str, &str, &str)] = &[
     ("ScheduledMaintenanceFeed", "RootCause", HAS_NONE),
     (
         "SecurityCaseFeed",
-        "AiTriage",
-        "OneUptime AI does not triage a new case yet (#17949)",
-    ),
-    (
-        "SecurityCaseFeed",
         "CaseUpdated",
         "its status, priority and assignee have a kind each",
     ),

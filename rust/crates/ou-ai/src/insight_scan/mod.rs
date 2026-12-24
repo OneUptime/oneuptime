@@ -274,8 +274,9 @@ const COMPANY_TOOL_PROVIDERS: [&str; 2] = ["claude-enterprise", "microsoft-365-c
 
 /// The project's services whose company AI tool's conversations only owners and admins read
 /// (`LlmConversationPrivacy.getRestrictedServiceIds`), a deleted connection's too, lower-cased:
-/// a detector leaves them out, since an insight is read by people who may not read those.
-pub(crate) async fn restricted_service_ids(
+/// a detector leaves them out, since an insight is read by people who may not read those, and so
+/// does whatever else OneUptime reads for others.
+pub async fn restricted_service_ids(
     pool: &PgPool,
     project_id: Uuid,
 ) -> Result<HashSet<String>, String> {

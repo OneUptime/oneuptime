@@ -21,7 +21,7 @@ use crate::code_fix::fix_from_incident::{auto_enqueue_from_recommended_investiga
 use crate::code_fix::instrumentation_fix::enqueue_for_inconclusive_investigation;
 use crate::command_reach::CommandReach;
 use crate::external_mcp::toolkit::{
-    ExternalMcpAccess, McpPurpose, McpRunToolkit, McpServerAllowance, CALL_MCP_TOOL, LIST_MCP_TOOLS,
+    ExternalMcpAccess, McpPurpose, McpRunToolkit, CALL_MCP_TOOL, LIST_MCP_TOOLS,
 };
 use crate::governance::{
     AIAgentRunLimits, AIRunLane, AI_ALERT_INVESTIGATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
@@ -45,7 +45,7 @@ use crate::investigation_recording::{
 use crate::investigation_report::{build_branded_report, with_lead, ReportCitation};
 use crate::llm::{LLMMessage, LLMProviderConfig, LlmType};
 use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
-use crate::prompt_text::{field, PromptOmissions, MAX_PROMPT_FIELD_LENGTH};
+use crate::prompt_text::PromptOmissions;
 use crate::report_text::{extract_ruled_out_causes, report_summary, with_ai_context};
 use crate::root_cause_post::{post_root_cause, RootCauseNews};
 use crate::run_attempts::{fail_or_requeue, FailedAttemptOutcome};
@@ -56,7 +56,7 @@ use crate::service::ProjectLlm;
 use crate::toolbox::{build_full_toolbox_definitions, ClickHouseQueryClient};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use ou_code_host::allowance::{CodeRepositoryAllowance, EVERY_CODE_REPOSITORY};
+use ou_code_host::allowance::CodeRepositoryAllowance;
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::read_audience_reader::ReadAudienceSubject;
@@ -306,9 +306,10 @@ pub struct InvestigationToRun {
     pub run_id: Uuid,
     /// The project.
     pub project_id: Uuid,
-    /// `"incident"`, `"alert"`, `"security_case"` or `"insight"`.
+    /// `"incident"`, `"alert"` or `"insight"`. A security case's runs are
+    /// [`crate::security_case_runs`]'.
     pub subject_kind: &'static str,
-    /// The incident, alert or security case.
+    /// The incident, alert or insight.
     pub subject_id: Uuid,
     /// The LLM provider every call of the run is handed: the one its rule picked, when it is
     /// used (`RuleLlmProviderChoice.llmProviderId`).
@@ -463,7 +464,6 @@ impl InvestigationToRun {
             project_id: self.project_id,
             incident_id: subject_if("incident"),
             alert_id: subject_if("alert"),
-            security_case_id: subject_if("security_case"),
             ai_insight_id: subject_if("insight"),
             ..ReadAudienceSubject::default()
         };
@@ -475,10 +475,7 @@ impl InvestigationToRun {
             &subject,
         )
         .await
-        .map_err(|error| {
-            let subject = self.subject_kind.replace('_', " ");
-            format!("Failed to build {subject} context: {error}")
-        })
+        .map_err(|error| format!("Failed to build {} context: {error}", self.subject_kind))
     }
 }
 
@@ -510,8 +507,8 @@ impl Briefing {
     }
 }
 
-/// The briefing of an incident's or alert's investigation, or of a security case's response,
-/// with what the starting context left out written to the run's activity. `Ok(None)` when the
+/// The briefing of an incident's or alert's investigation, or of an insight's triage, with what
+/// the starting context left out written to the run's activity. `Ok(None)` when the
 /// record is gone.
 async fn brief(
     services: &InvestigationServices,
@@ -523,20 +520,13 @@ async fn brief(
 ) -> Result<Option<Briefing>, String> {
     let (pool, project_id) = (&services.pool, run.project_id);
     let again = why_again(pool, run, activity).await;
-    let whole = |summary: Option<String>| summary.map(|text| (text, PromptOmissions::default()));
     let summary = match run.subject_kind {
         "insight" => insight_summary(pool, project_id, run.subject_id)
             .await
-            .map(whole),
-        "security_case" => load_security_case(pool, project_id, run.subject_id)
-            .await
-            .map(whole),
+            .map(|summary| summary.map(|text| (text, PromptOmissions::default()))),
         kind => record_summary(pool, project_id, kind, run.subject_id).await,
     };
-    let failed = |error| {
-        let subject = run.subject_kind.replace('_', " ");
-        format!("Failed to build {subject} context: {error}")
-    };
+    let failed = |error| format!("Failed to build {} context: {error}", run.subject_kind);
     let Some((mut context, omissions)) = summary.map_err(|error| failed(error.to_string()))? else {
         return Ok(None);
     };
@@ -553,8 +543,7 @@ async fn brief(
             })
             .await;
     }
-    // Beside an insight or a security case nothing is read for its run, and it runs no command:
-    // nobody asked.
+    // Beside an insight nothing is read for its triage, and it runs no command: nobody asked.
     let about = RunSubject::of(run.run_id, project_id, run.subject_kind, run.subject_id);
     let starting = match about {
         Some(about) => investigation_context::read(readers, about)
@@ -601,13 +590,8 @@ async fn brief(
                 input_schema: def.input_schema,
             })
             .collect();
-    let persona = if run.subject_kind == "security_case" {
-        SECURITY_CASE_PERSONA
-    } else {
-        INVESTIGATION_PERSONA
-    };
     let mut system = format!(
-        "{}\n\n{persona}",
+        "{}\n\n{INVESTIGATION_PERSONA}",
         build_run_system_prompt(prompt_time, &offered_tools)
     );
     let mut addenda = instructions;
@@ -650,21 +634,16 @@ async fn covered_alerts(
 }
 
 /// The project's MCP servers the run may use (`McpInvestigationTools`): those the rules that
-/// investigate the incident or alert allow; every one for a security case. A failure leaves
-/// the run with every other tool.
+/// investigate the incident or alert allow. A failure leaves the run with every other tool.
 async fn mcp_servers(
     services: &InvestigationServices,
     run: &InvestigationToRun,
 ) -> Option<McpRunToolkit> {
     let access = services.external_mcp.clone()?;
-    let allowance = match RuleEntity::of_kind(run.subject_kind) {
-        Some(entity) => {
-            mcp_server_allowance(&services.pool, run.project_id, entity, run.subject_id).await
-        }
-        // An insight's triage uses none: which it may is its AI rules' to say (#14466).
-        None if run.subject_kind == "insight" => return None,
-        None => McpServerAllowance::Every,
-    };
+    // An insight's triage uses none: which it may is its AI rules' to say (#14466).
+    let entity = RuleEntity::of_kind(run.subject_kind)?;
+    let allowance =
+        mcp_server_allowance(&services.pool, run.project_id, entity, run.subject_id).await;
     McpRunToolkit::for_run(access, run.project_id, &allowance, McpPurpose::Investigation)
         .await
         .unwrap_or_else(|error| {
@@ -703,16 +682,9 @@ async fn code_repositories(pool: &PgPool, run: &InvestigationToRun) -> CodeRepos
         Some(entity) => {
             code_repository_allowance(pool, run.project_id, entity, run.subject_id).await
         }
-        None if run.subject_kind == "insight" => {
-            code_repositories_of_triage(pool, run.project_id, run.subject_id).await
-        }
-        None => EVERY_CODE_REPOSITORY,
+        None => code_repositories_of_triage(pool, run.project_id, run.subject_id).await,
     }
 }
-
-/// System persona for a security case first-look investigation. Security case triage and
-/// response routes themselves are served by `ou-domain-platform`.
-const SECURITY_CASE_PERSONA: &str = "You are OneUptime AI. A security case needs a first look: investigate it with your read tools and write a short note for the people who will work on it - what happened, the evidence for it, each factual claim carrying its [C#] citation, up to 5 causes you ruled out and why, and the next steps. If the evidence is inconclusive, say so plainly. You are read-only: never claim to have changed anything.";
 
 /// Investigates a claimed run to its end (`AIInvestigationEngine.executeRun`): what the team
 /// wrote for OneUptime AI first, then the incident or alert, with the tools that read this
@@ -835,7 +807,7 @@ pub async fn run_agentic_investigation(
     step.redact_output_secrets = true;
     step.protect_request_parameters = true;
     // The lane's time limit comes first (Node's `lane: subjectType === "Alert" ? "Alert" :
-    // "Incident"`); a security case has no lane of its own and keeps to the project's.
+    // "Incident"`).
     step.run_lane = run_lane;
     step.run_limits = Some(run_limits.clone());
     step.is_cancelled = Some(Arc::new(RunTaken {
@@ -1093,8 +1065,8 @@ async fn finalize_and_post_investigation_report(
         _ => None,
     };
     // Only the card of an incident or alert shows a short summary, and only its fix asks how
-    // sure the report is of the cause. Nobody reads either of an insight's triage or a security
-    // case's first look, so the model is not asked again after those.
+    // sure the report is of the cause. Nobody reads either of an insight's triage, so the model is
+    // not asked again after one.
     let reader = services
         .project_llm
         .clone()
@@ -1312,6 +1284,11 @@ fn executed(
 pub(crate) const FIXES_NOT_WORKED_OUT: &str =
     "OneUptime AI remediation services are not configured on this worker, so nothing was changed.";
 
+/// What a security case's run says when it is handed to the investigation of incidents and alerts:
+/// the worker of a server gives it to `ou-domain-platform`, on [`crate::security_case_runs`].
+pub(crate) const SECURITY_CASES_NOT_WORKED: &str =
+    "OneUptime AI's work on security cases is not configured on this worker, so nothing was done.";
+
 /// Ends a claimed run that cannot be run, for good, with why.
 pub(crate) async fn refuse_run(pool: &PgPool, project_id: Uuid, run_id: Uuid, why: &str) -> String {
     match Attempt::load(pool, run_id).await {
@@ -1352,13 +1329,13 @@ pub struct QueuedRunServices {
     pub recording_sample_percent: u8,
 }
 
-/// Entry point exposed for `ou-workers/src/consumers/ai_investigation.rs`:
-/// executes a queued `AIRun` (by `run_id`) OR creates & runs a `SecurityCaseResponse`
-/// investigation (by `security_case_id`) with the full toolbox, every model call through the
-/// project's [`ProjectLlm`] (see [`investigation_llm_backend`]), within the project's limits
-/// per run from `run_limits`. Never marks a failed or unconfigured run as `Completed`: a run
-/// whose project has no provider, has AI off or is out of credits ends as `Error` with the
-/// reason.
+/// What the queue's worker does with a claimed `AIRun`: runs it with the full toolbox, every model
+/// call through the project's [`ProjectLlm`] (see [`investigation_llm_backend`]), within the
+/// project's limits per run from `run_limits`. Never marks a failed or unconfigured run as
+/// `Completed`: a run whose project has no provider, has AI off or is out of credits ends as
+/// `Error` with the reason. A security case's runs are [`crate::security_case_runs`]', and a
+/// message that names a case and no run is worked by nobody: a look at a case is a run its own
+/// clock queued, once the project's gates let it.
 pub async fn execute_queued_ai_run(
     services: &QueuedRunServices,
     run_id: Option<Uuid>,
@@ -1366,94 +1343,64 @@ pub async fn execute_queued_ai_run(
     project_id_hint: Option<Uuid>,
 ) -> Result<ExecutedInvestigationResult, String> {
     let pool = &services.pool;
-    let (resolved_run_id, project_id, subject_kind, subject_id, preferred_provider) = if let Some(
-        rid,
-    ) = run_id
-    {
-        let row = sqlx::query(
-            r#"SELECT "projectId", "llmProviderId", "runType", "triggeredByIncidentId",
-                          "triggeredByAlertId", "triggeredBySecurityCaseId", "triggeredByAiInsightId"
-                   FROM "AIRun"
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(rid)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| format!("failed to load AIRun {rid}: {e}"))?
-        .ok_or_else(|| format!("AIRun '{rid}' not found."))?;
-        let pid: Uuid = row.try_get("projectId").map_err(|e| e.to_string())?;
-        let pref: Option<Uuid> = row.try_get("llmProviderId").ok().flatten();
-        let inc: Option<Uuid> = row.try_get("triggeredByIncidentId").ok().flatten();
-        let al: Option<Uuid> = row.try_get("triggeredByAlertId").ok().flatten();
-        let sc: Option<Uuid> = row.try_get("triggeredBySecurityCaseId").ok().flatten();
-        let insight: Option<Uuid> = row.try_get("triggeredByAiInsightId").ok().flatten();
-        let run_type: Option<String> = row.try_get("runType").ok().flatten();
-        // A run that picks a fix's runbook is the fix's (`RemediationPlanRunner.executePlan`),
-        // routed on its type before the incident or alert it also names.
-        if run_type.as_deref() == Some("RemediationPlan") {
-            if let Some(remediation) = &services.remediation {
-                return plan_runner::execute_plan(services, remediation, rid, pid, pref).await;
-            }
+    let Some(rid) = run_id else {
+        return Err(security_case_id.map_or_else(
+            || "A run is worked by its id, and the message names none.".to_string(),
+            |case_id| format!("The message names security case {case_id} and no run to work."),
+        ));
+    };
+    let row = sqlx::query(
+        r#"SELECT "projectId", "llmProviderId", "runType", "triggeredByIncidentId",
+                  "triggeredByAlertId", "triggeredBySecurityCaseId", "triggeredByAiInsightId"
+             FROM "AIRun"
+            WHERE "_id" = $1 AND "deletedAt" IS NULL AND ($2::uuid IS NULL OR "projectId" = $2)"#,
+    )
+    .bind(rid)
+    .bind(project_id_hint)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| format!("failed to load AIRun {rid}: {e}"))?
+    .ok_or_else(|| format!("AIRun '{rid}' not found."))?;
+    let pid: Uuid = row.try_get("projectId").map_err(|e| e.to_string())?;
+    let pref: Option<Uuid> = row.try_get("llmProviderId").ok().flatten();
+    let inc: Option<Uuid> = row.try_get("triggeredByIncidentId").ok().flatten();
+    let al: Option<Uuid> = row.try_get("triggeredByAlertId").ok().flatten();
+    let sc: Option<Uuid> = row.try_get("triggeredBySecurityCaseId").ok().flatten();
+    let insight: Option<Uuid> = row.try_get("triggeredByAiInsightId").ok().flatten();
+    let run_type: Option<String> = row.try_get("runType").ok().flatten();
+    // A run that picks a fix's runbook is the fix's (`RemediationPlanRunner.executePlan`),
+    // routed on its type before the incident or alert it also names.
+    if run_type.as_deref() == Some("RemediationPlan") {
+        if let Some(remediation) = &services.remediation {
+            return plan_runner::execute_plan(services, remediation, rid, pid, pref).await;
         }
-        // As is one that works out a fix's changes through MCP servers
-        // (`RemediationExecutionRunner.executeRemediation`).
-        if run_type.as_deref() == Some("RemediationExecution") {
-            if let Some(remediation) = &services.remediation {
-                return mcp_fix_runner::execute_remediation(services, remediation, rid, pid, pref)
-                    .await;
-            }
+    }
+    // As is one that works out a fix's changes through MCP servers
+    // (`RemediationExecutionRunner.executeRemediation`).
+    if run_type.as_deref() == Some("RemediationExecution") {
+        if let Some(remediation) = &services.remediation {
+            return mcp_fix_runner::execute_remediation(services, remediation, rid, pid, pref)
+                .await;
         }
-        // A remediation run that was not handled above (e.g. remediation services unavailable on
-        // this worker or an unknown `Remediation*` run type) is not an investigation: refuse it
-        // cleanly without posting an investigation report.
-        let is_fix = run_type.is_some_and(|run_type| run_type.starts_with("Remediation"));
-        let (kind, sid) = if is_fix {
-            return Err(refuse_run(pool, pid, rid, FIXES_NOT_WORKED_OUT).await);
-        } else if let Some(id) = inc {
-            ("incident", id)
-        } else if let Some(id) = al {
-            ("alert", id)
-        } else if let Some(id) = sc {
-            ("security_case", id)
-        } else if let Some(id) = insight {
-            ("insight", id)
-        } else {
-            let gone = "The run names nothing to investigate: what it was about may be deleted.";
-            return Err(refuse_run(pool, pid, rid, gone).await);
-        };
-        (rid, pid, kind, sid, pref)
-    } else if let Some(sc_id) = security_case_id {
-        let pid = match project_id_hint {
-                Some(p) => p,
-                None => sqlx::query_scalar::<_, Uuid>(
-                    r#"SELECT "projectId" FROM "SecurityCase" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(sc_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| format!("failed to look up SecurityCase {sc_id}: {e}"))?
-                .ok_or_else(|| format!("SecurityCase '{sc_id}' not found."))?,
-            };
-        let rid = Uuid::new_v4();
-        let now = Utc::now();
-        sqlx::query(
-                r#"INSERT INTO "AIRun" (
-                       "_id", "createdAt", "updatedAt", "version", "projectId",
-                       "runType", "status", "startedAt", "lastHeartbeatAt",
-                       "attemptCount", "handedBackCount", "triggeredBySecurityCaseId"
-                   )
-                   VALUES ($1, $2, $2, 1, $3, 'SecurityCaseResponse', 'Running', $2, $2, 1, 0, $4)"#,
-            )
-            .bind(rid)
-            .bind(now)
-            .bind(pid)
-            .bind(sc_id)
-            .execute(pool)
-            .await
-            .map_err(|e| format!("failed to create SecurityCaseResponse AIRun: {e}"))?;
-        (rid, pid, "security_case", sc_id, None)
+    }
+    // A remediation run that was not handled above (e.g. remediation services unavailable on
+    // this worker or an unknown `Remediation*` run type) is not an investigation: refuse it
+    // cleanly without posting an investigation report.
+    let is_fix = run_type.is_some_and(|run_type| run_type.starts_with("Remediation"));
+    let (resolved_run_id, project_id, preferred_provider) = (rid, pid, pref);
+    let (subject_kind, subject_id) = if is_fix {
+        return Err(refuse_run(pool, pid, rid, FIXES_NOT_WORKED_OUT).await);
+    } else if let Some(id) = inc {
+        ("incident", id)
+    } else if let Some(id) = al {
+        ("alert", id)
+    } else if sc.is_some() {
+        return Err(refuse_run(pool, pid, rid, SECURITY_CASES_NOT_WORKED).await);
+    } else if let Some(id) = insight {
+        ("insight", id)
     } else {
-        return Err("Either runId or securityCaseId is required.".to_string());
+        let gone = "The run names nothing to investigate: what it was about may be deleted.";
+        return Err(refuse_run(pool, pid, rid, gone).await);
     };
 
     // The LLM provider the run uses: the one the rule that started it picks, else what it falls
@@ -1495,52 +1442,6 @@ pub async fn execute_queued_ai_run(
         },
     )
     .await
-}
-
-/// A security case, as its first look starts from it.
-async fn load_security_case(
-    pool: &PgPool,
-    project_id: Uuid,
-    case_id: Uuid,
-) -> Result<Option<String>, sqlx::Error> {
-    let row = sqlx::query(
-        r#"SELECT c."title",
-                  c."description",
-                  st."name" AS "status",
-                  pr."name" AS "severity"
-             FROM "SecurityCase" c
-             LEFT JOIN "SecurityCaseStatus" st
-               ON st."_id" = c."securityCaseStatusId" AND st."deletedAt" IS NULL
-             LEFT JOIN "SecurityCasePriority" pr
-               ON pr."_id" = c."securityCasePriorityId" AND pr."deletedAt" IS NULL
-            WHERE c."_id" = $1 AND c."projectId" = $2 AND c."deletedAt" IS NULL"#,
-    )
-    .bind(case_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let mut lines = vec![
-        "# Security case".to_string(),
-        format!("securityCaseId: {case_id}"),
-    ];
-    for (name, label) in [
-        ("title", "Title"),
-        ("severity", "Severity"),
-        ("status", "Status"),
-        ("description", "Description"),
-    ] {
-        let text: Option<String> = row.try_get(name)?;
-        if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
-            lines.push(format!(
-                "{label}: {}",
-                field(Some(&text), MAX_PROMPT_FIELD_LENGTH, None)
-            ));
-        }
-    }
-    Ok(Some(lines.join("\n")))
 }
 
 /// Files the report as an internal note too, where responders work together: without the
