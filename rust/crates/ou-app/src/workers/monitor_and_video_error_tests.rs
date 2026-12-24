@@ -1,7 +1,10 @@
 //! Error-path and recovery tests for `workers/monitor_and_video.rs`
 //! (`requeue_waiting_workflows_on_boot`, `VideoCallJobExecutor` error paths).
 
-use super::{requeue_waiting_workflows_on_boot, VideoCallJobExecutor};
+use super::{
+    recover_waiting_workflows, requeue_waiting_workflows_on_boot, VideoCallJobExecutor,
+    WAITING_RUNS_AT_A_TIME,
+};
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::store::pg::PgAiStore;
@@ -16,11 +19,16 @@ use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
 use ou_workers::PgQueueBackend;
 use serde_json::json;
+use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// Far more than any step of a test takes on a busy machine.
+const LIMIT: Duration = Duration::from_secs(60);
 
 fn job_spec(name: &'static str) -> &'static JobSpec {
     Box::leak(Box::new(JobSpec {
@@ -51,6 +59,15 @@ async fn recover_waiting_workflows_and_video_call_executor_error_paths() -> Test
     assert!(requeue_waiting_workflows_on_boot(&dead_pool, &dead_queue)
         .await
         .is_err());
+    // A server that stops no longer tries.
+    let tries = recover_waiting_workflows(
+        dead_pool.clone(),
+        Arc::new(dead_queue),
+        Duration::from_secs(600),
+        std::future::pending(),
+        tokio::time::sleep(Duration::from_millis(100)),
+    );
+    tokio::time::timeout(LIMIT, tries).await?;
 
     // 2. VideoCallJobExecutor surfaces errors on unreachable DB for all 3 jobs.
     let env = EnvSource::new();
@@ -144,5 +161,140 @@ async fn recover_waiting_workflows_and_video_call_executor_error_paths() -> Test
         assert_eq!(requeue_waiting_workflows_on_boot(&pool, &queue).await?, 0);
     }
 
+    Ok(())
+}
+
+/// A project, and a workflow of it.
+async fn workflow(pool: &PgPool) -> TestResult<(Uuid, Uuid)> {
+    let project: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" ("version", "name", "slug") VALUES (1, 'Asleep', 'asleep')
+           RETURNING "_id""#,
+    )
+    .fetch_one(pool)
+    .await?;
+    let workflow: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Workflow" ("version", "projectId", "name", "slug", "isEnabled")
+           VALUES (1, $1, 'Asleep', 'asleep', true) RETURNING "_id""#,
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await?;
+    Ok((project, workflow))
+}
+
+/// Puts `count` runs of `workflow` to sleep without a job, as a Node.js server leaves them: they
+/// wake in one to nine hours, and one in ten does not say when.
+async fn put_to_sleep(pool: &PgPool, workflow: (Uuid, Uuid), count: i64) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "WorkflowLog" ("version", "projectId", "workflowId", "workflowStatus",
+                                      "logs", "resumeData", "resumeAt")
+           SELECT 1, $1, $2, 'Waiting', 'sleeping', '{}'::jsonb,
+                  CASE WHEN n % 10 > 0 THEN now() + (n % 10) * interval '1 hour' END
+             FROM generate_series(1, $3) AS n"#,
+    )
+    .bind(workflow.0)
+    .bind(workflow.1)
+    .bind(count)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// How many sleeping runs have a job, how many jobs these have, and by how many seconds at most
+/// one of the jobs misses the time of its run (at once, where that has none).
+async fn jobs_of_sleeping_runs(pool: &PgPool) -> TestResult<(i64, i64, f64)> {
+    let found = sqlx::query_as(
+        r#"SELECT count(DISTINCT run."_id"), count(*),
+                  COALESCE(max(abs(extract(epoch FROM job."available_at"
+                      - COALESCE(run."resumeAt", job."created_at")))), 0)::float8
+             FROM "WorkflowLog" AS run
+             JOIN "ou_jobs" AS job
+               ON job."queue" = 'Workflow'
+              AND job."payload"->'data'->>'workflowLogId' = run."_id"::text"#,
+    );
+    Ok(found.fetch_one(pool).await?)
+}
+
+/// More runs than a server reads at a time sleep without a job, and many wake at the same time.
+/// Each gets one job, for its own time (#18853).
+#[tokio::test]
+async fn every_sleeping_workflow_run_gets_its_job_however_many_there_are() -> TestResult {
+    crate::test_logged();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    crate::workers::ensure_queue(&pool).await?;
+    let queue = PgQueueBackend::new(pool.clone());
+    let workflow = workflow(&pool).await?;
+    let count = 2 * WAITING_RUNS_AT_A_TIME + 321;
+    put_to_sleep(&pool, workflow, count).await?;
+    // One has its job already.
+    sqlx::query(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "available_at")
+           SELECT 'Workflow', jsonb_build_object('data', jsonb_build_object('workflowLogId', "_id")),
+                  "resumeAt"
+             FROM "WorkflowLog" WHERE "resumeAt" IS NOT NULL LIMIT 1"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let recovered = requeue_waiting_workflows_on_boot(&pool, &queue).await?;
+    assert_eq!(i64::try_from(recovered)?, count - 1);
+    let (runs, jobs, missed_by) = jobs_of_sleeping_runs(&pool).await?;
+    assert_eq!((runs, jobs), (count, count));
+    assert!(missed_by < LIMIT.as_secs_f64(), "{missed_by}");
+
+    // The server that puts a run to sleep from now on queues its job itself.
+    put_to_sleep(&pool, workflow, 1).await?;
+    sqlx::query(
+        r#"UPDATE "WorkflowLog" SET "updatedAt" = now() + interval '1 hour'
+            WHERE "createdAt" = (SELECT max("createdAt") FROM "WorkflowLog")"#,
+    )
+    .execute(&pool)
+    .await?;
+    assert_eq!(requeue_waiting_workflows_on_boot(&pool, &queue).await?, 0);
+    Ok(())
+}
+
+/// A page that cannot be read is read again. What a Node.js server puts to sleep while it still
+/// runs beside this one gets its job as soon as that has stopped (#18853).
+#[tokio::test]
+async fn sleeping_workflow_runs_are_looked_for_until_none_is_without_a_job() -> TestResult {
+    crate::test_logged();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    crate::workers::ensure_queue(&pool).await?;
+    let workflow = workflow(&pool).await?;
+    put_to_sleep(&pool, workflow, 3).await?;
+    sqlx::query(r#"ALTER TABLE "WorkflowLog" RENAME TO "NotThereYet""#)
+        .execute(&pool)
+        .await?;
+    let (node_stops, node_has_stopped) = oneshot::channel::<()>();
+    let recovery = tokio::spawn(recover_waiting_workflows(
+        pool.clone(),
+        Arc::new(PgQueueBackend::new(pool.clone())),
+        Duration::from_millis(20),
+        async move { node_has_stopped.await.is_ok() },
+        std::future::pending(),
+    ));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    sqlx::query(r#"ALTER TABLE "NotThereYet" RENAME TO "WorkflowLog""#)
+        .execute(&pool)
+        .await?;
+    let first_jobs = async {
+        while jobs_of_sleeping_runs(&pool).await?.1 < 3 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        TestResult::Ok(())
+    };
+    tokio::time::timeout(LIMIT, first_jobs).await??;
+
+    put_to_sleep(&pool, workflow, 2).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!recovery.is_finished());
+    assert_eq!(jobs_of_sleeping_runs(&pool).await?.1, 3);
+    node_stops
+        .send(())
+        .map_err(|()| "nobody waits for Node's server")?;
+    tokio::time::timeout(LIMIT, recovery).await??;
+    let (runs, jobs, _) = jobs_of_sleeping_runs(&pool).await?;
+    assert_eq!((runs, jobs), (5, 5));
     Ok(())
 }
