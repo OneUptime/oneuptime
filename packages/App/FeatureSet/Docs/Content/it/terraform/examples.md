@@ -1,6 +1,6 @@
 # Esempi
 
-Configurazioni pronte all'uso per le risorse con cui inizia la maggior parte dei progetti. Ogni blocco si applica così com'è sopra la configurazione del provider qui sotto, tranne in _Un dominio personalizzato_, dove il dominio va verificato tra due applicazioni. La maggior parte viene dai test end-to-end del provider, che le applicano a una vera istanza OneUptime a ogni modifica.
+Configurazioni pronte all'uso per le risorse con cui inizia la maggior parte dei progetti. Ogni blocco si applica così com'è sopra la configurazione del provider qui sotto, tranne in _Un dominio personalizzato_, dove tra due applicazioni va aggiunto un record TXT. La maggior parte viene dai test end-to-end del provider, che le applicano a una vera istanza OneUptime a ogni modifica.
 
 :::cards
 - [Monitor](#monitor): Monitor di sito web, API, ping, porta, certificato SSL, heartbeat e manuali.
@@ -487,9 +487,14 @@ output "domain_txt_record" {
 }
 ```
 
-Aggiungi un record TXT con quel testo al DNS del dominio. Poi apri **Impostazioni del progetto** > **Avanzato** > **Domini** nella dashboard e fai clic su **Verifica dominio** nella riga del dominio. Quando il dominio è verificato, aggiungi il dominio della pagina di stato e applica di nuovo:
+Presso il tuo provider DNS, aggiungi al dominio un record TXT con questo testo. Poi imposta `is_verified = true`, aggiungi il dominio della pagina di stato ed esegui di nuovo `terraform apply`:
 
 ```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
+}
+
 resource "oneuptime_status_page_domain" "status" {
   domain_id      = oneuptime_domain.company.id
   status_page_id = oneuptime_status_page.public.id
@@ -501,6 +506,8 @@ output "status_page_address" {
   value = oneuptime_status_page_domain.status.full_domain
 }
 ```
+
+OneUptime cerca il record TXT durante questa esecuzione. Se non c'è ancora, l'esecuzione si ferma e dice quale record manca: ripetila quando il tuo provider DNS lo ha pubblicato. Una volta verificato, il dominio resta verificato, qualunque cosa dica la configurazione.
 
 La pagina di stato risponde all'indirizzo quando esiste anche il suo record CNAME: vedi [Branding e domini della pagina di stato](/docs/status-pages/branding-and-domains).
 

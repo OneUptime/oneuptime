@@ -29,6 +29,10 @@ import { providerGoFilePath } from "../Core/ProviderShards";
  *     value whatever the configuration says (StaticFiles/serverowned.go):
  *     Terraform used to set a monitor's status back every time a check
  *     moved it.
+ *   - "once-true": a yes that is asked for - a domain is verified (#18787).
+ *     A create sends what is configured, an update sends only a true the
+ *     record does not have yet, and once it is true its plan keeps it. It was
+ *     an "after-create" one, which no update sends.
  *
  * Every resource's ModifyPlan also starts with KeepLeftOutUnderCrossplane
  * (StaticFiles/crossplane.go): under Crossplane a field a manifest leaves
@@ -72,6 +76,8 @@ const COLUMNS: Record<string, any> = {
   },
   // Update-only, and OneUptime's: what an agent counted.
   nodeCount: { type: "number", description: "Cached count of nodes." },
+  // Asked for, and given by OneUptime or by somebody in the dashboard too.
+  isVerified: { type: "boolean", description: "Is this verified?" },
 };
 
 const DEFAULT_SERVER_OWNED: Record<string, string> = {
@@ -79,6 +85,7 @@ const DEFAULT_SERVER_OWNED: Record<string, string> = {
   telemetryMonitorLastMonitorAt: "always",
   endsAt: "after-create",
   nodeCount: "always",
+  isVerified: "once-true",
 };
 
 function buildSpec(options: SpecOptions = {}): OpenAPISpec {
@@ -295,6 +302,7 @@ describe("the parser", () => {
   test("reads how OneUptime keeps each attribute, and nothing it does not know", () => {
     expect(OpenAPIParser.readServerOwned("always")).toBe("always");
     expect(OpenAPIParser.readServerOwned("after-create")).toBe("after-create");
+    expect(OpenAPIParser.readServerOwned("once-true")).toBe("once-true");
     for (const unknown of ["sometimes", "", true, 1, null, undefined]) {
       expect(OpenAPIParser.readServerOwned(unknown)).toBeUndefined();
     }
@@ -343,6 +351,22 @@ describe("the parser", () => {
         OpenAPIParser.AFTER_CREATE_DESCRIPTION,
       );
     }
+  });
+
+  test("a yes that is asked for is optional, created with and updated", () => {
+    const resource: TerraformResource = parse();
+    const asked: TerraformAttribute = attribute(resource, "is_verified");
+
+    expect([
+      asked.serverOwned,
+      asked.optional,
+      asked.computed,
+      asked.required,
+      asked.forceNew,
+    ]).toEqual(["once-true", true, true, false, false]);
+    expect(resource.operationSchemas?.create?.["is_verified"]).toBeDefined();
+    expect(resource.operationSchemas?.update?.["is_verified"]).toBeDefined();
+    expect(asked.description).toContain(OpenAPIParser.ONCE_TRUE_DESCRIPTION);
   });
 
   test("one no create may give is OneUptime's from the start: read only, with nothing to say of a configuration", () => {
@@ -441,6 +465,37 @@ describe("the generated resource", () => {
     );
   });
 
+  test("a yes that is asked for is sent by an update, and never taken back", () => {
+    expect(block(resourceGo, "is_verified")).toContain("BoolKeepOnceTrue()");
+    expect(method(resourceGo, "Create")).toContain(
+      'requestDataMap["isVerified"]',
+    );
+    expect(method(resourceGo, "Update")).toContain(
+      '    if data.IsVerified.ValueBool() && !state.IsVerified.ValueBool() {\n        requestDataMap["isVerified"]',
+    );
+    expect(method(resourceGo, "keepPlannedValues")).toContain(
+      "    if !plan.IsVerified.IsUnknown() {",
+    );
+    expect(docs).toContain(OpenAPIParser.ONCE_TRUE_DESCRIPTION);
+  });
+
+  test("a new record gets with an update what no create takes", () => {
+    const create: string = method(plainResourceGo, "Create");
+    const written: number = create.indexOf("r.writeWhatNoCreateTakes(ctx,");
+    expect(create).not.toContain('requestDataMap["nodeCount"]');
+    expect(written).toBeGreaterThan(create.indexOf("resp.State.Set(ctx,"));
+    expect(written).toBeLessThan(create.indexOf("r.client.PostWithSelect("));
+
+    const update: string = method(plainResourceGo, "writeWhatNoCreateTakes");
+    expect(update).toContain("    if !config.NodeCount.IsNull() &&");
+    expect(update).toContain('requestDataMap["nodeCount"]');
+    expect(update).toContain("r.client.Put(ctx,");
+    expect(update).not.toContain('requestDataMap["description"]');
+
+    // Nothing to do where only OneUptime writes it.
+    expect(resourceGo).not.toContain("writeWhatNoCreateTakes");
+  });
+
   test("after a write, what a create starts keeps its planned value whatever the configuration says", () => {
     const keep: string = method(resourceGo, "keepPlannedValues");
     expect(keep).toContain(
@@ -501,6 +556,18 @@ describe("the plan modifiers", () => {
         type: "map",
       }),
     ).toBeNull();
+    for (const [type, modifier] of [
+      ["bool", "BoolKeepOnceTrue()"],
+      ["string", null],
+    ] as Array<[string, string | null]>) {
+      expect(
+        ResourceGenerator.getKeepAfterCreateModifier("x", {
+          ...started,
+          type,
+          serverOwned: "once-true",
+        }),
+      ).toBe(modifier);
+    }
     expect(
       ResourceGenerator.getKeepAfterCreateModifier("id", started),
     ).toBeNull();
