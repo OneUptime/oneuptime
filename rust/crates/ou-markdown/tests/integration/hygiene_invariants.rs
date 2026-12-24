@@ -671,7 +671,7 @@ fn email_and_plain_text_coverage() -> Result<(), Box<dyn std::error::Error>> {
     );
     let html = render_email_markdown(&md);
     assert!(html.contains("<h1>Title</h1>"));
-    assert!(html.contains("<table>"));
+    assert!(html.contains("<table cellpadding"));
     assert!(html.contains(r#"class="language-rust""#));
     assert!(html.contains("Watch video") || html.contains("vid"));
     assert!(html.contains("width:320px;"));
@@ -1146,7 +1146,7 @@ fn edge_case_branch_coverage() -> Result<(), Box<dyn std::error::Error>> {
     assert!(rich_html.contains("<h2>H2</h2>"));
     assert!(rich_html.contains("<h6>H6</h6>"));
     assert!(rich_html.contains(r#"title="Title""#));
-    assert!(rich_html.contains("<ol start=\"3\">"));
+    assert!(rich_html.contains("<ol start=\"3\" style="));
     assert!(rich_html.contains("Watch video"));
     assert!(rich_html.contains("badimg"));
 
@@ -1354,7 +1354,7 @@ fn deep_branch_saturation_ou_markdown() -> Result<(), Box<dyn std::error::Error>
     // 3. EmailMarkdown: multi-line image alt with soft/hard break, centered table alignment, non-matching HTML tag
     let md_align = "| C |\n| :---: |\n| v |\n\n![alt\nline1  \nline2](https://ex.test/p.png)";
     let h_align = render_email_markdown(md_align);
-    assert!(h_align.contains(r#"align="center""#));
+    assert!(h_align.contains("text-align:center;"));
     assert!(h_align.contains(r#"alt="alt line1 line2""#));
 
     // 4. Guards OverLongText: inline link with escaped chars and nested parens inside destination across start_cut
