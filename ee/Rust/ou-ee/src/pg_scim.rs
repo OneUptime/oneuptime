@@ -6,7 +6,6 @@
 //! `User`, `Team`, `TeamMember`, `StatusPagePrivateUser`, `StatusPagePrivateUserSession`,
 //! and `Project`.
 
-use crate::billing::BillingMailer;
 use crate::caller::{thrown, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA};
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use crate::pg_license::{seat_refusal, PgLicenseStore};
@@ -24,15 +23,13 @@ use crate::scim::{
 };
 use crate::scim_people::{table, write_fail};
 use crate::scim_routes;
-use crate::server::or_logged;
 use async_trait::async_trait;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{delete, get, post};
 use axum::{Extension, Router};
-use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use ou_auth::account_links::hash_link_token;
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_auth::crypto_tokens::{PasswordHash, TokenSigningKey};
 use ou_auth::default_notification_settings::seed_default_notification_settings_for_user_all_projects;
 use ou_auth::oidc::is_valid_email;
@@ -47,7 +44,7 @@ use ou_domain_core::account_emails::{
     EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER, EMAIL_ADDRESS_CHANGED_BY_KEY,
 };
 use parking_lot::RwLock;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -114,8 +111,6 @@ pub struct PgScimStore {
     is_billing_enabled: bool,
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
-    mailer: Option<Arc<dyn BillingMailer>>,
-    dashboard_url: String,
 }
 
 /// A status page's reader as its SCIM connection describes them: the address they sign in with,
@@ -375,8 +370,6 @@ impl PgScimStore {
             is_billing_enabled,
             encryption_secret: "secret".to_string(),
             previous_encryption_secret: None,
-            mailer: None,
-            dashboard_url: String::new(),
         }
     }
 
@@ -401,15 +394,6 @@ impl PgScimStore {
             self.encryption_secret = current;
         }
         self.previous_encryption_secret = previous.filter(|p| !p.is_empty());
-        self
-    }
-
-    /// Configures mailer + public URL for hosted `InviteMember` emails (`#14489` #8) and
-    /// Status Page SCIM welcome/set-password emails (`#14489` #11).
-    #[must_use]
-    pub fn with_mailer(mut self, mailer: Arc<dyn BillingMailer>, dashboard_url: String) -> Self {
-        self.mailer = Some(mailer);
-        self.dashboard_url = dashboard_url.trim_end_matches('/').to_string();
         self
     }
 
@@ -925,8 +909,8 @@ impl PgScimStore {
         })
     }
 
-    /// Creates a `"StatusPagePrivateUser"` row with email validation, generated password, and
-    /// welcome/set-password email when the status page does not require SSO (`#14489` #11).
+    /// The status page's reader at the address the identity provider sends, whom it adds when there
+    /// is none (`StatusPageSCIM.ts`).
     pub(crate) async fn create_status_page_user(
         &self,
         conn: &PgScimConnection,
@@ -957,8 +941,8 @@ impl PgScimStore {
             return Err(ScimFailure::bad_request("Email is not in valid format"));
         }
         let email = raw_email.to_ascii_lowercase();
-        let existing: Option<(Uuid, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
-            r#"SELECT _id, "createdAt", "updatedAt" FROM "StatusPagePrivateUser"
+        let reader: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT _id FROM "StatusPagePrivateUser"
                WHERE "projectId" = $1 AND "statusPageId" = $2 AND lower(email) = $3 AND "deletedAt" IS NULL
                LIMIT 1"#,
         )
@@ -968,85 +952,20 @@ impl PgScimStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(db_fail)?;
-        let (id, created_at, updated_at) = match existing {
-            Some(found) => found,
+        let reader = match reader {
+            Some(reader) => reader,
             None => {
-                let id = Uuid::new_v4();
-                let salt = PasswordHash::generate_salt();
-                let pw_hash =
-                    PasswordHash::hash(&Uuid::new_v4().to_string(), &salt, &self.encryption_secret)
-                        .map_err(password_hash_fail)?;
-                let reset_raw = Uuid::new_v4().to_string();
-                let reset_hash = hash_link_token(&reset_raw, &self.encryption_secret);
-                let reset_exp = Utc::now() + ChronoDuration::days(7);
-                let now = Utc::now();
-                sqlx::query(
-                    r#"INSERT INTO "StatusPagePrivateUser"
-                       (_id, version, "projectId", "statusPageId", email,
-                        password, "passwordSalt", "resetPasswordToken", "resetPasswordExpires",
-                        "isSsoUser")
-                       VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, false)"#,
-                )
-                .bind(id)
-                .bind(conn.project_id)
-                .bind(status_page_id)
-                .bind(&email)
-                .bind(&pw_hash)
-                .bind(&salt)
-                .bind(&reset_hash)
-                .bind(reset_exp)
-                .execute(&self.pool)
-                .await
-                .map_err(db_fail)?;
-                (self.service)
-                    .announce_insert("StatusPagePrivateUser", &[id])
-                    .await;
-
-                if let Some(mailer) = &self.mailer {
-                    let sp_info: Option<(String, bool)> = sqlx::query_as(
-                        r#"SELECT COALESCE(name, 'Status Page'), COALESCE("requireSsoForLogin", false)
-                           FROM "StatusPage"
-                           WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
-                    )
-                    .bind(status_page_id)
-                    .fetch_optional(&self.pool)
-                    .await
-                    .map_err(db_fail)?;
-                    if let Some((sp_name, false)) = sp_info {
-                        let link = format!(
-                            "{}/status-page/{status_page_id}/reset-password/{reset_raw}",
-                            self.dashboard_url
-                        );
-                        let mut vars = Map::new();
-                        vars.insert("statusPageName".to_string(), Value::String(sp_name.clone()));
-                        vars.insert("resetPasswordLink".to_string(), Value::String(link));
-                        let sent = mailer
-                            .send_template(
-                                &email,
-                                &format!("You have been invited to {sp_name}"),
-                                "StatusPageWelcomeEmail.hbs",
-                                vars,
-                                Some(conn.project_id),
-                            )
-                            .await;
-                        or_logged(sent, format_args!("Somebody was invited to status page {status_page_id}, and the email was not sent"));
-                    }
-                }
-                (id, now, now)
+                // As the team adds one: the service counts the invitation and emails it, and its
+                // link sets their password. They get none here, or they would be listed as joined.
+                let reader = json!({
+                    "projectId": conn.project_id,
+                    "statusPageId": status_page_id,
+                    "email": email,
+                });
+                self.create("StatusPagePrivateUser", reader).await?
             }
         };
-        Ok(PgScimUserView {
-            record: ScimUserRecord {
-                id: id.to_string(),
-                display_name: email.clone(),
-                user_name: email.clone(),
-                active: true,
-                groups: BTreeSet::new(),
-            },
-            email,
-            created_at,
-            updated_at,
-        })
+        self.get_status_page_user(conn, &reader.to_string()).await
     }
 
     /// Updates or deactivates a `"StatusPagePrivateUser"`, supporting PATCH & PUT `userName`/

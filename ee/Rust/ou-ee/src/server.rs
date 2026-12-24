@@ -734,21 +734,20 @@ impl EnterpriseModule for OneUptimeEnterprise {
                 Some(context.database.enterprise_features()),
             ));
         license_store.set_mailer(Some(Arc::clone(&shared_mailer)), &public_url);
-        governance_store.set_mailer(Some(Arc::clone(&shared_mailer)));
+        governance_store.set_mailer(Some(shared_mailer));
 
         let (scim_secret, scim_prev_secret) = self.update_scim_encryption_secret(context.env);
         let scim_state = Arc::new(PgScimApiState {
             license: Arc::clone(license_provider),
             token_signing_key: context.signing_key.clone(),
-            public_url: public_url.clone(),
+            public_url,
             store: Arc::new(
                 PgScimStore::new(
                     context.datastores.postgres.clone(),
                     context.database.service(),
                     billing,
                 )
-                .with_encryption_secrets(scim_secret, scim_prev_secret)
-                .with_mailer(shared_mailer, public_url),
+                .with_encryption_secrets(scim_secret, scim_prev_secret),
             ),
         });
 
