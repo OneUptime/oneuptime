@@ -91,6 +91,8 @@ flowchart TB
 }
 ```
 
+Object Lock とデフォルトの保持期間を設定したバケットも使えます。その期間が終わるまで、上記の権限だけを持つ OneUptime のキーではファイルを変更も削除もできません。OneUptime はエクスポートしたものを削除しないため、ファイルがいつまで残るかは、バケット自身の保持期間とライフサイクルルールで決まります。
+
 ### S3 互換ストレージ
 
 Amazon S3 と同じ項目に加えて、最初に **エンドポイント** を入力します。これはストレージの S3 アドレスで、たとえば `https://minio.example.com:9000` や `https://<account>.r2.cloudflarestorage.com` です。**リージョン** にはストレージが求めるものを設定します。MinIO と Wasabi の既定では `us-east-1`、Cloudflare R2 では `auto` です。

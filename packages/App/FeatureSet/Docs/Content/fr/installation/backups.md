@@ -125,6 +125,8 @@ Une clé pour Amazon S3 ou un autre stockage compatible S3 a besoin de `s3:PutOb
 
 Amazon S3 chiffre chaque fichier qu'il stocke, et OneUptime le lui demande (SSE-S3) pour chaque fichier qu'il écrit.
 
+Un bucket avec Object Lock et une rétention par défaut convient aussi : avec les permissions ci-dessus, la clé de OneUptime ne peut ni modifier ni retirer un fichier avant la fin de cette rétention, vos sauvegardes sont donc à l'abri même de quelqu'un qui prendrait le contrôle de ce serveur. **Conserver les sauvegardes (jours)** retire toujours les anciennes sauvegardes de la liste, mais ne fait que masquer leurs fichiers dans un tel bucket. Amazon S3 les garde, et les facture, jusqu'à la fin de la rétention du bucket et jusqu'à ce qu'une règle de cycle de vie du bucket supprime les versions non actuelles. Pour retrouver une sauvegarde, retirez dans Amazon S3 les marqueurs de suppression de ses fichiers, puis choisissez **Rechercher des sauvegardes**.
+
 ### Cloudflare R2
 
 Saisissez comme **Point de terminaison** l'adresse de l'API S3 de votre compte, `https://<account-id>.r2.cloudflarestorage.com`, depuis les paramètres du bucket dans R2. Saisissez ensuite le **Bucket**, puis l'**ID de clé d'accès** et la **Clé d'accès secrète** d'un jeton d'API R2 autorisé à y lire et écrire des objets. Relire des sauvegardes depuis R2 ne coûte rien.

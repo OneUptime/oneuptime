@@ -454,7 +454,7 @@ pub(crate) struct S3Request<'a> {
     pub query: &'a str,
     /// Its `Host` header.
     pub host: &'a str,
-    /// Its own `x-amz-*` headers, beside the ones the signature adds.
+    /// Its own headers the signature covers, beside the ones it adds.
     pub headers: &'a [(&'a str, &'a str)],
     /// The SHA-256 of its body, in hexadecimal.
     pub payload_sha256: &'a str,

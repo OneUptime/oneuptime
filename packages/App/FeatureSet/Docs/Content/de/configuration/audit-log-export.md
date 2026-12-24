@@ -91,6 +91,8 @@ Der Schlüssel braucht nur `s3:PutObject` auf dem Ordner:
 }
 ```
 
+Auch ein Bucket mit Object Lock und einer Standardaufbewahrung funktioniert: Allein mit der Berechtigung oben kann der Schlüssel von OneUptime eine Datei vor dem Ende dieser Aufbewahrung weder ändern noch entfernen. OneUptime löscht nie, was es exportiert hat. Wie lange die Dateien bleiben, bestimmen also die Aufbewahrung und die Lebenszyklusregeln des Buckets.
+
 ### S3-kompatibler Speicher
 
 Dieselben Felder wie bei Amazon S3, nach einem **Endpunkt**: der S3-Adresse des Speichers, etwa `https://minio.example.com:9000` oder `https://<account>.r2.cloudflarestorage.com`. Setzen Sie **Region** auf die Region, die der Speicher erwartet: `us-east-1` für MinIO und den Standard von Wasabi, `auto` für Cloudflare R2.
