@@ -29,6 +29,7 @@
 pub mod access;
 pub mod actions;
 pub mod ai;
+pub mod ask_ai_reads;
 pub mod audit_evidence;
 pub mod audit_evidence_reader;
 mod change_signals;

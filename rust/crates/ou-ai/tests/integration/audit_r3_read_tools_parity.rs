@@ -561,7 +561,7 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
         r#"INSERT INTO "SecurityCase"
                (version, "projectId", title, "securityCaseStatusId", "securityCasePriorityId",
                 entities, "detectionCount")
-           VALUES (1, $1, 'Suspicious IAM Key', $2, $3, '["198.51.100.7","root-user"]'::jsonb, 4)"#,
+           VALUES (1, $1, 'Suspicious IAM Key', $2, $3, '[{"type":"IP Address","value":"198.51.100.7"},{"type":"User","value":"root-user"}]'::jsonb, 4)"#,
     )
     .bind(project_id)
     .bind(sc_status_id)
@@ -571,71 +571,13 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     sqlx::query(
         r#"INSERT INTO "SecurityPlaybook" (version, "projectId", name, trigger, "isEnabled", "runCount", steps)
            VALUES (1, $1, 'Revoke IAM Key', 'Manual', TRUE, 2,
-                   '[{"name":"Disable key","type":"Action"}]'::jsonb)"#,
+                   '[{"id":"note","action":"Add Case Note","config":{"note":"The key is off."}}]'::jsonb)"#,
     )
     .bind(project_id)
     .execute(&pool)
     .await?;
 
-    // 8. DataStore + DataStoreFinding + DataSecurityIssue + DataStoreAccess + DataSecurityAiProposal
-    let ds_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "DataStore"
-               (version, "projectId", name, "storeKey", kind, provider, sensitivity, exposure)
-           VALUES (1, $1, 'Customers S3', 's3://customers-pii', 'AWS S3 Bucket', 'AWS', 'High', 'Public')
-           RETURNING "_id""#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "DataStoreFinding"
-               (version, "projectId", "dataStoreId", "findingKey", "dataTypeId", "dataTypeName",
-                "dataCategory", location)
-           VALUES (1, $1, $2, 'col:ssn', 'us-ssn', 'US Social Security Number', 'PII', 'users.ssn')"#,
-    )
-    .bind(project_id)
-    .bind(ds_id)
-    .execute(&pool)
-    .await?;
-    let dsi_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "DataSecurityIssue"
-               (version, "projectId", "dataStoreId", "issueKey", "checkId", title, status, severity, "riskScore")
-           VALUES (1, $1, $2, 'issue-public-s3', 's3-public-read', 'Public PII Bucket', 'Open', 'Critical', 95)
-           RETURNING "_id""#,
-    )
-    .bind(project_id)
-    .bind(ds_id)
-    .fetch_one(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "DataStoreAccess"
-               (version, "projectId", "dataStoreId", "accessKey", principal, "principalType",
-                "accessLevel", "isExternal")
-           VALUES
-               (1, $1, $2, 'ext-1', 'arn:aws:iam::999999999999:root', 'CrossAccount', 'Admin', TRUE),
-               (1, $1, $2, 'int-1', 'internal-reader', 'IAMRole', 'Read', FALSE)"#,
-    )
-    .bind(project_id)
-    .bind(ds_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "DataSecurityAiProposal"
-               (version, "projectId", "dataSecurityIssueId", "dataStoreId", title, status, kind,
-                work, safety, autonomy, "planKey", "planFingerprint", "riskScore")
-           VALUES
-               (1, $1, $2, $3, 'Block S3 Public Access', 'Proposed', 'CloudFix',
-                'block_public_access', 'Reversible', 'Ask', 'plan-1', 'fp-1', 80),
-               (1, $1, $2, $3, 'Old Applied Fix', 'Applied', 'CloudFix',
-                'block_public_access', 'Reversible', 'Ask', 'plan-2', 'fp-2', 50)"#,
-    )
-    .bind(project_id)
-    .bind(dsi_id)
-    .bind(ds_id)
-    .execute(&pool)
-    .await?;
-
-    // 9. RumApplication + CodeRepository + Service + SLO + AIInsight + TelemetryException + Host
+    // 8. RumApplication + CodeRepository + Service + SLO + AIInsight + TelemetryException + Host
     let rum_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "RumApplication" (version, "projectId", name, slug, description, "appIdentifier")
            VALUES (1, $1, 'Checkout Web', 'checkout-web', 'Storefront SPA', 'rum-checkout-web') RETURNING "_id""#,
@@ -941,53 +883,20 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     assert_eq!(statuses, ["invited (not yet accepted)", "member"]);
     assert!(team.contains("name=Alice OnCall"), "{team}");
 
-    // query_security_cases & query_security_playbooks
-    let cases = call_json(
+    // query_security_cases & query_security_playbooks. The Data Security reads are asked where they
+    // are read, in ou-domain-platform.
+    let cases = told(
         &exec,
         project_id,
         "query_security_cases",
         json!({ "status": "open", "entity": "198.51.100.7" }),
     )
     .await?;
-    assert_eq!(cases["count"], json!(1));
-    assert_eq!(cases["rows"][0]["priority"], json!("High"));
+    assert_eq!(fields(&cases, "title"), ["Suspicious IAM Key"], "{cases}");
+    assert_eq!(fields(&cases, "priority"), ["High"], "{cases}");
 
-    let playbooks = call_json(&exec, project_id, "query_security_playbooks", json!({})).await?;
-    assert_eq!(playbooks["rows"][0]["stepCount"], json!(1));
-
-    // Data Security tools: dataType filter, severity/status, externalOnly
-    let stores = call_json(
-        &exec,
-        project_id,
-        "query_data_stores",
-        json!({ "sensitivity": "High", "exposure": "Public", "dataType": "Social Security" }),
-    )
-    .await?;
-    assert_eq!(stores["count"], json!(1));
-    assert_eq!(stores["rows"][0]["id"], json!(ds_id.to_string()));
-
-    let issues = call_json(
-        &exec,
-        project_id,
-        "query_data_security_issues",
-        json!({ "status": "Open", "severity": "Critical", "checkId": "s3-public-read" }),
-    )
-    .await?;
-    assert_eq!(issues["count"], json!(1));
-    assert_eq!(issues["rows"][0]["dataStoreName"], json!("Customers S3"));
-
-    let access = call_json(
-        &exec,
-        project_id,
-        "query_data_store_access",
-        json!({ "dataStoreId": ds_id.to_string(), "externalOnly": true }),
-    )
-    .await?;
-    assert_eq!(access["count"], json!(1));
-    assert_eq!(
-        access["rows"][0]["principal"],
-        json!("arn:aws:iam::999999999999:root")
-    );
+    let playbooks = told(&exec, project_id, "query_security_playbooks", json!({})).await?;
+    assert_eq!(fields(&playbooks, "steps"), ["Add a note"], "{playbooks}");
 
     // RUM, Code Repositories, SLOs, AI Insights, Top Exceptions, Telemetry Resources
     let rums = call_json(
@@ -1149,49 +1058,14 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     let teams = told(&exec, project_id, "query_teams", json!({})).await?;
     assert_eq!(fields(&teams, "name"), ["Core SRE"], "{teams}");
 
-    let sc_none = call_json(
+    let no_case = told(
         &exec,
         project_id,
         "query_security_cases",
         json!({ "status": "closed", "entity": "nobody" }),
     )
     .await?;
-    assert_eq!(sc_none["count"], json!(0));
-
-    let ds_by_id = call_json(
-        &exec,
-        project_id,
-        "query_data_stores",
-        json!({ "dataStoreId": ds_id.to_string(), "provider": "AWS", "name": "Customers" }),
-    )
-    .await?;
-    assert_eq!(ds_by_id["count"], json!(1));
-    let ds_miss = call_json(
-        &exec,
-        project_id,
-        "query_data_stores",
-        json!({ "dataType": "nonexistent-type" }),
-    )
-    .await?;
-    assert_eq!(ds_miss["count"], json!(0));
-
-    let dsi_by_id = call_json(
-        &exec,
-        project_id,
-        "query_data_security_issues",
-        json!({ "dataSecurityIssueId": dsi_id.to_string(), "dataStoreId": ds_id.to_string() }),
-    )
-    .await?;
-    assert_eq!(dsi_by_id["count"], json!(1));
-
-    let access_principal = call_json(
-        &exec,
-        project_id,
-        "query_data_store_access",
-        json!({ "principal": "internal-reader" }),
-    )
-    .await?;
-    assert_eq!(access_principal["count"], json!(1));
+    assert!(no_case.contains(" - 0 found"), "{no_case}");
 
     let rum_by_id = call_json(
         &exec,
@@ -1277,77 +1151,7 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     .await?;
     assert_eq!(unknown_kind["count"], json!(0));
 
-    // Non-matching filter branches across security/data/SLO/insight tools
-    assert_eq!(
-        call_json(
-            &exec,
-            project_id,
-            "query_data_stores",
-            json!({ "sensitivity": "Low" })
-        )
-        .await?["count"],
-        json!(0)
-    );
-    assert_eq!(
-        call_json(
-            &exec,
-            project_id,
-            "query_data_stores",
-            json!({ "exposure": "Private" })
-        )
-        .await?["count"],
-        json!(0)
-    );
-    assert_eq!(
-        call_json(
-            &exec,
-            project_id,
-            "query_data_stores",
-            json!({ "provider": "Azure" })
-        )
-        .await?["count"],
-        json!(0)
-    );
-    assert_eq!(
-        call_json(
-            &exec,
-            project_id,
-            "query_data_stores",
-            json!({ "name": "nonexistent" })
-        )
-        .await?["count"],
-        json!(0)
-    );
-    assert_eq!(
-        call_json(
-            &exec,
-            project_id,
-            "query_data_security_issues",
-            json!({ "status": "Resolved" })
-        )
-        .await?["count"],
-        json!(0)
-    );
-    assert_eq!(
-        call_json(
-            &exec,
-            project_id,
-            "query_data_security_issues",
-            json!({ "severity": "Low" })
-        )
-        .await?["count"],
-        json!(0)
-    );
-    assert_eq!(
-        call_json(
-            &exec,
-            project_id,
-            "query_data_store_access",
-            json!({ "principal": "no-such-principal" })
-        )
-        .await?["count"],
-        json!(0)
-    );
+    // Filters that no SLO, insight or security case matches
     for (tool, asked) in [
         (
             "query_slos",
@@ -1361,15 +1165,11 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
         let none = told(&exec, project_id, tool, asked).await?;
         assert!(fields(&none, "id").is_empty(), "{none}");
     }
+    let no_such_case = json!({ "securityCaseId": Uuid::new_v4().to_string() });
+    let refused = told(&exec, project_id, "query_security_cases", no_such_case).await;
     assert_eq!(
-        call_json(
-            &exec,
-            project_id,
-            "query_security_cases",
-            json!({ "securityCaseId": Uuid::new_v4().to_string() })
-        )
-        .await?["count"],
-        json!(0)
+        refused,
+        Err("Security case not found (or you do not have access to it).".to_string())
     );
 
     Ok(())
