@@ -1,3 +1,4 @@
+use ou_config::settings_list::setting_definition;
 use ou_config::EnvSource;
 use ou_jobs::retry_backoff_for_attempt;
 use ou_workers::queues::{
@@ -30,6 +31,15 @@ fn all_13_queues_metadata_policies_and_audit_log_retention() {
         );
         assert_eq!(format!("{q}"), q.as_str());
         assert_eq!(q.policy().queue, q);
+        // Its default is the one the Settings Reference gives.
+        if let Some(name) = q.policy().concurrency_env {
+            let listed = setting_definition(name).and_then(|setting| setting.default_value.clone());
+            assert_eq!(
+                listed,
+                Some(q.policy().default_concurrency.to_string()),
+                "{name}"
+            );
+        }
         assert_eq!(
             q.keeps_failed_jobs_on_startup(),
             q == QueueName::AuditLogWrite

@@ -1363,7 +1363,7 @@ pub fn secondary_router(context: &Context<'_>) -> Router {
     let state = writer.hold(state);
     let is_mqtt_on = context
         .env
-        .parse_bool("MQTT_INGEST_ENABLED", true, false, &mut Vec::new());
+        .parse_switch("MQTT_INGEST_ENABLED", true, false, &mut Vec::new());
     if !is_mqtt_on {
         tracing::info!("MQTT_INGEST_ENABLED=false: no device can connect over MQTT");
     }

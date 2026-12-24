@@ -16,7 +16,7 @@ use ou_runtime::own_telemetry::{
     describe_signals_exported_without_a_header, describe_unreadable_otlp_headers,
     exports_otlp_signal, read_bounded_ms, read_k8s_service_account_namespace, read_otlp_headers,
     read_prometheus_port, read_standard_otlp_headers, resolve_otlp_signal_headers,
-    service_resource_attributes, OtlpResourceAttribute, OtlpSignal, ProfilingConfig,
+    service_resource_attributes, OtlpResourceAttribute, OtlpSignal, ProfilingConfig, TracesSampler,
     NOT_SERVED_WITH_TELEMETRY_OFF, OTLP_ENDPOINT_SETTING, OTLP_HEADERS_SETTING, OTLP_SIGNALS,
     PROFILING_MISSING_ENDPOINT_WARNING, PROMETHEUS_PORT_SETTING,
 };
@@ -302,6 +302,9 @@ pub struct ProbeConfig {
     pub otlp_traces_sample_ratio: Option<f64>,
     /// Optional OTLP ingest traces sample ratio (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`, `0.0..=1.0`).
     pub otlp_ingest_traces_sample_ratio: Option<f64>,
+    /// The sampler that decides in place of the two (`OTEL_TRACES_SAMPLER`).
+    #[serde(default)]
+    pub otlp_traces_sampler: Option<TracesSampler>,
     /// Optional dedicated Prometheus scrape port (`OPENTELEMETRY_PROMETHEUS_PORT`).
     pub prometheus_port: Option<u16>,
     /// Bind host for the optional dedicated Prometheus scrape listener (`OTEL_EXPORTER_PROMETHEUS_HOST`, default `bind_host`).
@@ -454,8 +457,8 @@ fn parse_monitoring_settings(
     ))
     .unwrap_or(10_000);
 
-    let send_recent_logs = env.parse_bool("PROBE_SEND_RECENT_LOGS", true, false, warnings);
-    let certificate_revocation_check_enabled = env.parse_bool(
+    let send_recent_logs = env.parse_switch("PROBE_SEND_RECENT_LOGS", true, false, warnings);
+    let certificate_revocation_check_enabled = env.parse_switch(
         "PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED",
         true,
         false,
@@ -649,7 +652,7 @@ fn parse_passive_receiver_settings(
     warnings: &mut Vec<ConfigWarning>,
 ) -> PassiveReceiverSettings {
     let snmp_trap_receiver_enabled =
-        env.parse_bool("PROBE_SNMP_TRAP_RECEIVER_ENABLED", true, false, warnings);
+        env.parse_switch("PROBE_SNMP_TRAP_RECEIVER_ENABLED", true, false, warnings);
     let snmp_trap_receiver_port = env.parse_port("PROBE_SNMP_TRAP_RECEIVER_PORT", 162, warnings);
     let snmp_trap_rate_limit_per_minute = u32::try_from(env.parse_int(
         "PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE",
@@ -661,7 +664,7 @@ fn parse_passive_receiver_settings(
     .unwrap_or(300);
 
     let syslog_receiver_enabled =
-        env.parse_bool("PROBE_SYSLOG_RECEIVER_ENABLED", true, false, warnings);
+        env.parse_switch("PROBE_SYSLOG_RECEIVER_ENABLED", true, false, warnings);
     let syslog_receiver_port = env.parse_port("PROBE_SYSLOG_RECEIVER_PORT", 5140, warnings);
     let syslog_rate_limit_per_minute = u32::try_from(env.parse_int(
         "PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE",
@@ -673,7 +676,7 @@ fn parse_passive_receiver_settings(
     .unwrap_or(600);
 
     let netflow_receiver_enabled =
-        env.parse_bool("PROBE_NETFLOW_RECEIVER_ENABLED", true, false, warnings);
+        env.parse_switch("PROBE_NETFLOW_RECEIVER_ENABLED", true, false, warnings);
     let netflow_receiver_port = u16::try_from(env.parse_int(
         "PROBE_NETFLOW_RECEIVER_PORT",
         2055,
@@ -729,7 +732,7 @@ fn parse_passive_receiver_settings(
         });
     }
     let flow_names = FlowNameSettings {
-        is_enabled: env.parse_bool("PROBE_FLOW_NAME_LOOKUP_ENABLED", true, false, warnings),
+        is_enabled: env.parse_switch("PROBE_FLOW_NAME_LOOKUP_ENABLED", true, false, warnings),
         // A global probe of a hosted instance, which every sign-up shares, asks about
         // public addresses only. A self-hosted instance's own runs in its operator's
         // network, and asks like a project's probe.
@@ -778,6 +781,7 @@ struct SelfTelemetrySettings {
     otlp_metrics_temporality: Option<String>,
     otlp_traces_sample_ratio: Option<f64>,
     otlp_ingest_traces_sample_ratio: Option<f64>,
+    otlp_traces_sampler: Option<TracesSampler>,
     prometheus_port: Option<u16>,
     prometheus_host: String,
     telemetry_resource: Vec<OtlpResourceAttribute>,
@@ -791,8 +795,8 @@ fn parse_self_telemetry_settings(
     probe_version: &str,
     warnings: &mut Vec<ConfigWarning>,
 ) -> SelfTelemetrySettings {
-    let disable_telemetry = env.parse_bool("DISABLE_TELEMETRY", false, false, warnings);
-    let enable_profiling = env.parse_bool("ENABLE_PROFILING", false, false, warnings);
+    let disable_telemetry = env.parse_switch("DISABLE_TELEMETRY", false, false, warnings);
+    let enable_profiling = env.parse_switch("ENABLE_PROFILING", false, false, warnings);
     let otlp_endpoint = env
         .get_non_empty(OTLP_ENDPOINT_SETTING)
         .map(|s| s.trim_end_matches('/').to_string());
@@ -861,6 +865,7 @@ fn parse_self_telemetry_settings(
         parse_optional_ratio(env, "OPENTELEMETRY_TRACES_SAMPLE_RATIO", warnings);
     let otlp_ingest_traces_sample_ratio =
         parse_optional_ratio(env, "OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO", warnings);
+    let otlp_traces_sampler = TracesSampler::from_env(env, warnings);
     let prometheus_port = match read_prometheus_port(env.get(PROMETHEUS_PORT_SETTING)) {
         Ok(Some(port)) => {
             if disable_telemetry {
@@ -923,6 +928,7 @@ fn parse_self_telemetry_settings(
         otlp_metrics_temporality,
         otlp_traces_sample_ratio,
         otlp_ingest_traces_sample_ratio,
+        otlp_traces_sampler,
         prometheus_port,
         prometheus_host,
         telemetry_resource,
@@ -1031,8 +1037,8 @@ impl ProbeConfig {
         ))
         .unwrap_or(3);
 
-        let billing_enabled = env.parse_bool("BILLING_ENABLED", false, false, &mut warnings);
-        let hold_results_when_offline = env.parse_bool(
+        let billing_enabled = env.parse_switch("BILLING_ENABLED", false, true, &mut warnings);
+        let hold_results_when_offline = env.parse_switch(
             "PROBE_HOLD_RESULTS_WHEN_OFFLINE",
             true,
             false,
@@ -1180,6 +1186,7 @@ impl ProbeConfig {
             otlp_metrics_temporality: telemetry.otlp_metrics_temporality,
             otlp_traces_sample_ratio: telemetry.otlp_traces_sample_ratio,
             otlp_ingest_traces_sample_ratio: telemetry.otlp_ingest_traces_sample_ratio,
+            otlp_traces_sampler: telemetry.otlp_traces_sampler,
             prometheus_port: telemetry.prometheus_port,
             prometheus_host: telemetry.prometheus_host,
             telemetry_resource: telemetry.telemetry_resource,
@@ -1980,6 +1987,8 @@ mod tests {
             ("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "delta"),
             ("OPENTELEMETRY_TRACES_SAMPLE_RATIO", "0.25"),
             ("OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO", "0.5"),
+            ("OTEL_TRACES_SAMPLER", "parentbased_traceidratio"),
+            ("OTEL_TRACES_SAMPLER_ARG", "0.75"),
             ("OPENTELEMETRY_PROMETHEUS_PORT", "9464"),
         ]);
         let cfg = ProbeConfig::from_env(&env, None)?;
@@ -2003,6 +2012,10 @@ mod tests {
         assert_eq!(cfg.otlp_metrics_temporality.as_deref(), Some("delta"));
         assert_eq!(cfg.otlp_traces_sample_ratio, Some(0.25));
         assert_eq!(cfg.otlp_ingest_traces_sample_ratio, Some(0.5));
+        assert_eq!(
+            cfg.otlp_traces_sampler.map(TracesSampler::ratio),
+            Some(0.75)
+        );
         assert_eq!(cfg.prometheus_port, Some(9464));
         // OTLP header secrets must not leak into startup_settings_json.
         let startup = cfg.startup_settings_json();

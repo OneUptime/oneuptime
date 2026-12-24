@@ -156,6 +156,7 @@ async fn run_runner_cli(
     let mut cfg = build_config_from_cli(&cli, env)?;
     let telemetry_collector = if cfg.otlp_export_logs || cfg.otlp_export_traces {
         let collector = OwnTelemetryCollector::new();
+        collector.set_traces_sampler(cfg.otlp_traces_sampler);
         collector.configure(
             cfg.otlp_export_logs,
             cfg.otlp_export_traces,

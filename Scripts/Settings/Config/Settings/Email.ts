@@ -96,7 +96,6 @@ const EmailSettings: SettingGroupDefinition = {
       name: "GLOBAL_EMAIL_SMTP_REQUIRE_TLS",
       type: SettingType.Boolean,
       overridesPage: "/admin/settings/smtp",
-      isExact: true,
       helm: "email.smtp.requireTls",
       template: {
         value: "",

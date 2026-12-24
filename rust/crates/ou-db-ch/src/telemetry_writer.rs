@@ -113,8 +113,8 @@ impl TelemetryWriterSettings {
             url: url.trim_end_matches('/').to_string(),
             request_timeout: Duration::from_millis(timeout_ms),
             max_body_bytes: usize::try_from(max_body_bytes).unwrap_or(usize::MAX),
-            compresses: env.parse_bool("TELEMETRY_WRITER_COMPRESS", true, false, warnings),
-            posts_ndjson: env.parse_bool("TELEMETRY_WRITER_NDJSON", true, false, warnings),
+            compresses: env.parse_switch("TELEMETRY_WRITER_COMPRESS", true, false, warnings),
+            posts_ndjson: env.parse_switch("TELEMETRY_WRITER_NDJSON", true, false, warnings),
         })
     }
 }
@@ -374,7 +374,7 @@ mod tests {
             ("TELEMETRY_WRITER_REQUEST_TIMEOUT_MS", "5000"),
             ("TELEMETRY_WRITER_MAX_BODY_BYTES", "0"),
             ("TELEMETRY_WRITER_COMPRESS", "false"),
-            ("TELEMETRY_WRITER_NDJSON", "0"),
+            ("TELEMETRY_WRITER_NDJSON", " FALSE "),
         ]);
         assert_eq!(
             set.map(|set| (

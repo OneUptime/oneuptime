@@ -652,6 +652,22 @@ describe("the settings reference in the docs", () => {
     expect(
       describeSettingValues({ name: "A", type: SettingType.Boolean }),
     ).toBe("true or false");
+    // TRUE does not turn on what has to be exactly true (#18697).
+    expect(
+      describeSettingValues({
+        name: "A",
+        type: SettingType.Boolean,
+        isExact: true,
+      }),
+    ).toBe("true or false, exactly as written");
+    expect(
+      describeSettingValues({
+        name: "A",
+        type: SettingType.Enum,
+        values: ["yes", "no"],
+        isExact: true,
+      }),
+    ).toBe("yes or no, exactly as written");
     expect(
       describeSettingValues({
         name: "A",

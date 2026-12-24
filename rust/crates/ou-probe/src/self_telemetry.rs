@@ -28,7 +28,7 @@ use ou_runtime::own_telemetry::{
     otlp_metrics_request_with_attributes, otlp_spans_request, probe_self_monitoring_endpoint,
     read_self_monitoring_from_answer, DeltaTemporality, OtlpResourceAttribute, OtlpSignal,
     OwnTelemetryCollector, ProfilingConfig, SelfMonitoringFailureReporter, SelfMonitoringTarget,
-    OWN_TELEMETRY_INTERNAL_TARGET,
+    TracesSampler, OWN_TELEMETRY_INTERNAL_TARGET,
 };
 use ou_runtime::{read_process_rss_bytes, ShutdownSignal};
 use parking_lot::Mutex;
@@ -101,6 +101,8 @@ pub struct ProbeSelfTelemetryConfig {
     pub delta_metrics: bool,
     /// Trace sampling ratio (`OPENTELEMETRY_TRACES_SAMPLE_RATIO`, default 1.0).
     pub trace_sample_ratio: f64,
+    /// The sampler that decides in its place (`OTEL_TRACES_SAMPLER`).
+    pub traces_sampler: Option<TracesSampler>,
     /// Base resource attributes (service + Kubernetes/host identity).
     pub resource: Vec<OtlpResourceAttribute>,
     /// Profiling configuration (`ENABLE_PROFILING`).
@@ -122,6 +124,7 @@ impl std::fmt::Debug for ProbeSelfTelemetryConfig {
             .field("export_timeout", &self.export_timeout)
             .field("delta_metrics", &self.delta_metrics)
             .field("trace_sample_ratio", &self.trace_sample_ratio)
+            .field("traces_sampler", &self.traces_sampler)
             .field("profiling", &self.profiling)
             .finish_non_exhaustive()
     }
@@ -164,6 +167,7 @@ impl ProbeSelfTelemetryConfig {
             export_timeout: Duration::from_millis(config.otlp_metric_export_timeout_ms),
             delta_metrics,
             trace_sample_ratio: config.otlp_traces_sample_ratio.unwrap_or(1.0),
+            traces_sampler: config.otlp_traces_sampler,
             resource: config.telemetry_resource.clone(),
             profiling: config.profiling.clone(),
         }
@@ -237,6 +241,7 @@ impl ProbeSelfTelemetry {
             .build()
             .map_err(|err| format!("failed to build probe OTLP HTTP client: {err}"))?;
         let collector = OwnTelemetryCollector::new();
+        collector.set_traces_sampler(config.traces_sampler);
         if config.export_logs || config.export_traces {
             collector.configure(
                 config.export_logs,

@@ -933,7 +933,7 @@ pub(super) fn workers(context: &Context<'_>, builder: &mut Builder) {
     let mut router = queue_size_route("/worker/metrics/queue-size", queue_backlog(context));
 
     let mut queue_dashboard_warnings = Vec::new();
-    let enable_queue_dashboard = context.env.parse_bool(
+    let enable_queue_dashboard = context.env.parse_switch(
         "ENABLE_QUEUE_DASHBOARD",
         false,
         false,

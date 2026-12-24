@@ -84,7 +84,8 @@ const ProbesSettings: SettingGroupDefinition = {
     },
     {
       name: "GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED",
-      type: SettingType.String,
+      type: SettingType.Boolean,
+      defaultValue: "true",
       readBy: [SettingReader.Probe],
       template: {
         value: "",
@@ -110,7 +111,8 @@ const ProbesSettings: SettingGroupDefinition = {
     },
     {
       name: "GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED",
-      type: SettingType.String,
+      type: SettingType.Boolean,
+      defaultValue: "true",
       readBy: [SettingReader.Probe],
       template: {
         value: "",
@@ -142,7 +144,8 @@ const ProbesSettings: SettingGroupDefinition = {
     },
     {
       name: "GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED",
-      type: SettingType.String,
+      type: SettingType.Boolean,
+      defaultValue: "true",
       readBy: [SettingReader.Probe],
       template: {
         value: "",
@@ -397,7 +400,8 @@ const ProbesSettings: SettingGroupDefinition = {
     },
     {
       name: "GLOBAL_PROBE_2_SYSLOG_RECEIVER_ENABLED",
-      type: SettingType.String,
+      type: SettingType.Boolean,
+      defaultValue: "false",
       readBy: [SettingReader.Probe],
       template: {
         value: "",
@@ -418,7 +422,8 @@ const ProbesSettings: SettingGroupDefinition = {
     },
     {
       name: "GLOBAL_PROBE_2_NETFLOW_RECEIVER_ENABLED",
-      type: SettingType.String,
+      type: SettingType.Boolean,
+      defaultValue: "false",
       readBy: [SettingReader.Probe],
       template: {
         value: "",
@@ -450,7 +455,8 @@ const ProbesSettings: SettingGroupDefinition = {
     },
     {
       name: "GLOBAL_PROBE_2_SNMP_TRAP_RECEIVER_ENABLED",
-      type: SettingType.String,
+      type: SettingType.Boolean,
+      defaultValue: "false",
       readBy: [SettingReader.Probe],
       template: {
         value: "",

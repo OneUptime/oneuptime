@@ -3577,9 +3577,10 @@ openTelemetryExporter:
   # traced when the request that queued it was. OneUptime AI's own calls are
   # always sent: its AI usage and cost budgets count them. Lower
   # tracesSampleRatio on a busy installation to spend less CPU and memory on
-  # tracing; errors are still logged and counted. OTEL_TRACES_SAMPLER, set
-  # with extraEnv, replaces both. Every workload that sends OneUptime's own
-  # telemetry gets them, as OPENTELEMETRY_TRACES_SAMPLE_RATIO and
+  # tracing; errors are still logged and counted. OTEL_TRACES_SAMPLER (and
+  # OTEL_TRACES_SAMPLER_ARG), set with extraEnv, replaces both. Every workload
+  # that sends OneUptime's own telemetry gets them, as
+  # OPENTELEMETRY_TRACES_SAMPLE_RATIO and
   # OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO.
   tracesSampleRatio:
   ingestTracesSampleRatio:

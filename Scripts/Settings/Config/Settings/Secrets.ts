@@ -110,7 +110,7 @@ const SecretsSettings: SettingGroupDefinition = {
     },
     {
       name: "ALLOW_ENCRYPTION_SECRET_MISMATCH",
-      type: SettingType.String,
+      type: SettingType.Boolean,
       description:
         "Starts OneUptime even when ENCRYPTION_SECRET does not match the one the data was written with.",
       isSecret: false,

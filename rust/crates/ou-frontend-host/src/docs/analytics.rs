@@ -52,7 +52,7 @@ impl DocsEdition {
     /// else `"community"`.
     pub fn from_env(env: &EnvSource) -> Self {
         let mut warnings = Vec::new();
-        if env.parse_bool("BILLING_ENABLED", false, true, &mut warnings) {
+        if env.parse_switch("BILLING_ENABLED", false, true, &mut warnings) {
             return Self::Cloud;
         }
         if env
