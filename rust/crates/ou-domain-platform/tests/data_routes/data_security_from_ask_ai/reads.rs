@@ -201,7 +201,7 @@ async fn the_stores_are_found_among_all_of_them_and_the_riskiest_come_first() ->
             ),
             (
                 json!({ "limit": 1, "skip": 1 }),
-                "Data stores - 1 of 4\nShowing rows 2\u{2013}2 of 4 total. Pass skip to page further.\n",
+                "Data stores - 4 found\nShowing rows 2\u{2013}2 of 4 total. Pass skip to page further.\n",
                 vec!["hr-exports"],
             ),
         ] {
@@ -247,7 +247,7 @@ async fn the_stores_are_found_among_all_of_them_and_the_riskiest_come_first() ->
     assert_eq!(fields(&cards, "name"), ["card-exports"], "{cards}");
     let all = viewer.told(tool, json!({ "limit": 50 })).await?;
     assert!(
-        all.starts_with("Data stores - 50 of 514\nShowing rows 1\u{2013}50 of 514 total."),
+        all.starts_with("Data stores - 514 found\nShowing rows 1\u{2013}50 of 514 total."),
         "{all}"
     );
     Ok(())
@@ -529,7 +529,7 @@ async fn the_issues_are_told_by_where_they_stand_and_one_with_its_fix() -> TestR
             ),
             (
                 json!({ "status": "all", "limit": 1, "skip": 4 }),
-                "Data security issues (all) - 1 of 5\nShowing rows 5\u{2013}5 of 5 total.",
+                "Data security issues (all) - 5 found\nShowing rows 5\u{2013}5 of 5 total.",
                 vec!["Not encrypted"],
             ),
             // None of a store that is there, and of a check that is made.
@@ -681,7 +681,7 @@ async fn who_reaches_a_store_and_what_a_leaked_key_reaches_are_told_whole() -> T
             .told(tool, json!({ "dataStoreId": CARDS, "limit": 1, "skip": 2 }))
             .await?;
         assert!(
-            third.starts_with("Who can reach the data store - 1 of 5\nShowing rows 3\u{2013}3"),
+            third.starts_with("Who can reach the data store - 5 found\nShowing rows 3\u{2013}3"),
             "{third}"
         );
         assert_eq!(fields(&third, "principal"), ["ops"]);
@@ -729,6 +729,173 @@ async fn who_reaches_a_store_and_what_a_leaked_key_reaches_are_told_whole() -> T
         ] {
             assert_eq!(viewer.corrected(tool, call).await?.as_deref(), Some(why));
         }
+    }
+    Ok(())
+}
+
+/// What stands under an answer: what its source says, in English and in the words the Dashboard
+/// says in the reader's language, and what is shown.
+async fn shown(
+    asker: &Asker,
+    tool: &str,
+    call: Value,
+) -> TestResult<(String, Option<Value>, Option<Value>)> {
+    let source = asker.asks(tool, call).await??.details.ok_or("no source")?;
+    Ok((source.label, source.words, source.widget))
+}
+
+/// `#16994`: a list is shown as a table that opens its page, and every source says what was read
+/// in the reader's language: the names of stores, clouds and roles are data, the rest is words.
+#[tokio::test]
+async fn what_was_read_is_shown_in_a_table_and_said_in_the_readers_words() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    seed_one_store(&platform).await?;
+    let viewer = Asker::holding(&platform, &[("SecurityViewer", &[])]).await?;
+
+    let call = json!({
+        "sensitivity": "Internal", "dataType": "Card number", "exposure": "Public",
+        "provider": "aws", "name": "card",
+    });
+    let (label, words, table) = shown(&viewer, "query_data_stores", call).await?;
+    assert_eq!(
+        label,
+        "Data stores (Internal or above, holding Card number, Public, aws, named like \"card\") - 1 found"
+    );
+    let filters = json!([
+        { "template": "{{sensitivity}} or above", "values": { "sensitivity": { "term": "Internal" } } },
+        { "template": "holding {{dataType}}", "values": { "dataType": "Card number" } },
+        { "template": "{{name}}", "values": { "name": { "term": "Public" } } },
+        { "template": "{{name}}", "values": { "name": "aws" } },
+        { "template": "named like \"{{name}}\"", "values": { "name": "card" } },
+    ]);
+    assert_eq!(
+        words,
+        Some(json!({
+            "template": "Data stores ({{filters}}) - {{count}} found",
+            "values": { "filters": { "list": filters }, "count": { "figure": 1 } },
+        }))
+    );
+    assert_eq!(
+        table,
+        Some(json!({
+            "id": "", "type": "Table", "title": "Data stores (1)",
+            "data": {
+                "columns": [
+                    { "key": "name", "title": "Store", "type": "text" },
+                    { "key": "kind", "title": "Kind", "type": "text" },
+                    { "key": "sensitivity", "title": "Sensitivity", "type": "text" },
+                    { "key": "exposure", "title": "Exposure", "type": "text" },
+                    { "key": "openIssues", "title": "Open issues", "type": "number" },
+                    { "key": "riskScore", "title": "Risk", "type": "number" },
+                ],
+                "rows": [{
+                    "name": "card-exports", "kind": "AWS S3 Bucket", "sensitivity": "Restricted",
+                    "exposure": "Public", "openIssues": 0, "riskScore": 95,
+                }],
+                "tableWords": {
+                    "title": {
+                        "template": "Data stores ({{count}})",
+                        "values": { "count": { "figure": 1 } },
+                    },
+                    // A cloud's kind of store is a product's name.
+                    "cells": [{
+                        "sensitivity": { "term": "Restricted" }, "exposure": { "term": "Public" },
+                    }],
+                },
+                "link": { "type": "DataStores" },
+            },
+        }))
+    );
+
+    // An open issue's status is not what an Open button does.
+    let call = json!({ "severity": "Critical" });
+    let (label, words, table) = shown(&viewer, "query_data_security_issues", call).await?;
+    assert_eq!(label, "Data security issues (open, Critical) - 1 found");
+    assert_eq!(
+        words,
+        Some(json!({
+            "template": "Data security issues (open, {{severity}}) - {{count}} found",
+            "values": { "severity": { "term": "Critical" }, "count": { "figure": 1 } },
+        }))
+    );
+    let table = table.ok_or("the issues")?;
+    assert_eq!(table["title"], "Data security issues (1)");
+    assert_eq!(
+        table["data"]["rows"],
+        json!([{
+            "title": "Anyone can read the cards", "store": "card-exports", "severity": "Critical",
+            "riskScore": 95, "status": "Open",
+        }])
+    );
+    assert_eq!(
+        table["data"]["tableWords"]["cells"],
+        json!([{ "severity": { "term": "Critical" }, "status": { "term": "Open (status)" } }])
+    );
+    assert_eq!(table["data"]["link"]["type"], "DataSecurityIssues");
+
+    let call = json!({ "principal": "role/etl" });
+    let (label, words, table) = shown(&viewer, "query_data_store_access", call).await?;
+    assert_eq!(label, "Data stores \"role/etl\" can reach - 2 found");
+    let values = json!({ "principal": "role/etl", "count": { "figure": 2 } });
+    assert_eq!(words.map(|words| words["values"].clone()), Some(values));
+    let table = table.ok_or("what a role reaches")?;
+    assert_eq!(table["title"], "What \"role/etl\" can reach (2)");
+    assert_eq!(
+        table["data"]["rows"],
+        json!([
+            {
+                "store": "card-exports", "sensitivity": "Restricted", "level": "Read",
+                "grantedVia": "Bucket policy", "principal": "etl",
+            },
+            {
+                "store": "site-images", "sensitivity": "Internal", "level": "Write",
+                "grantedVia": "Bucket policy", "principal": "etl",
+            },
+        ])
+    );
+    assert_eq!(
+        table["data"]["tableWords"]["cells"],
+        json!([
+            { "sensitivity": { "term": "Restricted" }, "level": { "term": "Read" } },
+            { "sensitivity": { "term": "Internal" }, "level": { "term": "Write" } },
+        ])
+    );
+    assert_eq!(table["data"]["link"]["type"], "DataSecurityAccess");
+
+    for (tool, call, label, template) in [
+        (
+            "query_data_stores",
+            json!({ "dataStoreId": CARDS }),
+            "Data store card-exports",
+            "Data store {{name}}",
+        ),
+        (
+            "query_data_security_issues",
+            json!({ "dataSecurityIssueId": PUBLIC_CARDS }),
+            "Data security issue: Anyone can read the cards",
+            "Data security issue: {{title}}",
+        ),
+        (
+            "query_data_store_access",
+            json!({ "dataStoreId": CARDS }),
+            "Who can reach the data store - 5 found",
+            "Who can reach the data store - {{count}} found",
+        ),
+        // Nothing to show.
+        (
+            "query_data_store_access",
+            json!({ "principal": "nobody-by-this-name" }),
+            "Data stores \"nobody-by-this-name\" can reach - 0 found",
+            "Data stores \"{{principal}}\" can reach - {{count}} found",
+        ),
+    ] {
+        let (called, words, table) = shown(&viewer, tool, call).await?;
+        assert_eq!(called, label);
+        let words = words.ok_or("in the reader's words")?;
+        assert_eq!(words["template"], template);
+        assert_eq!(table, None, "{label}");
     }
     Ok(())
 }

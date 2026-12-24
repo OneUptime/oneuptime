@@ -31,10 +31,6 @@ pub(super) fn pg_select_cols(cols: &[&str]) -> Map<String, Value> {
         .collect()
 }
 
-pub(super) fn pg_sort(col: &str, dir: &str) -> Map<String, Value> {
-    Map::from_iter([(col.to_string(), json!(dir))])
-}
-
 pub(super) fn pg_plain<'a>(row: &'a PgRow, key: &str) -> Option<&'a Value> {
     let val = row.get(key)?;
     match val.as_object() {

@@ -31,6 +31,21 @@ impl PgClickHouseToolExecutor {
         .unwrap_or_else(|| Err(crate::incidents_tool_reads::NOT_READ_HERE.to_string()))
     }
 
+    /// `list_code_repositories`: those whose code the tools may read, as whoever reads here may.
+    pub(super) async fn tool_list_code_repositories(
+        &self,
+        args: &Value,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let (service, props) = self.pg_reader();
+        let project_id = self.caller.project_id;
+        let args = args.as_object().cloned().unwrap_or_default();
+        let allowance = &self.code_repositories;
+        crate::code_reads::list_code_repositories(&service, project_id, &props, allowance, &args)
+            .await
+            .map(crate::code_reads::CodeReadOutput::into_outcome)
+            .map_err(|error| error.to_string())
+    }
+
     /// `find_code_for_exception`, `search_code`, and `read_code_file`, reading connected code
     /// repositories as the viewer when `viewer_resource_access` is set, or as OneUptime for
     /// autonomous runs ([`crate::code_reads`]), of those the run's AI rules name.
