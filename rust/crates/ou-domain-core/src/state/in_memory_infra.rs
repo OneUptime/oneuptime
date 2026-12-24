@@ -604,14 +604,6 @@ impl NetworkInventoryStore for InMemoryCoreStore {
             .cloned())
     }
 
-    async fn upsert_network_device(&self, device: NetworkDeviceRecord) -> Result<(), DomainError> {
-        self.inner
-            .write()
-            .network_devices
-            .insert(device.id.to_ascii_lowercase(), device);
-        Ok(())
-    }
-
     async fn list_network_sites(
         &self,
         project_id: &str,
@@ -674,45 +666,6 @@ impl NetworkInventoryStore for InMemoryCoreStore {
             .write()
             .discovery_imports
             .insert(job.id.to_ascii_lowercase(), job);
-        Ok(())
-    }
-
-    async fn list_linked_appliances(&self, project_id: &str) -> Result<Vec<Value>, DomainError> {
-        let pid = project_id.to_ascii_lowercase();
-        Ok(self
-            .inner
-            .read()
-            .linked_appliances
-            .iter()
-            .filter(|((p, _), _)| p == &pid)
-            .map(|((_, app_id), dev_id)| {
-                json!({
-                    "applianceId": app_id.to_ascii_uppercase(),
-                    "networkDeviceId": dev_id,
-                })
-            })
-            .collect())
-    }
-
-    async fn set_linked_appliance(
-        &self,
-        project_id: &str,
-        appliance_id: &str,
-        device_id: Option<String>,
-    ) -> Result<(), DomainError> {
-        let key = (
-            project_id.to_ascii_lowercase(),
-            appliance_id.to_ascii_lowercase(),
-        );
-        let mut guard = self.inner.write();
-        match device_id {
-            Some(did) => {
-                guard.linked_appliances.insert(key, did);
-            }
-            None => {
-                guard.linked_appliances.remove(&key);
-            }
-        }
         Ok(())
     }
 
