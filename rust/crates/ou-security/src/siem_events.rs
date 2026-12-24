@@ -5,6 +5,7 @@
 
 use crate::log_parsers::js::{js_prefix, js_trim};
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_config::each_once;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -235,16 +236,9 @@ fn valid_ip_address(value: &str) -> String {
     }
 }
 
-fn unique_values<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let mut kept: Vec<String> = Vec::new();
-
-    for value in values.into_iter().map(js_trim) {
-        if !value.is_empty() && !kept.iter().any(|known| known == value) {
-            kept.push(value.to_owned());
-        }
-    }
-
-    kept
+fn unique_values<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    let values = values.into_iter().map(js_trim);
+    each_once(values.filter(|value| !value.is_empty()))
 }
 
 fn is_finding(record: &SecurityEventRecord) -> bool {
