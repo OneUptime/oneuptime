@@ -194,14 +194,14 @@ sipVoiceGateway:
 
 Avec Docker Compose, définissez `SIP_SRTP_MODE=required` (ou `optional`) dans `config.env`. Les clés maîtresses en ligne `a=crypto` sont automatiquement masquées des journaux et messages d'erreur.
 
-## OAuth2 and Token-Exchange Authentication (HTTP Template)
+## Authentification par OAuth2 et échange de jetons (Modèle HTTP)
 
-When an internal SMS or voice gateway forbids static long-lived API keys (for example, gateways fronted by **Keycloak**, **Authentik**, or **Wazo `wazo-auth`**), expand the **Advanced** section of the **HTTP Template** provider and set **Token Authentication** (`tokenAuthMode`) to either:
+Quand une passerelle interne de SMS ou de voix interdit les clés API statiques de longue durée (par exemple une passerelle placée derrière **Keycloak**, **Authentik** ou **Wazo `wazo-auth`**), dépliez la section **Avancé** du fournisseur **Modèle HTTP** et réglez **Authentification par jeton** (`tokenAuthMode`) sur l'une de ces valeurs :
 
-- **OAuth 2.0 Client Credentials** (`oauth2-client-credentials`): exchanges `oauth2ClientId` and encrypted `oauth2ClientSecret` (with optional `oauth2Scope`) at `tokenUrl` via `application/x-www-form-urlencoded` or `application/json`.
-- **Custom Sign-In Endpoint** (`custom-login`): posts a custom JSON or form payload (`tokenBodyTemplate`) or HTTP Basic credentials to `tokenUrl` and extracts the session token from any nested JSON path (`tokenResponseJsonPath`, e.g. `data.token`).
+- **Identifiants client OAuth 2.0** (`oauth2-client-credentials`) : échange `oauth2ClientId` et le `oauth2ClientSecret` chiffré (avec `oauth2Scope` en option) contre un jeton auprès de `tokenUrl`, en `application/x-www-form-urlencoded` ou `application/json`.
+- **Point de terminaison de connexion personnalisé** (`custom-login`) : envoie à `tokenUrl` un contenu de votre choix en JSON ou en formulaire (`tokenBodyTemplate`), ou des identifiants HTTP Basic, et extrait le jeton de session de n'importe quel chemin JSON imbriqué (`tokenResponseJsonPath`, p. ex. `data.token`).
 
-Tokens are cached per provider configuration with a 30-second proactive refresh buffer, concurrent alert bursts deduplicate into a single token request, and an HTTP `401` from the SMS/Call endpoint automatically invalidates the cached token and retries once. All token requests honor `customCaPem` and the cluster `ssl.trustedCaBundle`, and both client secrets and minted tokens are scrubbed from logs and error messages.
+Les jetons sont gardés en cache pour chaque configuration de fournisseur et renouvelés 30 secondes avant leur expiration. Quand beaucoup d'alertes arrivent en même temps, elles partagent une seule demande de jeton, et si le point de terminaison des SMS ou des appels répond par un HTTP `401`, le jeton gardé est écarté automatiquement et une nouvelle tentative est faite, une seule fois. Toutes les demandes de jeton respectent `customCaPem` et le `ssl.trustedCaBundle` du cluster, et les secrets client comme les jetons émis sont retirés des journaux et des messages d'erreur.
 
 ```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
 {

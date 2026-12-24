@@ -194,14 +194,14 @@ sipVoiceGateway:
 
 برای Docker Compose مقدار `SIP_SRTP_MODE=required` (یا `optional`) را در `config.env` تنظیم کنید. کلیدهای اصلی درون‌خطی `a=crypto` به‌طور خودکار از گزارش‌ها و پیام‌های خطا حذف می‌شوند.
 
-## OAuth2 and Token-Exchange Authentication (HTTP Template)
+## احراز هویت با OAuth2 و مبادلهٔ توکن (قالب HTTP)
 
-When an internal SMS or voice gateway forbids static long-lived API keys (for example, gateways fronted by **Keycloak**, **Authentik**, or **Wazo `wazo-auth`**), expand the **Advanced** section of the **HTTP Template** provider and set **Token Authentication** (`tokenAuthMode`) to either:
+وقتی یک درگاه داخلی پیامک یا صدا کلیدهای API ثابت با عمر طولانی را نمی‌پذیرد (برای نمونه درگاهی که پشت **Keycloak**، **Authentik** یا **Wazo `wazo-auth`** است)، بخش **پیشرفته** را در ارائه‌دهندهٔ **قالب HTTP** باز کنید و **احراز هویت با توکن** (`tokenAuthMode`) را روی یکی از این‌ها بگذارید:
 
-- **OAuth 2.0 Client Credentials** (`oauth2-client-credentials`): exchanges `oauth2ClientId` and encrypted `oauth2ClientSecret` (with optional `oauth2Scope`) at `tokenUrl` via `application/x-www-form-urlencoded` or `application/json`.
-- **Custom Sign-In Endpoint** (`custom-login`): posts a custom JSON or form payload (`tokenBodyTemplate`) or HTTP Basic credentials to `tokenUrl` and extracts the session token from any nested JSON path (`tokenResponseJsonPath`, e.g. `data.token`).
+- **اطلاعات کلاینت OAuth 2.0** (`oauth2-client-credentials`): مقدار `oauth2ClientId` و `oauth2ClientSecret` رمزنگاری‌شده را (با `oauth2Scope` اختیاری) در `tokenUrl` با `application/x-www-form-urlencoded` یا `application/json` با یک توکن مبادله می‌کند.
+- **نقطه پایانی ورود سفارشی** (`custom-login`): محتوای دلخواه شما را به شکل JSON یا فرم (`tokenBodyTemplate`) یا اطلاعات ورود HTTP Basic را به `tokenUrl` می‌فرستد و توکن نشست را از هر مسیر تودرتوی JSON بیرون می‌آورد (`tokenResponseJsonPath`، برای نمونه `data.token`).
 
-Tokens are cached per provider configuration with a 30-second proactive refresh buffer, concurrent alert bursts deduplicate into a single token request, and an HTTP `401` from the SMS/Call endpoint automatically invalidates the cached token and retries once. All token requests honor `customCaPem` and the cluster `ssl.trustedCaBundle`, and both client secrets and minted tokens are scrubbed from logs and error messages.
+توکن‌ها برای هر پیکربندی ارائه‌دهنده در حافظهٔ نهان می‌مانند و ۳۰ ثانیه پیش از انقضا تازه می‌شوند. وقتی هشدارهای بسیاری هم‌زمان برسند، همه از یک درخواست توکن استفاده می‌کنند، و اگر نقطهٔ پایانی پیامک یا تماس با HTTP `401` پاسخ دهد، توکن نگه‌داشته‌شده خودکار کنار گذاشته می‌شود و یک بار دیگر تلاش می‌شود. همهٔ درخواست‌های توکن از `customCaPem` و `ssl.trustedCaBundle` کلاستر پیروی می‌کنند، و هم رازهای کلاینت و هم توکن‌های صادرشده از لاگ‌ها و پیام‌های خطا پاک می‌شوند.
 
 ```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
 {
