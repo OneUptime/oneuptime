@@ -1868,22 +1868,16 @@ async fn cloud_cost_breakdown_tag_key_is_parameterized() -> Result<(), Box<dyn s
     Ok(())
 }
 
-/// Regression test for #14437 Finding 2: `POST /metrics/aggregate` must look up
-/// `metricPointType` from ClickHouse (and cache it) before invoking `MetricRollupRouter`,
+/// Regression test for #14437 Finding 2: `POST /metrics/aggregate` must ask ClickHouse whether
+/// the metric has distributions (and remember it) before invoking `MetricRollupRouter`,
 /// so Histogram/ExponentialHistogram/Summary metrics use distribution-aware aggregation
 /// (`sum(sum)/sum(count)`) rather than unweighted `avg(value)`.
 #[tokio::test]
 async fn metric_aggregate_resolves_and_caches_metric_point_type_for_histograms(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mock = MockClickHouse::start(|req| {
-        if req.contains("any(metricPointType)") {
-            return (
-                200,
-                ndjson(&[json!({
-                    "name": "http.server.request.duration",
-                    "pt": "Histogram"
-                })]),
-            );
+        if req.contains("existsFlag") {
+            return (200, ndjson(&[json!({ "existsFlag": 1 })]));
         }
         (
             200,
@@ -1923,14 +1917,12 @@ async fn metric_aggregate_resolves_and_caches_metric_point_type_for_histograms(
 
     let reqs_first: Vec<String> = mock.requests.lock().clone();
     assert!(
-        reqs_first
-            .iter()
-            .any(|r| r.contains("any(metricPointType)")),
+        reqs_first.iter().any(|r| r.contains("existsFlag")),
         "expected metricPointType lookup query before routing, got: {reqs_first:?}"
     );
     let agg_sql = reqs_first
         .iter()
-        .find(|r| !r.contains("any(metricPointType)"))
+        .find(|r| !r.contains("existsFlag"))
         .ok_or("expected aggregate query")?;
     assert!(
         agg_sql.contains("sum") && agg_sql.contains("count"),
@@ -1963,9 +1955,7 @@ async fn metric_aggregate_resolves_and_caches_metric_point_type_for_histograms(
     );
     let reqs_second: Vec<String> = mock.requests.lock().clone();
     assert!(
-        !reqs_second
-            .iter()
-            .any(|r| r.contains("any(metricPointType)")),
+        !reqs_second.iter().any(|r| r.contains("existsFlag")),
         "expected cached metricPointType lookup hit, got: {reqs_second:?}"
     );
     let agg_sql2 = reqs_second

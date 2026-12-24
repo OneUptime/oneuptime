@@ -9,6 +9,7 @@ use ou_db_ch::{
     replace_entity_mutable_metrics, AggregateRequest, AggregationInterval, AggregationType,
     ClickHouseClient, ClickHouseError, LogProjectionRouter, MetricRollupRouter, MetricRouteTarget,
     MetricRoutingHints, MutableMetricPoint, SortOrder, TopKConfig, TopKRankBy,
+    DISTRIBUTION_POINT_TYPES,
 };
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -94,7 +95,7 @@ async fn rows(
     let plan = MetricRollupRouter::new(client.database()).route_aggregate(
         request,
         &MetricRoutingHints {
-            point_type: Some(point_type.to_owned()),
+            holds_distributions: DISTRIBUTION_POINT_TYPES.contains(&point_type),
             ..MetricRoutingHints::default()
         },
     )?;
