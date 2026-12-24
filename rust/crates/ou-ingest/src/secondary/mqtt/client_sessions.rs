@@ -45,6 +45,16 @@ struct OpenSession {
     ended: watch::Receiver<()>,
 }
 
+impl OpenSession {
+    /// Whether a newer one that signed in with the device credential `credential_id`, or for
+    /// `None` with an ingestion key, may end it. An ingestion key speaks for its whole project,
+    /// but a device's credential for that device alone: it ends no session that signed in with
+    /// anything else.
+    fn ends_for(&self, credential_id: Option<&str>) -> bool {
+        credential_id.is_none() || self.credential_id.as_deref() == credential_id
+    }
+}
+
 /// A client's session, open until this is dropped. Its Last Will is taken before that.
 #[derive(Debug)]
 pub(super) struct ClientSession {
@@ -59,10 +69,16 @@ pub(super) struct ClientSession {
 }
 
 impl ClientSessions {
+    /// Whether [`open`](Self::open) would tell an older session of `client` to end.
+    pub(super) fn has_older(&self, client: &ClientKey, credential_id: Option<&str>) -> bool {
+        let open = self.0.lock();
+        let mut of_client = open.by_client.get(client).into_iter().flatten();
+        of_client.any(|session| session.ends_for(credential_id))
+    }
+
     /// Opens a session of `client`, signed in with the device credential `credential_id` or, for
-    /// `None`, with an ingestion key, and tells the client's older sessions to end. An ingestion
-    /// key speaks for its whole project, but a device's credential for that device alone: it ends
-    /// no session that signed in with anything else.
+    /// `None`, with an ingestion key, and tells the client's older sessions to end that it may
+    /// end.
     pub(super) fn open(
         self: &Arc<Self>,
         client: ClientKey,
@@ -76,7 +92,7 @@ impl ClientSessions {
         let of_client = open.by_client.entry(client.clone()).or_default();
         let mut older = Vec::new();
         for session in of_client.iter() {
-            if credential_id.is_none() || session.credential_id.as_deref() == credential_id {
+            if session.ends_for(credential_id) {
                 session.replace.send_replace(true);
                 older.push(session.ended.clone());
             }
