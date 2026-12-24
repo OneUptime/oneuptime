@@ -8,9 +8,7 @@
 //! `AuditLogV2`.
 
 use crate::audit_export::{
-    build_session_audit_changes, build_sign_in_failure_changes, infer_root_resource_column,
-    is_audit_secret_column, is_operation_excluded_from_audit, resource_name_columns_for_table,
-    resource_name_relation, AUDIT_NAME_LIKE_COLUMNS,
+    build_session_audit_changes, build_sign_in_failure_changes, is_operation_excluded_from_audit,
 };
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use async_trait::async_trait;
@@ -26,7 +24,7 @@ use ou_db_pg::{
 };
 use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 use ou_jobs::{EnqueueJob, PgJobQueue};
-use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
+use ou_schema_ir::PgTableDescriptor;
 use ou_workers::consumers::audit_log_write::{audit_log_write_job, store_audit_log_entries};
 use parking_lot::RwLock;
 use serde_json::{Map, Value};
@@ -45,13 +43,15 @@ mod branding_help;
 mod columns_in_words;
 mod entry_values;
 mod leaving_entries;
+mod record_names;
 mod routes;
 mod settings_cache;
 mod store_and_export;
-use audited_fields::{is_personal, AuditedFields, Held};
+use audited_fields::{AuditedFields, Held};
 pub use branding_help::ShownBranding;
 use columns_in_words::InWords;
 use entry_values::{is_same, marked, told_change, told_value};
+use record_names::{kind_and_root, name_of};
 pub use routes::*;
 pub use settings_cache::{
     GOVERNANCE_SETTINGS_CACHE_TTL_MS, GOVERNANCE_SETTINGS_FAILURE_BACKOFF_MS,
@@ -94,10 +94,6 @@ pub const IDLE_TIMEOUT_SWEEP_MARGIN_MINUTES: i64 = 30;
 
 /// Redaction placeholder matching Node's `AUDIT_LOG_REDACTED_VALUE`.
 pub const AUDIT_LOG_REDACTED_VALUE: &str = "[REDACTED]";
-
-/// Candidate display-name columns checked after `TableDescriptor.display_name_column`
-/// (`AUDIT_LOG_NAME_COLUMNS`).
-const AUDIT_NAME_CANDIDATES: &[&str] = &["name", "title", "displayName"];
 
 /// Shared cell pointing to the active [`PgAuditLogRecorder`] so `Project` write hooks can
 /// invalidate cached audit settings immediately on update/delete.
@@ -180,14 +176,6 @@ pub fn register_governance_model_hooks(
     registry.register_additional(PROJECT_TABLE, Arc::new(PgAuditProjectHook::new(audit_cell)))
 }
 
-fn is_unreadable_column(col: &PgColumnDescriptor) -> bool {
-    col.has_declared_access_control() && col.read_permissions().is_empty()
-}
-
-fn is_redacted_column(table_name: &str, col: &PgColumnDescriptor) -> bool {
-    is_audit_secret_column(table_name, col.name, Some(col))
-}
-
 /// The records `value` names, each by its id and by its name where the change says it, whatever
 /// else a request sent of them (`AuditLogRecorder.serializeRelationReference`).
 fn reference_of(value: &Value) -> Value {
@@ -238,65 +226,6 @@ fn held_field(table_name: &str, field: &str, held: Held, side: &str, value: &Val
         Held::Value => told_value(value),
     };
     serde_json::json!({ "field": field, side: value })
-}
-
-/// Resolves `(resource_type, resource_name, root_resource_type, root_resource_id)` from
-/// schema metadata and a PostgreSQL row snapshot using Node's exact `AUDIT_LOG_ROOT_RESOURCE_TABLES`
-/// and `inferRootResource` rules (`#14481` Finding 3). A row with no name of its own is named
-/// after the person, or the other record, it is about, where `row` holds what its relations name;
-/// one that only its own person may read is not named.
-pub fn resolve_audit_resource_metadata(
-    table: Option<&PgTableDescriptor>,
-    table_name: &str,
-    record_id: &str,
-    row: Option<&Map<String, Value>>,
-) -> (String, Option<String>, String, String) {
-    let resource_type = table
-        .map(|t| t.singular_name.to_string())
-        .unwrap_or_else(|| table_name.to_string());
-
-    let named_row = row.filter(|_| !table.is_some_and(is_personal));
-    let resource_name = named_row.and_then(|map| {
-        let mut candidates: Vec<&str> = Vec::new();
-        if let Some(display_col) = table.and_then(|t| t.display_name_column) {
-            candidates.push(display_col);
-        }
-        candidates.extend_from_slice(AUDIT_NAME_CANDIDATES);
-        if let Some(custom) = resource_name_columns_for_table(table_name) {
-            candidates.extend_from_slice(custom);
-        }
-        candidates.extend_from_slice(AUDIT_NAME_LIKE_COLUMNS);
-        for field in candidates {
-            let col = table.and_then(|t| t.find_column(field));
-            if col.is_some_and(|c| is_unreadable_column(c) || is_redacted_column(table_name, c)) {
-                continue;
-            }
-            if let Some(text) = map
-                .get(field)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                return Some(text.to_string());
-            }
-        }
-        let named_after = map.get(resource_name_relation(table?)?)?;
-        let name = named_after.get("name").and_then(Value::as_str);
-        name.map(str::to_string)
-    });
-
-    let root = table.zip(row).and_then(|(t, map)| {
-        let (target_type, fk_col) = infer_root_resource_column(t)?;
-        let fk_val = map
-            .get(fk_col)
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())?;
-        Some((target_type.to_string(), fk_val.to_string()))
-    });
-
-    let (root_type, root_id) =
-        root.unwrap_or_else(|| (resource_type.clone(), record_id.to_string()));
-    (resource_type, resource_name, root_type, root_id)
 }
 
 /// Builds redacted Node-format audit `changes` JSON entries for `Create`, `Update`, or `Delete`,
@@ -737,8 +666,8 @@ impl PgAuditLogRecorder {
     }
 
     /// Evaluates eligibility and queues one ClickHouse `AuditLogV2` row for `event`,
-    /// enriching `resourceType` (singular display name), `resourceName`, `rootResourceType`,
-    /// `rootResourceId`, and redacted `changes` from the schema descriptor and PG row.
+    /// enriching `resourceType`, `resourceName`, `rootResourceType`, `rootResourceId`, and
+    /// redacted `changes` from the schema descriptor and PG row.
     pub async fn record_event(
         &self,
         event: &AuditEvent,
@@ -863,14 +792,14 @@ impl PgAuditLogRecorder {
             Some(uid) => self.lookup_user(uid).await,
             None => (None, None),
         };
-        let metadata_row = current_row.as_ref().or(before);
-        let (resource_type, resource_name, root_resource_type, root_resource_id) =
-            resolve_audit_resource_metadata(
-                table,
-                &event.table_name,
-                &event.record_id,
-                metadata_row,
-            );
+        let record_row = current_row.as_ref().or(before);
+        let resource_name = match table.zip(record_row) {
+            Some((table, row)) => name_of(&self.pool, table, row, project_id).await,
+            None => None,
+        };
+        let (resource_type, root) =
+            kind_and_root(table, &event.table_name, &event.record_id, record_row);
+        let (root_resource_type, root_resource_id) = root.unzip();
         let changes_json = Value::Array(changes).to_string();
         let retention = now + ChronoDuration::days(effective_settings.retention_days);
         let ran_as = WorkflowRunAsColumns::of(event);
@@ -1646,27 +1575,6 @@ mod governance_unit_tests {
             Some(Uuid::nil())
         );
         assert!(parse_project_uuid("not-a-uuid").is_err());
-
-        let mut tl_valid = Map::new();
-        tl_valid.insert("monitorId".to_string(), json!("mon-42"));
-        let (_, _, rt_valid, rid_valid) = resolve_audit_resource_metadata(
-            find_table("MonitorStatusTimeline"),
-            "MonitorStatusTimeline",
-            "tl-1",
-            Some(&tl_valid),
-        );
-        assert_eq!(rt_valid, "Monitor");
-        assert_eq!(rid_valid, "mon-42");
-
-        let mut tl_empty = Map::new();
-        tl_empty.insert("monitorId".to_string(), json!(""));
-        let (_, _, _, rid_empty) = resolve_audit_resource_metadata(
-            find_table("MonitorStatusTimeline"),
-            "MonitorStatusTimeline",
-            "tl-2",
-            Some(&tl_empty),
-        );
-        assert_eq!(rid_empty, "tl-2");
     }
 
     /// `getWorkflowRunAsAuditColumns`: what an entry says a workflow ran as, and with whose
