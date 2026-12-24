@@ -26,7 +26,6 @@ use ou_telemetry::auth::{
     IngestionBudgetGate, TelemetryIngestSurface, TelemetryIngestionKeyPolicy,
     TelemetryIngestionKeyType,
 };
-use ou_telemetry::correlation::extract_resource_entity_keys;
 use ou_telemetry::exception::extract_exceptions_from_span;
 use ou_telemetry::ingest_refusals::count_budget_refusal;
 use ou_telemetry::key_refusals::RefusedKey;
@@ -39,6 +38,7 @@ use ou_telemetry::otlp_http::{
     IngestProcessError, OtlpIngestService, SERVICE_UNAVAILABLE_RETRY_AFTER_SECS,
 };
 use ou_telemetry::pipelines::is_reserved_metric_name;
+use ou_telemetry::resource_entities::{attribute_texts, extract_resource_entity_keys};
 use ou_telemetry::span_repair::apply_span_repairs;
 use ou_telemetry::special_logs::apply_special_log_parsers;
 use serde_json::{json, Value};
@@ -319,25 +319,19 @@ fn build_standalone_context(
     header_service: Option<&str>,
     now: DateTime<Utc>,
 ) -> RowMaterializeContext {
-    let mut res_map = BTreeMap::new();
-    if let Some(res) = resource {
-        for kv in &res.attributes {
-            res_map.insert(kv.key.clone(), kv.value.to_attr_string());
-        }
-    }
+    let mut texts = attribute_texts(resource.map_or(&[][..], |res| &res.attributes));
     if let Some(svc) = pinned_service
         .or(header_service)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        res_map.insert("service.name".to_string(), svc.to_string());
+        texts.insert("service.name".to_string(), svc.to_string());
     }
-    let service_name = res_map
+    let service_name = texts
         .get("service.name")
         .cloned()
-        .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| UNKNOWN_SERVICE_NAME.to_string());
-    let (entity_keys, scalar_entity_keys) = extract_resource_entity_keys(project_id, &res_map);
+    let (entity_keys, scalar_entity_keys) = extract_resource_entity_keys(project_id, &texts);
     let mut resource_stamps = BTreeMap::new();
     resource_stamps.insert("oneuptime.service.id".to_string(), project_id.to_string());
     resource_stamps.insert("oneuptime.service.name".to_string(), service_name);

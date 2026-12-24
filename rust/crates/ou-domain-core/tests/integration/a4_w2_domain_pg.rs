@@ -1741,18 +1741,20 @@ async fn a4_t8_11_openstack_summary_reach_of_instance_left_out_labels_and_check_
         .execute(&pool)
         .await?;
     }
-    for (sid, sname) in [
-        (svc_host_id, "payments-api"),
-        (svc_k8s_id, "checkout-worker"),
+    // One spelled as it was reported, and one renamed since (#17981).
+    for (sid, sname, telemetry_name) in [
+        (svc_host_id, "Payments-API", None),
+        (svc_k8s_id, "Checkout", Some("Checkout-Worker")),
     ] {
         sqlx::query(
-            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
-               VALUES ($1, 1, $2, $3, $4)"#,
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "telemetryServiceName")
+               VALUES ($1, 1, $2, $3, $4, $5)"#,
         )
         .bind(sid)
         .bind(pid)
         .bind(sname)
         .bind(format!("s-{}", sid.simple()))
+        .bind(telemetry_name)
         .execute(&pool)
         .await?;
     }
