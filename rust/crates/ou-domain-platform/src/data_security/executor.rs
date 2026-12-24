@@ -9,21 +9,26 @@
 //! - A store's owners' email held for OneUptime AI's analysis is sent.
 //! - Every five minutes the stores whose content is due are claimed, and each is sampled by a job
 //!   of its own ([`super::content_scan`]).
+//! - Every five minutes the projects whose cloud's activity log says a store changed are found,
+//!   and a job each writes what it says of a sensitive store into Security Events
+//!   ([`super::change_signals`]).
 //!
 //! While Data Security is switched off on the server its schedules queue nothing; discovery goes
 //! on until Data Observability is off too, as the stores it finds are the databases and buckets
 //! Data Observability suggests and watches.
 
 use super::ai::owner_notice::{self, NoticeOutcome};
+use super::change_signals::{projects_to_record, record_store_changes};
 use super::cloud::runner::{due_connections, read_connection, ConnectionReadOutcome};
 use super::content_scan::runner::{queue_due_scans, scan_store, ScanContext, ScanOutcome};
 use super::discovery::discover_project;
 use super::evaluator::evaluate_project;
 use super::grouper::Grouper;
 use super::jobs::{
-    queue_connection_read, queue_discovery, queue_evaluation, queue_telemetry_scan,
-    read_connection_read_account_ids, HeldOwnerNotice, DISCOVER_PROJECT_JOB, EVALUATE_PROJECT_JOB,
-    GROUP_ISSUES_JOB, NOTIFY_OWNERS_JOB, READ_CONNECTION_JOB, READ_DUE_CONNECTIONS_JOB,
+    queue_connection_read, queue_discovery, queue_evaluation, queue_store_changes,
+    queue_telemetry_scan, read_connection_read_account_ids, HeldOwnerNotice, DISCOVER_PROJECT_JOB,
+    EVALUATE_PROJECT_JOB, GROUP_ISSUES_JOB, NOTIFY_OWNERS_JOB, READ_CONNECTION_JOB,
+    READ_DUE_CONNECTIONS_JOB, RECORD_PROJECT_STORE_CHANGES_JOB, RECORD_STORE_CHANGES_JOB,
     SCAN_PROJECT_TELEMETRY_JOB, SCAN_STORE_JOB,
 };
 use super::schedules::{discovery_projects, evaluation_projects};
@@ -54,7 +59,7 @@ pub const SCAN_DUE_STORES_JOB: &str = "DataSecurity:ScanDueStores";
 pub const SCAN_TELEMETRY_JOB: &str = "DataSecurity:ScanTelemetry";
 
 /// The jobs [`DataSecurityExecutor`] runs.
-pub const JOBS: [&str; 12] = [
+pub const JOBS: [&str; 14] = [
     DISCOVER_JOB,
     DISCOVER_PROJECT_JOB,
     EVALUATE_ALL_JOB,
@@ -63,6 +68,8 @@ pub const JOBS: [&str; 12] = [
     NOTIFY_OWNERS_JOB,
     READ_CONNECTION_JOB,
     READ_DUE_CONNECTIONS_JOB,
+    RECORD_PROJECT_STORE_CHANGES_JOB,
+    RECORD_STORE_CHANGES_JOB,
     SCAN_DUE_STORES_JOB,
     SCAN_PROJECT_TELEMETRY_JOB,
     SCAN_STORE_JOB,
@@ -304,6 +311,59 @@ impl DataSecurityExecutor {
     }
 }
 
+/// The cloud's activity log is kept in ClickHouse.
+const NO_CLICKHOUSE: &str = "ClickHouse is not configured";
+
+impl DataSecurityExecutor {
+    async fn execute_record_store_changes(
+        &self,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        if self.is_data_security_off().await {
+            return Ok(done(0, "Data Security is off".into()));
+        }
+        let Some(clickhouse) = &self.deps.clickhouse else {
+            return Ok(done(0, NO_CLICKHOUSE.into()));
+        };
+        let projects = projects_to_record(clickhouse, Utc::now())
+            .await
+            .map_err(HandlerError::Failed)?;
+        let queued = queue_each(&self.deps.pool, &projects, ctx, |pool, id| async move {
+            queue_store_changes(&pool, id).await
+        })
+        .await;
+        Ok(done(
+            queued,
+            format!("Queued the store changes of {queued} projects"),
+        ))
+    }
+
+    async fn execute_record_project_store_changes(
+        &self,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        if self.is_data_security_off().await {
+            return Ok(done(0, "Data Security is off".into()));
+        }
+        let Some(project_id) = id_in(&ctx.payload, "projectId") else {
+            return Ok(done(0, "The job names no project".into()));
+        };
+        let Some(clickhouse) = &self.deps.clickhouse else {
+            return Ok(done(0, NO_CLICKHOUSE.into()));
+        };
+        let changes = record_store_changes(&self.deps, clickhouse, project_id)
+            .await
+            .map_err(HandlerError::Failed)?;
+        Ok(done(
+            changes.recorded,
+            format!(
+                "Project {project_id}: {} changes read, {} of a known store, {} security events written",
+                changes.read, changes.matched, changes.recorded
+            ),
+        ))
+    }
+}
+
 #[async_trait]
 impl DomainJobExecutor for DataSecurityExecutor {
     async fn execute(
@@ -444,6 +504,10 @@ impl DomainJobExecutor for DataSecurityExecutor {
                 ))
             }
             SCAN_STORE_JOB => self.execute_scan_store(ctx).await,
+            RECORD_STORE_CHANGES_JOB => self.execute_record_store_changes(ctx).await,
+            RECORD_PROJECT_STORE_CHANGES_JOB => {
+                self.execute_record_project_store_changes(ctx).await
+            }
             SCAN_TELEMETRY_JOB => {
                 if self.is_data_security_off().await {
                     return Ok(done(0, "Data Security is off".into()));

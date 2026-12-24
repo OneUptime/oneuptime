@@ -783,6 +783,7 @@ mod tests {
             actor_session: None,
             grants_access: None,
             changes_posture: None,
+            removes_protection: None,
             resources: vec![TouchedResource {
                 id: service_arn(),
                 resource_type: None,

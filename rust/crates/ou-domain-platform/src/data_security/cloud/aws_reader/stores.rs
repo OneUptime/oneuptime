@@ -7,6 +7,7 @@ use crate::data_security::cloud::{
 };
 use crate::data_security::discovery::CloudStoreRead;
 use crate::data_security::kinds::kind;
+use crate::data_security::posture::SNAPSHOT_IDS_FACT;
 use crate::data_security::response::aws::is_aws_region;
 use ou_domain_core::cloud_savings::xml::{read_tag, read_tags};
 use reqwest::Method;
@@ -242,6 +243,10 @@ pub(super) fn apply_snapshots(
         .map(|s| s.id.clone())
         .collect();
     set_string_list(&mut store.posture, "sharedSnapshotIds", Some(shared_ids));
+    // The activity log names only the snapshot when it is shared or exported: this says whose
+    // it is.
+    let own_ids: Vec<String> = own.iter().map(|snapshot| snapshot.id.clone()).collect();
+    set_string_list(&mut store.posture, SNAPSHOT_IDS_FACT, Some(own_ids));
 
     for snapshot in own {
         add_snapshot_access(ctx, store, snapshot);

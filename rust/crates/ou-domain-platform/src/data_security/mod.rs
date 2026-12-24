@@ -20,6 +20,9 @@
 //! Compliance page and on the pages of the resources the stores are on, less what those resources
 //! turned off ([`resource_compliance`]).
 //!
+//! What the cloud's activity log says of a change to a sensitive store - made public, its snapshot
+//! shared, its encryption taken off - is told to Security Events ([`change_signals`]).
+//!
 //! [`executor`] runs the jobs; [`schedules`] and [`jobs`] decide and queue them.
 
 pub mod access;
@@ -27,6 +30,7 @@ pub mod actions;
 pub mod ai;
 pub mod audit_evidence;
 pub mod audit_evidence_reader;
+mod change_signals;
 pub mod checks;
 pub mod cloud;
 pub mod cloud_region_country;
