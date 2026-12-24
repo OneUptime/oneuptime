@@ -1,4 +1,4 @@
-use super::update_reader::{check_nesting, read_update, Place};
+use super::update_reader::{check_document, read_update, Place};
 use super::*;
 
 // ============================================================================
@@ -217,8 +217,8 @@ pub fn ydoc_to_markdown(doc: &Doc) -> String {
 pub fn create_ydoc_from_state(state: &[u8]) -> Result<Doc, PostmortemDocumentRefusal> {
     let doc = Doc::new();
     if !state.is_empty() {
-        check_nesting(state).map_err(|_| PostmortemDocumentRefusal::Failed)?;
-        let update = Update::decode_v1(state).map_err(|_| PostmortemDocumentRefusal::Failed)?;
+        let state = check_document(state).map_err(|_| PostmortemDocumentRefusal::Failed)?;
+        let update = Update::decode_v1(&state).map_err(|_| PostmortemDocumentRefusal::Failed)?;
         doc.transact_mut()
             .apply_update(update)
             .map_err(|_| PostmortemDocumentRefusal::Failed)?;
@@ -716,7 +716,7 @@ pub fn get_mentioned_ids_from_state(
 /// - Returns each unique lowercased UUID once in order; returns empty for malformed bytes.
 pub fn get_mentioned_ids_inserted_by(update: &[u8]) -> Vec<String> {
     let mut items = Vec::new();
-    let Ok(delete_set) = read_update(update, |item| items.push(item)) else {
+    let Ok(delete_set) = read_update(update, |item, _| items.push(item)) else {
         return Vec::new();
     };
 
