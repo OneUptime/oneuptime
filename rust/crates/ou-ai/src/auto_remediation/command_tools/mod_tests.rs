@@ -661,7 +661,6 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
         resources: vec![os_target.clone(), aws_target.clone()],
         held_resources: vec![("held-host".to_string(), "verifying".to_string())],
         breaker_tripped_resources: vec!["tripped-host".to_string()],
-        is_cluster_round: true,
     });
     let s_tools = suggest_tk.run_tools();
     assert_lists_say_what_is_in_them(&s_tools);
@@ -869,7 +868,6 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
         resources: vec![os_target, aws_target],
         held_resources: Vec::new(),
         breaker_tripped_resources: Vec::new(),
-        is_cluster_round: true,
     });
     let a_tools = auto_tk.run_tools();
     assert_lists_say_what_is_in_them(&a_tools);
@@ -985,7 +983,6 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
         resources: auto_tk.config.resources.clone(),
         held_resources: Vec::new(),
         breaker_tripped_resources: Vec::new(),
-        is_cluster_round: true,
     });
     let e_tools = exec_tk.run_tools();
     let live_exec = e_tools
@@ -1137,7 +1134,6 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
             resources: auto_tk.config.resources.clone(),
             held_resources: Vec::new(),
             breaker_tripped_resources: Vec::new(),
-            is_cluster_round: false,
         })
     };
 
@@ -1392,7 +1388,6 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
         resources: Vec::new(),
         held_resources: vec![("prod-aws".to_string(), "Incident #2".to_string())],
         breaker_tripped_resources: vec!["staging-aws".to_string()],
-        is_cluster_round: false,
     });
     let listed = list_tk.list_targets().await;
     assert!(listed.success);
