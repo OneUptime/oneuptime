@@ -2,6 +2,7 @@ use super::opening::{
     opens_for, record_kept_by_parents, record_values_left_out, series_by_criteria, OpeningPass,
     SeriesClaims, SeriesOfCriteria, ToOpen,
 };
+use super::status_of_steps::WorseStep;
 use super::*;
 use crate::records::{steps_of_row, SeriesToOpen};
 use ou_telemetry::resource_attributes::resource_attributes;
@@ -61,6 +62,9 @@ impl PgMonitorEvaluator {
         } = req;
         ensure_lock_held(guard)?;
         let current = self.read_current_status(monitor, monitor_id).await?;
+        let status_of_steps = self
+            .read_status_of_steps(monitor, monitor_id, step, current.as_deref(), now)
+            .await?;
         let previous_status = current.clone();
         let criteria_list = criteria_of_steps(&monitor.steps);
         let criteria_map: HashMap<String, &Map<String, Value>> = criteria_list
@@ -79,7 +83,7 @@ impl PgMonitorEvaluator {
                 &criteria_list,
                 &verdict,
                 response,
-                current.as_deref(),
+                status_of_steps.of_judged_step().or(current.as_deref()),
                 default_status.as_deref(),
             );
         let mut templates = AutoResolveTemplates::of_steps(&monitor.steps);
@@ -97,6 +101,7 @@ impl PgMonitorEvaluator {
             criteria_list,
             templates,
             current,
+            status_of_steps,
             default_status,
             hold_status,
             keeping_status: verdict
@@ -392,7 +397,7 @@ impl PgMonitorEvaluator {
         // The monitor's status comes first: an incident that resolves then finds it as this check
         // decides it. On a check that meets nothing it comes last, when it is known whether an
         // incident is over.
-        let mut status = StatusOfCheck::default();
+        let mut status = self.leave_status(judged).await?;
         if is_met {
             ensure_lock_held(guard)?;
             let status_met = verdict.status_met.as_ref();
@@ -476,7 +481,9 @@ impl PgMonitorEvaluator {
             ensure_lock_held(guard)?;
             let cause = default_status_root_causes::NO_CRITERIA_MET;
             let tells_owners = !evaluation.incidents_resolved.is_empty();
-            let back = self.move_to_default(judged, cause, tells_owners).await?;
+            let back = self
+                .move_to_default(judged, cause, tells_owners, summary)
+                .await?;
             evaluation.status_changed_to = back.changed_to;
             return Ok(back.is_back);
         }
@@ -658,7 +665,9 @@ impl PgMonitorEvaluator {
                 ensure_lock_held(guard)?;
                 let cause = "All grouped incidents resolved. Change to default status.";
                 let tells_owners = !evaluation.incidents_resolved.is_empty();
-                let status = self.move_to_default(judged, cause, tells_owners).await?;
+                let status = self
+                    .move_to_default(judged, cause, tells_owners, summary)
+                    .await?;
                 evaluation.status_changed_to = status.changed_to;
             }
             return Ok(());
@@ -752,12 +761,12 @@ impl PgMonitorEvaluator {
             return Ok(());
         };
         let kept_for = judged.keeps_status_for();
+        let goes_back = !same_id(judged.current.as_deref(), default)
+            && self.worse_step(judged, default).await?.is_none();
         let root_cause = match &kept_for {
             Some(kept_for) => kept_for.root_cause(),
-            None if same_id(judged.current.as_deref(), default) => {
-                no_criteria_root_causes::AT_DEFAULT
-            }
-            None => no_criteria_root_causes::BACK_TO_DEFAULT,
+            None if goes_back => no_criteria_root_causes::BACK_TO_DEFAULT,
+            None => no_criteria_root_causes::AT_DEFAULT,
         };
         ensure_lock_held(guard)?;
         let status_is_decided = self.decides_status(judged).await?;
@@ -784,7 +793,9 @@ impl PgMonitorEvaluator {
             ensure_lock_held(guard)?;
             let cause = default_status_root_causes::NO_CRITERIA_MET;
             let tells_owners = !evaluation.incidents_resolved.is_empty();
-            let status = self.move_to_default(judged, cause, tells_owners).await?;
+            let status = self
+                .move_to_default(judged, cause, tells_owners, summary)
+                .await?;
             evaluation.status_changed_to = status.changed_to;
         }
         Ok(())
@@ -843,7 +854,7 @@ impl PgMonitorEvaluator {
     async fn decides_status(&self, judged: &Judged<'_>) -> Result<bool, EvaluationError> {
         let default = judged.default_status.as_deref();
         let Some(default) = default.filter(|_| !judged.hold_status) else {
-            return Ok(false);
+            return Ok(self.leave_status(judged).await?.is_decided);
         };
         if judged.keeps_status_for().is_some() {
             return Ok(true);
@@ -853,6 +864,19 @@ impl PgMonitorEvaluator {
         }
         let project_id = judged.monitor.project_id;
         Ok(self.status_of_project(default, project_id).await?.is_some())
+    }
+
+    /// What a check that does not decide the status does to it: the monitor keeps the one it has
+    /// until the last of its incidents is over. Another step that is worse keeps it beyond that.
+    async fn leave_status(&self, judged: &Judged<'_>) -> Result<StatusOfCheck, EvaluationError> {
+        let is_decided = match judged.default_status.as_deref() {
+            Some(default) => self.worse_step(judged, default).await?.is_some(),
+            None => false,
+        };
+        Ok(StatusOfCheck {
+            is_decided,
+            ..StatusOfCheck::default()
+        })
     }
 
     /// `setStatusOfCheck`: the monitor takes the status of the criteria that sets one
@@ -866,7 +890,7 @@ impl PgMonitorEvaluator {
         summary: &mut MonitorEvaluationSummary,
     ) -> Result<StatusOfCheck, EvaluationError> {
         if judged.hold_status {
-            return Ok(StatusOfCheck::default());
+            return self.leave_status(judged).await;
         }
         let status_criteria = status_met.and_then(|status| {
             let criteria = judged.criteria.get(status.criteria_id.as_str())?;
@@ -877,30 +901,39 @@ impl PgMonitorEvaluator {
             let root_cause = Some(status.root_cause.as_str())
                 .filter(|cause| !cause.is_empty())
                 .unwrap_or(root_cause);
-            return self.apply_status(judged, criteria, root_cause).await;
+            return self
+                .apply_status(judged, criteria, root_cause, summary)
+                .await;
         }
         if says_nothing_of_recovery(judged) {
-            return Ok(StatusOfCheck::default());
+            return self.leave_status(judged).await;
         }
         if let Some(kept_for) = judged.keeps_status_for() {
             kept_for.record(summary, true, judged.now);
             return Ok(StatusOfCheck::ALREADY_SET);
         }
         let cause = default_status_root_causes::NO_STATUS_CRITERIA_MET;
-        self.move_to_default(judged, cause, false).await
+        self.move_to_default(judged, cause, false, summary).await
     }
 
     /// Node's `MonitorStatusTimelineUtil.updateMonitorStatusTimeline`: the
     /// monitor takes the criteria's status unless it has it, or its latest
-    /// status event does, and only a status of the monitor's project.
+    /// status event does, and only a status of the monitor's project. A worse
+    /// one that another of its steps led to goes before it.
     async fn apply_status(
         &self,
         judged: &Judged<'_>,
         criteria: &Map<String, Value>,
         root_cause: &str,
+        summary: &mut MonitorEvaluationSummary,
     ) -> Result<StatusOfCheck, EvaluationError> {
         // A criteria that sets the status names one (`changes_monitor_status`).
         let wanted = stored_id(criteria.get("monitorStatusId")).unwrap_or_default();
+        self.keep_status_of_step(judged, &wanted, Some(criteria))
+            .await;
+        if let Some(worse) = self.worse_step(judged, &wanted).await? {
+            return self.take_status_of(judged, &worse, summary).await;
+        }
         if self.has_status(judged, &wanted).await? {
             return Ok(StatusOfCheck::ALREADY_SET);
         }
@@ -931,17 +964,27 @@ impl PgMonitorEvaluator {
     /// Node's `moveToDefaultStatus`: the monitor takes its default status,
     /// unless it has it, its latest status event does, or its project has no
     /// such status. That is no news to its owners, unless it ends an incident
-    /// (`tells_owners`).
+    /// (`tells_owners`). While another step of the monitor is worse, it has the
+    /// status of that.
     async fn move_to_default(
         &self,
         judged: &Judged<'_>,
         root_cause: &str,
         tells_owners: bool,
+        summary: &mut MonitorEvaluationSummary,
     ) -> Result<StatusOfCheck, EvaluationError> {
         let default = judged.default_status.as_deref();
         let Some(default) = default.filter(|_| !judged.hold_status) else {
-            return Ok(StatusOfCheck::default());
+            return self.leave_status(judged).await;
         };
+        self.keep_status_of_step(judged, default, None).await;
+        if let Some(worse) = self.worse_step(judged, default).await? {
+            let status = self.take_status_of(judged, &worse, summary).await?;
+            return Ok(StatusOfCheck {
+                is_back: status.is_decided,
+                ..status
+            });
+        }
         if self.has_status(judged, default).await? {
             return Ok(StatusOfCheck {
                 is_back: true,
@@ -964,6 +1007,27 @@ impl PgMonitorEvaluator {
             is_back: status.is_decided,
             ..status
         })
+    }
+
+    /// The monitor has the status of another step, which is worse than where this check leads.
+    async fn take_status_of(
+        &self,
+        judged: &Judged<'_>,
+        worse: &WorseStep<'_>,
+        summary: &mut MonitorEvaluationSummary,
+    ) -> Result<StatusOfCheck, EvaluationError> {
+        if self.has_status(judged, worse.status_id()).await? {
+            worse.record_kept(summary, judged.now);
+            return Ok(StatusOfCheck::ALREADY_SET);
+        }
+        let project_id = judged.monitor.project_id;
+        let status = self.status_of_project(worse.status_id(), project_id);
+        let Some(status) = status.await? else {
+            return Ok(StatusOfCheck::default());
+        };
+        let root_cause = worse.root_cause();
+        self.change_status(judged, status, &root_cause, StatusMove::Criteria, true)
+            .await
     }
 
     /// Whether the monitor is in `status` as the check found it, or by its latest status event.
