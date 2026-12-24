@@ -44,7 +44,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 /// How long a test waits for what workers do: far more than they take on a busy machine.
 const WITHIN: Duration = Duration::from_secs(60);
 /// A lease no busy machine lets lapse, and a look for lost jobs that never comes in a test.
-const LONG: Duration = Duration::from_secs(600);
+pub(crate) const LONG: Duration = Duration::from_secs(600);
 
 /// Waits until `look` finds what it looks for.
 async fn eventually<F, Fut>(what: &str, look: F) -> TestResult
@@ -117,11 +117,16 @@ impl Target {
 fn chain(steps: Vec<Value>) -> Value {
     let mut nodes = vec![built_step("start", "manual", json!({}))];
     nodes.extend(steps);
+    chain_of(nodes)
+}
+
+/// [`chain`] of steps that begin with their trigger.
+pub(crate) fn chain_of(nodes: Vec<Value>) -> Value {
     let edges: Vec<Value> = nodes
         .windows(2)
         .map(|pair| {
             let port = match pair[0]["data"]["metadataId"].as_str() {
-                Some("api-get") => "success",
+                Some("api-get" | "javascript") => "success",
                 _ => "out",
             };
             json!({ "source": pair[0]["id"], "sourceHandle": port, "target": pair[1]["id"] })
@@ -133,7 +138,7 @@ fn chain(steps: Vec<Value>) -> Value {
 /// Has a worker named `name` take the workflows' jobs, until the test ends or it is killed. Its
 /// jobs are its own for `lease` at a time, and it looks for those of workers that are gone each
 /// `look_for_lost`.
-async fn work(
+pub(crate) async fn work(
     store: &Store,
     name: &str,
     (lease, look_for_lost): (Duration, Duration),
@@ -189,7 +194,7 @@ async fn queue_run(store: &Store, steps: Vec<Value>) -> TestResult<String> {
     }
 }
 
-async fn is(store: &Store, run: &str, status: &str) -> TestResult<RunRow> {
+pub(crate) async fn is(store: &Store, run: &str, status: &str) -> TestResult<RunRow> {
     eventually(&format!("the run is {status}"), || async {
         Ok(RunRow::read(&store.pool, run).await?.workflow_status == status)
     })
