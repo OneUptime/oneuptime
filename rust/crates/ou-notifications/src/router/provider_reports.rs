@@ -14,18 +14,16 @@ use ou_db_pg::DbError;
 use ou_delivery_ledger::{DeliveryConfig, DeliveryProvider, DeliveryStatus};
 use serde_json::json;
 
-use super::alt_callbacks::{
-    is_call_status_before_outcome, timeline_outcome_for_call_status,
-    timeline_outcome_for_sms_status,
-};
+use super::alt_callbacks::is_call_status_before_outcome;
 use super::stores::{CallLogCallbackRecord, NotificationDataStore, SmsLogCallbackRecord};
 use super::{answers, constant_time_str_eq, json_error, NotificationRouterState};
 use crate::delivery_health::ServerDeliveryReport;
 use crate::delivery_reports::{
-    call_delivery_status, count_call_report, count_sms_report, count_twilio_call_report,
-    sms_delivery_status, twilio_reason, ReportedMessage,
+    count_call_report, count_sms_report, count_twilio_call_report, sms_delivery_status,
+    twilio_reason, ReportedMessage,
 };
 use crate::server_delivery_reports::PhoneReport;
+use crate::voice_sms::{delivery_status_line, CallEnd};
 
 /// How often a report is written while others change the log under it.
 const TRIES: usize = 3;
@@ -62,6 +60,15 @@ impl<'a> ProviderReport<'a> {
             lasted: None,
             provider,
             config,
+        }
+    }
+
+    /// The same with `words`, when its provider gave none.
+    fn in_words<'b>(&'b self, words: Option<&'b str>) -> ProviderReport<'b> {
+        let said = self.message.filter(|said| !said.trim().is_empty());
+        ProviderReport {
+            message: said.or(words),
+            ..*self
         }
     }
 
@@ -231,13 +238,17 @@ async fn move_call_log(
 }
 
 /// Writes what is reported of an SMS, unless its log says more. A report that comes again is not
-/// counted again.
+/// counted again. Only one of how the SMS ended is told to its page: one that is on its way is
+/// sent, which the page says.
 pub(super) async fn take_sms_report(
     store: &dyn NotificationDataStore,
     log: &SmsLogCallbackRecord,
     report: &ProviderReport<'_>,
 ) -> Result<(), DbError> {
-    let moved = move_sms_log(store, log, report).await?;
+    let ended = sms_delivery_status(Some(report.status));
+    let line = ended.map(|_| delivery_status_line(report.status, None, report.error_code));
+    let worded = &report.in_words(line.as_deref());
+    let moved = move_sms_log(store, log, worded).await?;
     if moved == LogMoved::No {
         return Ok(());
     }
@@ -249,25 +260,32 @@ pub(super) async fn take_sms_report(
         };
         let message = report.counted(log.project_id.as_deref(), page, log.created_at);
         count_sms_report(report.status, message, reason);
-        if let Some(ended) = sms_delivery_status(Some(report.status)) {
+        if let Some(ended) = ended {
             let numbers = (log.from_number.as_deref(), log.to_number.as_deref());
             let is_delivered = ended == DeliveryStatus::Delivered;
             let health = report.for_health(numbers).of_sms(is_delivered);
             note_server_health(store, report.config, &health).await;
         }
     }
-    let outcome = timeline_outcome_for_sms_status(report.status);
-    tell_page(store, page, outcome, report.message).await
+    let status = ended.map(|ended| match ended {
+        DeliveryStatus::Delivered => "Sent",
+        _ => "Error",
+    });
+    tell_page(store, page, status, worded.message).await
 }
 
 /// Writes how a call is reported to have ended, unless it ended another way before. A report that
-/// comes again is not counted again.
+/// comes again is not counted again. Its page is told as well: one that was answered stays sent
+/// until its person presses a key.
 pub(super) async fn take_call_report(
     store: &dyn NotificationDataStore,
     log: &CallLogCallbackRecord,
     report: &ProviderReport<'_>,
 ) -> Result<(), DbError> {
-    let moved = move_call_log(store, log, report).await?;
+    let end = CallEnd::of_log_status(report.status);
+    let line = end.map(|end| end.line(None));
+    let worded = &report.in_words(line.as_deref());
+    let moved = move_call_log(store, log, worded).await?;
     if moved == LogMoved::No {
         return Ok(());
     }
@@ -284,8 +302,7 @@ pub(super) async fn take_call_report(
         }
         note_call_health(store, log, report).await;
     }
-    let outcome = timeline_outcome_for_call_status(report.status);
-    tell_page(store, page, outcome, report.message).await
+    tell_page(store, page, end.map(CallEnd::page_status), worded.message).await
 }
 
 /// Counts a call that a machine answered, as Twilio reports its end.
@@ -309,32 +326,33 @@ pub(super) async fn overrule_call_report(
     if is_call_status_before_outcome(was) || was == Some(report.status) {
         return take_call_report(store, &log, report).await;
     }
+    let end = CallEnd::of_log_status(report.status);
+    let line = end.map(|end| end.line(None));
+    let worded = &report.in_words(line.as_deref());
     let write = store.move_call_log_status(
         &log.id,
         was,
         report.status,
-        report.message,
+        worded.message,
         report.error_code,
     );
     if write.await? {
         note_call_health(store, &log, report).await;
     }
     let page = log.user_on_call_log_timeline_id.as_deref();
-    let outcome = timeline_outcome_for_call_status(report.status);
-    tell_page(store, page, outcome, report.message).await
+    tell_page(store, page, end.map(CallEnd::page_status), worded.message).await
 }
 
 /// Tells an on-call page how the message it was sent as went, where that says something of it.
 async fn tell_page(
     store: &dyn NotificationDataStore,
     page: Option<&str>,
-    outcome: Option<(&str, &str)>,
+    status: Option<&str>,
     message: Option<&str>,
 ) -> Result<(), DbError> {
-    if let Some((page, (status, otherwise))) = page.zip(outcome) {
-        let message = message.filter(|message| !message.is_empty());
+    if let Some(((page, status), message)) = page.zip(status).zip(message) {
         store
-            .record_on_call_timeline_provider_report(page, status, message.unwrap_or(otherwise))
+            .record_on_call_timeline_provider_report(page, status, message)
             .await?;
     }
     Ok(())
@@ -345,11 +363,11 @@ async fn note_call_health(
     log: &CallLogCallbackRecord,
     report: &ProviderReport<'_>,
 ) {
-    let Some(ended) = call_delivery_status(report.status) else {
+    let Some(end) = CallEnd::of_log_status(report.status) else {
         return;
     };
     let numbers = (log.from_number.as_deref(), log.to_number.as_deref());
-    let is_connected = ended != DeliveryStatus::Failed;
+    let is_connected = end != CallEnd::NotConnected;
     let health = report.for_health(numbers).of_call(is_connected);
     note_server_health(store, report.config, &health).await;
 }
@@ -567,12 +585,54 @@ mod tests {
         use DeliveryConfig::{Project, Server};
 
         for (is_call, config, status, why, health, told) in [
-            (false, Project, "Failed", Some("carrier rejected"), 0, 2),
-            (false, Server, "Delivered", None, 1, 0),
-            (false, Server, "Failed", Some("carrier rejected"), 1, 2),
-            (true, Project, "Error", Some("network error"), 0, 2),
-            (true, Server, "Success", None, 1, 0),
-            (true, Server, "Error", Some("network error"), 1, 2),
+            (
+                false,
+                Project,
+                "Failed",
+                Some("carrier rejected"),
+                0,
+                "Error, carrier rejected",
+            ),
+            (
+                false,
+                Server,
+                "Delivered",
+                None,
+                1,
+                "Sent, Delivery status: Delivered.",
+            ),
+            (
+                false,
+                Server,
+                "Failed",
+                Some("carrier rejected"),
+                1,
+                "Error, carrier rejected",
+            ),
+            (
+                true,
+                Project,
+                "Error",
+                Some("network error"),
+                0,
+                "Error, network error",
+            ),
+            (
+                true,
+                Server,
+                "Success",
+                None,
+                1,
+                "Sent, The call was answered.",
+            ),
+            (
+                true,
+                Server,
+                "Error",
+                Some("network error"),
+                1,
+                "Error, network error",
+            ),
         ] {
             let what = format!("call: {is_call}, {config:?}, {status}");
             let message = OneMessage::of(if is_call { "Calling" } else { "Sent" });
@@ -585,8 +645,8 @@ mod tests {
             assert_eq!(*message.status.lock(), status, "{what}");
             assert_eq!(message.health.lock().len(), health, "{what}");
             // The page is told each time: the first may not have got as far as the page.
-            let line = format!("page-1: Error, {}", why.unwrap_or_default());
-            assert_eq!(*message.told.lock(), vec![line; told], "{what}");
+            let line = format!("page-1: {told}");
+            assert_eq!(*message.told.lock(), vec![line; 2], "{what}");
         }
         Ok(())
     }
@@ -661,6 +721,46 @@ mod tests {
                 assert_eq!(report.path.as_deref(), from.or(Some(FROM)), "{what}");
                 assert_eq!(report.recipient.as_deref(), Some(TO), "{what}");
             }
+        }
+        Ok(())
+    }
+
+    /// Whatever the provider: its status alone says it in words that the Dashboard says in the
+    /// reader's language. One that is on its way has nothing to say to its page.
+    #[tokio::test]
+    async fn a_page_is_told_how_its_message_ended_also_without_words() -> Result<(), DbError> {
+        for (is_call, status, told) in [
+            (false, "Sending", None),
+            (false, "Sent", None),
+            (false, "Undelivered", Some("Error, Delivery status: Undelivered.")),
+            (true, "Calling", None),
+            (true, "Missed Call", Some("Not Answered, The call was not answered: it rang out.")),
+            (
+                true,
+                "Busy",
+                Some("Not Answered, The call was not answered: the line was busy, or the call was declined."),
+            ),
+            (
+                true,
+                "Voicemail",
+                Some("Not Answered, The call was not answered: it went to voicemail."),
+            ),
+            (true, "Error", Some("Error, The call could not be connected.")),
+        ] {
+            let message = OneMessage::of(if is_call { "Calling" } else { "Sending" });
+            let telnyx = DeliveryProvider::Telnyx;
+            let report = ProviderReport {
+                message: Some(" "),
+                ..ProviderReport::new(status, telnyx, DeliveryConfig::Server)
+            };
+            if is_call {
+                take_call_report(&message, &message.call(), &report).await?;
+            } else {
+                take_sms_report(&message, &message.sms(), &report).await?;
+            }
+            assert_eq!(*message.status.lock(), status);
+            let told: Vec<String> = told.iter().map(|told| format!("page-1: {told}")).collect();
+            assert_eq!(*message.told.lock(), told, "{status}");
         }
         Ok(())
     }

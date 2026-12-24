@@ -642,14 +642,21 @@ describe("what a page's own notification says of its log, for certain", () => {
     }
   });
 
-  test("a call still ringing, placed with its status callback: Calling, as its log says", () => {
-    expect(
-      reading(
-        OnCallPageChannel.Call,
-        UserNotificationStatus.Sent,
-        getCallAwaitingOutcomeMessage(CALL_SID),
-      ),
-    ).toEqual({ kind: NotificationLogKind.Call, status: CallStatus.Calling });
+  test("a call still ringing, placed with its status callback: Calling, as its log says, whoever placed it", () => {
+    for (const provider of [
+      undefined,
+      "Telnyx",
+      "The SMS and call gateway",
+      "Azure Communication Services",
+    ]) {
+      expect(
+        reading(
+          OnCallPageChannel.Call,
+          UserNotificationStatus.Sent,
+          getCallAwaitingOutcomeMessage(CALL_SID, provider),
+        ),
+      ).toEqual({ kind: NotificationLogKind.Call, status: CallStatus.Calling });
+    }
   });
 
   test("a report of any other status, or on another channel, says nothing for certain", () => {

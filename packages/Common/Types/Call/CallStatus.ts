@@ -1,9 +1,9 @@
 enum CallStatus {
   /*
-   * Twilio placed the call, and will say how it ended: its status callback
-   * moves it on (#11138). Written for a call whose end Twilio is asked to
-   * report - a project's, from a server Twilio can reach - so a call that is
-   * still ringing never reads Success.
+   * The provider placed the call, and will say how it ended: its report
+   * moves it on (#11138). Written for a call whose end the provider is asked
+   * to report - from a server it can reach - so a call that is still ringing
+   * never reads Success.
    */
   Calling = "Calling",
   /*
