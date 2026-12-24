@@ -565,6 +565,7 @@ impl ExternalMcpToolExecutor for EngineTools {
                 label,
                 target: None,
                 redaction_count: 0,
+                is_truncated: false,
             }),
         });
         self.ended(name, arguments, &tool_arguments, started, executed)

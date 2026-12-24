@@ -32,6 +32,8 @@ use sqlx::{PgPool, Row};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+use crate::shared_reads::{fields, install};
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 fn default_provider() -> LLMProviderConfig {
@@ -225,15 +227,15 @@ impl ClickHouseQueryClient for ScriptedClickHouse {
         if idx == 0 {
             Err("clickhouse connection reset".to_string())
         } else {
-            // Return 10 rows each with ~2,000 chars so the serialized table exceeds 12,000 chars.
-            let body = "x".repeat(2_000);
+            // Return 10 spans each named with ~2,000 chars so the written tree exceeds 12,000 chars.
+            let name = "x".repeat(2_000);
             Ok((0..10)
                 .map(|i| {
                     json!({
-                        "time": "2026-12-19 10:00:00.000",
-                        "severityText": "ERROR",
-                        "body": format!("row-{i}-{body}"),
-                        "traceId": format!("trace-{i}"),
+                        "spanId": format!("span-{i}"),
+                        "name": format!("row-{i}-{name}"),
+                        "durationUnixNano": 1_000_000,
+                        "statusCode": 1,
                     })
                 })
                 .collect())
@@ -711,18 +713,18 @@ async fn telemetry_routes_enforce_run_scope_validation_and_limits_on_postgres() 
             "aiAgentId": agent_a,
             "aiAgentKey": agent_a_key,
             "taskId": good_run,
-            "toolName": "search_logs",
-            "arguments": { "serviceId": cart_svc }
+            "toolName": "get_trace",
+            "arguments": { "traceId": "trace-1", "serviceId": cart_svc }
         }),
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{call1}");
     assert_eq!(
         call1["output"],
-        json!("Error: search_logs could not read production telemetry (clickhouse connection reset). Continue with what you have.")
+        json!("Error: get_trace could not read production telemetry (clickhouse connection reset). Continue with what you have.")
     );
     assert_eq!(call1["rowCount"], json!(0));
-    assert_eq!(call1["citationLabel"], json!("search_logs"));
+    assert_eq!(call1["citationLabel"], json!("get_trace"));
     assert_eq!(call1["isTruncated"], json!(false));
     assert_eq!(call1["limits"]["toolCallsUsed"], json!(1));
     let (cnt1, hb1) = read_run_counts(&pool, good_run).await?;
@@ -737,8 +739,8 @@ async fn telemetry_routes_enforce_run_scope_validation_and_limits_on_postgres() 
             "aiAgentId": agent_a,
             "aiAgentKey": agent_a_key,
             "taskId": good_run,
-            "toolName": "search_logs",
-            "arguments": { "serviceId": "cart-api" }
+            "toolName": "get_trace",
+            "arguments": { "traceId": "trace-1", "serviceId": "cart-api" }
         }),
     )
     .await?;
@@ -1441,6 +1443,7 @@ async fn all_seven_scoped_telemetry_tools_query_real_postgres_and_clickhouse_wit
     }
     ch.insert("SpanItemV3", &deploy_spans).await?;
 
+    install();
     let (app, _store, _scope) = build_pg_app(pool.clone(), Some(ch.reader)).await;
 
     let call = |tool: &'static str, arguments: Value| {
@@ -1494,16 +1497,23 @@ async fn all_seven_scoped_telemetry_tools_query_real_postgres_and_clickhouse_wit
     let out = res["output"].as_str().unwrap_or_default();
     assert!(out.contains("POST /checkout"), "{out}");
     assert!(out.contains("errorCount=1"), "{out}");
-    assert!(out.contains("p95Ms=250.0"), "{out}");
+    assert!(
+        out.starts_with(&format!("Service \"cart-api\" ({cart_svc}):\nTraces")),
+        "{out}"
+    );
+    // The other service's span took 900 ms.
+    assert_eq!(fields(out, "p95Ms"), ["250"], "{out}");
     assert!(
         !out.contains("GET /health"),
         "non-matching span leaked: {out}"
     );
-    assert!(
-        !out.contains("900.0"),
-        "foreign service 900ms span leaked: {out}"
-    );
     assert_eq!(res["rowCount"], json!(1), "{res}");
+    assert!(
+        res["citationLabel"]
+            .as_str()
+            .is_some_and(|label| label.starts_with("Traces") && label.ends_with(" · cart-api")),
+        "{res}"
+    );
 
     // Tool 3: get_trace
     let (st, res) = call("get_trace", json!({ "traceId": "trace-1" })).await?;
@@ -1548,7 +1558,7 @@ async fn all_seven_scoped_telemetry_tools_query_real_postgres_and_clickhouse_wit
     );
     assert_eq!(res["rowCount"], json!(1), "{res}");
 
-    // Tool 5b: query_metrics (query values with attribute filter + groupBy + avg)
+    // Tool 5b: query_metrics: the metric as it went on, each value with its time (#18045).
     let (st, res) = call(
         "query_metrics",
         json!({
@@ -1564,13 +1574,28 @@ async fn all_seven_scoped_telemetry_tools_query_real_postgres_and_clickhouse_wit
     .await?;
     assert_eq!(st, StatusCode::OK, "{res}");
     let out = res["output"].as_str().unwrap_or_default();
-    assert!(out.contains("/checkout"), "{out}");
-    assert!(
-        out.contains("150"),
-        "expected avg(100, 200) = 150 in: {out}"
-    );
-    assert!(!out.contains("/secret"), "foreign metric leaked: {out}");
+    assert_eq!(fields(out, "series"), ["route=/checkout"], "{out}");
+    assert_eq!(fields(out, "min"), ["100"], "{out}");
+    assert_eq!(fields(out, "latest"), ["200"], "{out}");
     assert_eq!(res["rowCount"], json!(1), "{res}");
+    let of_the_hour = json!({
+        "serviceId": cart_svc,
+        "metricName": "checkout.latency_ms",
+        "startTime": (now - Duration::hours(1)).to_rfc3339_opts(SecondsFormat::Secs, true),
+    });
+    let (_, res) = call("query_metrics", of_the_hour).await?;
+    let out = res["output"].as_str().unwrap_or_default();
+    assert_eq!(fields(out, "value"), ["100", "200"], "{out}");
+    assert_eq!(fields(out, "timestamp").len(), 2, "{out}");
+
+    // Without a time, the logs of the last hour are read, the newest first.
+    let (_, logs) = call("search_logs", json!({ "serviceId": cart_svc })).await?;
+    let logs = logs["output"].as_str().unwrap_or_default();
+    assert_eq!(
+        fields(logs, "body"),
+        ["cart health ok", "cart total failed for order 42"],
+        "{logs}"
+    );
 
     // Tool 6a: find_production_incidents (path match)
     let (st, res) = call(
@@ -1624,8 +1649,8 @@ async fn all_seven_scoped_telemetry_tools_query_real_postgres_and_clickhouse_wit
         "foreign deploy leaked: {out}"
     );
     assert_eq!(res["rowCount"], json!(1), "{res}");
-    assert_eq!(res["limits"]["toolCallsUsed"], json!(9));
-    assert_eq!(read_run_counts(&pool, run_id).await?.0, 9);
+    assert_eq!(res["limits"]["toolCallsUsed"], json!(11));
+    assert_eq!(read_run_counts(&pool, run_id).await?.0, 11);
 
     Ok(())
 }

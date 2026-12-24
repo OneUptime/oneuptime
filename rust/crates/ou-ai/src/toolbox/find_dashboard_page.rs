@@ -35,6 +35,7 @@ fn no_page(query: &str, text: impl Into<String>) -> ToolExecutionOutcome {
             label: format!("Dashboard page: {query}"),
             target: None,
             redaction_count: 0,
+            is_truncated: false,
         }),
     }
 }
@@ -46,6 +47,7 @@ fn button(menu_path: &str, params: Value) -> Option<ReadDetails> {
         label: format!("Page: {menu_path}"),
         target: Some(json!({ "type": "DashboardPage", "params": params })),
         redaction_count: 0,
+        is_truncated: false,
     })
 }
 
