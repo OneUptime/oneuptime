@@ -91,7 +91,7 @@ Kolonner for brugerdefinerede felter starter skjult: slå dem til fra kolonnevæ
 
 ## Bemærkninger og begrænsninger
 
-- Værdier gemmes på hvert element under feltets navn. At omdøbe et felt flytter ikke de værdier, der allerede er gemt under det gamle navn. Brugerdefinerede felter på hændelser er undtagelsen: omdøber du et, flytter dets værdier med (se [Omdøb et felt](/docs/incidents/settings#omdøb-et-felt)).
+- Værdier gemmes på hvert element under feltets navn. Omdøber du et felt, flytter dets værdier med til det nye navn på hvert element (se [Omdøb et felt](/docs/incidents/settings#omdøb-et-felt)).
 - En rullemenus valgmuligheder kan tilføjes, omdøbes, trækkes i en ny rækkefølge og fjernes, efter at elementer har værdier. En omdøbt valgmulighed ændres på hvert element, der har den; en fjernet valgmulighed bliver på de elementer, der har den, vist som ikke længere en valgmulighed, medmindre du vælger en anden til dem (se [Ændr en rullemenus valgmuligheder](/docs/incidents/settings#skift-en-rullemenus-muligheder)).
 - Intet gør en værdi unik. To elementer kan have samme serienummer, og intet stopper dig.
 - Datoer gemmes som ISO-8601-tidsstempler i UTC og vises i din egen tidszone.
