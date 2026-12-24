@@ -236,6 +236,8 @@ Escolha os dias úteis, o horário em que iniciam e o horário em que param, no 
 
 Quando o horário de trabalho termina, um agendamento para, pela conexão da conta dele, cada recurso em execução que a tag dele escolhe e que se sabe que não é produção, e quando começa ele só inicia de novo o que parou: um recurso que alguém parou à mão continua parado. **Ver recursos** lista o que um agendamento escolhe agora e por que deixa algum em execução. Ele para instâncias EC2 e bancos de dados RDS na AWS, máquinas virtuais no Azure e instâncias do Compute Engine no Google Cloud. A AWS inicia de novo, por conta própria, um banco de dados parado há sete dias.
 
+Um início pode falhar: a nuvem pode não ter lugar para a instância naquele momento, ou não responder. Enquanto dura o horário de trabalho, o agendamento tenta de novo a cada cinco minutos, e **Nuvem → Gastos → Agendamentos** diz quantos não iniciaram. Os proprietários do recurso recebem um e-mail com o último motivo quando ele ainda não funciona depois de três tentativas, e logo quando só uma pessoa pode resolver, por exemplo porque falta a permissão à função da conexão. Recebem outro quando ele volta a funcionar. Um recurso que não existe mais não é tentado de novo. O que já foi iniciado fica como você o deixar: pare-o à mão durante o horário de trabalho, e ele continua parado.
+
 Um agendamento nunca para a produção, nem um recurso cujo ambiente nada indica. Sabe-se que um recurso não é produção quando:
 
 - uma das tags dele diz isso, com uma chave como `environment`, `env`, `stage`, `tier` ou `deployment.environment`, e uma palavra como `dev`, `test`, `qa`, `staging` ou `sandbox`;

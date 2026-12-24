@@ -23,6 +23,7 @@ use super::cloud::{
 };
 use super::clouds::{needs, not_made, Clouds, Run, CANNOT_BE_UNDONE};
 use super::plan::{DELETE_IMAGE, DELETE_VOLUME, RELEASE_ADDRESS, RESIZE_INSTANCE, STOP_INSTANCE};
+use super::starts::{was_started, with_started};
 use super::target::{GCP, TYPE_ADDRESS, TYPE_IMAGE, TYPE_INSTANCE, TYPE_VOLUME};
 use crate::live_clients::sign_gcp_service_account_jwt;
 use chrono::Utc;
@@ -82,8 +83,10 @@ const PERMISSIONS: [&str; 17] = [
 /// The one permission only the resize choice grants.
 const RESIZE_PERMISSIONS: [&str; 1] = [INSTANCE_SET_MACHINE_TYPE];
 
+/// An instance that is up.
+const RUNNING: &str = "RUNNING";
 /// Up, or on its way up: a stop is what makes it down.
-const UP_STATES: [&str; 3] = ["RUNNING", "PROVISIONING", "STAGING"];
+const UP_STATES: [&str; 3] = [RUNNING, "PROVISIONING", "STAGING"];
 /// Down: Google bills none of its compute.
 const DOWN_STATES: [&str; 2] = ["TERMINATED", "STOPPED"];
 
@@ -783,8 +786,15 @@ async fn request(
             clouds.pause(attempt).await;
             continue;
         }
-        let error = CloudError::from_status(String::new(), status, scrub(&text, &[&call.token]));
-        let message = google_message(&error);
+        let mut error =
+            CloudError::from_status(String::new(), status, scrub(&text, &[&call.token]));
+        let (message, reason) = google_error_of(&error);
+        // Google answers these with 403 too: no role is missing.
+        match reason.as_str() {
+            "rateLimitExceeded" | "userRateLimitExceeded" => error.kind = FailureKind::RateLimited,
+            "quotaExceeded" => error.kind = FailureKind::Other,
+            _ => {}
+        }
         return Err(CloudError {
             message: scrub(
                 &format!("{PROVIDER_TITLE} {step} failed with HTTP {status}: {message}"),
@@ -889,7 +899,7 @@ async fn instance_action(
 }
 
 fn instance_gone(call: &GcpCall) -> CloudError {
-    CloudError::settings(format!(
+    CloudError::gone(format!(
         "{} was not found: it may have been deleted.",
         capitalized(&call.what)
     ))
@@ -933,6 +943,8 @@ async fn stop_instance(
     ))
 }
 
+/// A start, done once the instance runs: Google takes the start first and looks for room for
+/// the instance after that.
 async fn start_instance(
     clouds: &Clouds,
     call: &GcpCall,
@@ -942,15 +954,33 @@ async fn start_instance(
         return Err(instance_gone(call));
     };
     let status = instance.status;
-    if UP_STATES.contains(&status.as_str()) {
+    let was_started = was_started(run.progress);
+    let started = || format!("Started {} again.", call.what);
+    if status == RUNNING {
         return Ok(StepOutcome::done(
             run.progress,
-            false,
-            format!(
-                "{} was already running; nothing changed.",
-                capitalized(&call.what)
-            ),
+            was_started,
+            if was_started {
+                started()
+            } else {
+                format!(
+                    "{} was already running; nothing changed.",
+                    capitalized(&call.what)
+                )
+            },
         ));
+    }
+    if UP_STATES.contains(&status.as_str()) {
+        return Ok(StepOutcome::waiting(
+            run.progress,
+            format!("Waiting for {} to start.", call.what),
+        ));
+    }
+    if was_started {
+        return Err(CloudError::not_now(format!(
+            "Google Cloud took the start of {}, but it does not run: its zone may have no room for it just now.",
+            call.what
+        )));
     }
     // A stop still under way: Google refuses a start until it has stopped.
     if status == "STOPPING" {
@@ -966,11 +996,16 @@ async fn start_instance(
         )));
     }
     instance_action(clouds, call, run, false).await?;
-    Ok(StepOutcome::done(
-        run.progress,
-        true,
-        format!("Started {} again.", call.what),
-    ))
+    let progress = with_started(run.progress);
+    let runs = matches!(
+        read_instance(clouds, call, run).await,
+        Ok(Some(instance)) if instance.status == RUNNING
+    );
+    Ok(if runs {
+        StepOutcome::done(&progress, true, started())
+    } else {
+        StepOutcome::waiting(&progress, format!("Waiting for {} to start.", call.what))
+    })
 }
 
 /// A resize, in its steps: stop (when running), wait until stopped, set the machine type,
@@ -1865,6 +1900,7 @@ mod tests {
         // Undo StopInstance -> instances.start
         mock.push(StatusCode::OK, vec![], r#"{"status":"TERMINATED"}"#);
         mock.push(StatusCode::OK, vec![], r#"{"status":"RUNNING"}"#);
+        mock.push(StatusCode::OK, vec![], r#"{"status":"RUNNING"}"#);
         let started = undo(&clouds, &settings, &run_stop)
             .await
             .map_err(|e| e.message)?;
@@ -2052,6 +2088,43 @@ mod tests {
         assert!(!wait_stop.done);
         mock.push(StatusCode::OK, vec![], r#"{"status":"REPAIRING"}"#);
         assert!(undo(&clouds, &settings, &run_stop).await.is_err());
+        // A start under way, one that ran, one that its zone had no room for, and one that Google
+        // answers later.
+        mock.push(StatusCode::OK, vec![], r#"{"status":"TERMINATED"}"#);
+        mock.push(StatusCode::OK, vec![], r#"{"name":"op-start"}"#);
+        mock.push(StatusCode::OK, vec![], r#"{"status":"STAGING"}"#);
+        let starting = undo(&clouds, &settings, &run_stop)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(!starting.done);
+        let run_started = Run {
+            progress: &starting.progress,
+            ..run_stop
+        };
+        mock.push(StatusCode::OK, vec![], r#"{"status":"RUNNING"}"#);
+        let runs = undo(&clouds, &settings, &run_started)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(runs.done && runs.changed);
+        mock.push(StatusCode::OK, vec![], r#"{"status":"TERMINATED"}"#);
+        let no_room = undo(&clouds, &settings, &run_started).await;
+        assert!(matches!(
+            no_room,
+            Err(CloudError { kind: FailureKind::Unavailable, ref message, .. })
+                if message.contains("but it does not run")
+        ));
+        mock.push(StatusCode::OK, vec![], r#"{"status":"TERMINATED"}"#);
+        mock.push(
+            StatusCode::FORBIDDEN,
+            vec![],
+            r#"{"error":{"message":"Rate Limit Exceeded","errors":[{"reason":"rateLimitExceeded"}]}}"#,
+        );
+        let asked_too_often = undo(&clouds, &settings, &run_stop).await;
+        assert!(matches!(
+            asked_too_often,
+            Err(CloudError { kind: FailureKind::RateLimited, ref message, .. })
+                if message.contains("Rate Limit Exceeded")
+        ));
 
         // 10. Multi-step ResizeInstance: running -> stop (waiting) -> wait-stopped (still stopping) -> modify -> start-again (waiting) -> start (done) + 400 rollback!
         mock.push(StatusCode::OK, vec![], r#"{"status":"RUNNING","machineType":"zones/us-central1-a/machineTypes/e2-standard-4"}"#);

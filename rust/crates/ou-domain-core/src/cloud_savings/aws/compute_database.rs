@@ -78,7 +78,7 @@ pub(super) async fn change_instance_state(
     {
         Ok(_) => Ok(()),
         Err(error) if error_code(&error.body) == "UnsupportedOperation" => {
-            Err(CloudError::settings(format!(
+            Err(CloudError::not_now(format!(
                 "AWS cannot {} instance {id} now. {}",
                 if stop { "stop" } else { "start" },
                 error_message(&error.body)
@@ -98,7 +98,7 @@ pub(super) async fn change_instance_state(
 }
 
 pub(super) fn instance_gone(id: &str) -> CloudError {
-    CloudError::settings(format!(
+    CloudError::gone(format!(
         "Instance {id} was not found: it may have been terminated."
     ))
 }
@@ -383,7 +383,7 @@ pub(super) async fn change_database_state(
                     | "InvalidDBClusterStateFault"
             ) =>
         {
-            Err(CloudError::settings(format!(
+            Err(CloudError::not_now(format!(
                 "AWS cannot {} database {id} now. {}",
                 if stop { "stop" } else { "start" },
                 error_message(&error.body)
@@ -403,7 +403,7 @@ pub(super) async fn change_database_state(
 }
 
 pub(super) fn database_gone(id: &str) -> CloudError {
-    CloudError::settings(format!(
+    CloudError::gone(format!(
         "Database {id} was not found: it may have been deleted."
     ))
 }
