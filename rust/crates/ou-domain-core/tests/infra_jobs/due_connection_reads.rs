@@ -18,28 +18,40 @@ use ou_testkit::TestPgDatabase;
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
 use ou_workers::{InMemoryQueueBackend, WorkerQueueBackend};
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::{Connection, PgConnection, PgPool};
 use uuid::Uuid;
 
-/// A cloud connection of a project, next read at `next_pull_at` (`None`: never set), read every
+/// An AWS connection of a project, next read at `next_pull_at` (`None`: never set), read every
 /// `interval` minutes.
 async fn connection(
     db: &TestPgDatabase,
     next_pull_at: Option<DateTime<Utc>>,
     interval: i64,
 ) -> Result<Uuid, Box<dyn std::error::Error + Send + Sync>> {
+    let config = json!({ "readIntervalInMinutes": interval });
+    cloud_connection(db, "aws", config, next_pull_at).await
+}
+
+/// A connection of a project to an account at `provider`, with the settings `config`.
+async fn cloud_connection(
+    db: &TestPgDatabase,
+    provider: &str,
+    config: Value,
+    next_pull_at: Option<DateTime<Utc>>,
+) -> Result<Uuid, Box<dyn std::error::Error + Send + Sync>> {
     let id = Uuid::new_v4();
     let mut conn = keyless(db).await?;
     sqlx::query(
         r#"INSERT INTO "CloudConnection"
              ("_id", "projectId", "name", "provider", "config", "secrets", "isEnabled", "nextPullAt", "version")
-           VALUES ($1, $2, 'AWS', 'aws', $3, '{}', true, $4, 1)"#,
+           VALUES ($1, $2, 'Production', $5, $3, '{}', true, $4, 1)"#,
     )
     .bind(id)
     .bind(Uuid::new_v4())
-    .bind(json!({ "readIntervalInMinutes": interval }))
+    .bind(config)
     .bind(next_pull_at)
+    .bind(provider)
     .execute(&mut conn)
     .await?;
     Ok(id)
@@ -152,6 +164,39 @@ async fn a_tick_claims_the_most_overdue_first_and_stops_while_the_worker_queue_i
     );
     assert_eq!(queued_reads(&caught_up), [a_minute_late.to_string()]);
     assert_eq!(left_due("done"), (1, 0.0));
+    Ok(())
+}
+
+/// Every read of an account costs calls to its cloud's monitoring API, which charges for them.
+#[tokio::test]
+async fn a_cloud_account_is_read_as_often_as_its_connection_says() -> TestResult {
+    let Some((db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let now = Utc::now().trunc_subsecs(3);
+    let every = |interval: Value| json!({ "readIntervalInMinutes": interval });
+    let mut connections = Vec::new();
+    for (provider, unsaid) in [("aws", 10), ("azure", 5), ("gcp", 5)] {
+        for (config, minutes) in [
+            // The Dashboard's form saves text.
+            (every(json!("60")), 60),
+            (every(json!("5")), 5),
+            (every(json!(60)), 60),
+            (every(json!("7")), unsaid),
+            (json!({}), unsaid),
+        ] {
+            let asked = format!("{provider} {config}");
+            let id = cloud_connection(&db, provider, config, None).await?;
+            connections.push((asked, id, minutes));
+        }
+    }
+    let queue = InMemoryQueueBackend::new();
+    enqueue_due_connection_reads(&pool, &queue, &CLOUD_DUE_READS, &JobDeadline::none(), now)
+        .await?;
+    for (asked, id, minutes) in connections {
+        let next = next_pull_at(&pool, id).await?;
+        assert_eq!(next, Some(now + Duration::minutes(minutes)), "{asked}");
+    }
     Ok(())
 }
 
