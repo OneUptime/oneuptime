@@ -76,7 +76,6 @@ async fn held_bash_job(
             false,
             &[RunnerJobOrigin::Runbook],
             &[RunbookStepType::Bash],
-            None,
             now,
         )
         .ok_or("no job handed")?;

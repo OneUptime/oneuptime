@@ -1092,7 +1092,6 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
             "allowedOrigins": ["Runbook"],
             "stepTypes": ["Kubectl"],
             "features": ["kubectl-script"],
-            "clusterIdentifier": "eks-prod",
         }))?,
     )
     .await?;
@@ -1109,15 +1108,15 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
     let ai_job = engine.enqueue_ai_job(
         project_id,
         RunnerJobOrigin::AiRemediation,
-        RunbookStepType::Kubectl,
+        RunbookStepType::Bash,
         AiCommandQuotaKind::AiRemediation,
         "ai-k1".to_string(),
-        String::new(),
-        json!({ "args": ["get", "pods"] }),
+        "uptime".to_string(),
+        json!({}),
         Some(proj_runner_id),
         None,
         None,
-        Some("prod-cluster".to_string()),
+        None,
         None,
         30_000,
         Utc::now(),
@@ -1135,8 +1134,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
             "agentId": proj_runner_id.to_string(),
             "agentKey": "proj-runner-key-456",
             "allowedOrigins": ["AiRemediation"],
-            "stepTypes": ["Kubectl"],
-            "clusterIdentifier": "prod-cluster",
+            "stepTypes": ["Bash"],
         }))?,
     )
     .await?;
@@ -1674,7 +1672,6 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             false,
             &[RunnerJobOrigin::Runbook],
             &[RunbookStepType::JavaScript],
-            None,
             now,
         )
         .ok_or("global claim")?;

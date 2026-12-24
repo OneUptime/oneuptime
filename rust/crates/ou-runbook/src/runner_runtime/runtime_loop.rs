@@ -662,11 +662,7 @@ impl RunnerRuntime {
                 break;
             }
             match ingest_client
-                .send_claim_for_loop(
-                    &origins,
-                    &step_types,
-                    self.config.cluster_identifier.as_deref(),
-                )
+                .send_claim_for_loop(&origins, &step_types)
                 .await
             {
                 Ok(Some(job)) => {

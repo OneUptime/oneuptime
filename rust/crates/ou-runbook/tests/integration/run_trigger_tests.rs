@@ -72,7 +72,7 @@ async fn a_script_is_told_what_started_its_run() -> TestResult {
         {
             let types = [RunbookStepType::Bash, RunbookStepType::JavaScript];
             let job = client
-                .claim_next_job(&[RunnerJobOrigin::Runbook], &types, None)
+                .claim_next_job(&[RunnerJobOrigin::Runbook], &types)
                 .await?
                 .ok_or("the Runner has no job")?;
             assert_eq!(job.trigger.as_deref(), started_by);

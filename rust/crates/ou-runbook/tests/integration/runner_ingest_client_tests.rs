@@ -100,7 +100,7 @@ async fn every_call_keeps_the_path_oneuptime_is_served_under() -> TestResult {
         let client = RunnerIngestClient::new(&format!("{base}{prefix}"), Uuid::new_v4(), "key")?;
         client.heartbeat("1.0.0", json!({}), false).await?;
         client
-            .claim_next_job(&[RunnerJobOrigin::Runbook], &[RunbookStepType::Bash], None)
+            .claim_next_job(&[RunnerJobOrigin::Runbook], &[RunbookStepType::Bash])
             .await?;
         client.heartbeat_job(job_id, Duration::from_secs(5)).await?;
         client
@@ -226,7 +226,7 @@ async fn every_call_to_a_server_that_does_not_answer_fails() -> TestResult {
         .with_result_backoff_ms(1, 2);
     assert!(client.heartbeat("1.0.0", json!({}), false).await.is_err());
     assert!(client
-        .claim_next_job(&[RunnerJobOrigin::Runbook], &[RunbookStepType::Bash], None)
+        .claim_next_job(&[RunnerJobOrigin::Runbook], &[RunbookStepType::Bash])
         .await
         .is_err());
     assert!(client
@@ -259,7 +259,7 @@ async fn answers_the_runner_cannot_use_are_errors() -> TestResult {
     assert!(client.heartbeat("1.0.0", json!({}), false).await.is_err());
     assert!(client.disconnect().await.is_err());
     let claimed = client
-        .claim_next_job(&[RunnerJobOrigin::Runbook], &[RunbookStepType::Bash], None)
+        .claim_next_job(&[RunnerJobOrigin::Runbook], &[RunbookStepType::Bash])
         .await;
     assert!(claimed.is_err_and(|err| err.to_string().contains("invalid claimed job JSON")));
     Ok(())
@@ -277,7 +277,7 @@ async fn a_claimed_job_without_origin_or_timeout_gets_the_defaults() -> TestResu
     .await?;
     let client = RunnerIngestClient::new(&base, Uuid::new_v4(), "key")?;
     let job = client
-        .claim_next_job(&[RunnerJobOrigin::Runbook], &[RunbookStepType::Bash], None)
+        .claim_next_job(&[RunnerJobOrigin::Runbook], &[RunbookStepType::Bash])
         .await?
         .ok_or("no job")?;
     assert_eq!(job.job_id, job_id);

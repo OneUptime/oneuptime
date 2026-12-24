@@ -247,7 +247,6 @@ async fn step_stuck_after_is_preserved_and_overall_and_lease_timeouts_are_enforc
             false,
             &[ou_runbook::RunnerJobOrigin::Runbook],
             &[RunbookStepType::Bash],
-            None,
             t_claim,
         )
         .ok_or("runner must claim job")?;
@@ -315,7 +314,6 @@ async fn step_stuck_after_is_preserved_and_overall_and_lease_timeouts_are_enforc
             false,
             &[ou_runbook::RunnerJobOrigin::Runbook],
             &[RunbookStepType::Bash],
-            None,
             t0 + ChronoDuration::seconds(1),
         )
         .ok_or("runner must claim second job")?;

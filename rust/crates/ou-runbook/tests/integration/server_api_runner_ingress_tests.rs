@@ -57,12 +57,12 @@ impl Ingress {
 
     /// A Runner of this project (or a global one), with `capabilities`.
     fn runner(&self, key: &str, is_global: bool, capabilities: RunnerCapabilitySet) -> Uuid {
-        self.add_runner(key, is_global, false, capabilities)
+        self.add_runner(key, is_global, false, capabilities, json!({}))
     }
 
-    /// The in-cluster Runner the Kubernetes agent chart registers.
+    /// The in-cluster Runner the Kubernetes agent chart registers in `prod-eu`.
     fn kubernetes_agent_runner(&self, key: &str) -> Uuid {
-        self.add_runner(key, false, true, caps(true, false, true))
+        self.add_runner(key, false, true, caps(true, false, true), inside("prod-eu"))
     }
 
     fn add_runner(
@@ -71,6 +71,7 @@ impl Ingress {
         is_global: bool,
         is_kubernetes_agent: bool,
         capabilities: RunnerCapabilitySet,
+        host_info: Value,
     ) -> Uuid {
         let id = Uuid::new_v4();
         self.state.upsert_runner(RegisteredRunner {
@@ -86,7 +87,7 @@ impl Ingress {
             cluster_identifier: None,
             capabilities,
             version: None,
-            host_info: json!({}),
+            host_info,
             takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Disconnected,
             last_alive: None,
@@ -96,12 +97,23 @@ impl Ingress {
     }
 
     /// A job of `origin` and `step_type` waiting for `runner` (for any
-    /// global Runner when `None`).
+    /// global Runner when `None`), a kubectl command one for `prod-eu`.
     fn job(
         &self,
         runner: Option<Uuid>,
         origin: RunnerJobOrigin,
         step_type: RunbookStepType,
+    ) -> Result<Uuid, Box<dyn Error>> {
+        let cluster = (step_type == RunbookStepType::Kubectl).then_some("prod-eu");
+        self.job_for(runner, origin, step_type, cluster)
+    }
+
+    fn job_for(
+        &self,
+        runner: Option<Uuid>,
+        origin: RunnerJobOrigin,
+        step_type: RunbookStepType,
+        cluster: Option<&str>,
     ) -> Result<Uuid, Box<dyn Error>> {
         let job = self.engine.enqueue_ai_job(
             self.project_id,
@@ -114,7 +126,7 @@ impl Ingress {
             runner,
             None,
             None,
-            None,
+            cluster.map(str::to_string),
             None,
             30_000,
             Utc::now(),
@@ -200,6 +212,11 @@ fn with_auth(id: Uuid, key: &str, extra: Value) -> Value {
     body
 }
 
+/// What a Runner in a pod of `cluster` says of its machine.
+fn inside(cluster: &str) -> Value {
+    json!({ "kubernetes": { "inCluster": true, "clusterIdentifier": cluster } })
+}
+
 fn caps(runbooks: bool, code_fixes: bool, ai_commands: bool) -> RunnerCapabilitySet {
     RunnerCapabilitySet {
         can_run_runbooks: runbooks,
@@ -267,14 +284,14 @@ async fn a_runner_is_served_the_work_its_capabilities_allow_not_what_it_asks() -
 
     // Runs AI commands only: served one without naming it.
     let ai_only = ingress.runner("ai", false, caps(false, false, true));
-    let investigation = ingress.job(
+    let command = ingress.job(
         Some(ai_only),
-        RunnerJobOrigin::AiInvestigation,
-        RunbookStepType::Kubectl,
+        RunnerJobOrigin::AiRemediation,
+        RunbookStepType::Bash,
     )?;
     let (status, body) = ingress.claim(ai_only, "ai", json!({})).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["job"]["jobId"], json!(investigation));
+    assert_eq!(body["job"]["jobId"], json!(command));
 
     // Runs runbooks only: an origins list naming AI work is not read.
     let runbooks_only = ingress.runner("rb", false, caps(true, false, false));
@@ -402,6 +419,48 @@ async fn the_kubernetes_agent_runner_is_served_kubectl_only() -> TestResult {
     let (status, body) = ingress.claim(agent, "ka", json!({})).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["job"]["jobId"], json!(kubectl));
+    Ok(())
+}
+
+/// A kubectl command runs with what the Runner's pod may do, so only the in-cluster Runner of
+/// the very cluster it is for is handed it (`getInClusterKubectlRefusal`), however either wrote
+/// the cluster's name. On any other it would change another cluster.
+#[tokio::test]
+async fn a_kubectl_command_goes_only_to_the_runner_of_its_cluster() -> TestResult {
+    let ingress = Ingress::new();
+    let outside = "This kubectl command can only run on the in-cluster Runner of its cluster, and this Runner is not one, so it was not run. OneUptime AI reaches a cluster through its Kubernetes AI agent, which the Kubernetes agent chart installs.";
+    let of_another = |its_own: &str| {
+        format!("This kubectl command is for cluster \"prod-eu\" but this Runner is the in-cluster Runner of {its_own}, so it was not run. Install the Kubernetes AI agent on cluster \"prod-eu\".")
+    };
+    let near = json!({ "kubernetes": { "inCluster": false, "clusterIdentifier": "prod-eu" } });
+    let cases = [
+        (inside(" Prod-EU "), Some("prod-eu"), None),
+        (json!({}), Some("prod-eu"), Some(outside.to_string())),
+        (near, Some("prod-eu"), Some(outside.to_string())),
+        (
+            inside("prod-eu"),
+            None,
+            Some("This kubectl command does not name the cluster it is for, so it cannot be matched to this in-cluster Runner. It was not run.".to_string()),
+        ),
+        (inside("prod-us"), Some("prod-eu"), Some(of_another("cluster \"prod-us\""))),
+        (inside(" "), Some("prod-eu"), Some(of_another("an unnamed cluster"))),
+    ];
+    for (host_info, cluster, refusal) in cases {
+        let case = format!("{host_info} {cluster:?}");
+        let key = Uuid::new_v4().to_string();
+        let runner = ingress.add_runner(&key, false, false, caps(false, false, true), host_info);
+        let job = ingress.job_for(
+            Some(runner),
+            RunnerJobOrigin::AiInvestigation,
+            RunbookStepType::Kubectl,
+            cluster,
+        )?;
+        let (status, body) = ingress.claim(runner, &key, json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{case}");
+        let handed = refusal.is_none().then(|| job.to_string());
+        assert_eq!(body["job"]["jobId"].as_str(), handed.as_deref(), "{case}");
+        assert_eq!(ingress.failure(job), refusal, "{case}");
+    }
     Ok(())
 }
 

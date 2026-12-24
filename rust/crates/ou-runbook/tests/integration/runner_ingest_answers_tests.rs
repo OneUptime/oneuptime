@@ -86,8 +86,7 @@ async fn a_heartbeat_answer_is_read_as_node_reads_it() -> TestResult {
 #[tokio::test]
 async fn a_claim_the_server_refuses_or_leaves_empty_means_no_job() -> TestResult {
     let (client, answer) = serve().await?;
-    let claim =
-        || client.claim_next_job(&[RunnerJobOrigin::Runbook], &[RunbookStepType::Bash], None);
+    let claim = || client.claim_next_job(&[RunnerJobOrigin::Runbook], &[RunbookStepType::Bash]);
     for status in [400, 401, 403, 404, 409] {
         set(
             &answer,

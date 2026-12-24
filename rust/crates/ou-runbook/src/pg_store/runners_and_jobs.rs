@@ -7,11 +7,10 @@ fn stored_step_id(step_id: &str) -> String {
 
 impl PgRunbookStore {
     // ========================================================================
-    // Runner (`"Runner"` + `"KubernetesCluster"`)
+    // Runner (`"Runner"`)
     // ========================================================================
 
-    /// Reads a non-deleted `Runner` row by ID, enriching in-cluster kubernetes-agent metadata
-    /// from `"KubernetesCluster"."aiAccessRunnerId"` (and `hostInfo`) when present.
+    /// Reads a non-deleted `Runner` row by ID.
     pub async fn get_runner(
         &self,
         runner_id: Uuid,
@@ -21,13 +20,9 @@ impl PgRunbookStore {
             SELECT r."_id", r."projectId", r."key", r."isGlobalRunner",
                    r."canRunRunbooks", r."canRunCodeFixes", r."canRunAiCommands",
                    r."agentVersion", r."name", r."hostInfo", r."takesCodeFixes",
-                   r."connectionStatus", r."lastAlive",
-                   kc."clusterIdentifier" AS "boundClusterIdentifier"
+                   r."connectionStatus", r."lastAlive"
             FROM "Runner" r
-            LEFT JOIN "KubernetesCluster" kc
-              ON kc."aiAccessRunnerId" = r."_id" AND kc."deletedAt" IS NULL
             WHERE r."_id" = $1 AND r."deletedAt" IS NULL
-            LIMIT 1
             "#,
         )
         .bind(runner_id)
@@ -199,19 +194,18 @@ impl PgRunbookStore {
         let host_info: Value = row
             .try_get::<Option<Value>, _>("hostInfo")?
             .unwrap_or_else(|| Value::Object(Map::new()));
-        let bound_cluster: Option<String> = row.try_get("boundClusterIdentifier")?;
-        let host_cluster = host_info
+        let cluster_identifier = host_info
             .pointer("/kubernetes/clusterIdentifier")
             .or_else(|| host_info.get("clusterIdentifier"))
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
-        let cluster_identifier = bound_cluster.clone().or(host_cluster);
         let name: String = row.try_get("name")?;
-        let is_kubernetes_agent = bound_cluster.is_some()
-            || host_info
-                .get("isKubernetesAgentMode")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
+        // By its name or by what it reports, never because a cluster is bound to it: that says
+        // nothing of where it runs.
+        let is_kubernetes_agent = host_info
+            .get("isKubernetesAgentMode")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
             || is_kubernetes_agent_runner_row(Some(&name), Some(&host_info));
         let conn_status_raw: Option<String> = row.try_get("connectionStatus")?;
         let diagnostic_log_lines = host_info
@@ -874,7 +868,6 @@ impl PgRunbookStore {
     /// Atomically claims the next eligible `Pending` `RunnerJob` using PostgreSQL
     /// `FOR UPDATE SKIP LOCKED`, enforcing `claimDeadlineAt > now` and project scoping,
     /// and setting `status = 'Claimed'`, `assignedAgentId`, `claimedAt`, and `leaseExpiresAt`.
-    #[allow(clippy::too_many_arguments)]
     pub async fn claim_next_runner_job(
         &self,
         runner_id: Uuid,
@@ -882,7 +875,6 @@ impl PgRunbookStore {
         is_global_runner: bool,
         allowed_origins: &[RunnerJobOrigin],
         allowed_step_types: &[RunbookStepType],
-        cluster_identifier: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<Option<RunnerJob>, PgRunbookStoreError> {
         let origins: Vec<&str> = allowed_origins
@@ -965,19 +957,13 @@ impl PgRunbookStore {
                 WITH next_job AS (
                     SELECT j."_id"
                     FROM "RunnerJob" j
-                    LEFT JOIN "KubernetesCluster" kc ON kc."_id" = j."kubernetesClusterId"
                     WHERE j."status" = 'Pending'
                       AND j."deletedAt" IS NULL
                       AND j."claimDeadlineAt" > $4
-                      AND ($7::uuid IS NULL OR j."projectId" = $7)
+                      AND ($6::uuid IS NULL OR j."projectId" = $6)
                       AND j."targetAgentId" = $1
                       AND j."origin" = ANY($2)
                       AND j."stepType" = ANY($3)
-                      AND (
-                          j."stepType" <> 'Kubectl'
-                          OR j."kubernetesClusterId" IS NULL
-                          OR LOWER(kc."clusterIdentifier") = LOWER($6)
-                      )
                     ORDER BY j."createdAt" ASC, j."_id" ASC
                     FOR UPDATE OF j SKIP LOCKED
                     LIMIT 1
@@ -999,7 +985,6 @@ impl PgRunbookStore {
             .bind(&step_types)
             .bind(now)
             .bind(lease_expires_at)
-            .bind(cluster_identifier)
             .bind(project_id)
             .fetch_optional(&self.pool)
             .await?

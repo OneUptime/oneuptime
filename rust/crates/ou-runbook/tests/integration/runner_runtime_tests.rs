@@ -782,7 +782,7 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
         live_runner_key,
     )?;
     let claimed = client
-        .claim_next_job(&[RunnerJobOrigin::Runbook], &[RunbookStepType::Bash], None)
+        .claim_next_job(&[RunnerJobOrigin::Runbook], &[RunbookStepType::Bash])
         .await?
         .ok_or("claimed")?;
     // Cancel execution right after claim so pre-spawn heartbeat gets 404 (cancelled) -> LeaseLost!
@@ -951,7 +951,7 @@ async fn runner_runtime_edge_paths_mid_run_stop_http_mcp_and_metrics_cache(
     assert_eq!(err_client.runner_key(), "rk-err");
     assert!(err_client.heartbeat("1", json!({}), false).await.is_err());
     assert!(err_client
-        .claim_next_job(&[RunnerJobOrigin::Runbook], &[RunbookStepType::Bash], None)
+        .claim_next_job(&[RunnerJobOrigin::Runbook], &[RunbookStepType::Bash])
         .await
         .is_err());
     assert!(err_client.disconnect().await.is_err());

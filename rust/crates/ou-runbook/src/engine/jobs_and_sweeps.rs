@@ -76,7 +76,6 @@ impl RunbookExecutionEngine {
     /// Atomically claims the next eligible `Pending` `RunnerJob` (`FOR UPDATE SKIP LOCKED`
     /// semantics) for a Runner, setting a 30s lease (`JOB_LEASE_MS`), checking
     /// `AiCommandKillSwitch`, and resolving ephemeral runbook secrets ONLY at claim time.
-    #[allow(clippy::too_many_arguments)]
     pub fn claim_next_runner_job(
         &self,
         runner_id: Uuid,
@@ -84,12 +83,11 @@ impl RunbookExecutionEngine {
         is_kubernetes_agent: bool,
         allowed_origins: &[RunnerJobOrigin],
         allowed_step_types: &[RunbookStepType],
-        cluster_identifier: Option<&str>,
         now: DateTime<Utc>,
     ) -> Option<(RunnerJob, ResolvedJobSecrets)> {
         let mut guard = self.jobs.write();
 
-        // Pick oldest Pending job matching targeting, origin, step type, and cluster.
+        // Pick oldest Pending job matching targeting, origin and step type.
         let mut candidates: Vec<&mut RunnerJob> = guard
             .values_mut()
             .filter(|j| {
@@ -110,16 +108,6 @@ impl RunbookExecutionEngine {
                     }
                 } else if j.runner_id != Some(runner_id) {
                     return false;
-                }
-                // Not yet Node's: a kubectl job with no cluster goes to any
-                // Runner that asks, and one of another cluster is left for
-                // the next; Node fails both at claim (RunnerIngress).
-                if j.step_type == RunbookStepType::Kubectl {
-                    if let Some(job_cluster) = j.cluster_identifier.as_deref() {
-                        if cluster_identifier != Some(job_cluster) {
-                            return false;
-                        }
-                    }
                 }
                 true
             })
