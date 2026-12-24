@@ -23,9 +23,9 @@
 //! - OneUptime's own types in an answer (`{"_type": "DateTime", ...}` and
 //!   the like) are kept as sent; Node turns them into its objects, a date
 //!   into its ISO text.
-//! - A text in a list the answer holds is split into characters, where Node
-//!   splits it into UTF-16 code units, so a character outside the Basic
-//!   Multilingual Plane stays whole.
+//! - A list an answer holds keeps its texts, numbers and lists, and a number
+//!   or a boolean that is the whole answer is handed on. Node makes objects
+//!   of all of them, in which nothing of a number is left.
 //! - Node gives a request no time limit of its own; here each attempt has
 //!   what is left of the workflow's time.
 
@@ -73,8 +73,6 @@ const CA_CERTIFICATE_MAX_UTF16_LEN: usize = 64 * 1024;
 /// How much memory the values of an answer may take, in MB. Ten megabytes of ordinary records
 /// take a hundred, as many of nearly empty ones nine hundred.
 const ANSWER_VALUES_MB: usize = 256;
-/// What a character takes as a field of its own ([`deserialize_item`]).
-const CHARACTER_BYTES: usize = 128;
 
 const MAX_RETRY_COUNT: f64 = 5.0;
 const DEFAULT_RETRY_DELAY_MS: u64 = 1_000;
@@ -763,8 +761,8 @@ async fn outcome(
 
 /// The answer's body as `HTTPResponse` reads it. axios reads the text, a
 /// byte order mark taken off, as JSON when it is JSON; then text becomes
-/// `{"data": text}`, a list (or a page of one) its items as objects, an
-/// object itself, and anything else `{}`.
+/// `{"data": text}`, and so does a number or a boolean, which Node drops; a
+/// list (or a page of one) its items, an object itself, and null `{}`.
 ///
 /// # Errors
 /// When its values take more memory than there is `room`.
@@ -772,19 +770,16 @@ pub(crate) fn read_answer(bytes: &[u8], room: &TextRoom) -> Result<JsValue, Text
     let text = String::from_utf8_lossy(bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     room.take_value_of(text)?;
-    let list = |items: &[JsValue]| {
-        let items = items.iter().map(|item| deserialize_item(item, room));
-        items.collect::<Result<_, _>>().map(JsValue::Array)
-    };
-    match js_json::parse(text).unwrap_or_else(|| text.into()) {
-        text @ JsValue::String(_) => Ok(JsObject::from([("data", text)]).into()),
+    let list = |items: &[JsValue]| JsValue::Array(items.iter().map(deserialize_item).collect());
+    Ok(match js_json::parse(text).unwrap_or_else(|| text.into()) {
         JsValue::Array(items) => list(&items),
         JsValue::Object(object) => match list_items(&object) {
             Some(items) => list(items),
-            None => Ok(deserialize_object(&object, false).into()),
+            None => deserialize_object(&object, false).into(),
         },
-        _ => Ok(JsObject::new().into()),
-    }
+        JsValue::Null => JsObject::new().into(),
+        value => JsObject::from([("data", value)]).into(),
+    })
 }
 
 /// The items of a page of a list (`isListEnvelope`): a list under `data`,
@@ -797,26 +792,13 @@ fn list_items(object: &JsObject) -> Option<&[JsValue]> {
         .then_some(items)
 }
 
-/// `deserializeArray`'s item: `deserializeObject` of whatever it is - a
-/// text or a list by its indexes, a number, true, false or null as `{}`.
-fn deserialize_item(item: &JsValue, room: &TextRoom) -> Result<JsValue, TextTooLong> {
-    let fields: JsObject = match item {
-        JsValue::Object(object) => deserialize_object(object, false),
-        JsValue::String(text) => {
-            room.take(text.len().saturating_mul(CHARACTER_BYTES))?;
-            text.chars()
-                .enumerate()
-                .map(|(index, c)| (index.to_string(), c.to_string().into()))
-                .collect()
-        }
-        JsValue::Array(items) => items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| (index.to_string(), deserialize_value(item)))
-            .collect(),
-        _ => JsObject::new(),
-    };
-    Ok(fields.into())
+/// An item of a list: an object is read as an answer that is one, anything
+/// else is handed on as it is.
+fn deserialize_item(item: &JsValue) -> JsValue {
+    match item {
+        JsValue::Object(object) => deserialize_object(object, false).into(),
+        other => deserialize_value(other),
+    }
 }
 
 /// `deserializeObject`: every field copied but `__proto__`, which is kept
@@ -851,6 +833,10 @@ pub(crate) fn refusal_message(body: &JsValue) -> String {
     let Some(object) = body.as_object() else {
         return String::new();
     };
+    // An answer that is one number or boolean ([`read_answer`]) gives no reason.
+    if let (1, Some(JsValue::Number(_) | JsValue::Bool(_))) = (object.len(), object.get("data")) {
+        return String::new();
+    }
     ["data", "message", "error"]
         .iter()
         .map(|key| coerce_to_message(object.get(key)))
@@ -1148,7 +1134,30 @@ mod tests {
                 Value::Null,
             ),
             (200, json_type, "null", "success", json!({}), Value::Null),
-            (200, json_type, "true", "success", json!({}), Value::Null),
+            (
+                200,
+                json_type,
+                "true",
+                "success",
+                json!({ "data": true }),
+                Value::Null,
+            ),
+            (
+                200,
+                json_type,
+                "42",
+                "success",
+                json!({ "data": 42 }),
+                Value::Null,
+            ),
+            (
+                500,
+                json_type,
+                "false",
+                "error",
+                json!({ "data": false }),
+                json!("The request was refused with status 500. The server it was sent to did not say why. Check the step's URL, headers and body, then run the workflow again."),
+            ),
             (
                 200,
                 json_type,
@@ -1178,7 +1187,7 @@ mod tests {
                 json_type,
                 r#"[1, "ab", null, [1,2], {"__proto__": 5, "a": {"__proto__": 6, "b": {"__proto__": {"z":1}}}}, true, "é"]"#,
                 "success",
-                json!([{}, { "0": "a", "1": "b" }, {}, { "0": 1, "1": 2 }, { "a": { "__proto__": 6, "b": {} } }, {}, { "0": "é" }]),
+                json!([1, "ab", null, [1, 2], { "a": { "__proto__": 6, "b": {} } }, true, "é"]),
                 Value::Null,
             ),
             (
@@ -2148,18 +2157,21 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_whose_values_take_too_much_memory_is_not_read() {
-        let text = json!(["x".repeat(3 << 20)]).to_string();
-        let page = format!(r#"{{"data":{text},"count":1,"skip":0,"limit":1}}"#);
-        let records = format!("[{}]", vec![r#"{"a":1}"#; 500_000].join(","));
-        for answer in [text, page, records] {
+    fn an_answer_whose_values_take_too_much_memory_is_not_read() -> TestResult {
+        let read = |answer: &str| {
             let room = TextRoom::of_megabytes(ANSWER_VALUES_MB);
-            assert!(
-                read_answer(answer.as_bytes(), &room).is_err(),
-                "{}",
-                &answer[..20]
-            );
+            read_answer(answer.as_bytes(), &room)
+        };
+        let records = format!("[{}]", vec![r#"{"a":1}"#; 500_000].join(","));
+        assert!(read(&records).is_err());
+        // A long text in a list is one value.
+        let text = json!(["x".repeat(3 << 20)]);
+        let page = json!({ "data": text, "count": 1, "skip": 0, "limit": 1 });
+        for answer in [text.to_string(), page.to_string()] {
+            let found = Value::from(read(&answer)?);
+            assert!(found == text, "{}", &answer[..20]);
         }
+        Ok(())
     }
 
     #[test]
