@@ -38,7 +38,7 @@ use sqlx::PgPool;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-use crate::router_support::{router, send, FakeProvider, Reply, TestResult};
+use crate::router_support::{router, send, until, FakeProvider, Reply, TestResult};
 
 const SLACK_SECRET: &str = "wave-e2-slack-signing-secret";
 const BOT_APP_ID: &str = "00000000-0000-0000-0000-00000000e202";
@@ -1130,6 +1130,10 @@ async fn teams_router_edge_cases_actions_feedback_history_and_placeholder_fallba
     .await?;
     assert_eq!(r.status, StatusCode::OK);
 
+    // A question is answered behind the request that brought it.
+    let is_asked = |question: &str| ai_calls.lock().iter().any(|q| q.contains(question));
+    let is_updated = || recorded.lock().iter().any(|(m, _)| m == "PUT");
+    until(|| is_asked("personal status?") && is_asked("channel status?") && is_updated()).await;
     assert!(ai_calls
         .lock()
         .iter()

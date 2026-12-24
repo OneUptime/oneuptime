@@ -2,9 +2,9 @@
 
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 
-use super::about::{bold_link, PageSubject};
+use super::about::PageSubject;
 use super::join_names;
-use crate::chat_answers::ChatAnswer;
+use crate::chat_answers::{bold_link, ChatAnswer};
 use crate::on_call_pages::{PageResult, PagedPerson};
 
 /// What they see at once, before the page makes anything: "📟 Paging **Ada** about a new alert…".

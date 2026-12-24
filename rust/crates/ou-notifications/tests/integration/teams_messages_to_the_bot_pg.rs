@@ -5,7 +5,7 @@
 use crate::chat_actions_as_member::{
     bot_keys, bot_token, teams_state, world, BotKeys, BOT_APP_ID, RESPONDER_TEAMS, TEAMS_TENANT,
 };
-use crate::router_support::{router, send, FakeProvider, TestResult};
+use crate::router_support::{router, send, until, FakeProvider, TestResult};
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -21,10 +21,15 @@ const CHANNEL: &str = "19:incidents@thread.tacv2;messageid=1700000000000";
 const GROUP_CHAT: &str = "19:meeting@thread.v2";
 const PERSONAL_CHAT: &str = "a:personal-chat";
 
-/// An AI that writes down whatever it is asked, whether it would answer included.
+/// What the AI is asked for a question: whether it would answer, and the question.
+const ASKED: [&str; 2] = ["may I answer?", "what is down?"];
+
+/// An AI that writes down whatever it is asked.
 #[derive(Debug, Default)]
 struct RecordingAi {
     asked: Mutex<Vec<String>>,
+    /// While a test holds it, the AI thinks.
+    may_answer: tokio::sync::Mutex<()>,
 }
 
 #[async_trait]
@@ -36,6 +41,7 @@ impl ChatAiAnswerer for RecordingAi {
 
     async fn answer_question(&self, request: ChatAiRequest) -> ChatAiOutcome {
         self.asked.lock().push(request.question);
+        drop(self.may_answer.lock().await);
         ChatAiOutcome::Answered(ChatAiAnswer {
             content_in_markdown: "All is well.".to_owned(),
             citations: vec![],
@@ -52,13 +58,7 @@ struct Teams {
 }
 
 impl Teams {
-    /// Delivers a message; what the AI was asked for it, and how often the bot wrote.
-    async fn deliver(
-        &self,
-        message: &Value,
-    ) -> Result<(Vec<String>, usize), Box<dyn std::error::Error>> {
-        self.ai.asked.lock().clear();
-        let written_before = self.written();
+    async fn deliver(&self, message: &Value) -> TestResult {
         let request = Request::builder()
             .method("POST")
             .uri("/api/microsoft-bot/messages")
@@ -70,8 +70,16 @@ impl Teams {
             .body(Body::from(message.to_string()))?;
         let reply = send(&self.app, request).await?;
         assert_eq!(reply.status, StatusCode::OK);
+        Ok(())
+    }
+
+    /// What the AI was asked in all, once the bot wrote `count` times: a question is answered
+    /// behind the request that brought it.
+    async fn once_written(&self, count: usize) -> Vec<String> {
+        until(|| self.written() >= count).await;
         let asked = self.ai.asked.lock().clone();
-        Ok((asked, self.written() - written_before))
+        assert_eq!(self.written(), count, "{asked:?}");
+        asked
     }
 
     fn written(&self) -> usize {
@@ -138,50 +146,39 @@ async fn teams() -> Result<Option<(ou_testkit::TestPgDatabase, Teams)>, Box<dyn 
 #[tokio::test]
 async fn what_people_say_to_each_other_is_neither_answered_nor_sent_to_a_model() -> TestResult {
     let (_db, teams) = ou_testkit::or_skip!(teams().await?);
+    let to_the_bot = |by: &str| {
+        let text = "<at>OneUptime</at> what is down?";
+        let message = teams.message(by, CHANNEL, "channel", text);
+        mentioning(message, &format!("28:{BOT_APP_ID}"), "OneUptime")
+    };
     let mut under_an_incident = teams.message(RESPONDER_TEAMS, CHANNEL, "channel", "on it");
     under_an_incident["replyToId"] = json!("1700000000000");
-    let mut by_the_bot = mentioning(
-        teams.message(RESPONDER_TEAMS, CHANNEL, "channel", "<at>OneUptime</at> hi"),
-        &format!("28:{BOT_APP_ID}"),
-        "OneUptime",
-    );
+    let mut by_the_bot = to_the_bot(RESPONDER_TEAMS);
     by_the_bot["from"] = json!({ "id": format!("28:{BOT_APP_ID}"), "name": "OneUptime" });
-    for (what, message) in [
-        (
-            "no mention",
-            teams.message(RESPONDER_TEAMS, CHANNEL, "channel", "lunch?"),
+    let to_somebody_else = "<at>Bob</at> can you look?";
+    for message in [
+        teams.message(RESPONDER_TEAMS, CHANNEL, "channel", "lunch?"),
+        mentioning(
+            teams.message(RESPONDER_TEAMS, CHANNEL, "channel", to_somebody_else),
+            "29:bob",
+            "Bob",
         ),
-        (
-            "somebody else mentioned",
-            mentioning(
-                teams.message(
-                    RESPONDER_TEAMS,
-                    CHANNEL,
-                    "channel",
-                    "<at>Bob</at> can you look?",
-                ),
-                "29:bob",
-                "Bob",
-            ),
+        teams.message(
+            RESPONDER_TEAMS,
+            GROUP_CHAT,
+            "groupChat",
+            "the salary list is attached",
         ),
-        (
-            "a group chat",
-            teams.message(
-                RESPONDER_TEAMS,
-                GROUP_CHAT,
-                "groupChat",
-                "the salary list is attached",
-            ),
-        ),
-        (
-            "a person without a connected account",
-            teams.message("aad-stranger", CHANNEL, "channel", "good morning all"),
-        ),
-        ("a reply under an incident's message", under_an_incident),
-        ("the bot's own message", by_the_bot),
+        // Of a person without a connected account.
+        teams.message("aad-stranger", CHANNEL, "channel", "good morning all"),
+        under_an_incident,
+        by_the_bot,
     ] {
-        assert_eq!(teams.deliver(&message).await?, (vec![], 0), "{what}");
+        teams.deliver(&message).await?;
     }
+    // What is asked of the bot after them is all the AI hears, and all that is answered.
+    teams.deliver(&to_the_bot(RESPONDER_TEAMS)).await?;
+    assert_eq!(teams.once_written(2).await, ASKED);
     Ok(())
 }
 
@@ -189,45 +186,56 @@ async fn what_people_say_to_each_other_is_neither_answered_nor_sent_to_a_model()
 async fn a_mention_and_a_personal_chat_are_answered_once() -> TestResult {
     let (_db, teams) = ou_testkit::or_skip!(teams().await?);
     let bot = format!("28:{BOT_APP_ID}");
+    let text = "<at>OneUptime</at> what is down?";
+    let mut written = 0;
     for message in [
         mentioning(
-            teams.message(
-                RESPONDER_TEAMS,
-                CHANNEL,
-                "channel",
-                "<at>OneUptime</at> what is down?",
-            ),
+            teams.message(RESPONDER_TEAMS, CHANNEL, "channel", text),
             &bot,
             "OneUptime",
         ),
         mentioning(
-            teams.message(
-                RESPONDER_TEAMS,
-                GROUP_CHAT,
-                "groupChat",
-                "<at>OneUptime</at> what is down?",
-            ),
+            teams.message(RESPONDER_TEAMS, GROUP_CHAT, "groupChat", text),
             &bot,
             "OneUptime",
         ),
         teams.message(RESPONDER_TEAMS, PERSONAL_CHAT, "personal", "what is down?"),
     ] {
-        let (asked, written) = teams.deliver(&message).await?;
-        assert_eq!(asked, ["may I answer?", "what is down?"]);
+        teams.deliver(&message).await?;
         // That it is looking, then the answer.
-        assert_eq!(written, 2);
+        written += 2;
+        teams.once_written(written).await;
 
         // Teams delivers it again when the first delivery was slow.
-        assert_eq!(teams.deliver(&message).await?, (vec![], 0));
-
+        teams.deliver(&message).await?;
         // The same words written once more are another message.
         let mut again = message.clone();
         again["id"] = json!(Uuid::new_v4().simple().to_string());
-        assert_eq!(teams.deliver(&again).await?.1, 2);
+        teams.deliver(&again).await?;
+        written += 2;
+        teams.once_written(written).await;
     }
 
-    // Somebody whose account is not connected hears so where they asked the bot.
+    // Somebody whose account is not connected hears so where they asked the bot, and the AI
+    // hears nothing of them.
     let stranger = teams.message("aad-stranger", PERSONAL_CHAT, "personal", "what is down?");
-    assert_eq!(teams.deliver(&stranger).await?, (vec![], 1));
+    teams.deliver(&stranger).await?;
+    assert_eq!(teams.once_written(written + 1).await, ASKED.repeat(6));
+    Ok(())
+}
+
+/// A model that takes its time holds no request: Teams delivers a message again that was not
+/// taken within seconds.
+#[tokio::test]
+async fn a_question_is_taken_at_once_and_answered_when_the_model_is_done() -> TestResult {
+    let (_db, teams) = ou_testkit::or_skip!(teams().await?);
+    let thinking = teams.ai.may_answer.lock().await;
+    let question = teams.message(RESPONDER_TEAMS, PERSONAL_CHAT, "personal", "what is down?");
+    teams.deliver(&question).await?;
+    teams.deliver(&question).await?;
+    // Only that it is looking.
+    teams.once_written(1).await;
+    drop(thinking);
+    assert_eq!(teams.once_written(2).await, ASKED);
     Ok(())
 }

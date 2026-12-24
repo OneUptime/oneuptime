@@ -31,6 +31,7 @@ mod teams;
 mod tests;
 mod types;
 
+pub(crate) use types::join_names;
 pub use types::{
     channels_to_json, feed_markdown, noun_of, read_channels, slack_channel_label, AddAnswer,
     AddError, AddOutcome, AddResult, ChannelPerson, ChannelRecord, ChannelState, RecordChannel,

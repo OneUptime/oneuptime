@@ -6,12 +6,12 @@ use std::collections::HashSet;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use super::people::id_of;
-use super::shared_names::{
+use super::{ChatPages, MAX_ROWS};
+use crate::chat_members::ChatRefusal;
+use crate::chat_reader::{id_of, text_of, Row};
+use crate::chat_shared_names::{
     details, has_twins, label, Reader, DESCRIPTION_LENGTH, SCHEDULE_DESCRIPTION_LENGTH,
 };
-use super::{text_of, ChatPages, Row, MAX_ROWS};
-use crate::chat_members::ChatRefusal;
 
 /// How many of each kind the form offers: Slack shows 100 options in a group.
 const MAX_CHOICES: usize = 100;
@@ -115,13 +115,13 @@ impl ChatPages<'_> {
             .into_iter()
             .any(|rows| has_twins(rows))
         {
-            Reader::read(self.pool, self.member.user_id).await
+            Reader::read(self.reader.pool, self.reader.member.user_id).await
         } else {
             Reader::default()
         };
         let groups = [
             schedule_choices(&schedules, &reader),
-            person_choices(&members, self.member.user_id),
+            person_choices(&members, self.reader.member.user_id),
             named_choices(ChoiceKind::Team, &teams, "Unnamed team", &reader),
             named_choices(ChoiceKind::Policy, &policies, "Unnamed policy", &reader),
         ];
