@@ -52,7 +52,7 @@ pub const MAX_DEVICES_PER_RUN: usize = 500;
 /// Monitors one run makes, at most (`MAX_MONITORS_PER_AUTO_IMPORT_RUN`).
 pub const MAX_MONITORS_PER_RUN: usize = 500;
 /// Scans a person's run of a rule looks at (`MAX_SCANS_PER_AUTO_IMPORT_RULE_RUN`).
-const MAX_SCANS_PER_RULE_RUN: usize = 100;
+pub(super) const MAX_SCANS_PER_RULE_RUN: usize = 100;
 /// Monitors refused alike in a row, with none made, before no more are tried
 /// (`MAX_CONSECUTIVE_MONITOR_CREATE_FAILURES`).
 const MAX_ALIKE_MONITOR_FAILURES: u32 = 10;
@@ -105,8 +105,48 @@ impl ImportRule {
     }
 }
 
+/// The project's rule `rule_id`.
+pub(super) async fn rule_by_id(
+    pool: &PgPool,
+    project_id: Uuid,
+    rule_id: Uuid,
+) -> Result<Option<ImportRule>, sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {RULE_COLUMNS} FROM "NetworkDeviceAutoImportRule"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
+    )))
+    .bind(rule_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?
+    .as_ref()
+    .map(ImportRule::of_row)
+    .transpose()
+}
+
+/// The project's scans that have results, the latest first, at most `limit`.
+pub(super) async fn scans_with_results(
+    pool: &PgPool,
+    project_id: Uuid,
+    limit: usize,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT "_id" FROM "NetworkDeviceDiscoveryScan"
+           WHERE "projectId" = $1 AND "status" IN ('Completed', 'In Progress')
+             AND "deletedAt" IS NULL
+           ORDER BY "completedAt" DESC, "_id" ASC LIMIT $2"#,
+    )
+    .bind(project_id)
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .fetch_all(pool)
+    .await
+}
+
 /// The project's enabled rules, the oldest first (`loadEnabledRules`).
-async fn enabled_rules(pool: &PgPool, project_id: Uuid) -> Result<Vec<ImportRule>, sqlx::Error> {
+pub(super) async fn enabled_rules(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<ImportRule>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT {RULE_COLUMNS} FROM "NetworkDeviceAutoImportRule"
            WHERE "projectId" = $1 AND "isEnabled" = TRUE AND "deletedAt" IS NULL
@@ -482,18 +522,9 @@ impl AutoImporter<'_> {
         props: &InteractionProps,
     ) -> Result<AutoImportResult, RunRefusal> {
         let refuse = |message: &str| Err(RunRefusal::Refused(message.to_string()));
-        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT {RULE_COLUMNS} FROM "NetworkDeviceAutoImportRule"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
-        )))
-        .bind(rule_id)
-        .bind(project_id)
-        .fetch_optional(self.pool)
-        .await?
-        else {
+        let Some(rule) = rule_by_id(self.pool, project_id, rule_id).await? else {
             return refuse("Auto-import rule not found.");
         };
-        let rule = ImportRule::of_row(&row)?;
         if rule.monitor_template_id != expected_template {
             return refuse("This auto-import rule changed while the run was being authorized. Review it and run it again.");
         }
@@ -511,16 +542,8 @@ impl AutoImporter<'_> {
                 .filter(|rule| rule.candidate.is_exclusion),
         );
         let templates = self.templates(project_id, &rules).await?;
-        let mut scans: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "NetworkDeviceDiscoveryScan"
-               WHERE "projectId" = $1 AND "status" IN ('Completed', 'In Progress')
-                 AND "deletedAt" IS NULL
-               ORDER BY "completedAt" DESC, "_id" ASC LIMIT $2"#,
-        )
-        .bind(project_id)
-        .bind(i64::try_from(MAX_SCANS_PER_RULE_RUN + 1).unwrap_or(i64::MAX))
-        .fetch_all(self.pool)
-        .await?;
+        let mut scans =
+            scans_with_results(self.pool, project_id, MAX_SCANS_PER_RULE_RUN + 1).await?;
         let mut result = AutoImportResult {
             is_dry_run,
             has_more_scans: scans.len() > MAX_SCANS_PER_RULE_RUN,
