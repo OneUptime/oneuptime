@@ -1,7 +1,7 @@
 //! Codes at the second step of signing in (Node's `TwoFactorWrongCodes` in
 //! `login`, and `MasterAdminTwoFactorRequirement`): wrong ones slow the
 //! account down, whoever sends them, and its owner is told; one that passes
-//! forgets them, and keeps two-factor authentication on.
+//! forgets them, and keeps two-factor authentication on. A right one works once.
 
 use crate::common::{user, App, TestResult, SECRET};
 use async_trait::async_trait;
@@ -10,7 +10,7 @@ use chrono::{Duration, Utc};
 use ou_auth::account_links::hash_link_token;
 use ou_auth::account_mail::AccountSecurityEvent;
 use ou_auth::crypto_tokens::{
-    generate_backup_codes, generate_totp_code, generate_totp_secret, totp_otp_url, verify_totp_code,
+    generate_backup_codes, generate_totp_code, generate_totp_secret, totp_code_step, totp_otp_url,
 };
 use ou_auth::router::{GlobalAuthSettings, IdentityStore, TotpAuthenticatorRecord, UserRecord};
 use ou_auth::two_factor_wrong_codes::TwoFactorWrongCodes;
@@ -62,7 +62,7 @@ fn wrong_code(secret: &str) -> Result<String, Box<dyn std::error::Error>> {
     let now = now()?;
     let wrong = (0..1_000)
         .map(|n| format!("{n:06}"))
-        .find(|code| !verify_totp_code(secret, code, now));
+        .find(|code| totp_code_step(secret, code, now).is_none());
     Ok(wrong.ok_or("every code is right")?)
 }
 
@@ -134,6 +134,33 @@ async fn wrong_codes_slow_the_account_down_and_its_owner_is_told() -> TestResult
     let (status, headers, answer) = app.post(APP_CODE, right).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert!(is_signed_in(&headers, &answer), "{answer}");
+    Ok(())
+}
+
+/// A code of an authenticator app signs in once, however soon it is entered
+/// again, and once of two requests at the same moment. The next one does at
+/// once.
+async fn a_code_of_an_authenticator_app_signs_in_once() -> TestResult {
+    let app = App::new()?;
+    let (ada, secret) = ada_with_an_app(&app, |_| ()).await?;
+    let start = now()?;
+    let first = with_password("code", &generate_totp_code(&secret, start)?);
+    let next = with_password("code", &generate_totp_code(&secret, start + 30)?);
+    let (status, headers, answer) = app.post(APP_CODE, first.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(is_signed_in(&headers, &answer), "{answer}");
+
+    let (status, headers, answer) = app.post(APP_CODE, first).await?;
+    let used = "That code was used already. Wait for your authenticator app to show the next one, then enter it.";
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer, json!({ "message": used }));
+    assert!(!is_signed_in(&headers, &answer));
+
+    let both = tokio::join!(app.post(APP_CODE, next.clone()), app.post(APP_CODE, next));
+    let mut statuses = [both.0?.0, both.1?.0];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::BAD_REQUEST]);
+    assert_eq!(app.store.list_user_sessions(&ada.id).await?.len(), 2);
     Ok(())
 }
 
@@ -283,6 +310,7 @@ async fn two_factor_the_server_asks_of_an_admin_becomes_their_own() -> TestResul
 
 ou_auth::twin_tests!(
     wrong_codes_slow_the_account_down_and_its_owner_is_told,
+    a_code_of_an_authenticator_app_signs_in_once,
     wrong_backup_codes_wait_too_and_a_new_password_ends_the_wait,
     no_code_is_checked_while_wrong_ones_cannot_be_counted,
     two_factor_the_server_asks_of_an_admin_becomes_their_own,

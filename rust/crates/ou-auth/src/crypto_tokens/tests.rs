@@ -707,10 +707,11 @@ fn cookies_credential_guard_master_admin_2fa_and_totp() -> Result<(), Box<dyn st
     let secret = generate_totp_secret();
     let code = generate_totp_code(&secret, 1_700_000_000)?;
     assert_eq!(code.len(), 6);
-    assert!(verify_totp_code(&secret, &code, 1_700_000_000));
-    assert!(verify_totp_code(&secret, &code, 1_700_000_030)); // +1 step skew
-    assert!(!verify_totp_code(&secret, "000000", 1_700_000_999));
-    assert!(!verify_totp_code(&secret, "bad", 1_700_000_000));
+    let step = Some(1_700_000_000 / 30);
+    assert_eq!(totp_code_step(&secret, &code, 1_700_000_000), step);
+    assert_eq!(totp_code_step(&secret, &code, 1_700_000_030), step); // +1 step skew
+    assert_eq!(totp_code_step(&secret, "000000", 1_700_000_999), None);
+    assert_eq!(totp_code_step(&secret, "bad", 1_700_000_000), None);
 
     let codes = generate_backup_codes("user-1", "secret-1");
     assert_eq!(codes.len(), BACKUP_CODE_SET_SIZE);

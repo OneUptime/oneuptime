@@ -13,6 +13,7 @@ use axum::http::StatusCode;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use fred::prelude::{Builder, ClientLike, Config, Expiration, KeysInterface};
+use ou_auth::authenticator_codes::{use_authenticator_code, EnteredCode, USED_CODE_MESSAGE};
 use ou_auth::crypto_tokens::{
     generate_backup_codes, generate_totp_code, generate_totp_secret, PASSWORD_HASH_CURRENT_PREFIX,
 };
@@ -685,6 +686,44 @@ async fn a_password_confirms_with_the_second_step_two_factor_authentication_asks
     )
     .await?
     .assert_error(StatusCode::BAD_REQUEST, SECURITY_KEY_NOT_ACCEPTED_MESSAGE);
+    Ok(())
+}
+
+/// A code of an authenticator app works once, at the sign-in and here: one
+/// that signed its owner in confirms nothing, nor does one that confirmed do
+/// so again. The next one does. While used codes cannot be kept, none does.
+#[tokio::test]
+async fn a_code_of_an_authenticator_app_confirms_once() -> TestResult {
+    let secret = generate_totp_secret();
+    let with_the_app = |owner: &mut UserRecord| {
+        owner.enable_two_factor_auth = true;
+        owner.totp_authenticators = vec![app(&secret)];
+    };
+    let proof = |code: &str| json!({ "password": PASSWORD, "code": code });
+
+    let fx = world()?;
+    owner(&fx, with_the_app)?;
+    let at_sign_in = code_now(&fx, &secret)?;
+    let now = u64::try_from(fx.now_ms() / 1_000)?;
+    let used = fx.state.challenges.as_ref();
+    let entered = use_authenticator_code(used, &app(&secret).id, &secret, &at_sign_in, now).await?;
+    assert_eq!(entered, EnteredCode::Right);
+    confirm(&fx, proof(&at_sign_in))
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, USED_CODE_MESSAGE);
+    fx.advance_ms(30_000);
+    let next = code_now(&fx, &secret)?;
+    confirm(&fx, proof(&next)).await?.assert_ok();
+    confirm(&fx, proof(&next))
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, USED_CODE_MESSAGE);
+
+    let forgetful = world_with(|state| state.challenges = Arc::new(FailingChallengeStore))?;
+    owner(&forgetful, with_the_app)?;
+    let code = code_now(&forgetful, &secret)?;
+    confirm(&forgetful, proof(&code))
+        .await?
+        .assert_error(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE_MESSAGE);
     Ok(())
 }
 
