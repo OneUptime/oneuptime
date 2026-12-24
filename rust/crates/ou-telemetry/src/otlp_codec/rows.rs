@@ -1,6 +1,7 @@
 //! ClickHouse V3 row models and OTLP conversion helpers.
 
 use super::*;
+use ou_config::each_once;
 use ou_config::js::json_number;
 
 // ============================================================================
@@ -1290,11 +1291,8 @@ fn summary_metric_row(
     if stale {
         // Every quantile names a series the marker ends, whatever its value.
         values.clear();
-        for qv in of_a_quantile {
-            if !quantiles.contains(&qv.quantile) {
-                quantiles.push(qv.quantile);
-            }
-        }
+        let all = each_once(of_a_quantile.map(|qv| qv.quantile.to_bits()));
+        quantiles = all.into_iter().map(f64::from_bits).collect();
     }
     MetricItemV3 {
         id: Uuid::now_v7().to_string(),

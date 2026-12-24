@@ -430,6 +430,17 @@ fn scrubbed_addresses_users_tokens_rules_and_vault_naming() {
     assert_eq!(read_event_user("alice").user, "alice");
 }
 
+/// Compared one by one, the names of these would take longer than a test may.
+#[test]
+fn a_hashed_user_is_found_among_many_attributes() {
+    let token = "[HASHED:0123456789abcdef]";
+    let attribute = |n: usize| (format!("key-{n}"), Value::String("a".to_owned()));
+    let mut attributes: Map<String, Value> = (0..300_000).map(attribute).collect();
+    attributes.insert("user.name".to_owned(), Value::String(token.to_owned()));
+    let field = locate_hashed_user_field(token, &attributes, None, &["enduser.id"]);
+    assert_eq!(field, "attributes.user.name");
+}
+
 #[test]
 fn windows_record_otlp_collector_winlogbeat_shipper_and_xml_shapes() {
     // OTLP AnyValue unwrapping: scalar wrappers, kvlistValue (with __proto__ skipped), arrayValue, depth guard

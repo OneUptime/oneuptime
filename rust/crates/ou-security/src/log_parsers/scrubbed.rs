@@ -6,6 +6,7 @@
 //! its attributes say a scrub rule hid it, with what the rule left, so the scan can look a
 //! token up in its vault.
 
+use ou_config::each_once;
 use serde_json::{Map, Value};
 
 use super::js::{is_ascii_digits, js_len, js_lower, js_trim};
@@ -966,17 +967,12 @@ pub fn locate_hashed_user_field(
         return String::new();
     };
 
-    let mut keys: Vec<&str> = Vec::new();
-
-    for key in preferred_keys
-        .iter()
-        .copied()
-        .chain(attributes.keys().map(String::as_str))
-    {
-        if !keys.contains(&key) {
-            keys.push(key);
-        }
-    }
+    let keys: Vec<&str> = each_once(
+        preferred_keys
+            .iter()
+            .copied()
+            .chain(attributes.keys().map(String::as_str)),
+    );
 
     for key in &keys {
         if attribute_text(attributes, key) == hashed {

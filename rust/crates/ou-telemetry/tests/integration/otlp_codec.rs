@@ -43,6 +43,33 @@ fn sample_ctx() -> RowMaterializeContext {
     }
 }
 
+/// Compared one by one, these would take longer than a test may.
+#[test]
+fn a_stale_summary_of_many_quantiles_is_stored_in_a_time_in_line_with_their_number() {
+    let quantiles: Vec<f64> = (0..500_000).map(f64::from).collect();
+    let of_a_quantile = |quantile: &f64| QuantileValue {
+        quantile: *quantile,
+        value: f64::NAN,
+    };
+    let point = SummaryDataPoint {
+        attributes: vec![],
+        start_time_unix_nano: 10,
+        time_unix_nano: 20,
+        count: 1,
+        sum: 1.0,
+        quantile_values: quantiles.iter().map(of_a_quantile).collect(),
+        flags: FLAG_NO_RECORDED_VALUE,
+    };
+    let metric = OtlpMetric {
+        name: "latency".to_string(),
+        description: String::new(),
+        unit: String::new(),
+        data: OtlpMetricData::Summary(vec![point]),
+    };
+    let rows = metric_to_rows(&metric, None, None, &sample_ctx());
+    assert!(rows[0].summary_quantiles == quantiles);
+}
+
 /// Half of an emoji, which is what a text cut in the middle of one ends with, is JSON to
 /// JavaScript (#17019), in whatever signal it is sent.
 #[test]

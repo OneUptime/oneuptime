@@ -5,6 +5,7 @@
 use crate::incoming_request::{
     length_in_any_case, lower_cased, mask_places, redact_texts, MIN_SWEEPABLE_SECRET_LENGTH,
 };
+use ou_config::each_once;
 use ou_config::js::{is_whitespace, trim, utf16_len};
 use serde_json::Value;
 use uuid::Uuid;
@@ -82,15 +83,8 @@ fn generated_key_length(before: &str, rest: &str) -> Option<usize> {
 /// Every address in `header`, a header that lists mailboxes, in the order written, lower-cased and
 /// once each (`EmailAddressList.parse`).
 pub fn parse_addresses(header: &str) -> Vec<String> {
-    let mut addresses: Vec<String> = Vec::new();
-    for mailbox in split_mailboxes(header) {
-        if let Some(address) = address_of_mailbox(&mailbox) {
-            if !addresses.contains(&address) {
-                addresses.push(address);
-            }
-        }
-    }
-    addresses
+    let mailboxes = split_mailboxes(header);
+    each_once(mailboxes.iter().filter_map(|text| address_of_mailbox(text)))
 }
 
 /// `header` split at each comma and semicolon that is outside quotes, angle brackets and comments:
@@ -177,6 +171,14 @@ fn without_comments(mailbox: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Compared one by one, these would take longer than a test may.
+    #[test]
+    fn many_addresses_are_read_in_a_time_in_line_with_their_number() {
+        let address = |n: usize| format!("person-{n}@example.com");
+        let header: Vec<String> = (0..300_000).chain([0]).map(address).collect();
+        assert_eq!(parse_addresses(&header.join(", ")).len(), 300_000);
+    }
 
     #[test]
     fn an_address_that_can_be_sent_to_is_masked_wherever_it_stands() {
