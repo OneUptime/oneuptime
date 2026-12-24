@@ -560,6 +560,9 @@ impl WorkerRuntime {
 
         shutdown.await;
         self.shutdown_begun.send_replace(true);
+        self.shutdown.end(DeadlineReason::Shutdown(
+            "The server is shutting down. The next run carries on with what is left.".to_string(),
+        ));
         let _ = stop_all.send(Some(Drain {
             deadline: Instant::now() + settings.drain,
             budget: settings.drain,
