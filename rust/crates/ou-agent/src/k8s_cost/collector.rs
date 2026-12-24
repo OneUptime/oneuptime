@@ -9,49 +9,6 @@ use crate::k8s_logs::api::{address_in_cluster, KubernetesApi};
 // CostEngineResolver, EngineCollection, EngineCorrections, EngineMetrics & Health
 // ============================================================================
 
-/// Evaluates whether a Kubecost allocation hour is complete enough to ship (`EngineCollection.ts`).
-///
-/// Kubecost often holds only the first 15–20 minutes of an hour shortly after the hour closes.
-/// Holds the window until either `cluster_last_collected >= window_end - 60s`, the maximum
-/// allocation `end` reaches `window_end - 60s`, or `max_hold` (3h) has elapsed past `window_end`.
-pub fn is_kubecost_window_complete(
-    allocs: &[EngineAllocation],
-    window_end: DateTime<Utc>,
-    cluster_last_collected: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-    max_hold: Duration,
-) -> bool {
-    let max_hold_chrono =
-        chrono::Duration::from_std(max_hold).unwrap_or(chrono::Duration::hours(3));
-    if now >= window_end + max_hold_chrono {
-        return true;
-    }
-    let threshold = window_end - chrono::Duration::seconds(60);
-    if let Some(collected) = cluster_last_collected {
-        if collected < threshold {
-            return false;
-        }
-    }
-    let mut max_alloc_end: Option<DateTime<Utc>> = None;
-    for alloc in allocs {
-        let raw_end = alloc
-            .window
-            .as_ref()
-            .and_then(|w| w.end.as_deref())
-            .or(alloc.end.as_deref());
-        if let Some(raw) = raw_end {
-            if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
-                let utc = dt.with_timezone(&Utc);
-                max_alloc_end = Some(max_alloc_end.map_or(utc, |prev| prev.max(utc)));
-            }
-        }
-    }
-    match max_alloc_end {
-        Some(end) => end >= threshold,
-        None => true,
-    }
-}
-
 /// Tracks shipped Kubecost windows to re-read at 36h, 47h, and 96h for cloud-bill reconciliation.
 #[derive(Debug, Default)]
 pub struct CorrectionTracker {
@@ -481,18 +438,8 @@ impl K8sCostCollector {
                                 consecutive_poll_failures = 0;
                                 last_poll_error = None;
                                 let is_kubecost = engine.client.engine_kind() == Some("Kubecost");
-                                if is_kubecost {
-                                    let collected = engine.client.fetch_cluster_last_collected_time().await;
-                                    if !is_kubecost_window_complete(
-                                        &allocs,
-                                        we,
-                                        collected,
-                                        Utc::now(),
-                                        KUBECOST_INCOMPLETE_MAX_HOLD,
-                                    ) {
-                                        debug!(window_end = %we, "holding incomplete Kubecost window until full hour is collected");
-                                        break;
-                                    }
+                                if !engine.has_collected(&allocs, we).await {
+                                    break;
                                 }
                                 let mut rows: Vec<KubernetesCostAllocationIngestRow> = allocs
                                     .iter()
