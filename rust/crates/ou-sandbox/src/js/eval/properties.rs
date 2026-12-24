@@ -747,10 +747,6 @@ pub(super) fn match_to_js_array(m: RegExpMatch, input: JsValue) -> JsValue {
     JsValue::array_with_extra(items, extra)
 }
 
-pub(super) fn utf16_cmp(a: &str, b: &str) -> Ordering {
-    a.encode_utf16().cmp(b.encode_utf16())
-}
-
 pub(super) fn has_builtin_method(target: &JsValue, method: &str) -> bool {
     match target {
         JsValue::Native(handle) => !matches!(native_member(handle, method), JsValue::Undefined),
