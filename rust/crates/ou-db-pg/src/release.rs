@@ -171,6 +171,15 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             .to_string(),
             non_transactional: false,
         },
+        SqlMigration {
+            timestamp: 1_809_358_200_000,
+            name: "KeepPullRequestsOfConversationsPrivate".to_string(),
+            sql: include_str!(
+                "../migrations/1809358200000-KeepPullRequestsOfConversationsPrivate.sql"
+            )
+            .to_string(),
+            non_transactional: false,
+        },
     ]
 }
 

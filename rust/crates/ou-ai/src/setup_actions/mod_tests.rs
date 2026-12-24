@@ -167,6 +167,7 @@ async fn setup_action_gates_check_before_approval_and_execute_branches() -> Test
 
     let mk_ctx = |props: InteractionProps, products: Option<ServerProducts>| SetupActionContext {
         project_id,
+        conversation: None,
         props,
         service: service.clone(),
         pool: pool.clone(),

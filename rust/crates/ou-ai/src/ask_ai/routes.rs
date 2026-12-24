@@ -1000,6 +1000,7 @@ async fn setup_action_run(
     person.tenant_id = Some(project_id.to_string());
     let ctx = SetupActionContext {
         project_id,
+        conversation: None,
         props: person,
         service: deps.service,
         pool: deps.pool,
