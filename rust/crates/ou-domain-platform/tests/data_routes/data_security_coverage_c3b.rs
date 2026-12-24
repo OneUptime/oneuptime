@@ -587,13 +587,47 @@ async fn finding_verdicts_judge_confirm_and_undo_lifecycle() -> TestResult {
     assert_eq!(no_ans2.skipped, Some(FindingVerdictSkip::NoAnswer));
 
     // Valid LLM answer: F1 (Restricted order_number, sorted first!) = NotSensitive; F2 (email) = Confirm!
-    let ok_llm = ScriptedLlm::answering(&[&json!({
+    let answer = json!({
         "findings": [
             {"ref": "F1", "verdict": "NotSensitive", "reason": "Team marked order_number not sensitive.", "precedent": ["P1"], "draft": "Internal order number"},
             {"ref": "F2", "verdict": "Confirm", "reason": "Field name and precedent confirm emails.", "precedent": ["P1"], "draft": null}
         ]
     })
-    .to_string()]);
+    .to_string();
+
+    // What somebody dismissed, or how many changes were made in this hour, cannot be read:
+    // nothing is confirmed without asking then (#18860).
+    let dismissed_and_unreadable = format!(
+        r#"INSERT INTO "DataSecurityAiProposal" ("_id", "version", "projectId", "kind", "work",
+               "safety", "status", "title", "plan", "planKey", "planFingerprint", "riskScore",
+               "autonomy", "dataStoreId")
+           VALUES (gen_random_uuid(), 1, '{{project}}', 'ConfirmFindings', 'Judge',
+               'RecordsJudgement', 'Dismissed', 'Confirm 1 finding', '{{"findings": 1e999}}'::jsonb,
+               'dismissed', '0000000000000000', 0, 'Suggest', '{store_id}')"#
+    );
+    for (unread, read_again) in [
+        (
+            dismissed_and_unreadable.as_str(),
+            r#"DELETE FROM "DataSecurityAiProposal" WHERE "planKey" = 'dismissed'"#,
+        ),
+        (
+            r#"ALTER TABLE "DataSecurityAiProposal" ALTER "appliedAt" TYPE text"#,
+            r#"ALTER TABLE "DataSecurityAiProposal" ALTER "appliedAt" TYPE timestamptz
+               USING "appliedAt"::timestamptz"#,
+        ),
+    ] {
+        platform.run(&[unread]).await?;
+        let llm = ScriptedLlm::answering(&[&answer]);
+        let kept = judge_findings_for_store(&deps, llm.as_ref(), project_id, store_id, now).await;
+        assert_eq!((kept.judged, kept.confirmed_on_its_own), (2, 0), "{unread}");
+        let judge_again = format!(
+            r#"UPDATE "DataStoreFinding" SET "aiVerdictInputHash" = NULL
+               WHERE "dataStoreId" = '{store_id}'"#
+        );
+        platform.run(&[read_again, &judge_again]).await?;
+    }
+
+    let ok_llm = ScriptedLlm::answering(&[&answer]);
     let done = judge_findings_for_store(&deps, ok_llm.as_ref(), project_id, store_id, now).await;
     assert_eq!(done.waiting, 2);
     assert_eq!(done.judged, 2);

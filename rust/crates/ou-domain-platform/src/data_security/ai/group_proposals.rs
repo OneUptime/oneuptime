@@ -813,10 +813,15 @@ pub async fn propose_for_groups(
 
     let rules = read_rules(&deps.pool, project_id).await;
     let category_of = if rules.as_ref().is_some_and(|r| !r.is_empty()) {
-        read_data_types(&deps.pool, project_id)
-            .await
-            .map(|(_, cats)| cats)
-            .unwrap_or_default()
+        match read_data_types(&deps.pool, project_id).await {
+            Ok((_, categories)) => categories,
+            Err(error) => {
+                tracing::error!(
+                    "DataSecurity AI: could not propose the fixes of project {project_id}'s issue groups: {error}"
+                );
+                return 0;
+            }
+        }
     } else {
         HashMap::new()
     };
