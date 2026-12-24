@@ -1,5 +1,6 @@
 use super::alert_policy_checks::{check_create, check_update};
 use super::deleted_devices::delete_monitors_made_for_devices;
+use super::site_probe::default_probe_of_site;
 use super::*;
 use crate::infra_jobs::alert_policies::queue_policy_sync;
 use std::collections::BTreeMap;
@@ -90,6 +91,14 @@ pub(super) fn writes(update_by: &UpdateBy, columns: &[&str]) -> bool {
         update_by.data.contains_key(*column)
             || lists.is_some_and(|lists| lists.contains_key(*column))
     })
+}
+
+/// Has the devices of an update polled as soon as it is saved.
+fn poll_now(update_by: &mut UpdateBy) {
+    let now = json!(Utc::now().to_rfc3339());
+    update_by
+        .server_set_columns
+        .insert("nextPollAt".to_string(), now);
 }
 
 /// What a device's site is rolled up from besides the status of the device, so that no change of
@@ -353,34 +362,10 @@ impl ModelHooks for NetworkDeviceHooks {
                 .data
                 .insert("isPollingEnabled".to_string(), Value::Bool(false));
         } else if json_uuid_field(&create_by.data, "probeId").is_none() {
-            if let (Some(pool), Some(site_id)) = (
-                ctx.service.primary_pool(),
-                json_uuid_field(&create_by.data, "siteId"),
-            ) {
-                if let Ok(Some(row)) = sqlx::query(
-                    r#"SELECT "probeId", "snmpCredentialProfileId"
-                       FROM "NetworkSite"
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(site_id)
-                .fetch_optional(pool)
-                .await
-                {
-                    if let Ok(Some(pid)) = row.try_get::<Option<Uuid>, _>("probeId") {
-                        create_by
-                            .data
-                            .insert("probeId".to_string(), json!(pid.to_string()));
-                    }
-                    if json_uuid_field(&create_by.data, "snmpCredentialProfileId").is_none() {
-                        if let Ok(Some(cred_id)) =
-                            row.try_get::<Option<Uuid>, _>("snmpCredentialProfileId")
-                        {
-                            create_by.data.insert(
-                                "snmpCredentialProfileId".to_string(),
-                                json!(cred_id.to_string()),
-                            );
-                        }
-                    }
+            let site = json_uuid_field(&create_by.data, "siteId");
+            if let (Some(pool), Some(site)) = (ctx.service.primary_pool(), site) {
+                if let Some(probe) = default_probe_of_site(pool, site).await? {
+                    create_by.data.insert("probeId".to_string(), json!(probe));
                 }
             }
         }
@@ -433,9 +418,7 @@ impl ModelHooks for NetworkDeviceHooks {
                 .insert("isPollingEnabled".to_string(), Value::Bool(false));
         }
         if writes(&update_by, &POLL_CONFIG_COLUMNS) {
-            update_by
-                .server_set_columns
-                .insert("nextPollAt".to_string(), json!(Utc::now().to_rfc3339()));
+            poll_now(&mut update_by);
         }
 
         let moves = writes(&update_by, &["siteId"]);
@@ -447,7 +430,7 @@ impl ModelHooks for NetworkDeviceHooks {
         if !is_compared {
             return Ok(OnUpdate::new(update_by));
         }
-        let select = ["_id", "projectId", "siteId", "monitoringMethod"]
+        let select = ["_id", "projectId", "siteId", "monitoringMethod", "probeId"]
             .iter()
             .chain(&SITE_RULE_COLUMNS)
             .map(|column| ((*column).to_string(), Value::Bool(true)))
@@ -485,6 +468,23 @@ impl ModelHooks for NetworkDeviceHooks {
             return Err(DbError::BadData(
                 MONITOR_BACKED_IS_NOT_POLLED_MESSAGE.to_string(),
             ));
+        }
+        // Devices that come to a site without a probe take the site's, as new ones do. A write
+        // gives all its devices the same, so it gives none when one of them has a probe or a
+        // monitor of its own.
+        let joined = json_uuid_field(&update_by.data, "siteId")
+            .filter(|_| !rows.is_empty() && !writes(&update_by, &["probeId"]));
+        let is_to_be_polled = |row: &PgRow| {
+            let has_monitor = !becomes_polled && has_monitor_method(row);
+            !becomes_monitor_backed && !has_monitor && json_uuid_field(row, "probeId").is_none()
+        };
+        if let (Some(site), Some(pool)) = (joined, ctx.service.primary_pool()) {
+            if rows.iter().all(is_to_be_polled) {
+                if let Some(probe) = default_probe_of_site(pool, site).await? {
+                    update_by.data.insert("probeId".to_string(), json!(probe));
+                    poll_now(&mut update_by);
+                }
+            }
         }
         Ok(OnUpdate::with_carry_forward(
             update_by,
