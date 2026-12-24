@@ -24,6 +24,7 @@ mod rollback_rules;
 mod rounds;
 mod service;
 mod signals;
+mod stopped_kubectl;
 mod stranded;
 mod support;
 mod try_again;
