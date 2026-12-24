@@ -179,6 +179,25 @@ pub(crate) async fn pg_create_target_internal_note(
     Ok(note_uuid)
 }
 
+/// Leaves a submission's private note on the record it created (`FormService.addSubmissionNote`).
+/// Best-effort: the record stands without its note, and its submitter must not be told to send the
+/// same submission again.
+async fn leave_submission_note(
+    pool: &PgPool,
+    service: &PgService,
+    input: TargetInternalNoteInput<'_>,
+) {
+    let (table, record_id) = (input.table_name, input.target_uuid);
+    if let Err(error) = pg_create_target_internal_note(pool, Some(service), input).await {
+        tracing::error!(
+            %table,
+            %record_id,
+            %error,
+            "Could not write the private note of a form's submission. The record it created stands."
+        );
+    }
+}
+
 struct IncidentServiceCreate<'a> {
     project_uuid: Uuid,
     settings: Option<&'a Value>,
@@ -334,9 +353,9 @@ async fn pg_create_incident_via_service(
         "incidentNumber",
         title,
     )?;
-    pg_create_target_internal_note(
+    leave_submission_note(
         pool,
-        Some(pg_service),
+        pg_service,
         TargetInternalNoteInput {
             table_name: "IncidentInternalNote",
             fk_column: "incidentId",
@@ -349,7 +368,7 @@ async fn pg_create_incident_via_service(
             props: InteractionProps::root(),
         },
     )
-    .await?;
+    .await;
     Ok((incident_uuid, reference, created_title))
 }
 
@@ -472,9 +491,9 @@ async fn pg_create_scheduled_maintenance_via_service(
         "scheduledMaintenanceNumber",
         title,
     )?;
-    pg_create_target_internal_note(
+    leave_submission_note(
         pool,
-        Some(pg_service),
+        pg_service,
         TargetInternalNoteInput {
             table_name: "ScheduledMaintenanceInternalNote",
             fk_column: "scheduledMaintenanceId",
@@ -487,7 +506,7 @@ async fn pg_create_scheduled_maintenance_via_service(
             props: InteractionProps::root(),
         },
     )
-    .await?;
+    .await;
     Ok((sm_uuid, reference, created_title))
 }
 
@@ -589,9 +608,9 @@ async fn pg_create_alert_via_service(
         "alertNumber",
         title,
     )?;
-    pg_create_target_internal_note(
+    leave_submission_note(
         pool,
-        Some(pg_service),
+        pg_service,
         TargetInternalNoteInput {
             table_name: "AlertInternalNote",
             fk_column: "alertId",
@@ -604,7 +623,7 @@ async fn pg_create_alert_via_service(
             props: InteractionProps::root(),
         },
     )
-    .await?;
+    .await;
     Ok((alert_uuid, reference, created_title))
 }
 

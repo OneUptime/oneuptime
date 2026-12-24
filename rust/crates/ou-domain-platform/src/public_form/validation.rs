@@ -1,11 +1,10 @@
 //! Public form answer cleaning, visibility evaluation, and submission validation.
 
 use super::builder::*;
+use super::files::{check_form_file, form_file_size};
 use super::*;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use base64::Engine;
 use chrono::{DateTime, NaiveDate, Utc};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use std::collections::HashSet;
 
 // ============================================================================
@@ -30,19 +29,16 @@ pub(super) fn clean_single_line_answer(raw: &str) -> String {
     out.trim().to_string()
 }
 
+/// A Markdown or multi-line answer (`cleanMultiLineAnswer`): blank lines before the text and white
+/// space after it are dropped, but the first line keeps its own indentation, which may start a
+/// code block.
 pub(super) fn clean_multi_line_answer(raw: &str) -> String {
-    let no_nul: String = raw.chars().filter(|&c| c != '\0').collect();
-    // Drop a single leading blank line if present (`LEADING_BLANK_LINES = /^\s*\n/`).
-    let stripped = if let Some(idx) = no_nul.find('\n') {
-        if no_nul[..idx].chars().all(char::is_whitespace) {
-            &no_nul[idx + 1..]
-        } else {
-            no_nul.as_str()
-        }
-    } else {
-        no_nul.as_str()
-    };
-    stripped.trim_end().to_string()
+    let text: String = raw.chars().filter(|&c| c != '\0').collect();
+    let blank_start = text.len() - ou_config::js::trim_start(&text).len();
+    let first_line = text[..blank_start]
+        .rfind('\n')
+        .map_or(0, |line_break| line_break + 1);
+    ou_config::js::trim_end(&text[first_line..]).to_string()
 }
 
 pub(super) fn clean_scalar_answer(raw: &str) -> String {
@@ -281,7 +277,7 @@ pub(super) fn validate_one_answer(
                 return None;
             };
             let max_len = field.max_length.unwrap_or(FORM_TEXT_ANSWER_MAX_LENGTH);
-            if text.chars().count() > max_len {
+            if ou_config::js::utf16_len(text) > max_len {
                 errors.push(format!("{label} cannot be more than {max_len} characters."));
                 return None;
             }
@@ -373,6 +369,9 @@ pub(super) fn validate_one_answer(
     }
 }
 
+/// A file question's answer (`validateFileAnswer`): one file for a File question, a list of at
+/// most [`FORM_FILE_QUESTION_MAX_FILES`] for a Multiple files one (or one on its own), each checked
+/// by [`check_form_file`]. A list is counted before anything reads its entries.
 pub(super) fn validate_file_answer(
     field: &PublicFormField,
     raw: &Value,
@@ -380,95 +379,88 @@ pub(super) fn validate_file_answer(
 ) -> Option<Value> {
     let label = &field.label;
     let is_multiple = field.field_type == "MultipleFiles";
-    if is_value_empty(raw) {
+    let entries: &[Value] = match raw {
+        Value::Null => &[],
+        Value::String(text) if text.is_empty() => &[],
+        Value::Array(files) if is_multiple || files.is_empty() => files,
+        Value::Array(_) => {
+            errors.push(format!("{label} takes one file."));
+            return None;
+        }
+        file => std::slice::from_ref(file),
+    };
+    if entries.is_empty() {
         if field.is_required {
             errors.push(format!("{label} is required."));
         }
         return None;
     }
-    if raw.is_array() && !is_multiple {
-        errors.push(format!("{label} takes one file."));
+    if entries.len() > FORM_FILE_QUESTION_MAX_FILES {
+        errors.push(format!(
+            "{label} takes at most {FORM_FILE_QUESTION_MAX_FILES} files."
+        ));
         return None;
     }
-    let entries: Vec<&Value> = match raw {
-        Value::Array(arr) => arr.iter().collect(),
-        other => vec![other],
+    match entries
+        .iter()
+        .map(|entry| check_form_file(label, entry))
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(files) if is_multiple => Some(Value::Array(files)),
+        Ok(files) => files.into_iter().next(),
+        Err(problem) => {
+            errors.push(problem);
+            None
+        }
+    }
+}
+
+/// What somebody following a request writes to the team: text, files, or both.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FollowUpReply {
+    /// Markdown, as they wrote it.
+    pub(crate) message: String,
+    /// The files sent with it, each checked by [`check_form_file`].
+    pub(crate) files: Vec<Value>,
+}
+
+/// Reads the `answers` of a message to a request (`FormFollowUp.readReply`), its text and files
+/// checked as a form's own Markdown and Multiple files questions are. Nothing else in `answers`
+/// is read. Otherwise everything that is wrong with it, or that it holds neither.
+pub(crate) fn read_follow_up_reply(answers: Option<&Value>) -> Result<FollowUpReply, String> {
+    let mut errors = Vec::new();
+    let mut read = |id: &str, label: &str, field_type: &str| {
+        let field = PublicFormField {
+            id: id.to_string(),
+            label: label.to_string(),
+            field_type: field_type.to_string(),
+            is_required: false,
+            help_text: None,
+            options: None,
+            max_length: None,
+            is_file_field: field_type == "MultipleFiles",
+            default_value: None,
+            is_hidden: false,
+            visible_when: None,
+        };
+        let answer = answers.and_then(|answers| answers.get(id));
+        validate_one_answer(&field, answer.unwrap_or(&Value::Null), &mut errors)
     };
-    let max_files = if is_multiple {
-        FORM_FILE_QUESTION_MAX_FILES
-    } else {
-        1
+    let message = match read("message", "Message", "Markdown") {
+        Some(Value::String(message)) => message,
+        _ => String::new(),
     };
-    if entries.len() > max_files {
-        errors.push(format!("{label} takes at most {max_files} files."));
-        return None;
+    let files = match read("files", "Files", "MultipleFiles") {
+        Some(Value::Array(files)) => files,
+        _ => Vec::new(),
+    };
+    if !errors.is_empty() {
+        return Err(errors.join(" "));
     }
-    let mut kept = Vec::new();
-    for entry in entries {
-        let Some(obj) = entry.as_object() else {
-            errors.push(format!(
-                "{label} takes a file chosen on the form, with its name, its type and its contents."
-            ));
-            return None;
-        };
-        let Some(name) = obj
-            .get("name")
-            .and_then(Value::as_str)
-            .map(clean_single_line_answer)
-            .filter(|s| !s.is_empty())
-        else {
-            errors.push(format!(
-                "{label} takes a file chosen on the form, with its name, its type and its contents."
-            ));
-            return None;
-        };
-        let Some(file_type) = obj
-            .get("fileType")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_lowercase())
-        else {
-            errors.push(format!(
-                "{label} takes a file chosen on the form, with its name, its type and its contents."
-            ));
-            return None;
-        };
-        let Some(data) = obj.get("data").and_then(Value::as_str) else {
-            errors.push(format!(
-                "{label} takes a file chosen on the form, with its name, its type and its contents."
-            ));
-            return None;
-        };
-        if !CUSTOM_FIELD_FILE_MIME_TYPES.contains(&file_type.as_str()) {
-            errors.push(format!(
-                "{label} takes PDF, Office and OpenDocument files, pictures, text, CSV, JSON, ZIP or PCAP files."
-            ));
-            return None;
-        }
-        let Ok(decoded) = BASE64_STANDARD.decode(data) else {
-            errors.push(format!(
-                "{label} takes a file chosen on the form, with its name, its type and its contents."
-            ));
-            return None;
-        };
-        if decoded.is_empty() {
-            errors.push(format!("A file in {label} is empty."));
-            return None;
-        }
-        if decoded.len() > FORM_FILE_MAX_SIZE_IN_BYTES {
-            errors.push(format!("Each file in {label} can be at most 10 MB."));
-            return None;
-        }
-        kept.push(json!({
-            "name": name,
-            "fileType": file_type,
-            "data": data,
-        }));
+    if message.is_empty() && files.is_empty() {
+        return Err("Write a message, or attach a file.".to_string());
     }
-    if is_multiple {
-        Some(Value::Array(kept))
-    } else {
-        kept.into_iter().next()
-    }
+    Ok(FollowUpReply { message, files })
 }
 
 /// Validates a submission's `data` object against `fields` (`validateFormSubmission`).
@@ -500,28 +492,17 @@ pub fn validate_form_submission(
         }
     }
 
-    let mut file_count: usize = 0;
-    let mut file_bytes: usize = 0;
-    for field in fields {
-        if !field.is_file_field {
-            continue;
-        }
-        if let Some(val) = accepted.get(&field.id) {
-            let items: Vec<&Value> = match val {
-                Value::Array(arr) => arr.iter().collect(),
-                other => vec![other],
-            };
-            for item in items {
-                if let Some(data_str) = item.get("data").and_then(Value::as_str) {
-                    file_count = file_count.saturating_add(1);
-                    if let Ok(decoded) = BASE64_STANDARD.decode(data_str) {
-                        file_bytes = file_bytes.saturating_add(decoded.len());
-                    }
-                }
-            }
-        }
-    }
-    if file_count > FORM_SUBMISSION_MAX_FILES {
+    let files: Vec<&Value> = fields
+        .iter()
+        .filter(|field| field.is_file_field)
+        .filter_map(|field| accepted.get(&field.id))
+        .flat_map(|answer| match answer {
+            Value::Array(files) => files.as_slice(),
+            file => std::slice::from_ref(file),
+        })
+        .collect();
+    let file_bytes: usize = files.iter().map(|file| form_file_size(file)).sum();
+    if files.len() > FORM_SUBMISSION_MAX_FILES {
         errors.push("A response can carry at most 10 files.".to_string());
     } else if file_bytes > FORM_SUBMISSION_FILES_MAX_TOTAL_SIZE_IN_BYTES {
         errors.push("The files of a response can be at most 20 MB together.".to_string());
@@ -551,4 +532,191 @@ pub fn parse_datetime_answer(raw: &str) -> Option<DateTime<Utc>> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const SHAPE: &str =
+        "Files takes a file chosen on the form, with its name, its type and its contents.";
+    const TYPE: &str = "Files takes PDF, Office and OpenDocument files, pictures, text, CSV, JSON, ZIP or PCAP files.";
+    const CONTENT: &str =
+        "A file in Files does not hold what its type says. Upload the file as it was saved.";
+
+    /// "hello", as a file sent with a message, with what `changes` says changed or added. A null
+    /// takes a key away.
+    fn file(changes: Value) -> Value {
+        let mut file = json!({ "name": "a.txt", "fileType": "text/plain", "data": "aGVsbG8=" });
+        if let (Some(file), Value::Object(changes)) = (file.as_object_mut(), changes) {
+            for (key, value) in changes {
+                if value.is_null() {
+                    file.remove(&key);
+                } else {
+                    file.insert(key, value);
+                }
+            }
+        }
+        file
+    }
+
+    fn read_files(files: Value) -> Result<Vec<Value>, String> {
+        read_follow_up_reply(Some(&json!({ "message": "See", "files": files })))
+            .map(|reply| reply.files)
+    }
+
+    /// Node's `FormFollowUp.readReply`, run on the same answers, refuses each with these words.
+    #[test]
+    fn a_message_takes_only_files_it_carries_itself() {
+        let stored = "11111111-2222-4333-8444-555555555555";
+        for files in [
+            json!([{ "fileId": stored }]),
+            json!([{ "fileId": stored }, { "fileId": stored }]),
+            json!([{ "fileId": stored, "name": "a.txt", "fileType": "text/plain", "size": 5 }]),
+            json!([file(json!({})), { "fileId": stored }]),
+            json!(stored),
+            json!([stored]),
+            json!([[file(json!({}))]]),
+            json!(" "),
+            json!(5),
+            json!(true),
+            json!(false),
+            json!(0),
+            json!([file(json!({ "name": "" }))]),
+            json!([file(json!({ "name": "a/" }))]),
+            json!([file(json!({ "name": 5 }))]),
+            json!([file(json!({ "name": null }))]),
+            json!([file(json!({ "fileType": null }))]),
+            json!([file(json!({ "data": null }))]),
+            json!([file(json!({ "data": "%%%%" }))]),
+            json!([file(json!({ "data": "aGVsbG8" }))]),
+            json!([file(json!({ "data": "data:text/plain;base64,aGVsbG8=" }))]),
+        ] {
+            assert_eq!(read_files(files.clone()), Err(SHAPE.to_string()), "{files}");
+        }
+        for (files, refusal) in [
+            (json!([file(json!({ "fileType": "text/html" }))]), TYPE),
+            (json!([file(json!({ "fileType": "image/svg+xml" }))]), TYPE),
+            (
+                json!([file(json!({ "fileType": "application/octet-stream" }))]),
+                TYPE,
+            ),
+            (
+                json!([file(json!({ "fileType": "text/plain; charset=utf-8" }))]),
+                TYPE,
+            ),
+            // The first that is wrong is the one named.
+            (
+                json!([
+                    file(json!({ "fileType": "text/html", "data": "%" })),
+                    file(json!({ "data": "" }))
+                ]),
+                TYPE,
+            ),
+            (
+                json!([file(json!({ "data": "" }))]),
+                "A file in Files is empty.",
+            ),
+            (
+                json!([file(json!({ "fileType": "application/pdf" }))]),
+                CONTENT,
+            ),
+            // A program under a text's type.
+            (json!([file(json!({ "data": "f0VMRgIBAQA=" }))]), CONTENT),
+            (json!(vec![1; 11]), "Files takes at most 10 files."),
+        ] {
+            assert_eq!(
+                read_files(files.clone()),
+                Err(refusal.to_string()),
+                "{files}"
+            );
+        }
+
+        let kept = json!({ "name": "a.txt", "fileType": "text/plain", "data": "aGVsbG8=" });
+        for files in [
+            json!([file(json!({}))]),
+            json!(file(json!({}))),
+            json!([file(
+                json!({ "name": "C:\\fakepath\\a.txt", "fileType": " TEXT/PLAIN " })
+            )]),
+            // Beside its own contents, whatever else an entry says is not read.
+            json!([file(
+                json!({ "fileId": stored, "isPublic": true, "size": 1 })
+            )]),
+        ] {
+            assert_eq!(read_files(files.clone()), Ok(vec![kept.clone()]), "{files}");
+        }
+        assert_eq!(
+            read_files(json!(vec![file(json!({})); 10])).map(|files| files.len()),
+            Ok(10)
+        );
+        for none in [json!(null), json!(""), json!([])] {
+            assert_eq!(read_files(none), Ok(Vec::new()));
+        }
+    }
+
+    #[test]
+    fn a_file_is_measured_before_it_is_read() {
+        // Ten megabytes and a byte in base64, and as much that is no base64 at all.
+        let too_long = FORM_FILE_MAX_SIZE_IN_BYTES.div_ceil(3) * 4 + 4;
+        for data in ["A".repeat(too_long), "%".repeat(too_long)] {
+            assert_eq!(
+                read_files(json!([file(json!({ "data": data }))])),
+                Err("Each file in Files can be at most 10 MB.".to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn a_message_is_text_or_files_and_its_problems_are_named_together() {
+        let read = |answers: Value| read_follow_up_reply(Some(&answers));
+        let message = |text: &str| {
+            Ok(FollowUpReply {
+                message: text.to_string(),
+                files: Vec::new(),
+            })
+        };
+        assert_eq!(read(json!({ "message": "a" })), message("a"));
+        assert_eq!(
+            read(json!({ "message": "\n \n    code\n\n" })),
+            message("    code")
+        );
+        let nothing = Err("Write a message, or attach a file.".to_string());
+        assert_eq!(read_follow_up_reply(None), nothing);
+        for empty in [
+            json!({}),
+            json!(null),
+            json!("text"),
+            json!([{ "message": "a" }]),
+            json!({ "message": " \n\t", "files": [] }),
+            json!({ "message": [] }),
+        ] {
+            assert_eq!(read(empty.clone()), nothing, "{empty}");
+        }
+        let too_long = "Message cannot be more than 10000 characters.";
+        for (answers, refusal) in [
+            (json!({ "message": 5 }), "Message must be text.".to_string()),
+            (
+                json!({ "message": {} }),
+                "Message takes one answer, not an object.".to_string(),
+            ),
+            (
+                json!({ "message": "x".repeat(10_001) }),
+                too_long.to_string(),
+            ),
+            // Counted as JavaScript counts: two for a character outside the first plane.
+            (
+                json!({ "message": "\u{1f600}".repeat(5_001) }),
+                too_long.to_string(),
+            ),
+            (
+                json!({ "message": "x".repeat(10_001), "files": [{}] }),
+                format!("{too_long} {SHAPE}"),
+            ),
+        ] {
+            assert_eq!(read(answers), Err(refusal));
+        }
+        assert!(read(json!({ "message": "\u{1f600}".repeat(5_000) })).is_ok());
+    }
 }

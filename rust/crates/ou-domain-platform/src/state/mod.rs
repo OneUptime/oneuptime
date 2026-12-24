@@ -42,6 +42,7 @@ use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_notifications::email_service::MailService;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
+use ou_security::malware_scan::{MalwareScanner, CLAMAV_DEFAULT_PORT};
 use ou_security::{
     CaptchaVerifier, ClientIpResolver, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, PublicDashboardRateLimit,
@@ -228,6 +229,9 @@ pub struct PlatformConfig {
     pub subscription_plans: Vec<SubscriptionPlan>,
     /// hCaptcha verifier (`CAPTCHA_ENABLED` + `CAPTCHA_SECRET_KEY`).
     pub captcha: CaptchaVerifier,
+    /// What the files sent through public forms are scanned with (`CLAMAV_HOST`,
+    /// `CLAMAV_PORT`); without a host nothing is scanned.
+    pub malware_scanner: MalwareScanner,
     /// How many sign-ups and manage links a client and a contact may ask
     /// for (`PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_*`).
     pub subscriber_message_limits: SubscriberMessageLimits,
@@ -266,6 +270,7 @@ impl Default for PlatformConfig {
             clickhouse: None,
             subscription_plans: Vec::new(),
             captcha: CaptchaVerifier::new(false, None),
+            malware_scanner: MalwareScanner::new("", CLAMAV_DEFAULT_PORT),
             subscriber_message_limits: SubscriberMessageLimits::default(),
             free_plan_active_monitor_limit: 10,
             blocks_private_addresses: true,
@@ -337,6 +342,7 @@ impl PlatformConfig {
             )),
             subscription_plans: subscription_plans_from_env(env),
             captcha: CaptchaVerifier::from_env(env),
+            malware_scanner: MalwareScanner::from_env(env),
             subscriber_message_limits: SubscriberMessageLimits::from_env(env, warnings),
             free_plan_active_monitor_limit: free_plan_active_monitor_limit_from_env(env),
             blocks_private_addresses: blocks_private_addresses_from_env(env, is_billing_enabled),

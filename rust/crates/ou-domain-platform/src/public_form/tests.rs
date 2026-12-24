@@ -4,10 +4,9 @@ use super::builder::{
 use super::submission::{
     answer_uuids, build_form_submission_note, build_submission_answers_array,
     collect_stored_file_ids, create_form_target_and_submission, extract_uuid_value,
-    format_answer_display_value, merge_uuids, option_label, pg_delete_stored_files,
-    pg_load_record_options, pg_store_submission_files, resolve_template_fallback_ids,
-    sort_form_answers, target_setting_bool, target_setting_string, target_setting_uuid,
-    target_setting_uuids,
+    format_answer_display_value, merge_uuids, option_label, pg_load_record_options,
+    resolve_template_fallback_ids, sort_form_answers, target_setting_bool, target_setting_string,
+    target_setting_uuid, target_setting_uuids,
 };
 use super::validation::{
     clean_answer, clean_multi_line_answer, clean_scalar_answer, clean_single_line_answer,
@@ -15,11 +14,17 @@ use super::validation::{
     parse_datetime_answer, validate_form_submission,
 };
 use super::*;
-use crate::state::FormRecord;
+use crate::pg_store::PgPlatformStore;
+use crate::state::{
+    FormRecord, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
+    PlatformConfig, PlatformDomainState,
+};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 fn field(id: &str, label: &str, field_type: &str, is_required: bool) -> PublicFormField {
@@ -227,7 +232,7 @@ fn validate_form_submission_validates_every_field_type_and_file_limit() -> Resul
                 "day": "2026-06-01",
                 "at": "2026-06-01T10:30",
                 "f1": { "name": "trace.txt", "fileType": "text/plain", "data": sample_b64 },
-                "f2": [{ "name": "a.json", "fileType": "application/json", "data": sample_b64 }]
+                "f2": [{ "name": "a.json", "fileType": "application/json", "data": BASE64_STANDARD.encode(b"[1]") }]
             }
         }),
     )?;
@@ -348,15 +353,11 @@ fn validate_form_submission_validates_every_field_type_and_file_limit() -> Resul
             "is empty",
         ),
         (
-            json!({ "f2": [
-                { "name": "1.txt", "fileType": "text/plain", "data": sample_b64 },
-                { "name": "2.txt", "fileType": "text/plain", "data": sample_b64 },
-                { "name": "3.txt", "fileType": "text/plain", "data": sample_b64 },
-                { "name": "4.txt", "fileType": "text/plain", "data": sample_b64 },
-                { "name": "5.txt", "fileType": "text/plain", "data": sample_b64 },
-                { "name": "6.txt", "fileType": "text/plain", "data": sample_b64 }
-            ]}),
-            "at most 5 files",
+            json!({ "f2": vec![
+                json!({ "name": "a.txt", "fileType": "text/plain", "data": sample_b64 });
+                11
+            ] }),
+            "Logs takes at most 10 files.",
         ),
     ] {
         let mut base = json!({
@@ -609,8 +610,21 @@ fn submission_formatting_sorting_note_and_setting_helpers_cover_all_branches() {
     assert_eq!(merge_uuids(vec![u1], vec![u1, u2]), vec![u1, u2]);
 }
 
+/// A platform on `pool`'s database.
+fn pg_state(pool: &PgPool) -> PlatformDomainState {
+    let config = PlatformConfig::default();
+    let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    PlatformDomainState::with_components(
+        config,
+        store,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+    )
+}
+
 #[tokio::test]
-async fn live_pg_store_and_delete_submission_files_persists_and_cleans_rows(
+async fn live_pg_a_submission_keeps_what_was_stored_of_its_files_and_can_take_them_away(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
@@ -623,48 +637,71 @@ async fn live_pg_store_and_delete_submission_files_persists_and_cleans_rows(
     .bind(format!("files-{}", project_id.simple()))
     .execute(&pool)
     .await?;
-
+    let state = pg_state(&pool);
+    let form = FormRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: project_id.to_string(),
+        share_key: Uuid::new_v4().to_string(),
+        ..FormRecord::default()
+    };
     let fields = vec![
         field("f1", "Single", "File", false),
         field("f2", "Multi", "MultipleFiles", false),
+        field("f3", "Not answered", "MultipleFiles", false),
+        field("t", "Text", "Text", false),
     ];
-    let b64 = BASE64_STANDARD.encode(b"payload-bytes");
-    let mut answers = Map::new();
-    answers.insert(
-        "f1".into(),
-        json!({ "name": "one.txt", "fileType": "text/plain", "data": b64 }),
+    let file = |name: &str, bytes: &[u8]| json!({ "name": name, "fileType": "text/plain", "data": BASE64_STANDARD.encode(bytes) });
+    let answers = Map::from_iter([
+        ("f1".to_string(), file("one.txt", b"one")),
+        (
+            "f2".to_string(),
+            json!([file("two.txt", b"two!"), file("three.txt", b"three")]),
+        ),
+        ("t".to_string(), json!("text")),
+    ]);
+    let (kept, stored) = store_submission_files(&state, &form, &fields, answers).await?;
+    let ids: Vec<Uuid> = stored.iter().map(|file| file.id).collect();
+    let metadata = |id: Uuid, name: &str, size: usize| json!({ "fileId": id.to_string(), "name": name, "fileType": "text/plain", "size": size });
+    assert_eq!(
+        Value::Object(kept),
+        json!({
+            "f1": metadata(ids[0], "one.txt", 3),
+            "f2": [metadata(ids[1], "two.txt", 4), metadata(ids[2], "three.txt", 5)],
+            "t": "text",
+        })
     );
-    answers.insert(
-        "f2".into(),
-        json!([
-            { "name": "two.txt", "fileType": "text/plain", "data": b64 },
-            { "fileId": Uuid::new_v4().to_string(), "name": "already-stored.txt" }
-        ]),
-    );
-    let (rewritten, stored_ids) =
-        pg_store_submission_files(&pool, project_id, &fields, &answers).await?;
-    assert_eq!(stored_ids.len(), 2);
-    assert!(rewritten["f1"].get("fileId").is_some());
-    assert!(rewritten["f1"].get("data").is_none());
 
-    let db_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "File" WHERE "projectId" = $1 AND "_id" = ANY($2)"#,
+    let rows: Vec<(Uuid, String, Vec<u8>, bool, String)> = sqlx::query_as(
+        r#"SELECT "_id", "name", "file", NOT "isPublic" AND "createdByUserId" IS NULL,
+                  COALESCE("imageAccessToken", '')
+           FROM "File" WHERE "projectId" = $1 ORDER BY octet_length("file")"#,
     )
     .bind(project_id)
-    .bind(&stored_ids)
-    .fetch_one(&pool)
+    .fetch_all(&pool)
     .await?;
-    assert_eq!(db_count, 2);
+    let expected = [
+        (ids[0], "one.txt", &b"one"[..]),
+        (ids[1], "two.txt", b"two!"),
+        (ids[2], "three.txt", b"three"),
+    ];
+    assert_eq!(rows.len(), expected.len());
+    for ((id, name, bytes, is_nobodys, token), (stored_id, stored_name, sent)) in
+        rows.into_iter().zip(expected)
+    {
+        assert_eq!(
+            (id, name.as_str(), &bytes[..]),
+            (stored_id, stored_name, sent)
+        );
+        assert!(is_nobodys, "a private file that nobody uploaded");
+        assert!(token.len() == 64 && token.chars().all(|c| c.is_ascii_hexdigit()));
+    }
 
-    pg_delete_stored_files(&pool, project_id, &stored_ids).await;
-    let after_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "File" WHERE "projectId" = $1 AND "_id" = ANY($2)"#,
-    )
-    .bind(project_id)
-    .bind(&stored_ids)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(after_count, 0);
+    delete_stored_form_files(&state, &form, &stored[..2]).await;
+    let left: Vec<Uuid> = sqlx::query_scalar(r#"SELECT "_id" FROM "File" WHERE "projectId" = $1"#)
+        .bind(project_id)
+        .fetch_all(&pool)
+        .await?;
+    assert_eq!(left, vec![ids[2]]);
     Ok(())
 }
 
@@ -944,6 +981,7 @@ async fn live_pg_create_incident_maintenance_and_alert_targets_with_template_and
     .execute(&pool)
     .await?;
 
+    let state = pg_state(&pool);
     let b64 = BASE64_STANDARD.encode(b"evidence");
 
     // 1. Incident creation via template defaults + file attachment + customFields override
@@ -995,6 +1033,8 @@ async fn live_pg_create_incident_maintenance_and_alert_targets_with_template_and
         "f_file".into(),
         json!({ "name": "trace.txt", "fileType": "text/plain", "data": b64 }),
     );
+    let (inc_answers, _) =
+        store_submission_files(&state, &inc_form, &inc_built.all_fields, inc_answers).await?;
     let inc_sorted = sort_form_answers(&inc_built, &inc_answers);
     let created_inc = create_form_target_and_submission(
         Some(&pool),
@@ -1092,6 +1132,8 @@ async fn live_pg_create_incident_maintenance_and_alert_targets_with_template_and
         "s_file".into(),
         json!({ "name": "runbook.txt", "fileType": "text/plain", "data": b64 }),
     );
+    let (sm_answers, _) =
+        store_submission_files(&state, &sm_form, &sm_built.all_fields, sm_answers).await?;
     let sm_sorted = sort_form_answers(&sm_built, &sm_answers);
     let created_sm = create_form_target_and_submission(
         Some(&pool),
@@ -1104,6 +1146,7 @@ async fn live_pg_create_incident_maintenance_and_alert_targets_with_template_and
     )
     .await?;
     assert_eq!(created_sm.reference.as_deref(), Some("MAINT-20"));
+    let sm_uuid = Uuid::parse_str(&created_sm.record_id)?;
 
     // 3. Alert creation with severity, monitor, labels, on-call policies, owners, file attachment!
     let alert_fields = vec![
@@ -1149,6 +1192,8 @@ async fn live_pg_create_incident_maintenance_and_alert_targets_with_template_and
         "a_file".into(),
         json!({ "name": "df.txt", "fileType": "text/plain", "data": b64 }),
     );
+    let (alert_answers, _) =
+        store_submission_files(&state, &alert_form, &alert_built.all_fields, alert_answers).await?;
     let alert_sorted = sort_form_answers(&alert_built, &alert_answers);
     let created_alert = create_form_target_and_submission(
         Some(&pool),
@@ -1161,6 +1206,31 @@ async fn live_pg_create_incident_maintenance_and_alert_targets_with_template_and
     )
     .await?;
     assert_eq!(created_alert.reference.as_deref(), Some("ALT-30"));
+    let alert_uuid = Uuid::parse_str(&created_alert.record_id)?;
+
+    // Each record's note holds the file its submission sent, and nothing else.
+    for (kind, column, record_id, name) in [
+        ("Incident", "incident", inc_uuid, "trace.txt"),
+        (
+            "ScheduledMaintenance",
+            "scheduledMaintenance",
+            sm_uuid,
+            "runbook.txt",
+        ),
+        ("Alert", "alert", alert_uuid, "df.txt"),
+    ] {
+        let sql = format!(
+            r#"SELECT f."name" FROM "{kind}InternalNote" n
+               JOIN "{kind}InternalNoteFile" a ON a."{column}InternalNoteId" = n."_id"
+               JOIN "File" f ON f."_id" = a."fileId"
+               WHERE n."{column}Id" = $1"#
+        );
+        let attached: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(record_id)
+            .fetch_all(&pool)
+            .await?;
+        assert_eq!(attached, vec![name.to_string()], "{kind}");
+    }
 
     // 4. Error branches: missing severity on Incident & Alert
     let mut no_sev_inc = inc_form.clone();

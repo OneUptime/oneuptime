@@ -22,6 +22,7 @@ use crate::topology::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::Arc;
 
@@ -449,6 +450,28 @@ impl PlatformStore for TwinStore {
         match &self.postgres {
             Some(store) => store.upsert_follow_up(record).await,
             None => self.memory.upsert_follow_up(record).await,
+        }
+    }
+
+    async fn add_follow_up_follower(
+        &self,
+        detail: &FormFollowUpDetail,
+        follower: &FormFollowerRecord,
+    ) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.add_follow_up_follower(detail, follower).await,
+            None => self.memory.add_follow_up_follower(detail, follower).await,
+        }
+    }
+
+    async fn add_follow_up_message(
+        &self,
+        detail: &FormFollowUpDetail,
+        message: &Value,
+    ) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.add_follow_up_message(detail, message).await,
+            None => self.memory.add_follow_up_message(detail, message).await,
         }
     }
 
