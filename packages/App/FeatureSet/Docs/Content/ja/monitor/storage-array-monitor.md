@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` はアレイの `storage.array.name` (エージェントを起動したときの `STORAGE_ARRAY_NAME`) で、OneUptime の ID ではありません。`storageSystem` は `purestorage.flasharray`、`purestorage.flashblade`、または `netapp.ontap` です。これによって、フォームが表示するカタログとテンプレート、そしてボリュームやハードウェアのフィルターがどのラベルを読むかが決まります。
+`arrayIdentifier` はアレイの `storage.array.name` (エージェントを起動したときの `STORAGE_ARRAY_NAME`) で、OneUptime の ID ではありません。`storageSystem` は `purestorage.flasharray`、`purestorage.flashblade`、`dell.powerstore`、`dell.powermax`、`dell.powerscale`、`netapp.ontap`、`hpe.3par`、または `hpe.nimble` です。これによって、フォームが表示するカタログとテンプレート、そしてボリュームやハードウェアのフィルターがどのラベルを読むかが決まります。
 
 ## トラブルシューティング
 

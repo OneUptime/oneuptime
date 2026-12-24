@@ -1,6 +1,10 @@
+import { StorageArrayPlatform } from "../../../Types/StorageArray/StorageArrayPlatform";
+import StorageArrayPlatformRegistry from "../../../Types/StorageArray/StorageArrayPlatformRegistry";
 import StorageSystem from "../../../Types/StorageArray/StorageSystem";
 import StorageSystemUtil from "../../../Types/StorageArray/StorageSystemUtil";
 import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import path from "path";
 
 /*
  * StorageSystem is the vocabulary of the `storage.system` resource attribute
@@ -477,5 +481,58 @@ describe("StorageSystemUtil display helpers", () => {
       expect(StorageSystemUtil.isFlashArray(value)).toBe(false);
       expect(StorageSystemUtil.isFlashBlade(value)).toBe(false);
     }
+  });
+});
+
+const DOCS: string = path.resolve(
+  __dirname,
+  "../../../../App/FeatureSet/Docs/Content",
+);
+
+/*
+ * A Terraform monitor step and the agent's STORAGE_SYSTEM take a value as it
+ * is written, so the lists on the docs pages have to have all of them (#18691).
+ */
+describe.each(fs.readdirSync(DOCS))("the docs in %s", (language: string) => {
+  // The values that a page's only line with `name` lists after it.
+  const listed: (page: string, name: string) => Array<string> = (
+    page: string,
+    name: string,
+  ): Array<string> => {
+    const lines: Array<string> = fs
+      .readFileSync(path.join(DOCS, language, page), "utf8")
+      .split("\n")
+      .filter((line: string): boolean => {
+        return line.includes(name) && line.includes("purestorage.flashblade");
+      });
+    expect(lines).toHaveLength(1);
+    const list: string = lines[0]!.split(name)[1]!;
+    const values: Set<string> = new Set(
+      [...list.matchAll(/`([a-z0-9]+\.[a-z0-9]+)`/g)].map(
+        (match: RegExpMatchArray): string => {
+          return match[1]!;
+        },
+      ),
+    );
+    return [...values].sort();
+  };
+
+  test("name every platform a monitor step can be about", () => {
+    expect(
+      listed("monitor/storage-array-monitor.md", "`storageSystem`"),
+    ).toEqual(Object.values(StorageSystem).sort());
+  });
+
+  test("name every platform the agent reads", () => {
+    const read: Array<string> = StorageArrayPlatformRegistry.getPlatforms()
+      .filter((platform: StorageArrayPlatform): boolean => {
+        return platform.agentConfigs.length > 0;
+      })
+      .map((platform: StorageArrayPlatform): string => {
+        return platform.storageSystem;
+      });
+    expect(listed("telemetry/storage-arrays.md", "`storage.system`")).toEqual(
+      read.sort(),
+    );
   });
 });

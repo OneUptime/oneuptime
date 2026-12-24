@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` è lo `storage.array.name` dell'array - lo `STORAGE_ARRAY_NAME` con cui è stato avviato l'agente -, non il suo ID in OneUptime. `storageSystem` è `purestorage.flasharray`, `purestorage.flashblade` o `netapp.ontap`. Decide quale catalogo e quali modelli mostra il modulo, e quale etichetta legge un filtro di volume o hardware.
+`arrayIdentifier` è lo `storage.array.name` dell'array - lo `STORAGE_ARRAY_NAME` con cui è stato avviato l'agente -, non il suo ID in OneUptime. `storageSystem` è `purestorage.flasharray`, `purestorage.flashblade`, `dell.powerstore`, `dell.powermax`, `dell.powerscale`, `netapp.ontap`, `hpe.3par` o `hpe.nimble`. Decide quale catalogo e quali modelli mostra il modulo, e quale etichetta legge un filtro di volume o hardware.
 
 ## Risoluzione dei problemi
 
