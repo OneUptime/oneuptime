@@ -9,6 +9,7 @@ use crate::pipelines::{
     compile_grok_pattern_checked, is_reserved_metric_name, metric_filter_pattern_type,
     resolve_key_value_parser_options, ScrubPatternType,
 };
+use crate::scrub_rules::{keys_refusal, pattern_type, PATTERN_TYPES};
 use ou_config::js;
 use ou_model_hooks::linear_pattern::{
     check_scrub_rule_custom_regex, describe_pattern_problem_reason, linear_regexp, LinearRefusal,
@@ -46,15 +47,16 @@ pub struct ScrubRuleValidationCandidate<'a> {
     pub custom_regex: Option<&'a str>,
     /// Stored `fieldsToScrub` (`"body"`, `"attributes"`, `"both"`, etc.).
     pub fields_to_scrub: Option<&'a str>,
-    /// Optional attribute keys list (required when `pattern_type == "namedKeys"`).
+    /// The attributes it names, as [`crate::scrub_rules::scrub_rule_key_texts`] reads them
+    /// (required when `pattern_type == "namedKeys"`).
     pub attribute_keys: &'a [String],
     /// Stored `scrubAction` (`"mask"`, `"hash"`, `"redact"`).
     pub scrub_action: Option<&'a str>,
 }
 
 const VALID_LOG_SCRUB_FIELDS: &[&str] = &["body", "attributes", "both"];
-const VALID_TRACE_SCRUB_FIELDS: &[&str] = &["name", "events", "attributes", "all", "both"];
-const VALID_SCRUB_ACTIONS: &[&str] = &["mask", "hash", "redact"];
+const VALID_TRACE_SCRUB_FIELDS: &[&str] = &["name", "attributes", "events", "all"];
+const VALID_SCRUB_ACTIONS: &[&str] = &["redact", "mask", "hash"];
 
 /// Refuses the pattern of a Custom Regex rule that ingest could not scrub with, in words a person
 /// can act on (`getScrubRuleCustomRegexRefusal`).
@@ -73,81 +75,50 @@ fn validate_custom_scrub_regex(
     }))
 }
 
+/// Refuses a rule that ingest could not scrub with as it is written, in words a person can act
+/// on (`validateScrubRule`).
 fn validate_scrub_rule_inner(
     candidate: &ScrubRuleValidationCandidate<'_>,
     valid_fields: &[&str],
     record_noun: &str,
 ) -> Result<(), TelemetryValidationError> {
-    let parsed_type = parse_scrub_pattern_type_strict(candidate.pattern_type).ok_or_else(|| {
-        err(format!(
-            "Unsupported scrub pattern type \"{}\" for {record_noun}.",
-            candidate.pattern_type
-        ))
+    let types = PATTERN_TYPES.map(|(name, _)| name).join(", ");
+    let written_type = candidate.pattern_type;
+    if written_type.trim().is_empty() {
+        return Err(err(format!("Pattern type is required: one of {types}.")));
+    }
+    let pattern_type = pattern_type(written_type).ok_or_else(|| {
+        err(format!("Pattern type \"{written_type}\" is not one ingest can scrub with, so the rule would scrub nothing. Use one of {types}."))
     })?;
 
-    if let Some(fields) = candidate
-        .fields_to_scrub
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let lower = fields.to_ascii_lowercase();
-        if !valid_fields.iter().any(|&v| v == lower) {
-            return Err(err(format!(
-                "Invalid fieldsToScrub \"{fields}\" for {record_noun}."
-            )));
-        }
+    // A rule for sensitive keys reads every attribute, whatever fields it names.
+    let fields = candidate.fields_to_scrub.filter(|fields| {
+        pattern_type != ScrubPatternType::SensitiveKeys && !valid_fields.contains(fields)
+    });
+    if let Some(fields) = fields {
+        return Err(err(format!(
+            "Fields to scrub \"{fields}\" is not one ingest knows, so the rule would scrub none of your {record_noun}' fields. Use one of {}.",
+            valid_fields.join(", ")
+        )));
     }
 
-    if let Some(action) = candidate
+    let action = candidate
         .scrub_action
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let lower = action.to_ascii_lowercase();
-        if !VALID_SCRUB_ACTIONS.iter().any(|&v| v == lower) {
-            return Err(err(format!(
-                "Invalid scrubAction \"{action}\" for {record_noun}; expected mask, hash, or redact."
-            )));
-        }
+        .filter(|action| !action.trim().is_empty() && !VALID_SCRUB_ACTIONS.contains(action));
+    if let Some(action) = action {
+        return Err(err(format!(
+            "Scrub action \"{action}\" is not one ingest knows. Use one of {}.",
+            VALID_SCRUB_ACTIONS.join(", ")
+        )));
     }
 
-    match parsed_type {
-        ScrubPatternType::Custom => {
-            validate_custom_scrub_regex(candidate.custom_regex, record_noun)?;
-        }
-        ScrubPatternType::NamedKeys => {
-            let has_key = candidate
-                .attribute_keys
-                .iter()
-                .any(|k| !k.trim().is_empty());
-            if !has_key {
-                return Err(err(
-                    "A Named Attribute Keys scrub rule requires at least one non-empty attribute key.",
-                ));
-            }
-        }
-        _ => {}
+    if let Some(refusal) = keys_refusal(pattern_type, candidate.attribute_keys) {
+        return Err(err(refusal));
     }
-
+    if pattern_type == ScrubPatternType::Custom {
+        validate_custom_scrub_regex(candidate.custom_regex, record_noun)?;
+    }
     Ok(())
-}
-
-fn parse_scrub_pattern_type_strict(raw: &str) -> Option<ScrubPatternType> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "email" | "emailaddress" | "email_address" => Some(ScrubPatternType::Email),
-        "creditcard" | "credit_card" | "creditcardnumber" => Some(ScrubPatternType::CreditCard),
-        "ssn" | "socialsecuritynumber" | "us_ssn" => Some(ScrubPatternType::Ssn),
-        "phone" | "phonenumber" | "phone_number" => Some(ScrubPatternType::PhoneNumber),
-        "ip" | "ipaddress" | "ip_address" => Some(ScrubPatternType::IpAddress),
-        "postalcode" | "postal_code" | "zipcode" => Some(ScrubPatternType::PostalCode),
-        "coordinates" | "gps" => Some(ScrubPatternType::Coordinates),
-        "sensitivekeys" | "sensitive_keys" | "sensitiveattributekeys" => {
-            Some(ScrubPatternType::SensitiveKeys)
-        }
-        "namedkeys" | "named_keys" | "namedattributekeys" => Some(ScrubPatternType::NamedKeys),
-        "custom" | "customregex" | "custom_regex" => Some(ScrubPatternType::Custom),
-        _ => None,
-    }
 }
 
 /// Validates a `LogScrubRule` before create or update (`LogScrubRuleService.ts`).
@@ -550,7 +521,7 @@ mod tests {
         let match_all = ScrubRuleValidationCandidate {
             pattern_type: "custom",
             custom_regex: Some(".*"),
-            fields_to_scrub: Some("both"),
+            fields_to_scrub: Some("all"),
             attribute_keys: &[],
             scrub_action: Some("redact"),
         };
@@ -615,13 +586,16 @@ mod tests {
         assert!(
             validate_log_scrub_rule(&mk("namedKeys", None, None, &["  ".to_string()])).is_err()
         );
-        assert!(validate_log_scrub_rule(&mk(
-            "named_keys",
-            Some("attributes"),
-            Some("redact"),
-            &["auth.header".to_string()]
-        ))
-        .is_ok());
+        let named = ["auth.header".to_string()];
+        let written = |pattern_type, fields, action| {
+            validate_log_scrub_rule(&mk(pattern_type, Some(fields), Some(action), &named))
+        };
+        assert!(written("namedKeys", "attributes", "redact").is_ok());
+        // Another spelling is one that ingest does not know: the rule would hide nothing.
+        assert!(written("named_keys", "attributes", "redact").is_err());
+        assert!(written("namedKeys", "Attributes", "redact").is_err());
+        assert!(written("namedKeys", "attributes", "Hash").is_err());
+        assert!(validate_trace_scrub_rule(&mk("email", Some("both"), None, &[])).is_err());
 
         for valid_type in [
             "email",
