@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use super::twiml_speech::prompt_timeout_seconds;
 use super::{
-    CallSentence, GatewayActionLinks, GatewayInLanguage, ProviderSettings, TelephonyProviderKind,
-    TwimlStep, TWILIO_CALLBACK_RETRY_FRAGMENT,
+    CallSentence, GatewayActionLinks, GatewayInLanguage, ProviderSettings, SpokenCall,
+    TelephonyProviderKind, TwimlStep, TWILIO_CALLBACK_RETRY_FRAGMENT,
 };
 use crate::delivery_reports::with_provider_config;
 use crate::installation_brand::InstallationBrand;
@@ -150,8 +150,18 @@ pub struct OutgoingMessage<'a> {
     /// What a call says, step by step, and in which language.
     pub steps: &'a [TwimlStep],
     pub language: &'a str,
+    /// What it says when it cannot be said in that language.
+    pub otherwise: Option<&'a SpokenCall>,
     /// Whether the provider of a call is to say if voicemail answered it, which it may charge for.
     pub detects_voicemail: bool,
+}
+
+/// What a call says in English when it cannot be said in its own language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InEnglish {
+    pub said: String,
+    /// The question it asks after that.
+    pub question: Option<AlternativeCallGather>,
 }
 
 /// Configuration for dispatching through any alternative telephony provider.
@@ -187,6 +197,8 @@ pub struct AlternativeProviderConfig {
     pub call_id: Option<String>,
     /// Optional structured DTMF keypad gather settings (`A4-T3-16`).
     pub dtmf_gather: Option<AlternativeCallGather>,
+    /// The call in English, for OneUptime's own gateway, which may have no voice for `locale`.
+    pub in_english: Option<InEnglish>,
     /// Whether Telnyx, Vonage and Plivo report if voicemail answered the call.
     pub detects_voicemail: bool,
     /// Optional per-project SIP PBX override (`{ pbxHost, pbxPort, transport, domain, username, password, fromNumber }`).
@@ -224,6 +236,7 @@ impl Default for AlternativeProviderConfig {
             use_tls: false,
             call_id: None,
             dtmf_gather: None,
+            in_english: None,
             detects_voicemail: false,
             sip_override: None,
             timeout_ms: None,
@@ -434,6 +447,10 @@ impl AlternativeProviderConfig {
             .get(..2)
             .is_some_and(|start| start.eq_ignore_ascii_case("en"));
         self.locale = (!language.is_empty() && !is_english).then(|| language.to_owned());
+        self.in_english = message.otherwise.map(|call| InEnglish {
+            said: call.plain.clone(),
+            question: AlternativeCallGather::of(&call.steps),
+        });
         self.dtmf_gather = AlternativeCallGather::of(message.steps).filter(|_| is_call);
         if let Some(question) = self.dtmf_gather.as_mut().filter(|_| hears_back) {
             let own = question.action_url.as_deref().and_then(|given| {

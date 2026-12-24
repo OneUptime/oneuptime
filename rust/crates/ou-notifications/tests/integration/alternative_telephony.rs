@@ -8,7 +8,8 @@ use crate::telephony_support::{
 };
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use ou_notifications::voice_sms::OutgoingMessage;
+use ou_i18n::ServerTranslator;
+use ou_notifications::voice_sms::{CallWords, OutgoingMessage, Sender};
 use ou_notifications::{
     build_azure_acs_recognize_payload, build_plivo_voice_xml_with_steps,
     build_sinch_ace_dtmf_svaml, build_telnyx_texml_with_gather,
@@ -292,6 +293,51 @@ async fn call_text_is_fitted_longer_than_a_texts() -> TestResult {
             expected_longer,
             "a call carries 16,384 characters, a text 1,600"
         );
+    }
+    Ok(())
+}
+
+/// OneUptime's own gateway may have no voice for the language of the person it calls, so it is
+/// told the same in English, with the question.
+#[tokio::test]
+async fn the_sip_voice_gateway_is_told_a_call_in_english_too() -> TestResult {
+    let write = |translator: ServerTranslator, _: Option<&str>| {
+        let said = format!("{}: The database is down.", translator.language());
+        let steps = vec![TwimlStep::Gather {
+            action_url: String::new(),
+            num_digits: 1,
+            timeout_seconds: 8,
+            intro_message: format!("{said} Press 1."),
+            no_input_message: None,
+        }];
+        (said, steps)
+    };
+    let theirs = |language: &str| json!(format!("{language}: The database is down. Press 1."));
+    for (language, sent) in [
+        ("ja", [theirs("ja"), json!("ja"), theirs("en")]),
+        ("en", [theirs("en"), json!(null), json!(null)]),
+    ] {
+        let server = FakeServer::start(vec![Answer::json(202, &json!({ "ok": true }))]).await?;
+        let gateway = config(TelephonyProviderKind::SipVoiceGateway, &server.base);
+        let words = CallWords {
+            language,
+            write: &write,
+        };
+        let call = words.through(&Sender::Other(Box::new(gateway.clone())));
+        let gateway = gateway.for_message(OutgoingMessage {
+            is_call: true,
+            steps: &call.steps,
+            language: call.language,
+            otherwise: call.otherwise.as_deref(),
+            ..OutgoingMessage::default()
+        });
+        loopback_dispatcher()
+            .dispatch(&gateway, "+14155550100", &call.plain, true)
+            .await?;
+        let told = server.request(0)?.json()?;
+        let told = ["/message", "/language", "/english/message"]
+            .map(|field| told.pointer(field).cloned().unwrap_or_default());
+        assert_eq!(told, sent);
     }
     Ok(())
 }

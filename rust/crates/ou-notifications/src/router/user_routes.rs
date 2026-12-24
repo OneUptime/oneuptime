@@ -599,6 +599,7 @@ async fn send_server_test(
                     ..MessageAbout::default()
                 },
                 steps: &call.steps,
+                otherwise: call.otherwise.as_deref(),
                 language: call.language,
                 ..OutgoingMessage::default()
             });
