@@ -25,6 +25,7 @@ use crate::policy_runs::page_again::clamp_ack_timeout_minutes;
 use crate::rules::load_state_definitions;
 use crate::state::{is_acknowledged_among, is_resolved_among, DomainError};
 use chrono::{DateTime, Utc};
+use ou_db_pg::announce_update;
 use sqlx::postgres::PgRow;
 use sqlx::{FromRow, PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -456,5 +457,12 @@ async fn go_on(
     .await
     .map_err(pg_err("state_taken_back"))?;
     tx.commit().await.map_err(pg_err("state_taken_back"))?;
+    // One that waits again had ended unheard, too.
+    let paging: Vec<Uuid> = (going_on.iter())
+        .filter(|(run_id, goes_on)| went_on.contains(run_id) && goes_on.status == RUN_EXECUTING)
+        .map(|(run_id, _)| *run_id)
+        .collect();
+    let written = ["status", "statusMessage"];
+    announce_update("OnCallDutyPolicyExecutionLog", &paging, &written).await;
     Ok(went_on)
 }
