@@ -1049,7 +1049,7 @@ pub(super) async fn handle_whatsapp_webhook_event(
             continue;
         };
         let status_message = build_whatsapp_status_message(item);
-        match state
+        let page = match state
             .whatsapp_statuses
             .transition_status(msg_id, next, status_message.as_deref())
             .await
@@ -1057,17 +1057,26 @@ pub(super) async fn handle_whatsapp_webhook_event(
             Ok(WhatsAppStatusTransition::Updated(moved)) => {
                 updated += 1;
                 crate::delivery_reports::count_whatsapp_report(&moved, next, item);
+                moved.page
             }
-            Ok(WhatsAppStatusTransition::Stale) => {}
+            // The page could not be told of it before.
+            Ok(WhatsAppStatusTransition::Repeated { page }) => page,
+            Ok(WhatsAppStatusTransition::Stale) => None,
             Ok(WhatsAppStatusTransition::NotFound) => {
                 send_again |= whatsapp_status_age_secs(item, now_ms).is_some_and(|age| {
                     whatsapp_unknown_id_http_status(age, sending) == StatusCode::SERVICE_UNAVAILABLE
                 });
+                None
             }
             Err(error) => {
                 tracing::error!(message_id = %msg_id, %error, "Failed to transition WhatsApp status");
                 send_again = true;
+                None
             }
+        };
+        if let Err(error) = tell_page_of_whatsapp(&state, page, msg_id, next, item).await {
+            tracing::error!(message_id = %msg_id, %error, "A page could not be told what became of its WhatsApp message; Meta is asked to report it again.");
+            send_again = true;
         }
     }
     if send_again {

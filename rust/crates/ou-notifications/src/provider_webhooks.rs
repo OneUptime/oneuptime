@@ -1,5 +1,6 @@
-//! The webhooks of the providers of calls and SMS as those post them, signed as each signs its
-//! own: for the tests of who may report on a call, and of what a pressed key does.
+//! The webhooks of the providers of calls, SMS and WhatsApp messages as those post them, signed
+//! as each signs its own: for the tests of who may report on a call, and of what a pressed key
+//! does.
 
 use std::collections::BTreeMap;
 
@@ -14,6 +15,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{SecondsFormat, Utc};
 use md5::Md5;
+use ou_http_kit::sign_oneuptime_webhook;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -181,6 +183,10 @@ impl Webhook {
                     ("authorization", format!("application {key}:{signature}")),
                 ]
             }
+            "WhatsApp" => vec![(
+                "x-hub-signature-256",
+                sign_oneuptime_webhook(secret, body.as_bytes()),
+            )],
             _ => vec![(
                 "x-oneuptime-signature",
                 sign_sip_voice_gateway_payload(&body, secret),
