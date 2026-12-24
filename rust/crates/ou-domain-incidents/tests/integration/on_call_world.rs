@@ -448,7 +448,7 @@ fn object(value: Value) -> Map<String, Value> {
     }
 }
 
-pub(crate) async fn run_sql(pool: &PgPool, sql: String) -> TestResult {
+async fn run_sql(pool: &PgPool, sql: String) -> TestResult {
     sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
         .execute(pool)
         .await?;
@@ -535,6 +535,18 @@ impl OnCallWorld {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
+        let pagers = pool_of(&pool);
+        Ok(Some(Self::on(db, pool.clone(), pagers, pool).await?))
+    }
+
+    /// One on `db`, a fresh one, which it asks over `pool`, what starts pages over `pagers`, and
+    /// the service that sends the emails over `mails`.
+    pub(crate) async fn on(
+        db: TestPgDatabase,
+        pool: PgPool,
+        pagers: PgPool,
+        mails: PgPool,
+    ) -> TestResult<Self> {
         seed(&pool).await?;
         let dashboard = DashboardUrl::new(true, "oneuptime.example.com");
         let cache = Arc::new(LocalCacheBackend::new(500));
@@ -560,13 +572,16 @@ impl OnCallWorld {
                 .with_run_starter(starter_relay.clone())
                 .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>),
         )?;
-        let service = Arc::new(PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig {
-                hooks,
-                ..PgServiceConfig::default()
-            },
-        ));
+        let service_on = |pool: PgPool| {
+            Arc::new(PgService::new(
+                Arc::new(SqlxPgExecutor::new(pool, None)),
+                PgServiceConfig {
+                    hooks: hooks.clone(),
+                    ..PgServiceConfig::default()
+                },
+            ))
+        };
+        let (service, email_records) = (service_on(pool.clone()), service_on(mails));
         let feed = PagingFeed::new(pool.clone(), Arc::clone(&service), dashboard)
             .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>);
         let feed = feed.with_workspace_messaging(Arc::new(chats.clone()));
@@ -575,11 +590,12 @@ impl OnCallWorld {
             Arc::new(
                 LiveNotificationDispatcher::new(
                     pool,
-                    Some(mail_service(&service, &mail)),
+                    Some(mail_service(&email_records, &mail)),
                     Arc::new(InMemoryTwilioAccounts::new()),
                     SECRET,
                     None,
                 )
+                .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>)
                 .with_paging_feed(feed.clone())
                 .with_webhook_ssrf_policy(SsrfPolicy {
                     allow_private_networks: true,
@@ -589,7 +605,7 @@ impl OnCallWorld {
             )
         };
         let live = dispatcher_on(pool.clone());
-        let pager = dispatcher_on(pool_of(&pool));
+        let pager = dispatcher_on(pagers);
         let store: Arc<dyn OnCallStore> =
             Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None).with_paging_feed(feed.clone()));
         let run_messages = RunMessageConfig::default();
@@ -627,7 +643,7 @@ impl OnCallWorld {
         for (person, ..) in PEOPLE {
             world.notify(person, 0).await?;
         }
-        Ok(Some(world))
+        Ok(world)
     }
 
     /// Has `person` emailed `after_minutes` after a page of theirs, about every kind of record.
@@ -863,20 +879,6 @@ impl OnCallWorld {
         method: Method,
         path: &str,
     ) -> TestResult<Value> {
-        match self.send(person, method, path, None).await? {
-            (StatusCode::OK, answer) => Ok(answer),
-            (status, answer) => Err(format!("{path}: {status} {answer}").into()),
-        }
-    }
-
-    /// What the server answers `person`, signed in, who sends `body` to `path`, and its status.
-    pub(crate) async fn send(
-        &self,
-        person: Uuid,
-        method: Method,
-        path: &str,
-        body: Option<&Value>,
-    ) -> TestResult<(StatusCode, Value)> {
         let token = InMemoryAuthResolver::new(SECRET).sign_user_jwt(&UserSessionClaims {
             user_id: person.to_string(),
             session_id: None,
@@ -887,21 +889,17 @@ impl OnCallWorld {
             .method(method)
             .uri(path)
             .header(HEADER_PROJECT_ID, PROJECT.to_string())
-            .header("authorization", format!("Bearer {token}"));
-        let request = match body {
-            Some(body) => request
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))?,
-            None => request.body(Body::empty())?,
-        };
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())?;
         let answer = ou_domain_incidents::build_router(self.state())
             .oneshot(request)
             .await?;
         let status = answer.status();
         let body = to_bytes(answer.into_body(), usize::MAX).await?;
-        let answer = serde_json::from_slice(&body)
-            .map_err(|_| format!("{path}: {status} {}", String::from_utf8_lossy(&body)))?;
-        Ok((status, answer))
+        if status != StatusCode::OK {
+            return Err(format!("{path}: {status} {}", String::from_utf8_lossy(&body)).into());
+        }
+        Ok(serde_json::from_slice(&body)?)
     }
 
     /// The engine the server's requests page, pass on and answer with.
@@ -1375,6 +1373,15 @@ impl OnCallWorld {
         if at > Utc::now() + Duration::minutes(1) {
             self.levels_paged().await?;
         }
+        self.run_job_whatever_is_under_way(at, has_passed).await
+    }
+
+    /// The same, also while a level is under way whose job could not finish it.
+    pub(crate) async fn run_job_whatever_is_under_way(
+        &self,
+        at: DateTime<Utc>,
+        has_passed: &(dyn Fn() -> bool + Send + Sync),
+    ) -> TestResult {
         execute_pending_runs(
             ExecutePendingDeps {
                 pool: &self.pool,

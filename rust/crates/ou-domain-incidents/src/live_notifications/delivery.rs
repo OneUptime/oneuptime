@@ -41,7 +41,9 @@ use ou_notifications::push_support::{
     load_or_create_vapid_keys_with_pool, push_failure_reason, push_provider, send_push_to_device,
     DevicePushMessage, PushTransportKind, SinglePushDispatchResult, DEFAULT_VAPID_SUBJECT,
 };
-use ou_notifications::rules::{UserOnCallPageStatus, UserRuleEvaluationPolicy};
+use ou_notifications::rules::{
+    OnCallRuleClaimInFlight, OnCallRuleClaimStore, UserOnCallPageStatus, UserRuleEvaluationPolicy,
+};
 use ou_notifications::sending_health::record_server_sending_outcome;
 use ou_notifications::voice_sms::{GatewayActionLinks, TwimlStep};
 use ou_notifications::whatsapp_templates::{build_on_call_whatsapp_page, WhatsAppTemplateId};
@@ -1193,10 +1195,9 @@ impl LiveNotificationDispatcher {
         notifications: &[NotificationToSend],
     ) -> Result<bool, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
-        let claimed_at = Utc::now().to_rfc3339();
-        if !atomic_claim_notification_rule(&mut *tx, page.user_on_call_log_id, claim, &claimed_at)
-            .await?
-        {
+        let now = Utc::now();
+        let log_id = page.user_on_call_log_id;
+        if !atomic_claim_notification_rule(&mut *tx, log_id, claim, &now.to_rfc3339()).await? {
             return Ok(false);
         }
         for notification in notifications {
@@ -1241,7 +1242,21 @@ impl LiveNotificationDispatcher {
             .execute(&mut *tx)
             .await?;
         }
-        tx.commit().await?;
+        if let Err(error) = tx.commit().await {
+            // The database may have stored them and its answer be lost: the page would count as
+            // sent, and nobody send it. The next try takes the claim back first.
+            let rule_id = notifications.first().and_then(|sent| sent.rule_id);
+            let owed = OnCallRuleClaimInFlight {
+                claim_key: claim.to_string(),
+                rule_id: rule_id.map(|id| id.to_string()).unwrap_or_default(),
+                claimed_at_ms: now.timestamp_millis(),
+                owed: true,
+            };
+            OnCallRuleClaimStore::new(self.cache.clone())
+                .keep_in_flight(&log_id.to_string(), owed)
+                .await;
+            return Err(error);
+        }
         Ok(true)
     }
 
