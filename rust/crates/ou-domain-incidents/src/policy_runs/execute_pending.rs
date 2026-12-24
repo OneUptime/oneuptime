@@ -1408,9 +1408,9 @@ pub(super) async fn record_advance_outcome(
                 let already_stopped = level_in_flight(deps.cache, &run_id_str)
                     .await
                     .is_some_and(|existing| existing.stopped);
-                if !already_stopped
-                    && (!in_flight.rule_id.is_empty() || in_flight.page_again.is_some())
-                {
+                // The start of a page again, which says where it starts. A level that stopped part
+                // way is kept by whoever paged it; one that is done is not to be paged again.
+                if !already_stopped && in_flight.page_again.is_some() {
                     let mut stopped = in_flight.clone();
                     stopped.stopped = true;
                     stopped.heartbeat_at = now;

@@ -156,8 +156,12 @@ impl LinesSoFar {
 
 impl EscalationEngine {
     /// Gives back the claim of a move that failed while the run is still on the level it was
-    /// on `before` (`giveBackMoveOnClaim`).
-    pub(in crate::escalation) async fn give_back_move_from(&self, before: &ExecutionLogRecord) {
+    /// on `before` (`giveBackMoveOnClaim`). Whether that is settled: it was given back, or the
+    /// run is past it. It is not when the database fails.
+    pub(in crate::escalation) async fn give_back_move_from(
+        &self,
+        before: &ExecutionLogRecord,
+    ) -> bool {
         let was_at = before.last_escalation_rule_executed_at;
         let given_back = match self.oncall_store.get_execution_log(&before.id).await {
             Ok(Some(now)) => match now.last_escalation_rule_executed_at {
@@ -176,9 +180,10 @@ impl EscalationEngine {
             Ok(None) => Ok(()),
             Err(err) => Err(err),
         };
-        if let Err(err) = given_back {
-            tracing::error!(run_id = %before.id, error = %err, "Could not give back the claim to move an on-call run on; it waits out its level again");
+        if let Err(err) = &given_back {
+            tracing::error!(run_id = %before.id, error = %err, "Could not give back the claim to move an on-call run on");
         }
+        given_back.is_ok()
     }
 
     /// Moves a run on, or starts a page again, as `options` say: what
@@ -297,31 +302,17 @@ impl EscalationEngine {
                 },
             )
             .await;
-        if let Some(c) = cache {
-            match &res {
-                Ok(_) => {
-                    tokio::join!(
-                        forget_move_on_in_flight(c, &before_claim.id),
-                        forget_level_in_flight(c, &before_claim.id),
-                    );
-                }
-                Err(_) => {
-                    self.give_back_move_from(&before_claim).await;
-                    let still_on_claim = self
-                        .oncall_store
-                        .get_execution_log(&before_claim.id)
-                        .await
-                        .ok()
-                        .flatten()
-                        .is_some_and(|cur| {
-                            cur.last_escalation_rule_executed_at == Some(claim_at)
-                                && cur.last_executed_escalation_rule_id
-                                    == before_claim.last_executed_escalation_rule_id
-                        });
-                    if !still_on_claim {
-                        forget_move_on_in_flight(c, &before_claim.id).await;
-                    }
-                }
+        // A move that failed before its next level started gives its claim back, so that the run
+        // waits out what was left of its level's wait, and not all of it again. One the database
+        // did not take back stays marked, and the job that moves runs on gives it back.
+        let is_settled = match &res {
+            Ok(_) => true,
+            Err(_) => self.give_back_move_from(&before_claim).await,
+        };
+        if let Some(c) = cache.filter(|_| is_settled) {
+            forget_move_on_in_flight(c, &before_claim.id).await;
+            if res.is_ok() {
+                forget_level_in_flight(c, &before_claim.id).await;
             }
         }
         res

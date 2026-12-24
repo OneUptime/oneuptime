@@ -1698,7 +1698,7 @@ impl LiveNotificationDispatcher {
     /// (`UserNotificationRuleService.runWorkspaceRulesForOnCallNotification`). A test page is
     /// for no record, and somebody paged as an observer is kept informed, not pulled into the
     /// response (`isObserverRun`): neither joins anything.
-    pub(super) async fn add_to_record_channels(&self, page: &LoadedPageRow) {
+    pub(crate) async fn add_to_record_channels(&self, page: &LoadedPageRow) {
         let Some(messaging) = self.workspace_messaging.clone() else {
             return;
         };
