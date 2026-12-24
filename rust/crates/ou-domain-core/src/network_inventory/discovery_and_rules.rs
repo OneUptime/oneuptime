@@ -155,23 +155,32 @@ pub(super) async fn network_discovery_scan_run(
             .user_id
             .as_deref()
             .and_then(|s| Uuid::parse_str(s.trim()).ok());
-        sqlx::query(
-            r#"UPDATE "NetworkDeviceDiscoveryScan"
-               SET "status" = 'Pending',
-                   "statusMessage" = NULL,
-                   "startedAt" = NULL,
-                   "completedAt" = NULL,
-                   "runRequestedAt" = NOW(),
-                   "runRequestedByUserId" = $3,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(scan_uuid)
-        .bind(pid)
-        .bind(actor_user_id)
-        .execute(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed queueing discovery scan: {e}")))?;
+        let write = async {
+            sqlx::query(
+                r#"UPDATE "NetworkDeviceDiscoveryScan"
+                   SET "status" = 'Pending',
+                       "statusMessage" = NULL,
+                       "startedAt" = NULL,
+                       "completedAt" = NULL,
+                       "runRequestedAt" = NOW(),
+                       "runRequestedByUserId" = $3,
+                       "updatedAt" = NOW()
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(scan_uuid)
+            .bind(pid)
+            .bind(actor_user_id)
+            .execute(pool)
+            .await
+            .map_err(|e| DomainError::Internal(format!("Failed queueing discovery scan: {e}")))
+        };
+        // Who asked for the run, and when (`DISCOVERY_SCAN_RUN_AUDIT_COLUMNS`).
+        let scan = (
+            "NetworkDeviceDiscoveryScan",
+            sid.as_str(),
+            project_id.as_str(),
+        );
+        told_to_audit_log(&state, &props, scan, &["status", "runRequestedAt"], write).await?;
     }
 
     Ok(Json(json!({

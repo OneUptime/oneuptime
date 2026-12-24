@@ -2,7 +2,6 @@
 //! fleet agent views & bulk key minting (`POST /resource-ai-access/organization`,
 //! `POST /resource-ai-access/organization-agent-keys`) (`#16545`, `#16548`).
 
-use super::ai_access::emit_audit_update;
 use super::ai_access_status::iso_ms;
 use super::ai_access_types::{
     assert_ai_resource_product_is_on, aws_org_management_account_id, parse_resource_ai_target,
@@ -24,7 +23,7 @@ use axum::response::Response;
 use axum::Json;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{InteractionProps, RecordChange};
 use ou_model_hooks::resource_ai_access::agent_keys::{AccountAgentKeys, PENDING_KEY_HOURS};
 use rand::RngCore;
 use serde_json::{json, Map, Value};
@@ -43,6 +42,9 @@ pub(super) fn mint_cloud_ai_agent_key(account_id: &str) -> (String, String) {
     (key, hash)
 }
 
+/// Keeps a new key of an account's Cloud AI agent by its hash, pending until an agent connects
+/// with it. Answers the account's keys as they were and as they are now; `None` when the account
+/// is not there.
 pub(super) async fn persist_cloud_account_agent_key(
     pool: &PgPool,
     project_id: Uuid,
@@ -50,7 +52,7 @@ pub(super) async fn persist_cloud_account_agent_key(
     key_hash: &str,
     maker_user_id: Option<&str>,
     now: DateTime<Utc>,
-) -> Result<bool, DomainError> {
+) -> Result<Option<(Value, Value)>, DomainError> {
     let mut tx = pool
         .begin()
         .await
@@ -67,7 +69,7 @@ pub(super) async fn persist_cloud_account_agent_key(
     .await
     .map_err(|e| DomainError::Internal(e.to_string()))?;
     let Some(stored_keys) = existing else {
-        return Ok(false);
+        return Ok(None);
     };
     let keys = AccountAgentKeys::read(stored_keys.as_ref());
     let updated_keys = AccountAgentKeys::with_new(keys, key_hash, maker_user_id, now).to_stored();
@@ -81,13 +83,41 @@ pub(super) async fn persist_cloud_account_agent_key(
     )
     .bind(account_id)
     .bind(project_id)
-    .bind(updated_keys)
+    .bind(&updated_keys)
     .execute(&mut *tx)
     .await
     .map_err(|e| DomainError::Internal(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| DomainError::Internal(e.to_string()))?;
+    Ok(Some((stored_keys.unwrap_or(Value::Null), updated_keys)))
+}
+
+/// Makes a new key of an account's Cloud AI agent for `props`, and tells the account's audit log
+/// who made one (`recordAiAgentKeysChange`): the keys' column is nobody's to read, so the entry
+/// says that it changed, never what it holds. Answers whether the account was there.
+async fn make_cloud_account_agent_key(
+    state: &CoreDomainState,
+    pool: &PgPool,
+    (account_id, project_id): (Uuid, Uuid),
+    key_hash: &str,
+    props: &InteractionProps,
+    now: DateTime<Utc>,
+) -> Result<bool, DomainError> {
+    let maker = props.user_id.as_deref();
+    let written =
+        persist_cloud_account_agent_key(pool, project_id, account_id, key_hash, maker, now).await?;
+    let Some((were, are)) = written else {
+        return Ok(false);
+    };
+    if let Some(table) = find_table("CloudAccount") {
+        let keys = |keys: Value| Map::from_iter([("aiAgentKeys".to_string(), keys)]);
+        let change = RecordChange::new(account_id, Some(project_id), Some(keys(were)), keys(are))
+            .telling(&["aiAgentKeys"]);
+        pg_service_for(state, pool)
+            .record_update_in_audit_log(table, change, props)
+            .await;
+    }
     Ok(true)
 }
 
@@ -178,14 +208,12 @@ pub(super) async fn resource_ai_agent_key(
     let works_until = iso_ms(now + Duration::hours(PENDING_KEY_HOURS));
     let (agent_key, key_hash) = mint_cloud_ai_agent_key(&resource_id);
     let persisted =
-        persist_cloud_account_agent_key(pool, pid, aid, &key_hash, props.user_id.as_deref(), now)
-            .await?;
+        make_cloud_account_agent_key(&state, pool, (aid, pid), &key_hash, &props, now).await?;
     if !persisted {
         return Err(DomainError::NotFound(
             "Cloud account not found in this project.".to_string(),
         ));
     }
-    emit_audit_update(&state, pool, "CloudAccount", aid, pid, &props).await;
 
     Ok(no_store_json(
         StatusCode::OK,
@@ -582,25 +610,16 @@ pub(super) async fn resource_ai_organization_keys(
         }
 
         let (agent_key, key_hash) = mint_cloud_ai_agent_key(&member_id_str);
-        if persist_cloud_account_agent_key(
+        if make_cloud_account_agent_key(
+            &state,
             pool,
-            pid,
-            member.cloud_account_id,
+            (member.cloud_account_id, pid),
             &key_hash,
-            props.user_id.as_deref(),
+            &props,
             now,
         )
         .await?
         {
-            emit_audit_update(
-                &state,
-                pool,
-                "CloudAccount",
-                member.cloud_account_id,
-                pid,
-                &props,
-            )
-            .await;
             keys.push(json!({
                 "cloudAccountId": member_id_str,
                 "accountId": member.account_id,

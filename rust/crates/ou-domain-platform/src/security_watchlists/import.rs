@@ -18,7 +18,7 @@ use crate::security_data_hooks::security_watchlist_item::{
     count_values, messages, normalize_note, recount_watchlist, size_problem, value_key,
 };
 use chrono::{DateTime, Utc};
-use ou_db_pg::{DatabaseRequestType, DbError, DeleteBy, InteractionProps, PgRow, PgService};
+use ou_db_pg::{DbError, DeleteBy, InteractionProps, PgRow, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use std::collections::{HashMap, HashSet};
@@ -422,7 +422,6 @@ async fn insert_imported_values(
         .user_id
         .as_deref()
         .and_then(|id| Uuid::parse_str(id).ok());
-    let project = watchlist.project_id.to_string();
     for batch in values.chunks(IMPORT_INSERT_BATCH_SIZE) {
         let ids: Vec<Uuid> = batch.iter().map(|_| Uuid::new_v4()).collect();
         let mut insert: QueryBuilder<Postgres> = QueryBuilder::new(
@@ -448,13 +447,7 @@ async fn insert_imported_values(
         // Each value in the audit log, as a value added by hand would be.
         for id in &ids {
             service
-                .record_in_audit_log(
-                    items,
-                    DatabaseRequestType::Create,
-                    &id.to_string(),
-                    Some(&project),
-                    props,
-                )
+                .record_create_in_audit_log(items, *id, Some(watchlist.project_id), props)
                 .await;
         }
     }

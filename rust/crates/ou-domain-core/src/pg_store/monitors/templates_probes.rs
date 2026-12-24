@@ -12,7 +12,6 @@ use crate::state::{
 };
 use crate::DomainError;
 use chrono::{DateTime, Utc};
-use ou_db_pg::AuditEvent;
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::sync::atomic::Ordering;
@@ -383,26 +382,11 @@ impl PgCoreStore {
             .fetch_add(1, Ordering::Relaxed)
             .saturating_add(1);
         if let Some(audit) = &self.audit {
-            let (table, operation) = entry
-                .action
-                .split_once('.')
-                .unwrap_or((entry.action.as_str(), ""));
-            let by_person = matches!(entry.actor_type.as_str(), "User" | "MasterAdmin");
-            audit
-                .emit_audit(AuditEvent {
-                    table_name: table.to_string(),
-                    operation: operation.to_ascii_lowercase(),
-                    record_id: entry.item_id.clone(),
-                    tenant_id: Some(entry.project_id.clone()),
-                    user_id: entry.actor_id.clone().filter(|_| by_person),
-                    actor_type: entry.actor_type.clone(),
-                    actor_id: entry.actor_id.clone(),
-                    api_key_name: None,
-                    mcp_client_name: None,
-                    workflow_name: None,
-                    workflow_run_as_audit: None,
-                })
-                .await;
+            if entry.update.event.operation == "update" {
+                audit.record_update(entry.update).await;
+            } else {
+                audit.emit_audit(entry.update.event).await;
+            }
         }
         Ok(sequence)
     }
