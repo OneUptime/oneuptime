@@ -6,7 +6,7 @@
 //! A figure and its unit are held together by a no-break space, so no line ends between them.
 
 use crate::criteria::js_number;
-use crate::metric_eval::{convert_metric_unit, unit_family_base};
+use crate::metric_eval::scale_of_unit;
 use ou_sandbox::js::builtins::{format_number_precision, format_number_to_fixed};
 
 const NO_BREAK_SPACE: char = '\u{00A0}';
@@ -109,6 +109,37 @@ pub(crate) fn metric_value_text(
     format!("{}{NO_BREAK_SPACE}{}", plain_number(value), symbol(unit))
 }
 
+/// The name of a unit: `Bytes` for `By`, `Bytes per Second` for `By/s`. `None` for one that
+/// names no dimension.
+pub(crate) fn unit_text(unit: Option<&str>, metric_name: Option<&str>) -> Option<String> {
+    let unit = known_unit(unit);
+    if !is_shown(unit, metric_name) {
+        return None;
+    }
+    if unit == "1" || is_percent(unit) {
+        return Some("Percent".to_string());
+    }
+    let name =
+        |unit: &str| names_of(unit).map_or_else(|| unit.to_string(), |(name, _)| name.into());
+    let Some((of, per)) = unit.split_once('/') else {
+        return Some(name(unit));
+    };
+    let per: Vec<String> = per
+        .split('/')
+        .map(|part| {
+            let name = name(part);
+            name.strip_suffix('s')
+                .map(ToString::to_string)
+                .unwrap_or(name)
+        })
+        .collect();
+    let per = per.join(" per ");
+    if of.trim().is_empty() || of.trim() == "1" {
+        return Some(format!("per {per}"));
+    }
+    Some(format!("{} per {per}", name(of)))
+}
+
 fn is_shown(unit: &str, metric_name: Option<&str>) -> bool {
     match unit {
         "" => false,
@@ -205,10 +236,8 @@ fn in_scaled_unit(value: f64, unit: &str) -> Option<(f64, &'static [Step], Optio
         let (value, steps, _) = in_scaled_unit(value, counted.trim())?;
         return Some((value, steps, Some(per)));
     }
-    let base = unit_family_base(unit)?;
-    let steps = steps_of(base)?;
-    let value = convert_metric_unit(value, Some(unit), Some(base));
-    Some((value, steps, None))
+    let (base, factor) = scale_of_unit(unit)?;
+    Some((value * factor, steps_of(base)?, None))
 }
 
 /// The figure and the unit of a value that is written in the largest unit it fills.
@@ -299,6 +328,7 @@ pub(crate) fn plain_number(value: f64) -> String {
 
 /// A unit as it stands behind a figure: "°C" for "Cel", "packets/s" for "{packets}/s".
 fn symbol(unit: &str) -> String {
+    let known_symbol = |unit: &str| names_of(unit).and_then(|(_, symbol)| symbol);
     if !unit.contains('/') {
         return known_symbol(unit).unwrap_or(unit).to_string();
     }
@@ -314,44 +344,66 @@ fn symbol(unit: &str) -> String {
     parts.join("/")
 }
 
-/// "a", "b" and "k" are left out: each stands for more than one unit.
-fn known_symbol(unit: &str) -> Option<&'static str> {
-    Some(match unit.to_lowercase().as_str() {
-        "by" | "byte" | "bytes" => "B",
-        "kby" => "kB",
-        "mby" => "MB",
-        "gby" => "GB",
-        "tby" => "TB",
-        "pby" => "PB",
-        "kiby" => "KiB",
-        "miby" => "MiB",
-        "giby" => "GiB",
-        "tiby" => "TiB",
-        "piby" => "PiB",
-        "bit" | "bits" => "bit",
-        "kbit" => "kbit",
-        "mbit" => "Mbit",
-        "gbit" => "Gbit",
-        "ns" | "nanosecond" | "nanoseconds" => "ns",
-        "us" | "µs" | "microsecond" | "microseconds" => "µs",
-        "ms" | "millisecond" | "milliseconds" => "ms",
-        "s" | "sec" | "second" | "seconds" => "s",
-        "min" | "minute" | "minutes" => "min",
-        "h" | "hr" | "hour" | "hours" => "h",
-        "d" | "day" | "days" => "d",
-        "%" | "percent" => "%",
-        "hz" => "Hz",
-        "khz" => "kHz",
-        "mhz" => "MHz",
-        "ghz" => "GHz",
-        "cel" => "°C",
-        "[degf]" => "°F",
-        "v" => "V",
-        "w" => "W",
-        "kw" => "kW",
-        "j" => "J",
-        _ => return None,
-    })
+/// The name and the symbol of a unit as its source writes it (`readableUnitMap` and
+/// `compactUnitMap` of `ValueFormatter.ts`). A unit whose short name could be mistaken has no
+/// symbol: `a` is also a year.
+const NAMES: &[(&[&str], &str, Option<&str>)] = &[
+    (&["by", "byte", "bytes"], "Bytes", Some("B")),
+    (&["b"], "Bytes", None),
+    (&["kby"], "Kilobytes", Some("kB")),
+    (&["mby"], "Megabytes", Some("MB")),
+    (&["gby"], "Gigabytes", Some("GB")),
+    (&["tby"], "Terabytes", Some("TB")),
+    (&["pby"], "Petabytes", Some("PB")),
+    (&["kiby"], "Kibibytes", Some("KiB")),
+    (&["miby"], "Mebibytes", Some("MiB")),
+    (&["giby"], "Gibibytes", Some("GiB")),
+    (&["tiby"], "Tebibytes", Some("TiB")),
+    (&["piby"], "Pebibytes", Some("PiB")),
+    (&["bit", "bits"], "Bits", Some("bit")),
+    (&["kbit"], "Kilobits", Some("kbit")),
+    (&["mbit"], "Megabits", Some("Mbit")),
+    (&["gbit"], "Gigabits", Some("Gbit")),
+    (
+        &["ns", "nanosecond", "nanoseconds"],
+        "Nanoseconds",
+        Some("ns"),
+    ),
+    (
+        &["us", "µs", "microsecond", "microseconds"],
+        "Microseconds",
+        Some("µs"),
+    ),
+    (
+        &["ms", "millisecond", "milliseconds"],
+        "Milliseconds",
+        Some("ms"),
+    ),
+    (&["s", "sec", "second", "seconds"], "Seconds", Some("s")),
+    (&["min", "minute", "minutes"], "Minutes", Some("min")),
+    (&["h", "hr", "hour", "hours"], "Hours", Some("h")),
+    (&["d", "day", "days"], "Days", Some("d")),
+    (&["%", "percent"], "Percent", Some("%")),
+    (&["hz"], "Hertz", Some("Hz")),
+    (&["khz"], "Kilohertz", Some("kHz")),
+    (&["mhz"], "Megahertz", Some("MHz")),
+    (&["ghz"], "Gigahertz", Some("GHz")),
+    (&["cel"], "Celsius", Some("°C")),
+    (&["[degf]"], "Fahrenheit", Some("°F")),
+    (&["k"], "Kelvin", None),
+    (&["v"], "Volts", Some("V")),
+    (&["a"], "Amperes", None),
+    (&["w"], "Watts", Some("W")),
+    (&["kw"], "Kilowatts", Some("kW")),
+    (&["j"], "Joules", Some("J")),
+];
+
+fn names_of(unit: &str) -> Option<(&'static str, Option<&'static str>)> {
+    let unit = unit.trim().to_lowercase();
+    NAMES
+        .iter()
+        .find(|(written, ..)| written.contains(&unit.as_str()))
+        .map(|(_, name, symbol)| (*name, *symbol))
 }
 
 #[cfg(test)]

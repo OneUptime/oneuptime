@@ -136,58 +136,95 @@ pub(super) fn judge_metric_anomaly(
     meta: &MetricAliasMeta,
     points: &[(Option<i64>, f64)],
 ) -> CheckJudgement {
-    // A formula has no history of its own to compare with.
-    if meta.is_formula {
-        return None.into();
-    }
-    let settings = AnomalySettings::of(filter);
-    let window = BaselineWindow::of(&settings);
-    let query = meta.index.unwrap_or(0);
-    let normal: BTreeMap<JudgedHour, Normal<HourBaseline>> =
-        baselines_of::<QueryBaseline>(response, METRIC_BASELINES)
-            .into_iter()
-            .filter(|baseline| baseline.query == query && baseline.window == window)
-            .map(|baseline| (baseline.hour, baseline.normal))
-            .collect();
-    let points: Vec<(DateTime<Utc>, f64, Normal<HourBaseline>)> = points
-        .iter()
-        .filter_map(|(time, value)| {
-            let time = DateTime::from_timestamp_millis((*time)?)?;
-            Some((time, *value, *normal.get(&JudgedHour::of(time))?))
-        })
-        .collect();
-    let aggregation = meta.query_aggregation_type.as_deref().unwrap_or_default();
-    let is_total =
-        aggregation.eq_ignore_ascii_case("Sum") || aggregation.eq_ignore_ascii_case("Count");
-    let read = read_window(response);
-    let filter_type = text_of(filter, "filterType");
-    let finding = points.iter().find_map(|(time, value, normal)| {
-        let Normal::Known(normal) = normal else {
-            return None;
-        };
-        let (lowest, highest) = normal.band(settings.sensitivity.sigmas())?;
-        // A sum or a count is what has arrived so far, so only a bucket inside the window with a
-        // whole bucket after it can read low.
-        let can_read_low = match read {
-            Some(read) if is_total => {
-                let start_ms = time.timestamp_millis();
-                start_ms >= read.start_ms && start_ms + 2 * read.data_point_ms <= read.end_ms
-            }
-            _ => true,
-        };
-        let is_out = (asks_for_more(filter_type) && *value > highest)
-            || (asks_for_fewer(filter_type) && can_read_low && *value < lowest);
-        is_out.then(|| describe_data_point(*value, normal, meta, window.days, &settings))
+    let normal = NormalOfPoints::of((response, response), filter, meta);
+    let finding = points.iter().find_map(|(time_ms, value)| {
+        let usual = normal.breached_by(*time_ms, *value)?;
+        let (days, settings) = (normal.window.days, &normal.settings);
+        Some(describe_data_point(*value, usual, meta, days, settings))
     });
-    let mut hours = points.iter().map(|(_, _, normal)| normal);
-    if finding.is_some() || points.is_empty() {
+    let hours = points
+        .iter()
+        .filter_map(|(time_ms, _)| normal.in_hour_of(*time_ms));
+    let hours: Vec<&Normal<HourBaseline>> = hours.collect();
+    if finding.is_some() || hours.is_empty() {
         finding.into()
-    } else if hours.clone().any(|normal| matches!(normal, Normal::Unread)) {
+    } else if hours.iter().any(|normal| matches!(normal, Normal::Unread)) {
         unread()
-    } else if hours.all(|normal| matches!(normal, Normal::StillLearned)) {
+    } else if hours
+        .iter()
+        .all(|normal| matches!(normal, Normal::StillLearned))
+    {
         still_learned()
     } else {
         None.into()
+    }
+}
+
+/// What a check knows of what is normal for the data points of a query, hour by hour.
+pub(super) struct NormalOfPoints<'a> {
+    filter_type: &'a str,
+    settings: AnomalySettings,
+    window: BaselineWindow,
+    hours: BTreeMap<JudgedHour, Normal<HourBaseline>>,
+    /// The window that was read, when each point is a sum or a count over a part of it.
+    summed_over: Option<ReadWindow>,
+}
+
+impl<'a> NormalOfPoints<'a> {
+    /// The window is the one the check read, and what is normal is that of the check or of one of
+    /// its series.
+    pub(super) fn of(
+        (check, of_series): (&Value, &Value),
+        filter: &'a Map<String, Value>,
+        meta: &MetricAliasMeta,
+    ) -> Self {
+        let settings = AnomalySettings::of(filter);
+        let window = BaselineWindow::of(&settings);
+        let query = meta.index.unwrap_or(0);
+        // A formula has no history of its own to compare with.
+        let known = if meta.is_formula {
+            Vec::new()
+        } else {
+            baselines_of::<QueryBaseline>(of_series, METRIC_BASELINES)
+        };
+        let aggregation = meta.query_aggregation_type.as_deref().unwrap_or_default();
+        let is_total =
+            aggregation.eq_ignore_ascii_case("Sum") || aggregation.eq_ignore_ascii_case("Count");
+        Self {
+            filter_type: text_of(filter, "filterType"),
+            settings,
+            window,
+            hours: known
+                .into_iter()
+                .filter(|baseline| baseline.query == query && baseline.window == window)
+                .map(|baseline| (baseline.hour, baseline.normal))
+                .collect(),
+            summed_over: is_total.then(|| read_window(check)).flatten(),
+        }
+    }
+
+    fn in_hour_of(&self, time_ms: Option<i64>) -> Option<&Normal<HourBaseline>> {
+        let time = DateTime::from_timestamp_millis(time_ms?)?;
+        self.hours.get(&JudgedHour::of(time))
+    }
+
+    /// What is normal in the hour of a data point, when the point is out of that.
+    pub(super) fn breached_by(&self, time_ms: Option<i64>, value: f64) -> Option<&HourBaseline> {
+        let Normal::Known(normal) = self.in_hour_of(time_ms)? else {
+            return None;
+        };
+        let (lowest, highest) = normal.band(self.settings.sensitivity.sigmas())?;
+        // A sum or a count is what has arrived so far, so only a bucket inside the window with a
+        // whole bucket after it can read low.
+        let can_read_low = self
+            .summed_over
+            .zip(time_ms)
+            .is_none_or(|(read, start_ms)| {
+                start_ms >= read.start_ms && start_ms + 2 * read.data_point_ms <= read.end_ms
+            });
+        let is_out = (asks_for_more(self.filter_type) && value > highest)
+            || (asks_for_fewer(self.filter_type) && can_read_low && value < lowest);
+        is_out.then_some(normal)
     }
 }
 

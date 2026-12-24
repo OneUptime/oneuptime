@@ -1302,6 +1302,7 @@ mod tests {
             labels: labels.as_object().cloned().unwrap_or_default(),
             attributes: None,
             context: None,
+            conditions_met: Vec::new(),
         }
     }
 
