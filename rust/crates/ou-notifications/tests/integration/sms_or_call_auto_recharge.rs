@@ -293,13 +293,16 @@ impl BillingProvider for FakePayments {
     async fn record_marketplace_balance_recharge(
         &self,
         recharge: MarketplaceBalanceRecharge<'_>,
-    ) -> Result<String, BillingError> {
+    ) -> Result<BalanceRecharged, BillingError> {
         self.marketplace.lock().push(MarketplaceTopUp {
             project_id: recharge.project_id.to_string(),
             balance_type: recharge.balance_type,
             amount_in_usd: recharge.amount_in_usd,
             is_automatic: recharge.is_automatic,
         });
+        if let Some(answer) = self.keeps_records.lock().clone() {
+            return answer;
+        }
         if let Some(words) = self.declines.lock().clone() {
             if let Some(msg) = words.strip_prefix("BADDATA:") {
                 return Err(BillingError::BadData(msg.to_owned()));
@@ -309,7 +312,7 @@ impl BillingProvider for FakePayments {
                 message: words,
             });
         }
-        Ok(Uuid::new_v4().to_string())
+        Ok(BalanceRecharged::Charged)
     }
 }
 
@@ -1174,6 +1177,37 @@ async fn a_charge_whose_answer_did_not_come_is_not_said_to_have_failed() -> Test
     );
     assert!(!world.owner_notice_flags().await?.1);
     assert_eq!(world.balance().await?, 0);
+    Ok(())
+}
+
+/// So it is with a cloud marketplace: a recharge that was added to the balance with the charge is
+/// not added again, and one of which nobody knows whether it went through is not said to have
+/// failed (#18233).
+#[tokio::test]
+async fn a_marketplace_recharge_is_not_added_twice_nor_called_failed_too_early() -> TestResult {
+    let Some(world) = World::start(500, Billed::ThroughAwsMarketplace).await? else {
+        return Ok(());
+    };
+    let credited = BalanceRecharged::Credited {
+        amount_in_cents: 2000,
+        balance_in_cents: 2550,
+    };
+    *world.payments.keeps_records.lock() = Some(Ok(credited));
+    assert_eq!(world.recharge(20.0).await?, 2550);
+    assert_eq!(world.balance().await?, 500, "it was added with the charge");
+    assert_eq!(world.owner_emails_sent(1).await.len(), 1);
+
+    let words = "It is not known whether this recharge went through.";
+    let not_known = BillingError::PaymentOutcomeUnknown(words.to_string());
+    *world.payments.keeps_records.lock() = Some(Err(not_known));
+    let told = Err(DbError::ServiceUnavailable(words.to_string()));
+    assert_eq!(world.recharge(20.0).await, told);
+    world.sms().await?;
+    assert_eq!(world.payments.marketplace.lock().len(), 3);
+    assert!(world.failure_remembered().await?.is_some());
+    assert!(!world.owner_notice_flags().await?.1);
+    let emails = world.owner_emails();
+    assert_eq!(emails.len(), 1, "{emails:?}");
     Ok(())
 }
 

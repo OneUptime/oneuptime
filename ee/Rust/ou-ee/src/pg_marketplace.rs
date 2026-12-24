@@ -16,13 +16,19 @@ use crate::marketplace::{
 };
 use crate::pg_billing::{EndedBy, SubscriptionsToEnd};
 use crate::plan_change_notices::SubscriptionNotices;
+use crate::stripe_prepaid::NOTHING_CHARGED;
 use async_trait::async_trait;
 use aws_lc_rs::digest;
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_ai::store::pg::add_ai_credits;
 use ou_auth::HttpProtocol;
-use ou_billing::SubscriptionPlan;
+use ou_billing::{
+    BalanceRecharged, BillingError, MarketplaceBalanceRecharge, MarketplaceBalanceType,
+    SubscriptionPlan,
+};
+use ou_notifications::sms_or_call_auto_recharge::add_sms_or_call_balance;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::fmt;
@@ -175,6 +181,9 @@ const SET_UP_FOR_ANOTHER_PROJECT: &str = "This purchase is already set up for a 
 
 /// `ProjectService.onBeforeCreate`: only master admins make projects on this server.
 const PROJECT_CREATION_RESTRICTED: &str = "Project creation is restricted to admin users only on this OneUptime Server. Please contact your server admin.";
+
+/// What is said of a recharge when the database did not say whether it was written.
+const RECHARGE_NOT_KNOWN: &str = "It is not known whether this recharge went through. Please look at the balance before you try again.";
 
 /// Where purchases are completed one at a time (`COMPLETE_LOCK_NAMESPACE`).
 const COMPLETE_LOCK_NAMESPACE: &str = "marketplace-purchase-complete";
@@ -736,34 +745,59 @@ impl PgMarketplaceStore {
         Ok(())
     }
 
-    /// Records a `MarketplaceCharge` linked to a subscription and project.
-    pub async fn record_charge(
+    /// Recharges one of `project_id`'s prepaid balances through `purchase`
+    /// (`MarketplaceChargeService.recordBalanceRecharge`). The charge, which the purchase's next
+    /// usage report bills, and what it adds to the balance are written in one transaction: a
+    /// project is billed for what it got, wherever this server ends (#18233).
+    pub async fn recharge_balance(
         &self,
-        subscription_id: Uuid,
+        purchase: &MarketplacePurchase,
         project_id: Uuid,
-        marketplace: CloudMarketplaceKind,
-        balance_type: &str,
-        amount_in_usd: f64,
-        is_automatic: bool,
-    ) -> Result<Uuid, String> {
-        let row = sqlx::query(
-            r#"INSERT INTO "MarketplaceCharge" (
-                   "version", "marketplaceSubscriptionId", "projectId",
-                   "marketplace", "balanceType", "amountInUSD", "isAutomatic"
-               )
-               VALUES (1, $1, $2, $3, $4, ($5::float8)::numeric, $6)
-               RETURNING "_id""#,
-        )
-        .bind(subscription_id)
-        .bind(project_id)
-        .bind(marketplace_kind_str(marketplace))
-        .bind(balance_type)
-        .bind(amount_in_usd)
-        .bind(is_automatic)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-        Ok(row.get("_id"))
+        recharge: MarketplaceBalanceRecharge<'_>,
+    ) -> Result<BalanceRecharged, BillingError> {
+        let amount_in_cents = (recharge.amount_in_usd * 100.0).round() as i64;
+        let written = async {
+            let mut tx = self.pool.begin().await?;
+            sqlx::query(
+                r#"INSERT INTO "MarketplaceCharge" (
+                       "version", "marketplaceSubscriptionId", "projectId",
+                       "marketplace", "balanceType", "amountInUSD", "isAutomatic"
+                   )
+                   VALUES (1, $1, $2, $3, $4, ($5::float8)::numeric, $6)"#,
+            )
+            .bind(purchase.id)
+            .bind(project_id)
+            .bind(marketplace_kind_str(purchase.marketplace))
+            .bind(recharge.balance_type.as_str())
+            .bind(recharge.amount_in_usd)
+            .bind(recharge.is_automatic)
+            .execute(&mut *tx)
+            .await?;
+            let balance_afterwards = match recharge.balance_type {
+                MarketplaceBalanceType::Ai => {
+                    add_ai_credits(&mut tx, project_id, amount_in_cents).await?
+                }
+                MarketplaceBalanceType::SmsOrCall => {
+                    let added = add_sms_or_call_balance(&mut tx, project_id, amount_in_cents);
+                    added.await?.map(i64::from)
+                }
+            };
+            balance_afterwards
+                .map(|balance_in_cents| (tx, balance_in_cents))
+                .ok_or(sqlx::Error::RowNotFound)
+        };
+        let (tx, balance_in_cents) = written.await.map_err(|error| {
+            tracing::error!(%error, "A balance of project {project_id} could not be recharged through its marketplace, so nothing was charged");
+            BillingError::ServiceUnavailable(NOTHING_CHARGED.to_string())
+        })?;
+        tx.commit().await.map_err(|error| {
+            tracing::error!(%error, "The database did not say whether the recharge of a balance of project {project_id} through its marketplace was written: it was charged and added, or neither");
+            BillingError::PaymentOutcomeUnknown(RECHARGE_NOT_KNOWN.to_string())
+        })?;
+        Ok(BalanceRecharged::Credited {
+            amount_in_cents,
+            balance_in_cents,
+        })
     }
 
     /// A deleted project's purchases stop being billed against it
