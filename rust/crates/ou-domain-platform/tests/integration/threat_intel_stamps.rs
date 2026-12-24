@@ -185,3 +185,42 @@ async fn a_project_known_to_hold_none_is_read_again_once_a_poll_writes_some() ->
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_range_of_a_new_length_stamps_the_next_batch_and_the_lengths_are_not_read_for_every_batch(
+) -> TestResult {
+    let Some((_ch_db, ch)) = fresh_clickhouse_tables(&["ThreatIntelIndicatorItemV1"]).await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    let feed_id = Uuid::new_v4();
+    let range = |value: &'static str| [("ipv4-addr", value, 75, false, Duration::days(2))];
+    seed(&ch, project_id, feed_id, &range("198.51.100.0/24")).await?;
+    let batch = || async {
+        let mut events = vec![event(&["198.51.100.7"]), event(&["203.0.113.9"])];
+        enrich_normalized_events(&ch, project_id, &mut events).await;
+        let indicators = events.iter().map(|event| {
+            let stamped = stamp(event);
+            text(&stamped, "threat.indicator_value").map(str::to_string)
+        });
+        indicators.collect::<Vec<Option<String>>>()
+    };
+    let wide = Some("198.51.100.0/24".to_string());
+    assert_eq!(batch().await, [wide.clone(), None]);
+    assert_eq!(batch().await, [wide.clone(), None]);
+    seed(&ch, project_id, feed_id, &range("203.0.113.0/28")).await?;
+    assert_eq!(batch().await, [wide, Some("203.0.113.0/28".to_string())]);
+
+    // Once before the range was stored, and once since.
+    ch.execute("SYSTEM FLUSH LOGS query_log").await?;
+    let reads = ch
+        .execute(&format!(
+            "SELECT count() FROM system.query_log WHERE event_date >= yesterday() \
+             AND current_database = '{}' AND type = 'QueryFinish' AND is_initial_query \
+             AND startsWith(query, 'SELECT DISTINCT')",
+            ch.database()
+        ))
+        .await?;
+    assert_eq!(reads.trim(), "2");
+    Ok(())
+}
