@@ -6139,6 +6139,13 @@ async fn a4_t4_08_session_replay_ingest_status_reads_canonical_byte_and_24h_heal
                 ttl,
             )
             .await?;
+        local
+            .set(
+                &format!("{drop_today_key}:past-retention"),
+                "2".to_string(),
+                ttl,
+            )
+            .await?;
         let local_state = Arc::new(
             AnalyticsApiState::new(mock_client.clone(), Arc::new(HeaderCallers))
                 .with_pg_pool(pool.clone())
@@ -6163,7 +6170,10 @@ async fn a4_t4_08_session_replay_ingest_status_reads_canonical_byte_and_24h_heal
         );
         assert_eq!(
             vl["dropsLast24h"],
-            json!([{ "reason": "session-erased", "count": 4 }])
+            json!([
+                { "reason": "session-erased", "count": 4 },
+                { "reason": "past-retention", "count": 2 }
+            ])
         );
         Ok::<(), Box<dyn std::error::Error>>(())
     }

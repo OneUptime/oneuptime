@@ -1,14 +1,15 @@
 //! What a server has to know of the earlier pieces of a recording to keep the next one: the form
-//! fields of the page, since what is typed into one names it by its id alone, and what the first
-//! pieces said of the session and of its visitor.
+//! fields of the page, since what is typed into one names it by its id alone, what the first
+//! pieces said of the session and of its visitor, and when it began.
 //!
 //! Any server of an installation can take the next piece, and the one that took the last can have
 //! been restarted since. So it is kept in the server's cache, which they share (#17814). What a
 //! server has seen itself it keeps in its own memory too, and goes on with that while the cache
 //! does not answer.
 
+use super::session_span::{SessionSpan, PIECES_COME_WITHIN};
 use super::*;
-use ou_cache::{CacheBackend, CacheError, LocalCacheBackend, ServerCache};
+use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError, LocalCacheBackend, ServerCache};
 use ou_telemetry::replay_footage::ReplayChunk;
 use serde::de::DeserializeOwned;
 use std::time::Duration;
@@ -41,6 +42,43 @@ pub(super) fn session_carry_key(
 ) -> String {
     let session = &env.session_id;
     format!("{SESSION_CARRY_KEY_PREFIX}{project_id}:{rum_application_id}:{session}")
+}
+
+pub(super) fn session_start_key(
+    project_id: &str,
+    rum_application_id: &str,
+    env: &SessionReplayChunkEnvelope,
+) -> String {
+    let session = &env.session_id;
+    format!("{SESSION_START_KEY_PREFIX}{project_id}:{rum_application_id}:{session}")
+}
+
+/// The span of a session that `cache` holds under `key`.
+async fn held_span(
+    cache: &(impl CacheBackend + ?Sized),
+    key: &str,
+) -> Result<Option<SessionSpan>, CacheError> {
+    let text = cache.get(key).await?;
+    Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+}
+
+/// The span of a session that was said first to `cache`: `said`, when it holds none yet.
+async fn first_said(
+    cache: &(impl CacheBackend + AtomicCacheBackend + ?Sized),
+    key: &str,
+    said: SessionSpan,
+) -> Result<SessionSpan, CacheError> {
+    if let Some(first) = held_span(cache, key).await? {
+        return Ok(first);
+    }
+    let Ok(text) = serde_json::to_string(&said) else {
+        return Ok(said);
+    };
+    if cache.set_if_absent(key, text, PIECES_COME_WITHIN).await? {
+        return Ok(said);
+    }
+    // Another piece was taken in between.
+    Ok(held_span(cache, key).await?.unwrap_or(said))
 }
 
 /// What is known under a key of the memory.
@@ -87,13 +125,44 @@ impl SessionMemory {
         }
     }
 
-    /// What is known under `key`.
-    pub(super) async fn recall<T: Remembered>(&self, key: String) -> (Recalled, T) {
+    /// When the session at `key` began and until when it is kept: as the first piece of it said
+    /// that any server took, which is `said` when this one is the first.
+    pub(super) async fn span(&self, key: String, said: SessionSpan) -> SessionSpan {
+        let own = first_said(self.own.as_ref(), &key, said).await;
+        let said = own.unwrap_or(said);
+        match first_said(self.cache.as_ref(), &key, said).await {
+            Ok(agreed) => {
+                if agreed != said {
+                    self.keep_span(&key, agreed).await;
+                }
+                agreed
+            }
+            Err(error) => {
+                tracing::debug!(%error, key, "The cache does not say when a recording began, so this server goes on with what it has seen itself");
+                said
+            }
+        }
+    }
+
+    /// Goes on with what the servers agreed on, also when the cache does not answer.
+    async fn keep_span(&self, key: &str, agreed: SessionSpan) {
+        if let Ok(text) = serde_json::to_string(&agreed) {
+            let _ = self.own.set(key, text, PIECES_COME_WITHIN).await;
+        }
+    }
+
+    /// What the cache holds under `key`, to add to it.
+    pub(super) async fn read(&self, key: String) -> Recalled {
         let in_cache = self.cache.get(&key).await;
         if let Err(error) = &in_cache {
             tracing::debug!(%error, key, "The cache does not say what is known of a recording, so this server goes on with what it has seen itself");
         }
-        let recalled = Recalled { key, in_cache };
+        Recalled { key, in_cache }
+    }
+
+    /// What is known under `key`.
+    pub(super) async fn recall<T: Remembered>(&self, key: String) -> (Recalled, T) {
+        let recalled = self.read(key).await;
         let known = self.known(&recalled).await;
         (recalled, known)
     }
@@ -207,8 +276,6 @@ pub(super) struct SessionHeaderCarry {
     pub(super) identified_user_traits: BTreeMap<String, String>,
     pub(super) tags: BTreeMap<String, String>,
     pub(super) capabilities: Vec<String>,
-    /// When the session began, as its first piece said.
-    pub(super) session_start: Option<DateTime<Utc>>,
 }
 
 impl SessionHeaderCarry {
@@ -216,7 +283,6 @@ impl SessionHeaderCarry {
     pub(super) fn add_piece(&mut self, piece: &ProvisionalHeaderInput<'_>) {
         let env = piece.env;
         let chunk_index = i32::try_from(env.chunk_index).unwrap_or(i32::MAX);
-        self.session_start.get_or_insert(piece.session_start_dt);
         self.chunk_count = self.chunk_count.saturating_add(1);
         self.max_chunk_index = self.max_chunk_index.max(chunk_index);
         self.event_count = self.event_count.saturating_add(i64::from(env.event_count));
@@ -365,10 +431,6 @@ impl Remembered for SessionHeaderCarry {
         if other.chunk_count > self.chunk_count {
             std::mem::swap(self, &mut other);
         }
-        self.session_start = [self.session_start, other.session_start]
-            .into_iter()
-            .flatten()
-            .min();
         for (count, counted) in [
             (&mut self.error_count, other.error_count),
             (&mut self.rage_click_count, other.rage_click_count),
@@ -458,6 +520,7 @@ impl Remembered for SessionHeaderCarry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_cache::testing::ValkeyAway;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -466,7 +529,7 @@ mod tests {
     }
 
     /// Two servers that each took pieces of a session agree on it, whichever of them asks: what
-    /// either counted and saw, when it began, and what can change as the newer one says.
+    /// either counted and saw, and what can change as the newer one says.
     #[test]
     fn two_servers_agree_on_a_session() -> TestResult {
         let older = known(json!({
@@ -477,14 +540,12 @@ mod tests {
             "viewportWidth": 1280, "viewportHeight": 720, "triggerReason": "error",
             "identifiedUserKey": "k", "identifiedUserLabel": "visitor-7",
             "identifiedUserTraits": { "plan": "team" }, "tags": { "region": "north" },
-            "sessionStart": "2026-05-01T10:00:00Z",
         }))?;
         let newer = known(json!({
             "chunkCount": 5, "errorCount": 1, "clickCount": 4, "eventCount": 50,
             "chunkEndOffsetMs": 9_000, "footageEndOffsetMs": 8_000, "maxChunkIndex": 6,
             "routes": ["/b", "/c"], "fullSnapshotChunkIndexes": [0, 5],
             "entryUrl": "/a", "exitUrl": "/c", "appVersion": "1.2.4", "triggerReason": "sampled",
-            "sessionStart": "2026-05-01T10:00:01Z",
         }))?;
         let agreed = serde_json::to_value(known(json!({
             "chunkCount": 5, "errorCount": 2, "clickCount": 4, "eventCount": 50,
@@ -494,7 +555,6 @@ mod tests {
             "viewportWidth": 1280, "viewportHeight": 720, "triggerReason": "error",
             "identifiedUserKey": "k", "identifiedUserLabel": "visitor-7",
             "identifiedUserTraits": { "plan": "team" }, "tags": { "region": "north" },
-            "sessionStart": "2026-05-01T10:00:00Z",
         }))?)?;
         for (one, other) in [(&older, &newer), (&newer, &older)] {
             let mut one = one.clone();
@@ -513,6 +573,49 @@ mod tests {
         let count = |known: &mut SessionHeaderCarry| known.chunk_count += 1;
         tokio::join!(memory.add(one, count), memory.add(other, count));
         assert_eq!(recall().await.1.chunk_count, 2);
+    }
+
+    /// Pieces of one session that several servers take at the same time say one start and one
+    /// expiry, and so does a piece that comes later: what the first of them said. A server that
+    /// the cache does not answer goes on with what it said itself, and takes over what the others
+    /// agreed on once it answers.
+    #[tokio::test]
+    async fn every_piece_says_the_same_start_and_expiry() -> TestResult {
+        let at = |text: &str| text.parse::<DateTime<Utc>>();
+        let first = SessionSpan {
+            began: at("2026-05-01T10:00:00Z")?,
+            kept_until: at("2026-05-08T10:00:00Z")?,
+        };
+        let another = SessionSpan {
+            began: at("2026-05-01T10:00:07Z")?,
+            kept_until: at("2026-05-31T10:00:07Z")?,
+        };
+        let key = || "visit".to_string();
+        let shared = Arc::new(LocalCacheBackend::new(10));
+        let one = SessionMemory::new(shared.clone());
+        let two = SessionMemory::new(shared.clone());
+        let (by_one, by_two) = tokio::join!(one.span(key(), first), two.span(key(), another));
+        assert_eq!(by_one, by_two);
+        assert!([first, another].contains(&by_one));
+        for memory in [&one, &two, &SessionMemory::new(shared.clone())] {
+            assert_eq!(memory.span(key(), another).await, by_one);
+            assert_eq!(memory.span(key(), first).await, by_one);
+        }
+
+        let alone = SessionMemory::new(Arc::new(ValkeyAway));
+        assert_eq!(alone.span(key(), another).await, another);
+        assert_eq!(alone.span(key(), first).await, another);
+        let answers_again = SessionMemory {
+            cache: shared,
+            ..alone
+        };
+        assert_eq!(answers_again.span(key(), another).await, by_one);
+        let away_again = SessionMemory {
+            cache: Arc::new(ValkeyAway),
+            ..answers_again
+        };
+        assert_eq!(away_again.span(key(), another).await, by_one);
+        Ok(())
     }
 
     /// What the cache could not say is not written over: the other servers know more.
