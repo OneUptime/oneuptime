@@ -26,15 +26,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tracing::{debug, warn};
 use url::Url;
 
 mod collector;
+mod engines;
+mod services;
 
 pub use collector::*;
+use services::EngineKind;
 
 /// Allocation API paths probed in order when `COST_ALLOCATION_PATH` is unset.
 pub const CANDIDATE_ALLOCATION_PATHS: &[&str] =
@@ -853,6 +855,8 @@ pub struct CostEngineClient {
     base_url: String,
     detected_path: Option<String>,
     include_idle: bool,
+    /// Which engine it is, as far as its Service says so.
+    kind: Option<EngineKind>,
     http: Client,
 }
 
@@ -868,12 +872,17 @@ impl CostEngineClient {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             detected_path: allocation_path.filter(|s| !s.is_empty()),
             include_idle,
+            kind: None,
             http,
         }
     }
 
-    /// Returns `"Kubecost"`, `"OpenCost"`, or `None` before detection.
+    /// Returns `"Kubecost"` or `"OpenCost"`: as its Service says, or else as the path does that
+    /// it answered at. `None` before either is known.
     pub fn engine_kind(&self) -> Option<&'static str> {
+        if let Some(kind) = self.kind {
+            return Some(kind.name());
+        }
         let path = self.detected_path.as_deref()?;
         if path.starts_with("/model/") {
             Some("Kubecost")
@@ -937,8 +946,15 @@ impl CostEngineClient {
                         )));
                         continue;
                     }
-                    let parsed: EngineAllocationEnvelope = serde_json::from_str(&body)
-                        .map_err(|e| AgentError::Http(format!("cost engine JSON error: {e}")))?;
+                    let parsed: EngineAllocationEnvelope = match serde_json::from_str(&body) {
+                        Ok(parsed) => parsed,
+                        // A web page, say, at a path that is not the API's.
+                        Err(e) => {
+                            let what = format!("cost engine JSON error for {path}: {e}");
+                            last_err = Some(AgentError::Http(what));
+                            continue;
+                        }
+                    };
                     let Some(sets) = parsed.data else {
                         last_err = Some(AgentError::Http(format!(
                             "cost engine response for {path} has no data array"

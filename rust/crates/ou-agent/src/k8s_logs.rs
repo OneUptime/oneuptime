@@ -16,7 +16,7 @@
 //! - Talks to the Kubernetes API with the ServiceAccount token (`KUBERNETES_TOKEN_PATH`) and
 //!   checks its certificate against the cluster CA (`KUBERNETES_CA_PATH`)
 
-mod api;
+pub(crate) mod api;
 mod cluster;
 mod lines;
 mod pods;
@@ -26,7 +26,7 @@ mod tail;
 #[cfg(test)]
 mod tests;
 
-use self::api::KubernetesApi;
+use self::api::{address_in_cluster, KubernetesApi};
 use self::cluster::PodWatch;
 use self::lines::MIN_MAX_LINE_BYTES;
 use self::pods::K8sPodSummary;
@@ -507,16 +507,10 @@ impl Collector for K8sLogsCollector {
         mut shutdown: watch::Receiver<bool>,
     ) -> AgentResult<()> {
         let cfg = Arc::new(K8sLogsConfig::from_env(&ctx.env)?);
-        let api_base = cfg.kubernetes_api_url.clone().or_else(|| {
-            let host = ctx.env.get_non_empty("KUBERNETES_SERVICE_HOST")?;
-            let port = ctx.env.get_non_empty("KUBERNETES_SERVICE_PORT")?;
-            let formatted_host = if host.contains(':') && !host.starts_with('[') {
-                format!("[{host}]")
-            } else {
-                host
-            };
-            Some(format!("https://{formatted_host}:{port}"))
-        });
+        let api_base = cfg
+            .kubernetes_api_url
+            .clone()
+            .or_else(|| address_in_cluster(&ctx.env));
         let Some(api_base) = api_base else {
             return Err(AgentError::Config(ConfigError::MissingRequired(
                 "KUBERNETES_API_URL or KUBERNETES_SERVICE_HOST/PORT".to_string(),
