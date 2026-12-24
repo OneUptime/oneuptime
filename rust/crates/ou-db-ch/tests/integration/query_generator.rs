@@ -2175,7 +2175,9 @@ fn bound_watchlist_compiles_exact_patterns_ranges_feeds_arrays_maps_and_negation
         where_stmt.sql
     );
     assert!(
-        where_stmt.sql.contains("ThreatIntelIndicatorItemV1 FINAL"),
+        where_stmt
+            .sql
+            .contains("GLOBAL IN (SELECT lowerUTF8(indicatorValue)"),
         "threat intel feed must compile to GLOBAL IN subquery: {}",
         where_stmt.sql
     );
