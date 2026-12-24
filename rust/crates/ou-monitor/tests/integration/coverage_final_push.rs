@@ -2082,6 +2082,7 @@ async fn live_pg_ch_evaluator_incoming_jobs_email_sweep_traps_syslog_and_probe_s
                 criteria_id: Some("crit-whole"),
                 root_cause: "Recovered",
                 series_resolved_explicitly: false,
+                status_is_decided: false,
             },
             &whole_recov,
         )

@@ -285,6 +285,21 @@ pub(super) fn judge_server_filter(
 // 8. Incoming Email Monitor
 // ============================================================================
 
+/// A text of an email against a filter. Capitals do not count here, nor do blanks for Is Empty
+/// (`IncomingEmailCriteria.evaluateStringCriteria`).
+fn cmp_email_text(
+    label: &str,
+    actual: &str,
+    threshold: Option<&Value>,
+    ft: &str,
+) -> Option<String> {
+    cmp_empty(label, !actual.trim().is_empty(), ft).or_else(|| {
+        let expected = val_to_string(written_value(threshold)?);
+        text_relation(&actual.to_lowercase(), &expected.to_lowercase(), ft)
+            .map(|relation| format!("{label} {relation} {expected}."))
+    })
+}
+
 pub(super) fn judge_incoming_email_filter(
     response: &Value,
     filter: &Map<String, Value>,
@@ -330,28 +345,28 @@ pub(super) fn judge_incoming_email_filter(
                 .get("emailSubject")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            cmp_str(check_on, s, threshold, ft)
+            cmp_email_text(check_on, s, threshold, ft)
         }
         extra_check_on::EMAIL_FROM => {
             let s = response
                 .get("emailFrom")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            cmp_str(check_on, s, threshold, ft)
+            cmp_email_text(check_on, s, threshold, ft)
         }
         extra_check_on::EMAIL_TO => {
             let s = response
                 .get("emailTo")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            cmp_str(check_on, s, threshold, ft)
+            cmp_email_text(check_on, s, threshold, ft)
         }
         extra_check_on::EMAIL_BODY => {
             let s = response
                 .get("emailBody")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            cmp_str(check_on, s, threshold, ft)
+            cmp_email_text(check_on, s, threshold, ft)
         }
         _ => None,
     }

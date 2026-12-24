@@ -320,7 +320,10 @@ fn evaluator(pool: &PgPool, status: Arc<dyn MonitorStatusWriter>) -> PgMonitorEv
 }
 
 /// The worker on PostgreSQL's job queue, its gate open, running `job`'s reports.
-async fn worker(pool: &PgPool, job: Arc<dyn IngestJob>) -> Result<WorkerRuntime, Box<dyn Error>> {
+pub(super) async fn worker(
+    pool: &PgPool,
+    job: Arc<dyn IngestJob>,
+) -> Result<WorkerRuntime, Box<dyn Error>> {
     let config = WorkerConfig::from_env(&EnvSource::from_pairs([
         ("APP_VERSION", "18.7.0"),
         ("WORKER_QUEUES", "all"),
@@ -376,7 +379,7 @@ async fn run_next(
     }
 }
 
-async fn job_state(pool: &PgPool, id: i64) -> Result<(String, i32), sqlx::Error> {
+pub(super) async fn job_state(pool: &PgPool, id: i64) -> Result<(String, i32), sqlx::Error> {
     let row = sqlx::query(r#"SELECT "status", "attempts" FROM "ou_jobs" WHERE "id" = $1"#)
         .bind(id)
         .fetch_one(pool)

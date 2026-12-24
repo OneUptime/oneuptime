@@ -57,6 +57,14 @@ pub(super) fn move_state(id: &str, state: Option<&PgRow>) -> StateMoveState {
     }
 }
 
+/// The monitor whose own check changes an incident's state and decides that monitor's status
+/// ([`STATUS_DECIDED_BY_CHECK_OF`]): said by OneUptime alone.
+fn checked_monitor(create_by: &CreateBy) -> Option<Uuid> {
+    let monitor = create_by.misc_data_props.get(STATUS_DECIDED_BY_CHECK_OF)?;
+    let monitor = Uuid::parse_str(monitor.as_str()?).ok()?;
+    create_by.props.is_root.then_some(monitor)
+}
+
 /// The state a timeline row moves to (`StateMoveCheck.assertTimelineRowAllowed`): read with
 /// its name and place only when places are compared - from another state that has one.
 pub(super) async fn moved_to_state(
@@ -323,6 +331,7 @@ impl ModelHooks for TimelineHooks {
                                     starts_at,
                                     had_before,
                                     actor_user_id: on_create.create_by.props.user_id.as_deref(),
+                                    checked_monitor: checked_monitor(&on_create.create_by),
                                     grading: &grading,
                                 },
                             )
