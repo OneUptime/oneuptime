@@ -8,10 +8,12 @@ use super::complete_monitoring::{
 use super::wave3_monitor_turn2::RecordingLogWriter;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::testing::each_server_cache;
-use ou_cache::{CacheBackend, DistributedLock, ServerCache};
+use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, ServerCache};
 use ou_db_pg::testing::fresh_pool;
 use ou_domain_core::{InMemoryCoreStore, MonitorStore};
-use ou_monitor::evaluator::{MonitorStatusWriter, PgMonitorEvaluator, StatusChange};
+use ou_monitor::evaluator::{
+    MonitorStatusWriter, PgMonitorEvaluator, StatusChange, LEFT_FOR_NEXT_CHECK,
+};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::error::Error;
@@ -355,5 +357,25 @@ async fn a_step_waits_to_be_brought_back_only_when_it_was_down_itself() -> TestR
             assert_eq!(after, status, "{step} after {minutes} minutes");
         }
     }
+    Ok(())
+}
+
+/// A server that is killed leaves the next one what it has copied (#18722).
+#[tokio::test]
+async fn the_next_server_knows_which_step_is_down() -> TestResult {
+    let Some((_database, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let copied = Arc::new(LocalCacheBackend::new(100).with_a_copy_of(LEFT_FOR_NEXT_CHECK));
+    let cache = Arc::clone(&copied) as Arc<dyn ServerCache>;
+    let mut website = Website::with(&pool, &cache, &["one", "two"], false).await?;
+    assert_eq!(website.after(0, "one", DOWN).await?, "Offline");
+
+    let next = LocalCacheBackend::new(100);
+    next.take_back(copied.changed());
+    let cache = Arc::new(next) as Arc<dyn ServerCache>;
+    website.evaluator = evaluator_of(&pool, &website.store, &cache, &website.log)?;
+    assert_eq!(website.after(1, "two", WELL).await?, "Offline");
+    assert_eq!(website.after(2, "one", WELL).await?, "Online");
     Ok(())
 }
