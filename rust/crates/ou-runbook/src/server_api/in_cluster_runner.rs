@@ -70,8 +70,6 @@ pub(super) async fn handle_register_kubernetes_agent(
         Ok(registered) => registered,
         Err(refusal) => return refused(project_id, cluster, refusal),
     };
-    // What this process keeps of the Runner for while PostgreSQL cannot be read.
-    state.load_runner(registered.runner_id).await;
     state.engine.record_runner_heartbeat(
         registered.runner_id,
         asked.now,

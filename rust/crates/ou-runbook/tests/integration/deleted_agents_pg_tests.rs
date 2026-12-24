@@ -1,8 +1,8 @@
 //! A Kubernetes or Resource AI agent deleted through the API stops signing in at once, on every
 //! server process that had read it before (Node's `KubernetesAiAgentService` and
 //! `ResourceAiAgentService` dropped their cached sign-ins on an update or a delete): an agent
-//! that registers, signs in, and is deleted is refused its next request, and an edited one -
-//! its key changed - signs in only with the new key.
+//! that registers, signs in, and is deleted is refused its next request, and registers again as a
+//! new one. An edited one - its key changed - signs in only with the new key.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -71,7 +71,7 @@ async fn a_deleted_agent_is_refused(
         &here,
         &format!("/{kind}/register"),
         &[("x-oneuptime-token", token.as_str())],
-        registration,
+        registration.clone(),
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{registered}");
@@ -93,10 +93,20 @@ async fn a_deleted_agent_is_refused(
     .bind(&id)
     .execute(pool)
     .await?;
-    for router in [&here, &there] {
-        let (status, body) = send(router, &heartbeat, &credentials, json!({})).await?;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{kind}: {body}");
-    }
+    let (status, body) = send(&there, &heartbeat, &credentials, json!({})).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{kind}: {body}");
+    // The process it registers with had read it too, and does not take it for one that is online.
+    let (status, again) = send(
+        &here,
+        &format!("/{kind}/register"),
+        &[("x-oneuptime-token", token.as_str())],
+        registration,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{kind}: {again}");
+    assert_ne!(text(&again, "agentId")?, id, "{kind}");
+    let (status, body) = send(&here, &heartbeat, &credentials, json!({})).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{kind}: {body}");
     Ok(())
 }
 

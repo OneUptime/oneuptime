@@ -71,6 +71,7 @@ mod server_api_ai_agent_tests;
 mod server_api_ingress_auth_tests;
 mod server_api_job_tests;
 mod server_api_operator_tests;
+mod server_api_outage_pg_tests;
 mod server_api_registration_tests;
 mod server_api_runner_ingress_tests;
 mod server_api_webhook_tests;

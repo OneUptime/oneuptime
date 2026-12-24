@@ -990,6 +990,7 @@ impl RunbookServerState {
             )
         })?;
 
+        let unread = |error| storage_failed(&error, "Failed to check the ingestion token.");
         // Check `ouca_<cloudAccountId>_<64-hex>` Cloud AI Agent key first when formatted as one.
         // It registers its account's Cloud AI agent and nothing else: it is never an ingestion
         // key, so no other registration takes it (Node's ResourceAiAgentRegistrationAuthorization).
@@ -1010,10 +1011,11 @@ impl RunbookServerState {
                 return Ok((found.project_id, Some(found)));
             }
             if let Some(ref store) = self.pg_store {
-                if let Ok(Some(found)) = store
+                let found = store
                     .resolve_cloud_ai_agent_key(&presented, Utc::now())
                     .await
-                {
+                    .map_err(unread)?;
+                if let Some(found) = found {
                     return Ok((found.project_id, Some(found)));
                 }
             }
@@ -1033,10 +1035,11 @@ impl RunbookServerState {
             return Ok((project_id, None));
         }
         if let Some(ref store) = self.pg_store {
-            if let Ok(Some(key)) = store
+            let key = store
                 .resolve_telemetry_ingest_key(&presented, Utc::now())
                 .await
-            {
+                .map_err(unread)?;
+            if let Some(key) = key {
                 if let Some(refusal) =
                     surface.refusal_of(key.key_type.as_deref(), key.pinned_service_name.as_deref())
                 {
@@ -1127,81 +1130,39 @@ impl RunbookServerState {
         })
     }
 
-    /// Reads a Runner from PostgreSQL (if configured), falling back to memory only while
-    /// PostgreSQL cannot be read: a Runner PostgreSQL no longer holds - deleted - is forgotten
-    /// here too, so its key stops working at once on every server process.
-    pub(super) async fn load_runner(&self, runner_id: Uuid) -> Option<RegisteredRunner> {
-        if let Some(ref store) = self.pg_store {
-            match store.get_runner(runner_id).await {
-                Ok(Some(runner)) => {
-                    self.runners.write().insert(runner.id, runner.clone());
-                    return Some(runner);
-                }
-                Ok(None) => {
-                    self.runners.write().remove(&runner_id);
-                    return None;
-                }
-                Err(err) => {
-                    tracing::warn!(error = %err, "a Runner could not be read: its last read is used");
-                }
-            }
+    /// A Runner as PostgreSQL holds it now, so that a deleted one's key stops working at once on
+    /// every server process. Memory answers only where no database is configured, as it does for
+    /// the AI agents below: a read that failed says nothing of whose key it is.
+    pub(super) async fn load_runner(
+        &self,
+        runner_id: Uuid,
+    ) -> Result<Option<RegisteredRunner>, PgRunbookStoreError> {
+        match &self.pg_store {
+            Some(store) => store.get_runner(runner_id).await,
+            None => Ok(self.get_runner(runner_id)),
         }
-        self.runners.read().get(&runner_id).cloned()
     }
 
-    /// Reads a Kubernetes AI agent from PostgreSQL (if configured), falling back to memory only
-    /// while PostgreSQL cannot be read: an agent PostgreSQL no longer holds - deleted - is
-    /// forgotten here too, so its key stops working at once on every server process (Node's
-    /// `KubernetesAiAgentService.invalidateAuthCache`). An edited agent is read as it now is.
+    /// A Kubernetes AI agent as PostgreSQL holds it now.
     pub(super) async fn load_k8s_ai_agent(
         &self,
         agent_id: Uuid,
-    ) -> Option<RegisteredKubernetesAiAgent> {
-        if let Some(ref store) = self.pg_store {
-            match store.get_kubernetes_ai_agent(agent_id).await {
-                Ok(Some(agent)) => {
-                    self.k8s_ai_agents.write().insert(agent.id, agent.clone());
-                    return Some(agent);
-                }
-                Ok(None) => {
-                    self.k8s_ai_agents.write().remove(&agent_id);
-                    return None;
-                }
-                Err(err) => {
-                    tracing::warn!(error = %err, "a Kubernetes AI agent could not be read: its last read is used");
-                }
-            }
+    ) -> Result<Option<RegisteredKubernetesAiAgent>, PgRunbookStoreError> {
+        match &self.pg_store {
+            Some(store) => store.get_kubernetes_ai_agent(agent_id).await,
+            None => Ok(self.get_kubernetes_ai_agent(agent_id)),
         }
-        self.k8s_ai_agents.read().get(&agent_id).cloned()
     }
 
-    /// Reads a Resource AI agent from PostgreSQL (if configured), falling back to memory only
-    /// while PostgreSQL cannot be read: an agent PostgreSQL no longer holds - deleted - is
-    /// forgotten here too, so its credentials stop working at once on every server process
-    /// (Node's `ResourceAiAgentService`, which dropped its cached credentials). An edited agent
-    /// is read as it now is.
+    /// A Resource AI agent as PostgreSQL holds it now.
     pub(super) async fn load_resource_ai_agent(
         &self,
         agent_id: Uuid,
-    ) -> Option<RegisteredResourceAiAgent> {
-        if let Some(ref store) = self.pg_store {
-            match store.get_resource_ai_agent(agent_id).await {
-                Ok(Some(agent)) => {
-                    self.resource_ai_agents
-                        .write()
-                        .insert(agent.id, agent.clone());
-                    return Some(agent);
-                }
-                Ok(None) => {
-                    self.resource_ai_agents.write().remove(&agent_id);
-                    return None;
-                }
-                Err(err) => {
-                    tracing::warn!(error = %err, "a Resource AI agent could not be read: its last read is used");
-                }
-            }
+    ) -> Result<Option<RegisteredResourceAiAgent>, PgRunbookStoreError> {
+        match &self.pg_store {
+            Some(store) => store.get_resource_ai_agent(agent_id).await,
+            None => Ok(self.get_resource_ai_agent(agent_id)),
         }
-        self.resource_ai_agents.read().get(&agent_id).cloned()
     }
 
     /// [`Self::consume_uncounted_webhook_budget`], its refusals counted as `counted`'s and a
