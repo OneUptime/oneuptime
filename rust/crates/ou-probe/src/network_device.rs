@@ -9,6 +9,7 @@ use crate::client::{ProbeApiClient, ProbeClientError};
 use crate::config::ProbeConfig;
 use crate::monitors::snmp::{poll_snmp_monitor, walk_oid_tree, SnmpPollConfig, SnmpWalkRequest};
 use crate::monitors::MonitorExecutor;
+use crate::unreadable;
 use crate::wire::SnmpMonitorResponse;
 use chrono::{SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
@@ -302,14 +303,13 @@ fn diagnostic_id(job: &Value) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
-/// The report of a diagnostic that an error in the probe's own code ended. One that was claimed
-/// is always answered: whoever asked for it would wait for nothing.
-pub(crate) fn report_of_a_diagnostic_not_run(job: &Value) -> Option<Value> {
+/// The report of a diagnostic that the probe's own code failed in. One that was claimed is always
+/// answered: whoever asked for it would wait for nothing.
+pub(crate) fn unread_diagnostic(job: &Value) -> Option<Value> {
     Some(json!({
         "networkDeviceDiagnosticId": diagnostic_id(job)?,
         "status": "Failed",
-        "statusMessage": "The probe could not run this diagnostic because of an error in \
-            OneUptime's own code. The error is in the probe's log: please report it."
+        "statusMessage": unreadable::not_read("this device"),
     }))
 }
 

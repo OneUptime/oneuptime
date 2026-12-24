@@ -366,18 +366,17 @@ fn quote_bare_non_finite_json(text: &str) -> String {
     let mut in_string = false;
     while i < bytes.len() {
         if in_string {
-            let b = bytes[i];
-            if b == b'\\' && i + 1 < bytes.len() {
-                out.push_str(&text[i..i + 2]);
-                i += 2;
-                continue;
+            let mut rest = text[i..].chars();
+            let Some(ch) = rest.next() else {
+                break;
+            };
+            // A quote after a backslash does not end the string.
+            let escaped = if ch == '\\' { rest.next() } else { None };
+            for copied in std::iter::once(ch).chain(escaped) {
+                out.push(copied);
+                i += copied.len_utf8();
             }
-            if b == b'"' {
-                in_string = false;
-            }
-            let ch_len = text[i..].chars().next().map_or(1, char::len_utf8);
-            out.push_str(&text[i..i + ch_len]);
-            i += ch_len;
+            in_string = ch != '"';
             continue;
         }
         if bytes[i] == b'"' {
@@ -462,7 +461,8 @@ pub fn index_sr_uuid_truncations(uuid: &str, index: &mut HashMap<String, Option<
         if uuid.len() < len {
             continue;
         }
-        for trunc in [&uuid[..len], &uuid[uuid.len() - len..]] {
+        let truncations = [uuid.get(..len), uuid.get(uuid.len() - len..)];
+        for trunc in truncations.into_iter().flatten() {
             match index.get(trunc) {
                 None => {
                     index.insert(trunc.to_string(), Some(uuid.to_string()));
@@ -514,10 +514,11 @@ pub fn parse_xapi_datetime_str(raw: &str) -> Option<DateTime<chrono::Utc>> {
                 .or_else(|| time_and_zone.rfind('-'))
             {
                 let (t_part, z_part) = time_and_zone.split_at(sign_pos);
-                let z_norm = if z_part.len() == 5 && !z_part.contains(':') {
-                    format!("{}:{}", &z_part[..3], &z_part[3..])
-                } else {
-                    z_part.to_string()
+                let z_norm = match z_part.split_at_checked(3) {
+                    Some((hours, minutes)) if minutes.len() == 2 && !z_part.contains(':') => {
+                        format!("{hours}:{minutes}")
+                    }
+                    _ => z_part.to_string(),
                 };
                 format!("{y}-{mo}-{d}T{t_part}{z_norm}")
             } else {

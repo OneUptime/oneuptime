@@ -89,17 +89,11 @@ pub(super) fn normalize_pem(value: &str) -> String {
     let Some(end_pos) = body_start.find(&end_marker) else {
         return value.to_string();
     };
-    let body: String = body_start[..end_pos]
+    let body: Vec<char> = body_start[..end_pos]
         .chars()
         .filter(|c| !c.is_whitespace())
         .collect();
-    let mut lines = Vec::new();
-    let mut offset = 0usize;
-    while offset < body.len() {
-        let end = (offset + 64).min(body.len());
-        lines.push(&body[offset..end]);
-        offset = end;
-    }
+    let lines: Vec<String> = body.chunks(64).map(|line| line.iter().collect()).collect();
     format!(
         "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
         lines.join("\n")

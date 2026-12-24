@@ -19,6 +19,7 @@ use crate::monitors::website_api::{
 };
 use crate::outbound_proxy::ProbeProxy;
 use crate::trusted_ca::TrustedCas;
+use crate::unreadable::{self, Unreadable};
 use crate::wire::{
     DnsRecordType, DnssecDsRecord, DnssecKeyRecord, DnssecMonitorResponse, DnssecNameserverCheck,
     DnssecResolverCheck, DnssecRrsigRecord, DomainLookupMethod, DomainMonitorResponse,
@@ -802,8 +803,13 @@ pub(crate) async fn query_dnssec(
     loop {
         let attempt_number = attempts.len() as u32 + 1;
         let attempted_at = Utc::now();
-        let mut response =
-            check_dnssec_with_ns_resolver(domain, resolvers, timeout, ns_resolver).await;
+        let started = Instant::now();
+        let sweep = check_dnssec_with_ns_resolver(domain, resolvers, timeout, ns_resolver);
+        let sweep = unreadable::attempt("A DNS server", async { Ok::<_, String>(sweep.await) });
+        let mut response = sweep.await.unwrap_or_else(|cause| {
+            let took_ms = started.elapsed().as_secs_f64() * 1000.0;
+            dnssec_not_read(domain, cause, took_ms)
+        });
         let failed = !response.failure_cause.is_empty();
         attempts.push(ProbeAttempt {
             attempt_number,
@@ -821,6 +827,31 @@ pub(crate) async fn query_dnssec(
         response.total_attempts = Some(attempt_number);
         response.probe_attempts = Some(attempts);
         return response;
+    }
+}
+
+/// A sweep that read nothing of `domain`'s DNSSEC, because of `cause`.
+fn dnssec_not_read(domain: &str, cause: String, response_time_in_ms: f64) -> DnssecMonitorResponse {
+    DnssecMonitorResponse {
+        is_online: false,
+        response_time_in_ms,
+        failure_cause: cause,
+        domain_name: domain.to_string(),
+        is_timeout: Some(false),
+        is_zone_signed: false,
+        dnskeys: Vec::new(),
+        parent_ds_records: Vec::new(),
+        is_parent_ds_present: false,
+        rrsigs: Vec::new(),
+        earliest_signature_expiration: None,
+        days_until_signature_expiry: None,
+        resolver_checks: Vec::new(),
+        resolver_consensus_ad: false,
+        nameserver_checks: Vec::new(),
+        is_nameserver_consistent: true,
+        is_chain_valid: false,
+        probe_attempts: None,
+        total_attempts: Some(1),
     }
 }
 
@@ -896,27 +927,7 @@ pub(crate) async fn check_dnssec_with_ns_resolver(
     let primary = match resolvers.first().copied() {
         Some(r) => r,
         None => {
-            return DnssecMonitorResponse {
-                is_online: false,
-                response_time_in_ms: 0.0,
-                failure_cause: "No DNSSEC resolvers configured".to_string(),
-                domain_name: domain.to_string(),
-                is_timeout: Some(false),
-                is_zone_signed: false,
-                dnskeys: Vec::new(),
-                parent_ds_records: Vec::new(),
-                is_parent_ds_present: false,
-                rrsigs: Vec::new(),
-                earliest_signature_expiration: None,
-                days_until_signature_expiry: None,
-                resolver_checks: Vec::new(),
-                resolver_consensus_ad: false,
-                nameserver_checks: Vec::new(),
-                is_nameserver_consistent: true,
-                is_chain_valid: false,
-                probe_attempts: None,
-                total_attempts: Some(1),
-            };
+            return dnssec_not_read(domain, "No DNSSEC resolvers configured".to_string(), 0.0);
         }
     };
 

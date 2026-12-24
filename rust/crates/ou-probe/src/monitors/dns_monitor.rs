@@ -8,6 +8,7 @@ use crate::monitors::dns_domain::{
 use crate::monitors::network::wildcard_bind_addr;
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY_PAUSE};
+use crate::unreadable;
 use crate::wire::{DnsMonitorResponse, DnsRecordResponse, DnsRecordType, ProbeAttempt};
 use chrono::Utc;
 use rand::Rng;
@@ -76,12 +77,20 @@ pub(crate) async fn query_dns(
         tracing::debug!("{message}");
         let attempted_at = Utc::now();
         let started = Instant::now();
-        let answer = resolve(question, check.servers, check.timeout).await;
+        let answer = unreadable::attempt("The DNS server", async {
+            let answer = resolve(question, check.servers, check.timeout).await;
+            answer.map_err(|error| error.message(question))
+        })
+        .await;
         let response_time_in_ms = whole_ms(started.elapsed());
         let failure = match answer {
             Ok(records) => {
                 let is_dnssec_valid = match check.dnssec_server {
-                    Some(server) => is_authenticated(server, question, check.timeout).await,
+                    Some(server) => {
+                        unreadable::part(is_authenticated(server, question, check.timeout))
+                            .await
+                            .flatten()
+                    }
                     None => None,
                 };
                 attempts.push(ProbeAttempt {
@@ -104,7 +113,7 @@ pub(crate) async fn query_dns(
                     probe_attempts: Some(attempts),
                 });
             }
-            Err(error) => error.message(question),
+            Err(failure) => failure,
         };
         attempts.push(ProbeAttempt {
             attempt_number,

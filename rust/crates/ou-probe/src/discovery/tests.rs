@@ -408,7 +408,7 @@ async fn full_discovery_scan_multi_credential_snmp_progress_and_global_probe_net
 }
 
 #[tokio::test]
-async fn a_scan_that_an_error_in_the_probe_s_code_ended_is_reported_as_failed() -> TestResult {
+async fn a_scan_that_the_probe_s_own_code_failed_in_is_reported_as_failed() -> TestResult {
     let uploads: Arc<Mutex<Vec<Value>>> = Arc::default();
     let told = Arc::clone(&uploads);
     let app = Router::new().route(
@@ -434,10 +434,7 @@ async fn a_scan_that_an_error_in_the_probe_s_code_ended_is_reported_as_failed() 
         [[
             json!("scan-1"),
             json!(false),
-            json!(
-                "The probe could not finish this scan because of an error in OneUptime's own \
-                 code. The error is in the probe's log: please report it."
-            ),
+            json!("The probe could not finish this scan. The probe's log says why."),
         ]]
     );
     Ok(())

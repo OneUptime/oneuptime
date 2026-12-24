@@ -3,6 +3,7 @@
 //! and batched forwarder to `POST /probe/syslog`. What OneUptime does not take now waits
 //! ([`super::waiting`]).
 
+use super::take_one;
 use crate::client::ProbeApiClient;
 use crate::receivers::waiting::{Forwarder, Forwards, Sent, Waiting};
 use crate::receivers::{
@@ -550,7 +551,8 @@ impl SyslogReceiver {
                         // A failed receive is skipped.
                         if let Ok((length, peer)) = received {
                             let line = String::from_utf8_lossy(&datagram[..length]);
-                            self.ingest_line(&line, peer);
+                            let take = || self.ingest_line(&line, peer);
+                            take_one("A syslog message", peer, take).await;
                         }
                     }
                     accepted = accept_any(&tcp) => self.on_tcp_accept(accepted),
@@ -641,7 +643,8 @@ async fn handle_tcp_syslog_connection(
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 for frame in framer.push(&chunk[..n]) {
-                    receiver.ingest_line(&frame, peer);
+                    let take = || receiver.ingest_line(&frame, peer);
+                    take_one("A syslog message", peer, take).await;
                 }
                 if framer.has_protocol_error() {
                     tracing::debug!(

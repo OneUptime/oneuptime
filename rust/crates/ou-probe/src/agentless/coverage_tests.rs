@@ -48,22 +48,23 @@ async fn agentless_covers_invalid_openstack_reports_post_retries_rejected_ingest
         "regions": ["R1", "R2"],
         "settingsVersion": 4
     });
-    let bad_col = invalid_openstack_collection_report(&raw_bad_url, "c1", "bad auth".into());
+    let why = |reason: &str| classify_invalid_openstack_job(&raw_bad_url, reason.to_string());
+    let bad_col = failed_openstack_collection(&raw_bad_url, "c1", why("bad auth"));
     assert_eq!(bad_col.status, "Failed");
     assert_eq!(bad_col.settings_version, 4);
 
-    let bad_test = invalid_openstack_test_report(&raw_bad_url, "t1", "bad test".into());
+    let bad_test = failed_openstack_test("t1", why("bad test"));
     assert_eq!(bad_test.status, "Failed");
     assert_eq!(bad_test.open_stack_cloud_connection_test_id, "t1");
 
-    let bad_api = invalid_openstack_api_check_result(&raw_bad_url, "bad api".into());
+    let bad_api = failed_openstack_api_check(Vec::new(), why("bad api"));
     assert_eq!(bad_api.token.status, "Failed");
 
-    let bad_lc_regions = invalid_openstack_lifecycle_runs(&raw_bad_url, "bad lc".into());
+    let bad_lc_regions = failed_openstack_lifecycle_runs(&raw_bad_url, "bad lc".into());
     assert_eq!(bad_lc_regions.len(), 2);
     assert_eq!(bad_lc_regions[0].region_name, "R1");
     let bad_lc_empty =
-        invalid_openstack_lifecycle_runs(&json!({"authUrl": "http://bad"}), "bad".into());
+        failed_openstack_lifecycle_runs(&json!({"authUrl": "http://bad"}), "bad".into());
     assert_eq!(bad_lc_empty.len(), 1);
     assert_eq!(bad_lc_empty[0].region_name, "");
 

@@ -14,6 +14,7 @@ use crate::monitors::totp::{expand_dynamic_placeholders, TotpCodeIssuer, TotpSec
 use crate::outbound_proxy::ProbeProxy;
 use crate::proxy_tunnel::{authority, PinnedTunnel, TunnelError, TunnelErrorKind};
 use crate::trusted_ca::TrustedCas;
+use crate::unreadable::{self, Unreadable};
 use crate::wire::{HttpPhaseTimings, ProbeAttempt, RequestFailedDetails, RequestFailedPhase};
 use aes::cipher::{BlockDecrypt, KeyInit as AesKeyInit};
 use aes::{Aes128, Aes192, Aes256};
@@ -464,7 +465,9 @@ where
     // repeats on retries.
     let identity_start = Instant::now();
     let identity_attempted_at = Utc::now();
-    let parsed_client_identity = match load_identity().await {
+    let identity = unreadable::part(load_identity()).await;
+    let identity = identity.unwrap_or_else(|| Err(CLIENT_IDENTITY_NOT_READ.to_string()));
+    let parsed_client_identity = match identity {
         Ok(identity) => identity,
         Err(msg) => {
             let elapsed_ms = identity_start.elapsed().as_secs_f64() * 1000.0;
@@ -511,9 +514,9 @@ where
         let attempt_start = Instant::now();
         // The attempt's timeout, or what is left of its check's time budget when that is less.
         let timeout = cap_attempt_timeout(config.timeout, Duration::ZERO);
-        let outcome =
-            run_single_http_attempt(config, timeout, &mut totp, parsed_client_identity.as_ref())
-                .await;
+        let identity = parsed_client_identity.as_ref();
+        let attempt = run_single_http_attempt(config, timeout, &mut totp, identity);
+        let outcome = unreadable::attempt("The server", attempt).await;
         let waited_delta_ms = totp.waited_in_ms().saturating_sub(waited_before_ms);
         let elapsed_ms =
             (attempt_start.elapsed().as_secs_f64() * 1000.0 - waited_delta_ms as f64).max(0.0);
@@ -649,6 +652,25 @@ impl AttemptFailure {
         self.refusal.is_some()
     }
 }
+
+impl From<Unreadable> for AttemptFailure {
+    fn from(unreadable: Unreadable) -> Self {
+        let cause = unreadable.to_string();
+        Self {
+            phase: RequestFailedPhase::Unknown,
+            error_code: None,
+            failure_cause: cause.clone(),
+            error_description: cause,
+            raw_error_message: None,
+            is_timeout: false,
+            refusal: None,
+        }
+    }
+}
+
+/// Why a check with a client certificate failed whose file the probe's own code failed on.
+const CLIENT_IDENTITY_NOT_READ: &str =
+    "The probe could not read the client certificate or its key.";
 
 /// The `error_code` of an answer longer than the probe reads.
 pub(crate) const RESPONSE_TOO_LARGE: &str = "RESPONSE_TOO_LARGE";

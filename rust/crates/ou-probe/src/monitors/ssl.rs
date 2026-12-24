@@ -18,6 +18,7 @@ use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
 use crate::outbound_proxy::ProbeProxy;
 use crate::proxy_tunnel::{authority, open_tunnel, Tunnel};
 use crate::trusted_ca::TrustedCas;
+use crate::unreadable::{self, Unreadable};
 use crate::wire::{ProbeAttempt, SslMonitorResponse};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use parking_lot::Mutex;
@@ -751,6 +752,12 @@ impl SslCheckFailure {
     }
 }
 
+impl From<Unreadable> for SslCheckFailure {
+    fn from(unreadable: Unreadable) -> Self {
+        Self::new(unreadable)
+    }
+}
+
 /// What an SSL Certificate check found once its attempts were done (`SSLMonitor.ping`).
 #[derive(Debug, Clone)]
 pub(crate) struct SslCheckOutcome {
@@ -870,37 +877,37 @@ async fn check_certificate_with(
         let attempted_at = Utc::now();
         let started = Instant::now();
         let timeout = cap_attempt_timeout(timeout, Duration::ZERO);
-        let outcome =
-            match check_ssl_via_opts(route, host, port, timeout, extra_roots, revocation).await {
-                Ok(certificate) => SslCheckOutcome {
-                    is_online: true,
-                    is_timeout: None,
-                    // The validation problem, for whoever gets paged.
-                    failure_cause: certificate
-                        .certificate_validation_error
-                        .clone()
-                        .unwrap_or_default(),
-                    response_time_in_ms: certificate.response_time_in_ms,
-                    ssl_response: certificate,
-                    probe_attempts: Vec::new(),
+        let attempt = check_ssl_via_opts(route, host, port, timeout, extra_roots, revocation);
+        let outcome = match unreadable::attempt("The server", attempt).await {
+            Ok(certificate) => SslCheckOutcome {
+                is_online: true,
+                is_timeout: None,
+                // The validation problem, for whoever gets paged.
+                failure_cause: certificate
+                    .certificate_validation_error
+                    .clone()
+                    .unwrap_or_default(),
+                response_time_in_ms: certificate.response_time_in_ms,
+                ssl_response: certificate,
+                probe_attempts: Vec::new(),
+            },
+            Err(failure) => SslCheckOutcome {
+                is_online: false,
+                is_timeout: Some(failure.is_timeout),
+                failure_cause: failure.message,
+                response_time_in_ms: None,
+                // No certificate was seen: not one signed by a CA either, and the validation
+                // fields stay empty, as no certificate failed them.
+                ssl_response: SslMonitorResponse {
+                    is_valid_certificate: Some(false),
+                    is_self_signed: Some(false),
+                    certificate_validation_error: Some(String::new()),
+                    certificate_validation_error_code: Some(String::new()),
+                    ..SslMonitorResponse::default()
                 },
-                Err(failure) => SslCheckOutcome {
-                    is_online: false,
-                    is_timeout: Some(failure.is_timeout),
-                    failure_cause: failure.message,
-                    response_time_in_ms: None,
-                    // No certificate was seen: not one signed by a CA either, and the validation
-                    // fields stay empty, as no certificate failed them.
-                    ssl_response: SslMonitorResponse {
-                        is_valid_certificate: Some(false),
-                        is_self_signed: Some(false),
-                        certificate_validation_error: Some(String::new()),
-                        certificate_validation_error_code: Some(String::new()),
-                        ..SslMonitorResponse::default()
-                    },
-                    probe_attempts: Vec::new(),
-                },
-            };
+                probe_attempts: Vec::new(),
+            },
+        };
         let is_valid = outcome.ssl_response.is_valid_certificate != Some(false);
         attempts.push(ProbeAttempt {
             attempt_number,
@@ -931,8 +938,8 @@ async fn check_certificate_with(
             && final_outcome.ssl_response.tls_protocol.as_deref() == Some("TLSv1.3")
         {
             if let Route::Direct(resolver) = route {
-                let (supports_pqc, pqc_group) =
-                    probe_post_quantum_key_exchange(resolver, host, port, timeout).await;
+                let probe = probe_post_quantum_key_exchange(resolver, host, port, timeout);
+                let (supports_pqc, pqc_group) = unreadable::part(probe).await.unwrap_or_default();
                 final_outcome
                     .ssl_response
                     .supports_post_quantum_key_exchange = supports_pqc;
