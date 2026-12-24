@@ -290,6 +290,25 @@ async fn fix_rules_lanes_budgets_breakers_holds_and_policy_gateway_live_pg() -> 
         .await?;
     }
 
+    // One of the clusters and one of the hosts had many fixes before, all applied and verified:
+    // of two signals at once, the first still gets a round that works on its own, and the second
+    // one that asks.
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationSuggestion"
+             (version, "projectId", "kubernetesClusterId", "resourceType", "resourceId", status,
+              "executionMode", "suggestionType", "verificationStatus", "createdAt")
+           SELECT 1, $1, target.cluster, target.kind, target.resource, 'AutoExecuted', 'FullAuto',
+                  'CommandPlan', 'Verified', now() - n * interval '1 day'
+             FROM generate_series(1, 150) AS n,
+                  (VALUES ($2::uuid, NULL::text, NULL::uuid), (NULL, 'Host', $3))
+                    AS target(cluster, kind, resource)"#,
+    )
+    .bind(project_id)
+    .bind(c_ready_1)
+    .bind(h_r1)
+    .execute(&pool)
+    .await?;
+
     let inc_cluster =
         new_incident(&pool, project_id, inc_state, inc_sev, 2, "Cluster Lane").await?;
     for cid in [c_off, c_not_ready, c_ready_1, c_ready_2] {
