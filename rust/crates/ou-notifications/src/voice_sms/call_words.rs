@@ -109,7 +109,8 @@ mod tests {
 
     fn another(kind: TelephonyProviderKind) -> Option<Sender> {
         let owner = ProviderOwner::Server;
-        let config = AlternativeProviderConfig::from_saved(kind, owner, ProviderSettings::default());
+        let config =
+            AlternativeProviderConfig::from_saved(kind, owner, ProviderSettings::default());
         config.map(|config| Sender::Other(Box::new(config)))
     }
 
@@ -146,8 +147,13 @@ mod tests {
         for language in ["de", "fa"] {
             let write = &write;
             let spoken = CallWords { language, write }.through(&gateway);
-            assert_eq!((spoken.language, spoken.plain.as_str()), ("en", "en by none"));
-            let told = spoken.in_language.ok_or("the gateway is told one language")?;
+            assert_eq!(
+                (spoken.language, spoken.plain.as_str()),
+                ("en", "en by none")
+            );
+            let told = spoken
+                .in_language
+                .ok_or("the gateway is told one language")?;
             assert_eq!(told.language, language);
             assert_eq!(told.message, format!("{language} by none"));
         }

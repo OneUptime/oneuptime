@@ -47,7 +47,10 @@ fn dispatcher(pool: &PgPool, address: SocketAddr) -> ChannelDispatcher {
     .with_ssrf_policy(local_ssrf_policy())
 }
 
-pub(super) async fn project(pool: &PgPool, with: Value) -> Result<Uuid, Box<dyn std::error::Error>> {
+pub(super) async fn project(
+    pool: &PgPool,
+    with: Value,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
     let mut row = json!({
         "name": "Acme",
         "enableSmsNotifications": true,
@@ -70,10 +73,7 @@ async fn send_everywhere(dispatcher: &ChannelDispatcher, about: &NotificationAbo
     let to = "+15551230001";
     [
         dispatcher.send_sms(to, &text, about).await.sent,
-        dispatcher
-            .make_call(to, &text, &steps, about)
-            .await
-            .sent,
+        dispatcher.make_call(to, &text, &steps, about).await.sent,
         dispatcher
             .send_whatsapp(
                 to,

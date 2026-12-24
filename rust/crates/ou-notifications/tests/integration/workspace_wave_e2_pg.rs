@@ -1528,7 +1528,10 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert!(is_open, "expected /oneuptime page to open SubmitPageSomeone modal");
+    assert!(
+        is_open,
+        "expected /oneuptime page to open SubmitPageSomeone modal"
+    );
 
     // 6. Submitting `SubmitNewIncident` creates an Incident in PostgreSQL!
     let submit_inc_payload = json!({

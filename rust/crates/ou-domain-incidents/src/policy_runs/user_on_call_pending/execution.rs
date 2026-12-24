@@ -98,14 +98,7 @@ async fn resolve_active_record(
     report: &mut UserOnCallPendingReport,
 ) -> Option<(PendingRecordKind, Uuid)> {
     let Some((record_kind, record_id)) = ctx.record_ref() else {
-        complete_pending_log(
-            deps,
-            ctx,
-            PAGE_NAMES_NO_RECORD_MESSAGE,
-            false,
-            report,
-        )
-        .await;
+        complete_pending_log(deps, ctx, PAGE_NAMES_NO_RECORD_MESSAGE, false, report).await;
         return None;
     };
 

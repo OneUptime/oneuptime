@@ -43,8 +43,16 @@ async fn a_code_that_does_not_go_out_is_not_said_to_be_on_its_way() -> TestResul
     for (kind, table, why) in [
         ("user-sms", "UserSMS", REFUSED),
         ("user-call", "UserCall", REFUSED),
-        ("user-incoming-call-number", "UserIncomingCallNumber", REFUSED),
-        ("user-whatsapp", "UserWhatsApp", "WhatsApp is not configured."),
+        (
+            "user-incoming-call-number",
+            "UserIncomingCallNumber",
+            REFUSED,
+        ),
+        (
+            "user-whatsapp",
+            "UserWhatsApp",
+            "WhatsApp is not configured.",
+        ),
     ] {
         gateway.answer("/send", StatusCode::FORBIDDEN, json!({}));
         let number = Uuid::new_v4();

@@ -40,9 +40,9 @@ use ou_domain_incidents::custom_channel_actions::{
     CUSTOM_CHANNEL_NOT_A_CHANNEL_PAGE_MESSAGE,
 };
 use ou_domain_incidents::escalation::{
-    DirectPageAbout, DirectPageAsk, DirectPageNotPaged, DirectPageNotPagedReason, DirectPageRequest,
-    DirectPageRun, DirectPageTargets, DirectPageWorkflow, EscalationEngine, StartExecutionRequest,
-    TriggeredRecordKind,
+    DirectPageAbout, DirectPageAsk, DirectPageNotPaged, DirectPageNotPagedReason,
+    DirectPageRequest, DirectPageRun, DirectPageTargets, DirectPageWorkflow, EscalationEngine,
+    StartExecutionRequest, TriggeredRecordKind,
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;

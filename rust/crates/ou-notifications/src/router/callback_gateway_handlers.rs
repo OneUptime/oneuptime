@@ -142,7 +142,9 @@ impl<'a> TwilioReport<'a> {
                 log_id: self.log_id,
                 project_id,
                 headers,
-                original_url: uri.path_and_query().map_or(uri.path(), PathAndQuery::as_str),
+                original_url: uri
+                    .path_and_query()
+                    .map_or(uri.path(), PathAndQuery::as_str),
                 params: &posted,
                 url_secrets: &[self.token],
             };

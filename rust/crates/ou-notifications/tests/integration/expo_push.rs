@@ -214,7 +214,10 @@ async fn an_answer_without_a_ticket_for_each_push_is_an_error() -> TestResult {
     let ticket = json!({ "status": "ok", "id": "t-1" });
     for (answer, said) in [
         (json!({ "errors": [] }), "null"),
-        (json!({ "data": [ticket] }), r#"[{"id":"t-1","status":"ok"}]"#),
+        (
+            json!({ "data": [ticket] }),
+            r#"[{"id":"t-1","status":"ok"}]"#,
+        ),
     ] {
         let server = FakeServer::start(vec![Answer::json(200, &answer)]).await?;
         let client = ExpoPushClient::new(&server.base, &server.base, None);

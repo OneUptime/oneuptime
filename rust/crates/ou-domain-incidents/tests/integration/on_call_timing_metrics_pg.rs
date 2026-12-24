@@ -36,8 +36,8 @@ use ou_delivery_ledger::timing::{
     self, PageStartMoment, PAGE_START_CACHE_NAMESPACE, RUN_PAGE_START_CACHE_NAMESPACE,
 };
 use ou_domain_incidents::escalation::{
-    DirectPageAbout, DirectPageAsk, DirectPageRequest, DirectPageTargets, EscalationEngine, StartExecutionRequest,
-    TriggeredRecordKind,
+    DirectPageAbout, DirectPageAsk, DirectPageRequest, DirectPageTargets, EscalationEngine,
+    StartExecutionRequest, TriggeredRecordKind,
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;

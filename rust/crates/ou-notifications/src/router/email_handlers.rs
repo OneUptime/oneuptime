@@ -103,7 +103,11 @@ async fn is_first_email_event(
 }
 
 /// Takes the event again when it is sent again.
-async fn forget_email_event(state: &NotificationRouterState, provider: &str, ev: &ParsedEmailEvent) {
+async fn forget_email_event(
+    state: &NotificationRouterState,
+    provider: &str,
+    ev: &ParsedEmailEvent,
+) {
     state
         .seen_email_events
         .forget(

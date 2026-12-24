@@ -70,7 +70,13 @@ async fn a_project_s_voice_is_heard_only_where_projects_may_choose_one() -> Resu
         ("they may", json!(true), &[], false, Some(MATTHEW)),
         ("they may not", json!(false), &[], false, Some(JOANNA)),
         ("nobody said", Value::Null, &[], false, Some(JOANNA)),
-        ("the server pays for the voice", json!(true), &[], true, Some(JOANNA)),
+        (
+            "the server pays for the voice",
+            json!(true),
+            &[],
+            true,
+            Some(JOANNA),
+        ),
         (
             "the environment lets them",
             json!(false),
@@ -219,7 +225,10 @@ async fn a_code_comes_in_the_language_of_whoever_asked_for_it() -> Result<(), Bo
     save_server_telephony(&pool, &gateway).await?;
     let english = "Your verification code is 0  4  8  2  1  3.";
     for (person, theirs) in [
-        (german, Some("Ihr Bestätigungscode lautet 0  4  8  2  1  3.")),
+        (
+            german,
+            Some("Ihr Bestätigungscode lautet 0  4  8  2  1  3."),
+        ),
         (nobody_said, None),
     ] {
         dispatcher

@@ -1055,7 +1055,11 @@ async fn callback_gateway_handlers_faulty_store_error_and_health_paths() -> Test
                     .body(Body::from(body_bytes))?,
             )
             .await?;
-            assert_eq!(r_gw.status, status_of(status_str == "failed"), "{kind} {status_str}");
+            assert_eq!(
+                r_gw.status,
+                status_of(status_str == "failed"),
+                "{kind} {status_str}"
+            );
         }
     }
     Ok(())

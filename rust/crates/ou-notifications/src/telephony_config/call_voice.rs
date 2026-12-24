@@ -17,7 +17,9 @@ pub fn projects_choose_call_voice(
     is_billing_enabled: bool,
 ) -> bool {
     let said = env.get_non_empty("GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE");
-    let is_on = said.map_or(saved == Some(true), |said| said.eq_ignore_ascii_case("true"));
+    let is_on = said.map_or(saved == Some(true), |said| {
+        said.eq_ignore_ascii_case("true")
+    });
     is_on && !is_billing_enabled
 }
 
@@ -63,10 +65,8 @@ mod tests {
     #[test]
     fn projects_choose_their_voice_only_where_the_server_says_so() {
         let asked = |said: &str, saved, is_billing_enabled| {
-            let env = EnvSource::from_pairs([(
-                "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE",
-                said,
-            )]);
+            let env =
+                EnvSource::from_pairs([("GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE", said)]);
             projects_choose_call_voice(&env, saved, is_billing_enabled)
         };
         assert!(asked("", Some(true), false));

@@ -697,9 +697,7 @@ async fn handle_single_slack_action(ctx: &SlackActionContext<'_>, act: &Value) -
         action_id,
         value: action_val,
     };
-    if let Some(answer) =
-        press_record_move(ctx.state, ctx.pool, ctx.service, on_a_record).await
-    {
+    if let Some(answer) = press_record_move(ctx.state, ctx.pool, ctx.service, on_a_record).await {
         return Some(answer);
     }
 

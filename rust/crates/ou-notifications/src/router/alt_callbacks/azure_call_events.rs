@@ -160,8 +160,7 @@ impl AzureCall<'_> {
         let answered = &self.state.answered_azure_calls;
         if answered.is_first(cache, &key, ANSWERED_FOR).await {
             if let Err(error) = self.read_out(connection).await {
-                let message =
-                    format!("The call was answered, but nothing was read out: {error}");
+                let message = format!("The call was answered, but nothing was read out: {error}");
                 let written = self.said_nothing(&message).await;
                 // Azure may have been asked all the same when only its answer was lost.
                 if !matches!(error, TelephonyError::Transport(_)) {

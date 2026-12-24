@@ -469,8 +469,15 @@ impl LiveNotificationDispatcher {
                 } else {
                     let timeline = Some(ctx.timeline_id_str.as_str());
                     let question = Some(&prompt);
-                    sign_on_call_keypad_jwt(signing_key, timeline, &answers, question, voice, ctx.now)
-                        .unwrap_or_default()
+                    sign_on_call_keypad_jwt(
+                        signing_key,
+                        timeline,
+                        &answers,
+                        question,
+                        voice,
+                        ctx.now,
+                    )
+                    .unwrap_or_default()
                 };
                 let steps = vec![
                     TwimlStep::Gather {

@@ -239,7 +239,9 @@ async fn take_report_of_sent_sms(
     message_id: &str,
     status: &str,
 ) -> Result<bool, DbError> {
-    let log = store.find_sms_log_by_provider_message_id(message_id).await?;
+    let log = store
+        .find_sms_log_by_provider_message_id(message_id)
+        .await?;
     let Some(log) = log else {
         return Ok(true);
     };
@@ -653,7 +655,14 @@ pub async fn handle_telnyx_call_status_callback(
         body: &body,
     };
     let sent = (TelephonyProviderKind::Telnyx, true);
-    take_signed_report(&state, &request, (&log_id, &token), sent, telnyx_call_status).await
+    take_signed_report(
+        &state,
+        &request,
+        (&log_id, &token),
+        sent,
+        telnyx_call_status,
+    )
+    .await
 }
 
 fn vonage_call_status(body: &[u8]) -> Option<&'static str> {
@@ -675,7 +684,14 @@ pub async fn handle_vonage_call_status_callback(
         body: &body,
     };
     let sent = (TelephonyProviderKind::Vonage, true);
-    take_signed_report(&state, &request, (&log_id, &token), sent, vonage_call_status).await
+    take_signed_report(
+        &state,
+        &request,
+        (&log_id, &token),
+        sent,
+        vonage_call_status,
+    )
+    .await
 }
 
 /// `POST /call/plivo-answer/{call_log_id}/{token}` (`PlivoDeliveryCallback.ts`): somebody

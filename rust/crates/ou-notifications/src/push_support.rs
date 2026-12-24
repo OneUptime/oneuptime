@@ -743,7 +743,10 @@ async fn send_expo_push_to_device(
             );
             let mut said = scrub_expo_push_tokens(&error.to_string());
             if is_busy {
-                said = format!("{} was too busy to take the push: {said}", result.provider_label);
+                said = format!(
+                    "{} was too busy to take the push: {said}",
+                    result.provider_label
+                );
             }
             result.status_message = clip_text(&said, 500);
             result.server_failure = Some(if is_busy {

@@ -416,7 +416,11 @@ impl Saved {
             twilio_problem,
             gateway_secrets,
             // Whether the server bills its projects is asked for each call.
-            projects_choose_voice: projects_choose_call_voice(env, self.projects_choose_voice, false),
+            projects_choose_voice: projects_choose_call_voice(
+                env,
+                self.projects_choose_voice,
+                false,
+            ),
             whatsapp: self.whatsapp,
             telegram: self.telegram,
         }

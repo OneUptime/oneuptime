@@ -51,9 +51,8 @@ use ou_notifications::model_hooks::{
 };
 use ou_notifications::push_support::{
     classify_push_device_type, deactivate_gone_push_device, encode_p256_pkcs8_der,
-    generate_vapid_key_pair, hash_push_device_token,
-    load_or_create_vapid_keys_via_service, load_or_create_vapid_keys_with_pool,
-    push_failure_reason, push_provider,
+    generate_vapid_key_pair, hash_push_device_token, load_or_create_vapid_keys_via_service,
+    load_or_create_vapid_keys_with_pool, push_failure_reason, push_provider,
     push_relay_receipts_url, send_push_to_device, vapid_key_pair_from_b64url, DevicePushMessage,
     PushTransportKind, SinglePushDispatchResult,
 };
