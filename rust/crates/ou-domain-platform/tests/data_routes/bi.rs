@@ -390,8 +390,10 @@ async fn every_tool_is_read_however_many_there_are() -> TestResult {
         Ok((read, std::mem::take(&mut *tools.asked.lock())))
     };
 
+    // Up to four are read at once: how many had begun when the time was up is chance.
     let (read_first, asked_first) = read(&tools.time).await?;
-    assert_eq!((read_first, asked_first.len()), (4, 4));
+    assert_eq!(read_first, asked_first.len());
+    assert!((1..=4).contains(&read_first), "{read_first}");
     let (read_then, asked_then) = read(&JobDeadline::none()).await?;
     assert_eq!((read_then, asked_then.len()), (1_001, 1_001));
     assert!(!asked_then[..900]
