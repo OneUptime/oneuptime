@@ -16,6 +16,7 @@ use ou_http_kit::content_negotiation::{accepts_gzip, etag_for_encoding, if_none_
 use ou_runtime::app_metrics::cache::{
     count_cache_eviction, count_cache_lookups, CacheOutcome, CacheTier, EvictionReason,
 };
+use ou_schema_ir::{openapi_spec_group, OPENAPI_SPEC_GROUPS};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{watch, Semaphore};
@@ -167,7 +168,7 @@ impl OpenApiHttpState {
         // (matching Node's `OpenAPI.ts` validation before queuing on `OpenAPISpecThread`).
         if let Some(ref requested) = groups {
             for group in requested {
-                if !API_RESOURCE_CATEGORIES.contains(&group.as_str()) {
+                if openapi_spec_group(group).is_none() {
                     return Err(GetOrBuildError::Spec(OpenApiError::UnknownGroup(
                         group.clone(),
                     )));
@@ -394,7 +395,8 @@ fn openapi_busy_response() -> Response {
 pub(super) fn openapi_error_response(err: &OpenApiError) -> Response {
     let (status, message) = match err {
         OpenApiError::UnknownGroup(g) => {
-            let valid = API_RESOURCE_CATEGORIES.join(", ");
+            let valid: Vec<&str> = OPENAPI_SPEC_GROUPS.iter().map(|group| group.key).collect();
+            let valid = valid.join(", ");
             (
                 StatusCode::BAD_REQUEST,
                 format!("Unknown OpenAPI spec group: {g}. Choose one or more of: {valid}."),
