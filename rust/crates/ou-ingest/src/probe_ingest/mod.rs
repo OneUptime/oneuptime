@@ -24,9 +24,9 @@ use crate::secondary_decoders::build_network_flow_rows;
 use crate::wire::{
     capture_request_id, client_address, ct_eq_bytes, current_request_id, declared_body_length,
     decode_http_body, header_str, json_error, json_error_with_retry_after, json_refusal,
-    json_refusal_with_retry_after, parse_multipart_form, to_error_reference,
-    unexplained_server_error_parts, write_ch_rows, ClientPeer, WireCodecError,
-    NO_ROOM_RETRY_AFTER_SECONDS, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    json_refusal_with_retry_after, to_error_reference, unexplained_server_error_parts,
+    write_ch_rows, ClientPeer, WireCodecError, NO_ROOM_RETRY_AFTER_SECONDS,
+    UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Request, State};

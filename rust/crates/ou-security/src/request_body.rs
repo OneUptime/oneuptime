@@ -84,6 +84,18 @@ pub fn charset_of(content_type: &str) -> Option<String> {
     })
 }
 
+/// `text`, which its sender says is in `charset`. One in UTF-8 is often labelled `us-ascii` or
+/// `iso-8859-1` all the same, and is read as what it is.
+pub fn text_in(charset: Option<&str>, text: &[u8]) -> String {
+    let named = charset.and_then(|charset| Encoding::for_label_no_replacement(charset.as_bytes()));
+    let is_utf8 = std::str::from_utf8(text).is_ok();
+    let encoding = match named {
+        Some(encoding) if !(is_utf8 && encoding.is_single_byte()) => encoding,
+        _ => UTF_8,
+    };
+    encoding.decode(text).0.into_owned()
+}
+
 /// What a `Content-Type` says of a body.
 struct ContentType {
     media_type: String,
@@ -193,6 +205,20 @@ mod tests {
         read_webhook_body(&headers, body, LIMIT)
             .map(|read| js_json::stringify(&read))
             .map_err(|refusal| (refusal.status().as_u16(), refusal.to_string()))
+    }
+
+    #[test]
+    fn a_text_is_read_in_the_character_set_that_its_sender_names() {
+        for (charset, text, expected) in [
+            (None, "Störung".as_bytes(), "Störung"),
+            (Some("utf-8"), b"St\xF6rung".as_slice(), "St\u{fffd}rung"),
+            (Some("ISO-8859-1"), b"St\xF6rung".as_slice(), "Störung"),
+            (Some("us-ascii"), "Störung".as_bytes(), "Störung"),
+            (Some("iso-2022-jp"), b"\x1B$B>c32\x1B(B".as_slice(), "障害"),
+            (Some("no-such-set"), b"down".as_slice(), "down"),
+        ] {
+            assert_eq!(text_in(charset, text), expected, "{charset:?}");
+        }
     }
 
     #[test]
