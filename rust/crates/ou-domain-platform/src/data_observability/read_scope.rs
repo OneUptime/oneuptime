@@ -6,14 +6,18 @@
 //! checks of those tables and its pipelines. A database is Data Security's record, which the
 //! readers of table health may not read, so its name, kind and how its last collection went are
 //! read as OneUptime, and shown to such a caller for the databases holding a table they may read.
+//! Which databases a caller reaches, to read or to change, is decided here ([`DatabaseReach`]).
 
+use crate::security_data::{DATA_OBSERVABILITY_CONNECT, DATA_OBSERVABILITY_OPERATE};
 use crate::state::CallerPrincipal;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::{
-    find_table, DatabaseRequestType, DbError, InteractionProps, PgService, ReadAudience,
+    find_table, CountBy, DatabaseRequestType, DbError, InteractionProps, PgService, ReadAudience,
+    ScopePredicate,
 };
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -21,6 +25,8 @@ use uuid::Uuid;
 pub const TABLE_NOT_FOUND: &str = "Table not found.";
 /// What an action on a check the caller may not change answers.
 pub const CHECK_NOT_FOUND: &str = "Data check not found.";
+/// The databases asked about at once: the most groups a count by group answers.
+const DATABASES_PER_READ: usize = 1_000;
 
 /// A failed read, as the database layer reports one.
 pub(crate) fn db(error: sqlx::Error) -> DbError {
@@ -49,6 +55,17 @@ pub(crate) fn query<const N: usize>(conditions: [(&str, Value); N]) -> Map<Strin
 pub(crate) fn any_of(ids: impl IntoIterator<Item = Uuid>) -> Value {
     let ids: Vec<String> = ids.into_iter().map(|id| id.to_string()).collect();
     json!({ "_type": "Includes", "value": ids })
+}
+
+/// Whether `error` says that the caller may not, rather than that something failed.
+pub(crate) fn is_refusal(error: &DbError) -> bool {
+    matches!(
+        error,
+        DbError::NotAuthorized(_)
+            | DbError::Forbidden(_)
+            | DbError::PaymentRequired(_)
+            | DbError::NotFound(_)
+    )
 }
 
 /// The caller's reads of the project's tables, checks and pipelines
@@ -152,6 +169,16 @@ impl<'a> ReadScope<'a> {
         self.props
     }
 
+    /// The databases the caller reaches.
+    pub fn databases<'s>(&'s self, service: &'s PgService) -> DatabaseReach<'s> {
+        DatabaseReach {
+            service,
+            project_id: self.project_id,
+            props: self.props,
+            reads_every_table: self.reads_every_table,
+        }
+    }
+
     /// Of these tables, the ones the caller may read (`getReadableIds`).
     pub async fn readable_tables(
         &self,
@@ -185,7 +212,184 @@ impl<'a> ReadScope<'a> {
     }
 }
 
-async fn readable_ids(
+/// What a caller does with a database, and so which of their grants it asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatabaseUse {
+    /// Reads its name, its state and its settings.
+    Read,
+    /// Has it collected now, or its tables watched or not.
+    Operate,
+    /// Changes how it is reached, removes it or deletes it.
+    Connect,
+}
+
+/// The databases a caller reaches, for every list that names one and every action on one.
+///
+/// A database is reached through its tables. Grants that reach the whole project reach every
+/// database, one without tables too. Grants limited to what their holder or a team owns, or to
+/// labels, reach the databases that hold a table they reach: owning a database does not make
+/// someone an owner of its tables.
+#[derive(Debug, Clone, Copy)]
+pub struct DatabaseReach<'a> {
+    service: &'a PgService,
+    project_id: Uuid,
+    props: &'a InteractionProps,
+    reads_every_table: bool,
+}
+
+impl<'a> DatabaseReach<'a> {
+    /// What this caller reaches of the project's databases.
+    pub fn of(
+        service: &'a PgService,
+        project_id: Uuid,
+        props: &'a InteractionProps,
+        principal: &CallerPrincipal,
+    ) -> Self {
+        Self {
+            service,
+            project_id,
+            props,
+            reads_every_table: principal.reads_every_record_of("DataAsset"),
+        }
+    }
+
+    /// What the grants this use asks for reach of the tables, beside what the caller reads of
+    /// them; `None` when both reach the whole project.
+    fn narrowing(&self, to: DatabaseUse) -> Result<Option<Vec<ScopePredicate>>, DbError> {
+        let permissions = match to {
+            DatabaseUse::Read => return Ok((!self.reads_every_table).then(Vec::new)),
+            DatabaseUse::Operate => DATA_OBSERVABILITY_OPERATE,
+            DatabaseUse::Connect => DATA_OBSERVABILITY_CONNECT,
+        };
+        let tables = table("DataAsset")?;
+        let reach = self
+            .service
+            .rbac()
+            .reach_of_grants(tables, self.props, permissions);
+        Ok((!reach.is_empty() || !self.reads_every_table).then_some(reach))
+    }
+
+    /// The tables of these databases.
+    fn tables_of(&self, databases: &[Uuid]) -> Map<String, Value> {
+        query([
+            ("projectId", json!(self.project_id.to_string())),
+            ("dataStoreId", any_of(databases.iter().copied())),
+        ])
+    }
+
+    /// Of these databases, the ones the caller reads; `None` when they read every one.
+    pub async fn readable(&self, databases: &[Uuid]) -> Result<Option<HashSet<Uuid>>, DbError> {
+        if self.reads_every_table {
+            return Ok(None);
+        }
+        let mut reached = HashSet::new();
+        for some in databases.chunks(DATABASES_PER_READ) {
+            let counted = self
+                .service
+                .count_by_group(
+                    table("DataAsset")?,
+                    self.tables_of(some),
+                    &["dataStoreId".to_string()],
+                    self.props,
+                    false,
+                )
+                .await?;
+            reached.extend(counted.groups.iter().filter_map(|group| {
+                let database = group.values.get("dataStoreId").and_then(Value::as_str)?;
+                Uuid::parse_str(database).ok()
+            }));
+        }
+        Ok(Some(reached))
+    }
+
+    /// Whether the caller reaches this database, to do this with it.
+    pub async fn reaches(&self, database: Uuid, to: DatabaseUse) -> Result<bool, DbError> {
+        match self.narrowing(to)? {
+            Some(narrowing) => Ok(self.count_tables(database, narrowing, Some(1)).await? > 0),
+            None => Ok(true),
+        }
+    }
+
+    /// Whether the caller's grants to connect databases reach every table of this one: removing
+    /// or deleting it takes each of them with it.
+    pub async fn reaches_every_table_of(&self, database: Uuid) -> Result<bool, DbError> {
+        let Some(narrowing) = self.narrowing(DatabaseUse::Connect)? else {
+            return Ok(true);
+        };
+        let reached = self.count_tables(database, narrowing, None).await?;
+        let all = self
+            .service
+            .count_by(
+                table("DataAsset")?,
+                self.tables_of(&[database]),
+                None,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?;
+        Ok(reached > 0 && reached == all.count)
+    }
+
+    async fn count_tables(
+        &self,
+        database: Uuid,
+        narrowing: Vec<ScopePredicate>,
+        up_to: Option<u64>,
+    ) -> Result<u64, DbError> {
+        let mut count = CountBy::new(self.tables_of(&[database]), self.props.clone());
+        count.narrowed_by = narrowing;
+        let counted = self
+            .service
+            .count_with(table("DataAsset")?, count, up_to, false)
+            .await?;
+        Ok(counted.count)
+    }
+
+    /// Of these database servers, the ones the caller is told of: the ones they may read, and the
+    /// ones a database they read is on. `None` when they read every database.
+    pub async fn readable_servers(
+        &self,
+        pool: &PgPool,
+        servers: &[Uuid],
+    ) -> Result<Option<HashSet<Uuid>>, DbError> {
+        if self.reads_every_table {
+            return Ok(None);
+        }
+        let own = readable_ids(
+            self.service,
+            "DatabaseServer",
+            self.project_id,
+            servers,
+            self.props,
+        );
+        let mut told = match own.await {
+            Ok(own) => own,
+            Err(error) if is_refusal(&error) => HashSet::new(),
+            Err(error) => return Err(error),
+        };
+        // A database, the server it was found on and the one whose Database Agent reads it.
+        type OnServer = (Uuid, Option<Uuid>, Option<Uuid>);
+        let on_them: Vec<OnServer> = sqlx::query_as(
+            r#"SELECT "_id", "databaseServerId", "tableHealthDatabaseServerId" FROM "DataStore"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                 AND ("databaseServerId" = ANY($2) OR "tableHealthDatabaseServerId" = ANY($2))"#,
+        )
+        .bind(self.project_id)
+        .bind(servers)
+        .fetch_all(pool)
+        .await
+        .map_err(db)?;
+        let databases: Vec<Uuid> = on_them.iter().map(|(database, ..)| *database).collect();
+        let readable = self.readable(&databases).await?.unwrap_or_default();
+        for (_, found_on, read_by) in on_them.iter().filter(|(id, ..)| readable.contains(id)) {
+            told.extend(found_on.iter().chain(read_by));
+        }
+        Ok(Some(told))
+    }
+}
+
+/// Of the records of `table_name` these ids name, the ones `props` may read.
+pub(crate) async fn readable_ids(
     service: &PgService,
     table_name: &str,
     project_id: Uuid,

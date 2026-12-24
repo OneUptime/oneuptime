@@ -87,7 +87,7 @@ En tabells flik **Ägare** namnger de personer och team den tillhör, och en tab
 
 Du ska inte behöva göra det hundratals gånger. **Ägarregler** och **Etikettregler** gäller för varje tabell när den först dyker upp, matchade på dess etiketter, eller på ett reguljärt uttryck för dess namn, schema eller databas: allt i `finance` går till ekonomiteamet, och allt som heter `*_pii` får en etikett.
 
-En behörighet begränsad till `Owned` når bara de tabeller som dess innehavare eller innehavarens team äger, med deras kontroller, aktivitet och rapporterade problem. Att äga en databas gör dig inte till ägare av dess tabeller: använd en ägarregel för att ge ett team en hel databas. **Översikt**, **Problem** och talet vid **Översikt** räknar och visar bara de tabeller som en sådan behörighet når, precis som **Tabeller** och **Kontroller** gör.
+En behörighet begränsad till `Owned` når bara de tabeller som dess innehavare eller innehavarens team äger, med deras kontroller, aktivitet och rapporterade problem. Att äga en databas gör dig inte till ägare av dess tabeller: använd en ägarregel för att ge ett team en hel databas. En behörighet begränsad till `Owned` eller till etiketter når de databaser som har en tabell som den når: dem listar, öppnar, samlar in, slutar bevaka och ändrar den, och varje annan svarar som en databas som projektet inte har. När en databas tas bort följer alla dess tabeller med, så det kräver en behörighet som når alla. **Översikt**, **Problem** och talet vid **Översikt** räknar och visar bara de tabeller som en sådan behörighet når, precis som **Tabeller** och **Kontroller** gör.
 
 ## När ett larm öppnas
 

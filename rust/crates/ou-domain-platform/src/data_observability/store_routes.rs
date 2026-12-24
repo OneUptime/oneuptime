@@ -26,8 +26,8 @@ use crate::data_observability::overview::{issues, overview, quality, IssuesReque
 use crate::data_observability::product_badge::render_data_product_badge;
 use crate::data_observability::product_sync::sync_data_product;
 use crate::data_observability::read_scope::{
-    any_of, assert_can_change_check, assert_can_read_table, db, iso, query, row, table, ReadScope,
-    CHECK_NOT_FOUND,
+    any_of, assert_can_change_check, assert_can_read_table, db, iso, query, row, table,
+    DatabaseReach, DatabaseUse, ReadScope, CHECK_NOT_FOUND,
 };
 use crate::data_observability::reconciliation_sync::sync_data_reconciliation;
 use crate::data_observability::store_settings::{StoreDesk, DATABASE_NOT_FOUND};
@@ -79,21 +79,31 @@ impl Call {
         ReadScope::of(&self.service, self.project_id, &self.props, &self.principal)
     }
 
+    /// The databases the caller reaches.
+    fn databases(&self) -> DatabaseReach<'_> {
+        DatabaseReach::of(&self.service, self.project_id, &self.props, &self.principal)
+    }
+
     fn desk(&self) -> StoreDesk<'_> {
         StoreDesk {
             service: &self.service,
             pool: &self.pool,
             project_id: self.project_id,
             props: &self.props,
+            databases: self.databases(),
             secrets: (&self.secrets.0, self.secrets.1.as_deref()),
             now: self.now,
         }
     }
 
-    /// The store of the path, with who reads it (`readStore`).
+    /// The store of the path, with who reads it (`readStore`), when the caller reaches it to have
+    /// it watched or collected.
     async fn store(&self) -> Result<(Uuid, Collector), DbError> {
         const NOT_FOUND: &str = "Data store not found.";
         let id = self.path_id(NOT_FOUND)?;
+        if !self.databases().reaches(id, DatabaseUse::Operate).await? {
+            return Err(DbError::BadData(NOT_FOUND.to_string()));
+        }
         let kinds: Vec<String> = DATA_OBSERVABILITY_KINDS
             .iter()
             .chain(OBJECT_STORE_KINDS.iter())
@@ -230,9 +240,8 @@ route!(
     suggest_stores,
     DO_READ,
     |call| {
-        let suggestions = source_suggestions(&call.pool, call.project_id)
-            .await
-            .map_err(db)?;
+        let suggestions =
+            source_suggestions(&call.pool, call.project_id, &call.databases()).await?;
         Ok(json!({ "suggestions": suggestions }))
     }
 );
@@ -365,9 +374,8 @@ route!(
     database_agents,
     DO_READ,
     |call| {
-        let agents = list_database_agents(&call.pool, call.project_id, call.now)
-            .await
-            .map_err(db)?;
+        let agents =
+            list_database_agents(&call.pool, call.project_id, &call.databases(), call.now).await?;
         Ok(json!({ "agents": agents }))
     }
 );
@@ -377,9 +385,7 @@ route!(
     list_storage_paths,
     DO_READ,
     |call| {
-        let stores = storage_paths(&call.pool, call.project_id)
-            .await
-            .map_err(db)?;
+        let stores = storage_paths(&call.pool, call.project_id, &call.databases()).await?;
         Ok(json!({ "stores": stores }))
     }
 );
@@ -849,10 +855,11 @@ route!(
     |call| {
         let id = call.named_table().await?;
         table_errors(
+            &call.service,
             &call.pool,
             call.clickhouse.as_ref(),
-            call.project_id,
-            id,
+            (call.project_id, id),
+            &call.props,
             call.now,
         )
         .await
@@ -886,9 +893,15 @@ route!(
     read_spend,
     DO_READ,
     |call| {
-        spend_summary(&call.pool, call.project_id, call.now)
-            .await
-            .map_err(db)
+        let reads_every_table = call.principal.reads_every_record_of("DataAsset");
+        spend_summary(
+            &call.service,
+            &call.pool,
+            call.project_id,
+            (!reads_every_table).then_some(&call.props),
+            call.now,
+        )
+        .await
     }
 );
 
