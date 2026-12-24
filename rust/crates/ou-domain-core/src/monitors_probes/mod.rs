@@ -363,12 +363,12 @@ pub(super) async fn lock_monitor(
     .await
     {
         Ok(Some(guard)) => Ok(guard),
-        Ok(None) => Err(DomainError::Internal(
+        Ok(None) => Err(DomainError::Failed(
             MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE.to_string(),
         )),
         Err(err) => {
             tracing::error!(error = %err, "A monitor's status lock could not be taken.");
-            Err(DomainError::Internal(
+            Err(DomainError::Failed(
                 MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE.to_string(),
             ))
         }

@@ -444,6 +444,10 @@ async fn incidents_api_routes_cover_active_incidents_who_is_told_affected_search
         incidents::map_pg_db_error(DbError::Database("x".into())),
         DomainError::Internal(_)
     ));
+    assert!(matches!(
+        incidents::map_pg_db_error(DbError::QueryTimeout("x".into())),
+        DomainError::QueryTimeout(_)
+    ));
 }
 
 #[tokio::test]

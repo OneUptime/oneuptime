@@ -675,7 +675,7 @@ pub(super) async fn auto_remediation_dry_run(
             .await?;
     }
     let pool = state.pipeline_store.pg_pool().ok_or_else(|| {
-        AiError::Internal(
+        AiError::Failed(
             "This server keeps no fixes in PostgreSQL, so it cannot send their dry runs to an agent."
                 .to_string(),
         )
@@ -827,7 +827,7 @@ pub(super) async fn count_round_request(
 /// about no fix.
 pub(super) fn permissions_service(state: &AiState) -> Result<Arc<ou_db_pg::PgService>, AiError> {
     state.pipeline_store.pg_service().ok_or_else(|| {
-        AiError::Internal(
+        AiError::Failed(
             "This server cannot tell who may decide about a fix, so nothing was done.".to_string(),
         )
     })
@@ -1031,7 +1031,7 @@ pub(super) async fn auto_remediation_save_as_runbook(
         viewer.assert_reads_fix(fix).await?;
     }
     let pool = state.pipeline_store.pg_pool().ok_or_else(|| {
-        AiError::Internal(
+        AiError::Failed(
             "This server keeps no fixes in PostgreSQL, so none can be saved as a runbook."
                 .to_string(),
         )
@@ -1188,7 +1188,7 @@ pub(super) async fn save_verified_fix_as_runbook(
         props
     });
     let service = service.ok_or_else(|| {
-        AiError::Internal(
+        AiError::Failed(
             "This server cannot create a runbook as the person who asks, so the fix was not saved as one."
                 .to_string(),
         )
@@ -1220,9 +1220,8 @@ pub(super) async fn save_verified_fix_as_runbook(
     .execute(pool)
     .await
     .map_err(|error| {
-        AiError::Internal(format!(
-            "The runbook was saved, but the fix could not name it: {error}"
-        ))
+        tracing::error!(%fix, %runbook, "a fix could not name the runbook it was saved as: {error}");
+        AiError::Failed("The runbook was saved, but the fix could not name it.".to_string())
     })?;
 
     // Best effort: the runbook is saved whatever the feed says.
@@ -1322,7 +1321,7 @@ pub(super) async fn auto_remediation_try_again(
     if let Some(member) = &member {
         Viewer::of(&state, Some(&member.props), &project_id.to_string())
             .ok_or_else(|| {
-                AiError::Internal(
+                AiError::Failed(
                     "This server cannot tell who may change an incident or an alert, so OneUptime AI did not decide again."
                         .to_string(),
                 )
@@ -1331,7 +1330,7 @@ pub(super) async fn auto_remediation_try_again(
             .await?;
     }
     let pool = state.pipeline_store.pg_pool().ok_or_else(|| {
-        AiError::Internal(
+        AiError::Failed(
             "This server keeps no decisions in PostgreSQL, so OneUptime AI did not decide again."
                 .to_string(),
         )

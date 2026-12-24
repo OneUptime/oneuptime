@@ -269,7 +269,7 @@ impl MonitorStatusChangeHooks {
                 tracing::error!(%monitor_id, error = %error, "A monitor's status lock could not be taken.");
             }
         }
-        Err(DbError::Database(
+        Err(DbError::Failed(
             MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE.to_string(),
         ))
     }

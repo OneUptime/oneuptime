@@ -23,6 +23,8 @@ use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::matrix_markdown::matrix_text;
 use ou_notifications::router::{add_chat_record_note, execute_chat_record_move};
 use ou_notifications::webhook_target::MATRIX_HOMESERVER_ADDRESS;
+use ou_runtime::requests::answer_unexplained;
+use ou_wire::ErrorField;
 use parking_lot::Mutex as SyncMutex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -866,7 +868,7 @@ pub(in super::super) async fn matrix_connect(
         )
         .await
         {
-            return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err);
+            return answer_unexplained(err, ErrorField::Message);
         }
     }
     Json(json!({
