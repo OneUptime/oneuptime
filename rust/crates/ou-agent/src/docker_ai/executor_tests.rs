@@ -1,47 +1,49 @@
 //! What the Docker, Podman and Docker Swarm executors ask their engine right before a change, and
 //! what they then leave alone (Node's `DockerExecutor.test.ts`). The docker CLI is a script that
 //! answers `docker KIND inspect` as an engine does - by full id, by name, by a unique id prefix -
-//! and writes down every call.
+//! and any other command as a test says, and writes down every call.
 
 use super::engine::{describe_engine_host, resolve_engine_address, EngineAddress};
-use super::executor::{DockerExecutor, OwnContainerReport};
+use super::executor::DockerExecutor;
 use super::targets::{
     parse_own_container_inspect, parse_target_inspect, OwnContainerFacts, TargetKind,
 };
 use super::{DockerProcess, ONEUPTIME_DOCKER_AGENT_CONTAINER_NAMES};
+use crate::ai_agent::jobs::JobReport;
+use crate::resource_ai::job_tests::told_of_job;
 use crate::resource_ai::{
-    evaluate_resource_argv, handle_resource_command_job_with_env, never_ran, refusal_prefix,
-    tokenize_resource_command, GuardedCommand, PrepareGuard, ResourceAiConfig,
-    ResourceAiIngestClient, ResourceCommandExecutionResult, ResourceCommandJob,
-    ResourceCommandJobOptions,
+    evaluate_resource_argv, never_ran, refusal_prefix, tokenize_resource_command, GuardedCommand,
+    PrepareGuard, ResourceAiConfig, ResourceCommandExecutionResult, ResourceCommandJob,
 };
 use crate::test_support::write_script;
-use axum::routing::post;
-use axum::{Json, Router};
 use ou_config::EnvSource;
 use ou_resource_policy::{AiResourceType, ResourceCommandTier};
-use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const DOCKER: AiResourceType = AiResourceType::DockerHost;
-const PODMAN: AiResourceType = AiResourceType::PodmanHost;
-const SWARM: AiResourceType = AiResourceType::DockerSwarmCluster;
+pub(super) const DOCKER: AiResourceType = AiResourceType::DockerHost;
+pub(super) const PODMAN: AiResourceType = AiResourceType::PodmanHost;
+pub(super) const SWARM: AiResourceType = AiResourceType::DockerSwarmCluster;
 
 /// The agent's own container id, as `/proc` names it in these tests.
-const OWN_ID: &str = "3f2a9c1b7d4eaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(super) const OWN_ID: &str = "3f2a9c1b7d4eaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// The docker CLI of these tests; `@DIR@` is where its engine's objects are.
 const DOCKER_CLI: &str = r#"#!/bin/sh
 dir='@DIR@'
 printf '%s\n' "$*" >> "$dir/calls"
 env > "$dir/env"
+if [ -d "$dir/says/$1" ]; then
+  [ -f "$dir/says/$1/hangs" ] && exec sleep 30
+  cat "$dir/says/$1/stdout"
+  cat "$dir/says/$1/stderr" >&2
+  exit "$(cat "$dir/says/$1/code")"
+fi
 if [ "$2" != inspect ]; then
   echo "ran $*"
   exit 0
@@ -89,7 +91,7 @@ fn id(start: &str, fill: char, length: usize) -> String {
     id
 }
 
-fn container(id: &str, name: &str, labels: Value) -> Value {
+pub(super) fn container(id: &str, name: &str, labels: Value) -> Value {
     json!({
         "Id": id,
         "Name": format!("/{name}"),
@@ -119,12 +121,12 @@ fn node(id: &str, host_name: &str) -> Value {
 }
 
 /// An engine that knows exactly the objects a test gave it, with the CLI that asks it.
-struct Engine {
+pub(super) struct Engine {
     dir: tempfile::TempDir,
 }
 
 impl Engine {
-    fn new(containers: &[Value]) -> Result<Self, Box<dyn Error>> {
+    pub(super) fn new(containers: &[Value]) -> Result<Self, Box<dyn Error>> {
         let engine = Self {
             dir: tempfile::tempdir()?,
         };
@@ -136,16 +138,29 @@ impl Engine {
         Ok(engine)
     }
 
-    fn binary(&self) -> PathBuf {
+    pub(super) fn binary(&self) -> PathBuf {
         self.dir.path().join("docker")
     }
 
-    fn write(&self, file: &str, text: &str) -> std::io::Result<()> {
+    pub(super) fn write(&self, file: &str, text: &str) -> std::io::Result<()> {
         let path = self.dir.path().join(file);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         fs::write(path, text)
+    }
+
+    /// What `docker COMMAND ...` prints from now on, and how it ends.
+    pub(super) fn says(
+        &self,
+        command: &str,
+        stdout: &str,
+        stderr: &str,
+        code: i32,
+    ) -> std::io::Result<()> {
+        self.write(&format!("says/{command}/stdout"), stdout)?;
+        self.write(&format!("says/{command}/stderr"), stderr)?;
+        self.write(&format!("says/{command}/code"), &code.to_string())
     }
 
     fn knows(&self, kind: &str, object: &Value) -> TestResult {
@@ -166,7 +181,7 @@ impl Engine {
     }
 
     /// The agent runs in the container `OWN_ID` of some engine.
-    fn agent_runs_in_a_container(&self) -> std::io::Result<()> {
+    pub(super) fn agent_runs_in_a_container(&self) -> std::io::Result<()> {
         self.write(
             "proc/self/mountinfo",
             &format!("622 613 254:1 /var/lib/docker/containers/{OWN_ID}/hostname /etc/hostname rw,relatime - ext4 /dev/vda1 rw\n"),
@@ -178,14 +193,18 @@ impl Engine {
     }
 
     /// Every call the CLI got since this was last asked.
-    fn calls(&self) -> Vec<String> {
+    pub(super) fn calls(&self) -> Vec<String> {
         let path = self.dir.path().join("calls");
         let calls = fs::read_to_string(&path).unwrap_or_default();
         let _ = fs::remove_file(path);
         calls.lines().map(str::to_string).collect()
     }
 
-    fn executor(&self, resource_type: AiResourceType, env: &EnvSource) -> DockerExecutor {
+    pub(super) fn executor(
+        &self,
+        resource_type: AiResourceType,
+        env: &EnvSource,
+    ) -> DockerExecutor {
         DockerExecutor::new(
             resource_type,
             env,
@@ -195,7 +214,11 @@ impl Engine {
     }
 
     /// The guard's check of a command with what the agent protects, as the agent asks it.
-    fn guard(&self, config: &ResourceAiConfig, command: &str) -> Result<GuardedCommand, String> {
+    pub(super) fn guard(
+        &self,
+        config: &ResourceAiConfig,
+        command: &str,
+    ) -> Result<GuardedCommand, String> {
         PrepareGuard::check(
             config,
             &job(config, command)?,
@@ -299,7 +322,7 @@ fn job(config: &ResourceAiConfig, command: &str) -> Result<ResourceCommandJob, S
 }
 
 /// An agent of this kind that may change things, with these settings on top.
-fn agent(resource_type: AiResourceType, settings: &[(&str, &str)]) -> ResourceAiConfig {
+pub(super) fn agent(resource_type: AiResourceType, settings: &[(&str, &str)]) -> ResourceAiConfig {
     let env = EnvSource::from_pairs(
         [("ONEUPTIME_AI_ALLOW_WRITES", "true")]
             .into_iter()
@@ -1177,49 +1200,6 @@ async fn no_change_runs_until_the_engine_says_which_container_the_agent_is() -> 
     Ok(())
 }
 
-#[tokio::test]
-async fn the_agents_report_names_its_own_container_once_the_engine_does() -> TestResult {
-    let engine = Engine::new(&[container(
-        OWN_ID,
-        "ops_oneuptime-docker-swarm-ai-agent.1.x7",
-        json!({
-            "com.docker.swarm.service.name": "ops_oneuptime-docker-swarm-ai-agent",
-            "com.docker.stack.namespace": "ops",
-        }),
-    )])?;
-    engine.agent_runs_in_a_container()?;
-    let known = engine.process().protected_targets(&["db-*".to_string()]);
-    let report = OwnContainerReport::of_executor(Some(engine.executor(SWARM, &EnvSource::new())));
-    assert_eq!(report.added_to(&known), known);
-    report.refresh().await;
-    let named = report.added_to(&known);
-    for target in [
-        OWN_ID,
-        "ops_oneuptime-docker-swarm-ai-agent.1.x7",
-        "ops_oneuptime-docker-swarm-ai-agent",
-        "ops_oneuptime-docker-swarm-inventory",
-        "oneuptime-docker-swarm-agent",
-        "db-*",
-    ] {
-        assert!(
-            named.iter().any(|entry| entry == target),
-            "{target}: {named:?}"
-        );
-    }
-    // An engine that does not answer leaves what is known.
-    engine.write(
-        &format!("container.fails/{OWN_ID}"),
-        "context deadline exceeded\n",
-    )?;
-    report.refresh().await;
-    assert_eq!(report.added_to(&known), named);
-    // An agent of another kind asks no engine.
-    let host = OwnContainerReport::new(Some(AiResourceType::Host), &EnvSource::new());
-    host.refresh().await;
-    assert_eq!(host.added_to(&known), known);
-    Ok(())
-}
-
 // ---- The engine's address ---------------------------------------------------------------------
 
 #[tokio::test]
@@ -1457,53 +1437,23 @@ fn an_inspect_answer_is_one_object_for_each_target() -> TestResult {
 #[tokio::test]
 async fn a_refused_change_is_reported_as_a_command_that_never_ran() -> TestResult {
     let engine = Engine::new(&host_containers())?;
-    let results: Arc<Mutex<Vec<Value>>> = Arc::default();
-    let kept = Arc::clone(&results);
-    let app = Router::new()
-        .route(
-            "/resource-ai-agent-ingest/job/{id}/heartbeat",
-            post(|| async { Json(json!({"stop": false})) }),
-        )
-        .route(
-            "/resource-ai-agent-ingest/job/{id}/result",
-            post(move |Json(body): Json<Value>| async move {
-                kept.lock().push(body);
-                Json(json!({"accepted": true}))
-            }),
-        );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let address = listener.local_addr()?;
-    tokio::spawn(async move { axum::serve(listener, app).await });
-    let http = crate::framework::build_http_client(None, Duration::from_secs(5), true)?;
-    let client = ResourceAiIngestClient::new(&format!("http://{address}"), "k", http);
     let config = agent(DOCKER, &[]);
     let docker = engine.binary().display().to_string();
+    let mut told = Vec::new();
     for command in ["docker restart 9f8e", "docker restart web-1"] {
-        handle_resource_command_job_with_env(
-            &config,
-            &EnvSource::new(),
-            &client,
-            &job(&config, command)?,
-            ResourceCommandJobOptions {
-                program_override: Some(&docker),
-                ..ResourceCommandJobOptions::default()
-            },
-        )
-        .await?;
+        let job = job(&config, command)?;
+        told.push(told_of_job(&config, &EnvSource::new(), &job, Some(&docker)).await?);
     }
-    let results = results.lock();
-    let [refused, restarted] = results.as_slice() else {
-        return Err(format!("two results: {results:?}").into());
+    let [refused, restarted] = told.as_slice() else {
+        return Err(format!("two results: {told:?}").into());
     };
-    assert_eq!(refused["success"], json!(false));
-    assert_eq!(refused["exitCode"], Value::Null);
-    assert_eq!(refused["output"], json!(""));
-    let reason = refused["errorMessage"].as_str().unwrap_or_default();
+    let reason = refused.error_message.clone().unwrap_or_default();
+    assert_eq!(*refused, JobReport::never_started(reason.clone()));
     assert!(
         reason.starts_with("Refused by the Docker AI agent: docker resolves 9f8e to the container oneuptime-docker-agent"),
         "{reason}"
     );
-    assert_eq!(restarted["success"], json!(true));
-    assert_eq!(restarted["exitCode"], json!(0));
+    assert!(restarted.success);
+    assert_eq!(restarted.exit_code, Some(0));
     Ok(())
 }
