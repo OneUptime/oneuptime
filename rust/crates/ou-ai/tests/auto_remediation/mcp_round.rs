@@ -30,13 +30,13 @@ use crate::support::{TestResult, World};
 
 /// An MCP server on this machine, "kagent": a tool that only reads and one that may change
 /// something. It answers a call with what it was called with, and keeps what it was sent.
-struct FakeServer {
+pub(crate) struct FakeServer {
     url: String,
     seen: Arc<Mutex<Vec<Value>>>,
 }
 
 impl FakeServer {
-    async fn start() -> TestResult<Self> {
+    pub(crate) async fn start() -> TestResult<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let url = format!("http://{}/mcp", listener.local_addr()?);
         let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
@@ -132,7 +132,7 @@ async fn answer(seen: &Mutex<Vec<Value>>, request: Request) -> Response {
 
 impl World {
     /// The fake server, as one of the project's MCP servers.
-    async fn mcp_server(&self, fake: &FakeServer) -> TestResult<Uuid> {
+    pub(crate) async fn mcp_server(&self, fake: &FakeServer) -> TestResult<Uuid> {
         Ok(sqlx::query_scalar(
             r#"INSERT INTO "ExternalMcpServer" (version, "projectId", name, url, "authType", "isEnabled")
                VALUES (1, $1, 'kagent', $2, 'None', TRUE) RETURNING "_id""#,
@@ -144,7 +144,7 @@ impl World {
     }
 
     /// What the project's MCP servers are reached with: this machine only.
-    fn mcp_access(&self) -> ExternalMcpAccess {
+    pub(crate) fn mcp_access(&self) -> ExternalMcpAccess {
         let mut settings = ExternalMcpSettings {
             app_version: Some("18.8.0".to_string()),
             ..ExternalMcpSettings::default()
@@ -165,7 +165,7 @@ impl World {
     }
 
     /// An AI rule of incidents that leaves the fix to OneUptime AI, in `mode`, naming `servers`.
-    async fn mcp_rule(&self, mode: &str, servers: &[Uuid]) -> TestResult<Uuid> {
+    pub(crate) async fn mcp_rule(&self, mode: &str, servers: &[Uuid]) -> TestResult<Uuid> {
         let rule = self.ai_rule("Incident", "Fix checkout").await?;
         sqlx::query(r#"UPDATE "AutoRemediationRule" SET "executionMode" = $2 WHERE "_id" = $1"#)
             .bind(rule)

@@ -841,7 +841,8 @@ impl PgClickHouseToolExecutor {
         Ok(json_outcome(json!({ "rows": rows, "count": n }), n))
     }
 
-    /// `list_code_repositories`: filters by `codeRepositoryId`, `search`, `limit`, `skip`.
+    /// `list_code_repositories`: filters by `codeRepositoryId`, `search`, `limit`, `skip`. A run
+    /// whose AI rules name repositories lists those alone.
     pub(super) async fn tool_list_code_repositories(
         &self,
         args: &Value,
@@ -856,8 +857,20 @@ impl PgClickHouseToolExecutor {
             "projectId".to_string(),
             json!(self.caller.project_id.to_string()),
         );
-        if let Some(id) = arg_uuid(args, "codeRepositoryId") {
-            q.insert("_id".to_string(), json!(id.to_string()));
+        let asked = arg_uuid(args, "codeRepositoryId").map(|id| id.to_string());
+        let allowed = &self.code_repositories;
+        if !allowed.is_every_repository {
+            let mut ids = allowed.repository_ids.clone();
+            ids.retain(|id| asked.as_ref().is_none_or(|asked| asked == id));
+            if ids.is_empty() {
+                return Ok(json_outcome(json!({ "rows": [], "count": 0 }), 0));
+            }
+            q.insert(
+                "_id".to_string(),
+                json!({ "_type": "Includes", "value": ids }),
+            );
+        } else if let Some(id) = asked {
+            q.insert("_id".to_string(), json!(id));
         }
         let sel = pg_select_cols(&[
             "_id",
