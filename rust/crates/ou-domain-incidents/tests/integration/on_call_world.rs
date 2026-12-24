@@ -55,6 +55,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use tokio::sync::RwLock;
@@ -218,8 +219,8 @@ pub(crate) struct Mailbox {
     sent: Arc<Mutex<Vec<EmailMessage>>>,
     /// Held for writing, the mail service answers nobody.
     pub(crate) mail_service: Arc<RwLock<()>>,
-    /// How long the mail service needs for a message.
-    needs: Arc<Mutex<StdDuration>>,
+    /// How many messages the mail service was handed and has not answered yet.
+    in_hand: Arc<AtomicUsize>,
 }
 
 impl Mailbox {
@@ -235,9 +236,9 @@ impl Mailbox {
             .collect()
     }
 
-    /// Has the mail service need `needs` for each message from now on.
-    pub(crate) fn needs(&self, needs: StdDuration) {
-        *self.needs.lock() = needs;
+    /// How many messages the mail service was handed and has not answered yet.
+    pub(crate) fn in_hand(&self) -> usize {
+        self.in_hand.load(Ordering::SeqCst)
     }
 
     /// Whom each email went to.
@@ -256,9 +257,9 @@ impl MailTransport for Post {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.0.in_hand.fetch_add(1, Ordering::SeqCst);
         let _answers = self.0.mail_service.read().await;
-        let needs = *self.0.needs.lock();
-        tokio::time::sleep(needs).await;
+        self.0.in_hand.fetch_sub(1, Ordering::SeqCst);
         self.0.sent.lock().push(message.clone());
         Ok(Some("mock-msg-id".to_string()))
     }
