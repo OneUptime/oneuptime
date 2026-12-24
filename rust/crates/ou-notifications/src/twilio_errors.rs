@@ -16,7 +16,7 @@ use crate::delivery_health::DeliveryFailureKind;
 /// Twilio's refusals of one number (`TWILIO_RECIPIENT_CODES`): not a number that can be reached,
 /// a landline, a country the account may not send or call to, a number that a trial account has
 /// not verified, or somebody who replied STOP. Every other SMS and call still goes out.
-const REFUSED_NUMBER_CODES: [&str; 10] = [
+pub(crate) const REFUSED_NUMBER_CODES: [&str; 10] = [
     "21211", "21214", "21215", "21217", "21219", "21408", "21608", "21610", "21612", "21614",
 ];
 
@@ -117,6 +117,18 @@ pub fn describe_twilio_code(code: Option<&Value>, message: &str) -> String {
         None => words,
         Some(code) if words.is_empty() => format!("Twilio error {code}"),
         Some(code) => format!("Twilio error {code}: {words}"),
+    }
+}
+
+/// Twilio's words, with its `code` behind them (`TwilioSendFailure.describeInTwilioWords`):
+/// "Authenticate (Twilio error 20003)".
+pub(crate) fn in_twilios_words(code: &str, message: &str) -> String {
+    let words = message.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    let words = without_phone_numbers(words.trim_start());
+    if words.is_empty() {
+        format!("Twilio error {code}")
+    } else {
+        format!("{words} (Twilio error {code})")
     }
 }
 
