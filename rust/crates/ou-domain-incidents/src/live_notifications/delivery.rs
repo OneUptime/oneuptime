@@ -10,7 +10,6 @@ use crate::call_keypad::{sign_keypad_token as sign_on_call_keypad_jwt, CallKeypa
 use crate::custom_channel_actions::{
     CUSTOM_CHANNEL_ACTION_TOKEN_PARAM, CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE,
 };
-use crate::escalation::ON_CALL_PAGE_SENT_STATUS_MESSAGE;
 use crate::on_their_way;
 use crate::page_links::{
     acknowledge_page_url, call_gather_input_url, pass_on_page_url, sign_page_link_token,
@@ -1418,15 +1417,15 @@ impl LiveNotificationDispatcher {
         }
     }
 
-    /// Notes on `page` where it stands once what was due of it is on its way, and on the run's
-    /// line that paged the person that their page went out (`Notification Sent`) - only while
-    /// it still says it is paging them, as `UserOnCallLogService` marks it. Tells the feed of
-    /// the run's pages.
+    /// Writes in the log what became of `page`: where it stands, and what the run's line that
+    /// pages the person says - only while it still says it is paging them, as
+    /// `UserOnCallLogService` marks it. Tells the feed of the run's pages.
     pub(super) async fn note_page(
         &self,
         page: &LoadedPageRow,
         status: UserOnCallPageStatus,
         message: &str,
+        (line_status, line_message): (&str, &str),
     ) -> Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
@@ -1445,8 +1444,8 @@ impl LiveNotificationDispatcher {
         .await?;
         let marked: Option<Uuid> = sqlx::query_scalar(
             r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline"
-               SET "status" = 'Notification Sent',
-                   "statusMessage" = $2,
+               SET "status" = $2,
+                   "statusMessage" = $3,
                    "version" = "version" + 1,
                    "updatedAt" = NOW()
                WHERE "_id" = $1
@@ -1455,7 +1454,8 @@ impl LiveNotificationDispatcher {
                RETURNING "_id""#,
         )
         .bind(page.execution_log_timeline_id)
-        .bind(ON_CALL_PAGE_SENT_STATUS_MESSAGE)
+        .bind(line_status)
+        .bind(line_message)
         .fetch_optional(&mut *tx)
         .await?;
         tx.commit().await?;
