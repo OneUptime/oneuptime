@@ -939,13 +939,6 @@ pub(super) async fn admin_add_notification_method(
     let method_type = meta
         .verifiable
         .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
-    let value = payload
-        .get("value")
-        .or_else(|| payload.get("address"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| DomainError::BadData("value is required.".to_string()))?;
     if !state
         .store
         .is_active_project_member(&project_id, &target_uid)
@@ -953,6 +946,11 @@ pub(super) async fn admin_add_notification_method(
     {
         return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
     }
+    let person = MethodOwner {
+        project_id: &project_id,
+        user_id: &target_uid,
+    };
+    let value = read_new_address(&state, &payload, method_type, meta.label, person, None).await?;
     let is_added_by_admin = !props
         .user_id
         .as_deref()
@@ -964,9 +962,27 @@ pub(super) async fn admin_add_notification_method(
             method_type,
             VerificationChannelKind::Sms | VerificationChannelKind::Call
         );
+    let mut record = NotificationChannelRecord {
+        id: Uuid::new_v4().to_string(),
+        kind: method_type,
+        project_id: project_id.clone(),
+        user_id: target_uid.clone(),
+        address: value,
+        is_verified: false,
+        is_added_by_admin,
+        verification_code_digest: None,
+        verification_code_expires_at_ms: None,
+        verification_failed_attempts: 0,
+        verification_code_sent_at_ms: None,
+        last_send_error: None,
+        referenced_by_rules_count: 0,
+    };
+    if !skip_first_code {
+        assert_code_can_be_sent(&state, &record).await?;
+    }
 
     let mut was_code_sent = false;
-    let created_id = if let (Some(records), Some(table), Some(addr_col)) = (
+    if let (Some(records), Some(table), Some(addr_col)) = (
         state.records.as_ref(),
         find_table(meta.table),
         meta.address_col,
@@ -974,7 +990,7 @@ pub(super) async fn admin_add_notification_method(
         let mut create_data = Map::new();
         create_data.insert("projectId".to_string(), json!(project_id));
         create_data.insert("userId".to_string(), json!(target_uid));
-        create_data.insert(addr_col.to_string(), json!(value));
+        create_data.insert(addr_col.to_string(), json!(record.address));
         create_data.insert("isVerified".to_string(), json!(false));
         create_data.insert("isAddedByAdmin".to_string(), json!(is_added_by_admin));
         create_data.insert(
@@ -988,34 +1004,14 @@ pub(super) async fn admin_add_notification_method(
             .create(table, create_data, &InteractionProps::root(), Vec::new())
             .await
             .map_err(DomainError::from)?;
+        if let Some(id) = created.record.get("_id").and_then(Value::as_str) {
+            record.id = id.to_string();
+        }
         // The create sends the first code itself.
         let sent_at = created.record.get("verificationCodeSentAt");
         was_code_sent = sent_at.is_some_and(|at| !at.is_null());
-        created
-            .record
-            .get("_id")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| Uuid::new_v4().to_string())
-    } else {
-        Uuid::new_v4().to_string()
-    };
+    }
 
-    let record = NotificationChannelRecord {
-        id: created_id,
-        kind: method_type,
-        project_id: project_id.clone(),
-        user_id: target_uid.clone(),
-        address: value.to_string(),
-        is_verified: false,
-        is_added_by_admin,
-        verification_code_digest: None,
-        verification_code_expires_at_ms: None,
-        verification_failed_attempts: 0,
-        verification_code_sent_at_ms: None,
-        last_send_error: None,
-        referenced_by_rules_count: 0,
-    };
     let saved = if skip_first_code || was_code_sent {
         if state.records.is_none() {
             state
@@ -1216,104 +1212,101 @@ pub(super) async fn admin_update_notification_method(
         .ok_or_else(|| DomainError::NotFound("Notification method not found.".to_string()))?;
     let old_masked = mask_identifier(&channel.address, kind == VerificationChannelKind::Email);
     let was_verified = channel.is_verified;
+    let person = MethodOwner {
+        project_id: &project_id,
+        user_id: &target_uid,
+    };
+    let address = read_new_address(&state, &payload, kind, meta.label, person, Some(&mid)).await?;
     let allow_unverified = allow_unverified_admin_phone_for_server(&state).await;
-    if let Some(addr) = payload
-        .get("value")
-        .or_else(|| payload.get("address"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        channel.address = addr.to_string();
-        channel.is_verified = false;
-        channel.is_added_by_admin = !props
-            .user_id
-            .as_deref()
-            .is_some_and(|actor| actor.eq_ignore_ascii_case(&target_uid));
-        channel.verification_code_sent_at_ms = None;
-        let skip_first_code = channel.is_added_by_admin
-            && allow_unverified
-            && matches!(
-                kind,
-                VerificationChannelKind::Sms | VerificationChannelKind::Call
-            );
-        if let (Some(records), Some(table), Some(addr_col), Ok(mid_uuid)) = (
-            state.records.as_ref(),
-            find_table(meta.table),
-            meta.address_col,
-            Uuid::parse_str(&mid),
-        ) {
-            let mut update_data = Map::new();
-            update_data.insert(addr_col.to_string(), json!(addr));
-            update_data.insert("isVerified".to_string(), json!(false));
-            update_data.insert(
-                "isAddedByAdmin".to_string(),
-                json!(channel.is_added_by_admin),
-            );
-            if skip_first_code {
-                update_data.insert(
-                    "verificationCode".to_string(),
-                    json!(format!("cleared:{}", Uuid::new_v4())),
-                );
-                update_data.insert("verificationCodeExpiresAt".to_string(), Value::Null);
-                update_data.insert("verificationFailedAttempts".to_string(), json!(0));
-                update_data.insert("verificationCodeSentAt".to_string(), Value::Null);
-            }
-            records
-                .update_by(
-                    table,
-                    UpdateBy::by_id(mid_uuid, update_data, InteractionProps::root()),
-                )
-                .await
-                .map_err(DomainError::from)?;
-        }
+    channel.address = address;
+    channel.is_verified = false;
+    channel.is_added_by_admin = !props
+        .user_id
+        .as_deref()
+        .is_some_and(|actor| actor.eq_ignore_ascii_case(&target_uid));
+    channel.verification_code_sent_at_ms = None;
+    let skip_first_code = channel.is_added_by_admin
+        && allow_unverified
+        && matches!(
+            kind,
+            VerificationChannelKind::Sms | VerificationChannelKind::Call
+        );
+    if !skip_first_code {
+        assert_code_can_be_sent(&state, &channel).await?;
+    }
+    if let (Some(records), Some(table), Some(addr_col), Ok(mid_uuid)) = (
+        state.records.as_ref(),
+        find_table(meta.table),
+        meta.address_col,
+        Uuid::parse_str(&mid),
+    ) {
+        let mut update_data = Map::new();
+        update_data.insert(addr_col.to_string(), json!(channel.address));
+        update_data.insert("isVerified".to_string(), json!(false));
+        update_data.insert(
+            "isAddedByAdmin".to_string(),
+            json!(channel.is_added_by_admin),
+        );
         if skip_first_code {
-            channel.verification_code_digest = None;
-            channel.verification_code_expires_at_ms = None;
-            channel.verification_failed_attempts = 0;
-            channel.verification_code_sent_at_ms = None;
-            if state.records.is_none() {
-                state
-                    .store
-                    .upsert_notification_channel(channel.clone())
-                    .await?;
-            }
-        } else {
-            let (issued, code) = issue_channel_verification_code(&state, channel).await?;
-            dispatch_channel_verification_code(&state, &issued, &code).await;
-            channel = issued;
+            update_data.insert(
+                "verificationCode".to_string(),
+                json!(format!("cleared:{}", Uuid::new_v4())),
+            );
+            update_data.insert("verificationCodeExpiresAt".to_string(), Value::Null);
+            update_data.insert("verificationFailedAttempts".to_string(), json!(0));
+            update_data.insert("verificationCodeSentAt".to_string(), Value::Null);
         }
-        let view = admin_method_view(&channel, allow_unverified)
-            .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
-        let new_masked = view
-            .get("maskedIdentifier")
-            .and_then(Value::as_str)
-            .unwrap_or(IDENTIFIER_MASK);
-        let is_usable_unverified = view
-            .get("isUsableUnverified")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        record_admin_method_change(
-            &state,
-            AdminMethodOwnerNotice {
-                meta,
-                action: "update",
-                record_id: &mid,
-                actor_uid: props.user_id.as_deref(),
-                target_uid: &target_uid,
-                project_id: &project_id,
-                masked_identifier: new_masked,
-                replaced_masked_identifier: Some(&old_masked),
-                removed_was_verified: Some(was_verified),
-                is_usable_unverified,
-            },
-            &props,
-        )
-        .await;
-        return Ok(Json(view));
+        records
+            .update_by(
+                table,
+                UpdateBy::by_id(mid_uuid, update_data, InteractionProps::root()),
+            )
+            .await
+            .map_err(DomainError::from)?;
+    }
+    if skip_first_code {
+        channel.verification_code_digest = None;
+        channel.verification_code_expires_at_ms = None;
+        channel.verification_failed_attempts = 0;
+        channel.verification_code_sent_at_ms = None;
+        if state.records.is_none() {
+            state
+                .store
+                .upsert_notification_channel(channel.clone())
+                .await?;
+        }
+    } else {
+        let (issued, code) = issue_channel_verification_code(&state, channel).await?;
+        dispatch_channel_verification_code(&state, &issued, &code).await;
+        channel = issued;
     }
     let view = admin_method_view(&channel, allow_unverified)
         .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
+    let new_masked = view
+        .get("maskedIdentifier")
+        .and_then(Value::as_str)
+        .unwrap_or(IDENTIFIER_MASK);
+    let is_usable_unverified = view
+        .get("isUsableUnverified")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    record_admin_method_change(
+        &state,
+        AdminMethodOwnerNotice {
+            meta,
+            action: "update",
+            record_id: &mid,
+            actor_uid: props.user_id.as_deref(),
+            target_uid: &target_uid,
+            project_id: &project_id,
+            masked_identifier: new_masked,
+            replaced_masked_identifier: Some(&old_masked),
+            removed_was_verified: Some(was_verified),
+            is_usable_unverified,
+        },
+        &props,
+    )
+    .await;
     Ok(Json(view))
 }
 
