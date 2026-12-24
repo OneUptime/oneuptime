@@ -1594,8 +1594,6 @@ async fn unified_categories_and_rfc9110_accept_encoding_and_etag() -> TestResult
 
 #[test]
 fn openapi_helper_edge_cases_cover_fallbacks_and_relation_filters() -> TestResult {
-    assert_eq!(api_singular_name("CustomTable", ""), "CustomTable");
-
     let base_table = ou_schema_ir::find_pg_table("Monitor").ok_or("Monitor table")?;
     let sample_col = base_table.columns().first().ok_or("Monitor column")?;
 

@@ -1,5 +1,50 @@
 [
   {
+    "name": "lookup_context",
+    "title": "Lookup Telemetry Context",
+    "description": "Discover telemetry services (name to ID), metric names, and attribute keys for logs, traces, metrics, or exceptions.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "What to look up (required).",
+          "enum": [
+            "services",
+            "metricNames",
+            "attributeKeys"
+          ]
+        },
+        "nameSearch": {
+          "type": "string",
+          "description": "Filter results whose name contains this text."
+        },
+        "telemetryType": {
+          "type": "string",
+          "description": "For attributeKeys lookups: which signal's attri…",
+          "enum": [
+            "Log",
+            "Trace",
+            "Metric",
+            "Exception"
+          ]
+        },
+        "metricName": {
+          "type": "string",
+          "description": "For attributeKeys lookups of telemetryType Metr…"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "get_trace",
     "title": "Get Trace Waterfall",
     "description": "Get the full span waterfall for a traceId with durations, statuses, parent-child hierarchy, and exceptions.",
@@ -130,9 +175,9 @@
     }
   },
   {
-    "name": "log_histogram",
-    "title": "Log Volume Histogram",
-    "description": "Get time-bucketed log counts split by severity to spot error spikes and onset timestamps.",
+    "name": "baseline_anomaly",
+    "title": "Detect Metric Anomaly",
+    "description": "Check whether a metric is anomalous against its learned hour-of-week rolling baseline (mean +/- sigma band).",
     "toolsets": [
       "sre",
       "telemetry"
@@ -140,127 +185,40 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "startTime": {
-          "type": "string",
-          "description": "ISO 8601 start."
-        },
-        "endTime": {
-          "type": "string",
-          "description": "ISO 8601 end."
-        },
-        "severityTexts": {
-          "type": "array",
-          "description": "Filter to these severities before bucketing.",
-          "items": {
-            "type": "string"
-          }
-        },
-        "bodySearchText": {
-          "type": "string",
-          "description": "Only count logs whose body contains this text."
-        },
-        "serviceId": {
-          "type": "string",
-          "description": "Service UUID."
-        }
-      },
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "search_logs",
-    "title": "Search Logs",
-    "description": "Search recent log lines by time range, severity, body substring, traceId, serviceId, or attributes.",
-    "toolsets": [
-      "sre",
-      "telemetry"
-    ],
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "startTime": {
-          "type": "string",
-          "description": "ISO 8601 start."
-        },
-        "endTime": {
-          "type": "string",
-          "description": "ISO 8601 end."
-        },
-        "severityTexts": {
-          "type": "array",
-          "description": "Filter by severity, e.g.",
-          "items": {
-            "type": "string"
-          }
-        },
-        "bodySearchText": {
-          "type": "string",
-          "description": "Only logs whose body contains this text."
-        },
-        "traceId": {
-          "type": "string",
-          "description": "Trace ID."
-        },
-        "serviceId": {
-          "type": "string",
-          "description": "Service UUID."
-        },
-        "attributes": {
-          "type": "object",
-          "description": "Only logs whose attributes equal these values,…",
-          "additionalProperties": {
-            "type": "string"
-          }
-        },
-        "limit": {
-          "type": "number",
-          "description": "Max results."
-        }
-      },
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "lookup_context",
-    "title": "Lookup Telemetry Context",
-    "description": "Discover telemetry services (name to ID), metric names, and attribute keys for logs, traces, metrics, or exceptions.",
-    "toolsets": [
-      "sre",
-      "telemetry"
-    ],
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "type": {
-          "type": "string",
-          "description": "What to look up (required).",
-          "enum": [
-            "services",
-            "metricNames",
-            "attributeKeys"
-          ]
-        },
-        "nameSearch": {
-          "type": "string",
-          "description": "Filter results whose name contains this text."
-        },
-        "telemetryType": {
-          "type": "string",
-          "description": "For attributeKeys lookups: which signal's attri…",
-          "enum": [
-            "Log",
-            "Trace",
-            "Metric",
-            "Exception"
-          ]
-        },
         "metricName": {
           "type": "string",
-          "description": "For attributeKeys lookups of telemetryType Metr…"
+          "description": "Exact metric name (required)."
+        },
+        "entityId": {
+          "type": "string",
+          "description": "Service, host, or monitor UUID."
+        },
+        "atTime": {
+          "type": "string",
+          "description": "ISO 8601 time (default now)."
+        },
+        "sensitivity": {
+          "type": "string",
+          "description": "Sigma band width.",
+          "enum": [
+            "Low",
+            "Medium",
+            "High"
+          ]
+        },
+        "windowDays": {
+          "type": "number",
+          "description": "Baseline window days.",
+          "enum": [
+            14,
+            28,
+            60,
+            90
+          ]
         }
       },
       "required": [
-        "type"
+        "metricName"
       ],
       "additionalProperties": false
     }
@@ -449,6 +407,481 @@
       "required": [
         "filePath"
       ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "log_histogram",
+    "title": "Log Volume Histogram",
+    "description": "Get time-bucketed log counts split by severity to spot error spikes and onset timestamps.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "description": "ISO 8601 start."
+        },
+        "endTime": {
+          "type": "string",
+          "description": "ISO 8601 end."
+        },
+        "severityTexts": {
+          "type": "array",
+          "description": "Filter to these severities before bucketing.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "bodySearchText": {
+          "type": "string",
+          "description": "Only count logs whose body contains this text."
+        },
+        "serviceId": {
+          "type": "string",
+          "description": "Service UUID."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "search_logs",
+    "title": "Search Logs",
+    "description": "Search recent log lines by time range, severity, body substring, traceId, serviceId, or attributes.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "description": "ISO 8601 start."
+        },
+        "endTime": {
+          "type": "string",
+          "description": "ISO 8601 end."
+        },
+        "severityTexts": {
+          "type": "array",
+          "description": "Filter by severity, e.g.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "bodySearchText": {
+          "type": "string",
+          "description": "Only logs whose body contains this text."
+        },
+        "traceId": {
+          "type": "string",
+          "description": "Trace ID."
+        },
+        "serviceId": {
+          "type": "string",
+          "description": "Service UUID."
+        },
+        "attributes": {
+          "type": "object",
+          "description": "Only logs whose attributes equal these values,…",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_profile_hotspots",
+    "title": "Get Profile Hotspots",
+    "description": "Find CPU or memory hotspot functions from continuous profiling, ranked by self and total share with source locations.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "description": "ISO 8601 start."
+        },
+        "endTime": {
+          "type": "string",
+          "description": "ISO 8601 end."
+        },
+        "serviceId": {
+          "type": "string",
+          "description": "Service UUID."
+        },
+        "profileType": {
+          "type": "string",
+          "description": "Profile kind."
+        },
+        "onlyOwnCode": {
+          "type": "boolean",
+          "description": "Only app code."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "compare_profiles",
+    "title": "Compare Profile Windows",
+    "description": "Diff continuous profiles across two time windows (or around a deploy changeTime) to find CPU/memory regressions.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "serviceId": {
+          "type": "string",
+          "description": "Service UUID."
+        },
+        "profileType": {
+          "type": "string",
+          "description": "Profile kind."
+        },
+        "changeTime": {
+          "type": "string",
+          "description": "A deploy or change time (ISO 8601): compares th…"
+        },
+        "windowMinutes": {
+          "type": "number",
+          "description": "With changeTime: how many minutes on each side…"
+        },
+        "beforeStartTime": {
+          "type": "string",
+          "description": "Start of the earlier window (ISO 8601)."
+        },
+        "beforeEndTime": {
+          "type": "string",
+          "description": "End of the earlier window (ISO 8601)."
+        },
+        "afterStartTime": {
+          "type": "string",
+          "description": "Start of the later window (ISO 8601)."
+        },
+        "afterEndTime": {
+          "type": "string",
+          "description": "End of the later window (ISO 8601)."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_profile_function",
+    "title": "Get Profile Function Callers",
+    "description": "Inspect a profiled function's callers, callees, and share of CPU or memory in a time window.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "description": "ISO 8601 start."
+        },
+        "endTime": {
+          "type": "string",
+          "description": "ISO 8601 end."
+        },
+        "functionName": {
+          "type": "string",
+          "description": "The function's name exactly as the profile show…"
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Its file as the profile shows it."
+        },
+        "serviceId": {
+          "type": "string",
+          "description": "Service UUID."
+        },
+        "profileType": {
+          "type": "string",
+          "description": "Profile kind."
+        },
+        "beforeStartTime": {
+          "type": "string",
+          "description": "Start of a window to compare with (ISO 8601)."
+        },
+        "beforeEndTime": {
+          "type": "string",
+          "description": "End of the window to compare with (ISO 8601)."
+        }
+      },
+      "required": [
+        "functionName"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "recent_changes",
+    "title": "Recent Changes Feed",
+    "description": "Chronological feed of deploys, K8s rollouts, config changes, cloud activity, new exceptions, monitor flips, and maintenance.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "description": "ISO 8601 start."
+        },
+        "endTime": {
+          "type": "string",
+          "description": "ISO 8601 end."
+        },
+        "serviceId": {
+          "type": "string",
+          "description": "Service UUID."
+        },
+        "cloudResourceId": {
+          "type": "string",
+          "description": "Cloud resource UUID."
+        },
+        "cloudAccountId": {
+          "type": "string",
+          "description": "Cloud account ID."
+        },
+        "limitPerSource": {
+          "type": "number",
+          "description": "Max items per source."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_change_details",
+    "title": "Get Change Details",
+    "description": "Inspect one change event by changeId (from recent_changes), including shipped commits, PRs, and touched files.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "changeId": {
+          "type": "string",
+          "description": "The change's id (changeId in recent_changes)."
+        }
+      },
+      "required": [
+        "changeId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "query_slos",
+    "title": "Query SLOs and Error Budgets",
+    "description": "Query SLO compliance, error budget remaining, burn rates, deploy-freeze policy tiers, and burn-rate rules.",
+    "toolsets": [
+      "sre",
+      "slos"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sloId": {
+          "type": "string",
+          "description": "Get one SLO by its ID — includes the full defin…"
+        },
+        "sloStatus": {
+          "type": "string",
+          "description": "Only list SLOs currently in this status (e.g.",
+          "enum": [
+            "Healthy",
+            "At Risk",
+            "Budget Exhausted",
+            "Waiting",
+            "Misconfigured",
+            "Paused"
+          ]
+        },
+        "includeArchived": {
+          "type": "boolean",
+          "description": "Also list archived SLOs (default false)."
+        },
+        "nameSearch": {
+          "type": "string",
+          "description": "Filter SLOs whose name contains this text."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        },
+        "skip": {
+          "type": "number",
+          "description": "Pagination offset."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "query_monitors",
+    "title": "Query Monitor Health",
+    "description": "Query monitors ordered problems-first with status, disabled/unchecked flags, owners, and status timelines.",
+    "toolsets": [
+      "sre",
+      "monitors"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "monitorId": {
+          "type": "string",
+          "description": "Get one monitor by its ID, including its owners…"
+        },
+        "nameSearch": {
+          "type": "string",
+          "description": "Filter monitors whose name contains this text."
+        },
+        "monitorStatusName": {
+          "type": "string",
+          "description": "Only monitors currently in this status, matched…"
+        },
+        "problemsOnly": {
+          "type": "boolean",
+          "description": "true = only monitors whose current status is NO…"
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        },
+        "skip": {
+          "type": "number",
+          "description": "Pagination offset."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_on_call_status",
+    "title": "Get Current On-Call Status",
+    "description": "See who is currently on call across on-call policies, schedules, and escalation levels.",
+    "toolsets": [
+      "sre",
+      "on-call"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scheduleId": {
+          "type": "string",
+          "description": "Get the current on-call status of one schedule…"
+        },
+        "onCallPolicyId": {
+          "type": "string",
+          "description": "Get who would be paged by each escalation rule…"
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "query_on_call_pages",
+    "title": "Query On-Call Pages",
+    "description": "Query recent on-call execution logs, escalations, notified responders, and acknowledgement status.",
+    "toolsets": [
+      "sre",
+      "on-call"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "onCallPolicyId": {
+          "type": "string",
+          "description": "Only pages of this on-call policy."
+        },
+        "incidentId": {
+          "type": "string",
+          "description": "Only pages triggered by this incident."
+        },
+        "alertId": {
+          "type": "string",
+          "description": "Only pages triggered by this alert."
+        },
+        "startTime": {
+          "type": "string",
+          "description": "ISO 8601 start."
+        },
+        "endTime": {
+          "type": "string",
+          "description": "ISO 8601 end."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        },
+        "skip": {
+          "type": "number",
+          "description": "Pagination offset."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "query_on_call_policies",
+    "title": "Query On-Call Policies",
+    "description": "Query on-call policies, escalation rules, schedules, and on-call routing definitions.",
+    "toolsets": [
+      "sre",
+      "on-call"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "onCallPolicyId": {
+          "type": "string",
+          "description": "Get one on-call policy by its ID (includes desc…"
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        },
+        "skip": {
+          "type": "number",
+          "description": "Pagination offset."
+        }
+      },
       "additionalProperties": false
     }
   },
@@ -709,538 +1142,6 @@
     }
   },
   {
-    "name": "baseline_anomaly",
-    "title": "Detect Metric Anomaly",
-    "description": "Check whether a metric is anomalous against its learned hour-of-week rolling baseline (mean +/- sigma band).",
-    "toolsets": [
-      "sre",
-      "telemetry"
-    ],
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "metricName": {
-          "type": "string",
-          "description": "Exact metric name (required)."
-        },
-        "entityId": {
-          "type": "string",
-          "description": "Service, host, or monitor UUID."
-        },
-        "atTime": {
-          "type": "string",
-          "description": "ISO 8601 time (default now)."
-        },
-        "sensitivity": {
-          "type": "string",
-          "description": "Sigma band width.",
-          "enum": [
-            "Low",
-            "Medium",
-            "High"
-          ]
-        },
-        "windowDays": {
-          "type": "number",
-          "description": "Baseline window days.",
-          "enum": [
-            14,
-            28,
-            60,
-            90
-          ]
-        }
-      },
-      "required": [
-        "metricName"
-      ],
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "get_profile_hotspots",
-    "title": "Get Profile Hotspots",
-    "description": "Find CPU or memory hotspot functions from continuous profiling, ranked by self and total share with source locations.",
-    "toolsets": [
-      "sre",
-      "telemetry"
-    ],
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "startTime": {
-          "type": "string",
-          "description": "ISO 8601 start."
-        },
-        "endTime": {
-          "type": "string",
-          "description": "ISO 8601 end."
-        },
-        "serviceId": {
-          "type": "string",
-          "description": "Service UUID."
-        },
-        "profileType": {
-          "type": "string",
-          "description": "Profile kind."
-        },
-        "onlyOwnCode": {
-          "type": "boolean",
-          "description": "Only app code."
-        },
-        "limit": {
-          "type": "number",
-          "description": "Max results."
-        }
-      },
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "compare_profiles",
-    "title": "Compare Profile Windows",
-    "description": "Diff continuous profiles across two time windows (or around a deploy changeTime) to find CPU/memory regressions.",
-    "toolsets": [
-      "sre",
-      "telemetry"
-    ],
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "serviceId": {
-          "type": "string",
-          "description": "Service UUID."
-        },
-        "profileType": {
-          "type": "string",
-          "description": "Profile kind."
-        },
-        "changeTime": {
-          "type": "string",
-          "description": "A deploy or change time (ISO 8601): compares th…"
-        },
-        "windowMinutes": {
-          "type": "number",
-          "description": "With changeTime: how many minutes on each side…"
-        },
-        "beforeStartTime": {
-          "type": "string",
-          "description": "Start of the earlier window (ISO 8601)."
-        },
-        "beforeEndTime": {
-          "type": "string",
-          "description": "End of the earlier window (ISO 8601)."
-        },
-        "afterStartTime": {
-          "type": "string",
-          "description": "Start of the later window (ISO 8601)."
-        },
-        "afterEndTime": {
-          "type": "string",
-          "description": "End of the later window (ISO 8601)."
-        },
-        "limit": {
-          "type": "number",
-          "description": "Max results."
-        }
-      },
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "get_profile_function",
-    "title": "Get Profile Function Callers",
-    "description": "Inspect a profiled function's callers, callees, and share of CPU or memory in a time window.",
-    "toolsets": [
-      "sre",
-      "telemetry"
-    ],
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "startTime": {
-          "type": "string",
-          "description": "ISO 8601 start."
-        },
-        "endTime": {
-          "type": "string",
-          "description": "ISO 8601 end."
-        },
-        "functionName": {
-          "type": "string",
-          "description": "The function's name exactly as the profile show…"
-        },
-        "fileName": {
-          "type": "string",
-          "description": "Its file as the profile shows it."
-        },
-        "serviceId": {
-          "type": "string",
-          "description": "Service UUID."
-        },
-        "profileType": {
-          "type": "string",
-          "description": "Profile kind."
-        },
-        "beforeStartTime": {
-          "type": "string",
-          "description": "Start of a window to compare with (ISO 8601)."
-        },
-        "beforeEndTime": {
-          "type": "string",
-          "description": "End of the window to compare with (ISO 8601)."
-        }
-      },
-      "required": [
-        "functionName"
-      ],
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "recent_changes",
-    "title": "Recent Changes Feed",
-    "description": "Chronological feed of deploys, K8s rollouts, config changes, cloud activity, new exceptions, monitor flips, and maintenance.",
-    "toolsets": [
-      "sre",
-      "telemetry"
-    ],
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "startTime": {
-          "type": "string",
-          "description": "ISO 8601 start."
-        },
-        "endTime": {
-          "type": "string",
-          "description": "ISO 8601 end."
-        },
-        "serviceId": {
-          "type": "string",
-          "description": "Service UUID."
-        },
-        "cloudResourceId": {
-          "type": "string",
-          "description": "Cloud resource UUID."
-        },
-        "cloudAccountId": {
-          "type": "string",
-          "description": "Cloud account ID."
-        },
-        "limitPerSource": {
-          "type": "number",
-          "description": "Max items per source."
-        }
-      },
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "get_change_details",
-    "title": "Get Change Details",
-    "description": "Inspect one change event by changeId (from recent_changes), including shipped commits, PRs, and touched files.",
-    "toolsets": [
-      "sre",
-      "telemetry"
-    ],
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "changeId": {
-          "type": "string",
-          "description": "The change's id (changeId in recent_changes)."
-        }
-      },
-      "required": [
-        "changeId"
-      ],
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "query_monitors",
-    "title": "Query Monitor Health",
-    "description": "Query monitors ordered problems-first with status, disabled/unchecked flags, owners, and status timelines.",
-    "toolsets": [
-      "sre",
-      "monitors"
-    ],
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "monitorId": {
-          "type": "string",
-          "description": "Get one monitor by its ID, including its owners…"
-        },
-        "nameSearch": {
-          "type": "string",
-          "description": "Filter monitors whose name contains this text."
-        },
-        "monitorStatusName": {
-          "type": "string",
-          "description": "Only monitors currently in this status, matched…"
-        },
-        "problemsOnly": {
-          "type": "boolean",
-          "description": "true = only monitors whose current status is NO…"
-        },
-        "limit": {
-          "type": "number",
-          "description": "Max results."
-        },
-        "skip": {
-          "type": "number",
-          "description": "Pagination offset."
-        }
-      },
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "query_slos",
-    "title": "Query SLOs and Error Budgets",
-    "description": "Query SLO compliance, error budget remaining, burn rates, deploy-freeze policy tiers, and burn-rate rules.",
-    "toolsets": [
-      "sre",
-      "slos"
-    ],
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "sloId": {
-          "type": "string",
-          "description": "Get one SLO by its ID — includes the full defin…"
-        },
-        "sloStatus": {
-          "type": "string",
-          "description": "Only list SLOs currently in this status (e.g.",
-          "enum": [
-            "Healthy",
-            "At Risk",
-            "Budget Exhausted",
-            "Waiting",
-            "Misconfigured",
-            "Paused"
-          ]
-        },
-        "includeArchived": {
-          "type": "boolean",
-          "description": "Also list archived SLOs (default false)."
-        },
-        "nameSearch": {
-          "type": "string",
-          "description": "Filter SLOs whose name contains this text."
-        },
-        "limit": {
-          "type": "number",
-          "description": "Max results."
-        },
-        "skip": {
-          "type": "number",
-          "description": "Pagination offset."
-        }
-      },
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "query_on_call_policies",
-    "title": "Query On-Call Policies",
-    "description": "Query on-call policies, escalation rules, schedules, and on-call routing definitions.",
-    "toolsets": [
-      "sre",
-      "on-call"
-    ],
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "onCallPolicyId": {
-          "type": "string",
-          "description": "Get one on-call policy by its ID (includes desc…"
-        },
-        "limit": {
-          "type": "number",
-          "description": "Max results."
-        },
-        "skip": {
-          "type": "number",
-          "description": "Pagination offset."
-        }
-      },
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "get_on_call_status",
-    "title": "Get Current On-Call Status",
-    "description": "See who is currently on call across on-call policies, schedules, and escalation levels.",
-    "toolsets": [
-      "sre",
-      "on-call"
-    ],
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "scheduleId": {
-          "type": "string",
-          "description": "Get the current on-call status of one schedule…"
-        },
-        "onCallPolicyId": {
-          "type": "string",
-          "description": "Get who would be paged by each escalation rule…"
-        },
-        "limit": {
-          "type": "number",
-          "description": "Max results."
-        }
-      },
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "query_on_call_pages",
-    "title": "Query On-Call Pages",
-    "description": "Query recent on-call execution logs, escalations, notified responders, and acknowledgement status.",
-    "toolsets": [
-      "sre",
-      "on-call"
-    ],
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "onCallPolicyId": {
-          "type": "string",
-          "description": "Only pages of this on-call policy."
-        },
-        "incidentId": {
-          "type": "string",
-          "description": "Only pages triggered by this incident."
-        },
-        "alertId": {
-          "type": "string",
-          "description": "Only pages triggered by this alert."
-        },
-        "startTime": {
-          "type": "string",
-          "description": "ISO 8601 start."
-        },
-        "endTime": {
-          "type": "string",
-          "description": "ISO 8601 end."
-        },
-        "limit": {
-          "type": "number",
-          "description": "Max results."
-        },
-        "skip": {
-          "type": "number",
-          "description": "Pagination offset."
-        }
-      },
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "query_runbooks",
-    "title": "Query Runbooks",
-    "description": "Read runbooks and their documented diagnostic and remediation steps.",
-    "toolsets": [
-      "sre",
-      "workflows"
-    ],
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "runbookId": {
-          "type": "string",
-          "description": "Get one runbook by its ID — returns the full or…"
-        },
-        "limit": {
-          "type": "number",
-          "description": "Max results."
-        },
-        "skip": {
-          "type": "number",
-          "description": "Pagination offset."
-        }
-      },
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "query_rum_applications",
-    "title": "Query RUM Applications",
-    "description": "List Real User Monitoring (RUM) browser and mobile applications with ingestion status and IDs.",
-    "toolsets": [
-      "sre",
-      "telemetry"
-    ],
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "rumApplicationId": {
-          "type": "string",
-          "description": "One RUM application's OneUptime UUID."
-        },
-        "nameSearch": {
-          "type": "string",
-          "description": "Only applications whose name contains this text."
-        },
-        "limit": {
-          "type": "number",
-          "description": "Max results."
-        },
-        "skip": {
-          "type": "number",
-          "description": "Pagination offset."
-        }
-      },
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "query_rum_web_vitals",
-    "title": "Query RUM Web Vitals",
-    "description": "Query Core Web Vitals (LCP, INP, CLS, TTFB, FCP) and frontend performance metrics for a RUM application.",
-    "toolsets": [
-      "sre",
-      "telemetry"
-    ],
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "startTime": {
-          "type": "string",
-          "description": "ISO 8601 start."
-        },
-        "endTime": {
-          "type": "string",
-          "description": "ISO 8601 end."
-        },
-        "rumApplicationId": {
-          "type": "string",
-          "description": "Required RUM application UUID from query_rum_ap…"
-        },
-        "vital": {
-          "type": "string",
-          "description": "One vital to inspect; omitted returns all five.",
-          "enum": [
-            "lcp",
-            "inp",
-            "cls",
-            "fcp",
-            "ttfb"
-          ]
-        }
-      },
-      "required": [
-        "rumApplicationId"
-      ],
-      "additionalProperties": false
-    }
-  },
-  {
     "name": "query_telemetry_resources",
     "title": "Query Infrastructure Resources",
     "description": "List monitored infrastructure resources (hosts, K8s clusters, Docker/Podman hosts, databases, cloud resources).",
@@ -1466,6 +1367,105 @@
         "resourceType",
         "resourceId"
       ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "query_rum_applications",
+    "title": "Query RUM Applications",
+    "description": "List Real User Monitoring (RUM) browser and mobile applications with ingestion status and IDs.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "rumApplicationId": {
+          "type": "string",
+          "description": "One RUM application's OneUptime UUID."
+        },
+        "nameSearch": {
+          "type": "string",
+          "description": "Only applications whose name contains this text."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        },
+        "skip": {
+          "type": "number",
+          "description": "Pagination offset."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "query_rum_web_vitals",
+    "title": "Query RUM Web Vitals",
+    "description": "Query Core Web Vitals (LCP, INP, CLS, TTFB, FCP) and frontend performance metrics for a RUM application.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "description": "ISO 8601 start."
+        },
+        "endTime": {
+          "type": "string",
+          "description": "ISO 8601 end."
+        },
+        "rumApplicationId": {
+          "type": "string",
+          "description": "Required RUM application UUID from query_rum_ap…"
+        },
+        "vital": {
+          "type": "string",
+          "description": "One vital to inspect; omitted returns all five.",
+          "enum": [
+            "lcp",
+            "inp",
+            "cls",
+            "fcp",
+            "ttfb"
+          ]
+        }
+      },
+      "required": [
+        "rumApplicationId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "query_runbooks",
+    "title": "Query Runbooks",
+    "description": "Read runbooks and their documented diagnostic and remediation steps.",
+    "toolsets": [
+      "sre",
+      "workflows"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "runbookId": {
+          "type": "string",
+          "description": "Get one runbook by its ID — returns the full or…"
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        },
+        "skip": {
+          "type": "number",
+          "description": "Pagination offset."
+        }
+      },
       "additionalProperties": false
     }
   },
