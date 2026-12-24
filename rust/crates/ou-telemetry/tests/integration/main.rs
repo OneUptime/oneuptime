@@ -26,6 +26,7 @@ mod inventory_snapshot_throttle;
 mod key_caches;
 mod key_rate_limit;
 mod key_refusals_on_postgres;
+mod key_resources;
 mod kubernetes_inventory;
 mod llm_cost_budgets;
 mod log_exception_earlier_rules;

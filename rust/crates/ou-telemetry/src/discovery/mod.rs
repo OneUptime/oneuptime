@@ -483,14 +483,9 @@ pub fn rum_application(
                 ("sdkLanguage", &["telemetry.sdk.language"]),
             ],
         );
-    application.facts.push((
-        "clientType",
-        match client {
-            RumClientKind::Mobile => "mobile",
-            RumClientKind::Browser => "browser",
-        }
-        .to_string(),
-    ));
+    application
+        .facts
+        .push(("clientType", client.as_str().to_string()));
     application
 }
 

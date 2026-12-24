@@ -27,7 +27,7 @@ async fn send(
     Ok((status, headers, bytes))
 }
 
-fn build_prom_write_request(metric: &str, value: f64, ts_ms: i64) -> Vec<u8> {
+pub(crate) fn build_prom_write_request(metric: &str, value: f64, ts_ms: i64) -> Vec<u8> {
     let mut lbl1 = ProtoWriter::new();
     lbl1.write_string_field(1, "__name__");
     lbl1.write_string_field(2, metric);

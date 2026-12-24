@@ -113,6 +113,7 @@ pub(super) use std::sync::{Arc, OnceLock};
 pub(super) use thiserror::Error;
 
 mod ingest;
+mod key_resources;
 
 static LOG_EXCEPTION_EXTRACTION_ENABLED: AtomicBool = AtomicBool::new(true);
 
@@ -396,20 +397,12 @@ fn scope_names<'a>(
         .filter(|name| !name.is_empty())
 }
 
-fn resource_attr_map(
-    resource: Option<&OtlpResource>,
-    pinned_service: Option<&str>,
-) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    if let Some(res) = resource {
-        for kv in &res.attributes {
-            map.insert(kv.key.clone(), kv.value.to_attr_string());
-        }
-    }
-    if let Some(pinned) = pinned_service.map(str::trim).filter(|s| !s.is_empty()) {
-        map.insert("service.name".to_string(), pinned.to_string());
-    }
-    map
+fn resource_attr_map(resource: Option<&OtlpResource>) -> BTreeMap<String, String> {
+    resource
+        .into_iter()
+        .flat_map(|resource| &resource.attributes)
+        .map(|kv| (kv.key.clone(), kv.value.to_attr_string()))
+        .collect()
 }
 
 /// What the rows of a vCenter object's swap rates are made with: its resource and their

@@ -1,3 +1,4 @@
+use super::key_resources::filed_under_key;
 use super::*;
 
 struct MetricBatchSidecars {
@@ -21,7 +22,7 @@ impl OtlpIngestService {
         cfg: &ProjectPipelineConfig,
         now: DateTime<Utc>,
     ) -> Result<(RowMaterializeContext, ResolvedPrimaryEntity), IngestProcessError> {
-        let res_map = resource_attr_map(resource, filing.pinned_service_name);
+        let res_map = resource_attr_map(resource);
         let (mut entity_keys, mut scalar_entity_keys) =
             extract_resource_entity_keys(project_id, &res_map);
         let attributes = resource.map_or(&[][..], |r| r.attributes.as_slice());
@@ -207,9 +208,25 @@ impl OtlpIngestService {
         req: &OtlpLogsRequest,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
+        self.ingest_logs(authorized, Cow::Borrowed(req), service_name_header)
+            .await
+    }
+
+    async fn ingest_logs(
+        &self,
+        authorized: &AuthorizedIngest,
+        req: Cow<'_, OtlpLogsRequest>,
+        service_name_header: Option<&str>,
+    ) -> Result<IngestResultStats, IngestProcessError> {
+        let req = filed_under_key(req, &authorized.policy, |req| {
+            req.resource_logs
+                .iter_mut()
+                .map(|batch| &mut batch.resource)
+                .collect()
+        });
         let mut meter = self.meter(authorized, BudgetSignal::Logs).await;
         let stored = self
-            .store_logs(authorized, req, service_name_header, &mut meter)
+            .store_logs(authorized, &req, service_name_header, &mut meter)
             .await;
         meter.settle(stored.is_ok()).await;
         count_records(BudgetSignal::Logs, &stored);
@@ -490,9 +507,25 @@ impl OtlpIngestService {
         req: &OtlpTracesRequest,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
+        self.ingest_traces(authorized, Cow::Borrowed(req), service_name_header)
+            .await
+    }
+
+    async fn ingest_traces(
+        &self,
+        authorized: &AuthorizedIngest,
+        req: Cow<'_, OtlpTracesRequest>,
+        service_name_header: Option<&str>,
+    ) -> Result<IngestResultStats, IngestProcessError> {
+        let req = filed_under_key(req, &authorized.policy, |req| {
+            req.resource_spans
+                .iter_mut()
+                .map(|batch| &mut batch.resource)
+                .collect()
+        });
         let mut meter = self.meter(authorized, BudgetSignal::Traces).await;
         let stored = self
-            .store_traces(authorized, req, service_name_header, &mut meter)
+            .store_traces(authorized, &req, service_name_header, &mut meter)
             .await;
         meter.settle(stored.is_ok()).await;
         count_records(BudgetSignal::Traces, &stored);
@@ -666,9 +699,25 @@ impl OtlpIngestService {
         req: &OtlpMetricsRequest,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
+        self.ingest_metrics(authorized, Cow::Borrowed(req), service_name_header)
+            .await
+    }
+
+    async fn ingest_metrics(
+        &self,
+        authorized: &AuthorizedIngest,
+        req: Cow<'_, OtlpMetricsRequest>,
+        service_name_header: Option<&str>,
+    ) -> Result<IngestResultStats, IngestProcessError> {
+        let req = filed_under_key(req, &authorized.policy, |req| {
+            req.resource_metrics
+                .iter_mut()
+                .map(|batch| &mut batch.resource)
+                .collect()
+        });
         let mut meter = self.meter(authorized, BudgetSignal::Metrics).await;
         let stored = self
-            .store_metrics(authorized, req, service_name_header, &mut meter)
+            .store_metrics(authorized, &req, service_name_header, &mut meter)
             .await;
         meter.settle(stored.is_ok()).await;
         count_records(BudgetSignal::Metrics, &stored);
@@ -1180,9 +1229,25 @@ impl OtlpIngestService {
         req: &OtlpProfilesRequest,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
+        self.ingest_profiles(authorized, Cow::Borrowed(req), service_name_header)
+            .await
+    }
+
+    async fn ingest_profiles(
+        &self,
+        authorized: &AuthorizedIngest,
+        req: Cow<'_, OtlpProfilesRequest>,
+        service_name_header: Option<&str>,
+    ) -> Result<IngestResultStats, IngestProcessError> {
+        let req = filed_under_key(req, &authorized.policy, |req| {
+            req.resource_profiles
+                .iter_mut()
+                .map(|batch| &mut batch.resource)
+                .collect()
+        });
         let mut meter = self.meter(authorized, BudgetSignal::Profiles).await;
         let stored = self
-            .store_profiles(authorized, req, service_name_header, &mut meter)
+            .store_profiles(authorized, &req, service_name_header, &mut meter)
             .await;
         meter.settle(stored.is_ok()).await;
         count_records(BudgetSignal::Profiles, &stored);
@@ -1331,7 +1396,7 @@ impl OtlpIngestService {
                     decode_logs_json(decompressed)?
                 };
                 count_decoded(BudgetSignal::Logs, decompressed.len());
-                self.ingest_typed_logs(authorized, &req, service_name_header)
+                self.ingest_logs(authorized, Cow::Owned(req), service_name_header)
                     .await
             }
             BudgetSignal::Traces => {
@@ -1341,7 +1406,7 @@ impl OtlpIngestService {
                     decode_traces_json(decompressed)?
                 };
                 count_decoded(BudgetSignal::Traces, decompressed.len());
-                self.ingest_typed_traces(authorized, &req, service_name_header)
+                self.ingest_traces(authorized, Cow::Owned(req), service_name_header)
                     .await
             }
             BudgetSignal::Metrics => {
@@ -1351,7 +1416,7 @@ impl OtlpIngestService {
                     decode_metrics_json(decompressed)?
                 };
                 count_decoded(BudgetSignal::Metrics, decompressed.len());
-                self.ingest_typed_metrics(authorized, &req, service_name_header)
+                self.ingest_metrics(authorized, Cow::Owned(req), service_name_header)
                     .await
             }
             BudgetSignal::Profiles => {
@@ -1361,7 +1426,7 @@ impl OtlpIngestService {
                     decode_profiles_json(decompressed)?
                 };
                 count_decoded(BudgetSignal::Profiles, decompressed.len());
-                self.ingest_typed_profiles(authorized, &req, service_name_header)
+                self.ingest_profiles(authorized, Cow::Owned(req), service_name_header)
                     .await
             }
             BudgetSignal::SecurityEvents => Ok(IngestResultStats::default()),

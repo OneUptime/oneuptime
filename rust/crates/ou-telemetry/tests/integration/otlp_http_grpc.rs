@@ -21,6 +21,7 @@ use ou_telemetry::auth::{
 };
 use ou_telemetry::correlation::{entity_key, EntityType};
 use ou_telemetry::decompress::build_raw_zstd_frame;
+use ou_telemetry::discovery::DiscoveredResource;
 use ou_telemetry::metric_catalog::MetricTypeEntry;
 use ou_telemetry::otlp_codec::{
     encode_logs_protobuf, encode_metrics_protobuf, encode_profiles_protobuf,
@@ -51,7 +52,8 @@ use ou_telemetry::pipelines::{
     ScrubPatternType, ScrubRule, SpanStatusMapping, TracePipeline, TracePipelineProcessor,
 };
 use ou_telemetry::service_resolution::{
-    ServiceResolution, ServiceResolutionError, TelemetryServiceResolver, TelemetryServiceStore,
+    NonServiceResourceKind, ServiceResolution, ServiceResolutionError, TelemetryServiceResolver,
+    TelemetryServiceStore,
 };
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use parking_lot::Mutex;
@@ -59,7 +61,8 @@ use std::collections::BTreeMap;
 use tokio::net::TcpStream;
 use tower::ServiceExt;
 
-/// Services named by their names: each resource is filed under `service-<name>`.
+/// Services and applications named by their names: each resource is filed under `service-<name>`,
+/// or `application-<name>` when a browser or an app sent it.
 struct NamedServices;
 
 #[async_trait::async_trait]
@@ -83,6 +86,20 @@ impl TelemetryServiceStore for NamedServices {
     ) -> Result<ServiceResolution, ServiceResolutionError> {
         Err(ServiceResolutionError::NotFound(service_name.to_string()))
     }
+
+    async fn find_or_create_resource(
+        &self,
+        _project_id: &str,
+        resource: &DiscoveredResource,
+    ) -> Result<Option<ServiceResolution>, ServiceResolutionError> {
+        Ok(
+            (resource.kind == NonServiceResourceKind::RumApplication).then(|| ServiceResolution {
+                service_id: format!("application-{}", resource.identifier),
+                retain_telemetry_data_for_days: None,
+                telemetry_retention_config: None,
+            }),
+        )
+    }
 }
 
 fn service_resolver() -> Arc<TelemetryServiceResolver> {
@@ -94,21 +111,21 @@ fn service_resolver() -> Arc<TelemetryServiceResolver> {
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-struct TestHarness {
+pub(crate) struct TestHarness {
     dir: tempfile::TempDir,
     switch: Arc<TelemetryIngestionSwitch>,
-    _keys: Arc<InMemoryKeyStore>,
+    pub(crate) _keys: Arc<InMemoryKeyStore>,
     _rpm: Arc<InMemoryRpmLimiter>,
     shedder: Arc<InMemoryQueueShedder>,
     budget: Arc<InMemoryBudgetGate>,
-    scrub_store: Arc<InMemoryScrubRuleStore>,
-    pipeline_cfg: Arc<InMemoryPipelineConfigProvider>,
-    wal: Arc<WalBatchWriter>,
-    service: Arc<OtlpIngestService>,
+    pub(crate) scrub_store: Arc<InMemoryScrubRuleStore>,
+    pub(crate) pipeline_cfg: Arc<InMemoryPipelineConfigProvider>,
+    pub(crate) wal: Arc<WalBatchWriter>,
+    pub(crate) service: Arc<OtlpIngestService>,
 }
 
 impl TestHarness {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+    pub(crate) fn new() -> Result<Self, Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let mut wal_cfg = WalBatcherConfig::new(WalConfig::new(dir.path().join("wal")));
         wal_cfg.max_batch_rows = 1; // flush immediately to WAL so tests can verify durability!
@@ -417,7 +434,7 @@ fn checksum_trailers() -> http::HeaderMap {
     trailers
 }
 
-async fn send_h2_grpc(
+pub(crate) async fn send_h2_grpc(
     addr: SocketAddr,
     path: &str,
     headers: &[(&str, &str)],
