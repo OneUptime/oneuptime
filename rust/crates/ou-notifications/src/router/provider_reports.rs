@@ -5,6 +5,7 @@
 //! While the database fails, a report is answered with a 5xx, and its provider sends it again.
 //! What the first could not write, the next one does.
 
+use std::future::Future;
 use std::time::Duration;
 
 use axum::http::{HeaderMap, StatusCode};
@@ -162,6 +163,8 @@ fn check_token(kept: Option<&str>, given: &str) -> Result<(), Response> {
 enum LogMoved {
     /// It says now what was reported.
     Now,
+    /// The same, in place of that the call was answered, as which it was counted.
+    FromAnswered,
     /// It said how the message ended before: the report came again, or after another.
     Before,
     /// It says more than the report, or is gone.
@@ -203,14 +206,17 @@ async fn move_sms_log(
     Ok(LogMoved::Before)
 }
 
+/// `overrules`: the call may have been reported as answered before, which was not so.
 async fn move_call_log(
     store: &dyn NotificationDataStore,
     log: &CallLogCallbackRecord,
     report: &ProviderReport<'_>,
+    overrules: bool,
 ) -> Result<LogMoved, DbError> {
     let mut was = log.status.clone();
     for _ in 0..TRIES {
-        if !is_call_status_before_outcome(was.as_deref()) {
+        let was_answered = overrules && was.as_deref() == Some("Success");
+        if !was_answered && !is_call_status_before_outcome(was.as_deref()) {
             return Ok(if was.as_deref() == Some(report.status) {
                 LogMoved::Before
             } else {
@@ -225,7 +231,11 @@ async fn move_call_log(
             report.error_code,
         );
         if write.await? {
-            return Ok(LogMoved::Now);
+            return Ok(if was_answered {
+                LogMoved::FromAnswered
+            } else {
+                LogMoved::Now
+            });
         }
         // Another report was faster.
         let Some(latest) = store.find_call_log_for_callback(&log.id).await? else {
@@ -282,10 +292,96 @@ pub(super) async fn take_call_report(
     log: &CallLogCallbackRecord,
     report: &ProviderReport<'_>,
 ) -> Result<(), DbError> {
+    if report.status == "Voicemail" {
+        return take_machine_report(store, log, report).await;
+    }
+    take_end_of_call(store, log, report, false).await
+}
+
+/// Writes that a machine answered a call: voicemail, or a fax. To its provider such a call was
+/// answered, and it may have reported so before. Nothing is written when the person answered the
+/// page, for then they were on the line.
+pub(super) async fn take_machine_report(
+    store: &dyn NotificationDataStore,
+    log: &CallLogCallbackRecord,
+    report: &ProviderReport<'_>,
+) -> Result<(), DbError> {
+    if is_page_answered(store, log).await? {
+        return Ok(());
+    }
+    overrule_call_report(store, log, report).await
+}
+
+/// Writes how a call ended, also over a report that it was answered, which was not so.
+pub(super) async fn overrule_call_report(
+    store: &dyn NotificationDataStore,
+    log: &CallLogCallbackRecord,
+    report: &ProviderReport<'_>,
+) -> Result<(), DbError> {
+    take_end_of_call(store, log, report, true).await
+}
+
+async fn is_page_answered(
+    store: &dyn NotificationDataStore,
+    log: &CallLogCallbackRecord,
+) -> Result<bool, DbError> {
+    match log.user_on_call_log_timeline_id.as_deref() {
+        Some(page) => store.is_on_call_timeline_answered(page).await,
+        None => Ok(false),
+    }
+}
+
+/// Takes Twilio's `report` that voicemail answered the call `call_id` and that its greeting is
+/// over, which is when it records what is said. `leave_message` says it, and answers whether a
+/// message was left, where that is known.
+///
+/// The log says first that voicemail answered. So a report that comes twice leaves one message,
+/// and one that was left is never said to be missing because the database failed after it.
+pub(super) async fn take_voicemail(
+    store: &dyn NotificationDataStore,
+    log: &CallLogCallbackRecord,
+    report: &ProviderReport<'_>,
+    call_id: &str,
+    leave_message: impl Future<Output = Option<bool>> + Send,
+) -> Result<(), DbError> {
+    if is_page_answered(store, log).await? {
+        return Ok(());
+    }
+    let status = report.status;
+    let said = match move_call_log(store, log, report, true).await? {
+        LogMoved::No => return Ok(()),
+        LogMoved::Now | LogMoved::FromAnswered => {
+            let is_message_left = leave_message.await;
+            let said = CallEnd::Voicemail { is_message_left }.line(Some(call_id));
+            store
+                .move_call_log_status(&log.id, Some(status), status, Some(&said), None)
+                .await?;
+            note_call_health(store, log, report).await;
+            Some(said)
+        }
+        // The first time, the page may not have been told what the log says.
+        LogMoved::Before => {
+            let log = store.find_call_log_for_callback(&log.id).await?;
+            let log = log.filter(|log| log.status.as_deref() == Some(status));
+            log.and_then(|log| log.status_message)
+        }
+    };
+    let page = log.user_on_call_log_timeline_id.as_deref();
+    let end = CallEnd::of_log_status(status);
+    let said = said.as_deref().or(report.message);
+    tell_page(store, page, end.map(CallEnd::page_status), said).await
+}
+
+async fn take_end_of_call(
+    store: &dyn NotificationDataStore,
+    log: &CallLogCallbackRecord,
+    report: &ProviderReport<'_>,
+    overrules: bool,
+) -> Result<(), DbError> {
     let end = CallEnd::of_log_status(report.status);
     let line = end.map(|end| end.line(None));
     let worded = &report.in_words(line.as_deref());
-    let moved = move_call_log(store, log, worded).await?;
+    let moved = move_call_log(store, log, worded, overrules).await?;
     if moved == LogMoved::No {
         return Ok(());
     }
@@ -300,6 +396,8 @@ pub(super) async fn take_call_report(
             }
             _ => count_call_report(report.status, message),
         }
+    }
+    if matches!(moved, LogMoved::Now | LogMoved::FromAnswered) {
         note_call_health(store, log, report).await;
     }
     tell_page(store, page, end.map(CallEnd::page_status), worded.message).await
@@ -310,37 +408,6 @@ pub(super) fn count_voicemail(log: &CallLogCallbackRecord, report: &ProviderRepo
     let page = log.user_on_call_log_timeline_id.as_deref();
     let message = report.counted(log.project_id.as_deref(), page, log.created_at);
     count_twilio_call_report("Voicemail", message, report.lasted);
-}
-
-/// Writes how a call ended over what was reported of it before, which was not so: it counted as
-/// answered, and is not counted again.
-pub(super) async fn overrule_call_report(
-    store: &dyn NotificationDataStore,
-    call_log_id: &str,
-    report: &ProviderReport<'_>,
-) -> Result<(), DbError> {
-    let Some(log) = store.find_call_log_for_callback(call_log_id).await? else {
-        return Ok(());
-    };
-    let was = log.status.as_deref();
-    if is_call_status_before_outcome(was) || was == Some(report.status) {
-        return take_call_report(store, &log, report).await;
-    }
-    let end = CallEnd::of_log_status(report.status);
-    let line = end.map(|end| end.line(None));
-    let worded = &report.in_words(line.as_deref());
-    let write = store.move_call_log_status(
-        &log.id,
-        was,
-        report.status,
-        worded.message,
-        report.error_code,
-    );
-    if write.await? {
-        note_call_health(store, &log, report).await;
-    }
-    let page = log.user_on_call_log_timeline_id.as_deref();
-    tell_page(store, page, end.map(CallEnd::page_status), worded.message).await
 }
 
 /// Tells an on-call page how the message it was sent as went, where that says something of it.
@@ -407,6 +474,11 @@ mod tests {
     #[derive(Debug)]
     struct OneMessage {
         status: Mutex<String>,
+        words: Mutex<Option<String>>,
+        /// Whether its page was answered.
+        is_answered: bool,
+        /// How often the log can still be written.
+        writes_left: Mutex<usize>,
         /// Whether another report writes the log first, each time it is read.
         is_always_overtaken: bool,
         health: Mutex<Vec<ServerDeliveryReport>>,
@@ -417,6 +489,9 @@ mod tests {
         fn of(status: &str) -> Self {
             Self {
                 status: Mutex::new(status.to_owned()),
+                words: Mutex::default(),
+                is_answered: false,
+                writes_left: Mutex::new(usize::MAX),
                 is_always_overtaken: false,
                 health: Mutex::default(),
                 told: Mutex::default(),
@@ -452,6 +527,7 @@ mod tests {
                 project_id: log.project_id,
                 provider_type: Some("Telnyx".to_owned()),
                 status: log.status,
+                status_message: self.words.lock().clone(),
                 status_callback_token: log.status_callback_token,
                 user_on_call_log_timeline_id: log.user_on_call_log_timeline_id,
                 from_number: log.from_number,
@@ -490,10 +566,20 @@ mod tests {
             _: &str,
             from: Option<&str>,
             status: &str,
-            _: Option<&str>,
+            words: Option<&str>,
             _: Option<&str>,
         ) -> Result<bool, DbError> {
-            Ok(self.moves(from, status))
+            let mut left = self.writes_left.lock();
+            let after = left.checked_sub(1);
+            *left = after.ok_or_else(|| DbError::Database("the disk is full".to_owned()))?;
+            let is_so = self.moves(from, status);
+            if is_so {
+                *self.words.lock() = words.map(str::to_owned);
+            }
+            Ok(is_so)
+        }
+        async fn is_on_call_timeline_answered(&self, _: &str) -> Result<bool, DbError> {
+            Ok(self.is_answered)
         }
         async fn record_on_call_timeline_provider_report(
             &self,
@@ -649,6 +735,138 @@ mod tests {
             assert_eq!(*message.told.lock(), vec![line; 2], "{what}");
         }
         Ok(())
+    }
+
+    /// Telnyx, Plivo and a gateway say that a call was answered, and then by whom. A person who
+    /// answered the page was on the line, whatever its provider heard.
+    #[tokio::test]
+    async fn that_a_machine_answered_is_said_also_after_the_call_was_reported_answered(
+    ) -> Result<(), DbError> {
+        let voicemail = "The call was not answered: it went to voicemail.";
+        for (is_answered, before, after, told) in [
+            (false, "Calling", "Voicemail", Some(voicemail)),
+            (false, "Success", "Voicemail", Some(voicemail)),
+            (false, "Voicemail", "Voicemail", Some(voicemail)),
+            (true, "Calling", "Calling", None),
+            (true, "Success", "Success", None),
+        ] {
+            let message = OneMessage {
+                is_answered,
+                ..OneMessage::of(before)
+            };
+            let provider = DeliveryProvider::Telnyx;
+            let report = ProviderReport::new("Voicemail", provider, DeliveryConfig::Server);
+            take_call_report(&message, &message.call(), &report).await?;
+            let what = format!("{before}, answered: {is_answered}");
+            assert_eq!(*message.status.lock(), after, "{what}");
+            let told = told.map(|told| format!("page-1: Not Answered, {told}"));
+            let told: Vec<_> = told.into_iter().collect();
+            assert_eq!(*message.told.lock(), told, "{what}");
+            let is_new = before != after;
+            assert_eq!(message.health.lock().len(), usize::from(is_new), "{what}");
+        }
+
+        // One that rang out before was answered by nobody.
+        let message = OneMessage::of("Missed Call");
+        let report = ProviderReport::new(
+            "Voicemail",
+            DeliveryProvider::Plivo,
+            DeliveryConfig::Project,
+        );
+        take_call_report(&message, &message.call(), &report).await?;
+        assert_eq!(*message.status.lock(), "Missed Call");
+        Ok(())
+    }
+
+    /// Twilio's report of a call that voicemail answered, whose message is `left`, or is not
+    /// known to be: how often that was asked for.
+    async fn voicemail_answers(message: &OneMessage, left: Option<bool>) -> (usize, bool) {
+        let asked = Mutex::new(0);
+        let leave = async {
+            *asked.lock() += 1;
+            left
+        };
+        let words = "The call was not answered: it went to voicemail.";
+        let report = ProviderReport {
+            message: Some(words),
+            ..ProviderReport::new(
+                "Voicemail",
+                DeliveryProvider::Twilio,
+                DeliveryConfig::Server,
+            )
+        };
+        let log = message.call();
+        let taken = take_voicemail(message, &log, &report, "CA1", leave).await;
+        let asked = *asked.lock();
+        (asked, taken.is_ok())
+    }
+
+    #[tokio::test]
+    async fn the_log_and_the_page_say_whether_voicemail_was_left_a_message() {
+        for (left, ending) in [
+            (Some(true), ", and a message was left."),
+            (Some(false), ", and no message was left."),
+            // Twilio did not answer, so nobody knows.
+            (None, "."),
+        ] {
+            for before in ["Calling", "Success"] {
+                let message = OneMessage::of(before);
+                // Twilio sends a report again that it got no answer to.
+                for asked in [1, 0] {
+                    assert_eq!(voicemail_answers(&message, left).await, (asked, true));
+                }
+                let said = format!(
+                    "Call ID: CA1. The call was not answered: it went to voicemail{ending}"
+                );
+                assert_eq!(*message.status.lock(), "Voicemail");
+                assert_eq!(message.words.lock().as_deref(), Some(said.as_str()));
+                let told = format!("page-1: Not Answered, {said}");
+                assert_eq!(*message.told.lock(), vec![told; 2]);
+                assert_eq!(message.health.lock().len(), 1);
+            }
+        }
+
+        // Nothing is said over a call that somebody is on, or that nobody answered.
+        let is_answered = OneMessage {
+            is_answered: true,
+            ..OneMessage::of("Calling")
+        };
+        for (message, status) in [
+            (is_answered, "Calling"),
+            (OneMessage::of("Missed Call"), "Missed Call"),
+        ] {
+            assert_eq!(voicemail_answers(&message, Some(true)).await, (0, true));
+            assert_eq!(*message.status.lock(), status);
+        }
+    }
+
+    /// Before the log says that voicemail answered no message is left, and once it does no second.
+    #[tokio::test]
+    async fn voicemail_is_left_one_message_also_when_the_database_fails() {
+        let message = OneMessage {
+            writes_left: Mutex::new(0),
+            ..OneMessage::of("Calling")
+        };
+        assert_eq!(
+            voicemail_answers(&message, Some(true)).await,
+            (0, false),
+            "nothing written"
+        );
+        *message.writes_left.lock() = 1;
+        assert_eq!(
+            voicemail_answers(&message, Some(true)).await,
+            (1, false),
+            "not whether it was left"
+        );
+        assert_eq!(*message.told.lock(), Vec::<String>::new());
+
+        // It is not said that none was left.
+        *message.writes_left.lock() = usize::MAX;
+        assert_eq!(voicemail_answers(&message, Some(true)).await, (0, true));
+        let said = "The call was not answered: it went to voicemail.";
+        assert_eq!(message.words.lock().as_deref(), Some(said));
+        let told = format!("page-1: Not Answered, {said}");
+        assert_eq!(*message.told.lock(), [told]);
     }
 
     /// Why a message did not arrive is said without its own ID, so that the next one that does not

@@ -16,7 +16,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use hmac::{Hmac, Mac};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_notifications::router::{
-    TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
+    TwilioSigner, TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
 };
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -972,7 +972,10 @@ impl TwilioStatusCallbackSignatures {
 
 #[async_trait]
 impl TwilioStatusCallbackChecks for TwilioStatusCallbackSignatures {
-    async fn is_signed(&self, request: TwilioStatusCallbackRequest<'_>) -> Result<bool, String> {
+    async fn signed_by(
+        &self,
+        request: TwilioStatusCallbackRequest<'_>,
+    ) -> Result<Option<TwilioSigner>, String> {
         let webhook = TwilioWebhookRequest {
             headers: request.headers,
             original_url: request.original_url,
@@ -990,12 +993,15 @@ impl TwilioStatusCallbackChecks for TwilioStatusCallbackSignatures {
         let now = Utc::now();
         let key = Self::key_of(request.callback);
         match signed {
-            TwilioSignatureCheck::Signed(_) => {
+            TwilioSignatureCheck::Signed(account) => {
                 // Twilio's callbacks reach this server, for OneUptime Health (#12940).
                 self.health
                     .record_accepted(key, now, self.cache.as_deref())
                     .await;
-                Ok(true)
+                Ok(Some(TwilioSigner {
+                    account_sid: account.account_sid,
+                    auth_token: account.auth_token,
+                }))
             }
             TwilioSignatureCheck::Refused(reason) => {
                 let kind = request.callback.kind();
@@ -1014,7 +1020,7 @@ impl TwilioStatusCallbackChecks for TwilioStatusCallbackSignatures {
                         self.atomic_cache.as_deref(),
                     )
                     .await;
-                Ok(false)
+                Ok(None)
             }
         }
     }

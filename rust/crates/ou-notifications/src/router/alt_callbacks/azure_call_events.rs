@@ -293,6 +293,6 @@ impl AzureCall<'_> {
     /// The person heard nothing, so nobody was paged, whatever was written down before.
     async fn said_nothing(&self, message: &str) -> Result<(), DbError> {
         let report = self.report("Error", message, None);
-        overrule_call_report(self.store, &self.log.id, &report).await
+        overrule_call_report(self.store, self.log, &report).await
     }
 }
