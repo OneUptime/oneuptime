@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use serde_json::{Map, Value};
 
 use crate::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
+use crate::visitors::AFFECTED_RESOURCE_HEADING;
 
 /// `MaxLabelsInTitle`: how many labels the inline summary names.
 pub const MAX_LABELS_IN_TITLE: usize = 3;
@@ -173,7 +174,7 @@ pub fn markdown_block(labels: &[DisplaySeriesLabel]) -> String {
         .collect();
     let lines: Vec<MarkdownArg<'_>> = lines.iter().map(MarkdownArg::Markdown).collect();
     let list = FeedMarkdown::bullet_list(&lines, None);
-    format!("**Affected resource**\n{}", list.as_str())
+    format!("{AFFECTED_RESOURCE_HEADING}\n{}", list.as_str())
 }
 
 /// `truncateValue`: a long value's end, after `...` - generated names put what tells them
