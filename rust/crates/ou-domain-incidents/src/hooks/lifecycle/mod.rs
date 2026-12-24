@@ -4,6 +4,7 @@
 //! (`ScheduledMaintenanceTemplateHooks`), and reminder rule hooks (`#14418`, `#14419`, `#14420`).
 
 pub(super) use super::moved_together::{self, Taken};
+use super::public_notes::{post_note_of_change, refuse_note_on_private_record};
 pub(super) use super::records::add_owners;
 pub(super) use super::role_feed_text::RoleCause;
 pub(super) use super::{
@@ -141,9 +142,11 @@ impl TimelineStateLock {
 
 /// Reads and permission-checks `privateNote`, `publicNote`, and `writtenRootCause` from
 /// `create_by.misc_data_props` BEFORE acquiring locks or inserting the timeline row.
-pub(crate) fn extract_and_check_state_change_side_effects(
+pub(crate) async fn extract_and_check_state_change_side_effects(
+    ctx: HookContext<'_>,
     record_kind: StateTimelineRecordKind,
     project_id: &str,
+    record_id: &str,
     misc: &Map<String, Value>,
     props: &InteractionProps,
 ) -> Result<StateTransitionSideEffects, DbError> {
@@ -174,28 +177,49 @@ pub(crate) fn extract_and_check_state_change_side_effects(
             other => DbError::BadData(other.to_string()),
         })?;
     }
+    refuse_note_on_private_record(ctx, record_kind, record_id, &effects).await?;
     Ok(effects)
 }
 
+/// A state change that was saved, with what was asked for besides.
+#[derive(Clone, Copy)]
+pub(crate) struct SavedStateChange<'a> {
+    pub(crate) kind: StateTimelineRecordKind,
+    pub(crate) project_id: &'a str,
+    pub(crate) record_id: &'a str,
+    /// The state the record moved to.
+    pub(crate) state_id: &'a str,
+    /// The change's row, and the create that wrote it.
+    pub(crate) row: &'a PgRow,
+    pub(crate) create_by: &'a CreateBy,
+    pub(crate) effects: &'a StateTransitionSideEffects,
+}
+
 /// Applies validated `privateNote`, `publicNote`, and `writtenRootCause` side effects
-/// through `ctx.service` as the caller (`caller_props`) so public note approval policies,
+/// through `ctx.service` as whoever made the change, so public note approval policies,
 /// feed items, and subscriber notifications all execute cleanly. Answers whether the written
 /// root cause was saved (`StateChangeRootCause.save`): the investigation of a record the change
 /// resolves is graded against it then.
 pub(crate) async fn apply_state_change_side_effects(
     ctx: HookContext<'_>,
-    record_kind: StateTimelineRecordKind,
-    project_id: &str,
-    record_id: &str,
-    starts_at_val: Option<&Value>,
-    caller_props: &InteractionProps,
-    effects: &StateTransitionSideEffects,
+    change: SavedStateChange<'_>,
 ) -> bool {
+    let SavedStateChange {
+        kind: record_kind,
+        project_id,
+        record_id,
+        row,
+        create_by,
+        effects,
+        ..
+    } = change;
+    let caller_props = &create_by.props;
     if project_id.is_empty() || record_id.is_empty() {
         return false;
     }
     let mut is_root_cause_written = false;
-    let posted_at = starts_at_val
+    let posted_at = row
+        .get("startsAt")
         .filter(|v| !v.is_null())
         .cloned()
         .unwrap_or_else(|| json!(now_text()));
@@ -231,41 +255,7 @@ pub(crate) async fn apply_state_change_side_effects(
     }
 
     // 2. Public note posted as the caller so approval policies and subscriber notifications apply.
-    if let Some(ref note) = effects.public_note {
-        let public_note_target = match record_kind {
-            StateTimelineRecordKind::Incident => Some(("IncidentPublicNote", "incidentId")),
-            StateTimelineRecordKind::IncidentEpisode => {
-                Some(("IncidentEpisodePublicNote", "incidentEpisodeId"))
-            }
-            StateTimelineRecordKind::ScheduledMaintenance => {
-                Some(("ScheduledMaintenancePublicNote", "scheduledMaintenanceId"))
-            }
-            StateTimelineRecordKind::Alert | StateTimelineRecordKind::AlertEpisode => None,
-        };
-        if let Some((note_tbl_name, fk_col)) = public_note_target {
-            if let Ok(note_tbl) = table(note_tbl_name) {
-                let row = object([
-                    ("projectId", json!(project_id)),
-                    (fk_col, json!(record_id)),
-                    ("note", json!(note)),
-                    ("postedAt", posted_at.clone()),
-                ]);
-                if let Err(err) = ctx
-                    .service
-                    .create(note_tbl, row, caller_props, Vec::new())
-                    .await
-                {
-                    tracing::error!(
-                        table = note_tbl_name,
-                        record_id,
-                        project_id,
-                        error = %err,
-                        "Failed posting publicNote side effect after state change"
-                    );
-                }
-            }
-        }
-    }
+    post_note_of_change(ctx, &change, posted_at.clone()).await;
 
     // 3. Private / internal note posted as the caller.
     if let Some(ref note) = effects.private_note {
