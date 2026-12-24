@@ -70,7 +70,7 @@ use super::suggestion::{
 };
 use super::target_access::{
     get_cluster_statuses_for_subject, get_project_gates, get_status_for_cluster,
-    get_status_for_resource, load_linked_cloud_resources_for_account,
+    get_status_for_resource, load_linked_cloud_resources_for_account, TargetRemediationMode,
 };
 use super::{iso_time, RemediationServices};
 
@@ -335,18 +335,20 @@ async fn prepare_cluster_round(
     }
 
     // Resolve effective mode (FullAuto vs Suggest) against live settings, breaker, and holds.
-    let mut mode = if snapshot_full_auto && status.remediation_mode.runs_round_unattended() {
+    let runs_on_its_own = status
+        .remediation_mode
+        .lets_round_run_unattended(fix.round());
+    let mut mode = if snapshot_full_auto && runs_on_its_own {
         ToolkitMode::FullAuto
     } else {
         ToolkitMode::Suggest
     };
     let mut downgrade_reason: Option<String> = None;
 
-    if snapshot_full_auto && !status.remediation_mode.runs_round_unattended() {
-        downgrade_reason = Some(format!(
-            "cluster \"{}\" is now set to {} — proposing commands for human approval instead of running unattended",
-            status.cluster_name,
-            status.remediation_mode.as_str()
+    if snapshot_full_auto && !runs_on_its_own {
+        downgrade_reason = Some(asks_now(
+            &format!("cluster \"{}\"", status.cluster_name),
+            status.remediation_mode,
         ));
     }
 
@@ -464,6 +466,19 @@ async fn prepare_cluster_round(
     }))
 }
 
+/// Why a round that was made to run on its own asks: the mode `target` was set to since.
+fn asks_now(target: &str, mode: TargetRemediationMode) -> String {
+    let asks = if mode == TargetRemediationMode::Automatic {
+        ", which asks for approval of every follow-up round"
+    } else {
+        ""
+    };
+    format!(
+        "{target} is now set to {}{asks} — proposing commands for human approval instead of running unattended",
+        mode.as_str()
+    )
+}
+
 async fn prepare_resource_round(
     ctx: &RoundPrepContext<'_>,
     kind: super::resource_type::AiResourceType,
@@ -507,19 +522,20 @@ async fn prepare_resource_round(
         )));
     }
 
-    let mut mode = if snapshot_full_auto && status.ai_remediation_mode.runs_round_unattended() {
+    let runs_on_its_own = status
+        .ai_remediation_mode
+        .lets_round_run_unattended(fix.round());
+    let mut mode = if snapshot_full_auto && runs_on_its_own {
         ToolkitMode::FullAuto
     } else {
         ToolkitMode::Suggest
     };
     let mut downgrade_reason: Option<String> = None;
 
-    if snapshot_full_auto && !status.ai_remediation_mode.runs_round_unattended() {
-        downgrade_reason = Some(format!(
-            "{} \"{}\" is now set to {} — proposing commands for human approval instead of running unattended",
-            kind.noun(),
-            status.resource_name,
-            status.ai_remediation_mode.as_str()
+    if snapshot_full_auto && !runs_on_its_own {
+        downgrade_reason = Some(asks_now(
+            &format!("{} \"{}\"", kind.noun(), status.resource_name),
+            status.ai_remediation_mode,
         ));
     }
 

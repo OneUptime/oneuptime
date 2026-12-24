@@ -11,6 +11,21 @@ use regex_automata::meta::Regex;
 
 use super::command_plan::{CommandStepType, CommandTier, PlanCommand};
 
+/// Which kubectl changes are safe: what an Automatic cluster runs without a human
+/// (`KUBECTL_SAFE_CHANGES_SUMMARY`).
+pub(crate) const KUBECTL_SAFE_CHANGES: &str = "rollout restart/undo/pause/resume of one workload, scale of one workload to a non-zero replica count, delete of one named pod, cordon/uncordon of one node, and label/annotate of one pod or workload with unreserved keys — each on exactly ONE named object (TYPE/NAME, e.g. deployment/web), never a selector, --all, several names or a bare kind";
+
+/// Which kubectl changes a human approves whatever the cluster's mode; goes on after "a"
+/// (`KUBECTL_ALWAYS_ASKS_SUMMARY`).
+pub(crate) const KUBECTL_ALWAYS_ASKS: &str = "write in a protected namespace (kube-system, kube-public, kube-node-lease), a node drain, a node taint and a patch of a Node always need a human, in every mode — Bypass approval and the allowlist included";
+
+/// Which changes to a resource are safe (`RESOURCE_SAFE_CHANGES_SUMMARY`).
+pub(crate) const RESOURCE_SAFE_CHANGES: &str = "a reversible change to exactly ONE named object — restart or start one container, a rolling restart of one service, start one VM, restart one unit, cancel one query — never several objects at once";
+
+/// Which changes to a resource a human approves whatever its mode; goes on after "a"
+/// (`RESOURCE_ALWAYS_ASKS_SUMMARY`).
+pub(crate) const RESOURCE_ALWAYS_ASKS: &str = "change the resource's command policy marks as always needing a human (draining a Swarm node, migrating a VM, putting an ESXi host into maintenance, killing a process on a host, ...) always needs a human, in every mode — Bypass approval and the allowlist included";
+
 /// Outcome of evaluating a Bash command against the command policy (`CommandPolicyVerdict`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BashPolicyVerdict {
