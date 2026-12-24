@@ -1,7 +1,7 @@
 //! CRUD record execution helpers for BaseModel workflow steps.
 
 use super::*;
-use crate::components::CustomFieldMergeUpdate;
+use crate::components::{CustomFieldMergeUpdate, TEMPLATE_COLUMN};
 use crate::step_log::StepLog;
 
 pub(super) async fn find(
@@ -41,30 +41,6 @@ pub(super) async fn find(
 }
 
 const MAX_OWNERS_ON_CREATE: usize = 50;
-
-/// Incident template fields applied onto a new Incident when not explicitly set in `json`.
-const INCIDENT_TEMPLATE_SCALAR_FIELDS: [(&str, &str); 7] = [
-    ("title", "title"),
-    ("description", "description"),
-    ("incidentSeverityId", "incidentSeverityId"),
-    ("initialIncidentStateId", "currentIncidentStateId"),
-    ("changeMonitorStatusToId", "changeMonitorStatusToId"),
-    ("isVisibleOnStatusPage", "isVisibleOnStatusPage"),
-    ("isScopedToStatusPages", "isScopedToStatusPages"),
-];
-
-/// Incident template relation lists copied when absent in `json`.
-const INCIDENT_TEMPLATE_LIST_FIELDS: [&str; 9] = [
-    "monitors",
-    "hosts",
-    "kubernetesClusters",
-    "dockerHosts",
-    "podmanHosts",
-    "services",
-    "onCallDutyPolicies",
-    "labels",
-    "statusPages",
-];
 
 /// Reads a template ID from `args["incidentTemplateId"]` when `table` is `Incident`
 /// (`CreateOneBaseModel.readTemplateArgument`).
@@ -140,140 +116,6 @@ fn parse_text_entries(value: Option<&Value>) -> Vec<String> {
             .collect(),
         _ => Vec::new(),
     }
-}
-
-/// Applies an `IncidentTemplate` onto `fields` (explicit keys in `fields` always win) and
-/// returns any template owner user/team IDs to attach on create.
-async fn apply_incident_template(
-    template_id: &str,
-    fields: &mut Map<String, Value>,
-    store: &dyn BaseModelStore,
-    principal: &RunPrincipal,
-) -> Result<(Vec<String>, Vec<String>), StepError> {
-    let tpl_query = Map::from_iter([
-        ("_id".to_string(), Value::String(template_id.to_string())),
-        (
-            "projectId".to_string(),
-            Value::String(principal.project_id.clone()),
-        ),
-    ]);
-    // Request both scalar fields and all M2M relation lists on `IncidentTemplate` so
-    // `PgBaseModelStore` hydrates monitors, hosts, services, on-call policies, labels,
-    // and status pages (matching `IncidentService.createFromTemplate`).
-    let mut tpl_select = Map::new();
-    tpl_select.insert("_id".to_string(), Value::Bool(true));
-    let tpl_table = Table::find("IncidentTemplate");
-    let has_field = |col: &str| tpl_table.is_none_or(|t| t.is_column(col));
-    for (src_col, _) in INCIDENT_TEMPLATE_SCALAR_FIELDS {
-        if has_field(src_col) {
-            tpl_select.insert(src_col.to_string(), Value::Bool(true));
-        }
-    }
-    if has_field("customFields") {
-        tpl_select.insert("customFields".to_string(), Value::Bool(true));
-    }
-    for list_col in INCIDENT_TEMPLATE_LIST_FIELDS {
-        if has_field(list_col) {
-            tpl_select.insert(list_col.to_string(), json!({ "_id": true }));
-        }
-    }
-    let found = store
-        .find_many(
-            "IncidentTemplate",
-            principal,
-            &tpl_query,
-            Some(&tpl_select),
-            1,
-        )
-        .await
-        .map_err(store_failed)?;
-    let Some(template) = found
-        .into_iter()
-        .next()
-        .and_then(|v| v.as_object().cloned())
-    else {
-        return Err(StepError::Failed(format!(
-            "Incident template {template_id} not found."
-        )));
-    };
-
-    for (src_col, dst_col) in INCIDENT_TEMPLATE_SCALAR_FIELDS {
-        let missing_or_empty = !fields.contains_key(dst_col)
-            || fields
-                .get(dst_col)
-                .is_some_and(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()));
-        if missing_or_empty {
-            if let Some(val) = template.get(src_col).filter(|v| !v.is_null()) {
-                fields.insert(dst_col.to_string(), val.clone());
-            }
-        }
-    }
-
-    // Merge template customFields under explicit customFields (explicit keys win).
-    if let Some(tpl_cf) = template.get("customFields").and_then(Value::as_object) {
-        let mut merged = tpl_cf.clone();
-        if let Some(explicit_cf) = fields.get("customFields").and_then(Value::as_object) {
-            for (k, v) in explicit_cf {
-                merged.insert(k.clone(), v.clone());
-            }
-        }
-        fields.insert("customFields".to_string(), Value::Object(merged));
-    }
-
-    for list_col in INCIDENT_TEMPLATE_LIST_FIELDS {
-        if !fields.contains_key(list_col) {
-            if let Some(val) = template.get(list_col).filter(|v| !v.is_null()) {
-                fields.insert(list_col.to_string(), val.clone());
-            }
-        }
-    }
-
-    let owner_query = Map::from_iter([
-        (
-            "incidentTemplateId".to_string(),
-            Value::String(template_id.to_string()),
-        ),
-        (
-            "projectId".to_string(),
-            Value::String(principal.project_id.clone()),
-        ),
-    ]);
-    let tpl_user_ids: Vec<String> = store
-        .find_many(
-            "IncidentTemplateOwnerUser",
-            principal,
-            &owner_query,
-            None,
-            100,
-        )
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|r| {
-            r.get("userId")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-        })
-        .collect();
-    let tpl_team_ids: Vec<String> = store
-        .find_many(
-            "IncidentTemplateOwnerTeam",
-            principal,
-            &owner_query,
-            None,
-            100,
-        )
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|r| {
-            r.get("teamId")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-        })
-        .collect();
-
-    Ok((tpl_user_ids, tpl_team_ids))
 }
 
 /// Reads `ownerUsers` (UUIDs or emails) and `ownerTeams` (UUIDs) arguments for `Create One`
@@ -421,69 +263,35 @@ pub(super) async fn create_one(
     assert_ids_are_resolved(&fields, table)?;
     log_unknown_columns(&fields, table, "", logs);
 
-    let mut template_owner_users = Vec::new();
-    let mut template_owner_teams = Vec::new();
-    if let Some(ref tpl_id) = template_id {
-        let (tpl_u, tpl_t) = apply_incident_template(tpl_id, &mut fields, store, principal).await?;
-        template_owner_users = tpl_u;
-        template_owner_teams = tpl_t;
-    }
-
     link_affected_resources_setting(
         table.name(),
         &mut fields,
+        template_id.as_deref(),
         args.get("affectedResources"),
         store,
         principal,
         logs,
     )
-    .await;
+    .await
+    .map_err(store_failed)?;
 
-    let (arg_owner_users, arg_owner_teams) =
-        read_owners_on_create(args, store, principal, logs).await;
-    let mut all_owner_users = Vec::new();
-    let mut seen_u = BTreeSet::new();
-    for uid in arg_owner_users.into_iter().chain(template_owner_users) {
-        if seen_u.insert(uid.to_lowercase()) {
-            all_owner_users.push(uid);
-        }
-    }
-    let mut all_owner_teams = Vec::new();
-    let mut seen_t = BTreeSet::new();
-    for tid in arg_owner_teams.into_iter().chain(template_owner_teams) {
-        if seen_t.insert(tid.to_lowercase()) {
-            all_owner_teams.push(tid);
-        }
-    }
-
+    let (owner_users, owner_teams) = read_owners_on_create(args, store, principal, logs).await;
     let mut misc = Map::new();
-    if !all_owner_users.is_empty() {
-        misc.insert(
-            "ownerUsers".to_string(),
-            Value::Array(
-                all_owner_users
-                    .into_iter()
-                    .map(|id| json!({ "_id": id }))
-                    .collect(),
-            ),
-        );
+    for (key, ids) in [("ownerUsers", owner_users), ("ownerTeams", owner_teams)] {
+        let mut seen = BTreeSet::new();
+        let owners: Vec<Value> = ids
+            .into_iter()
+            .filter(|id| seen.insert(id.to_lowercase()))
+            .map(|id| json!({ "_id": id }))
+            .collect();
+        if !owners.is_empty() {
+            misc.insert(key.to_string(), Value::Array(owners));
+        }
     }
-    if !all_owner_teams.is_empty() {
-        misc.insert(
-            "ownerTeams".to_string(),
-            Value::Array(
-                all_owner_teams
-                    .into_iter()
-                    .map(|id| json!({ "_id": id }))
-                    .collect(),
-            ),
-        );
-    }
-    if let Some(tpl_id) = template_id {
-        misc.insert(
-            "createdIncidentTemplateId".to_string(),
-            Value::String(tpl_id),
-        );
+    // The incident's own hooks fill in what the template gives and the step leaves out, as they do
+    // for a form's incident, and add the template's owners.
+    if let Some(template_id) = template_id {
+        misc.insert(TEMPLATE_COLUMN.to_string(), Value::String(template_id));
     }
 
     let record_data = record_to_create(fields, table, project_id, "", logs);
