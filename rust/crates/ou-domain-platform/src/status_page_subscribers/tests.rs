@@ -2,15 +2,15 @@ use super::{
     check_public_webhook, confirm_subscription, default_email_subject, describe_subscriber_contact,
     describe_subscriber_limit, enforce_subscriber_rate_limit, get_subscription,
     get_unsubscribe_link_details, holds_its_contact, is_valid_email, is_valid_slack_webhook,
-    is_valid_teams_webhook, language_to_store, manage_subscription, normalize_subscriber_language,
-    notice_channel_name, page_template_email, read_resource_ids, reader_language_of,
-    resolve_status_page_base_url, resolve_status_page_logo_url, status_page_language, subscribe,
-    subscriber_chat_message, subscriber_language, subscriber_list_tab, subscriber_list_url,
-    subscriber_sms_text, subscriber_webhook_payload, team_unsubscribe_notice_email,
-    unsubscribe_with_link, update_subscription, validate_public_subscriber_webhook,
-    verify_subscriber_token, ConfirmSubscriptionQuery, LiveSubscriberNotifier,
-    NewSubscriberMessages, SubscriberMessageKind, SubscriberMessageLimits,
-    SubscriberRateLimitChannel, SubscriberRateLimitContact, SubscriberRateLimitScope,
+    language_to_store, manage_subscription, normalize_subscriber_language, notice_channel_name,
+    page_template_email, read_resource_ids, reader_language_of, resolve_status_page_base_url,
+    resolve_status_page_logo_url, status_page_language, subscribe, subscriber_chat_message,
+    subscriber_language, subscriber_list_tab, subscriber_list_url, subscriber_sms_text,
+    subscriber_webhook_payload, team_unsubscribe_notice_email, unsubscribe_with_link,
+    update_subscription, validate_public_subscriber_webhook, verify_subscriber_token,
+    ConfirmSubscriptionQuery, LiveSubscriberNotifier, NewSubscriberMessages, SubscriberMessageKind,
+    SubscriberMessageLimits, SubscriberRateLimitChannel, SubscriberRateLimitContact,
+    SubscriberRateLimitScope,
 };
 use crate::pg_store::PgPlatformStore;
 use crate::state::{
@@ -31,7 +31,7 @@ use ou_config::EnvSource;
 use ou_db_pg::{DbError, PgRow};
 use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryLedger, LedgerRead, HOUR_MS};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
-use ou_model_hooks::StatusPageSubscriberMessages;
+use ou_model_hooks::{is_valid_teams_incoming_webhook_url, StatusPageSubscriberMessages};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_log::EmailLogRow;
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -1366,21 +1366,25 @@ async fn a_visitor_is_not_told_whether_a_webhooks_host_name_exists() {
 #[tokio::test]
 async fn subscriber_validation_urls_limits_and_rate_limit_behaviors() {
     // 1. Teams webhook hosts
-    assert!(is_valid_teams_webhook(
+    assert!(is_valid_teams_incoming_webhook_url(
         "https://acme.webhook.office.com/webhookb2/abc"
     ));
-    assert!(is_valid_teams_webhook(
+    assert!(is_valid_teams_incoming_webhook_url(
         "https://prod.logic.azure.com/workflows/1"
     ));
-    assert!(is_valid_teams_webhook(
+    assert!(is_valid_teams_incoming_webhook_url(
         "https://env.environment.api.powerplatform.com/invoke"
     ));
-    assert!(is_valid_teams_webhook(
+    assert!(is_valid_teams_incoming_webhook_url(
         "https://outlook.office365.com/webhook/1"
     ));
-    assert!(!is_valid_teams_webhook("http://acme.webhook.office.com/x"));
-    assert!(!is_valid_teams_webhook("https://evil.example.com/hook"));
-    assert!(!is_valid_teams_webhook("not a url"));
+    assert!(!is_valid_teams_incoming_webhook_url(
+        "http://acme.webhook.office.com/x"
+    ));
+    assert!(!is_valid_teams_incoming_webhook_url(
+        "https://evil.example.com/hook"
+    ));
+    assert!(!is_valid_teams_incoming_webhook_url("not a url"));
 
     // 2. Public subscriber webhook SSRF validation
     assert!(validate_public_subscriber_webhook("not-a-url")
@@ -2008,13 +2012,15 @@ async fn subscriber_validation_routes_and_notifier_cover_all_channels_and_unsubs
         "http://hooks.slack.com/services/T0/B0/XX"
     ));
     assert!(!is_valid_slack_webhook("https://example.com/services/T0"));
-    assert!(is_valid_teams_webhook(
+    assert!(is_valid_teams_incoming_webhook_url(
         "https://contoso.webhook.office.com/webhookb2/abc"
     ));
-    assert!(!is_valid_teams_webhook(
+    assert!(!is_valid_teams_incoming_webhook_url(
         "http://contoso.webhook.office.com/webhookb2/abc"
     ));
-    assert!(!is_valid_teams_webhook("https://evil.example/webhook"));
+    assert!(!is_valid_teams_incoming_webhook_url(
+        "https://evil.example/webhook"
+    ));
 
     assert!(validate_public_subscriber_webhook("not a url")
         .await

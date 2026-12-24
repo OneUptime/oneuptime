@@ -165,7 +165,7 @@ export const getMicrosoftTeamsDocumentation: MessagingDocumentationFunction = (
     notes: [
       {
         type: ComponentDocumentationNoteType.Warning,
-        text: "When using a webhook URL, only Teams webhook URLs work: ones on `environment.api.powerplatform.com`, `logic.azure.com`, `office.com` or `office365.com`.",
+        text: "When using a webhook URL, only Teams webhook URLs work: ones on `environment.api.powerplatform.com`, `logic.azure.com`, `office.com` or `office365.com`, or, in the US Government clouds, on `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` or `logic.azure.us`.",
       },
     ],
     learnMore: [

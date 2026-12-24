@@ -1161,7 +1161,6 @@ fn resource_defaults_unit_helpers_cover_validation_dates_origins_passwords_and_w
         Some(None)
     );
     assert!(normalize_subscriber_hook_language(Some(&json!(42))).is_err());
-    assert!(!is_valid_subscriber_teams_webhook("mailto:ops@example.com"));
 }
 
 #[tokio::test]

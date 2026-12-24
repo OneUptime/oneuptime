@@ -129,7 +129,7 @@ Microsoft Teams 채널에 메시지를 게시합니다. 블록 이름은 **Teams
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **연결된 Teams 팀** | 선택 사항. 연결된 Microsoft Teams 워크스페이스의 팀 또는 팀 ID로, 연결된 Teams 채널과 함께 사용합니다. |
 | **연결된 Teams 채널** | 선택 사항. 연결된 Microsoft Teams 워크스페이스의 채널 또는 채널 이름·ID입니다. 아래의 Teams Incoming Webhook URL을 사용하려면 비워 두세요. |
-| **Teams 수신 웹훅 URL** | 게시할 채널의 웹훅으로, `office.com`, `office365.com`, `logic.azure.com`, `environment.api.powerplatform.com` 의 `https` URL입니다. Microsoft 가이드에서 [Teams Workflows로 만드는 방법](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams)을 볼 수 있습니다. |
+| **Teams 수신 웹훅 URL** | 게시할 채널의 웹훅으로, `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us`, `environment.api.powerplatform.com` 의 `https` URL입니다. Microsoft 가이드에서 [Teams Workflows로 만드는 방법](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams)을 볼 수 있습니다. |
 | **메시지 텍스트**               | 보낼 텍스트. 수신 웹훅이 받는 크기(보내는 형태로 약 12,000자)보다 큰 메시지는 잘리고 "… (truncated — see OneUptime for the full text)"로 끝납니다.                                                                                             |
 | **재시도** | **추가 필드** 아래, 선택 사항. 일시적인 오류로 요청이 실패할 때의 재시도 횟수(0~5). 기본값은 0입니다. |
 | **재시도 지연 (ms)** | **추가 필드** 아래, 선택 사항. 첫 재시도 전 초기 지연 시간(밀리초, 시도마다 두 배). 기본값은 1000입니다. |

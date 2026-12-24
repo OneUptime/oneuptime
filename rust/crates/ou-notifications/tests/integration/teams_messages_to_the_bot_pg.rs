@@ -225,6 +225,33 @@ async fn a_mention_and_a_personal_chat_are_answered_once() -> TestResult {
     Ok(())
 }
 
+/// The guide has the operator look for this line when the bot finds no project.
+#[tokio::test]
+async fn a_message_from_an_organization_no_project_is_connected_to_is_told_in_the_log() -> TestResult
+{
+    let (_db, teams) = ou_testkit::or_skip!(teams().await?);
+    let log = ou_testkit::CapturedLog::default();
+    let _listening = log.listen();
+    let not_found = || {
+        let mut lines = log.lines();
+        lines.retain(|line| line.contains("Project auth not found"));
+        lines
+    };
+    let ask = "show active incidents";
+    let mut message = teams.message(RESPONDER_TEAMS, PERSONAL_CHAT, "personal", ask);
+    teams.deliver(&message).await?;
+    assert_eq!(not_found(), Vec::<String>::new());
+
+    message["id"] = json!("asked-from-elsewhere");
+    message["conversation"]["tenantId"] = json!("tenant-of-nobody");
+    teams.deliver(&message).await?;
+    assert_eq!(
+        not_found(),
+        ["WARN Project auth not found for tenant ID: tenant-of-nobody"]
+    );
+    Ok(())
+}
+
 /// On an installation with a name of its own, its help and what stands under an answer name it.
 #[tokio::test]
 async fn the_bot_goes_by_the_installation_s_name() -> TestResult {
