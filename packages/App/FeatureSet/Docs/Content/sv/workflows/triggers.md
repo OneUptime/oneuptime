@@ -55,7 +55,7 @@ Tiderna är i UTC, så räkna om från din egen tidszon när du väljer timme. D
 
 Inget schemaläggs medan arbetsflödet är avstängt. Ett schema med **Variabel** läser en arbetsflödesvariabel eller en global variabel, som `{{local.variables.schedule}}`. Ett nytt värde som sparas i variabeln ändrar schemat direkt, utan att arbetsflödet sparas. Blir det inte ett giltigt cron-uttryck behåller arbetsflödet det schema det hade, och en rad **Inte schemalagd** i dess lista över körningar säger varför. En borttagen variabel lämnar schemat som det är.
 
-A scheduled time that comes while OneUptime is down, or while its queue is full, isn't lost: the workflow runs once as soon as it can, however many of its times passed. A workflow that was off at that time, or had another schedule, doesn't run for it.
+En schemalagd tid som infaller medan OneUptime är nere, eller medan dess kö är full, går inte förlorad: arbetsflödet körs en gång så snart det kan, hur många av dess tider som än har passerat. Ett arbetsflöde som var avstängt vid den tiden, eller hade ett annat schema, körs inte för den.
 
 För att testa arbetsflödet utan att vänta på schemat klickar du på **Kör arbetsflöde** i **Byggare**: det startar en körning direkt.
 

@@ -55,7 +55,7 @@
 
 工作流关闭时不会安排任何运行。使用 **变量** 的计划会读取一个工作流变量或全局变量，例如 `{{local.variables.schedule}}`。在变量中保存新值后，无需保存工作流，计划会立即改变。如果它不能变成有效的 cron 表达式，工作流会保留原来的计划，运行列表中会出现一行 **未计划** 并说明原因。删除变量不会改变计划。
 
-A scheduled time that comes while OneUptime is down, or while its queue is full, isn't lost: the workflow runs once as soon as it can, however many of its times passed. A workflow that was off at that time, or had another schedule, doesn't run for it.
+如果计划时间到来时 OneUptime 停机或其队列已满，这次运行不会丢失：无论错过了多少个计划时间，工作流都会在可以运行时立即运行一次。在该时间处于关闭状态或使用其他计划的工作流，不会为它运行。
 
 要不等计划就测试工作流，在 **生成器** 中点击 **运行工作流**：它会立即启动一次运行。
 
