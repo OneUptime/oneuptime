@@ -11,7 +11,7 @@ workspace = true
 # In-memory executor and recording emitters excluded from production binaries.
 testkit = []
 # Test fixtures (`ou_db_pg::testing`) for the crates above this one.
-testing = ["testkit", "dep:ou-jobs", "dep:ou-testkit", "dep:url"]
+testing = ["testkit", "dep:ou-jobs", "dep:ou-testkit", "dep:url", "ou-tls/testing"]
 
 [dependencies]
 async-trait.workspace = true
@@ -20,6 +20,7 @@ flate2.workspace = true
 futures.workspace = true
 hex.workspace = true
 log.workspace = true
+native-tls.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
@@ -27,6 +28,7 @@ ou-jobs = { workspace = true, optional = true }
 ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 ou-testkit = { workspace = true, optional = true }
+ou-tls.workspace = true
 ou-wire.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
@@ -34,7 +36,8 @@ regex-automata.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-sqlx.workspace = true
+# OpenSSL for its connections (ou-tls), in every program that has this crate.
+sqlx = { workspace = true, features = ["tls-native-tls"] }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

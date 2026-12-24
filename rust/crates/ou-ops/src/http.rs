@@ -92,6 +92,8 @@ async fn exchange_inner(request: &Request, accept_invalid_certs: bool) -> Result
         Some(_) => reqwest::Client::builder().tls_built_in_root_certs(false),
         None => ou_http_kit::trusting_process_roots(reqwest::Client::builder()),
     }
+    // As the kit's clients.
+    .use_rustls_tls()
     .redirect(Policy::none())
     .timeout(request.timeout);
     if accept_invalid_certs {

@@ -86,7 +86,7 @@ pub enum Command {
         /// Permit upgrading across a major version boundary.
         #[arg(long)]
         allow_major_skip: bool,
-        /// Only check that this release can use the PostgreSQL the settings lead to.
+        /// Only check that this release can use the datastores the settings lead to.
         #[arg(long)]
         check_connection: bool,
     },

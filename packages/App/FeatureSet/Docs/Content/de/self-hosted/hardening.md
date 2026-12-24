@@ -273,7 +273,7 @@ curl -s -o /dev/null -w '%{http_version}\n' --http2 https://oneuptime.example.co
 
 ## Kryptografie und FIPS 140
 
-Die Images von OneUptime sind keine nach FIPS 140 validierten Builds. Seine Dienste laufen auf Node.js, dessen Kryptografie von dem OpenSSL stammt, mit dem es gebaut ist: Node.js verwendet ein nach FIPS 140 validiertes Modul nur, wenn es dagegen gebaut und im FIPS-Modus gestartet wird, und die Images von OneUptime sind nicht so gebaut. PostgreSQL, ClickHouse und Valkey verwenden ihre eigenen kryptografischen Bibliotheken. Ihre Nodes im FIPS-Modus zu betreiben ändert nichts an dem, was in den Containern läuft.
+Die Images von OneUptime sind keine nach FIPS 140 validierten Builds. Seine Dienste sind mit den kryptografischen Bibliotheken gebaut, die sie verwenden, etwa OpenSSL und AWS-LC, und keine davon ist ein nach FIPS 140 validiertes Modul. PostgreSQL, ClickHouse und Valkey verwenden ihre eigenen kryptografischen Bibliotheken. Ihre Nodes im FIPS-Modus zu betreiben ändert nichts an dem, was in den Containern läuft.
 
 Wo nach FIPS 140 validierte Kryptografie verlangt wird:
 
