@@ -21,6 +21,7 @@ pub mod dsym_hooks;
 pub mod dsym_macho;
 pub mod dsym_zip;
 pub mod host_collector;
+pub mod kubernetes_cost;
 pub mod monitor_ingest;
 pub mod msgpack;
 #[cfg(test)]
