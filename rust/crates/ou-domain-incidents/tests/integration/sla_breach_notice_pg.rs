@@ -10,7 +10,9 @@ use chrono::{Duration as ChronoDuration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::node_dates::server_date;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
@@ -336,6 +338,80 @@ async fn each_missed_deadline_tells_the_incidents_owner_in_the_notices_words() -
     assert!(emails[0]
         .html
         .contains("This incident was not resolved before its SLA resolution deadline."));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_incident_that_is_opened_again_is_told_of_when_it_takes_too_long() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let Seed {
+        project, incident, ..
+    } = seed(pool, json!({})).await?;
+
+    // Acknowledged, resolved in time, and opened again as its resolving row is deleted.
+    let service = service(pool)?;
+    let timeline = find_table("IncidentStateTimeline").ok_or("the state timeline table")?;
+    let mut last = Uuid::nil();
+    for flag in ["isAcknowledgedState", "isResolvedState"] {
+        let state: Uuid = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id" FROM "IncidentState" WHERE "projectId" = $1 AND "{flag}""#
+        )))
+        .bind(project)
+        .fetch_one(pool)
+        .await?;
+        let change =
+            json!({"projectId": project, "incidentId": incident, "incidentStateId": state});
+        let change = service
+            .create(
+                timeline,
+                change.as_object().cloned().unwrap_or_default(),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?;
+        let change = change.record.get("_id").and_then(Value::as_str);
+        last = Uuid::parse_str(change.ok_or("the row's id")?)?;
+    }
+    service
+        .delete_by(timeline, DeleteBy::by_id(last, InteractionProps::root()))
+        .await?;
+
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(pool, &mailbox)?;
+    for (minutes_open, status, emails) in [
+        (30, "On Track", 0),
+        (55, "At Risk", 0),
+        (61, "Resolution Breached", 1),
+        (70, "Resolution Breached", 0),
+    ] {
+        sqlx::query(
+            r#"UPDATE "IncidentSla"
+               SET "slaStartedAt" = NOW() - make_interval(mins => $2),
+                   "resolutionDeadline" = NOW() - make_interval(mins => $2 - 60)
+               WHERE "incidentId" = $1 AND "resolvedAt" IS NULL"#,
+        )
+        .bind(incident)
+        .bind(minutes_open)
+        .execute(pool)
+        .await?;
+        run(&deps, JOB).await?;
+        let statuses: Vec<String> = sqlx::query_scalar(
+            r#"SELECT "status" FROM "IncidentSla" WHERE "incidentId" = $1
+               ORDER BY "resolvedAt" NULLS LAST"#,
+        )
+        .bind(incident)
+        .fetch_all(pool)
+        .await?;
+        assert_eq!(statuses, ["Met", status], "open for {minutes_open} minutes");
+        let sent = std::mem::take(&mut *mailbox.sent.lock());
+        assert_eq!(
+            sent.len(),
+            emails,
+            "open for {minutes_open} minutes: {sent:?}"
+        );
+    }
     Ok(())
 }
 

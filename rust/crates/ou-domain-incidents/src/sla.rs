@@ -2,7 +2,9 @@
 //! and internal/public note reminder interval engine (`IncidentSlaStartUtil`, `IncidentSlaDue`,
 //! `IncidentSlaService`).
 
-use crate::state::{is_resolved_among, IncidentRecord, StateDefinition, StateTimelineRow};
+use crate::state::{
+    is_acknowledged_among, is_resolved_among, IncidentRecord, StateDefinition, StateTimelineRow,
+};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -101,7 +103,7 @@ pub struct IncidentSlaRecord {
     pub response_deadline: Option<DateTime<Utc>>,
     /// Server-computed resolution deadline (`slaStartedAt + resolutionTimeInMinutes`).
     pub resolution_deadline: Option<DateTime<Utc>>,
-    /// First non-created timeline timestamp.
+    /// When the incident was first in a state that counts as acknowledged.
     pub responded_at: Option<DateTime<Utc>>,
     /// Latest resolved-or-higher timeline timestamp.
     pub resolved_at: Option<DateTime<Utc>>,
@@ -190,14 +192,19 @@ fn deadline_after(start: DateTime<Utc>, minutes: Option<i64>) -> Option<DateTime
 pub struct IncidentSlaEngine;
 
 impl IncidentSlaEngine {
-    /// Computes `respondedAt` as the earliest timeline row where `!is_created_state`.
-    pub fn get_responded_at(timeline: &[StateTimelineRow]) -> Option<DateTime<Utc>> {
-        let mut sorted: Vec<&StateTimelineRow> = timeline.iter().collect();
-        sorted.sort_by_key(|r| r.starts_at);
-        sorted
-            .into_iter()
-            .find(|r| !r.is_created_state)
-            .map(|r| r.starts_at)
+    /// When the incident was responded to, by its timeline: the start of its first row in a state
+    /// that counts as acknowledged by the project's `states` (`is_acknowledged_among`). A state
+    /// before the acknowledged one is no response, wherever the SLA comes from. Node took it for
+    /// one in an SLA a person adds (`IncidentSlaStartUtil.getRespondedAt`), against its guide.
+    pub fn get_responded_at(
+        timeline: &[StateTimelineRow],
+        states: &[StateDefinition],
+    ) -> Option<DateTime<Utc>> {
+        timeline
+            .iter()
+            .filter(|row| is_acknowledged_among(states, &row.state_id))
+            .map(|row| row.starts_at)
+            .min()
     }
 
     /// When the incident was last resolved, by its timeline (`IncidentSlaStartUtil.getResolvedAt`):

@@ -25,6 +25,7 @@ mod grouping_by_service_and_resource_pg;
 mod grouping_rule_episodes_pg;
 mod grouping_rule_waits_pg;
 mod holiday_calendar_refresh_pg;
+mod incident_sla_states_pg;
 mod incidents;
 mod incidents_alerts_episodes;
 mod incidents_rules_maintenance_pg;

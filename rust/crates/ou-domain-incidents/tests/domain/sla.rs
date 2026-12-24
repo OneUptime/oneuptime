@@ -78,18 +78,31 @@ fn ids(slas: &[&IncidentSlaRecord]) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn an_incident_is_responded_to_by_its_first_row_out_of_the_created_state() -> TestResult {
+fn an_incident_is_responded_to_by_its_first_acknowledged_row() -> TestResult {
     let t0 = at(2026, 4, 1, 9, 0)?;
+    // A state of the project's own before the acknowledged one is no response.
+    let triage = "c8888888-8888-4888-8888-888888888888";
+    let mut states = three_states();
+    for state in &mut states {
+        state.is_acknowledged_state = state.id == ST_ACK;
+    }
+    states.push(state(triage, "In triage", Some(1), false, false));
     let timeline = [
         row(ST_RES, t0 + Duration::minutes(30), false),
         row(ST_CREATED, t0, true),
+        row(triage, t0 + Duration::minutes(5), false),
         row(ST_ACK, t0 + Duration::minutes(10), false),
     ];
     assert_eq!(
-        Sla::get_responded_at(&timeline),
+        Sla::get_responded_at(&timeline, &states),
         Some(t0 + Duration::minutes(10))
     );
-    assert_eq!(Sla::get_responded_at(&[row(ST_CREATED, t0, true)]), None);
+    // Resolved without being acknowledged first, it was responded to then.
+    assert_eq!(
+        Sla::get_responded_at(&timeline[..3], &states),
+        Some(t0 + Duration::minutes(30))
+    );
+    assert_eq!(Sla::get_responded_at(&timeline[1..3], &states), None);
     Ok(())
 }
 
