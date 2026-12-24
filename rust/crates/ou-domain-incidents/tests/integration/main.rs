@@ -65,6 +65,7 @@ mod shift_reminders_pg;
 mod sla_breach_notice_pg;
 mod started_by_hand_pg;
 mod subscriber_messages_pg;
+mod two_at_once_pg;
 mod user_overrides_pg;
 mod video_calls_rules_pg;
 mod wave10_final_push_pg;

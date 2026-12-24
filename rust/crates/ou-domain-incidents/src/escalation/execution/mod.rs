@@ -23,6 +23,8 @@ struct AdvanceOptions<'a> {
     to_rule_id: Option<&'a str>,
     /// Now, whatever is left of the wait of the level it is on.
     immediate: bool,
+    /// The place it moves on from. One that has moved on or ended meanwhile is left as it is.
+    only_from: Option<&'a RunPlace>,
     /// The level it is on, none of whose pages was delivered.
     not_delivered: Option<&'a NotDeliveredLevel>,
     /// The level it is on paged nobody.
@@ -420,8 +422,9 @@ impl EscalationEngine {
 
         let page_start = timing::current_page_start()
             .unwrap_or_else(|| timing::start_page(None, self.clock.now()));
+        let taken_at = log.place();
         let outcome =
-            timing::run_in_page_start(page_start, self.advance_execution(&log.id, None, true))
+            timing::run_in_page_start(page_start, self.start_first_level(&log.id, &taken_at, None))
                 .await?;
         let updated = self
             .oncall_store
@@ -477,9 +480,34 @@ impl EscalationEngine {
             started_at: timing::get_due_moment(wait_until, now),
             start: PageStartKind::PageStarted,
         });
+        let taken_at = RunPlace {
+            status: OnCallDutyPolicyStatus::Executing,
+            ..log.place()
+        };
         timing::run_in_page_start(
             page_start,
-            self.advance_execution_with_cache(execution_log_id, None, true, cache),
+            self.start_first_level(execution_log_id, &taken_at, cache),
+        )
+        .await
+    }
+
+    /// Pages the first level of a run that its starter has just taken, which left it at
+    /// `taken_at`. The job that moves runs on may have found it there meanwhile, on no level
+    /// yet, and paged that level: then the run is the job's, and is left as it is.
+    pub(crate) async fn start_first_level(
+        &self,
+        execution_log_id: &str,
+        taken_at: &RunPlace,
+        cache: Option<&dyn CacheBackend>,
+    ) -> Result<AdvanceOutcome, DomainError> {
+        self.advance(
+            execution_log_id,
+            AdvanceOptions {
+                immediate: true,
+                only_from: Some(taken_at),
+                cache,
+                ..AdvanceOptions::default()
+            },
         )
         .await
     }
@@ -506,6 +534,24 @@ impl EscalationEngine {
     ) -> Result<AdvanceOutcome, DomainError> {
         self.advance_execution_with_cache(execution_log_id, target_rule_id, immediate, None)
             .await
+    }
+
+    /// Moves a run on at once from where `log` says it is, to the level `to_rule_id` when one is
+    /// given. One that has moved on or ended since `log` was read is left as it is, so whoever
+    /// comes second does not hurry the level after it.
+    pub(in crate::escalation) async fn advance_from(
+        &self,
+        log: &ExecutionLogRecord,
+        to_rule_id: Option<&str>,
+    ) -> Result<AdvanceOutcome, DomainError> {
+        let place = log.place();
+        let options = AdvanceOptions {
+            to_rule_id,
+            immediate: true,
+            only_from: Some(&place),
+            ..AdvanceOptions::default()
+        };
+        self.advance(&log.id, options).await
     }
 
     /// Moves an `Executing` run on while keeping `MoveOnInFlight` and `LevelInFlight` markers in
@@ -665,8 +711,10 @@ impl EscalationEngine {
                 )
                 .await?;
             return if is_passed {
+                let passed_at = cur_log.place();
                 let options = AdvanceOptions {
                     immediate: true,
+                    only_from: Some(&passed_at),
                     from_empty_level: true,
                     cache,
                     ..AdvanceOptions::default()
