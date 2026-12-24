@@ -8,6 +8,7 @@ mod api;
 mod baseline_alerts;
 mod call_sms_settings;
 mod connection_tests;
+mod device_management;
 mod hosts;
 mod infra;
 mod monitor_status;
