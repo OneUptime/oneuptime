@@ -379,7 +379,7 @@ async fn telephony_config_loaders_email_rollup_and_sms_helpers_end_to_end() -> T
         ("GLOBAL_SMS_PROVIDER", "CallAndSmsGateway"),
         (
             "GLOBAL_SMS_PROVIDER_CONFIG_JSON",
-            r#"{"gatewayUrl":"https://gw.env.test"}"#,
+            r#"{"url":"https://gw.env.test"}"#,
         ),
         (
             "GLOBAL_SMS_PROVIDER_SECRETS_JSON",

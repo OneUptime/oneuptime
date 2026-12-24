@@ -859,10 +859,7 @@ impl NotificationDataStore for FaultyCallbackStore {
             twilio_primary_phone_number: None,
             twilio_call_voice: None,
             provider_config: None,
-            provider_secrets: Some(
-                json!({ "gatewaySecret": "gw-proj-sec", "sharedSecret": "gw-shared-sec" })
-                    .to_string(),
-            ),
+            provider_secrets: Some(json!({ "secret": "gw-proj-sec" }).to_string()),
         }])
     }
     async fn create_sms_log(&self, _: &NewSmsLog) -> Result<String, DbError> {

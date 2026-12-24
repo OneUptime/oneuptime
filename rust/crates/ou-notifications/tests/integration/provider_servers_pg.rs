@@ -267,7 +267,8 @@ fn logged(why: &str) -> LogRow {
 /// what it answered, which is any server's answer that the gateway's address leads to.
 #[tokio::test]
 async fn a_project_is_not_shown_what_the_servers_it_names_answer() -> Result<(), BoxError> {
-    let Some(project) = Project::on(installation(None, Some("127.0.0.1"))).await? else {
+    let installation = installation(None, Some("127.0.0.1")).without_waits();
+    let Some(project) = Project::on(installation).await? else {
         return Ok(());
     };
     let server = FakeServer::start(vec![Answer::new(502, INTERNAL)]).await?;
@@ -285,7 +286,8 @@ async fn a_project_is_not_shown_what_the_servers_it_names_answer() -> Result<(),
     assert_eq!(project.test("call", &gateway).await?, refused(call));
     assert_eq!(project.test("sms", &template).await?, refused(sms));
     assert_eq!(project.log().await?, [logged(call), logged(sms)]);
-    assert_eq!(server.hits(), 2);
+    // Three tries each.
+    assert_eq!(server.hits(), 6);
 
     // Where a server may not be asked at all, the project reads why.
     let private = project.gateway("http://10.0.0.10:3500").await?;

@@ -53,7 +53,7 @@ async fn save(
     .bind(calls.0)
     .bind(settings(calls))
     .bind(secrets(calls))
-    .bind(old_gateway.map(|_| "Gateway"))
+    .bind(old_gateway.map_or("Twilio", |_| "Gateway"))
     .bind(old_gateway)
     .bind(old_gateway.map(|_| "the secret of the gateway"))
     .execute(pool)

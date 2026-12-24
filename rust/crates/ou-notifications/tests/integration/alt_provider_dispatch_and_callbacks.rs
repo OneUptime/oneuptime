@@ -888,25 +888,25 @@ async fn live_pg_a_projects_provider_secret_reports_only_on_its_own_projects_mes
     for (project, provider, config, secrets) in [
         (
             alpha,
-            "AwsEndUserMessaging",
+            "AWS End User Messaging",
             json!({}),
             json!({ "webhookVerifyToken": "aws-tok-alpha" }),
         ),
         (
             beta,
-            "AwsEndUserMessaging",
+            "AWS End User Messaging",
             json!({}),
             json!({ "webhookVerifyToken": "aws-tok-beta" }),
         ),
         (
             alpha,
-            "AzureCommunicationServices",
+            "Azure Communication Services",
             json!({}),
             json!({ "webhookSecret": "az-sec-alpha" }),
         ),
         (
             beta,
-            "AzureCommunicationServices",
+            "Azure Communication Services",
             json!({}),
             json!({ "webhookSecret": "az-sec-beta" }),
         ),
@@ -958,7 +958,7 @@ async fn live_pg_a_projects_provider_secret_reports_only_on_its_own_projects_mes
 
     // AWS End User Messaging: alpha's token is refused for beta's message, which stays as it was.
     let aws = store
-        .create_sms_log(&sms_of_beta("AwsEndUserMessaging", "aws-mid-beta"))
+        .create_sms_log(&sms_of_beta("AWS End User Messaging", "aws-mid-beta"))
         .await?;
     let delivered = |message_id: &str| {
         json!({
@@ -985,7 +985,7 @@ async fn live_pg_a_projects_provider_secret_reports_only_on_its_own_projects_mes
     assert_eq!(read_sms_status(&pool, &aws).await?, "Delivered");
     // The installation's own token reports on any project's message.
     let aws_2 = store
-        .create_sms_log(&sms_of_beta("AwsEndUserMessaging", "aws-mid-beta-2"))
+        .create_sms_log(&sms_of_beta("AWS End User Messaging", "aws-mid-beta-2"))
         .await?;
     let installation = post_json(
         &app,
@@ -998,7 +998,7 @@ async fn live_pg_a_projects_provider_secret_reports_only_on_its_own_projects_mes
 
     // Azure Communication Services: alpha's secret changes nothing of beta's message.
     let azure = store
-        .create_sms_log(&sms_of_beta("AzureCommunicationServices", "az-mid-beta"))
+        .create_sms_log(&sms_of_beta("Azure Communication Services", "az-mid-beta"))
         .await?;
     let report = json!([{
         "eventType": "Microsoft.Communication.SMSDeliveryReportReceived",

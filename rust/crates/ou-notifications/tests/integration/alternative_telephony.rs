@@ -476,8 +476,12 @@ fn a4_t3_16_the_alternative_voice_providers_ask_for_a_key_in_their_own_words() {
         1
     );
     assert_eq!(
-        acs_rec["recognizeOptions"]["dtmfOptions"]["interToneTimeoutInSeconds"],
+        acs_rec["recognizeOptions"]["initialSilenceTimeoutInSeconds"],
         10
+    );
+    assert_eq!(
+        acs_rec["recognizeOptions"]["dtmfOptions"]["interToneTimeoutInSeconds"],
+        5
     );
 
     // 4. Sinch ACE SVAML runMenu DTMF payload
