@@ -50,7 +50,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -1147,7 +1146,7 @@ mod tests {
             })),
         )
         .await?;
-        assert_eq!(prom_ok.0["resultKind"], json!("TimeSeries"));
+        assert_eq!(prom_ok.0.result_kind, "TimeSeries");
 
         // 3. in_memory_resource_rows across Pinned, Selected, slo-list, and other
         let mk_policy =
@@ -1433,7 +1432,7 @@ mod tests {
             })),
         )
         .await?;
-        assert!(ok_drawn.0.is_object());
+        assert!(ok_drawn.0.result.as_object().is_some());
 
         let ok_legacy = dashboard_promql_query(
             State(Arc::clone(&state)),
@@ -1442,7 +1441,7 @@ mod tests {
             Json(json!({ "componentId": "legacy-w" })),
         )
         .await?;
-        assert!(ok_legacy.0.is_object());
+        assert!(ok_legacy.0.result.as_object().is_some());
         Ok(())
     }
 }

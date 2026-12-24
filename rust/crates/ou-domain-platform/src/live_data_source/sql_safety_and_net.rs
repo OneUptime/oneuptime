@@ -1,11 +1,15 @@
-//! Read-only SQL validation, macro expansion, SSRF-checked host resolution, and result formatting.
+//! Read-only SQL validation, macro expansion, SSRF-checked host resolution, and what a request to
+//! a data source and a refused answer say.
 
+use super::answer::iso_text;
+use super::sql_engines::without_secrets;
 use super::*;
 use crate::state::DataSourceRecord;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Utc};
+use ou_analytics_api::promql_check::{fill_grafana_interval_macros, GrafanaIntervalValues};
 use ou_database_agent::statements::{
     has_balanced_parens, strip_sql_comments_and_literals_for_dialect, SqlReadOnlyDialect,
 };
@@ -13,8 +17,8 @@ use ou_db_pg::sql_guard::{
     strip_postgres_comments_and_string_literals, strip_postgres_literals_and_comments,
 };
 use ou_http_kit::ssrf::{SsrfError, SsrfPolicy};
-use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use serde_json::Value;
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use url::Url;
 
@@ -258,36 +262,35 @@ pub(super) fn apply_elasticsearch_time_macros(
         &[
             ("$__startTimeMs", start_date.timestamp_millis().to_string()),
             ("$__endTimeMs", end_date.timestamp_millis().to_string()),
-            ("$__startTime", start_date.to_rfc3339()),
-            ("$__endTime", end_date.to_rfc3339()),
+            ("$__startTime", iso_text(start_date)),
+            ("$__endTime", iso_text(end_date)),
             ("$__rangeSeconds", range_secs.to_string()),
         ],
     )
 }
 
-/// Replaces Grafana PromQL interval macros (`$__rate_interval`, `$__interval`,
-/// `$__range`, `$__range_s`, `$__range_ms`).
+/// How often Grafana takes a metric to be read, in seconds, where a data source does not say.
+const SCRAPE_INTERVAL: u64 = 15;
+
+/// Fills in Grafana's interval macros, `$__rate_interval` and the others, for the window and the
+/// step that a PromQL query runs at (`applyGrafanaIntervalMacros`).
 pub fn apply_grafana_interval_macros(
     query: &str,
     start_date: DateTime<Utc>,
     end_date: DateTime<Utc>,
     step_in_seconds: u64,
 ) -> String {
-    let step = step_in_seconds.max(1);
-    let rate_interval = step.saturating_mul(4).max(60);
-    let range_secs = (end_date - start_date).num_seconds().max(1);
-    let range_ms = (end_date - start_date).num_milliseconds().max(1);
-    replace_macro_tokens(
-        query,
-        &[
-            ("$__rate_interval", format!("{rate_interval}s")),
-            ("$__interval_ms", (step * 1000).to_string()),
-            ("$__interval", format!("{step}s")),
-            ("$__range_ms", range_ms.to_string()),
-            ("$__range_s", range_secs.to_string()),
-            ("$__range", format!("{range_secs}s")),
-        ],
-    )
+    let interval = step_in_seconds.max(SCRAPE_INTERVAL);
+    let range = (end_date - start_date).num_milliseconds().max(0);
+    let values = GrafanaIntervalValues {
+        interval_in_seconds: interval,
+        rate_interval_in_seconds: interval
+            .saturating_add(SCRAPE_INTERVAL)
+            .max(4 * SCRAPE_INTERVAL),
+        // To the nearest second.
+        range_in_seconds: (range.unsigned_abs() + 500).div_euclid(1000).max(1),
+    };
+    fill_grafana_interval_macros(query, &values)
 }
 
 pub(super) fn replace_macro_tokens(input: &str, replacements: &[(&str, String)]) -> String {
@@ -549,15 +552,25 @@ pub(super) fn merge_custom_headers(
     Ok(())
 }
 
-pub(super) fn ensure_http_ok(status: u16, body: &[u8], label: &str) -> Result<(), String> {
+pub(super) fn ensure_http_ok(
+    source: &DataSourceRecord,
+    status: u16,
+    body: &[u8],
+    label: &str,
+) -> Result<(), String> {
     if (200..300).contains(&status) {
         return Ok(());
     }
-    let snippet = String::from_utf8_lossy(body);
     Err(format!(
         "{label} returned HTTP {status}: {}",
-        truncate_chars(snippet.trim(), ERROR_TEXT_MAX_CHARS)
+        start_of_answer(source, body, ERROR_TEXT_MAX_CHARS)
     ))
+}
+
+/// The start of what a data source answered, for an error to quote.
+pub(super) fn start_of_answer(source: &DataSourceRecord, body: &[u8], max_chars: usize) -> String {
+    let text = without_secrets(&String::from_utf8_lossy(body), source);
+    truncate_chars(text.trim(), max_chars)
 }
 
 pub(super) fn build_url_with_query(base: &str, path: &str, params: &[(&str, String)]) -> String {
@@ -582,10 +595,11 @@ pub(super) fn encode_form_pairs(params: &[(&str, String)]) -> String {
     serializer.finish()
 }
 
+/// The step of a chart of about 250 points, of ten seconds to a day
+/// (`DataSourceLimitsUtil.getStepInSeconds`).
 pub(super) fn default_step_in_seconds(start: DateTime<Utc>, end: DateTime<Utc>) -> u64 {
-    let span_secs = (end - start).num_seconds().max(1);
-    let step = (span_secs / TARGET_STEP_POINTS).max(1);
-    u64::try_from(step).unwrap_or(60)
+    let range = u64::try_from((end - start).num_seconds()).unwrap_or_default();
+    range.div_ceil(250).clamp(10, 24 * 60 * 60)
 }
 
 pub(super) fn format_unix_seconds(dt: DateTime<Utc>) -> String {
@@ -609,700 +623,6 @@ pub(super) fn option_bool(opts: Option<&Value>, key: &str) -> Option<bool> {
 
 pub(super) fn truncate_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
-}
-
-// ============================================================================
-// Response Shapers (Prometheus, Loki, Elasticsearch, SQL / REST JSON Rows)
-// ============================================================================
-
-pub(super) fn assert_prometheus_success(body: &Value) -> Result<&Map<String, Value>, String> {
-    let envelope = body.as_object().ok_or_else(|| {
-        "Prometheus returned an unexpected response shape (expected a JSON object with a status field)."
-            .to_string()
-    })?;
-    let status = envelope
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if status == "error" {
-        let err_text = envelope
-            .get("error")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("unknown error");
-        return Err(format!(
-            "Prometheus query failed: {}",
-            truncate_chars(err_text, ERROR_TEXT_MAX_CHARS)
-        ));
-    }
-    if status != "success" {
-        return Err(format!(
-            "Prometheus returned an unexpected status: {}",
-            truncate_chars(status, 100)
-        ));
-    }
-    envelope
-        .get("data")
-        .and_then(Value::as_object)
-        .ok_or_else(|| "Prometheus response is missing the data field.".to_string())
-}
-
-pub(super) fn metric_matches_series_labels(
-    metric: Option<&Map<String, Value>>,
-    series_labels: Option<&Map<String, Value>>,
-) -> bool {
-    let Some(expected) = series_labels else {
-        return true;
-    };
-    if expected.is_empty() {
-        return true;
-    }
-    let Some(actual) = metric else {
-        return false;
-    };
-    expected.iter().all(|(k, v)| {
-        let expected_str = v.as_str().unwrap_or("");
-        actual.get(k).and_then(Value::as_str) == Some(expected_str)
-    })
-}
-
-pub(super) fn parse_prom_sample(pair: &Value) -> Option<(DateTime<Utc>, f64)> {
-    let arr = pair.as_array()?;
-    if arr.len() < 2 {
-        return None;
-    }
-    let ts_secs = arr[0]
-        .as_f64()
-        .or_else(|| arr[0].as_str().and_then(|s| s.parse::<f64>().ok()))?;
-    let val = arr[1]
-        .as_f64()
-        .or_else(|| arr[1].as_str().and_then(|s| s.parse::<f64>().ok()))?;
-    if !ts_secs.is_finite() || !val.is_finite() {
-        return None;
-    }
-    let ts_ms = (ts_secs * 1000.0).round() as i64;
-    let dt = Utc.timestamp_millis_opt(ts_ms).single()?;
-    Some((dt, val))
-}
-
-/// Converts a Prometheus `metric` label map into `AggregatedModel.attributes`,
-/// matching Node's `PrometheusConnector.metricToAttributes`:
-/// strips `__name__`; when stripping `__name__` leaves no other labels but
-/// `__name__` was non-empty, keeps `{ "__name__": metricName }` so the series
-/// still has a readable title; otherwise returns `None`.
-pub(super) fn prometheus_metric_to_attributes(
-    metric: Option<&Map<String, Value>>,
-) -> Option<Map<String, Value>> {
-    let labels = metric?;
-    let mut attrs = Map::new();
-    for (k, v) in labels {
-        if k == "__name__" {
-            continue;
-        }
-        let s = match v {
-            Value::String(s) => s.clone(),
-            other => other.to_string(),
-        };
-        attrs.insert(k.clone(), Value::String(s));
-    }
-    if !attrs.is_empty() {
-        return Some(attrs);
-    }
-    if let Some(name) = labels
-        .get("__name__")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        attrs.insert("__name__".to_string(), Value::String(name.to_string()));
-        return Some(attrs);
-    }
-    None
-}
-
-pub(super) fn parse_prometheus_range_series(
-    data: &Map<String, Value>,
-    series_labels: Option<&Map<String, Value>>,
-    max_series: usize,
-    max_points: usize,
-) -> Result<Value, String> {
-    let result_type = data
-        .get("resultType")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let result = data
-        .get("result")
-        .ok_or_else(|| "Prometheus data missing result field.".to_string())?;
-
-    let mut points: Vec<Value> = Vec::new();
-    let mut truncated = false;
-    match result_type {
-        "matrix" => {
-            let items = result
-                .as_array()
-                .ok_or_else(|| "Prometheus matrix result must be an array.".to_string())?;
-            let mut series_count = 0usize;
-            for item in items {
-                let Some(obj) = item.as_object() else {
-                    continue;
-                };
-                let metric = obj.get("metric").and_then(Value::as_object);
-                if !metric_matches_series_labels(metric, series_labels) {
-                    continue;
-                }
-                if series_count >= max_series {
-                    truncated = true;
-                    break;
-                }
-                series_count += 1;
-                let attrs = prometheus_metric_to_attributes(metric);
-                let Some(values) = obj.get("values").and_then(Value::as_array) else {
-                    continue;
-                };
-                for pair in values {
-                    if points.len() >= max_points {
-                        truncated = true;
-                        break;
-                    }
-                    let Some((dt, val)) = parse_prom_sample(pair) else {
-                        continue;
-                    };
-                    let mut row = Map::new();
-                    row.insert("timestamp".to_string(), json!(dt.to_rfc3339()));
-                    row.insert("value".to_string(), json!(val));
-                    if let Some(ref a) = attrs {
-                        row.insert("attributes".to_string(), Value::Object(a.clone()));
-                    }
-                    points.push(Value::Object(row));
-                }
-                if points.len() >= max_points {
-                    break;
-                }
-            }
-        }
-        "vector" => {
-            let items = result
-                .as_array()
-                .ok_or_else(|| "Prometheus vector result must be an array.".to_string())?;
-            let mut series_count = 0usize;
-            for item in items {
-                let Some(obj) = item.as_object() else {
-                    continue;
-                };
-                let metric = obj.get("metric").and_then(Value::as_object);
-                if !metric_matches_series_labels(metric, series_labels) {
-                    continue;
-                }
-                if series_count >= max_series || points.len() >= max_points {
-                    truncated = true;
-                    break;
-                }
-                series_count += 1;
-                let Some(pair) = obj.get("value") else {
-                    continue;
-                };
-                let Some((dt, val)) = parse_prom_sample(pair) else {
-                    continue;
-                };
-                let mut row = Map::new();
-                row.insert("timestamp".to_string(), json!(dt.to_rfc3339()));
-                row.insert("value".to_string(), json!(val));
-                if let Some(attrs) = prometheus_metric_to_attributes(metric) {
-                    row.insert("attributes".to_string(), Value::Object(attrs));
-                }
-                points.push(Value::Object(row));
-            }
-        }
-        "scalar" => {
-            if let Some((dt, val)) = parse_prom_sample(result) {
-                points.push(json!({
-                    "timestamp": dt.to_rfc3339(),
-                    "value": val,
-                }));
-            }
-        }
-        other => {
-            return Err(format!(
-                "Unsupported Prometheus resultType for TimeSeries: {other}"
-            ))
-        }
-    }
-
-    Ok(json!({
-        "data": points,
-        "truncated": truncated,
-    }))
-}
-
-pub(super) fn parse_prometheus_instant_table(
-    data: &Map<String, Value>,
-    series_labels: Option<&Map<String, Value>>,
-    max_rows: usize,
-) -> Result<Value, String> {
-    let result_type = data
-        .get("resultType")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let result = data
-        .get("result")
-        .ok_or_else(|| "Prometheus data missing result field.".to_string())?;
-
-    let mut rows: Vec<Value> = Vec::new();
-    match result_type {
-        "vector" => {
-            let items = result
-                .as_array()
-                .ok_or_else(|| "Prometheus vector result must be an array.".to_string())?;
-            for item in items {
-                if rows.len() >= max_rows {
-                    break;
-                }
-                let Some(obj) = item.as_object() else {
-                    continue;
-                };
-                let metric = obj.get("metric").and_then(Value::as_object);
-                if !metric_matches_series_labels(metric, series_labels) {
-                    continue;
-                }
-                let Some((dt, val)) = obj.get("value").and_then(parse_prom_sample) else {
-                    continue;
-                };
-                let mut row = Map::new();
-                if let Some(labels) = metric {
-                    for (k, v) in labels {
-                        row.insert(k.clone(), v.clone());
-                    }
-                }
-                row.insert("timestamp".to_string(), json!(dt.to_rfc3339()));
-                row.insert("value".to_string(), json!(val));
-                rows.push(Value::Object(row));
-            }
-        }
-        "matrix" => {
-            let items = result
-                .as_array()
-                .ok_or_else(|| "Prometheus matrix result must be an array.".to_string())?;
-            for item in items {
-                let Some(obj) = item.as_object() else {
-                    continue;
-                };
-                let metric = obj.get("metric").and_then(Value::as_object);
-                if !metric_matches_series_labels(metric, series_labels) {
-                    continue;
-                }
-                let Some(values) = obj.get("values").and_then(Value::as_array) else {
-                    continue;
-                };
-                for pair in values {
-                    if rows.len() >= max_rows {
-                        break;
-                    }
-                    let Some((dt, val)) = parse_prom_sample(pair) else {
-                        continue;
-                    };
-                    let mut row = Map::new();
-                    if let Some(labels) = metric {
-                        for (k, v) in labels {
-                            row.insert(k.clone(), v.clone());
-                        }
-                    }
-                    row.insert("timestamp".to_string(), json!(dt.to_rfc3339()));
-                    row.insert("value".to_string(), json!(val));
-                    rows.push(Value::Object(row));
-                }
-                if rows.len() >= max_rows {
-                    break;
-                }
-            }
-        }
-        "scalar" => {
-            if let Some((dt, val)) = parse_prom_sample(result) {
-                rows.push(json!({
-                    "timestamp": dt.to_rfc3339(),
-                    "value": val,
-                }));
-            }
-        }
-        other => {
-            return Err(format!(
-                "Unsupported Prometheus resultType for Table: {other}"
-            ))
-        }
-    }
-
-    Ok(shape_json_rows_to_table(&rows, max_rows))
-}
-
-pub(super) fn parse_loki_streams_table(
-    data: &Map<String, Value>,
-    max_rows: usize,
-) -> Result<Value, String> {
-    let items = data
-        .get("result")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "Loki streams result must be an array.".to_string())?;
-    let mut rows = Vec::new();
-    for item in items {
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        let stream = obj.get("stream").and_then(Value::as_object);
-        let Some(values) = obj.get("values").and_then(Value::as_array) else {
-            continue;
-        };
-        for pair in values {
-            if rows.len() >= max_rows {
-                break;
-            }
-            let Some(arr) = pair.as_array() else {
-                continue;
-            };
-            if arr.len() < 2 {
-                continue;
-            }
-            let ts_ns = arr[0]
-                .as_str()
-                .and_then(|s| s.trim().parse::<i128>().ok())
-                .or_else(|| arr[0].as_i64().map(i128::from));
-            let ts_str = ts_ns
-                .and_then(|ns| i64::try_from(ns / 1_000_000).ok())
-                .and_then(|ms| Utc.timestamp_millis_opt(ms).single())
-                .map(|dt| dt.to_rfc3339())
-                .unwrap_or_default();
-            let line = arr[1].as_str().unwrap_or_default();
-            let mut row = Map::new();
-            row.insert("timestamp".to_string(), json!(ts_str));
-            row.insert("line".to_string(), json!(line));
-            if let Some(labels) = stream {
-                for (k, v) in labels {
-                    if k != "timestamp" && k != "line" {
-                        row.insert(k.clone(), v.clone());
-                    }
-                }
-            }
-            rows.push(Value::Object(row));
-        }
-        if rows.len() >= max_rows {
-            break;
-        }
-    }
-    Ok(shape_json_rows_to_table(&rows, max_rows))
-}
-
-pub(super) fn parse_elasticsearch_table(parsed: &Value, max_rows: usize) -> Value {
-    let hits = parsed
-        .get("hits")
-        .and_then(|h| h.get("hits"))
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let rows: Vec<Value> = hits
-        .into_iter()
-        .take(max_rows)
-        .filter_map(|hit| hit.get("_source").cloned().filter(Value::is_object))
-        .collect();
-    shape_json_rows_to_table(&rows, max_rows)
-}
-
-pub(super) fn parse_elasticsearch_time_series(
-    parsed: &Value,
-    max_series: usize,
-    max_points: usize,
-) -> Result<Value, String> {
-    let aggs = parsed
-        .get("aggregations")
-        .and_then(Value::as_object)
-        .ok_or_else(|| {
-            "Elasticsearch response contains no aggregations; chart queries require a date_histogram aggregation."
-                .to_string()
-        })?;
-    let mut points = Vec::new();
-    let mut series_seen = BTreeSet::new();
-    let mut truncated = false;
-    collect_es_buckets(
-        aggs,
-        None,
-        &mut series_seen,
-        max_series,
-        max_points,
-        &mut points,
-        &mut truncated,
-    );
-    Ok(json!({
-        "data": points,
-        "truncated": truncated,
-    }))
-}
-
-pub(super) fn collect_es_buckets(
-    aggs: &Map<String, Value>,
-    series_label: Option<&str>,
-    series_seen: &mut BTreeSet<String>,
-    max_series: usize,
-    max_points: usize,
-    points: &mut Vec<Value>,
-    truncated: &mut bool,
-) {
-    for (agg_name, agg_val) in aggs {
-        if points.len() >= max_points {
-            *truncated = true;
-            return;
-        }
-        let Some(agg_obj) = agg_val.as_object() else {
-            continue;
-        };
-        let Some(buckets) = agg_obj.get("buckets").and_then(Value::as_array) else {
-            continue;
-        };
-        for bucket in buckets {
-            if points.len() >= max_points {
-                *truncated = true;
-                return;
-            }
-            let Some(b_obj) = bucket.as_object() else {
-                continue;
-            };
-            let key_as_string = b_obj.get("key_as_string").and_then(Value::as_str);
-            let key_ms = b_obj.get("key").and_then(Value::as_i64);
-            let is_date_bucket = key_as_string
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                .is_some()
-                || (key_as_string.is_some() && key_ms.is_some());
-
-            if is_date_bucket {
-                let ts = key_as_string
-                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                    .map(|d| d.with_timezone(&Utc))
-                    .or_else(|| key_ms.and_then(|ms| Utc.timestamp_millis_opt(ms).single()));
-                let Some(dt) = ts else {
-                    continue;
-                };
-                // Pick numeric sub-aggregation value, falling back to `doc_count`.
-                let value = b_obj
-                    .iter()
-                    .find_map(|(k, v)| {
-                        if matches!(k.as_str(), "key" | "key_as_string" | "doc_count") {
-                            return None;
-                        }
-                        v.get("value").and_then(coerce_finite_f64)
-                    })
-                    .or_else(|| b_obj.get("doc_count").and_then(coerce_finite_f64));
-                let Some(num) = value else {
-                    continue;
-                };
-                let series_key = series_label.unwrap_or(agg_name).to_string();
-                if !series_seen.contains(&series_key) {
-                    if series_seen.len() >= max_series {
-                        *truncated = true;
-                        continue;
-                    }
-                    series_seen.insert(series_key.clone());
-                }
-                let mut row = Map::new();
-                row.insert("timestamp".to_string(), json!(dt.to_rfc3339()));
-                row.insert("value".to_string(), json!(num));
-                if let Some(label) = series_label {
-                    let mut attrs = Map::new();
-                    attrs.insert("series".to_string(), json!(label));
-                    row.insert("attributes".to_string(), Value::Object(attrs));
-                }
-                points.push(Value::Object(row));
-            } else if let Some(term_key) = b_obj.get("key").and_then(|v| match v {
-                Value::String(s) => Some(s.clone()),
-                Value::Number(n) => Some(n.to_string()),
-                _ => None,
-            }) {
-                // Nested terms bucket: recurse into sub-aggregations with `series_label = term_key`.
-                collect_es_buckets(
-                    b_obj,
-                    Some(&term_key),
-                    series_seen,
-                    max_series,
-                    max_points,
-                    points,
-                    truncated,
-                );
-            }
-        }
-    }
-}
-
-pub(super) fn traverse_json_path<'a>(root: &'a Value, path: &str) -> Result<&'a Value, String> {
-    let mut cur = root;
-    for segment in path.split('.').map(str::trim).filter(|s| !s.is_empty()) {
-        cur = match cur {
-            Value::Object(map) => map
-                .get(segment)
-                .ok_or_else(|| format!("Field '{segment}' not found along rowsPath '{path}'."))?,
-            Value::Array(arr) => {
-                let idx: usize = segment.parse().map_err(|_| {
-                    format!("Expected numeric array index at '{segment}' in rowsPath '{path}'.")
-                })?;
-                arr.get(idx).ok_or_else(|| {
-                    format!("Array index {idx} out of bounds in rowsPath '{path}'.")
-                })?
-            }
-            _ => {
-                return Err(format!(
-                    "Cannot traverse '{segment}' in rowsPath '{path}' on a scalar JSON value."
-                ))
-            }
-        };
-    }
-    Ok(cur)
-}
-
-pub(super) fn shape_json_rows_to_table(rows: &[Value], max_rows: usize) -> Value {
-    let truncated = rows.len() > max_rows;
-    let slice = &rows[..rows.len().min(max_rows)];
-    let mut col_names: Vec<String> = Vec::new();
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut normalized_rows: Vec<Value> = Vec::with_capacity(slice.len());
-
-    for item in slice {
-        if let Some(obj) = item.as_object() {
-            for k in obj.keys() {
-                if seen.len() < DEFAULT_MAX_TABLE_COLUMNS && seen.insert(k.clone()) {
-                    col_names.push(k.clone());
-                }
-            }
-            normalized_rows.push(Value::Object(obj.clone()));
-        } else {
-            if seen.insert("value".to_string()) {
-                col_names.push("value".to_string());
-            }
-            normalized_rows.push(json!({ "value": item }));
-        }
-    }
-
-    let columns: Vec<Value> = col_names
-        .iter()
-        .map(|name| json!({ "name": name, "type": "string" }))
-        .collect();
-
-    json!({
-        "columns": columns,
-        "rows": normalized_rows,
-        "truncated": truncated,
-    })
-}
-
-pub(super) fn shape_json_rows_to_time_series(
-    rows: &[Value],
-    ts_field: Option<&str>,
-    val_field: Option<&str>,
-    series_field: Option<&str>,
-    label_fields: &[String],
-    max_rows: usize,
-) -> Result<Value, String> {
-    let truncated = rows.len() > max_rows;
-    let mut points = Vec::new();
-    for item in rows.iter().take(max_rows) {
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        let (ts_key, ts_val) = match ts_field {
-            Some(k) => (k, obj.get(k)),
-            None => ["timestamp", "time", "ts", "date", "createdAt", "created_at"]
-                .iter()
-                .find_map(|k| obj.get(*k).map(|v| (*k, Some(v))))
-                .unwrap_or(("timestamp", None)),
-        };
-        let (val_key, val_raw) = match val_field {
-            Some(k) => (k, obj.get(k)),
-            None => ["value", "val", "count", "metric", "total"]
-                .iter()
-                .find_map(|k| obj.get(*k).map(|v| (*k, Some(v))))
-                .unwrap_or(("value", None)),
-        };
-
-        let Some(dt) = ts_val.and_then(parse_flexible_timestamp) else {
-            continue;
-        };
-        let Some(num) = val_raw.and_then(coerce_finite_f64) else {
-            continue;
-        };
-
-        let mut row = Map::new();
-        row.insert("timestamp".to_string(), json!(dt.to_rfc3339()));
-        row.insert("value".to_string(), json!(num));
-        let mut attrs = Map::new();
-        if let Some(sf) = series_field {
-            if let Some(sv) = obj.get(sf) {
-                attrs.insert("series".to_string(), sv.clone());
-            }
-        }
-        if !label_fields.is_empty() {
-            for lf in label_fields {
-                if let Some(lv) = obj.get(lf) {
-                    attrs.insert(lf.clone(), lv.clone());
-                }
-            }
-        } else {
-            for (k, v) in obj {
-                if k != ts_key
-                    && k != val_key
-                    && k != "timestamp"
-                    && k != "value"
-                    && series_field != Some(k.as_str())
-                {
-                    attrs.insert(k.clone(), v.clone());
-                }
-            }
-        }
-        if !attrs.is_empty() {
-            row.insert("attributes".to_string(), Value::Object(attrs));
-        }
-        points.push(Value::Object(row));
-    }
-    Ok(json!({
-        "data": points,
-        "truncated": truncated,
-    }))
-}
-
-pub(super) fn parse_flexible_timestamp(val: &Value) -> Option<DateTime<Utc>> {
-    match val {
-        Value::String(s) => {
-            let trimmed = s.trim();
-            if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-                return Some(dt.with_timezone(&Utc));
-            }
-            if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S") {
-                return Some(DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc));
-            }
-            if let Ok(naive) =
-                chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f")
-            {
-                return Some(DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc));
-            }
-            if let Ok(num) = trimmed.parse::<f64>() {
-                return parse_epoch_number(num);
-            }
-            None
-        }
-        Value::Number(n) => n.as_f64().and_then(parse_epoch_number),
-        _ => None,
-    }
-}
-
-pub(super) fn parse_epoch_number(num: f64) -> Option<DateTime<Utc>> {
-    if !num.is_finite() {
-        return None;
-    }
-    let ms = if num.abs() >= 1e12 {
-        num.round() as i64
-    } else {
-        (num * 1000.0).round() as i64
-    };
-    Utc.timestamp_millis_opt(ms).single()
-}
-
-pub(super) fn coerce_finite_f64(val: &Value) -> Option<f64> {
-    match val {
-        Value::Number(n) => n.as_f64().filter(|f| f.is_finite()),
-        Value::String(s) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
-        _ => None,
-    }
 }
 
 /// Helper to decrypt `DataSource.customHeaders` JSON column from PostgreSQL.
@@ -1346,6 +666,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::net::Ipv4Addr;
 
     fn sample_source() -> DataSourceRecord {
@@ -1390,7 +711,7 @@ mod tests {
             start,
             end,
         );
-        assert!(es.contains("2026-01-01T00:00:00+00:00"));
+        assert!(es.starts_with("2026-01-01T00:00:00.000Z 2026-01-01T01:00:00.250Z "));
         assert!(es.contains("$__rangeSeconds_extra"));
         assert_eq!(format_unix_seconds(start), start.timestamp().to_string());
         assert!(format_unix_seconds(end).ends_with(".250"));
@@ -1579,8 +900,7 @@ mod tests {
     }
 
     #[test]
-    fn auth_headers_prometheus_loki_es_and_json_shapers_cover_edge_branches(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn auth_and_custom_headers_cover_edge_branches() -> Result<(), Box<dyn std::error::Error>> {
         let mut src = sample_source();
         src.api_token = Some("bad\x00token".to_string());
         assert!(build_auth_headers(&src).is_err());
@@ -1602,205 +922,6 @@ mod tests {
         src.custom_headers
             .insert("X-Val".to_string(), "bad\x7fval".to_string());
         assert!(build_custom_headers_only(&src).is_err());
-
-        // Prometheus envelope & series shaping edge cases.
-        assert!(assert_prometheus_success(&json!("not-object")).is_err());
-        assert!(assert_prometheus_success(&json!({"status": "error", "error": ""})).is_err());
-        assert!(assert_prometheus_success(&json!({"status": "partial"})).is_err());
-        assert!(assert_prometheus_success(&json!({"status": "success"})).is_err());
-
-        let expected = json!({"env": "prod"})
-            .as_object()
-            .cloned()
-            .ok_or("expected map")?;
-        assert!(!metric_matches_series_labels(None, Some(&expected)));
-        assert!(metric_matches_series_labels(None, Some(&Map::new())));
-        assert!(parse_prom_sample(&json!([1])).is_none());
-        assert!(parse_prom_sample(&json!(["1700000000", "NaN"])).is_none());
-
-        let name_only = json!({"__name__": "up"}).as_object().cloned();
-        assert_eq!(
-            prometheus_metric_to_attributes(name_only.as_ref()).and_then(|m| m
-                .get("__name__")
-                .and_then(Value::as_str)
-                .map(str::to_string)),
-            Some("up".to_string())
-        );
-        let non_str_lbl = json!({"__name__": "up", "code": 200}).as_object().cloned();
-        assert_eq!(
-            prometheus_metric_to_attributes(non_str_lbl.as_ref())
-                .and_then(|m| m.get("code").and_then(Value::as_str).map(str::to_string)),
-            Some("200".to_string())
-        );
-        assert!(prometheus_metric_to_attributes(Some(&Map::new())).is_none());
-
-        let range_matrix = json!({
-            "resultType": "matrix",
-            "result": [
-                "not-obj",
-                {"metric": {"env": "staging"}, "values": [[1700000000, "1"]]},
-                {"metric": {"env": "prod"}, "values": [[1700000000, "1"], [1700000060, "2"]]},
-                {"metric": {"env": "prod"}, "values": [[1700000120, "3"]]}
-            ]
-        });
-        let range_out = parse_prometheus_range_series(
-            range_matrix.as_object().ok_or("obj")?,
-            Some(&expected),
-            1,
-            1,
-        )?;
-        assert_eq!(range_out["truncated"], json!(true));
-        assert_eq!(range_out["data"].as_array().map(Vec::len), Some(1));
-
-        let range_vec = json!({
-            "resultType": "vector",
-            "result": [
-                "skip",
-                {"metric": {"env": "staging"}, "value": [1700000000, "1"]},
-                {"metric": {"env": "prod"}, "value": [1700000000, "5"]},
-                {"metric": {"env": "prod"}, "value": [1700000060, "6"]}
-            ]
-        });
-        let vec_out = parse_prometheus_range_series(
-            range_vec.as_object().ok_or("obj")?,
-            Some(&expected),
-            1,
-            10,
-        )?;
-        assert_eq!(vec_out["truncated"], json!(true));
-
-        let scalar_data = json!({"resultType": "scalar", "result": [1700000000, "9"]});
-        let scalar_out =
-            parse_prometheus_range_series(scalar_data.as_object().ok_or("obj")?, None, 10, 10)?;
-        assert_eq!(scalar_out["data"].as_array().map(Vec::len), Some(1));
-        assert!(parse_prometheus_range_series(
-            json!({"resultType": "string", "result": []})
-                .as_object()
-                .ok_or("obj")?,
-            None,
-            10,
-            10
-        )
-        .is_err());
-
-        let tbl_mat = parse_prometheus_instant_table(
-            range_matrix.as_object().ok_or("obj")?,
-            Some(&expected),
-            1,
-        )?;
-        assert_eq!(tbl_mat["rows"].as_array().map(Vec::len), Some(1));
-        let tbl_vec = parse_prometheus_instant_table(
-            range_vec.as_object().ok_or("obj")?,
-            Some(&expected),
-            1,
-        )?;
-        assert_eq!(tbl_vec["rows"].as_array().map(Vec::len), Some(1));
-        let tbl_scalar =
-            parse_prometheus_instant_table(scalar_data.as_object().ok_or("obj")?, None, 5)?;
-        assert_eq!(tbl_scalar["rows"].as_array().map(Vec::len), Some(1));
-        assert!(parse_prometheus_instant_table(
-            json!({"resultType": "string", "result": []})
-                .as_object()
-                .ok_or("obj")?,
-            None,
-            5
-        )
-        .is_err());
-
-        // Loki streams table edge cases.
-        assert!(
-            parse_loki_streams_table(json!({"result": "bad"}).as_object().ok_or("obj")?, 10)
-                .is_err()
-        );
-        let loki = parse_loki_streams_table(
-            json!({
-                "result": [
-                    "bad",
-                    {"stream": {"app": "api", "line": "ignored", "timestamp": "ignored"}, "values": [
-                        "bad-pair",
-                        ["only-one"],
-                        [1700000000000000000i64, "hello"],
-                        ["1700000001000000000", "second"]
-                    ]}
-                ]
-            })
-            .as_object()
-            .ok_or("obj")?,
-            1,
-        )?;
-        assert_eq!(loki["rows"].as_array().map(Vec::len), Some(1));
-
-        // Elasticsearch time series edge cases (nested terms, sub-agg value, max_series/max_points).
-        assert!(parse_elasticsearch_time_series(&json!({}), 5, 10).is_err());
-        let es_ts = parse_elasticsearch_time_series(
-            &json!({
-                "aggregations": {
-                    "not_obj": 1,
-                    "no_buckets": {},
-                    "by_status": {
-                        "buckets": [
-                            "bad-bucket",
-                            {
-                                "key": 200,
-                                "over_time": {
-                                    "buckets": [
-                                        {"key": 1700000000000i64, "key_as_string": "not-rfc3339", "avg_ms": {"value": 12.5}},
-                                        {"key": 1700000060000i64, "key_as_string": "2023-11-14T22:14:20Z", "doc_count": 3}
-                                    ]
-                                }
-                            },
-                            {
-                                "key": "500",
-                                "over_time": {
-                                    "buckets": [
-                                        {"key": 1700000000000i64, "key_as_string": "2023-11-14T22:13:20Z", "doc_count": 1}
-                                    ]
-                                }
-                            }
-                        ]
-                    }
-                }
-            }),
-            1,
-            2,
-        )?;
-        assert_eq!(es_ts["truncated"], json!(true));
-        assert_eq!(es_ts["data"].as_array().map(Vec::len), Some(2));
-
-        // JSON path traversal, table/time-series shaping, timestamps, decrypt_custom_headers.
-        let nested = json!({"items": [{"v": 10}, "scalar"]});
-        assert_eq!(traverse_json_path(&nested, "items.0.v")?, &json!(10));
-        assert!(traverse_json_path(&nested, "items.abc").is_err());
-        assert!(traverse_json_path(&nested, "items.9").is_err());
-        assert!(traverse_json_path(&nested, "items.1.x").is_err());
-        assert!(traverse_json_path(&nested, "missing").is_err());
-
-        let scalar_tbl = shape_json_rows_to_table(&[json!(1), json!(2)], 1);
-        assert_eq!(scalar_tbl["truncated"], json!(true));
-        assert_eq!(scalar_tbl["rows"][0]["value"], json!(1));
-
-        let ts_rows = vec![
-            json!("skip"),
-            json!({"created_at": "2026-01-01 00:00:00", "count": "4", "env": "prod", "svc": "api"}),
-            json!({"ts": "2026-01-01 00:01:00.500", "total": 5, "svc": "web"}),
-            json!({"timestamp": "1700000000000", "value": 6}),
-            json!({"timestamp": 1700000000, "value": 7}),
-            json!({"timestamp": "bad", "value": 8}),
-            json!({"timestamp": true, "value": 9}),
-            json!({"timestamp": 1700000000, "value": true}),
-        ];
-        let ts_explicit = shape_json_rows_to_time_series(
-            &ts_rows,
-            Some("created_at"),
-            Some("count"),
-            Some("svc"),
-            &["env".to_string()],
-            10,
-        )?;
-        assert_eq!(ts_explicit["data"].as_array().map(Vec::len), Some(1));
-        let ts_auto = shape_json_rows_to_time_series(&ts_rows, None, None, None, &[], 10)?;
-        assert_eq!(ts_auto["data"].as_array().map(Vec::len), Some(4));
-        assert!(parse_epoch_number(f64::NAN).is_none());
 
         assert!(decrypt_custom_headers(None, |s| s).is_empty());
         let from_str = decrypt_custom_headers(
