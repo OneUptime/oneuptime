@@ -170,6 +170,8 @@ pub(crate) struct PendingRunRow {
     pub(crate) last_executed_rule_id: Option<Uuid>,
     pub(crate) last_rule_executed_at: Option<DateTime<Utc>>,
     pub(crate) execute_next_in_minutes: i64,
+    /// Whether somebody on its level has escalated their page.
+    pub(crate) has_escalated_page: bool,
     pub(crate) page_again_number: i32,
     pub(crate) is_observer_page: bool,
     pub(crate) triggered_by_user_id: Option<Uuid>,
@@ -388,6 +390,11 @@ const RUN_COLUMNS: &str = r#"SELECT e."_id", e."projectId", e."status", e."statu
        e."lastExecutedEscalationRuleId",
        e."lastEscalationRuleExecutedAt",
        COALESCE(e."executeNextEscalationRuleInMinutes", 0) AS execute_next_mins,
+       EXISTS (SELECT 1 FROM "OnCallDutyPolicyExecutionLogTimeline" line
+               WHERE line."onCallDutyPolicyExecutionLogId" = e."_id"
+                 AND line."onCallDutyPolicyEscalationRuleId" = e."lastExecutedEscalationRuleId"
+                 AND line."status" = 'Passed On'
+                 AND line."deletedAt" IS NULL) AS has_escalated_page,
        COALESCE(e."pageAgainNumber", 0) AS page_again_num,
        COALESCE(e."isObserverPage", false) AS is_observer_page,
        e."triggeredByUserId",
@@ -479,6 +486,7 @@ fn run_of(row: &PgRow) -> Result<PendingRunRow, sqlx::Error> {
         last_executed_rule_id: row.try_get("lastExecutedEscalationRuleId")?,
         last_rule_executed_at: row.try_get("lastEscalationRuleExecutedAt")?,
         execute_next_in_minutes: i64::from(row.try_get::<i32, _>("execute_next_mins")?),
+        has_escalated_page: row.try_get("has_escalated_page")?,
         page_again_number: row.try_get("page_again_num")?,
         is_observer_page: row.try_get("is_observer_page")?,
         triggered_by_user_id: row.try_get("triggeredByUserId")?,
@@ -838,13 +846,20 @@ async fn advance_executing_run(
     }
 
     // 3. Wait check: skip early if the current level's escalation window has not expired yet.
+    //    Nobody is waited for on a level that everybody has escalated.
     let wait_from = |started_at| LevelWait::new(started_at, execute_next_in_minutes);
-    if last_rule_executed_at.is_some_and(|started_at| !wait_from(started_at).is_over_at(now)) {
+    let is_waiting =
+        last_rule_executed_at.is_some_and(|started_at| !wait_from(started_at).is_over_at(now));
+    if is_waiting && !run.has_escalated_page {
         summary.skipped += 1;
         return;
     }
     let wait = wait_from(last_rule_executed_at.unwrap_or(run.created_at));
-    let due_at = timing::get_due_moment(Some(wait.ends_at()), now);
+    let due_at = if is_waiting {
+        now
+    } else {
+        timing::get_due_moment(Some(wait.ends_at()), now)
+    };
     let scheduled_send = ScheduledSendMoment {
         due_at,
         schedule: SendSchedule::Escalation,
@@ -885,11 +900,17 @@ async fn advance_executing_run(
         page_start: None,
         page_again: None,
     };
-    let outcome_res = timing::run_as_scheduled_send(
-        scheduled_send,
-        engine.advance_execution_with_cache(run_id_str, None, false, Some(deps.cache)),
-    )
-    .await;
+    let cache = Some(deps.cache);
+    let moving_on = async {
+        if is_waiting {
+            engine.leave_escalated_level(run_id_str, cache).await
+        } else {
+            engine
+                .advance_execution_with_cache(run_id_str, None, false, cache)
+                .await
+        }
+    };
+    let outcome_res = timing::run_as_scheduled_send(scheduled_send, moving_on).await;
     record_advance_outcome(deps, run.id, &in_flight, now, outcome_res, summary).await;
 }
 
