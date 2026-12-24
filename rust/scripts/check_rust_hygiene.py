@@ -24,6 +24,9 @@ Modes:
                           production lines (excluding `#[cfg(test)]` modules) or
                           production functions exceeding 300 lines (matching
                           `rust/clippy.toml` and `ee/Rust/clippy.toml`).
+  --check-without-valkey  Fails if production Rust code takes Valkey itself where it is not
+                          named in `VALKEY_ITSELF`: a server without one, as most installs
+                          on one machine are, would do nothing there.
   --self-test             Runs unit tests for this script's scanners.
 
 Needs Python 3.8 or later and zero third-party packages.
@@ -75,7 +78,113 @@ STATIC_DATA_FILE_ALLOWLIST: FrozenSet[str] = frozenset(
 MAX_PROD_FILE_LINES = 2000
 MAX_PROD_FN_LINES = 300
 
-SKIP_FILE_NAMES: FrozenSet[str] = frozenset({"tests.rs", "test_support.rs", "test_pki.rs"})
+# Where production code takes Valkey itself, and how often, by why a server without one misses
+# nothing by it. Everything else takes the server's cache, which is Valkey where there is one and
+# the process's own where there is none: `Datastores::app_cache()` and its neighbours, or
+# `ExecutorDeps::cache` in a job.
+VALKEY_ITSELF: Dict[str, Dict[str, int]] = {
+    "shows, checks or measures Valkey, or reads what an older server left there": {
+        "ee/Rust/ou-ee/src/instance_health.rs": 1,
+        "ee/Rust/ou-ee/src/pg_governance/store_and_export.rs": 1,
+        "rust/crates/ou-admin/src/admin_health_routes/fleet_and_versions.rs": 1,
+        "rust/crates/ou-admin/src/fleet_processes.rs": 1,
+        "rust/crates/ou-admin/src/health_findings/checks.rs": 1,
+        "rust/crates/ou-admin/src/health_findings/evaluate.rs": 1,
+        "rust/crates/ou-admin/src/instance_capacity_read.rs": 1,
+        "rust/crates/ou-admin/src/support_bundle_probes.rs": 1,
+        "rust/crates/ou-admin/src/support_bundle_probes/logs_and_queues.rs": 2,
+        "rust/crates/ou-app/src/health.rs": 1,
+        "rust/crates/ou-app/src/receiving.rs": 1,
+        "rust/crates/ou-app/src/workers.rs": 1,
+        "rust/crates/ou-domain-core/src/state/mod.rs": 1,
+        "rust/crates/ou-domain-incidents/src/state/mod.rs": 3,
+        "rust/crates/ou-domain-platform/src/state/mod.rs": 1,
+        "rust/crates/ou-workers/src/bullmq_cutover.rs": 2,
+        "rust/crates/ou-workers/src/consumers/record_created_follow_up.rs": 2,
+        "rust/crates/ou-workers/src/consumers/telemetry.rs": 5,
+        "rust/crates/ou-workers/src/executors/finding_alerts.rs": 1,
+        "rust/crates/ou-workers/src/executors/health_record.rs": 1,
+        "rust/crates/ou-workers/src/executors/instance_capacity/readers.rs": 1,
+        "rust/crates/ou-workers/src/self_heartbeat.rs": 1,
+    },
+    "hands it on to the metric catalog, whose fence is the memo of the process without it": {
+        "rust/crates/ou-app/src/database/mod.rs": 1,
+        "rust/crates/ou-app/src/features/runbook_and_jobs.rs": 1,
+        "rust/crates/ou-app/src/platform.rs": 1,
+        "rust/crates/ou-app/src/probes.rs": 1,
+        "rust/crates/ou-app/src/workers.rs": 2,
+        "rust/crates/ou-domain-core/src/telemetry_ingestion_budget_metrics.rs": 1,
+        "rust/crates/ou-domain-platform/src/data_observability/store_scanner.rs": 1,
+        "rust/crates/ou-domain-platform/src/data_observability/table_usage_jobs.rs": 1,
+        "rust/crates/ou-domain-platform/src/slo_metrics.rs": 1,
+        "rust/crates/ou-telemetry-jobs/src/measurement_backfill.rs": 1,
+        "rust/crates/ou-telemetry-jobs/src/rum/replay_budget_metrics.rs": 1,
+        "rust/crates/ou-telemetry-jobs/src/telemetry_usage/usage_metrics.rs": 1,
+        "rust/crates/ou-telemetry/src/production.rs": 1,
+    },
+    "locks through a `Semaphore`, which is the process's own without it": {
+        "rust/crates/ou-app/src/database/mod.rs": 1,
+        "rust/crates/ou-app/src/platform.rs": 1,
+        "rust/crates/ou-domain-core/src/network_inventory/openstack_status_pages.rs": 1,
+        "rust/crates/ou-domain-platform/src/cloud_audit_security_events.rs": 1,
+        "rust/crates/ou-domain-platform/src/data_security/change_signals/mod.rs": 1,
+        "rust/crates/ou-domain-platform/src/security_log_scan.rs": 1,
+        "rust/crates/ou-workers/src/executors/workspace_user_groups.rs": 1,
+    },
+    "tells the other servers something: without it there is only this one": {
+        "rust/crates/ou-app/src/features/mod.rs": 1,
+    },
+    "spares PostgreSQL and ClickHouse a turn with nothing to do: without it each turn is taken": {
+        "rust/crates/ou-app/src/database/mod.rs": 1,
+        "rust/crates/ou-domain-platform/src/security_data_arrivals.rs": 1,
+    },
+    "does the same without it, in the server's own cache or in PostgreSQL": {
+        "ee/Rust/ou-ee/src/pg_billing/payg.rs": 1,
+        "ee/Rust/ou-ee/src/pg_billing/store_metered/spend_alerts.rs": 1,
+        "rust/crates/ou-admin/src/admin_log_level.rs": 2,
+        "rust/crates/ou-ai/src/notifications.rs": 1,
+        "rust/crates/ou-analytics-api/src/session_replay/chunks_flow_status.rs": 1,
+        "rust/crates/ou-app/src/data_migration_domain/pre17_access_billing/notifications_and_certs.rs": 1,
+        "rust/crates/ou-app/src/data_migration_domain/pre17_analytics_platform.rs": 1,
+        "rust/crates/ou-app/src/data_migration_domain/repairs.rs": 1,
+        "rust/crates/ou-app/src/database/mod.rs": 1,
+        "rust/crates/ou-app/src/datastores.rs": 1,
+        "rust/crates/ou-app/src/features/ai_and_analytics.rs": 1,
+        "rust/crates/ou-app/src/ingest.rs": 4,
+        "rust/crates/ou-app/src/probes.rs": 1,
+        "rust/crates/ou-app/src/realtime.rs": 1,
+        "rust/crates/ou-app/src/workers.rs": 4,
+        "rust/crates/ou-app/src/workflow.rs": 1,
+        "rust/crates/ou-cache/src/lib.rs": 1,
+        "rust/crates/ou-delivery-ledger/src/timing.rs": 1,
+        "rust/crates/ou-domain-core/src/cloud_reads/oneuptime_aws_sessions.rs": 1,
+        "rust/crates/ou-domain-core/src/hooks/delete_guards.rs": 1,
+        "rust/crates/ou-domain-incidents/src/hooks/mod.rs": 1,
+        "rust/crates/ou-domain-incidents/src/live_ai.rs": 1,
+        "rust/crates/ou-domain-incidents/src/live_notifications/without_rule.rs": 1,
+        "rust/crates/ou-domain-incidents/src/policy_runs/jobs.rs": 1,
+        "rust/crates/ou-mcp/src/event_broadcaster/webhook_store.rs": 3,
+        "rust/crates/ou-model-hooks/src/probe_pending_work.rs": 2,
+        "rust/crates/ou-monitor/src/heartbeat_state.rs": 1,
+        "rust/crates/ou-notifications/src/push_receipts.rs": 2,
+        "rust/crates/ou-notifications/src/router/call_keypad.rs": 1,
+        "rust/crates/ou-runbook/src/server_api/mod.rs": 1,
+        "rust/crates/ou-security/src/rate_limit.rs": 2,
+        "rust/crates/ou-telemetry/src/billing_admission.rs": 1,
+        "rust/crates/ou-workers/src/executors/instance_capacity/mod.rs": 2,
+        "rust/crates/ou-workers/src/executors/telemetry/product_analytics_and_rum.rs": 1,
+    },
+}
+# The ways to it: the field of the datastores, the cache that says whether it is Valkey, and the
+# field of a job's parts.
+VALKEY_ITSELF_RE = re.compile(
+    r"\bdatastores\s*\.\s*cache\b|\bas_valkey\(\)|\bdeps\s*\.\s*valkey\b"
+)
+SEMAPHORE_RE = re.compile(r"\bSemaphore::from_backend\(")
+
+SKIP_FILE_NAMES: FrozenSet[str] = frozenset(
+    {"tests.rs", "test_server.rs", "test_support.rs", "test_pki.rs"}
+)
 SKIP_DIR_NAMES: FrozenSet[str] = frozenset({"tests", "benches", "examples"})
 
 DEAD_CODE_ALLOW_RE = re.compile(
@@ -867,6 +976,80 @@ def check_unreachable_pub(root: pathlib.Path) -> int:
     return 0
 
 
+def find_valkey_itself(source: str) -> List[int]:
+    """The lines on which production code takes Valkey itself, but for a `Semaphore`, which locks
+    in the process where there is none."""
+    prod_lines, _ = split_prod_and_test_lines(source)
+    code = "\n".join(line for _, line in prod_lines)
+    kept: List[str] = []
+    start = 0
+    for lock in SEMAPHORE_RE.finditer(code):
+        if lock.start() < start:
+            continue
+        end = lock.end()
+        depth = 1
+        while depth > 0 and end < len(code):
+            depth += {"(": 1, ")": -1}.get(code[end], 0)
+            end += 1
+        kept.append(code[start : lock.start()])
+        kept.append("\n" * code.count("\n", lock.start(), end))
+        start = end
+    kept.append(code[start:])
+    code = "".join(kept)
+    return [
+        prod_lines[code.count("\n", 0, m.start())][0] for m in VALKEY_ITSELF_RE.finditer(code)
+    ]
+
+
+def check_without_valkey(root: pathlib.Path) -> int:
+    """Checks that production code takes Valkey itself only where `VALKEY_ITSELF` says so."""
+    allowed: Dict[str, int] = {}
+    for files in VALKEY_ITSELF.values():
+        for rel, count in files.items():
+            allowed[rel] = allowed.get(rel, 0) + count
+
+    places = 0
+    violations: List[Tuple[str, List[int]]] = []
+    for base in (root / "rust" / "crates", root / "rust" / "bins", root / "ee" / "Rust"):
+        for src_dir in sorted(base.glob("*/src")):
+            for rs_file in sorted(src_dir.rglob("*.rs")):
+                if is_test_only_path(rs_file):
+                    continue
+                text = rs_file.read_text(encoding="utf-8", errors="replace")
+                if not VALKEY_ITSELF_RE.search(text):
+                    continue
+                found = find_valkey_itself(text)
+                places += len(found)
+                rel = rs_file.relative_to(root).as_posix()
+                if len(found) > allowed.get(rel, 0):
+                    violations.append((rel, found))
+
+    if violations:
+        print(
+            "FAIL: production code takes Valkey itself, and a server without one goes without:",
+            file=sys.stderr,
+        )
+        for rel, found in violations:
+            lines = ", ".join(str(line) for line in found)
+            print(
+                "  {}: {} place(s) (lines {}), {} allowed".format(
+                    rel, len(found), lines, allowed.get(rel, 0)
+                ),
+                file=sys.stderr,
+            )
+        print(
+            "Take the server's cache instead: `Datastores::app_cache()` or a neighbour of it, "
+            "`ExecutorDeps::cache` in a job. It is Valkey where there is one and the process's own "
+            "where there is none. A place that does need Valkey itself is named in `VALKEY_ITSELF` "
+            "of this script, with why a server without one misses nothing.",
+            file=sys.stderr,
+        )
+        return 1
+
+    print("ok  {} places take Valkey itself, each named with why.".format(places))
+    return 0
+
+
 def scan_source_file_sizes(
     source: str,
     max_file_lines: int = MAX_PROD_FILE_LINES,
@@ -1313,6 +1496,44 @@ def run_self_test() -> int:
             )
             return 1
 
+    valkey_cases: Sequence[Tuple[str, str, List[int]]] = [
+        ("the field of the datastores", "let a = 1;\nlet cache = datastores.cache.clone();\n", [2]),
+        (
+            "the field, on lines of its own",
+            "let cache = context\n    .datastores\n    .cache\n    .clone();\n",
+            [2],
+        ),
+        ("a cache that is asked for Valkey", "if let Some(v) = cache.as_valkey() {}\n", [1]),
+        ("the field of a job's parts", "read(deps.valkey.as_deref()).await;\n", [1]),
+        (
+            "the server's cache",
+            "let a = datastores.cache_backend();\nlet b = deps.cache.get(key).await;\n",
+            [],
+        ),
+        (
+            "a lock, and what comes after it",
+            "let locks = Semaphore::from_backend(\n    datastores.cache.as_deref(),\n);\n"
+            "let cache = datastores.cache.clone();\n",
+            [4],
+        ),
+        (
+            "a comment and a test",
+            "// not `datastores.cache`\n#[cfg(test)]\nmod tests {\n    fn a() { cache.as_valkey(); }\n}\n",
+            [],
+        ),
+    ]
+    for name, src, expected_places in valkey_cases:
+        total_tests += 1
+        found = find_valkey_itself(src)
+        if found != expected_places:
+            print(
+                "FAIL without_valkey self-test {!r}: expected {}, got {}".format(
+                    name, expected_places, found
+                ),
+                file=sys.stderr,
+            )
+            return 1
+
     print("ok  {} self-tests passed.".format(total_tests))
     return 0
 
@@ -1340,6 +1561,11 @@ def main(argv: Sequence[str]) -> int:
         help="Check hand-written production files <= 2,000 lines and functions <= 300 lines.",
     )
     parser.add_argument(
+        "--check-without-valkey",
+        action="store_true",
+        help="Fail on production code that takes Valkey itself without being named for it.",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="Run built-in unit tests for all scanners.",
@@ -1350,6 +1576,7 @@ def main(argv: Sequence[str]) -> int:
         not args.check_unused_deps
         and not args.check_unreachable_pub
         and not args.check_file_sizes
+        and not args.check_without_valkey
         and not args.self_test
     )
 
@@ -1372,6 +1599,10 @@ def main(argv: Sequence[str]) -> int:
             return rc
     if args.check_file_sizes:
         rc = check_file_sizes(root)
+        if rc != 0:
+            return rc
+    if args.check_without_valkey:
+        rc = check_without_valkey(root)
         if rc != 0:
             return rc
     return 0
