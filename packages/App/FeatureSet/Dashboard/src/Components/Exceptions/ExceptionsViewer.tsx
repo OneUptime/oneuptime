@@ -3800,8 +3800,8 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
       // Search
       searchValue={searchValue}
       onSearchChange={setSearchValue}
-      onSearchSubmit={() => {
-        setSubmittedSearch(searchValue);
+      onSearchSubmit={(search: string = searchValue) => {
+        setSubmittedSearch(search);
         setPage(1);
       }}
       searchPlaceholder="Search exceptions — e.g. type:TypeError @http.status_code:5*"

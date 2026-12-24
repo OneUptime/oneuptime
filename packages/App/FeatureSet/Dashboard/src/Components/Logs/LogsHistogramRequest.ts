@@ -12,8 +12,12 @@ import RangeStartAndEndDateTime, {
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import { compileAttributeChipValues } from "Common/Types/Telemetry/TelemetrySearchQuery";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
+import NotContains from "Common/Types/BaseDatabase/NotContains";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
-import { getBaseFacetKey } from "Common/Types/Telemetry/FacetExcludeKey";
+import {
+  getBaseFacetKey,
+  toExcludeFacetKey,
+} from "Common/Types/Telemetry/FacetExcludeKey";
 import { applyLogsFacetExclusionsToRequest } from "Common/UI/Components/LogsViewer/LogsFacetExclusions";
 import {
   ALL_RESOURCE_FACET_KEYS,
@@ -229,7 +233,7 @@ export function buildLogsAggregateScope(
 
     const compiled: unknown = compileAttributeChipValues(Array.from(values));
 
-    if (compiled === undefined || !isAggregateAttributeValue(compiled)) {
+    if (compiled === undefined) {
       continue;
     }
 
@@ -350,24 +354,19 @@ const listQueryValues: ListQueryValuesFunction = (
   return [];
 };
 
-type IsAggregateAttributeValueFunction = (value: unknown) => boolean;
-
 /*
- * Whether one attribute filter value can be sent to the aggregate endpoints.
- *
- * Two filters on one key (`@k:a* @k:*b`, or a mixed chip group) compile to
- * an ARRAY of operator instances, which the list evaluates element by
- * element but the histogram / facets endpoints read as `IN (...)` — and an
- * operator object stringified into an IN list is `'[object Object]'`, a
- * chart of nothing under a table of rows. The endpoints cannot express an
- * AND of predicates on one key, so such a value is left to the list: a
- * wider chart is honest, an impossible one is not.
+ * A column of the list query, and the fields of an aggregate request for the
+ * values it keeps and for those it leaves out. The endpoints have a left-out
+ * field for severities and services; a trace, span or session left out stays
+ * with the list alone.
  */
-const isAggregateAttributeValue: IsAggregateAttributeValueFunction = (
-  value: unknown,
-): boolean => {
-  return !Array.isArray(value);
-};
+const COLUMN_FIELDS: ReadonlyArray<[string, string, string | null]> = [
+  ["severityText", "severityTexts", "excludedSeverityTexts"],
+  ["primaryEntityId", "serviceIds", "excludedServiceIds"],
+  ["traceId", "traceIds", null],
+  ["spanId", "spanIds", null],
+  ["sessionId", "sessionIds", null],
+];
 
 type ApplyTypedLogFilterToRequestFunction = (
   requestData: JSONObject,
@@ -386,7 +385,11 @@ type ApplyTypedLogFilterToRequestFunction = (
  * REPLACE the request's (a typed `service:` is a drill-down, exactly as it
  * is for the list) and its attributes merge over the base + chip map, typed
  * keys winning. Operator objects pass through untouched: they serialize to
- * the same `{_type, value}` wire shape the base attributes already use.
+ * the same `{_type, value}` wire shape the base attributes already use, and
+ * several conditions on one attribute (`@k:>=500 @k:<=599`) to a list of
+ * them, which the endpoints AND as the list does. A filter of a column that
+ * the endpoints have no field for is named at the chart
+ * (getLogFiltersOfTheListAlone).
  *
  * Mutates and returns `requestData`, like the rest of this builder.
  */
@@ -413,12 +416,7 @@ export const applyTypedLogFilterToRequest: ApplyTypedLogFilterToRequestFunction 
       for (const [key, value] of Object.entries(
         typedAttributes as Record<string, unknown>,
       )) {
-        if (
-          !key ||
-          value === undefined ||
-          value === null ||
-          !isAggregateAttributeValue(value)
-        ) {
+        if (!key || value === undefined || value === null) {
           continue;
         }
 
@@ -434,19 +432,9 @@ export const applyTypedLogFilterToRequest: ApplyTypedLogFilterToRequestFunction 
      * Each column's list predicate, kept or left out. A column holds one
      * predicate in the list query, so whichever form it has is the one the
      * request carries: a severity left out replaces the severities a chip
-     * kept, as it did in the list, and the other way round. The endpoints
-     * have a left-out field for severities and services; a trace, span or
-     * session left out stays with the list alone.
+     * kept, as it did in the list, and the other way round.
      */
-    const columnFields: Array<[string, string, string | null]> = [
-      ["severityText", "severityTexts", "excludedSeverityTexts"],
-      ["primaryEntityId", "serviceIds", "excludedServiceIds"],
-      ["traceId", "traceIds", null],
-      ["spanId", "spanIds", null],
-      ["sessionId", "sessionIds", null],
-    ];
-
-    for (const [queryKey, requestKey, excludedRequestKey] of columnFields) {
+    for (const [queryKey, requestKey, excludedRequestKey] of COLUMN_FIELDS) {
       const values: Array<string> = listQueryValues(typedFilter[queryKey]);
 
       if (values.length > 0) {
@@ -522,6 +510,60 @@ export const applyTypedLogFilterToRequest: ApplyTypedLogFilterToRequestFunction 
 
     return requestData;
   };
+
+type GetLogFiltersOfTheListAloneFunction = (
+  typedFilter: Record<string, unknown> | undefined,
+) => Array<string>;
+
+/**
+ * The filters of the list query that applyTypedLogFilterToRequest cannot
+ * send, by the column they filter: a pattern (`severity:err*`), a trace,
+ * span or session left out (marked as a facet that leaves values out is,
+ * toExcludeFacetKey), and a message that has to be exactly one text or is
+ * searched for two. The chart, the counts and Analytics count more logs than
+ * the list shows, so the page names these filters under the chart.
+ */
+export const getLogFiltersOfTheListAlone: GetLogFiltersOfTheListAloneFunction =
+  (typedFilter: Record<string, unknown> | undefined): Array<string> => {
+    const filters: Array<string> = [];
+
+    if (!typedFilter) {
+      return filters;
+    }
+
+    for (const [queryKey, , excludedRequestKey] of COLUMN_FIELDS) {
+      const value: unknown = typedFilter[queryKey];
+      const isLeftOut: boolean = listQueryExcludedValues(value).length > 0;
+
+      if (
+        isFilter(value) &&
+        listQueryValues(value).length === 0 &&
+        !(isLeftOut && excludedRequestKey)
+      ) {
+        filters.push(isLeftOut ? toExcludeFacetKey(queryKey) : queryKey);
+      }
+    }
+
+    const body: unknown = typedFilter["body"];
+
+    if (isFilter(body) && !(body instanceof Search)) {
+      filters.push(
+        body instanceof NotContains ? toExcludeFacetKey("body") : "body",
+      );
+    }
+
+    return filters;
+  };
+
+// Whether a column of the list query holds something to filter by.
+const isFilter: (value: unknown) => boolean = (value: unknown): boolean => {
+  return (
+    Boolean(value) &&
+    (typeof value !== "string" || value.trim().length > 0) &&
+    (!(value instanceof Includes || value instanceof IncludesNone) ||
+      value.values.length > 0)
+  );
+};
 
 type PreserveBaseAttributesInTypedFilterFunction = (
   filter: Query<Log>,

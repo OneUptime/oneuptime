@@ -9,7 +9,13 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { act, cleanup, render, RenderResult } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  RenderResult,
+  screen,
+} from "@testing-library/react";
 import * as React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
@@ -133,9 +139,17 @@ function spanReads(): Array<ListArgs> {
 }
 
 function postsTo(path: string): number {
-  return postMock.mock.calls.filter((call: Array<unknown>): boolean => {
-    return String((call[0] as { url: unknown }).url).endsWith(path);
-  }).length;
+  return bodiesTo(path).length;
+}
+
+function bodiesTo(path: string): Array<Record<string, unknown>> {
+  return postMock.mock.calls
+    .filter((call: Array<unknown>): boolean => {
+      return String((call[0] as { url: unknown }).url).endsWith(path);
+    })
+    .map((call: Array<unknown>): Record<string, unknown> => {
+      return (call[0] as { data: Record<string, unknown> }).data;
+    });
 }
 
 function readCounts(): string {
@@ -232,6 +246,100 @@ describe("a page load reads everything once (#4709)", () => {
     expect(postsTo("/telemetry/traces/facets")).toBe(1);
     expect(analyticsCountMock).toHaveBeenCalledTimes(1);
     expect(new URLSearchParams(window.location.search).get("page")).toBe("2");
+  });
+});
+
+describe("every filter on one attribute applies, to all the page shows (#18819)", () => {
+  const RANGE: Array<Record<string, unknown>> = [
+    { _type: "GreaterThanOrEqual", value: 500 },
+    { _type: "LessThanOrEqual", value: 599 },
+  ];
+
+  // The attributes the list, the chart and the counts last asked for, as they were sent.
+  function lastAskedAttributes(): Array<unknown> {
+    return [
+      spanReads().pop()!.query,
+      bodiesTo("/telemetry/traces/histogram").pop()!,
+      bodiesTo("/telemetry/traces/facets").pop()!,
+    ].map((asked: Record<string, unknown>): unknown => {
+      return JSON.parse(JSON.stringify(asked["attributes"]));
+    });
+  }
+
+  async function askedAttributes(link: {
+    search: string;
+    filters?: Array<[string, string]> | undefined;
+  }): Promise<Array<unknown>> {
+    window.history.replaceState(
+      {},
+      "",
+      `/dashboard/project/traces?${new URLSearchParams({
+        search: link.search,
+        filters: JSON.stringify(link.filters || []),
+      }).toString()}`,
+    );
+    await mount(<TracesViewer />);
+
+    return lastAskedAttributes();
+  }
+
+  test("a typed range: the list, the chart and the counts hold both halves", async () => {
+    const range: Record<string, unknown> = { "http.status_code": RANGE };
+
+    expect(
+      await askedAttributes({
+        search: "@http.status_code:>=500 @http.status_code:<=599",
+      }),
+    ).toEqual([range, range, range]);
+  });
+
+  test("half of it a chip, and half typed: the same spans", async () => {
+    const range: Record<string, unknown> = { "http.status_code": RANGE };
+
+    expect(
+      await askedAttributes({
+        search: "@http.status_code:<=599",
+        filters: [["attributes.http.status_code", ">=500"]],
+      }),
+    ).toEqual([range, range, range]);
+  });
+
+  test("a filter typed before the one Enter makes a chip of applies as well", async () => {
+    window.history.replaceState({}, "", "/dashboard/project/traces");
+    await mount(<TracesViewer />);
+    const listsBefore: number = spanReads().length;
+
+    // What the search bar does on Enter (TelemetrySearchBar.test.tsx).
+    await act(async () => {
+      viewerProps.onSearchFieldValueSelect("http.method", "GET");
+      viewerProps.onSearchChange("@http.status_code:>=500 ");
+      viewerProps.onSearchSubmit("@http.status_code:>=500");
+    });
+    await settle();
+
+    const both: Record<string, unknown> = {
+      "http.status_code": RANGE[0],
+      "http.method": "GET",
+    };
+    expect(lastAskedAttributes()).toEqual([both, both, both]);
+    expect(spanReads()).toHaveLength(listsBefore + 1);
+  });
+
+  test("a column's value left out that only the list can leave out is named under the chart", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      `/dashboard/project/traces?filters=${encodeURIComponent(
+        JSON.stringify([["!traceId", "abc"]]),
+      )}`,
+    );
+    await mount(<TracesViewer />);
+
+    expect(
+      screen.getByText(
+        "The chart and facet counts above are not narrowed by: excluded values. The list is.",
+      ),
+    ).toBeInTheDocument();
   });
 });
 
