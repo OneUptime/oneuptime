@@ -21,18 +21,18 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::{
     PlaybookApproval, PlaybookApprovalEmailEvidence, WorkspaceUpdateKind,
 };
+use ou_i18n::to_reader_language;
 use ou_markdown::FeedMarkdown;
 use ou_model_hooks::feed::{GRAY_500, RED_500, YELLOW_500};
 use ou_model_hooks::security_playbook::playbook_action;
 use ou_model_hooks::security_playbook_steps::parse_steps;
 use ou_notifications::playbook_approval::{
-    acts_on_entities, undo_action_of, word_action_text, word_evidence_text, word_target_text,
-    word_undo_text, ApprovalEvidence, ApprovalTargetView,
+    acts_on_entities, undo_action_of, ApprovalEvidence, ApprovalTargetView, ApprovalWords,
 };
 use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
 use serde_json::Value;
 use sqlx::Row;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 impl<'a> Notifier<'a> {
@@ -1114,10 +1114,17 @@ impl<'a> Notifier<'a> {
             run_id: run_id.to_string(),
             step_index: u32::try_from(index).unwrap_or(0),
         };
+        // The direct message is written once in each language they read.
+        let languages: Vec<&str> = recipients
+            .iter()
+            .map(|person| to_reader_language(person.language.as_deref()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         let rendered = self
             .deps
             .workspace_messaging
-            .render_playbook_approval(&approval)
+            .render_playbook_approval(&approval, &languages)
             .await;
         let email_evidence = match rendered.as_ref() {
             Some(r) => Some(r.email.clone()),
@@ -1137,14 +1144,14 @@ impl<'a> Notifier<'a> {
             .map(|e| e.approval_url.as_str())
             .filter(|s| !s.is_empty())
             .unwrap_or(&waiting.approval_url);
-        let dm = rendered.as_ref().map(|r| &r.dm);
+        let dms = rendered.as_ref().map(|r| r.direct_messages.as_slice());
         let notified = self
             .send_to_people(
                 &facts,
                 &recipients,
                 Some(approval_url),
                 Some(run_id),
-                dm,
+                dms,
                 |_| {
                     approval_requested_message(
                         &facts,
@@ -1156,7 +1163,7 @@ impl<'a> Notifier<'a> {
                 },
             )
             .await;
-        if dm.is_some() && !notified.is_empty() {
+        if dms.is_some() && !notified.is_empty() {
             // Decided while DMs were in flight: refresh kept copies now (`keepDirectMessage`).
             self.deps
                 .workspace_messaging
@@ -1218,6 +1225,7 @@ impl<'a> Notifier<'a> {
             .and_then(|r| r.as_array()?.get(index)?.get("targets")?.as_array())
             .cloned()
             .unwrap_or_default();
+        let words = ApprovalWords::in_english().with_days();
         let mut targets = Vec::new();
         let mut left_alone = Vec::new();
         for raw_target in &raw_targets {
@@ -1256,7 +1264,7 @@ impl<'a> Notifier<'a> {
                 undone_by_name: None,
                 undone_at: None,
             };
-            let plain = word_target_text(&view, &|at| at.format("%Y-%m-%d %H:%M UTC").to_string());
+            let plain = words.target(&view).text;
             if is_protected {
                 left_alone.push(plain);
             } else {
@@ -1313,11 +1321,15 @@ impl<'a> Notifier<'a> {
         }
         let undo_action = acts_on.then(|| undo_action_of(action)).flatten();
         Some(PlaybookApprovalEmailEvidence {
-            action: word_action_text(action, connection_name.as_deref()),
+            action: words.action(action, connection_name.as_deref()).text,
             targets,
             left_alone,
-            evidence: word_evidence_text(&evidence_items),
-            undo: word_undo_text(undo_action),
+            evidence: words
+                .evidence(&evidence_items)
+                .into_iter()
+                .map(|line| line.text)
+                .collect(),
+            undo: words.undo(undo_action).text,
             approval_url: approval_url.to_owned(),
         })
     }

@@ -539,6 +539,7 @@ impl PublicNoteAsks {
             notification_text: chat.text.clone(),
             live_message_key: Some(message_key.to_string()),
             content_hash: Some(chat.value.text_digest.clone()),
+            language: None,
         }
     }
 

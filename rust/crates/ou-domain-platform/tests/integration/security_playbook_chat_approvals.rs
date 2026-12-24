@@ -862,6 +862,95 @@ async fn a_member_decides_from_microsoft_teams_and_nobody_else_does() -> TestRes
     Ok(())
 }
 
+/// #18113: Approve Some's form and the answer to a press are in the language of the account of
+/// whoever pressed, in Slack and in Microsoft Teams.
+#[tokio::test]
+async fn the_form_and_the_answer_are_in_the_language_of_whoever_pressed() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let world = world(pool).await?;
+    for (name, language) in [
+        ("Ada Approver", "de"),
+        ("Ben Approver", "ja"),
+        ("Sam Starter", "de"),
+    ] {
+        sqlx::query(r#"UPDATE "User" SET "language" = $2 WHERE "name" = $1"#)
+            .bind(name)
+            .bind(language)
+            .execute(&world.pool)
+            .await?;
+    }
+    let (slack_url, asked) = fake_slack().await?;
+    let (key_pair, openid) = bot_keys().await?;
+    let verifier =
+        BotFrameworkTokenVerifier::new(MicrosoftTeamsCloud::Commercial, BOT_APP_ID, Some(openid));
+    let app = app(&world, &slack_url, Some(verifier));
+    let value = world.value();
+
+    // The form in Slack, and why it stays open with nothing ticked.
+    assert_eq!(press(&app, ADA, VIEW_APPROVE_SOME, &value).await?, "");
+    let view = asked
+        .lock()
+        .iter()
+        .find(|(path, _)| path.ends_with("views.open"))
+        .map(|(_, body)| body["view"].clone())
+        .ok_or("no form was opened")?;
+    assert_eq!(view["title"]["text"], "Teilweise genehmigen");
+    assert_eq!(view["submit"]["text"], "Genehmigen");
+    assert_eq!(view["close"]["text"], "Abbrechen");
+    let says = view["blocks"][0]["text"]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(says.contains("Benutzer in Okta sperren"), "{says}");
+    assert!(
+        says.contains("Entfernen Sie den Haken bei allem, was der Schritt nicht anrühren soll."),
+        "{says}"
+    );
+    assert_eq!(
+        view["blocks"][1]["label"]["text"],
+        "alice@acme.com: der Fall ist danach gruppiert"
+    );
+    let form_value = view["private_metadata"].as_str().unwrap_or_default();
+    let kept_none = submit_form(&app, ADA, form_value, &[]).await?;
+    assert_eq!(
+        kept_none["errors"]["approveTarget0"],
+        "Lassen Sie mindestens einen angehakt, um den Schritt zu genehmigen, oder lehnen Sie ihn ab."
+    );
+
+    // Its card in Microsoft Teams, for somebody else.
+    let card = teams_press(
+        &app,
+        &key_pair,
+        BEN_TEAMS,
+        json!({ "actionId": VIEW_APPROVE_SOME, "actionValue": value }),
+    )
+    .await?;
+    assert_eq!(card["body"][0]["text"], "一部を承認");
+    assert_eq!(
+        card["body"][3]["title"],
+        "alice@acme.com：ケースはこの値でグループ化されています"
+    );
+    assert_eq!(card["actions"][0]["title"], "承認");
+
+    // Refused, approved and too late: each in their own language.
+    assert_eq!(
+        press(&app, SAM, APPROVE, &value).await?,
+        "Sie haben diese Ausführung gestartet, daher muss jemand anderes ihre Schritte genehmigen."
+    );
+    assert_eq!(
+        press(&app, ADA, APPROVE, &value).await?,
+        "Sie haben genehmigt. Der Schritt läuft jetzt, und diese Nachricht zeigt, wie er verläuft."
+    );
+    let late = press(&app, BEN, APPROVE, &value).await?;
+    assert!(late.starts_with("Ada Approver が "), "{late}");
+    assert!(
+        late.ends_with(" にすでに承認したため、これ以上は何も行われませんでした。"),
+        "{late}"
+    );
+    Ok(())
+}
+
 #[derive(Default)]
 struct RecordingAuditEmitter {
     events: Arc<Mutex<Vec<AuditEvent>>>,
@@ -927,7 +1016,7 @@ async fn whoever_is_blocked_from_running_a_steps_runbook_does_not_approve_it() -
 
 /// #15277: approving/rejecting records an Update audit log entry on `SecurityPlaybookRun`, nudges
 /// OneUptime AI (`aiNextLookAt`) only when `aiResponseState` is active (`Working`/`WaitingForPeople`),
-/// and `LiveWorkspaceMessaging::playbook_approval_message` includes catalogue title, source,
+/// and the approval's message in a channel includes catalogue title, source,
 /// evidence lines (requests + not protected + not own address), and undo instructions.
 #[tokio::test]
 async fn approval_records_audit_nudges_ai_and_renders_evidence_and_undo() -> TestResult {
