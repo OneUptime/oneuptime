@@ -3,6 +3,7 @@
 //! answered it, and what OneUptime keeps afterwards.
 
 use crate::support::*;
+use ou_cli::client::ApiClient;
 use ou_cli::resources::{build_resource_catalog, default_select_for, find_resource};
 use ou_cli::{CliExitCode, CliOutput};
 use serde_json::{json, Value};
@@ -489,6 +490,63 @@ async fn list_and_get_leave_out_a_column_the_key_may_not_read() -> TestResult {
     assert_eq!(bodies.len(), 2);
     assert_eq!(bodies[0]["select"]["invitationAcceptedAt"], json!(true));
     assert_eq!(bodies[1]["select"].get("invitationAcceptedAt"), None);
+    Ok(())
+}
+
+/// A drop filter that takes what others read is saved as it was asked for, and OneUptime's answer
+/// says what it takes, in the header that the Terraform provider shows as a warning too (#18680).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drop_filter_that_takes_what_a_monitor_reads_is_saved_with_a_warning() -> TestResult {
+    let Some(server) = RealServer::start().await? else {
+        return Ok(());
+    };
+    let status = "d0000000-0000-4000-8000-000000000001";
+    let reads_errors = json!({
+        "_type": "MonitorSteps",
+        "value": { "monitorStepsInstanceArray": [{
+            "_type": "MonitorStep",
+            "value": {
+                "id": "d1000000-0000-4000-8000-000000000001",
+                "logMonitor": { "severityTexts": ["Error"] },
+            },
+        }] },
+    });
+    server
+        .run_sql(&format!(
+            r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState")
+                 VALUES ('{status}', 1, '{PROJECT_ID}', 'Operational', 'operational', '#2ecc71', 1, true, false);
+               INSERT INTO "Monitor" ("version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "monitorSteps")
+                 VALUES (1, '{PROJECT_ID}', 'Checkout errors', 'checkout-errors', 'Logs', '{status}', '{reads_errors}')"#
+        ))
+        .await?;
+    let warning = "1 monitor read logs this filter drops. Ask POST /api/telemetry/logs/drop-filter-impact with the filter for which.";
+    let filter = |query: &str, is_enabled: bool| json!({ "name": "Cheaper logs", "filterQuery": query, "action": "drop", "isEnabled": is_enabled });
+    let errors = "severityText = 'Error'";
+
+    let client = ApiClient::new(&server.url, API_KEY)?;
+    let made = client.create("/log-drop-filter", filter(errors, true), None);
+    assert_eq!(made.await?.write_warning.as_deref(), Some(warning));
+
+    // Nobody reads its debug lines, and a filter that is off takes nothing.
+    for (filter, said) in [
+        (filter(errors, true), warning),
+        (filter("severityText = 'Debug'", true), ""),
+        (filter(errors, false), ""),
+    ] {
+        let data = filter.to_string();
+        let create = ["log-drop-filter", "create", "--data", &data, "-q"];
+        let made = server.cli(&create).await;
+        assert_eq!(made.exit_code, CliExitCode::Success, "{made:?}");
+        assert_eq!(made.stderr, said, "{data}");
+        // Turned on, it takes what it matches.
+        let id = made.stdout.trim();
+        let turn_on = json!({ "isEnabled": true }).to_string();
+        let update = ["log-drop-filter", "update", id, "--data", &turn_on];
+        let turned_on = server.cli(&update).await;
+        assert_eq!(turned_on.exit_code, CliExitCode::Success, "{turned_on:?}");
+        let takes_errors = data.contains("Error");
+        assert_eq!(turned_on.stderr, if takes_errors { warning } else { "" });
+    }
     Ok(())
 }
 
