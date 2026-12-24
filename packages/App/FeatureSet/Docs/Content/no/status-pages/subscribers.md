@@ -417,7 +417,7 @@ På OneUptime Cloud er varslingsmaler for abonnenter en funksjon i abonnementet 
 | **SMS** | en **Twilio-konfigurasjon** |
 | **Slack** og **Microsoft Teams** | ingenting mer |
 
-Uten dem sender siden sin standard-e-post eller -SMS. Når en tilknyttet e-post- eller SMS-mal ikke kan brukes av den grunnen, sier fanen **Varslingsmaler** det med **Egendefinerte maler krever konfigurasjon**. Egendefinerte SMTP- og Twilio-konfigurasjoner krever abonnementet **Growth** eller høyere. Webhook-abonnenter får alltid standard-JSON-payloaden.
+Uten dem sender siden sin standard-e-post eller -SMS. Når en tilknyttet e-post- eller SMS-mal ikke kan brukes av den grunnen, sier fanen **Varslingsmaler** det med **Egendefinerte maler krever konfigurasjon**. Egendefinerte SMTP- og Twilio-konfigurasjoner krever abonnementet **Growth** eller høyere. Webhook-abonnenter får alltid standard-JSON-payloaden. Til **Bekreftelse av abonnement**, **Abonnement opprettet** og **Rapport til abonnenter** brukes bare en mal for **E-post**.
 
 Ingenting av dette trengs for å få egendefinerte hendelsesfelt med i meldinger. Felt som er merket med **Ta med i abonnentvarslinger**, er med i standardmeldingene via e-post, Slack, Microsoft Teams og webhook på alle abonnementer som har egendefinerte felt (se [Egendefinerte hendelsesfelt i varslinger](#egendefinerte-hendelsesfelt-i-varslinger)). En egendefinert mal er for å plassere dem selv, hvor som helst i ditt eget oppsett.
 

@@ -417,7 +417,7 @@ På OneUptime Cloud er notifikationsskabeloner til abonnenter en funktion i abon
 | **SMS** | en **Twilio-konfiguration** |
 | **Slack** og **Microsoft Teams** | intet mere |
 
-Uden dem sender siden sin standard-e-mail eller -SMS. Når en tilknyttet e-mail- eller SMS-skabelon ikke kan bruges af den grund, siger fanen **Notifikationsskabeloner** det med **Brugerdefinerede skabeloner kræver konfiguration**. Brugerdefinerede SMTP- og Twilio-konfigurationer kræver abonnementet **Growth** eller højere. Webhook-abonnenter får altid standard-JSON-payloaden.
+Uden dem sender siden sin standard-e-mail eller -SMS. Når en tilknyttet e-mail- eller SMS-skabelon ikke kan bruges af den grund, siger fanen **Notifikationsskabeloner** det med **Brugerdefinerede skabeloner kræver konfiguration**. Brugerdefinerede SMTP- og Twilio-konfigurationer kræver abonnementet **Growth** eller højere. Webhook-abonnenter får altid standard-JSON-payloaden. Til **Bekræftelse af abonnement**, **Abonnement oprettet** og **Rapport til abonnenter** bruges kun en skabelon for **E-mail**.
 
 Intet af dette er nødvendigt for at få brugerdefinerede hændelsesfelter med i beskeder. Felter, der er markeret med **Medtag i abonnentnotifikationer**, er med i standardbeskederne via e-mail, Slack, Microsoft Teams og webhook på alle abonnementer, der har brugerdefinerede felter (se [Brugerdefinerede hændelsesfelter i notifikationer](#brugerdefinerede-hændelsesfelter-i-notifikationer)). En brugerdefineret skabelon er til at placere dem selv, hvor som helst i dit eget layout.
 

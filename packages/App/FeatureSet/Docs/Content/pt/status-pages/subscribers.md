@@ -417,7 +417,7 @@ No OneUptime Cloud, os modelos de notificação de assinantes são um recurso do
 | **SMS** | uma **Configuração do Twilio** |
 | **Slack** e **Microsoft Teams** | nada mais |
 
-Sem elas, a página envia o e-mail ou o SMS padrão. Quando um modelo de e-mail ou de SMS vinculado não pode ser usado por esse motivo, a aba **Modelos de notificação** diz isso com **Modelos personalizados exigem configuração**. As configurações de SMTP personalizado e do Twilio exigem o plano **Growth** ou superior. Os assinantes de webhook sempre recebem o payload JSON padrão.
+Sem elas, a página envia o e-mail ou o SMS padrão. Quando um modelo de e-mail ou de SMS vinculado não pode ser usado por esse motivo, a aba **Modelos de notificação** diz isso com **Modelos personalizados exigem configuração**. As configurações de SMTP personalizado e do Twilio exigem o plano **Growth** ou superior. Os assinantes de webhook sempre recebem o payload JSON padrão. Para **Confirmação da assinatura**, **Assinatura concluída** e **Relatório para assinantes**, só um modelo de **E-mail** é usado.
 
 Nada disso é necessário para colocar campos personalizados de incidentes nas mensagens. Os campos marcados com **Incluir nas notificações aos assinantes** estão nas mensagens padrão de e-mail, Slack, Microsoft Teams e webhook em todo plano que tem campos personalizados (veja [Campos personalizados de incidentes nas notificações](#campos-personalizados-de-incidentes-nas-notificações)). Um modelo personalizado serve para você mesmo posicioná-los, em qualquer lugar do seu próprio layout.
 

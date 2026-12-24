@@ -215,9 +215,12 @@ const INCIDENT_EVENT_TYPES: Array<StatusPageSubscriberNotificationEventType> =
     },
   );
 
+// Every channel a template can be written for: webhooks never use one (#20557).
 const CHANNELS: Array<StatusPageSubscriberNotificationMethod> = Object.values(
   StatusPageSubscriberNotificationMethod,
-);
+).filter((channel: StatusPageSubscriberNotificationMethod): boolean => {
+  return channel !== StatusPageSubscriberNotificationMethod.Webhook;
+});
 
 // The two removed warnings' shared title.
 const REMOVED_WARNING_TITLE: string = "Internal data";
@@ -482,7 +485,7 @@ describe("the incident note template forms", () => {
 describe("the subscriber notification template forms", () => {
   test("there are incident events and channels to check", () => {
     expect(INCIDENT_EVENT_TYPES).toHaveLength(5);
-    expect(CHANNELS.length).toBeGreaterThanOrEqual(5);
+    expect(CHANNELS.length).toBeGreaterThanOrEqual(4);
   });
 
   async function renderTemplatesPage(): Promise<void> {

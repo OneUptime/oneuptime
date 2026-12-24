@@ -770,3 +770,39 @@ async fn the_feed_of_a_note_holds_the_note_and_what_each_page_was_sent() -> Test
     );
     Ok(())
 }
+
+/// #20557: a webhook template is kept and not used, as the Dashboard and the API reference say:
+/// a page with one linked sends its webhooks what it sent them before.
+#[tokio::test]
+async fn a_webhook_template_changes_nothing_that_a_webhook_is_sent() -> TestResult {
+    let Some(shop) = Subscribed::new().await? else {
+        return Ok(());
+    };
+    let kind = Kind::IncidentCreated;
+    let incident = shop.incident(waiting(kind)).await?;
+    let before = shop.told_by(kind).await?;
+
+    let template = json!({
+        "templateName": "Our own payload",
+        "eventType": "Subscriber Incident Created",
+        "notificationMethod": "Webhook",
+        "templateBody": "{\"ours\": \"{{incidentTitle}}\"}",
+    });
+    let table = "StatusPageSubscriberNotificationTemplate";
+    let template = shop.row(table, template).await?;
+    let on = json!({
+        "statusPageId": shop.page,
+        "statusPageSubscriberNotificationTemplateId": template,
+    });
+    let table = "StatusPageSubscriberNotificationTemplateStatusPage";
+    shop.link(table, on).await?;
+    let next = shop.incident(waiting(kind)).await?;
+    let after = shop.told_by(kind).await?;
+
+    // The same but for the incident it is about.
+    let expected = json!(before).to_string();
+    let expected = expected.replace(&incident.to_string(), &next.to_string());
+    assert_eq!(before.len(), 1);
+    assert_eq!(json!(after).to_string(), expected);
+    Ok(())
+}

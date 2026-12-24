@@ -417,7 +417,7 @@ En OneUptime Cloud, las plantillas de notificación a suscriptores son una funci
 | **SMS** | una **Configuración de Twilio** |
 | **Slack** y **Microsoft Teams** | nada más |
 
-Sin ellas, la página envía su correo o su SMS predeterminado. Cuando una plantilla de correo o de SMS vinculada no se puede usar por ese motivo, la pestaña **Plantillas de notificación** lo indica con **Las plantillas personalizadas requieren configuración**. Las configuraciones de SMTP personalizado y de Twilio necesitan el plan **Growth** o superior. Los suscriptores por webhook siempre reciben la carga útil JSON estándar.
+Sin ellas, la página envía su correo o su SMS predeterminado. Cuando una plantilla de correo o de SMS vinculada no se puede usar por ese motivo, la pestaña **Plantillas de notificación** lo indica con **Las plantillas personalizadas requieren configuración**. Las configuraciones de SMTP personalizado y de Twilio necesitan el plan **Growth** o superior. Los suscriptores por webhook siempre reciben la carga útil JSON estándar. Para **Confirmación de suscripción**, **Suscripción completada** e **Informe para suscriptores** solo se usa una plantilla de **Correo electrónico**.
 
 Nada de esto hace falta para poner campos personalizados de incidentes en los mensajes. Los campos marcados con **Incluir en las notificaciones a suscriptores** están en los mensajes predeterminados de correo, Slack, Microsoft Teams y webhook en todos los planes que tienen campos personalizados (consulta [Campos personalizados de incidentes en las notificaciones](#campos-personalizados-de-incidentes-en-las-notificaciones)). Una plantilla personalizada sirve para colocarlos tú mismo, en cualquier parte de tu propio diseño.
 
