@@ -19,18 +19,15 @@
 //! - OneUptime AI works on every new and reopened issue, as the project's Data Security AI rules
 //!   say, while its AI switches are on ([`super::ai::engine`]): one queued job per issue.
 //!
-//! The first three are owed from the moment an issue is open: a job that is written with it does
-//! them, again and again until all of them are written, and each once ([`super::opened_issues`]).
-//! The owners' email and OneUptime AI's work are best effort: one that fails is logged.
+//! All of them are owed from the moment an issue is open: jobs that are written with it do them,
+//! each once, and are tried again when something fails ([`super::opened_issues`]).
 
 use super::ai::engine::read_switches;
 use super::checks::is_telemetry_finding_check;
 use super::exposure::reads::is_exposure_check;
 use super::feed::{issue_link, store_link, write_issue_line, IssueLine, BLUE_500, RED_500};
 use super::issue_alerts::issue_fingerprint;
-use super::jobs::{
-    queue_ai_evaluation, queue_exposure_assessment, queue_owner_notice, HeldOwnerNotice,
-};
+use super::jobs::{queue_ai_evaluation, queue_exposure_assessment, HeldOwnerNotice};
 use super::kinds::data_store_entity_value;
 use super::risk::{Sensitivity, Severity};
 use super::settings::Settings;
@@ -51,15 +48,22 @@ use ou_markdown::email::render_email_markdown;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_workers::cron::WorkerJobContext;
 use ou_workers::executors::support::ExecutorDeps;
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 use uuid::Uuid;
 
 /// The most owners one store's notice is sent to (`MAX_NOTIFIED_OWNERS`).
 const MAX_NOTIFIED_OWNERS: i64 = 50;
+/// What is kept of an email that went to an owner, and of one that would be refused again.
+const TOLD: &str = "told";
+const REFUSED: &str = "refused";
+/// How long it is kept: longer than an email is tried for.
+const OWNER_TOLD_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 /// The most of an alert's, an incident's or a detection's title.
 const MAX_TITLE_LENGTH: usize = 480;
 /// `LIMIT_PER_PROJECT`.
@@ -133,11 +137,54 @@ pub fn dashboard_of(deps: &ExecutorDeps) -> DashboardUrl {
     DashboardUrl::from_env(&deps.env)
 }
 
-/// What a store's issues that opened start elsewhere: a Critical one's security case, alert and
-/// incident, as the project's settings say, and what each adds to its store's risk. They opened
-/// at `opened_at`: started again for the same opening, this adds what is missing and nothing
-/// twice, also once somebody resolved or deleted what it opened. Each part is tried, whatever
-/// became of the others.
+/// What issues that opened could not start elsewhere, and why.
+#[derive(Debug, Default, thiserror::Error)]
+#[error("{}", .unwritten.in_words())]
+pub struct NotStarted {
+    unwritten: Unwritten,
+    lines: Vec<(Uuid, &'static str, String)>,
+}
+
+impl NotStarted {
+    fn add(&mut self, what: Written, issue_id: Uuid, failure: Failure) {
+        let line = match what {
+            Written::Case => Some((
+                "SecurityCaseOpened",
+                "OneUptime could not open a security case for this issue. ",
+            )),
+            Written::Alert => Some((
+                "AlertRaised",
+                "OneUptime could not raise an alert for this issue, so nobody on call was paged about it. ",
+            )),
+            Written::Incident => Some((
+                "IncidentDeclared",
+                "OneUptime could not declare an incident for this issue. ",
+            )),
+            Written::Finding | Written::Risk => None,
+        };
+        if let Some((event_type, line)) = line {
+            let why = failure.in_words().trim_end_matches('.');
+            let line = FeedMarkdown::template(&[line, "."], &[MarkdownArg::Text(why)]);
+            self.lines
+                .push((issue_id, event_type, line.as_str().to_string()));
+        }
+        self.unwritten.add(what, 1, failure);
+    }
+
+    /// What the timelines of the issues say of it once nothing more is tried: the issue, the kind
+    /// of line, and the line.
+    pub(super) fn lines(&self) -> impl Iterator<Item = (Uuid, &'static str, &str)> {
+        self.lines
+            .iter()
+            .map(|(issue_id, event_type, line)| (*issue_id, *event_type, line.as_str()))
+    }
+}
+
+/// What a store's issues that opened start elsewhere: a Critical one's alert, incident and
+/// security case, as the project's settings say, and what each adds to its store's risk. They
+/// opened at `opened_at`: started again for the same opening, this adds what is missing and
+/// nothing twice, also once somebody resolved or deleted what it opened. Each part is tried,
+/// whatever became of the others.
 ///
 /// # Errors
 ///
@@ -148,15 +195,13 @@ pub async fn start_elsewhere(
     settings: &Settings,
     issues: &[OpenedOnStore],
     opened_at: DateTime<Utc>,
-) -> Result<(), String> {
+) -> Result<(), NotStarted> {
     let critical: Vec<&OpenedOnStore> = issues
         .iter()
         .filter(|issue| issue.severity == Severity::Critical)
         .collect();
-    let mut unwritten = Unwritten::default();
-    if settings.open_cases_for_critical_issues && !critical.is_empty() {
-        open_security_cases(deps, project_id, &critical, opened_at, &mut unwritten).await;
-    }
+    let mut missing = NotStarted::default();
+    // Whoever is on call first: a case may wait for the project's other detections.
     for (is_on, kind, severity_id) in [
         (
             settings.raise_alerts_for_critical_issues,
@@ -177,10 +222,13 @@ pub async fn start_elsewhere(
                 severity,
                 &critical,
                 opened_at,
-                &mut unwritten,
+                &mut missing,
             )
             .await;
         }
+    }
+    if settings.open_cases_for_critical_issues && !critical.is_empty() {
+        open_security_cases(deps, project_id, &critical, opened_at, &mut missing).await;
     }
     // After the cases, so a risk that reaches the threshold joins a store's own.
     let findings = issues
@@ -189,11 +237,11 @@ pub async fn start_elsewhere(
     let risk = EntityRisk::new(deps.clone())
         .record_of_run(project_id, findings.collect(), LONGEST_WAIT_FOR_CASES)
         .await;
-    unwritten.append(risk);
-    if unwritten.is_empty() {
+    missing.unwritten.append(risk);
+    if missing.unwritten.is_empty() {
         Ok(())
     } else {
-        Err(unwritten.in_words())
+        Err(missing)
     }
 }
 
@@ -222,86 +270,11 @@ fn risk_of(project_id: Uuid, issue: &OpenedOnStore, opened_at: DateTime<Utc>) ->
     }
 }
 
-/// `onIssuesOpened`: emails the owners of the stores whose issues opened, and has OneUptime AI
-/// work on the issues, as the project's settings say.
-pub async fn on_issues_opened(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    settings: &Settings,
-    issues: &[OpenedOnStore],
-) {
-    // Nothing opened, nothing to read: the project's switches are left alone.
-    let is_ai_working = !issues.is_empty() && is_automatic_ai_on(&deps.pool, project_id).await;
-    if settings.notify_owners {
-        // While OneUptime AI works on new issues, the owners' email waits for its analysis, so
-        // it carries it; with it off, the email goes now, as it always did.
-        if is_ai_working {
-            hold_owner_notices(deps, project_id, issues).await;
-        } else {
-            notify_owners(deps, project_id, issues, false, None).await;
-        }
-    }
-    if is_ai_working {
-        queue_ai_work(&deps.pool, project_id, issues).await;
-    }
-}
-
 /// `isAutomaticAiOn`: whether OneUptime AI works on the project's new issues on its own - Enable
-/// AI on, and "Work on new Data Security issues" on. A read that fails is off, and the issues
-/// open and their owners hear of them either way.
-pub async fn is_automatic_ai_on(pool: &PgPool, project_id: Uuid) -> bool {
-    // Enable AI, and "Work on new Data Security issues", of a project that is there.
-    type Switches = Option<(Option<bool>, Option<bool>)>;
-    let switches: Result<Switches, sqlx::Error> = sqlx::query_as(
-        r#"SELECT "enableAi", "enableAutomaticDataSecurityAi" FROM "Project"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await;
-    match switches {
-        Ok(switches) => switches.is_some_and(|(enable_ai, automatic)| {
-            enable_ai != Some(false) && automatic == Some(true)
-        }),
-        Err(error) => {
-            tracing::error!("DataSecurity: could not read whether OneUptime AI works on the new issues of project {project_id}: {error}");
-            false
-        }
-    }
-}
-
-/// `holdOwnerNotices`: each store's owners' email, held while OneUptime AI works on its new
-/// issues - one queued job per store, which waits for the work and then sends. One that cannot
-/// be queued is sent now, without the analysis.
-async fn hold_owner_notices(deps: &ExecutorDeps, project_id: Uuid, issues: &[OpenedOnStore]) {
-    // What the longest wait is counted from, as the notice carries it: to the millisecond.
-    let now = Utc::now();
-    let opened_at = DateTime::from_timestamp_millis(now.timestamp_millis()).unwrap_or(now);
-    let mut by_store: BTreeMap<Uuid, Vec<&OpenedOnStore>> = BTreeMap::new();
-    for issue in issues {
-        by_store.entry(issue.data_store_id).or_default().push(issue);
-    }
-    for (data_store_id, store_issues) in by_store {
-        let notice = HeldOwnerNotice {
-            project_id,
-            data_store_id,
-            issue_ids: store_issues.iter().map(|issue| issue.issue_id).collect(),
-            opened_at,
-            attempt: 1,
-        };
-        if !queue_owner_notice(&deps.pool, &notice).await {
-            let store_issues: Vec<OpenedOnStore> = store_issues.into_iter().cloned().collect();
-            notify_owners(deps, project_id, &store_issues, true, None).await;
-        }
-    }
-}
-
-/// `queueAiWork`: OneUptime AI works on every issue that opened, or opened again, as the
-/// project's Data Security AI rules say - each issue its own job.
-async fn queue_ai_work(pool: &PgPool, project_id: Uuid, issues: &[OpenedOnStore]) {
-    for issue in issues {
-        queue_ai_evaluation(pool, project_id, issue.issue_id).await;
-    }
+/// AI on, and "Work on new Data Security issues" on.
+pub async fn is_automatic_ai_on(pool: &PgPool, project_id: Uuid) -> Result<bool, sqlx::Error> {
+    let switches = read_switches(pool, project_id).await?;
+    Ok(switches.is_some_and(|switches| switches.are_on()))
 }
 
 /// `getDataSecurityAiLinkInDashboard`: Data Security → AI in the Dashboard, for a project.
@@ -315,7 +288,7 @@ async fn open_security_cases(
     project_id: Uuid,
     issues: &[&OpenedOnStore],
     opened_at: DateTime<Utc>,
-    unwritten: &mut Unwritten,
+    missing: &mut NotStarted,
 ) {
     let dashboard = dashboard_of(deps);
     let signals: Vec<SecurityDetectionSignal> = issues
@@ -359,16 +332,19 @@ async fn open_security_cases(
         .collect();
     let ingested =
         record_detections_of_run(deps, project_id, &signals, LONGEST_WAIT_FOR_CASES).await;
-    let (missing, why): (HashSet<String>, Vec<Failure>) = ingested.not_recorded.into_iter().unzip();
-    unwritten.add_each(Written::Case, why);
-    let recorded: Vec<&OpenedOnStore> = issues
-        .iter()
-        .copied()
-        .filter(|issue| !missing.contains(&issue_fingerprint(issue.issue_id)))
-        .collect();
+    let mut not_recorded: HashMap<String, Failure> = ingested.not_recorded.into_iter().collect();
+    let mut recorded: Vec<&OpenedOnStore> = Vec::with_capacity(issues.len());
+    for &issue in issues {
+        match not_recorded.remove(&issue_fingerprint(issue.issue_id)) {
+            Some(failure) => missing.add(Written::Case, issue.issue_id, failure),
+            None => recorded.push(issue),
+        }
+    }
     if let Err(failure) = follow_cases(deps, project_id, &recorded, opened_at).await {
         tracing::error!("DataSecurity: could not link issues to their security cases in project {project_id}: {failure}");
-        unwritten.add(Written::Case, recorded.len(), failure);
+        missing
+            .unwritten
+            .add(Written::Case, recorded.len(), failure);
     }
 }
 
@@ -408,17 +384,9 @@ async fn follow_cases(
     .map_err(unread)?;
     let case_of: HashMap<String, Uuid> = detections.into_iter().collect();
     let ids: Vec<Uuid> = issues.iter().map(|issue| issue.issue_id).collect();
-    let told: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "dataSecurityIssueId" FROM "DataSecurityIssueFeed"
-           WHERE "dataSecurityIssueId" = ANY($1) AND "dataSecurityIssueFeedEventType" = $2
-             AND "createdAt" >= $3 AND "deletedAt" IS NULL"#,
-    )
-    .bind(&ids)
-    .bind(SENT_TO_A_CASE)
-    .bind(opened_at)
-    .fetch_all(pool)
-    .await
-    .map_err(unread)?;
+    let told = told_since(pool, &ids, SENT_TO_A_CASE, opened_at)
+        .await
+        .map_err(unread)?;
     let mut assessed: HashSet<Uuid> = HashSet::new();
     for issue in issues {
         let Some(&case_id) = case_of.get(&issue_fingerprint(issue.issue_id)) else {
@@ -450,6 +418,26 @@ async fn follow_cases(
         .await;
     }
     Ok(())
+}
+
+/// Those of the issues whose timeline has a line of the kind `event_type` since `opened_at`.
+async fn told_since(
+    pool: &PgPool,
+    issues: &[Uuid],
+    event_type: &str,
+    opened_at: DateTime<Utc>,
+) -> Result<HashSet<Uuid>, sqlx::Error> {
+    let told: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "dataSecurityIssueId" FROM "DataSecurityIssueFeed"
+           WHERE "dataSecurityIssueId" = ANY($1) AND "dataSecurityIssueFeedEventType" = $2
+             AND "createdAt" >= $3 AND "deletedAt" IS NULL"#,
+    )
+    .bind(issues)
+    .bind(event_type)
+    .bind(opened_at)
+    .fetch_all(pool)
+    .await?;
+    Ok(told.into_iter().collect())
 }
 
 /// What an issue started, as its page links to it.
@@ -531,7 +519,7 @@ async fn raise(
     (kind, severity_id): (SecurityRecordKind, Option<Uuid>),
     issues: &[&OpenedOnStore],
     opened_at: DateTime<Utc>,
-    unwritten: &mut Unwritten,
+    missing: &mut NotStarted,
 ) {
     let severity = resolve_severity_id(&deps.pool, kind, project_id, severity_id, "Critical", true);
     let severity_id = match severity.await {
@@ -544,7 +532,9 @@ async fn raise(
             tracing::error!(
                 "DataSecurity: could not raise a {kind:?} for project {project_id}: {error}"
             );
-            unwritten.add(kind.into(), issues.len(), Failure::from(error));
+            for issue in issues {
+                missing.add(kind.into(), issue.issue_id, Failure::from(error.clone()));
+            }
             return;
         }
     };
@@ -564,7 +554,7 @@ async fn raise(
         log_label: &log_label,
     };
     let records = open_deduped_records(&deps.service, &deps.pool, None, &to_open).await;
-    unwritten.add_each(kind.into(), records.unwritten);
+    let mut unwritten: HashMap<String, Failure> = records.unwritten.into_iter().collect();
     let (link, event_type, line) = match kind {
         SecurityRecordKind::Alert => (
             IssueLink::Alert,
@@ -579,6 +569,9 @@ async fn raise(
     };
     for issue in issues {
         let fingerprint = issue_fingerprint(issue.issue_id);
+        if let Some(failure) = unwritten.remove(&fingerprint) {
+            missing.add(kind.into(), issue.issue_id, failure);
+        }
         let record = records
             .open
             .iter()
@@ -588,7 +581,7 @@ async fn raise(
         };
         if let Err(failure) = link_issue(&deps.pool, issue.issue_id, link, record.record_id).await {
             tracing::error!("DataSecurity: {failure}");
-            unwritten.add(kind.into(), 1, failure);
+            missing.unwritten.add(kind.into(), 1, failure);
         }
         if record.is_new {
             write_issue_line(
@@ -686,7 +679,7 @@ pub trait OwnerNoticeAnalysisLines: Send {
 /// the issue's place); and, while OneUptime AI works on the project's new issues, where what it
 /// proposes waits (`ai_link`).
 fn notice_markdown(
-    issues: &[&OpenedOnStore],
+    issues: &[OpenedOnStore],
     link: &str,
     analysis_lines: &[Vec<MarkdownText>],
     ai_link: Option<&str>,
@@ -768,129 +761,159 @@ fn notice_markdown(
     FeedMarkdown::join(&parts, "\n\n")
 }
 
-/// `notifyOwners`: emails each store's owners about its new issues, one email per owner - the
-/// same for all of them, or, with `analysis_lines` (a notice held for OneUptime AI's analysis),
-/// each owner's own, with the lines of the analysis they may read under each issue - and says on
-/// each issue's timeline how many were. While OneUptime AI works on new issues
-/// (`is_ai_working`), it says where what AI proposes waits. Returns how many emails went.
+/// `notifyOwners`: emails a store's owners about the issues of `notice`, one email per owner: the
+/// same for all of them, or, with `analysis_lines` (while OneUptime AI works on new issues), each
+/// owner's own, with the lines of the analysis they may read under each issue, and where what AI
+/// proposes waits. Each owner is emailed once, however often this is tried, and in the end the
+/// timeline of each issue says how many were. Returns how many that is.
+///
+/// # Errors
+///
+/// When another try may reach more of them, or could write what this one could not.
 pub async fn notify_owners(
     deps: &ExecutorDeps,
-    project_id: Uuid,
+    notice: &HeldOwnerNotice,
     issues: &[OpenedOnStore],
-    is_ai_working: bool,
     mut analysis_lines: Option<&mut (dyn OwnerNoticeAnalysisLines + '_)>,
-) -> usize {
-    let mut by_store: BTreeMap<Uuid, Vec<&OpenedOnStore>> = BTreeMap::new();
-    for issue in issues {
-        by_store.entry(issue.data_store_id).or_default().push(issue);
-    }
+    ctx: &WorkerJobContext,
+) -> Result<usize, String> {
+    let (project_id, store_id) = (notice.project_id, notice.data_store_id);
+    let failed = |error: sqlx::Error| error.to_string();
+    let owners = owners_to_notify(&deps.pool, project_id, store_id)
+        .await
+        .map_err(failed)?;
+    let Some(first) = issues.first().filter(|_| !owners.is_empty()) else {
+        return Ok(0);
+    };
     let dashboard = dashboard_of(deps);
-    let ai_link = is_ai_working.then(|| ai_link(&dashboard, project_id));
+    let ai_link = analysis_lines
+        .is_some()
+        .then(|| ai_link(&dashboard, project_id));
     let dispatcher = ChannelDispatcher::from_executor_deps(deps);
-    let mut sent = 0;
-    for (store_id, store_issues) in by_store {
-        let owners = match owners_to_notify(&deps.pool, project_id, store_id).await {
-            Ok(owners) => owners,
-            Err(error) => {
-                tracing::error!(
-                    "DataSecurity: could not notify the owners of store {store_id}: {error}"
-                );
+    let subject = notice_subject(&first.data_store_name, issues.len());
+    let link = store_link(&dashboard, project_id, store_id);
+    // The template places the message as HTML: written from Markdown, never as it is.
+    let message_with = |analysis: &[Vec<MarkdownText>]| {
+        render_email_markdown(notice_markdown(issues, &link, analysis, ai_link.as_deref()).as_str())
+    };
+    let shared_message = message_with(&[]);
+    let opened_at = notice.opened_at;
+    let (mut told, mut may_be_told) = (0_usize, 0_usize);
+    for owner in &owners {
+        let mark = format!(
+            "data-security-owner-told-{store_id}-{}-{}",
+            opened_at.timestamp_millis(),
+            owner.id
+        );
+        if ctx.attempt > 1 {
+            match deps.cache.get(&mark).await {
+                Ok(Some(came_of_it)) => {
+                    told += usize::from(came_of_it == TOLD);
+                    continue;
+                }
+                Ok(None) => {}
+                // Rather twice than never.
+                Err(error) if ctx.is_last_attempt() => {
+                    tracing::warn!("DataSecurity: an owner of store {store_id} may be emailed again, as it could not be read whether they were: {error}");
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        let message = match analysis_lines.as_deref_mut() {
+            Some(lines_of) => {
+                let mut analysis = Vec::with_capacity(issues.len());
+                for issue in issues {
+                    analysis.push(lines_of.lines(owner, issue).await);
+                }
+                message_with(&analysis)
+            }
+            None => shared_message.clone(),
+        };
+        let vars = Map::from_iter([
+            ("subject".to_string(), json!(subject)),
+            ("message".to_string(), json!(message)),
+        ]);
+        let envelope = EmailEnvelope {
+            subject: subject.clone(),
+            is_subject_literal: true,
+            template_type: Some("SimpleMessage.hbs".to_string()),
+            vars,
+            body: None,
+            language: None,
+        };
+        let about = NotificationAbout {
+            project_id: Some(project_id),
+            user_id: Some(owner.id),
+            ..NotificationAbout::default()
+        };
+        let outcome = dispatcher
+            .send_email(&owner.email, envelope, &about, None)
+            .await;
+        let came_of_it = if outcome.sent {
+            told += 1;
+            TOLD
+        } else {
+            tracing::error!(
+                "DataSecurity: an owner of store {store_id} could not be emailed: {}",
+                outcome.status_message
+            );
+            if outcome.another_try.is_due() {
+                may_be_told += 1;
                 continue;
             }
+            REFUSED
         };
-        if owners.is_empty() {
-            continue;
-        }
-        let subject = notice_subject(
-            store_issues
-                .first()
-                .map_or("", |issue| issue.data_store_name.as_str()),
-            store_issues.len(),
-        );
-        let link = store_link(&dashboard, project_id, store_id);
-        // The template places the message as HTML: written from Markdown, never as it is.
-        let message_with = |analysis: &[Vec<MarkdownText>]| {
-            render_email_markdown(
-                notice_markdown(&store_issues, &link, analysis, ai_link.as_deref()).as_str(),
-            )
-        };
-        let shared_message = message_with(&[]);
-        for owner in &owners {
-            let message = match analysis_lines.as_deref_mut() {
-                Some(lines_of) => {
-                    let mut analysis = Vec::with_capacity(store_issues.len());
-                    for issue in &store_issues {
-                        analysis.push(lines_of.lines(owner, issue).await);
-                    }
-                    message_with(&analysis)
-                }
-                None => shared_message.clone(),
-            };
-            let vars = Map::from_iter([
-                ("subject".to_string(), json!(subject)),
-                ("message".to_string(), json!(message)),
-            ]);
-            let envelope = EmailEnvelope {
-                subject: subject.clone(),
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_string()),
-                vars,
-                body: None,
-                language: None,
-            };
-            let about = NotificationAbout {
-                project_id: Some(project_id),
-                user_id: Some(owner.id),
-                ..NotificationAbout::default()
-            };
-            let outcome = dispatcher
-                .send_email(&owner.email, envelope, &about, None)
-                .await;
-            if outcome.sent {
-                sent += 1;
-            } else {
-                tracing::error!(
-                    "DataSecurity: an owner of store {store_id} could not be emailed: {}",
-                    outcome.status_message
-                );
-            }
-        }
-        let line = if owners.len() == 1 {
-            "The store's owner was emailed about this issue.".to_string()
-        } else {
-            format!(
-                "The store's {} owners were emailed about this issue.",
-                owners.len()
-            )
-        };
-        for issue in store_issues {
-            if let Err(error) = sqlx::query(
-                r#"UPDATE "DataSecurityIssue" SET "isOwnerNotified" = true WHERE "_id" = $1"#,
-            )
-            .bind(issue.issue_id)
-            .execute(&deps.pool)
-            .await
-            {
-                tracing::error!(
-                    "DataSecurity: could not mark issue {} as told to its owners: {error}",
-                    issue.issue_id
-                );
-            }
-            write_issue_line(
-                &deps.service,
-                project_id,
-                issue.issue_id,
-                IssueLine {
-                    event_type: "OwnersNotified",
-                    color: BLUE_500,
-                    markdown: &line,
-                },
-                None,
-            )
-            .await;
+        let kept = deps
+            .cache
+            .set(&mark, came_of_it.to_string(), OWNER_TOLD_FOR);
+        if let Err(error) = kept.await {
+            tracing::error!("DataSecurity: what came of the email to an owner of store {store_id} could not be kept: {error}");
         }
     }
-    sent
+    if may_be_told > 0 && !ctx.is_last_attempt() {
+        return Err(format!(
+            "{may_be_told} of {} owners of store {store_id} could not be emailed yet",
+            owners.len()
+        ));
+    }
+    let ids: Vec<Uuid> = issues.iter().map(|issue| issue.issue_id).collect();
+    if told > 0 {
+        sqlx::query(
+            r#"UPDATE "DataSecurityIssue" SET "isOwnerNotified" = true WHERE "_id" = ANY($1)"#,
+        )
+        .bind(&ids)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+    }
+    let line = IssueLine {
+        event_type: "OwnersNotified",
+        color: if told > 0 { BLUE_500 } else { RED_500 },
+        markdown: &owners_told_line(told, owners.len()),
+    };
+    let has_line = told_since(&deps.pool, &ids, line.event_type, opened_at)
+        .await
+        .map_err(failed)?;
+    for issue_id in ids.into_iter().filter(|id| !has_line.contains(id)) {
+        write_issue_line(&deps.service, project_id, issue_id, line, None).await;
+    }
+    Ok(told)
+}
+
+/// What an issue's timeline says of its store's owners once `told` of `owners` were emailed.
+fn owners_told_line(told: usize, owners: usize) -> String {
+    match (told, owners) {
+        (0, 1) => "OneUptime could not email the store's owner about this issue.".to_string(),
+        (0, _) => {
+            format!("OneUptime could not email any of the store's {owners} owners about this issue.")
+        }
+        (1, 1) => "The store's owner was emailed about this issue.".to_string(),
+        _ if told == owners => {
+            format!("The store's {owners} owners were emailed about this issue.")
+        }
+        (1, _) => format!("1 of the store's {owners} owners was emailed about this issue. OneUptime could not email the others."),
+        _ => format!("{told} of the store's {owners} owners were emailed about this issue. OneUptime could not email the others."),
+    }
 }
 
 /// `onNewTelemetryFindings`: when a telemetry scan creates a new finding on a store whose
@@ -961,13 +984,13 @@ mod tests {
     fn the_owners_email_names_the_store_as_text_and_each_issue() {
         let first = issue("Anyone on the internet can read it", Severity::Critical);
         let second = issue("Nobody owns this sensitive store", Severity::Medium);
-        let one = notice_markdown(&[&first], "https://x/store", &[], None);
+        let one = notice_markdown(std::slice::from_ref(&first), "https://x/store", &[], None);
         assert_eq!(
             one.as_str(),
             "**customers \\*prod\\*** (Restricted data), which you own, has a new Data Security issue:\n\n- **Critical**: Anyone on the internet can read it\n\n[Open the store](https://x/store) to see each issue and how to fix it."
         );
         assert!(
-            notice_markdown(&[&first, &second], "https://x/store", &[], None)
+            notice_markdown(&[first, second], "https://x/store", &[], None)
                 .as_str()
                 .contains("has 2 new Data Security issues:")
         );
@@ -993,9 +1016,23 @@ mod tests {
             ),
         ]];
         assert_eq!(
-            notice_markdown(&[&first, &second], "https://x/store", &analysis, Some("https://x/ai")).as_str(),
+            notice_markdown(&[first, second], "https://x/store", &analysis, Some("https://x/ai")).as_str(),
             "**customers \\*prod\\*** (Restricted data), which you own, has 2 new Data Security issues:\n\n- **Critical**: Anyone on the internet can read it  \n  OneUptime AI: **Real**.  \n  Shortest path to fixed: Block \\*public\\* access.\n- **Medium**: Nobody owns this sensitive store\n\n[Open the store](https://x/store) to see each issue and how to fix it.\n\nOneUptime AI looks at new issues as your AI rules allow. Anything it proposes waits for you on [Data Security → AI](https://x/ai), and anything it does is on the issue's timeline."
         );
+    }
+
+    #[test]
+    fn the_timeline_says_how_many_owners_the_email_went_to() {
+        for (told, owners, line) in [
+            (1, 1, "The store's owner was emailed about this issue."),
+            (3, 3, "The store's 3 owners were emailed about this issue."),
+            (1, 2, "1 of the store's 2 owners was emailed about this issue. OneUptime could not email the others."),
+            (2, 5, "2 of the store's 5 owners were emailed about this issue. OneUptime could not email the others."),
+            (0, 1, "OneUptime could not email the store's owner about this issue."),
+            (0, 4, "OneUptime could not email any of the store's 4 owners about this issue."),
+        ] {
+            assert_eq!(owners_told_line(told, owners), line);
+        }
     }
 
     #[test]

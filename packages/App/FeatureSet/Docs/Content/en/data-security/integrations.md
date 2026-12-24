@@ -24,7 +24,7 @@ flowchart TB
     issue --> flows["Workflows that<br/>watch issues"]
 ```
 
-Each of these runs when an evaluation opens an issue, or opens one again. Each is best effort: the issue is open and on its timeline already, so an integration that fails is logged and skipped, never retried into a second case or a second page. What each one did is written to the issue's **Timeline**, and the issue's page links to the case, the alert and the incident it started.
+Each of these runs when an evaluation opens an issue, or opens one again, and none waits until the project's other stores are checked. What an issue starts is written together with the issue: when the database does not answer or the server restarts right then, OneUptime tries again for a quarter of an hour. The case, the alert, the incident and the email come once each time the issue opens, and not a second time because somebody resolved or deleted one of them in the meantime. The alert of an issue that closes is resolved in the same way. What each one did, and what could not be done, is written to the issue's **Timeline**, and the issue's page links to the case, the alert and the incident it started.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -83,7 +83,7 @@ Data Security never resolves an incident, even once its issue is resolved: an in
 
 A store's owners are people and teams, on the store's **Owners** page. They are who an issue is for: they get the email, and **Nobody owns this sensitive store** fails on a sensitive store that has none.
 
-With **Notify Owners** on, each evaluation that opens issues on a store sends its owners one email - the people who own it, and the members of the teams that do, up to 50 - titled with how many new issues the store has, such as "Data Security: 2 new issues on orders-db". It lists each new issue's severity and title and the store's sensitivity, and links to the store. It never carries a sample.
+With **Notify Owners** on, each evaluation that opens issues on a store sends its owners one email - the people who own it, and the members of the teams that do, up to 50 - titled with how many new issues the store has, such as "Data Security: 2 new issues on orders-db". It lists each new issue's severity and title and the store's sensitivity, and links to the store. It never carries a sample. The issue's **Timeline** says how many of the owners the email went to.
 
 While OneUptime AI works on new issues on its own, the email waits for its analysis of them, up to 10 minutes, and gives each issue OneUptime AI analyzed two more lines: its verdict and why, and the shortest path to fixed. Each owner gets the lines they may read: an owner who may not read the issue gets none, and a line that rests on something they may not read is left out.
 

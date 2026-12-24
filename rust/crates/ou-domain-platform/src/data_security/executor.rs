@@ -5,9 +5,10 @@
 //!   product and the service map.
 //! - Every day, every project with a store and checks on is evaluated, so accepted risks expire
 //!   and stale data ages into its check on time even when nothing was scanned.
-//! - Once a store is evaluated, what its new issues owe elsewhere is done ([`super::opened_issues`]).
+//! - Once a store is evaluated, what its new issues start elsewhere is started, and its owners are
+//!   emailed ([`super::opened_issues`]).
+//! - The alert of an issue that is no longer open is resolved ([`super::issue_alerts`]).
 //! - A little after each evaluation, the project's issues are grouped by what made them.
-//! - A store's owners' email held for OneUptime AI's analysis is sent.
 //! - Every five minutes the stores whose content is due are claimed, and each is sampled by a job
 //!   of its own ([`super::content_scan`]).
 //! - Every five minutes the projects whose cloud's activity log says a store changed are found,
@@ -25,12 +26,13 @@ use super::content_scan::runner::{queue_due_scans, scan_store, ScanContext, Scan
 use super::discovery::discover_project;
 use super::evaluator::evaluate_project;
 use super::grouper::Grouper;
+use super::issue_alerts::{self, IssuesClosed, ISSUES_CLOSED_JOB};
 use super::jobs::{
     queue_connection_read, queue_discovery, queue_evaluation, queue_store_changes,
     queue_telemetry_scan, read_connection_read_account_ids, HeldOwnerNotice, DISCOVER_PROJECT_JOB,
-    EVALUATE_PROJECT_JOB, GROUP_ISSUES_JOB, NOTIFY_OWNERS_JOB, READ_CONNECTION_JOB,
-    READ_DUE_CONNECTIONS_JOB, RECORD_PROJECT_STORE_CHANGES_JOB, RECORD_STORE_CHANGES_JOB,
-    SCAN_PROJECT_TELEMETRY_JOB, SCAN_STORE_JOB,
+    EMAIL_OWNERS_JOB, EVALUATE_PROJECT_JOB, GROUP_ISSUES_JOB, NOTIFY_OWNERS_JOB, OWNER_NOTICE_WAIT,
+    READ_CONNECTION_JOB, READ_DUE_CONNECTIONS_JOB, RECORD_PROJECT_STORE_CHANGES_JOB,
+    RECORD_STORE_CHANGES_JOB, SCAN_PROJECT_TELEMETRY_JOB, SCAN_STORE_JOB,
 };
 use super::opened_issues::{self, IssuesOpened, ISSUES_OPENED_JOB};
 use super::schedules::{discovery_projects, evaluation_projects};
@@ -81,16 +83,24 @@ pub const JOBS: [&str; 14] = [
     SCAN_TELEMETRY_JOB,
 ];
 
-/// What it does in a job of its own that Node did as an issue opened.
-pub static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 1] = [JobSpec {
-    name: ISSUES_OPENED_JOB,
-    domain: JobDomain::DataSecurity,
-    kind: JobKind::OneOff,
-    queue: QueueName::Worker,
-    timeout_ms: 600_000,
-    allow_overlap: false,
-    is_enterprise: false,
-}];
+const fn one_off(name: &'static str) -> JobSpec {
+    JobSpec {
+        name,
+        domain: JobDomain::DataSecurity,
+        kind: JobKind::OneOff,
+        queue: QueueName::Worker,
+        timeout_ms: 600_000,
+        allow_overlap: false,
+        is_enterprise: false,
+    }
+}
+
+/// What it does in jobs of their own that Node did as an issue opened or closed.
+pub static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 3] = [
+    one_off(ISSUES_OPENED_JOB),
+    one_off(ISSUES_CLOSED_JOB),
+    one_off(EMAIL_OWNERS_JOB),
+];
 
 /// Runs [`JOBS`] and [`JOBS_NODE_DID_NOT_HAVE`].
 #[derive(Debug)]
@@ -330,6 +340,7 @@ impl DataSecurityExecutor {
 
 /// The cloud's activity log is kept in ClickHouse.
 const NO_CLICKHOUSE: &str = "ClickHouse is not configured";
+const ANOTHER_RUN_HAS_THEM: &str = "Another run has the issues";
 
 impl DataSecurityExecutor {
     async fn execute_record_store_changes(
@@ -355,21 +366,28 @@ impl DataSecurityExecutor {
         ))
     }
 
+    /// What a job was told of a store's issues, with all it gathered since: what opens or closes
+    /// on the store from here on is the next job's. None when another run of it has that.
+    async fn gathered(&self, ctx: &WorkerJobContext) -> Result<Option<Value>, HandlerError> {
+        let gathered = take_gathered(&self.deps.pool, QueueName::Worker.as_str(), &ctx.payload)
+            .await
+            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+        Ok(gathered.map(|mut payload| match payload.get_mut("data") {
+            Some(data) => data.take(),
+            None => payload,
+        }))
+    }
+
     async fn execute_issues_opened(
         &self,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let failed = |error: String| HandlerError::Failed(error);
-        // What opens on the store from here on is the next job's.
-        let gathered = take_gathered(&self.deps.pool, QueueName::Worker.as_str(), &ctx.payload)
-            .await
-            .map_err(|error| failed(error.to_string()))?;
-        let Some(payload) = gathered else {
-            return Ok(done(0, "Another run has the issues that opened".into()));
+        let Some(data) = self.gathered(ctx).await? else {
+            return Ok(done(0, ANOTHER_RUN_HAS_THEM.into()));
         };
-        let opened = IssuesOpened::deserialize(payload.get("data").unwrap_or(&payload))
-            .map_err(|error| failed(error.to_string()))?;
-        let through = opened_issues::run(&self.deps, &opened)
+        let opened = IssuesOpened::deserialize(data).map_err(|error| failed(error.to_string()))?;
+        let through = opened_issues::run(&self.deps, &opened, ctx.is_last_attempt())
             .await
             .map_err(failed)?;
         Ok(done(
@@ -380,6 +398,60 @@ impl DataSecurityExecutor {
                 opened.issue_ids.len()
             ),
         ))
+    }
+
+    async fn execute_issues_closed(
+        &self,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let failed = |error: String| HandlerError::Failed(error);
+        let Some(data) = self.gathered(ctx).await? else {
+            return Ok(done(0, ANOTHER_RUN_HAS_THEM.into()));
+        };
+        let closed = IssuesClosed::deserialize(data).map_err(|error| failed(error.to_string()))?;
+        let (service, pool) = (&self.deps.service, &self.deps.pool);
+        let resolved = issue_alerts::run(service, pool, &closed, ctx.is_last_attempt())
+            .await
+            .map_err(failed)?;
+        let resolved = usize::try_from(resolved).unwrap_or(usize::MAX);
+        Ok(done(
+            resolved,
+            format!(
+                "Project {}: {resolved} alerts of {} closed issues resolved",
+                closed.project_id,
+                closed.issues.len()
+            ),
+        ))
+    }
+
+    async fn execute_notify_owners(
+        &self,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let Some(data) = self.gathered(ctx).await? else {
+            return Ok(done(0, ANOTHER_RUN_HAS_THEM.into()));
+        };
+        let Some(notice) = HeldOwnerNotice::read(&data) else {
+            return Ok(done(0, "The job holds no notice".into()));
+        };
+        let store = notice.data_store_id;
+        let outcome = owner_notice::send(&self.deps, &notice, ctx, Utc::now())
+            .await
+            .map_err(HandlerError::Failed)?;
+        match outcome {
+            NoticeOutcome::Sent { emailed } => Ok(done(
+                emailed,
+                format!("Emailed {emailed} owners of store {store}"),
+            )),
+            NoticeOutcome::Waiting => Err(HandlerError::NotItsTurn {
+                wait: OWNER_NOTICE_WAIT,
+                reason: format!("the owners' email of store {store} waits for OneUptime AI's work"),
+            }),
+            NoticeOutcome::Nothing => Ok(done(
+                0,
+                format!("The owners' email of store {store} has nothing to send"),
+            )),
+        }
     }
 
     async fn execute_record_project_store_changes(
@@ -510,30 +582,8 @@ impl DomainJobExecutor for DataSecurityExecutor {
                 ))
             }
             ISSUES_OPENED_JOB => self.execute_issues_opened(ctx).await,
-            NOTIFY_OWNERS_JOB => {
-                let payload = ctx.payload.get("data").unwrap_or(&ctx.payload);
-                let Some(notice) = HeldOwnerNotice::read(payload) else {
-                    return Ok(done(0, "The job holds no notice".into()));
-                };
-                let store = notice.data_store_id;
-                let outcome = owner_notice::send(&self.deps, &notice, Utc::now())
-                    .await
-                    .map_err(|error| failed(error.to_string()))?;
-                Ok(match outcome {
-                    NoticeOutcome::Sent { emailed } => done(
-                        emailed,
-                        format!("Emailed {emailed} owners of store {store}"),
-                    ),
-                    NoticeOutcome::Waiting => done(
-                        0,
-                        format!("The owners' email of store {store} waits for OneUptime AI's work"),
-                    ),
-                    NoticeOutcome::Nothing => done(
-                        0,
-                        format!("The owners' email of store {store} has nothing to send"),
-                    ),
-                })
-            }
+            ISSUES_CLOSED_JOB => self.execute_issues_closed(ctx).await,
+            EMAIL_OWNERS_JOB | NOTIFY_OWNERS_JOB => self.execute_notify_owners(ctx).await,
             READ_DUE_CONNECTIONS_JOB => self.execute_read_due_connections(ctx).await,
             READ_CONNECTION_JOB => self.execute_read_connection(ctx).await,
             SCAN_DUE_STORES_JOB => {

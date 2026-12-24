@@ -201,14 +201,14 @@ async fn a_public_store_of_card_numbers_opens_issues_a_case_an_alert_and_an_emai
         texts(&timeline, "type"),
         [
             "IssueOpened",
-            "OwnersNotified",
+            "AlertRaised",
             "SecurityCaseOpened",
-            "AlertRaised"
+            "OwnersNotified"
         ]
     );
 
     // Nothing changed: nothing opens, nobody is mailed or paged again.
-    let again = evaluate_project(&h.deps, h.project, at("2026-12-17T08:10:00Z")).await?;
+    let again = h.evaluate(at("2026-12-17T08:10:00Z")).await?;
     assert_eq!(
         again,
         EvaluationResult {
@@ -222,7 +222,7 @@ async fn a_public_store_of_card_numbers_opens_issues_a_case_an_alert_and_an_emai
 
     // Made private: its issue resolves by its check, and its alert with it.
     set_posture(&h, r#"{"publicRead": false, "blockPublicAccess": true}"#).await?;
-    let fixed = evaluate_project(&h.deps, h.project, at("2026-12-17T09:00:00Z")).await?;
+    let fixed = h.evaluate(at("2026-12-17T09:00:00Z")).await?;
     assert!(fixed.closed >= 1 && fixed.opened == 0, "{fixed:?}");
     let issues = h.read(ISSUES).await?;
     let public = issue(&issues, "public-read")?;

@@ -1,10 +1,10 @@
 //! The owners' email, with OneUptime AI's analysis in it (Node's
 //! `Server/Utils/AI/DataSecurity/DataSecurityOwnerNotice.ts` at `9d77202ce4e`).
 //!
-//! While OneUptime AI works on new Data Security issues on its own, a store's owners' email about
-//! its new issues is held ([`crate::data_security::integrations::on_issues_opened`]) until the
-//! analysis is there, so the first thing an owner reads says whether the issue is real and the
-//! shortest way to fixed:
+//! A store's owners' email about its new issues is a job that is written with them
+//! ([`crate::data_security::opened_issues`]). While OneUptime AI works on new Data Security
+//! issues on its own, it is held until the analysis is there, so the first thing an owner reads
+//! says whether the issue is real and the shortest way to fixed:
 //!
 //! - it waits for OneUptime AI's work on each issue still open - the engine's record of it,
 //!   written whatever came of it - a minute at a time, and at most [`OWNER_NOTICE_MAX_WAIT`]
@@ -23,13 +23,13 @@ use super::reader::{member_props, read_issue, view_for};
 use crate::data_security::integrations::{
     is_automatic_ai_on, notify_owners, OpenedOnStore, OwnerNoticeAnalysisLines, StoreOwner,
 };
-use crate::data_security::jobs::{queue_owner_notice, HeldOwnerNotice, OWNER_NOTICE_MAX_WAIT};
-use crate::data_security::reconciler::status;
-use crate::data_security::risk::{Sensitivity, Severity};
+use crate::data_security::jobs::{HeldOwnerNotice, OWNER_NOTICE_MAX_WAIT};
+use crate::data_security::opened_issues::read_open;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::InteractionProps;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_workers::cron::WorkerJobContext;
 use ou_workers::executors::support::ExecutorDeps;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
@@ -49,138 +49,47 @@ pub enum NoticeOutcome {
     Nothing,
 }
 
-/// An issue of a held notice, as its email names it.
-#[derive(Debug)]
-struct NoticeIssue {
-    id: Uuid,
-    title: Option<String>,
-    check_id: Option<String>,
-    severity: Option<String>,
-}
-
-impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for NoticeIssue {
-    fn from_row(row: &'r sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
-        use sqlx::Row as _;
-        Ok(Self {
-            id: row.try_get("_id")?,
-            title: row.try_get("title")?,
-            check_id: row.try_get("checkId")?,
-            severity: row.try_get("severity")?,
-        })
-    }
-}
-
-/// The store of a held notice, as its email names it.
-#[derive(Debug)]
-struct NoticeStore {
-    id: Uuid,
-    name: Option<String>,
-    store_key: Option<String>,
-    sensitivity: Option<String>,
-    sensitivity_override: Option<String>,
-}
-
-impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for NoticeStore {
-    fn from_row(row: &'r sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
-        use sqlx::Row as _;
-        Ok(Self {
-            id: row.try_get("_id")?,
-            name: row.try_get("name")?,
-            store_key: row.try_get("storeKey")?,
-            sensitivity: row.try_get("sensitivity")?,
-            sensitivity_override: row.try_get("sensitivityOverride")?,
-        })
-    }
-}
-
 /// `DataSecurityOwnerNotice.send`: the held email, sent once OneUptime AI's work on its issues is
-/// done - or waiting a minute more for it.
+/// done, or waiting a minute more for it.
+///
+/// # Errors
+///
+/// When the email could not go to all it is for and another try may.
 pub async fn send(
     deps: &ExecutorDeps,
     notice: &HeldOwnerNotice,
+    ctx: &WorkerJobContext,
     now: DateTime<Utc>,
-) -> Result<NoticeOutcome, sqlx::Error> {
+) -> Result<NoticeOutcome, String> {
     let pool = &deps.pool;
-    let issues: Vec<NoticeIssue> = sqlx::query_as(
-        r#"SELECT "_id", "title", "checkId", "severity"
-           FROM "DataSecurityIssue"
-           WHERE "projectId" = $1 AND "dataStoreId" = $2 AND "_id" = ANY($3)
-             AND "status" = $4 AND "deletedAt" IS NULL
-           ORDER BY "_id" ASC
-           LIMIT $5"#,
-    )
-    .bind(notice.project_id)
-    .bind(notice.data_store_id)
-    .bind(&notice.issue_ids)
-    .bind(status::OPEN)
-    .bind(i64::try_from(notice.issue_ids.len()).unwrap_or(i64::MAX))
-    .fetch_all(pool)
-    .await?;
+    let failed = |error: sqlx::Error| error.to_string();
+    let store = (notice.project_id, notice.data_store_id);
+    let issues = read_open(pool, store, &notice.issue_ids, None)
+        .await
+        .map_err(failed)?;
     if issues.is_empty() {
         return Ok(NoticeOutcome::Nothing);
     }
-    let is_ai_working = is_automatic_ai_on(pool, notice.project_id).await;
+    let is_ai_working = is_automatic_ai_on(pool, notice.project_id)
+        .await
+        .map_err(failed)?;
     let waited_for = now.signed_duration_since(notice.opened_at);
     let max_wait =
         chrono::Duration::from_std(OWNER_NOTICE_MAX_WAIT).unwrap_or(chrono::Duration::MAX);
     if is_ai_working
         && waited_for < max_wait
-        && is_any_still_worked_on(pool, notice, &issues).await?
-        && queue_owner_notice(
-            pool,
-            &HeldOwnerNotice {
-                attempt: notice.attempt.saturating_add(1),
-                ..notice.clone()
-            },
-        )
-        .await
+        && is_any_still_worked_on(pool, notice, &issues)
+            .await
+            .map_err(failed)?
     {
         return Ok(NoticeOutcome::Waiting);
     }
-    let store: Option<NoticeStore> = sqlx::query_as(
-        r#"SELECT "_id", "name", "storeKey", "sensitivity", "sensitivityOverride"
-           FROM "DataStore"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(notice.data_store_id)
-    .bind(notice.project_id)
-    .fetch_optional(pool)
-    .await?;
-    let Some(store) = store else {
-        return Ok(NoticeOutcome::Nothing);
-    };
-    let sensitivity = [&store.sensitivity_override, &store.sensitivity]
-        .into_iter()
-        .flatten()
-        .find(|level| !level.is_empty())
-        .and_then(|level| Sensitivity::parse(level))
-        .unwrap_or(Sensitivity::Public);
-    let opened: Vec<OpenedOnStore> = issues
-        .into_iter()
-        .map(|issue| OpenedOnStore {
-            issue_id: issue.id,
-            check_id: issue.check_id.unwrap_or_default(),
-            title: issue.title.unwrap_or_default(),
-            severity: issue
-                .severity
-                .as_deref()
-                .and_then(Severity::parse)
-                .unwrap_or(Severity::Low),
-            data_store_id: store.id,
-            data_store_name: store.name.clone().unwrap_or_default(),
-            data_store_key: store.store_key.clone().unwrap_or_default(),
-            sensitivity,
-            cloud_resource_id: None,
-            database_server_id: None,
-            service_id: None,
-        })
-        .collect();
-    let emailed = if is_ai_working {
-        let mut lines = OwnerAnalysisLines::new(deps, notice.project_id, store.id);
-        notify_owners(deps, notice.project_id, &opened, true, Some(&mut lines)).await
-    } else {
-        notify_owners(deps, notice.project_id, &opened, false, None).await
-    };
+    let mut lines = is_ai_working
+        .then(|| OwnerAnalysisLines::new(deps, notice.project_id, notice.data_store_id));
+    let lines = lines
+        .as_mut()
+        .map(|lines| lines as &mut dyn OwnerNoticeAnalysisLines);
+    let emailed = notify_owners(deps, notice, &issues, lines, ctx).await?;
     Ok(NoticeOutcome::Sent { emailed })
 }
 
@@ -190,9 +99,9 @@ pub async fn send(
 async fn is_any_still_worked_on(
     pool: &PgPool,
     notice: &HeldOwnerNotice,
-    issues: &[NoticeIssue],
+    issues: &[OpenedOnStore],
 ) -> Result<bool, sqlx::Error> {
-    let ids: Vec<Uuid> = issues.iter().map(|issue| issue.id).collect();
+    let ids: Vec<Uuid> = issues.iter().map(|issue| issue.issue_id).collect();
     let done: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT "dataSecurityIssueId" FROM "DataSecurityAiDecision"
            WHERE "projectId" = $1 AND "dataSecurityIssueId" = ANY($2)

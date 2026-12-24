@@ -24,7 +24,7 @@ flowchart TB
     issue --> flows["Workflows que<br/>vigilan los<br/>problemas"]
 ```
 
-Cada una de estas acciones se ejecuta cuando una evaluación abre un problema, o lo vuelve a abrir. Cada una se hace en la medida de lo posible: el problema ya está abierto y en su cronología, así que una integración que falla se registra y se omite, y nunca se reintenta hasta crear un segundo caso o un segundo aviso. Lo que hizo cada una se escribe en la **Cronología** del problema, y la página del problema enlaza al caso, a la alerta y al incidente que originó.
+Cada una de estas acciones se ejecuta cuando una evaluación abre un problema, o lo vuelve a abrir, y ninguna espera a que se comprueben los demás almacenes del proyecto. Lo que un problema inicia se escribe junto con el problema: si justo entonces la base de datos no responde o el servidor se reinicia, OneUptime lo vuelve a intentar durante un cuarto de hora. El caso, la alerta, el incidente y el correo llegan una vez cada vez que se abre el problema, y no una segunda vez porque alguien haya resuelto o eliminado alguno entretanto. La alerta de un problema que se cierra se resuelve de la misma manera. Lo que hizo cada una, y lo que no se pudo hacer, se escribe en la **Cronología** del problema, y la página del problema enlaza al caso, a la alerta y al incidente que originó.
 
 | Ajuste | Por defecto | Qué hace |
 | --- | --- | --- |
@@ -83,7 +83,7 @@ Seguridad de datos nunca resuelve un incidente, ni siquiera cuando su problema s
 
 Los propietarios de un almacén son personas y equipos, en la página **Propietarios** del almacén. Son a quienes va dirigido un problema: reciben el correo, y **Este almacén sensible no tiene propietario** falla en un almacén sensible que no tiene ninguno.
 
-Con **Notificar a los propietarios** activado, cada evaluación que abre problemas en un almacén envía a sus propietarios un solo correo (a las personas propietarias y a los miembros de los equipos propietarios, hasta 50) titulado con el número de problemas nuevos del almacén, como «Data Security: 2 new issues on orders-db». Enumera la gravedad y el título de cada problema nuevo y la sensibilidad del almacén, y enlaza al almacén. Nunca lleva una muestra.
+Con **Notificar a los propietarios** activado, cada evaluación que abre problemas en un almacén envía a sus propietarios un solo correo (a las personas propietarias y a los miembros de los equipos propietarios, hasta 50) titulado con el número de problemas nuevos del almacén, como «Data Security: 2 new issues on orders-db». Enumera la gravedad y el título de cada problema nuevo y la sensibilidad del almacén, y enlaza al almacén. Nunca lleva una muestra. La **Cronología** del problema indica a cuántos de los propietarios se envió el correo.
 
 Mientras OneUptime AI trabaja por su cuenta en los problemas nuevos, el correo espera su análisis, hasta 10 minutos, y da a cada problema analizado dos líneas más: su veredicto y por qué, y el camino más corto hacia la corrección. Cada propietario recibe las líneas que puede leer: un propietario que no puede leer el problema no recibe ninguna, y se omite una línea que se basa en algo que no puede leer.
 

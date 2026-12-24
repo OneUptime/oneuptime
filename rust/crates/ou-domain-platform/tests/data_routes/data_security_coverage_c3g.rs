@@ -893,7 +893,6 @@ async fn reconciler_regressions_record_draft_proposals_field_suggestions_engine_
             status: "Open".into(),
             severity: "High".into(),
             risk_score: 80,
-            title: "Public read".into(),
             evidence: None,
             last_detected_at: Some(now),
             reopen_count: 0,
@@ -909,7 +908,6 @@ async fn reconciler_regressions_record_draft_proposals_field_suggestions_engine_
             status: "Resolved".into(),
             severity: "High".into(),
             risk_score: 80,
-            title: "Unencrypted".into(),
             evidence: None,
             last_detected_at: Some(now),
             reopen_count: 0,
@@ -925,7 +923,6 @@ async fn reconciler_regressions_record_draft_proposals_field_suggestions_engine_
             status: "Resolved".into(),
             severity: "High".into(),
             risk_score: 80,
-            title: "Telemetry PII".into(),
             evidence: None,
             last_detected_at: Some(now),
             reopen_count: 0,
@@ -941,7 +938,6 @@ async fn reconciler_regressions_record_draft_proposals_field_suggestions_engine_
             status: "Open".into(),
             severity: "Medium".into(),
             risk_score: 50,
-            title: "No versioning".into(),
             evidence: None,
             last_detected_at: Some(now),
             reopen_count: 0,
@@ -992,6 +988,8 @@ async fn reconciler_regressions_record_draft_proposals_field_suggestions_engine_
             unread: &[],
             existing: &existing,
             contained_check_ids: &contained,
+            tells_owners: false,
+            is_ai_working: false,
             now,
         })
         .await;
@@ -1011,6 +1009,8 @@ async fn reconciler_regressions_record_draft_proposals_field_suggestions_engine_
             unread: &[],
             existing: &existing,
             contained_check_ids: &HashSet::new(),
+            tells_owners: false,
+            is_ai_working: false,
             now,
         })
         .await;

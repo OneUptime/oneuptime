@@ -17,7 +17,6 @@ use super::cloud::note_read_in_part;
 use super::declared_stores::Declare;
 use super::feed::{write_store_event, StoreEvent};
 use super::integrations::dashboard_of;
-use super::issue_alerts::resolve_for_closed_issues;
 use super::jobs::queue_evaluation;
 use super::kinds::{
     cloud_store_key, database_server_store_key, environment, infer_environment, kind,
@@ -489,20 +488,23 @@ impl Discovery<'_> {
         })
     }
 
-    /// `archiveGone`: a store a sweep found whose source no longer lists it is archived, its
-    /// issues resolved and their alerts with them.
+    /// `archiveGone`: a store a sweep found whose source no longer lists it is archived, and its
+    /// issues are resolved, by a later sweep when this one could not.
     async fn archive_gone(
         &self,
         existing: &HashMap<String, KnownStore>,
         covered: &HashSet<String>,
     ) -> Result<usize, sqlx::Error> {
         let mut archived = 0;
-        let gone = existing.values().filter(|store| {
+        let mut gone: Vec<Uuid> = Vec::new();
+        for store in existing.values().filter(|store| {
             SWEEP_STORE_SOURCES.contains(&store.discovered_from.as_str())
-                && !store.is_archived
                 && !covered.contains(&store.store_key)
-        });
-        for store in gone {
+        }) {
+            gone.push(store.id);
+            if store.is_archived {
+                continue;
+            }
             // Its issues go with it, so it has none open, and no risk.
             // Nobody reads its tables any more, so nobody knows when they change either.
             let mut archiving = self.pool.begin().await?;
@@ -526,30 +528,14 @@ impl Discovery<'_> {
                 },
             )
             .await;
-            let reconciler = Reconciler {
-                service: self.service,
-                pool: self.pool,
-            };
-            match reconciler
-                .resolve_issues_of_archived_store(self.project_id, store.id, self.now)
-                .await
-            {
-                Ok(closed) => {
-                    resolve_for_closed_issues(
-                        self.service,
-                        self.pool,
-                        self.project_id,
-                        &closed,
-                        true,
-                    )
-                    .await;
-                }
-                Err(error) => tracing::error!(
-                    "DataSecurity: could not resolve the issues of archived store {}: {error}",
-                    store.id
-                ),
-            }
         }
+        let reconciler = Reconciler {
+            service: self.service,
+            pool: self.pool,
+        };
+        reconciler
+            .resolve_issues_of_archived_stores(self.project_id, &gone, self.now)
+            .await?;
         Ok(archived)
     }
 }
