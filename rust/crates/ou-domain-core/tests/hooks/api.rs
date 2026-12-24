@@ -19,6 +19,7 @@ use ou_db_pg::{
     UserTenantAccessPermission,
 };
 use ou_domain_core::infra_hooks::register_infra_hooks;
+use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, PgCoreStore};
 use ou_testkit::TestPgDatabase;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -214,6 +215,17 @@ impl Api {
             resolver,
             _db: db,
         }))
+    }
+
+    /// The same API with this crate's own routes before the CRUD ones, as the server has them.
+    pub fn with_domain_routes(mut self) -> Self {
+        let state = CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            self.resolver.clone(),
+            Arc::new(PgCoreStore::new(self.pool.clone())),
+        );
+        self.app = build_router(Arc::new(state)).fallback_service(self.app);
+        self
     }
 
     /// A new API key of the project's, holding `permissions` in it, as the project's API keys
