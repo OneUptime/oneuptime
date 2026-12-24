@@ -6,7 +6,7 @@ use crate::criteria_types::monitor_type;
 use crate::metric_eval::convert_metric_unit;
 use crate::metric_zero_fill::{MetricCatalog, MetricCatalogEntry};
 use chrono::{DateTime, Utc};
-use ou_db_ch::{AggregationInterval, ClickHouseClient};
+use ou_db_ch::AggregationInterval;
 pub use ou_monitor_text::rolling_time::parse_rolling_time_seconds;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
@@ -29,8 +29,7 @@ pub const MAX_METRIC_QUERY_ROWS: usize = 100_000;
 pub(crate) const METRIC_ROW_HAS_VALUE_SQL: &str = "(isNotNull(value) OR isNotNull(count) OR notEmpty(bucketCounts) OR notEmpty(positiveBucketCounts) OR notEmpty(summaryValues))";
 /// Until when the rows of a data point are kept.
 const KEPT_UNTIL_SQL: &str = "toUnixTimestamp(max(retentionDate)) AS keptUntil";
-/// Maximum finished pod UIDs excluded for Kubernetes request metrics.
-const MAX_FINISHED_POD_UIDS: usize = 5_000;
+const POD_UID_SQL: &str = "attributes['resource.k8s.pod.uid']";
 /// Effective ClickHouse WHERE clauses and metadata resolved for a metric-backed monitor step.
 #[derive(Debug, Clone, Default)]
 pub struct ResolvedInfraScope {
@@ -892,47 +891,59 @@ fn storage_array_object_label(
     }
 }
 
-/// Queries ClickHouse for Succeeded (3) or Failed (4) Kubernetes pod UIDs in `[start, end]`
-/// so `k8s.container.cpu_request` and `k8s.container.memory_request` exclude finished pods
-/// (`KubernetesFinishedPods.ts`). Fails open to empty vec on query error.
-pub async fn fetch_kubernetes_finished_pod_uids(
-    clickhouse: &ClickHouseClient,
-    project_id: Uuid,
-    cluster_identifier: Option<&str>,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-) -> Vec<String> {
-    let mut clauses = vec![
-        format!("projectId = {}", ch_quote(&project_id.to_string())),
-        "name = 'k8s.pod.phase'".to_string(),
-        format!("time >= {}", ch_ts(start)),
-        format!("time <= {}", ch_ts(end)),
-        "value >= 3 AND value <= 4".to_string(),
-        "attributes['resource.k8s.pod.uid'] != ''".to_string(),
-    ];
-    if let Some(cid) = cluster_identifier.map(str::trim).filter(|s| !s.is_empty()) {
-        clauses.push(format!(
-            "attributes['resource.k8s.cluster.name'] = {}",
-            ch_quote(cid)
-        ));
+/// The pods of a cluster that had finished, as their phase says: Succeeded (3) or Failed (4). The
+/// cluster still reports what their containers requested, though nothing holds it for them any
+/// more (`KubernetesFinishedPods.ts`).
+#[derive(Debug, Clone)]
+pub(crate) struct FinishedPods {
+    /// What the rows of such phases are told by, but for their time.
+    phases: String,
+}
+
+impl FinishedPods {
+    /// `None` for a metric in which a finished pod counts like any other.
+    pub(crate) fn not_counted_in(
+        metric_name: &str,
+        project_id: Uuid,
+        cluster: Option<&str>,
+    ) -> Option<Self> {
+        if !matches!(
+            metric_name,
+            "k8s.container.cpu_request" | "k8s.container.memory_request"
+        ) {
+            return None;
+        }
+        let project = ch_quote(&project_id.to_string());
+        let mut phases = format!(
+            "projectId = {project} AND name = 'k8s.pod.phase' AND value >= 3 AND value <= 4 \
+             AND {POD_UID_SQL} != ''"
+        );
+        if let Some(cluster) = cluster {
+            let of_cluster = ch_quote(cluster);
+            phases += &format!(" AND attributes['resource.k8s.cluster.name'] = {of_cluster}");
+        }
+        Some(Self { phases })
     }
-    let sql = format!(
-        "SELECT DISTINCT attributes['resource.k8s.pod.uid'] AS podUid \
-         FROM MetricItemV3 WHERE {} LIMIT {MAX_FINISHED_POD_UIDS}",
-        clauses.join(" AND ")
-    );
-    let Ok(rows) = clickhouse.query_json_rows::<Value>(&sql).await else {
-        return Vec::new();
-    };
-    rows.into_iter()
-        .filter_map(|r| {
-            r.get("podUid")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-        })
-        .collect()
+
+    /// The condition that leaves out the pods that had finished by the end of a window, which is
+    /// a condition on `time`.
+    pub(crate) fn left_out_of_window(&self, window: &str) -> String {
+        format!(
+            "{POD_UID_SQL} GLOBAL NOT IN (\
+                SELECT {POD_UID_SQL} FROM MetricItemV3 WHERE {} AND {window})",
+            self.phases
+        )
+    }
+
+    /// The same for each of several hours: what had finished in one was running in an earlier one.
+    pub(crate) fn left_out_of_hours(&self, hours: &str) -> String {
+        format!(
+            "({POD_UID_SQL}, toStartOfHour(time)) GLOBAL NOT IN (\
+                SELECT {POD_UID_SQL}, toStartOfHour(time) FROM MetricItemV3 \
+                WHERE {} AND {hours})",
+            self.phases
+        )
+    }
 }
 
 /// What the project's catalogue (`MetricType`) says of the metrics a step reads: the unit of each

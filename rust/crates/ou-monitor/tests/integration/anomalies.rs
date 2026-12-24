@@ -206,7 +206,7 @@ fn around_weeks_ago(now: DateTime<Utc>, weeks: i64) -> impl Iterator<Item = Date
     (0..18).map(move |number| last_end - ChronoDuration::minutes(5 * number))
 }
 
-fn unusual(check_on: &str, filter_type: &str) -> Value {
+pub(super) fn unusual(check_on: &str, filter_type: &str) -> Value {
     json!({
         "checkOn": check_on,
         "filterType": filter_type,
