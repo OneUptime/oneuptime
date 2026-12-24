@@ -115,13 +115,9 @@ impl Evaluator {
             NativeHandle::ProxyNs => match method {
                 "revocable" => {
                     let proxy = new_proxy(args)?;
-                    let revoke = JsFunction::of_the_engine(
-                        "revoke",
-                        Arc::default(),
-                        Arc::default(),
-                        EnvFrame::root(),
-                    )
-                    .into_value();
+                    let revoke =
+                        JsFunction::of_the_engine("revoke", Arc::default(), EnvFrame::root())
+                            .into_value();
                     let mut out = JsObjectData::new();
                     out.insert("proxy".to_string(), proxy);
                     out.insert("revoke".to_string(), revoke);
@@ -208,23 +204,9 @@ impl Evaluator {
             }
             NativeHandle::DataView(dv) => self.call_data_view_method(dv, method, &args, callee),
             NativeHandle::BufferNs => self.call_buffer_ns_method(method, args, callee),
-            NativeHandle::IntlNs => {
-                let locale = args
-                    .first()
-                    .filter(|v| !matches!(v, JsValue::Undefined))
-                    .map(JsValue::to_js_string)
-                    .unwrap_or_else(|| "en-US".to_string());
-                let opts = args.get(1);
-                match method {
-                    "DateTimeFormat" => Ok(JsValue::Native(NativeHandle::IntlFormat(Arc::new(
-                        build_intl_date_time_format(locale, opts),
-                    )))),
-                    "NumberFormat" => Ok(JsValue::Native(NativeHandle::IntlFormat(Arc::new(
-                        build_intl_number_format(locale, opts),
-                    )))),
-                    _ => Err(callee.not_a_function()),
-                }
-            }
+            NativeHandle::IntlNs => self
+                .construct_intl_format(method, &args)?
+                .ok_or_else(|| callee.not_a_function()),
             NativeHandle::IntlFormat(fmt) => match method {
                 "format" => match fmt.as_ref() {
                     IntlFormatter::DateTimeFormat { .. } => {

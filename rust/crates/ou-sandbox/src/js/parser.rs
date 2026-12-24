@@ -3,12 +3,15 @@
 use crate::error::SandboxError;
 use crate::js::ast::{
     ArrayItem, ArrayPatternItem, AssignOp, BinOp, BindingPattern, ClassDef, ClassField,
-    ClassMember, Expr, FnDef, MemberKind, ObjEntry, ObjectPatternItem, Param, PropertyKey, Stmt,
-    SwitchCase, TemplatePart, UnaryOp, VarKind,
+    ClassMember, Expr, FnDef, FunctionCode, MemberKind, ObjEntry, ObjectPatternItem, Param,
+    PropertyKey, Stmt, SwitchCase, TemplatePart, UnaryOp, VarKind,
 };
 use crate::js::eval::{invalid_assignment_target, is_valid_assignment_target};
-use crate::js::lexer::{tokenize, TemplateText, TokenKind, Tokens};
+use crate::js::heap::Charged;
+use crate::js::lexer::{TemplateText, TokenKind, Tokens};
+use crate::js::source::{Source, SourceText};
 use crate::js::value::number_to_js_string;
+use std::ops::Range;
 use std::sync::Arc;
 
 /// Maximum nesting depth the parser accepts.
@@ -24,32 +27,61 @@ struct FunctionKind {
 }
 
 /// Parses a script, which runs as the body of an `async` function does.
-pub fn parse_program(source: &str) -> Result<Vec<Stmt>, SandboxError> {
-    parse_statements(
-        source,
-        FunctionKind {
-            is_async: true,
-            ..FunctionKind::default()
-        },
-    )
-}
-
-/// Parses the body of a function (`new Function(..., body)`).
-pub fn parse_body(source: &str) -> Result<Vec<Stmt>, SandboxError> {
-    parse_statements(source, FunctionKind::default())
-}
-
-/// Parses the body of a generator of the engine's own.
-pub fn parse_generator_body(source: &str) -> Result<Vec<Stmt>, SandboxError> {
+pub fn parse_program(text: &str) -> Result<FunctionCode, SandboxError> {
     let kind = FunctionKind {
-        is_generator: true,
+        is_async: true,
         ..FunctionKind::default()
     };
-    parse_statements(source, kind)
+    let source = Source::new(text.to_string());
+    let body = parse_statements(&source, source.all(), kind)?;
+    let text = SourceText::new(Arc::clone(&source), source.all());
+    Ok(FunctionCode {
+        params: Vec::new(),
+        body,
+        text,
+    })
 }
 
-fn parse_statements(source: &str, function: FunctionKind) -> Result<Vec<Stmt>, SandboxError> {
-    let mut parser = Parser::new(source, function)?;
+/// Parses a function a script makes of texts (`new Function(..)`), whose parameters stand at
+/// `params` in `source`, with the parentheses around them, and whose body stands at `body`.
+pub fn parse_function(
+    source: &Arc<Source>,
+    params: Range<usize>,
+    body: Range<usize>,
+) -> Result<FunctionCode, SandboxError> {
+    Ok(FunctionCode {
+        params: parse_param_list(source, params)?,
+        body: parse_statements(source, body, FunctionKind::default())?,
+        text: SourceText::new(Arc::clone(source), source.all()),
+    })
+}
+
+/// Parses a function of the engine's own, written in JavaScript. All scripts share its code, so
+/// it counts for none of them.
+pub fn parse_engine_function(
+    params: &str,
+    body: &str,
+    is_generator: bool,
+) -> Result<FunctionCode, SandboxError> {
+    let kind = FunctionKind {
+        is_generator,
+        ..FunctionKind::default()
+    };
+    let params = Source::of_the_engine(format!("({params})"));
+    let body = Source::of_the_engine(body.to_string());
+    Ok(FunctionCode {
+        params: parse_param_list(&params, params.all())?,
+        body: parse_statements(&body, body.all(), kind)?,
+        text: SourceText::default(),
+    })
+}
+
+fn parse_statements(
+    source: &Arc<Source>,
+    part: Range<usize>,
+    function: FunctionKind,
+) -> Result<Vec<Stmt>, SandboxError> {
+    let mut parser = Parser::new(source, part, function)?;
     let mut stmts = Vec::new();
     while !parser.at_eof() {
         if parser.eat(&TokenKind::Semi) {
@@ -60,10 +92,8 @@ fn parse_statements(source: &str, function: FunctionKind) -> Result<Vec<Stmt>, S
     Ok(stmts)
 }
 
-/// Parses a `new Function(arg1, ..., body)` parameter list string into `Vec<Param>`.
-pub fn parse_param_list_str(params_src: &str) -> Result<Vec<Param>, SandboxError> {
-    let wrapped = format!("({params_src})");
-    let mut parser = Parser::new(&wrapped, FunctionKind::default())?;
+fn parse_param_list(source: &Arc<Source>, part: Range<usize>) -> Result<Vec<Param>, SandboxError> {
+    let mut parser = Parser::new(source, part, FunctionKind::default())?;
     let params = parser.parse_params(false)?;
     if !parser.at_eof() {
         return Err(parser.peek().unexpected());
@@ -82,7 +112,11 @@ fn invalid_destructuring_target() -> SandboxError {
 }
 
 struct Parser<'a> {
-    source: &'a str,
+    source: &'a Arc<Source>,
+    /// The part of the source that is parsed.
+    part: Range<usize>,
+    /// What the tokens take.
+    _charged: Charged,
     tokens: Vec<TokenKind>,
     line_breaks: Vec<bool>,
     spans: Vec<(usize, usize)>,
@@ -96,14 +130,21 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(source: &'a str, function: FunctionKind) -> Result<Self, SandboxError> {
+    fn new(
+        source: &'a Arc<Source>,
+        part: Range<usize>,
+        function: FunctionKind,
+    ) -> Result<Self, SandboxError> {
+        let (tokens, charged) = source.read(part.clone())?;
         let Tokens {
             kinds,
             line_breaks,
             spans,
-        } = tokenize(source)?;
+        } = tokens;
         Ok(Self {
             source,
+            part,
+            _charged: charged,
             tokens: kinds,
             line_breaks,
             spans,
@@ -152,7 +193,7 @@ impl<'a> Parser<'a> {
     fn start_byte(&self, token_index: usize) -> usize {
         self.spans
             .get(token_index)
-            .map_or(self.source.len(), |&(s, _)| s)
+            .map_or(self.part.len(), |&(s, _)| s)
     }
 
     fn prev_end_byte(&self) -> usize {
@@ -162,10 +203,11 @@ impl<'a> Parser<'a> {
             .map_or(0, |&(_, e)| e)
     }
 
-    fn slice_source(&self, start_token: usize) -> Option<Arc<String>> {
-        let start = self.start_byte(start_token);
-        let end = self.prev_end_byte();
-        self.source.get(start..end).map(|s| Arc::new(s.to_string()))
+    /// The text from the token `start_token` to the one parsed last.
+    fn text_from(&self, start_token: usize) -> SourceText {
+        let start = self.part.start + self.start_byte(start_token);
+        let end = self.part.start + self.prev_end_byte();
+        SourceText::new(Arc::clone(self.source), start..end)
     }
 
     fn at_eof(&self) -> bool {
@@ -649,12 +691,14 @@ impl<'a> Parser<'a> {
     ) -> FnDef {
         FnDef {
             name,
-            params: Arc::new(params),
-            body: Arc::new(body),
+            code: Arc::new(FunctionCode {
+                params,
+                body,
+                text: self.text_from(start_token),
+            }),
             is_arrow: kind.is_arrow,
             is_async: kind.is_async,
             is_generator: kind.is_generator,
-            source: self.slice_source(start_token),
         }
     }
 
@@ -752,12 +796,12 @@ impl<'a> Parser<'a> {
                     None
                 };
                 self.end_statement()?;
-                fields.push(ClassField {
+                fields.push(Arc::new(ClassField {
                     name: member_name,
                     computed_key,
                     is_static,
                     init,
-                });
+                }));
                 continue;
             }
 
@@ -787,7 +831,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(&TokenKind::RBrace)?;
-        let source = self.slice_source(start_token);
+        let text = self.text_from(start_token);
         Ok(ClassDef {
             name,
             super_class,
@@ -795,7 +839,7 @@ impl<'a> Parser<'a> {
             members,
             fields,
             static_blocks,
-            source,
+            text,
         })
     }
 
