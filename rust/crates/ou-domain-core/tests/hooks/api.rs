@@ -318,6 +318,22 @@ impl Api {
         .await
     }
 
+    /// `POST /api/<path>` with `{ "data": data }`, made with the API key `key`.
+    pub async fn create_with_api_key(
+        &self,
+        key: Uuid,
+        path: &str,
+        data: Value,
+    ) -> Res<(StatusCode, Value)> {
+        self.ask_in(
+            Caller::ApiKey(key),
+            Method::POST,
+            &format!("/api/{path}"),
+            Some(serde_json::json!({ "data": data })),
+        )
+        .await
+    }
+
     /// `PUT /api/<path>/<id>` with `{ "data": data }`, made with the API key `key`.
     pub async fn update_with_api_key(
         &self,

@@ -3,6 +3,7 @@
 //! on a live PostgreSQL: what Node's services refused is refused in their words, and what they
 //! tidied is saved tidied.
 
+mod alert_policies;
 mod api;
 mod connection_tests;
 mod hosts;

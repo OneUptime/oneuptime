@@ -5048,7 +5048,7 @@ async fn network_parity_hooks_and_backfill_enforce_hierarchy_device_policy_invar
     let tpl_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "MonitorTemplate" ("_id", "version", "projectId", "templateName", "slug", "monitorType")
-           VALUES ($1, 1, $2, 'Ping Template', 'ping-template', 'Ping')"#,
+           VALUES ($1, 1, $2, 'Device Health', 'device-health', 'Network Device')"#,
     )
     .bind(tpl_id)
     .bind(project_id)

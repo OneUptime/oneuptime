@@ -1,3 +1,4 @@
+use super::alert_policy_checks::{check_create, check_update};
 use super::deleted_devices::delete_monitors_made_for_devices;
 use super::*;
 use std::collections::BTreeMap;
@@ -9,7 +10,7 @@ use std::collections::BTreeMap;
 /// Registers all Wave 4 `#14429` network lifecycle `ModelHooks`:
 /// - `NetworkSiteHooks` (materializedPath, depth, cycle/self-parent/cross-project/type validation, subtree move)
 /// - `NetworkDeviceHooks` (MAC normalization, site default probe, OID limits, monitor-backed guard, policy sync/cleanup)
-/// - `NetworkAlertPolicyHooks` (scope normalization, reconcile on create/update/pause, cleanup on delete)
+/// - `NetworkAlertPolicyHooks` (template, scope and caller checks, reconcile on create/update/pause, cleanup on delete)
 /// - `NetworkDiscoveryScanHooks` (reset `status = 'Pending'` on target change).
 ///
 /// Wire into `ou-domain-core/src/hooks.rs::register_model_hooks_with_billing`:
@@ -854,11 +855,10 @@ impl NetworkAlertPolicyHooks {
 impl ModelHooks for NetworkAlertPolicyHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let scope = NormalizedAlertPolicyScope::from_json(create_by.data.get("scope"));
-        create_by.data.insert("scope".to_string(), scope.to_json());
+        check_create(ctx, &mut create_by).await?;
         Ok(OnCreate::new(create_by))
     }
 
@@ -891,13 +891,10 @@ impl ModelHooks for NetworkAlertPolicyHooks {
 
     async fn on_before_update(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        if update_by.data.contains_key("scope") {
-            let scope = NormalizedAlertPolicyScope::from_json(update_by.data.get("scope"));
-            update_by.data.insert("scope".to_string(), scope.to_json());
-        }
+        check_update(ctx, &mut update_by).await?;
         Ok(OnUpdate::new(update_by))
     }
 
