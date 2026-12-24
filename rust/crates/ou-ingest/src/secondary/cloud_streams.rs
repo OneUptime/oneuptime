@@ -51,6 +51,15 @@ pub const STREAM_THROTTLED_MESSAGE: &str =
 /// Node's answer to a delivery that failed: Firehose sends it again.
 pub const FIREHOSE_NOT_TAKEN_MESSAGE: &str =
     "OneUptime could not take this delivery. Firehose sends it again.";
+/// The refusal of a delivery that another request is storing: once that one is done, the
+/// delivery is answered as taken, or stored.
+const FIREHOSE_BEING_STORED_MESSAGE: &str =
+    "OneUptime is storing this delivery just now. Firehose sends it again.";
+/// The same of a push.
+const PUBSUB_BEING_STORED_MESSAGE: &str =
+    "OneUptime is storing this push just now. Pub/Sub pushes it again.";
+/// When one of these two is worth sending again.
+const BEING_STORED_RETRY_AFTER_SECONDS: u64 = 5;
 /// Node's refusal of a push whose token holds no live key of a GCP
 /// connection (`PUBSUB_WRONG_KEY_MESSAGE`).
 pub const PUBSUB_WRONG_KEY_MESSAGE: &str = "This push's token does not hold a stream key of this OneUptime. Make a new key under Cloud > Connect and run the command again.";
@@ -152,11 +161,8 @@ fn region_of_source_arn(arn: &str) -> String {
     }
 }
 
-pub(super) fn read_gcp_subscription_project(subscription: Option<&str>) -> String {
-    let Some(sub) = subscription else {
-        return String::new();
-    };
-    let mut parts = sub.split('/');
+fn read_gcp_subscription_project(subscription: &str) -> String {
+    let mut parts = subscription.split('/');
     if parts.next() == Some("projects") {
         parts.next().unwrap_or("").trim().to_string()
     } else {
@@ -237,14 +243,23 @@ pub(super) async fn handle_firehose(
         hdr_request_id
     };
 
-    let dedup_key = format!("{}:{request_id}", conn.connection_id);
-    if !request_id.is_empty()
-        && state
-            .claim_dedup(DedupNamespace::Firehose, &dedup_key)
-            .await
-            == DedupClaimOutcome::Duplicate
-    {
-        return firehose_response(StatusCode::OK, &request_id, None);
+    let mut held = None;
+    if !request_id.is_empty() {
+        let key = format!("{}:{request_id}", conn.connection_id);
+        match state.deliveries.claim(DedupNamespace::Firehose, &key).await {
+            DeliveryClaim::New(delivery) => held = Some(delivery),
+            DeliveryClaim::Stored => {
+                return firehose_response(StatusCode::OK, &request_id, None);
+            }
+            DeliveryClaim::BeingStored => {
+                return firehose_response_with_retry_after(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    &request_id,
+                    FIREHOSE_BEING_STORED_MESSAGE,
+                    BEING_STORED_RETRY_AFTER_SECONDS,
+                );
+            }
+        }
     }
 
     let stack = read_aws_stream_stack(header_str(&headers, "x-amz-firehose-common-attributes"));
@@ -252,35 +267,47 @@ pub(super) async fn handle_firehose(
         .map(region_of_source_arn)
         .unwrap_or_default();
 
-    let now = Utc::now();
-    let now_ns = datetime_to_unix_nano(now);
+    let _ = envelope.timestamp;
     let delivery = FirehoseDeliveryContext {
         state: &state,
         conn: &conn,
         service_name: &service_name,
         request_id: &request_id,
-        dedup_key: &dedup_key,
         region: &region,
     };
+    let answer = store_firehose_records(&delivery, records, unreadable, is_metrics, stack).await;
+    if let Some(held) = held {
+        held.end(answer.status().is_success()).await;
+    }
+    answer
+}
 
+/// Stores what the records of a delivery hold: the answer says whether they are stored.
+async fn store_firehose_records(
+    delivery: &FirehoseDeliveryContext<'_>,
+    records: Vec<Vec<u8>>,
+    unreadable: usize,
+    is_metrics: bool,
+    stack: AwsStreamStack,
+) -> Response {
+    let now = Utc::now();
+    let now_ns = datetime_to_unix_nano(now);
     let sent = records.len() + unreadable;
-    let batch = match decode_firehose_records(&delivery, records, is_metrics, now_ns).await {
+    let batch = match decode_firehose_records(delivery, records, is_metrics, now_ns) {
         Ok(batch) => batch,
         Err(resp) => return resp,
     };
     let unreadable = unreadable + batch.unreadable;
     if unreadable > 0 {
         tracing::warn!(
-            connection = conn.connection_id,
-            request = request_id,
+            connection = delivery.conn.connection_id,
+            request = delivery.request_id,
             unreadable,
             records = sent,
             "a delivery of an AWS stream held records that cannot be read: they were left out"
         );
     }
-
-    let _ = envelope.timestamp;
-    ingest_and_note_firehose_batch(&delivery, stack, now, batch).await
+    ingest_and_note_firehose_batch(delivery, stack, now, batch).await
 }
 
 async fn authorize_firehose_delivery(
@@ -598,17 +625,13 @@ struct FirehoseDeliveryContext<'a> {
     conn: &'a CloudStreamConnection,
     service_name: &'a str,
     request_id: &'a str,
-    dedup_key: &'a str,
     /// The Region of the stream that sent it, "" when it does not say one.
     region: &'a str,
 }
 
 impl FirehoseDeliveryContext<'_> {
     /// Refuses the delivery for what its records come to.
-    async fn too_large(&self, refusal: UnpackedTooLarge) -> Response {
-        self.state
-            .release_dedup(DedupNamespace::Firehose, self.dedup_key)
-            .await;
+    fn too_large(&self, refusal: UnpackedTooLarge) -> Response {
         note_too_large(self.state, self.conn, refusal);
         firehose_response(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -620,7 +643,7 @@ impl FirehoseDeliveryContext<'_> {
 
 /// Reads the records of a delivery for what they are. One that is nothing AWS sends is counted and
 /// left out.
-async fn decode_firehose_records(
+fn decode_firehose_records(
     ctx: &FirehoseDeliveryContext<'_>,
     records: Vec<Vec<u8>>,
     is_metrics: bool,
@@ -650,20 +673,20 @@ async fn decode_firehose_records(
             if trimmed_start.starts_with('{') {
                 let documents = match read_concatenated_json(text) {
                     Ok(documents) => documents,
-                    Err(err) => return Err(ctx.too_large(err).await),
+                    Err(err) => return Err(ctx.too_large(err)),
                 };
                 for document in documents {
                     let read = read_document(&document, now_ns, &mut logs, &mut unpacked);
                     recognized |= match read {
                         Ok(is_cloudwatchs) => is_cloudwatchs,
-                        Err(err) => return Err(ctx.too_large(err).await),
+                        Err(err) => return Err(ctx.too_large(err)),
                     };
                 }
             }
             if !recognized {
                 let json_resources = match decode_json_metric_record(text, &mut unpacked) {
                     Ok(resources) => resources,
-                    Err(err) => return Err(ctx.too_large(err).await),
+                    Err(err) => return Err(ctx.too_large(err)),
                 };
                 if !json_resources.is_empty() {
                     for rm in json_resources {
@@ -683,7 +706,7 @@ async fn decode_firehose_records(
         if !recognized {
             let otlp_resources = match decode_delimited_otlp_metrics(&rec_bytes, &mut frames) {
                 Ok(resources) => resources,
-                Err(err) => return Err(ctx.too_large(err).await),
+                Err(err) => return Err(ctx.too_large(err)),
             };
             if let Some(otlp_resources) = otlp_resources {
                 for rm in otlp_resources {
@@ -703,7 +726,7 @@ async fn decode_firehose_records(
                 Some(text) if !is_metrics => {
                     let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
                     if let Err(err) = unpacked.records(lines.clone().count(), 0) {
-                        return Err(ctx.too_large(err).await);
+                        return Err(ctx.too_large(err));
                     }
                     let of_no_group = logs.entry(Default::default()).or_default();
                     of_no_group.extend(lines.map(|line| log_of_line(line, now_ns)));
@@ -732,7 +755,6 @@ async fn ingest_and_note_firehose_batch(
         conn,
         service_name,
         request_id,
-        dedup_key,
         region,
     } = *ctx;
     let DecodedFirehoseBatch {
@@ -809,9 +831,6 @@ async fn ingest_and_note_firehose_batch(
         )
         .await
         {
-            state
-                .release_dedup(DedupNamespace::Firehose, dedup_key)
-                .await;
             return firehose_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 request_id,
@@ -830,9 +849,6 @@ async fn ingest_and_note_firehose_batch(
         )
         .await
         {
-            state
-                .release_dedup(DedupNamespace::Firehose, dedup_key)
-                .await;
             return firehose_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 request_id,
@@ -1004,46 +1020,62 @@ pub(super) async fn gcp_pubsub_ingest(
         );
     }
 
-    let dedup_key = format!("{}:{message_id}", conn.connection_id);
-    if state.claim_dedup(DedupNamespace::PubSub, &dedup_key).await == DedupClaimOutcome::Duplicate {
-        return pubsub_no_content();
-    }
-
-    let now_ns = datetime_to_unix_nano(Utc::now());
+    let key = format!("{}:{message_id}", conn.connection_id);
+    let held = match state.deliveries.claim(DedupNamespace::PubSub, &key).await {
+        DeliveryClaim::New(delivery) => delivery,
+        DeliveryClaim::Stored => return pubsub_no_content(),
+        DeliveryClaim::BeingStored => {
+            return pubsub_answer_with_retry_after(
+                StatusCode::SERVICE_UNAVAILABLE,
+                PUBSUB_BEING_STORED_MESSAGE,
+                BEING_STORED_RETRY_AFTER_SECONDS,
+            );
+        }
+    };
     let text = String::from_utf8_lossy(&decoded_data);
     let pushed = PushedMessage {
         text: &text,
         attributes: message.attributes,
         subscription: subscription.as_deref().unwrap_or(""),
     };
-    let read = read_message(pushed, &service_name, &conn.connection_id, now_ns);
+    let size = decoded_data.len() as u64;
+    let answer = store_push(&state, &conn, &service_name, pushed, size).await;
+    held.end(answer.status().is_success()).await;
+    answer
+}
+
+/// Stores the `size` bytes of one push: the answer says whether they are stored.
+async fn store_push(
+    state: &TelemetryState,
+    conn: &CloudStreamConnection,
+    service_name: &str,
+    pushed: PushedMessage<'_>,
+    size: u64,
+) -> Response {
+    let subscription = pushed.subscription;
+    let now_ns = datetime_to_unix_nano(Utc::now());
+    let read = read_message(pushed, service_name, &conn.connection_id, now_ns);
     let (logs, mut origin) = match read {
         Ok(read) => read,
         Err(err) => {
-            state
-                .release_dedup(DedupNamespace::PubSub, &dedup_key)
-                .await;
-            note_too_large(&state, &conn, err);
+            note_too_large(state, conn, err);
             return pubsub_answer(StatusCode::PAYLOAD_TOO_LARGE, &err.to_string());
         }
     };
     if origin.project.is_empty() {
-        origin.project = read_gcp_subscription_project(subscription.as_deref());
+        origin.project = read_gcp_subscription_project(subscription);
     }
     if ingest_otlp_logs_raw(
-        &state,
+        state,
         &conn.project_id,
         &conn.connection_id,
-        (!service_name.is_empty()).then_some(service_name.as_str()),
+        (!service_name.is_empty()).then_some(service_name),
         &logs,
-        decoded_data.len() as u64,
+        size,
     )
     .await
     .is_err()
     {
-        state
-            .release_dedup(DedupNamespace::PubSub, &dedup_key)
-            .await;
         return pubsub_answer_with_retry_after(
             StatusCode::SERVICE_UNAVAILABLE,
             "Ingest buffer busy.",
@@ -2035,7 +2067,6 @@ mod tests {
             conn: &conn,
             service_name: "",
             request_id: "1",
-            dedup_key: "1",
             region: "",
         };
         // A gzip that breaks off, bytes that are no text and no metrics, and a line of a log.
@@ -2052,7 +2083,6 @@ mod tests {
             let unpacked = unpack_firehose_delivery(&HeaderMap::new(), sent.as_bytes());
             let (delivery, _) = unpacked.map_err(|refusal| refusal.2)?;
             let batch = decode_firehose_records(&ctx, delivery.records, is_metrics, 1)
-                .await
                 .map_err(|refusal| refusal.status().to_string())?;
             let read = batch.logs.values().map(Vec::len).sum::<usize>();
             let left_out = delivery.unreadable + batch.unreadable;
