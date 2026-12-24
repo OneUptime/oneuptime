@@ -12,6 +12,7 @@ use ou_db_pg::{
     find_table, resolve_reference_ids, DbError, HookContext, InteractionProps, OwnerTableRegistry,
     PendingRecord, PgRow,
 };
+use ou_schema_ir::PgTableDescriptor;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -25,6 +26,31 @@ pub struct OwnerPicks<'a> {
     pub owner_team_table: &'a str,
     /// The column an owner row names the record by, e.g. `incidentId`.
     pub record_column: &'a str,
+}
+
+/// The record a create of `table` is about to save as `record`, for the checks of the rows that
+/// will name it (Node's `PendingRecord`): under an id of its own until it has one, with the
+/// labels it is created with, and its creator's when they become its owner.
+pub fn pending_record(
+    table: &'static PgTableDescriptor,
+    record: &PgRow,
+    props: &InteractionProps,
+) -> PendingRecord {
+    let label_ids = table
+        .access_control_column
+        .and_then(|column| record.get(column))
+        .map(resolve_reference_ids)
+        .unwrap_or_default();
+    PendingRecord {
+        table_name: table.table_name,
+        id: Uuid::new_v4(),
+        label_ids: label_ids
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect(),
+        owned_by_creator: props.user_id.is_some()
+            && OwnerTableRegistry::has_owner_tables(table.table_name),
+    }
 }
 
 /// Node's `OwnerRuleAssignment.checkOwnersPickedOnCreate`, called from the `on_before_create`
@@ -63,22 +89,7 @@ pub async fn check_owners_picked_on_create(
             .and_then(|column| record.get(column))
             .and_then(read_id)
     });
-    let label_ids = table
-        .access_control_column
-        .and_then(|column| record.get(column))
-        .map(resolve_reference_ids)
-        .unwrap_or_default();
-    // Not saved yet: the owner rows name it by a placeholder id.
-    let pending = PendingRecord {
-        table_name: table.table_name,
-        id: Uuid::new_v4(),
-        label_ids: label_ids
-            .iter()
-            .filter_map(|id| Uuid::parse_str(id).ok())
-            .collect(),
-        owned_by_creator: props.user_id.is_some()
-            && OwnerTableRegistry::has_owner_tables(table.table_name),
-    };
+    let pending = pending_record(table, record, props);
     for (owner_table_name, owner_column) in picked {
         let owner_table = find_table(owner_table_name)
             .ok_or_else(|| DbError::Database(format!("No table is named {owner_table_name}.")))?;
