@@ -16,52 +16,34 @@ use crate::code_webhooks::ProductNameSource;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+/// Fixes with the fingerprint that the Dashboard makes of each in the browser, by the function
+/// that the last Node server shared with it.
+const FINGERPRINTS_IN_THE_BROWSER: &str =
+    include_str!("../tests/fixtures/node_fix_fingerprints.json");
+
+#[test]
+fn a_fix_has_the_fingerprint_that_the_dashboard_sends_with_an_approval() -> TestResult {
+    let table: serde_json::Value = serde_json::from_str(FINGERPRINTS_IN_THE_BROWSER)?;
+    let fixes = table["fixes"].as_array().ok_or("no fixes")?;
+    assert!(fixes.len() > 10);
+    for fix in fixes {
+        let (shown, sent) = (&fix[0], &fix[1]);
+        let ours = compute_remediation_plan_fingerprint(
+            shown["suggestionType"].as_str().unwrap_or_default(),
+            shown["runbookId"].as_str(),
+            shown.get("commandPlan"),
+            shown.get("mcpToolCallPlan"),
+        );
+        assert_eq!(*sent, json!(ours), "{shown}");
+    }
+    Ok(())
+}
+
 #[test]
 fn pure_remediation_fingerprint_risk_approval_step_and_error_mapping() {
     assert!(is_valid_plan_fingerprint("0123456789abcdef"));
     assert!(!is_valid_plan_fingerprint("0123456789ABCDEF"));
     assert!(!is_valid_plan_fingerprint("short"));
-
-    // CommandPlan with commands array vs single command fallback
-    let fp_arr = compute_remediation_plan_fingerprint(
-        "CommandPlan",
-        None,
-        Some(&json!({
-            "commands": [{
-                "sequence": 1,
-                "stepType": "Kubectl",
-                "runnerId": "AAA",
-                "command": "kubectl rollout restart deploy/api"
-            }]
-        })),
-        None,
-    );
-    assert!(is_valid_plan_fingerprint(&fp_arr));
-    let fp_single = compute_remediation_plan_fingerprint(
-        "CommandPlan",
-        None,
-        Some(&json!({"command": "systemctl restart nginx"})),
-        None,
-    );
-    assert!(is_valid_plan_fingerprint(&fp_single));
-    assert_ne!(fp_arr, fp_single);
-
-    // McpToolCalls supports both calls and toolCalls keys
-    let fp_calls = compute_remediation_plan_fingerprint(
-        "McpToolCalls",
-        None,
-        None,
-        Some(&json!({"calls": [{"serverId": "S1", "toolName": "restart", "arguments": {"a": 1}}]})),
-    );
-    let fp_tool_calls = compute_remediation_plan_fingerprint(
-        "McpToolCalls",
-        None,
-        None,
-        Some(
-            &json!({"toolCalls": [{"serverId": "s1", "toolName": "restart", "arguments": {"a": 1}}]}),
-        ),
-    );
-    assert_eq!(fp_calls, fp_tool_calls);
 
     let fp_rb = compute_remediation_plan_fingerprint("Runbook", Some("ABC"), None, None);
     assert!(is_valid_plan_fingerprint(&fp_rb));

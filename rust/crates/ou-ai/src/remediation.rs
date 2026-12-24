@@ -19,12 +19,15 @@ use ou_model_hooks::alert_feed::AlertFeedEventType;
 use ou_model_hooks::incident_feed::IncidentFeedEventType;
 use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use ou_model_hooks::DashboardUrl;
-use ou_telemetry::exception::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
+
+mod fingerprint;
+
+pub use fingerprint::compute_remediation_plan_fingerprint;
 
 static INSTALLED_RECORD_FEEDS: OnceLock<RecordFeeds> = OnceLock::new();
 
@@ -128,87 +131,6 @@ pub fn is_valid_plan_fingerprint(fp: &str) -> bool {
         && fp
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// Computes Node's 16-hex-character remediation plan fingerprint (`RemediationPlanFingerprint.ts`).
-pub fn compute_remediation_plan_fingerprint(
-    suggestion_type: &str,
-    runbook_id: Option<&str>,
-    command_plan: Option<&Value>,
-    mcp_tool_call_plan: Option<&Value>,
-) -> String {
-    let payload = match suggestion_type {
-        "CommandPlan" => {
-            let cmds: Vec<Value> = command_plan
-                .and_then(|p| p.get("commands"))
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .enumerate()
-                        .map(|(idx, c)| {
-                            json!({
-                                "sequence": c.get("sequence").and_then(Value::as_i64).unwrap_or(i64::try_from(idx + 1).unwrap_or(1)),
-                                "stepType": c.get("stepType").and_then(Value::as_str).unwrap_or(""),
-                                "runnerId": c.get("runnerId").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase(),
-                                "kubernetesClusterId": c.get("kubernetesClusterId").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase(),
-                                "resourceType": c.get("resourceType").and_then(Value::as_str).unwrap_or(""),
-                                "resourceId": c.get("resourceId").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase(),
-                                "command": c.get("command").and_then(Value::as_str).unwrap_or(""),
-                                "rollbackCommand": c.get("rollbackCommand").and_then(Value::as_str).unwrap_or(""),
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_else(|| {
-                    command_plan
-                        .and_then(|p| p.get("command"))
-                        .and_then(Value::as_str)
-                        .map(|cmd| {
-                            vec![json!({
-                                "sequence": 1,
-                                "stepType": "",
-                                "runnerId": "",
-                                "kubernetesClusterId": "",
-                                "resourceType": "",
-                                "resourceId": "",
-                                "command": cmd,
-                                "rollbackCommand": "",
-                            })]
-                        })
-                        .unwrap_or_default()
-                });
-            json!({ "type": "CommandPlan", "commands": cmds })
-        }
-        "McpToolCalls" => {
-            let calls: Vec<Value> = mcp_tool_call_plan
-                .and_then(|p| p.get("calls").or_else(|| p.get("toolCalls")))
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .enumerate()
-                        .map(|(idx, c)| {
-                            json!({
-                                "sequence": c.get("sequence").and_then(Value::as_i64).unwrap_or(i64::try_from(idx + 1).unwrap_or(1)),
-                                "serverId": c.get("serverId").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase(),
-                                "toolName": c.get("toolName").and_then(Value::as_str).unwrap_or(""),
-                                "arguments": c.get("arguments").cloned().unwrap_or(json!({})),
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            json!({ "type": "McpToolCalls", "calls": calls })
-        }
-        _ => json!({
-            "type": "Runbook",
-            "runbookId": runbook_id.unwrap_or("").to_ascii_lowercase(),
-        }),
-    };
-    let digest = sha256_hex(&payload.to_string());
-    digest
-        .chars()
-        .take(REMEDIATION_PLAN_FINGERPRINT_LENGTH)
-        .collect()
 }
 
 /// Returns `true` when `command_plan` contains a riskier write command requiring two approvals
