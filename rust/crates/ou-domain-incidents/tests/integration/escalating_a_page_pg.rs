@@ -3,12 +3,16 @@
 //! (#17007, #17062).
 
 use crate::on_call_world::{
-    signed_in, Kind, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, DAN, SECRET,
+    signed_in, without_links, Kind, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, DAN,
+    PROJECT, SECRET,
 };
 use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use ou_domain_incidents::build_router;
+use ou_domain_incidents::escalation::{
+    DirectPageAbout, DirectPageAsk, DirectPageRequest, DirectPageTargets, DirectPageWorkflow,
+};
 use ou_domain_incidents::page_links::{sign_page_link_token, PAGE_LINK_TOKEN_PARAM};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
@@ -39,15 +43,21 @@ enum Case {
     StartsAgain,
     /// The policy pages Cat's level already.
     MovedOn,
+    /// A workflow paged Bob and her.
+    PagedWithBob,
+    /// A workflow paged her alone.
+    PagedAlone,
 }
 
 impl Case {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::NextLevel,
         Self::BobStillPaged,
         Self::LastLevel,
         Self::StartsAgain,
         Self::MovedOn,
+        Self::PagedWithBob,
+        Self::PagedAlone,
     ];
 
     /// Has Ada paged about a new record.
@@ -58,6 +68,8 @@ impl Case {
             Self::LastLevel => &[(&[ADA], 30)],
             Self::StartsAgain => &[(&[BOB], 1), (&[ADA], 30)],
             Self::MovedOn => &[(&[ADA], 1), (&[CAT], 30)],
+            Self::PagedWithBob => return page_directly(w, kind, &[ADA, BOB]).await,
+            Self::PagedAlone => return page_directly(w, kind, &[ADA]).await,
         };
         let policy = w.policy("Primary", levels).await?;
         sqlx::query(
@@ -100,8 +112,45 @@ impl Case {
                 "The policy has moved on already and is paging Level 2 of 2 now.",
                 "The policy has moved on already and is paging Level 2 of 2 now.",
             ),
+            Self::PagedWithBob => (
+                "Bob Kahn is still being paged.",
+                "Bob Kahn is still being paged.",
+            ),
+            Self::PagedAlone => (
+                "Nobody else is being paged: paging stops, and somebody needs to take it.",
+                NOBODY_LEFT,
+            ),
         }
     }
+}
+
+/// Has a workflow page `people` about a new record.
+async fn page_directly(w: &OnCallWorld, kind: Kind, people: &[Uuid]) -> TestResult<Uuid> {
+    let record = w.open(kind, Severity::Critical, &[]).await?;
+    let id = record.to_string();
+    w.engine()
+        .start_direct_page(DirectPageRequest {
+            project_id: PROJECT.to_string(),
+            about: match kind {
+                Kind::Alert => DirectPageAbout::Alert { id },
+                _ => DirectPageAbout::Incident { id },
+            },
+            title: "Checkout down".to_string(),
+            targets: DirectPageTargets {
+                user_ids: people.iter().map(Uuid::to_string).collect(),
+                ..DirectPageTargets::default()
+            },
+            asked: DirectPageAsk::default(),
+            workflow: Some(DirectPageWorkflow {
+                id: Uuid::new_v4().to_string(),
+                name: "Escalate outages".to_string(),
+            }),
+            is_observer_page: false,
+        })
+        .await?;
+    w.wait_for_people(kind, record, people.len()).await?;
+    w.settle().await;
+    Ok(record)
 }
 
 fn route(kind: Kind, record: Uuid) -> String {
@@ -262,6 +311,57 @@ async fn each_place_says_what_escalating_would_do_and_then_what_it_did() -> Test
             "{case:?}, {way:?}, after: {answer}"
         );
         w.settle().await;
+    }
+    Ok(())
+}
+
+/// The run ended because everybody it paged escalated it, which the record's feed says once.
+async fn everybody_escalated_it(w: &OnCallWorld, kind: Kind, record: Uuid) -> TestResult {
+    let runs = w.runs(kind, record).await?;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, "Execution Completed", "{runs:?}");
+    assert_eq!(
+        runs[0].message,
+        "Execution completed: everybody it paged escalated it."
+    );
+    let stopped: Vec<String> = w
+        .feed(kind, record)
+        .await?
+        .iter()
+        .map(|entry| without_links(entry))
+        .filter(|entry| entry.contains("stopped paging"))
+        .collect();
+    assert_eq!(
+        stopped,
+        ["Workflow **Escalate outages** stopped paging: everybody it paged escalated it, and nobody was left to page."]
+    );
+    Ok(())
+}
+
+/// No policy is behind a page that was sent to people directly: it ends with the last of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_sent_to_people_directly_ends_once_everybody_escalated_it() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    for (kind, way) in [(Kind::Incident, Way::Api), (Kind::Alert, Way::Link)] {
+        let record = page_directly(&w, kind, &[ADA, BOB]).await?;
+        let said = escalate(&w, way, kind, record, ADA).await?;
+        assert!(said.contains("Bob Kahn is still being paged."), "{said}");
+        assert_eq!(w.runs(kind, record).await?[0].status, "Executing");
+        let said = escalate(&w, way, kind, record, BOB).await?;
+        assert!(said.contains(NOBODY_LEFT), "{said}");
+        everybody_escalated_it(&w, kind, record).await?;
+    }
+    // Two who escalate at the same moment end it once.
+    let kind = Kind::Incident;
+    for _ in 0..6 {
+        let record = page_directly(&w, kind, &[ADA, BOB]).await?;
+        let (ada, bob) = tokio::join!(
+            escalate(&w, Way::Api, kind, record, ADA),
+            escalate(&w, Way::Api, kind, record, BOB)
+        );
+        let said = [ada?, bob?];
+        assert!(said.iter().any(|said| said == NOBODY_LEFT), "{said:?}");
+        everybody_escalated_it(&w, kind, record).await?;
     }
     Ok(())
 }
