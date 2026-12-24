@@ -1,6 +1,6 @@
 //! Inbound Slack Events API, interactive actions/modals, slash commands, options-load, and Slack AI answers.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -14,11 +14,10 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::chat_ai::clean_slack_message_text;
 use crate::chat_answers::{pressed_button, ChatAnswer};
 use crate::chat_members::{
-    assert_may_create, create_as_member, member_for_record, member_in_workspace, project_of_record,
-    read_as_member, ChatRecordKind, ChatRefusal, ChatWorkspace,
+    assert_may_create, create_as_member, member_for_record, project_of_record, read_as_member,
+    ChatRecordKind, ChatRefusal, ChatWorkspace,
 };
 use crate::playbook_approval::{
     approve_some_modal, is_approval_action, PressedIn, SUBMIT_APPROVE_SOME,
@@ -32,7 +31,7 @@ use crate::remediation_approval::{
     is_remediation_action, SUBMIT_APPROVE_REMEDIATION,
 };
 use crate::router::{json_error, parse_form_params, NotificationRouterState};
-use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
+use crate::slack::SlackClient;
 use crate::slack_home::SWITCH_PROJECT;
 use crate::workspace_app_outcomes::{self, SlackRequestWorkspace};
 use crate::workspace_user_groups::organization;
@@ -41,6 +40,7 @@ use super::workspace_common::*;
 
 mod answer;
 mod commands;
+mod conversations;
 mod create;
 pub(crate) mod form;
 pub(crate) mod form_origin;
@@ -53,7 +53,6 @@ use answer::{SlackPlace, SlackSender};
 pub(crate) use commands::handle_slack_command;
 pub(crate) use create::handle_slack_options_load;
 use form::closes;
-use questions::MessageQuestion;
 
 /// `POST /api/slack/events`
 pub(crate) async fn handle_slack_events(
@@ -80,7 +79,6 @@ pub(crate) async fn handle_slack_events(
         .map(workspace_app_outcomes::slack_request_workspace)
         .unwrap_or_default();
     let workspace = ChatWorkspace::SlackRequest(&req_workspace);
-    let auth = state.auth_resolver.as_deref();
     let Some(event) = parsed.get("event") else {
         return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
     };
@@ -190,74 +188,7 @@ pub(crate) async fn handle_slack_events(
                 }
             }
         }
-        "app_mention" | "message" => {
-            let is_bot = event.get("bot_id").is_some()
-                || event.get("subtype").is_some()
-                || event.get("user").and_then(Value::as_str).is_none();
-            let is_im = event.get("channel_type").and_then(Value::as_str) == Some("im");
-            if !is_bot && (event_type == "app_mention" || is_im) {
-                let person = event
-                    .get("user")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                if let (Some(ch), Some(reply_ts)) = (
-                    event.get("channel").and_then(Value::as_str),
-                    event
-                        .get("thread_ts")
-                        .or_else(|| event.get("ts"))
-                        .and_then(Value::as_str),
-                ) {
-                    let raw_text = event.get("text").and_then(Value::as_str).unwrap_or("");
-                    let question = clean_slack_message_text(raw_text);
-                    if is_im && home::is_help(&question) {
-                        home::send_help(&state, &req_workspace, ch, reply_ts);
-                    } else if state.chat_ai.is_some() {
-                        if !question.is_empty() {
-                            let text = |name: &str| event.get(name)?.as_str().map(str::to_owned);
-                            let asked = MessageQuestion {
-                                workspace: req_workspace.clone(),
-                                slack_user_id: person,
-                                channel_id: ch.to_owned(),
-                                reply_thread_ts: reply_ts.to_owned(),
-                                parent_thread_ts: text("thread_ts"),
-                                message_ts: text("ts"),
-                                question,
-                                is_im,
-                            };
-                            let state = Arc::clone(&state);
-                            ou_runtime::requests::spawn(async move {
-                                questions::answer_message(&state, asked, None).await;
-                            });
-                        }
-                    } else {
-                        let (bot_token, reply) =
-                            match member_in_workspace(pool, auth, workspace, &person).await {
-                                Ok(member) => (
-                                    bot_token_of(&state, member.project_id, "Slack").await,
-                                    format!(
-                                        "{CHAT_AI_NOT_AVAILABLE}\nUse `/oneuptime help` for commands (`incident`, `maintenance`, `oncall`, `page`)."
-                                    ),
-                                ),
-                                Err(refusal) => (
-                                    slack_bot_token_for_workspace(pool, &state, workspace).await,
-                                    refusal.text(workspace),
-                                ),
-                            };
-                        if let Some(bot_token) = bot_token {
-                            let built = build_slack_blocks(
-                                &[SlackBlockInput::Markdown(reply.clone())],
-                                &HashMap::new(),
-                                false,
-                            );
-                            let _ = slack
-                                .chat_post_message(&bot_token, ch, &reply, &built, Some(reply_ts))
-                                .await;
-                        }
-                    }
-                }
-            }
-        }
+        "app_mention" | "message" => conversations::take(&state, &req_workspace, event),
         _ => {}
     }
 
@@ -385,7 +316,8 @@ async fn ask_to_connect(
     let press = pressed_button(action_id, value, key, product_name_of(state));
     let place = SlackPlace::of(state, sender, project_id).await;
     let refusal = ChatRefusal::NotConnected;
-    place.refuse(state, &refusal, &press, project_id).await
+    let (_, words) = place.refuse(state, &refusal, &press, project_id).await;
+    words
 }
 
 /// A submitted Add Note form: the note saved on its record as the member who submitted it,

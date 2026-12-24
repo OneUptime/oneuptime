@@ -2,10 +2,16 @@
 //! delivery asks for is done for the first one only.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::time::{Duration, Instant};
 
 use ou_cache::{AtomicCacheBackend, CacheBackend};
+use ou_crypto::sha256_hex;
+use ou_db_pg::workspace_messaging::WorkspaceType;
 use parking_lot::Mutex;
+use serde_json::json;
+
+use crate::connect_requests::WORKSPACE_CONNECT_REQUEST_TTL_SECS;
 
 /// The most deliveries one server remembers itself.
 const MOST_REMEMBERED: usize = 10_000;
@@ -64,6 +70,27 @@ impl SeenDeliveries {
         }
     }
 
+    /// Asks somebody to connect their chat account, once in a conversation while the button they
+    /// were given works: whoever writes one message after another is asked under the first.
+    /// `asking` tells whether they were asked; if not, the next message asks them.
+    pub(super) async fn ask_to_connect_once(
+        &self,
+        cache: Option<&dyn CacheBackend>,
+        (workspace, workspace_id): (WorkspaceType, &str),
+        conversation: &str,
+        chat_user_id: &str,
+        asking: impl Future<Output = bool>,
+    ) {
+        // Node's key of the same (`WorkspaceConnectPromptOnce`).
+        let person = json!([workspace.as_str(), workspace_id, conversation, chat_user_id]);
+        let person = sha256_hex(person.to_string().as_bytes());
+        let key = format!("workspace-connect-prompt-{person}");
+        let works_for = Duration::from_secs(WORKSPACE_CONNECT_REQUEST_TTL_SECS);
+        if self.is_first(cache, &key, works_for).await && !asking.await {
+            self.forget(cache, &key).await;
+        }
+    }
+
     fn take(&self, key: &str, kept_for: Duration) -> bool {
         let now = Instant::now();
         let mut taken = self.taken.lock();
@@ -111,6 +138,39 @@ mod tests {
         seen.forget(None, "b").await;
         assert!(seen.is_first(None, "b", minute).await);
         assert!(!seen.is_first(None, "a", minute).await);
+    }
+
+    #[tokio::test]
+    async fn somebody_is_asked_to_connect_once_in_a_conversation() {
+        let seen = SeenDeliveries::default();
+        let asked = Mutex::new(Vec::new());
+        let ask = |conversation: &'static str, person: &'static str, is_told: bool| {
+            let (seen, asked) = (&seen, &asked);
+            async move {
+                let slack = (WorkspaceType::Slack, "T0ACME");
+                let asking = async {
+                    asked.lock().push((conversation, person, is_told));
+                    is_told
+                };
+                seen.ask_to_connect_once(None, slack, conversation, person, asking)
+                    .await;
+            }
+        };
+        // What did not reach them does not count.
+        ask("C0OPS:1.2", "U0ADA", false).await;
+        ask("C0OPS:1.2", "U0ADA", true).await;
+        ask("C0OPS:1.2", "U0ADA", true).await;
+        ask("C0OPS:1.2", "U0BOB", true).await;
+        ask("C0OPS:1.3", "U0ADA", true).await;
+        assert_eq!(
+            *asked.lock(),
+            [
+                ("C0OPS:1.2", "U0ADA", false),
+                ("C0OPS:1.2", "U0ADA", true),
+                ("C0OPS:1.2", "U0BOB", true),
+                ("C0OPS:1.3", "U0ADA", true),
+            ]
+        );
     }
 
     #[tokio::test]
