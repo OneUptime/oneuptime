@@ -42,6 +42,7 @@ mod cloud_tags_pg_ch;
 mod custom_channels_license_pg;
 mod custom_field_option_usage_pg;
 mod custom_notification_channels_pg;
+mod discovered_devices_pg;
 mod file_access_pg;
 mod file_uploads;
 mod github_connect_state_valkey;
