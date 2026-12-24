@@ -226,6 +226,8 @@ Sju varsler de fleste installasjoner vil ha, med tersklene som PrometheusRule-en
 
 I et OneUptime-prosjekt oppretter du en [målingsmonitor](/docs/monitor/metrics-monitor) som følger med på uttrykket, med selektoren utelatt og sammenligningen flyttet til **Når det skal varsles**.
 
+A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+
 ### OneUptimeCriticalJobFailing
 
 En jobb i køen `WorkerCritical` feilet eller fikk tidsavbrudd 3 ganger eller mer i løpet av 15 minutter. Den køen kjører vakttilkallinger, eskaleringer og sjekkene av heartbeat, online-status og SLA, så tilkallinger og hendelser går kanskje ikke ut. Varselet utløses etter 5 minutter, som kritisk.

@@ -37,6 +37,23 @@ impl MonitorStatusWriter for NoStatuses {
     }
 }
 
+/// Judges `monitor` as a worker does, on what is stored now.
+pub async fn judged(monitor: Uuid, worker: &Composition) -> TestResult {
+    let pool = worker.datastores.postgres.clone();
+    let records = MonitorRecords::new(pool.clone(), worker.database.service(), &worker.env);
+    let evaluator = PgMonitorEvaluator::new(
+        pool.clone(),
+        Arc::new(NoStatuses),
+        records,
+        Arc::new(LocalCacheBackend::new(100)),
+    );
+    let clickhouse = worker.datastores.clickhouse.clone();
+    TelemetryMonitorEvaluator::new(pool, clickhouse, evaluator)
+        .evaluate_monitor(monitor, Utc::now())
+        .await?;
+    Ok(())
+}
+
 /// The monitors of a project, and what the alerts that they open need.
 pub struct AlertingMonitors {
     pool: PgPool,
@@ -129,18 +146,7 @@ impl AlertingMonitors {
 
     /// Judges `monitor` as a worker does, and returns the titles of the alerts it has opened.
     pub async fn judge(&self, monitor: Uuid, worker: &Composition) -> TestResult<Vec<String>> {
-        let pool = worker.datastores.postgres.clone();
-        let records = MonitorRecords::new(pool.clone(), worker.database.service(), &worker.env);
-        let evaluator = PgMonitorEvaluator::new(
-            pool.clone(),
-            Arc::new(NoStatuses),
-            records,
-            Arc::new(LocalCacheBackend::new(100)),
-        );
-        let clickhouse = worker.datastores.clickhouse.clone();
-        TelemetryMonitorEvaluator::new(pool, clickhouse, evaluator)
-            .evaluate_monitor(monitor, Utc::now())
-            .await?;
+        judged(monitor, worker).await?;
         let titles =
             sqlx::query_scalar(r#"SELECT "title" FROM "Alert" WHERE "monitorId" = $1 ORDER BY 1"#);
         Ok(titles.bind(monitor).fetch_all(&self.pool).await?)

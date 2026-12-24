@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use chrono::Utc;
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
-use ou_crypto::{encrypt, legacy_hash_bare};
-use ou_model_hooks::dashboard::template_view_config;
+use ou_db_pg::unique_constraints::NUMBERS_TAKEN_NAME_KEY;
+use ou_db_pg::{find_table, relation_id, CreateBy, DbError, InteractionProps, PgService};
+use ou_model_hooks::dashboard::TEMPLATE_KEY;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
@@ -15,6 +16,7 @@ use uuid::Uuid;
 use crate::instance_health_log::InstanceHealthLogEntry;
 use crate::AdminState;
 
+use super::starter_monitors::{starter_monitors, AlertSeeds};
 use super::{parse_stored_settings, StoredSelfMonitoringSettings};
 
 /// Project name created for self-monitoring (`SELF_MONITORING_PROJECT_NAME`).
@@ -49,80 +51,52 @@ pub(super) enum SelfMonitoringError {
     Internal(String),
 }
 
-struct StarterAlertRule {
-    name: &'static str,
-    summary: &'static str,
-    description: &'static str,
-    promql: &'static str,
-    filter_type: &'static str,
-    threshold: f64,
-    rolling_time: &'static str,
-    is_critical: bool,
+impl From<DbError> for SelfMonitoringError {
+    fn from(error: DbError) -> Self {
+        match error {
+            DbError::BadData(why) => Self::BadData(why),
+            error => Self::Internal(error.to_string()),
+        }
+    }
 }
 
-/// The 6 starter alert rules matching Node's `SELF_MONITORING_ALERT_RULES`.
-const STARTER_ALERT_RULES: &[StarterAlertRule] = &[
-    StarterAlertRule {
-        name: "OneUptimeCriticalJobFailing",
-        summary: "A job that on-call paging depends on keeps failing.",
-        description: "A job on the WorkerCritical queue failed or timed out 3 or more times in 15 minutes. Pages and incidents it handles may not go out.",
-        promql: "sum by (namespace, messaging_operation_name) (increase(worker_job_count_total{messaging_destination_name=\"WorkerCritical\", outcome=~\"failure|timeout\"}[15m]))",
-        filter_type: "Greater Than Or Equal To",
-        threshold: 3.0,
-        rolling_time: "Past 5 Minutes",
-        is_critical: true,
-    },
-    StarterAlertRule {
-        name: "OneUptimeCronFailing",
-        summary: "A scheduled job keeps failing.",
-        description: "A scheduled job failed 3 or more times in 15 minutes. Check that workload's logs.",
-        promql: "sum by (namespace, job, cron_job) (increase(oneuptime_cron_run_count_total{outcome=\"error\"}[15m]))",
-        filter_type: "Greater Than Or Equal To",
-        threshold: 3.0,
-        rolling_time: "Past 5 Minutes",
-        is_critical: false,
-    },
-    StarterAlertRule {
-        name: "OneUptimeQueueBacklogGrowing",
-        summary: "A queue's backlog keeps growing.",
-        description: "A background queue holds more than 1000 waiting jobs and grew over the last 30 minutes.",
-        promql: "max by (namespace, messaging_destination_name) (queue_size{state=\"waiting\"})",
-        filter_type: "Greater Than",
-        threshold: 1000.0,
-        rolling_time: "Past 15 Minutes",
-        is_critical: false,
-    },
-    StarterAlertRule {
-        name: "OneUptimeEventLoopLagHigh",
-        summary: "A OneUptime process is too busy to answer in time.",
-        description: "The event loop p99 lag exceeded 500 ms for 10 minutes.",
-        promql: "max by (namespace, job, pod) (process_runtime_nodejs_eventloop_lag{quantile=\"p99\"})",
-        filter_type: "Greater Than",
-        threshold: 500.0,
-        rolling_time: "Past 10 Minutes",
-        is_critical: false,
-    },
-    StarterAlertRule {
-        name: "OneUptimeDatabaseConnectionsWaiting",
-        summary: "Queries wait for a database connection.",
-        description: "Queries have been waiting for a PostgreSQL connection for 10 minutes.",
-        promql: "max by (namespace, job, pod, db_pool_role) (db_client_connection_count{state=\"pending\"})",
-        filter_type: "Greater Than",
-        threshold: 0.0,
-        rolling_time: "Past 10 Minutes",
-        is_critical: false,
-    },
-    StarterAlertRule {
-        name: "OneUptimeServerErrors",
-        summary: "OneUptime answers many requests with a server error.",
-        description: "More than 5% of HTTP requests returned 5xx errors over the last 5 minutes.",
-        promql: "sum by (namespace, job) (rate(http_server_request_count_total{status_class=\"5xx\"}[5m])) / sum by (namespace, job) (rate(http_server_request_count_total[5m]))",
-        filter_type: "Greater Than",
-        threshold: 0.05,
-        rolling_time: "Past 10 Minutes",
-        is_critical: false,
-    },
-];
+/// Makes the records of the setup as those of people are made: by the server's service, which
+/// gives a new project its states, severities, teams and the rest (#18225).
+struct Maker<'a> {
+    service: &'a PgService,
+    user_id: Option<Uuid>,
+}
+
+impl Maker<'_> {
+    /// Makes a record of `table`, in `project` if it is one's, and returns its id. `hint` is what
+    /// the service is told with it.
+    async fn make<const N: usize>(
+        &self,
+        table: &str,
+        project: Option<Uuid>,
+        record: [(&str, Value); N],
+        hint: Option<(&str, Value)>,
+    ) -> Result<Uuid, DbError> {
+        let descriptor = find_table(table).ok_or_else(|| DbError::NotFound(table.to_string()))?;
+        let mut props = InteractionProps::root();
+        props.user_id = self.user_id.map(|id| id.to_string());
+        props.tenant_id = project.map(|id| id.to_string());
+        let project = project.map(|id| ("projectId", json!(id)));
+        let named = |(key, value): (&str, Value)| (key.to_string(), value);
+        let record = record.into_iter().chain(project).map(named).collect();
+        let mut create = CreateBy::new(record, props);
+        create.misc_data_props = hint.into_iter().map(named).collect();
+        let made = self.service.create_with(descriptor, create).await?;
+        let id = made.record.get("_id").and_then(relation_id::read);
+        id.and_then(|id| Uuid::parse_str(&id).ok())
+            .ok_or_else(|| DbError::Failed(format!("the new {table} has no id")))
+    }
+}
+
+/// Has a name that OneUptime picked numbered when the project has it already.
+const fn numbered() -> Option<(&'static str, Value)> {
+    Some((NUMBERS_TAKEN_NAME_KEY, Value::Bool(true)))
+}
 
 /// Runs `change` while nobody else changes the setup, so nothing is made twice (`whileHeld`).
 async fn while_held(
@@ -234,226 +208,6 @@ async fn write_stored_settings(
     Ok(())
 }
 
-fn unique_slug(prefix: &str, id: Uuid) -> String {
-    let suffix = &id.simple().to_string()[..8];
-    let base: String = prefix
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let trimmed = base.trim_matches('-');
-    let max_base = 88;
-    let clipped: String = trimmed.chars().take(max_base).collect();
-    format!("{clipped}-{suffix}")
-}
-
-async fn pick_numbered_name(
-    pool: &PgPool,
-    table: &str,
-    project_id: Uuid,
-    base_name: &str,
-) -> String {
-    let sql: &'static str = match table {
-        "TelemetryIngestionKey" => {
-            r#"SELECT "name" FROM "TelemetryIngestionKey" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#
-        }
-        "Monitor" => {
-            r#"SELECT "name" FROM "Monitor" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#
-        }
-        _ => return base_name.to_string(),
-    };
-    let existing: Vec<String> = sqlx::query_scalar(sql)
-        .bind(project_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-    if !existing
-        .iter()
-        .any(|name| name.eq_ignore_ascii_case(base_name))
-    {
-        return base_name.to_string();
-    }
-    for n in 2..=100 {
-        let candidate = format!("{base_name} ({n})");
-        if !existing
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(&candidate))
-        {
-            return candidate;
-        }
-    }
-    format!(
-        "{base_name} ({})",
-        &Uuid::new_v4().simple().to_string()[..6]
-    )
-}
-
-async fn create_self_monitoring_project(
-    pool: &PgPool,
-    user_id: Option<Uuid>,
-) -> Result<Uuid, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    let project_id = Uuid::new_v4();
-    let slug = unique_slug(SELF_MONITORING_PROJECT_NAME, project_id);
-
-    sqlx::query(
-        r#"
-        INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug", "createdByUserId")
-        VALUES ($1, NOW(), NOW(), 1, $2, $3, $4)
-        "#,
-    )
-    .bind(project_id)
-    .bind(SELF_MONITORING_PROJECT_NAME)
-    .bind(&slug)
-    .bind(user_id)
-    .execute(&mut *tx)
-    .await?;
-
-    // Owner team + ProjectOwner permission + calling master admin membership.
-    let owners_team_id = Uuid::new_v4();
-    sqlx::query(
-        r#"
-        INSERT INTO "Team" (
-            "_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug",
-            "isPermissionsEditable", "isTeamEditable", "isTeamDeleteable",
-            "shouldHaveAtLeastOneMember", "createdByUserId"
-        )
-        VALUES ($1, NOW(), NOW(), 1, $2, 'Owners', $3, false, false, false, true, $4)
-        "#,
-    )
-    .bind(owners_team_id)
-    .bind(project_id)
-    .bind(unique_slug("owners", owners_team_id))
-    .bind(user_id)
-    .execute(&mut *tx)
-    .await?;
-
-    sqlx::query(
-        r#"
-        INSERT INTO "TeamPermission" (
-            "_id", "createdAt", "updatedAt", "version", "projectId", "teamId",
-            "permission", "isBlockPermission", "createdByUserId"
-        )
-        VALUES ($1, NOW(), NOW(), 1, $2, $3, 'ProjectOwner', false, $4)
-        "#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(owners_team_id)
-    .bind(user_id)
-    .execute(&mut *tx)
-    .await?;
-
-    if let Some(uid) = user_id {
-        sqlx::query(
-            r#"
-            INSERT INTO "TeamMember" (
-                "_id", "createdAt", "updatedAt", "version", "projectId", "teamId",
-                "userId", "hasAcceptedInvitation", "invitationAcceptedAt", "createdByUserId"
-            )
-            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, true, NOW(), $4)
-            "#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(owners_team_id)
-        .bind(uid)
-        .execute(&mut *tx)
-        .await?;
-    }
-
-    // Default MonitorStatus rows (Operational, Degraded, Offline).
-    for (name, color, priority, is_op, is_off) in [
-        ("Operational", "#22c55e", 1i32, true, false),
-        ("Degraded", "#eab308", 2i32, false, false),
-        ("Offline", "#ef4444", 3i32, false, true),
-    ] {
-        let status_id = Uuid::new_v4();
-        sqlx::query(
-            r#"
-            INSERT INTO "MonitorStatus" (
-                "_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug",
-                "color", "priority", "isOperationalState", "isOfflineState", "isArchived", "createdByUserId"
-            )
-            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $8, false, $9)
-            "#,
-        )
-        .bind(status_id)
-        .bind(project_id)
-        .bind(name)
-        .bind(unique_slug(name, status_id))
-        .bind(color)
-        .bind(priority)
-        .bind(is_op)
-        .bind(is_off)
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await?;
-    }
-
-    // Default AlertSeverity rows.
-    for (name, color, order) in [
-        ("Critical", "#ef4444", 1i16),
-        ("Warning", "#f59e0b", 2i16),
-        ("Info", "#3b82f6", 3i16),
-    ] {
-        let sev_id = Uuid::new_v4();
-        sqlx::query(
-            r#"
-            INSERT INTO "AlertSeverity" (
-                "_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug",
-                "color", "order", "isArchived", "createdByUserId"
-            )
-            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, false, $7)
-            "#,
-        )
-        .bind(sev_id)
-        .bind(project_id)
-        .bind(name)
-        .bind(unique_slug(name, sev_id))
-        .bind(color)
-        .bind(order)
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await?;
-    }
-
-    // Default IncidentSeverity rows.
-    for (name, color, order) in [
-        ("Critical", "#ef4444", 1i16),
-        ("Major", "#f97316", 2i16),
-        ("Minor", "#eab308", 3i16),
-    ] {
-        let sev_id = Uuid::new_v4();
-        sqlx::query(
-            r#"
-            INSERT INTO "IncidentSeverity" (
-                "_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug",
-                "color", "order", "isArchived", "createdByUserId"
-            )
-            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, false, $7)
-            "#,
-        )
-        .bind(sev_id)
-        .bind(project_id)
-        .bind(name)
-        .bind(unique_slug(name, sev_id))
-        .bind(color)
-        .bind(order)
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await?;
-    }
-
-    tx.commit().await?;
-    Ok(project_id)
-}
-
 async fn is_ingestion_key_usable(pool: &PgPool, project_id: Uuid, key_id: Uuid) -> bool {
     let row = sqlx::query(
         r#"
@@ -477,52 +231,17 @@ async fn is_ingestion_key_usable(pool: &PgPool, project_id: Uuid, key_id: Uuid) 
     is_enabled && expires.is_none_or(|exp| exp > Utc::now())
 }
 
-async fn create_ingestion_key(
-    pool: &PgPool,
-    state: &AdminState,
-    project_id: Uuid,
-    user_id: Option<Uuid>,
-) -> Result<Uuid, sqlx::Error> {
-    let key_id = Uuid::new_v4();
-    let name = pick_numbered_name(
-        pool,
-        "TelemetryIngestionKey",
-        project_id,
-        SELF_MONITORING_INGESTION_KEY_NAME,
-    )
-    .await;
-    let raw_secret = Uuid::new_v4().to_string();
-    let enc_secret = state.encryption_secrets().current();
-    let stored_secret = if enc_secret.is_empty() {
-        raw_secret.clone()
-    } else {
-        encrypt(&raw_secret, enc_secret)
-    };
-    let secret_hash = legacy_hash_bare(&raw_secret.trim().to_ascii_lowercase(), enc_secret);
-
-    sqlx::query(
-        r#"
-        INSERT INTO "TelemetryIngestionKey" (
-            "_id", "createdAt", "updatedAt", "version", "projectId", "name",
-            "description", "keyType", "secretKey", "secretKeyHash", "isEnabled", "createdByUserId"
-        )
-        VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, 'Server', $5, $6, true, $7)
-        "#,
-    )
-    .bind(key_id)
-    .bind(project_id)
-    .bind(&name)
-    .bind("The key OneUptime's own services send their metrics, traces and logs with (Admin Dashboard > Settings > Monitor This OneUptime). Turn that off before you delete it.")
-    .bind(&stored_secret)
-    .bind(&secret_hash)
-    .bind(user_id)
-    .execute(pool)
-    .await?;
-
-    Ok(key_id)
+async fn create_ingestion_key(maker: &Maker<'_>, project_id: Uuid) -> Result<Uuid, DbError> {
+    let key = [
+        ("name", json!(SELF_MONITORING_INGESTION_KEY_NAME)),
+        ("description", json!("The key OneUptime's own services send their metrics, traces and logs with (Admin Dashboard > Settings > Monitor This OneUptime). Turn that off before you delete it.")),
+        ("keyType", json!("Server")),
+    ];
+    let table = "TelemetryIngestionKey";
+    maker.make(table, Some(project_id), key, numbered()).await
 }
 
-async fn create_dashboard(pool: &PgPool, project_id: Uuid, user_id: Option<Uuid>) -> Option<Uuid> {
+async fn create_dashboard(maker: &Maker<'_>, pool: &PgPool, project_id: Uuid) -> Option<Uuid> {
     let existing: Option<Uuid> = sqlx::query_scalar(
         r#"
         SELECT "_id"
@@ -542,44 +261,25 @@ async fn create_dashboard(pool: &PgPool, project_id: Uuid, user_id: Option<Uuid>
         return Some(id);
     }
 
-    let dashboard_id = Uuid::new_v4();
-    let config = template_view_config(SELF_MONITORING_DASHBOARD_TEMPLATE)?;
-    match sqlx::query(
-        r#"
-        INSERT INTO "Dashboard" (
-            "_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug",
-            "description", "dashboardViewConfig", "isArchived", "createdByUserId"
-        )
-        VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, false, $7)
-        "#,
-    )
-    .bind(dashboard_id)
-    .bind(project_id)
-    .bind(SELF_MONITORING_DASHBOARD_NAME)
-    .bind(unique_slug(SELF_MONITORING_DASHBOARD_NAME, dashboard_id))
-    .bind("OneUptime's own requests, queues, databases, telemetry ingestion and processes, as it sends them to this project.")
-    .bind(&config)
-    .bind(user_id)
-    .execute(pool)
-    .await
+    let dashboard = [
+        ("name", json!(SELF_MONITORING_DASHBOARD_NAME)),
+        ("description", json!("OneUptime's own requests, queues, databases, telemetry ingestion and processes, as it sends them to this project.")),
+    ];
+    let template = Some((TEMPLATE_KEY, json!(SELF_MONITORING_DASHBOARD_TEMPLATE)));
+    match maker
+        .make("Dashboard", Some(project_id), dashboard, template)
+        .await
     {
-        Ok(_) => Some(dashboard_id),
+        Ok(dashboard_id) => Some(dashboard_id),
         Err(err) => {
             tracing::warn!(
                 error = %err,
                 project_id = %project_id,
-                "Monitor This OneUptime: could not create dashboard."
+                "Monitor This OneUptime: could not make its dashboard. Make one from the OneUptime template in this project."
             );
             None
         }
     }
-}
-
-struct AlertSeeds {
-    operational_status_id: Uuid,
-    degraded_status_id: Uuid,
-    critical_alert_severity_id: Option<Uuid>,
-    warning_alert_severity_id: Option<Uuid>,
 }
 
 async fn read_alert_seeds(pool: &PgPool, project_id: Uuid) -> Option<AlertSeeds> {
@@ -642,141 +342,41 @@ async fn read_alert_seeds(pool: &PgPool, project_id: Uuid) -> Option<AlertSeeds>
     })
 }
 
-fn build_starter_monitor_steps(rule: &StarterAlertRule, seeds: &AlertSeeds) -> Value {
-    let severity_id = if rule.is_critical {
-        seeds.critical_alert_severity_id
-    } else {
-        seeds.warning_alert_severity_id
-    };
-    let alert_obj = json!({
-        "id": Uuid::new_v4().to_string(),
-        "title": rule.summary,
-        "description": rule.description,
-        "alertSeverityId": severity_id.map(|id| id.to_string()),
-        "autoResolveAlert": true,
-        "onCallPolicyIds": [],
-    });
-
-    json!({
-        "_type": "MonitorSteps",
-        "value": {
-            "defaultMonitorStatusId": seeds.operational_status_id.to_string(),
-            "monitorStepsInstanceArray": [
-                {
-                    "_type": "MonitorStep",
-                    "value": {
-                        "id": Uuid::new_v4().to_string(),
-                        "metricMonitor": {
-                            "queryLanguage": "PromQL",
-                            "promQLQuery": rule.promql,
-                            "metricViewConfig": {
-                                "queryConfigs": [],
-                                "formulaConfigs": []
-                            },
-                            "rollingTime": rule.rolling_time,
-                            "telemetryServiceIds": []
-                        },
-                        "monitorCriteria": {
-                            "_type": "MonitorCriteria",
-                            "value": {
-                                "monitorCriteriaInstanceArray": [
-                                    {
-                                        "_type": "MonitorCriteriaInstance",
-                                        "value": {
-                                            "id": Uuid::new_v4().to_string(),
-                                            "name": rule.name,
-                                            "description": rule.summary,
-                                            "filterCondition": "All",
-                                            "filters": [
-                                                {
-                                                    "checkOn": "Metric Value",
-                                                    "filterType": rule.filter_type,
-                                                    "value": rule.threshold,
-                                                    "metricMonitorOptions": {
-                                                        "metricAlias": "promql",
-                                                        "metricAggregationType": "Avg"
-                                                    }
-                                                }
-                                            ],
-                                            "changeMonitorStatus": true,
-                                            "monitorStatusId": seeds.degraded_status_id.to_string(),
-                                            "createAlerts": true,
-                                            "alerts": [alert_obj],
-                                            "createIncidents": false,
-                                            "incidents": []
-                                        }
-                                    },
-                                    {
-                                        "_type": "MonitorCriteriaInstance",
-                                        "value": {
-                                            "id": Uuid::new_v4().to_string(),
-                                            "name": "Operational",
-                                            "description": "Metric recovered within threshold.",
-                                            "filterCondition": "All",
-                                            "filters": [],
-                                            "changeMonitorStatus": true,
-                                            "monitorStatusId": seeds.operational_status_id.to_string(),
-                                            "createAlerts": false,
-                                            "alerts": [],
-                                            "createIncidents": false,
-                                            "incidents": []
-                                        }
-                                    }
-                                ]
-                            }
-                        }
-                    }
-                }
-            ]
-        }
-    })
-}
-
-async fn create_starter_monitors(
-    pool: &PgPool,
-    project_id: Uuid,
-    user_id: Option<Uuid>,
-) -> Vec<Uuid> {
+async fn create_starter_monitors(maker: &Maker<'_>, pool: &PgPool, project_id: Uuid) -> Vec<Uuid> {
     let Some(seeds) = read_alert_seeds(pool, project_id).await else {
         tracing::warn!(
             project_id = %project_id,
-            "Monitor This OneUptime: project has no operational/offline monitor statuses, skipping starter monitors."
+            "Monitor This OneUptime: made no monitors, as the project has no monitor status marked as operational, or none marked as offline. Add them under Monitors > Settings > Monitor Status, then turn Monitor This OneUptime off and on again."
         );
         return Vec::new();
     };
 
+    let monitors = match starter_monitors(&seeds) {
+        Ok(monitors) => monitors,
+        Err(error) => {
+            tracing::warn!(%error, "Monitor This OneUptime: made no monitors.");
+            return Vec::new();
+        }
+    };
+
     let mut created_ids = Vec::new();
-    for rule in STARTER_ALERT_RULES {
-        let monitor_id = Uuid::new_v4();
-        let name = pick_numbered_name(pool, "Monitor", project_id, rule.name).await;
-        let steps = build_starter_monitor_steps(rule, &seeds);
-        match sqlx::query(
-            r#"
-            INSERT INTO "Monitor" (
-                "_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug",
-                "description", "monitorType", "currentMonitorStatusId",
-                "monitoringInterval", "monitorSteps", "isArchived", "createdByUserId"
-            )
-            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, 'Metrics', $6, '* * * * *', $7, false, $8)
-            "#,
-        )
-        .bind(monitor_id)
-        .bind(project_id)
-        .bind(&name)
-        .bind(unique_slug(&name, monitor_id))
-        .bind(rule.description)
-        .bind(seeds.operational_status_id)
-        .bind(&steps)
-        .bind(user_id)
-        .execute(pool)
-        .await
+    for monitor in monitors {
+        let record = [
+            ("name", json!(monitor.name)),
+            ("description", json!(monitor.description)),
+            ("monitorType", json!(monitor.monitor_type)),
+            ("monitorSteps", monitor.monitor_steps),
+        ];
+        match maker
+            .make("Monitor", Some(project_id), record, numbered())
+            .await
         {
-            Ok(_) => created_ids.push(monitor_id),
+            Ok(id) => created_ids.push(id),
             Err(err) => {
                 tracing::warn!(
                     error = %err,
-                    monitor = rule.name,
-                    "Monitor This OneUptime: could not create starter monitor."
+                    monitor = monitor.name,
+                    "Monitor This OneUptime: could not make a monitor."
                 );
             }
         }
@@ -849,6 +449,14 @@ async fn turn_on_locked(
     user_id: Option<&str>,
 ) -> Result<(), SelfMonitoringError> {
     let user_uuid = user_id.and_then(|s| Uuid::parse_str(s.trim()).ok());
+    let Some(service) = state.record_service() else {
+        let why = "this server has nothing to make its project with";
+        return Err(SelfMonitoringError::Internal(why.to_string()));
+    };
+    let maker = Maker {
+        service,
+        user_id: user_uuid,
+    };
     let mut settings = read_stored_settings(pool)
         .await
         .map_err(|err| SelfMonitoringError::Internal(err.to_string()))?;
@@ -868,9 +476,8 @@ async fn turn_on_locked(
     let project_id = match existing_project {
         Some(pid) => pid,
         None => {
-            let pid = create_self_monitoring_project(pool, user_uuid)
-                .await
-                .map_err(|err| SelfMonitoringError::Internal(err.to_string()))?;
+            let project = [("name", json!(SELF_MONITORING_PROJECT_NAME))];
+            let pid = maker.make("Project", None, project, None).await?;
             settings.project_id = Some(pid);
             settings.telemetry_ingestion_key_id = None;
             settings.dashboard_id = None;
@@ -887,9 +494,7 @@ async fn turn_on_locked(
         None => false,
     };
     if !key_usable {
-        let key_id = create_ingestion_key(pool, state, project_id, user_uuid)
-            .await
-            .map_err(|err| SelfMonitoringError::Internal(err.to_string()))?;
+        let key_id = create_ingestion_key(&maker, project_id).await?;
         settings.telemetry_ingestion_key_id = Some(key_id);
         write_stored_settings(pool, &settings)
             .await
@@ -897,7 +502,7 @@ async fn turn_on_locked(
     }
 
     if is_new_project || settings.dashboard_id.is_none() {
-        if let Some(dashboard_id) = create_dashboard(pool, project_id, user_uuid).await {
+        if let Some(dashboard_id) = create_dashboard(&maker, pool, project_id).await {
             settings.dashboard_id = Some(dashboard_id);
             write_stored_settings(pool, &settings)
                 .await
@@ -906,7 +511,7 @@ async fn turn_on_locked(
     }
 
     if is_new_project || settings.monitor_ids.is_empty() {
-        let monitor_ids = create_starter_monitors(pool, project_id, user_uuid).await;
+        let monitor_ids = create_starter_monitors(&maker, pool, project_id).await;
         if !monitor_ids.is_empty() {
             settings.monitor_ids = monitor_ids;
             write_stored_settings(pool, &settings)

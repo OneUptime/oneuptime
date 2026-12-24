@@ -226,6 +226,8 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 
 В проекте OneUptime создайте [монитор метрик](/docs/monitor/metrics-monitor), который следит за этим выражением без селектора, а сравнение из выражения перенесите в **Когда оповещать**.
 
+A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+
 ### OneUptimeCriticalJobFailing
 
 Задание очереди `WorkerCritical` 3 раза или больше за 15 минут завершилось ошибкой или по тайм-ауту. Эта очередь выполняет вызовы дежурных, эскалации, а также проверки сигналов доступности, онлайн-статуса и SLA, поэтому вызовы и уведомления об инцидентах могут не отправиться. Срабатывает через 5 минут, с уровнем серьёзности critical.

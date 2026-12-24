@@ -155,7 +155,7 @@ pub(super) struct SeededProject {
     pub(super) online_status_id: Uuid,
     pub(super) offline_status_id: Uuid,
     incident_severity_id: Uuid,
-    alert_severity_id: Uuid,
+    pub(super) alert_severity_id: Uuid,
     incident_created_state_id: Uuid,
     incident_resolved_state_id: Uuid,
 }
