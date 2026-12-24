@@ -958,15 +958,10 @@ pub(super) fn read_vlun_statistics(
         let wb = (kb_w.unwrap_or(0.0) * KIB_TO_BYTES).max(0.0);
         let rl = ms_r.filter(|v| *v >= 0.0).map(|v| v * MS_TO_USEC);
         let wl = ms_w.filter(|v| *v >= 0.0).map(|v| v * MS_TO_USEC);
-        if io_r.is_some()
-            || io_w.is_some()
-            || kb_r.is_some()
-            || kb_w.is_some()
-            || rl.is_some()
-            || wl.is_some()
-        {
-            saw = true;
+        if io_r.or(io_w).or(kb_r).or(kb_w).or(rl).or(wl).is_none() {
+            continue;
         }
+        saw = true;
         tot_ri += ri;
         tot_wi += wi;
         tot_rb += rb;
@@ -1060,11 +1055,16 @@ pub(super) fn read_port_statistics(raw: Option<&JsonObj>) -> HashMap<String, Wsa
                     .then(|| io_r.unwrap_or(0.0) + io_w.unwrap_or(0.0))
             })
             .filter(|v| *v >= 0.0);
+        let read = kb_r.filter(|v| *v >= 0.0).map(|v| v * KIB_TO_BYTES);
+        let write = kb_w.filter(|v| *v >= 0.0).map(|v| v * KIB_TO_BYTES);
+        if read.or(write).or(total_iops).or(busy).is_none() {
+            continue;
+        }
         by_port.insert(
             pid,
             WsapiPortPerf {
-                read_bytes_per_sec: kb_r.filter(|v| *v >= 0.0).map(|v| v * KIB_TO_BYTES),
-                write_bytes_per_sec: kb_w.filter(|v| *v >= 0.0).map(|v| v * KIB_TO_BYTES),
+                read_bytes_per_sec: read,
+                write_bytes_per_sec: write,
                 iops: total_iops,
                 busy_percent: busy,
             },

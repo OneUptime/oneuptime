@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` همان `storage.array.name` آرایه است – همان `STORAGE_ARRAY_NAME` که عامل با آن اجرا شده – نه شناسه OneUptime آن. `storageSystem` یکی از `purestorage.flasharray`، `purestorage.flashblade` یا `netapp.ontap` است. تعیین می‌کند فرم کدام فهرست و قالب‌ها را نشان دهد، و اینکه یک فیلتر حجم یا سخت‌افزار کدام برچسب را بخواند.
+`arrayIdentifier` همان `storage.array.name` آرایه است – همان `STORAGE_ARRAY_NAME` که عامل با آن اجرا شده – نه شناسه OneUptime آن. `storageSystem` یکی از `purestorage.flasharray`، `purestorage.flashblade`، `dell.powerstore`، `dell.powermax`، `dell.powerscale`، `netapp.ontap`، `hpe.3par` یا `hpe.nimble` است. تعیین می‌کند فرم کدام فهرست و قالب‌ها را نشان دهد، و اینکه یک فیلتر حجم یا سخت‌افزار کدام برچسب را بخواند.
 
 ## رفع اشکال
 

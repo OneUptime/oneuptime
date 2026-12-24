@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` 是阵列的 `storage.array.name`——即代理启动时使用的 `STORAGE_ARRAY_NAME`——而不是它的 OneUptime ID。`storageSystem` 是 `purestorage.flasharray`、`purestorage.flashblade` 或 `netapp.ontap`。它决定表单显示哪个目录和哪些模板，以及卷过滤器或硬件过滤器读取哪个标签。
+`arrayIdentifier` 是阵列的 `storage.array.name`——即代理启动时使用的 `STORAGE_ARRAY_NAME`——而不是它的 OneUptime ID。`storageSystem` 是 `purestorage.flasharray`、`purestorage.flashblade`、`dell.powerstore`、`dell.powermax`、`dell.powerscale`、`netapp.ontap`、`hpe.3par` 或 `hpe.nimble`。它决定表单显示哪个目录和哪些模板，以及卷过滤器或硬件过滤器读取哪个标签。
 
 ## 故障排查
 
