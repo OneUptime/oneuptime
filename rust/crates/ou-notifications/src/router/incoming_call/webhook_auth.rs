@@ -209,7 +209,7 @@ mod tests {
                     vec![("authorization", format!("Bearer {input}.{signature}"))]
                 }
                 "Plivo" => {
-                    let input = format!("{URL}.From{caller}To+14155550100.nonce-1");
+                    let input = format!("{URL}?From{caller}To+14155550100.nonce-1");
                     vec![
                         (
                             "x-plivo-signature-v3",

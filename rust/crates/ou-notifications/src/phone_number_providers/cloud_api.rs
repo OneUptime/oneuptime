@@ -2,24 +2,17 @@
 
 use std::time::Duration;
 
-use chrono::Utc;
 use http::{header, StatusCode};
-use ou_http_kit::{parse_retry_after, trusting_process_roots};
-use ou_runtime::job_places::WaitsOutside;
-use reqwest::{redirect, Client, Method, Response};
+use ou_http_kit::trusting_process_roots;
+use reqwest::{redirect, Client, Method, RequestBuilder};
 use serde_json::Value;
 
 use super::PhoneNumberError;
+use crate::voice_sms::provider_tries::{Tries, FIRST_WAIT, REQUEST_TIMEOUT};
 use crate::voice_sms::{scrubbed_provider_text, unanswered};
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_ATTEMPTS: u32 = 3;
-const MIN_ASKED_WAIT: Duration = Duration::from_millis(250);
-const MAX_WAIT: Duration = Duration::from_secs(15);
-const FIRST_WAIT: Duration = Duration::from_millis(500);
-/// The longest time added to a wait, so that requests that failed together are not sent
-/// together again.
-const MAX_JITTER: Duration = Duration::from_millis(250);
+/// More than the numbers of a page take.
+const MAX_ANSWER_BYTES: usize = 8 * 1024 * 1024;
 
 /// What a request sends.
 #[derive(Debug, Clone, Copy)]
@@ -94,43 +87,34 @@ impl CloudApi {
             .build()
             .map_err(|error| self.unreached(error))?;
         let url = format!("{}{path}", self.base_url);
-        let mut attempt = 1;
-        loop {
-            let backoff = self
-                .first_wait
-                .saturating_mul(2_u32.saturating_pow(attempt - 1))
-                .min(MAX_WAIT);
-            let wait = match self.send_once(&client, method.clone(), &url, sent).await {
-                Ok(response) if attempt < MAX_ATTEMPTS && may_pass(response.status()) => {
-                    asked_wait(&response).unwrap_or_else(|| {
-                        (backoff + MAX_JITTER.mul_f64(rand::random::<f64>())).min(MAX_WAIT)
-                    })
-                }
-                Ok(response) => {
-                    let status = response.status();
-                    match response.bytes().await {
-                        Ok(body) => {
-                            return Ok((status, serde_json::from_slice(&body).unwrap_or_default()))
-                        }
-                        Err(_) if attempt < MAX_ATTEMPTS => backoff,
-                        Err(error) => return Err(self.unreached(error)),
-                    }
-                }
-                Err(error) if attempt < MAX_ATTEMPTS && !error.is_builder() => backoff,
-                Err(error) => return Err(self.unreached(error)),
-            };
-            tokio::time::sleep(wait).await;
-            attempt += 1;
+        let tries = Tries {
+            first_wait: self.first_wait,
+            repeats_unanswered: true,
+        };
+        let answer = tries
+            .answer(
+                || self.request(&client, method.clone(), &url, sent),
+                MAX_ANSWER_BYTES,
+                true,
+            )
+            .await
+            .map_err(|error| self.unreached(error))?;
+        match answer.broken_off {
+            Some(error) => Err(self.unreached(error)),
+            None => Ok((
+                answer.status,
+                serde_json::from_slice(&answer.body).unwrap_or_default(),
+            )),
         }
     }
 
-    async fn send_once(
+    fn request(
         &self,
         client: &Client,
         method: Method,
         url: &str,
         sent: Sent<'_>,
-    ) -> Result<Response, reqwest::Error> {
+    ) -> RequestBuilder {
         let request = client
             .request(method, url)
             .header(header::AUTHORIZATION, &self.authorization)
@@ -140,25 +124,9 @@ impl CloudApi {
             Sent::Json(body) => request.json(body),
             Sent::Form(fields) => request.form(fields),
         }
-        .send()
-        .outside()
-        .await
     }
 
     fn unreached(&self, error: reqwest::Error) -> PhoneNumberError {
         PhoneNumberError::Refused(unanswered(self.name, error))
     }
-}
-
-/// Whether the same request may be answered another time.
-fn may_pass(status: StatusCode) -> bool {
-    status == StatusCode::REQUEST_TIMEOUT
-        || status == StatusCode::TOO_MANY_REQUESTS
-        || status.is_server_error()
-}
-
-/// The wait the provider asks for before the next request.
-fn asked_wait(response: &Response) -> Option<Duration> {
-    let value = response.headers().get(header::RETRY_AFTER)?.to_str().ok()?;
-    parse_retry_after(value, Utc::now(), MAX_WAIT).map(|wait| wait.max(MIN_ASKED_WAIT))
 }

@@ -8,19 +8,19 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use axum::Router;
-use ou_db_pg::{InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::testing::TestCa;
 use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::voice_sms::{
     AlternativeProviderConfig, AlternativeTelephonyDispatcher, TelephonyProviderKind,
 };
-use ou_schema_ir::find_pg_table;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 
 use crate::router_support::{post_json_with_headers, router, BoxError, TestAuthFixture};
 use crate::support::{https_server, Answer, FakeServer};
+use crate::telephony_support::{dispatcher_asking, save_account};
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
@@ -217,19 +217,8 @@ impl Project {
         settings: Value,
         secrets: Value,
     ) -> Result<String, BoxError> {
-        let row: PgRow = json!({
-            "projectId": self.auth.project_id, "name": provider, "providerType": provider,
-            "providerConfig": settings, "providerSecrets": secrets.to_string(),
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-        let table = find_pg_table("ProjectCallSMSConfig").ok_or("no table")?;
-        let mut root = InteractionProps::root();
-        root.ignore_hooks = true;
-        let created = self.service.create(table, row, &root, Vec::new()).await?;
-        let id = created.record.get("_id").and_then(Value::as_str);
-        Ok(id.ok_or("no id")?.to_owned())
+        let project = &self.auth.project_id;
+        save_account(&self.service, project, provider, settings, &secrets).await
     }
 
     /// The account of a gateway at `url`.
@@ -278,7 +267,8 @@ fn logged(why: &str) -> LogRow {
 /// what it answered, which is any server's answer that the gateway's address leads to.
 #[tokio::test]
 async fn a_project_is_not_shown_what_the_servers_it_names_answer() -> Result<(), BoxError> {
-    let Some(project) = Project::on(installation(None, Some("127.0.0.1"))).await? else {
+    let installation = installation(None, Some("127.0.0.1")).without_waits();
+    let Some(project) = Project::on(installation).await? else {
         return Ok(());
     };
     let server = FakeServer::start(vec![Answer::new(502, INTERNAL)]).await?;
@@ -296,7 +286,8 @@ async fn a_project_is_not_shown_what_the_servers_it_names_answer() -> Result<(),
     assert_eq!(project.test("call", &gateway).await?, refused(call));
     assert_eq!(project.test("sms", &template).await?, refused(sms));
     assert_eq!(project.log().await?, [logged(call), logged(sms)]);
-    assert_eq!(server.hits(), 2);
+    // Three tries each.
+    assert_eq!(server.hits(), 6);
 
     // Where a server may not be asked at all, the project reads why.
     let private = project.gateway("http://10.0.0.10:3500").await?;
@@ -334,5 +325,41 @@ async fn why_a_gateway_could_not_place_a_call_is_told_and_logged() -> Result<(),
     let log = project.log().await?;
     assert_eq!(log[..2], [logged(&told[0]), logged(&told[1])]);
     assert_eq!(log[2], logged(&format!("{}…", &long[..499])));
+    Ok(())
+}
+
+/// Vonage and Azure take the request for an SMS, and say in their answer that they did not send
+/// it. Whoever tests the account reads why (#17196).
+#[tokio::test]
+async fn a_test_sms_that_was_taken_and_not_sent_says_why() -> Result<(), BoxError> {
+    let refusing = [
+        json!({ "message-count": "1", "messages": [{ "status": "4", "error-text": format!("Invalid credentials {SECRET}") }] }),
+        json!({ "value": [{ "to": TO, "successful": false, "errorMessage": "Invalid To phone number format." }] }),
+    ];
+    let server =
+        FakeServer::start(refusing.map(|answer| Answer::json(202, &answer)).into()).await?;
+    let Some(project) = Project::on(dispatcher_asking(&server.base)?).await? else {
+        return Ok(());
+    };
+    let mut told = Vec::new();
+    for (provider, settings, secrets, why) in [
+        (
+            "Vonage",
+            json!({ "apiKey": "key-1", "fromNumber": FROM }),
+            json!({ "apiSecret": SECRET }),
+            "Vonage did not send the SMS (Invalid credentials [redacted]). Check the provider's API Key, API Secret and From Number, and the number the SMS was sent to.",
+        ),
+        (
+            "Azure Communication Services",
+            json!({ "endpoint": "https://acme.communication.azure.com", "fromNumber": FROM }),
+            json!({ "accessKey": "YWNjZXNzIGtleQ==" }),
+            "Azure Communication Services did not send the SMS (Invalid To phone number format.). Check the provider's From Number and the number the SMS was sent to.",
+        ),
+    ] {
+        let account = project.account(provider, settings, secrets).await?;
+        assert_eq!(project.test("sms", &account).await?, refused(why));
+        told.push(logged(why));
+    }
+    assert_eq!(project.log().await?, told);
     Ok(())
 }

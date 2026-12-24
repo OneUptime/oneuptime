@@ -1,20 +1,25 @@
 //! Signing, payload-builder, and voice-XML/SVAML/SSML helpers for alternative telephony providers.
 
-use super::alternative_providers::AlternativeCallGather;
-use super::twiml_speech::{escape_twiml_attribute, escape_twiml_text, to_twiml_text, TwimlStep};
-use super::{
-    hmac_sha256, TelephonyError, CALL_DEFAULT_PROMPT_TIMEOUT_SECONDS, CALL_KEYPAD_FINISH_ON_KEY,
-    MAX_PROMPT_TIMEOUT_SECONDS,
+use super::twiml_speech::{
+    escape_twiml_attribute, escape_twiml_text, prompt_timeout_seconds, to_twiml_text, TwimlStep,
 };
+use super::{hmac_sha256, AlternativeCallGather, TelephonyError, CALL_KEYPAD_FINISH_ON_KEY};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use md5::Md5;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sha2::Digest as _;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
+
+/// How many times a call asks for a key again, and the seconds it waits before that (Node
+/// `CALL_PROMPT_REPEATS`, `CALL_PROMPT_REPEAT_PAUSE_IN_SECONDS`).
+const PROMPT_REPEATS: u32 = 1;
+const PROMPT_REPEAT_PAUSE_SECONDS: u32 = 5;
+/// How long an Azure call waits for the next key of several.
+const AZURE_NEXT_KEY_SECONDS: u32 = 5;
 
 /// Strips a leading `+` from an E.164 phone number (`VonageAuth.stripLeadingPlus`).
 pub fn strip_leading_plus(phone: &str) -> String {
@@ -213,11 +218,7 @@ pub fn build_plivo_voice_xml_with_steps(
                 no_input_message,
             } if *num_digits > 0 => {
                 has_gather = true;
-                let timeout = if *timeout_seconds == 0 {
-                    CALL_DEFAULT_PROMPT_TIMEOUT_SECONDS
-                } else {
-                    (*timeout_seconds).min(MAX_PROMPT_TIMEOUT_SECONDS)
-                };
+                let timeout = prompt_timeout_seconds(*timeout_seconds);
                 let mut attrs = vec![
                     r#"inputType="dtmf""#.to_owned(),
                     format!(r#"numDigits="{num_digits}""#),
@@ -237,7 +238,12 @@ pub fn build_plivo_voice_xml_with_steps(
                     parts.push(build_plivo_speak_tag(msg, voice, language));
                 }
                 if !intro_message.trim().is_empty() {
-                    parts.push(build_plivo_speak_tag(intro_message.trim(), voice, language));
+                    let prompt = build_plivo_speak_tag(intro_message.trim(), voice, language);
+                    parts.push(prompt.clone());
+                    for _ in 0..PROMPT_REPEATS {
+                        parts.push(format!(r#"<Wait length="{PROMPT_REPEAT_PAUSE_SECONDS}"/>"#));
+                        parts.push(prompt.clone());
+                    }
                 }
                 parts.push("</GetInput>".to_owned());
                 if let Some(no_input) = no_input_message
@@ -300,15 +306,10 @@ pub fn build_telnyx_texml_with_gather(
             build_telnyx_say_tag(message, voice, language)
         );
     };
-    let timeout = if g.timeout_seconds == 0 {
-        CALL_DEFAULT_PROMPT_TIMEOUT_SECONDS
-    } else {
-        g.timeout_seconds.min(MAX_PROMPT_TIMEOUT_SECONDS)
-    };
     let mut attrs = vec![
         r#"input="dtmf""#.to_owned(),
         format!(r#"numDigits="{}""#, g.num_digits),
-        format!(r#"timeout="{timeout}""#),
+        format!(r#"timeout="{}""#, g.wait_seconds()),
         r#"method="POST""#.to_owned(),
         format!(
             r#"finishOnKey="{}""#,
@@ -334,7 +335,14 @@ pub fn build_telnyx_texml_with_gather(
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != message.trim())
     {
-        out.push_str(&build_telnyx_say_tag(intro, voice, language));
+        let prompt = build_telnyx_say_tag(intro, voice, language);
+        out.push_str(&prompt);
+        for _ in 0..PROMPT_REPEATS {
+            out.push_str(&format!(
+                r#"<Pause length="{PROMPT_REPEAT_PAUSE_SECONDS}"/>"#
+            ));
+            out.push_str(&prompt);
+        }
     }
     out.push_str("</Gather>");
     if let Some(no_input) = g
@@ -349,53 +357,43 @@ pub fn build_telnyx_texml_with_gather(
     out
 }
 
-/// Builds Sinch SVAML `runMenu` DTMF response for an `ace` (Answered Call Event)
-/// callback (`SinchCallProvider.ts`, `A4-T3-16`).
+/// Builds the SVAML with which a Sinch call reads out its words and waits for a key, 1 or 2
+/// (`SinchCallProvider.buildSinchSvamlRunMenu`).
 pub fn build_sinch_ace_dtmf_svaml(
     spoken_text: &str,
     locale: Option<&str>,
     gather: &AlternativeCallGather,
 ) -> Value {
-    let timeout_ms = if gather.timeout_seconds == 0 {
-        CALL_DEFAULT_PROMPT_TIMEOUT_SECONDS
-    } else {
-        gather.timeout_seconds.min(MAX_PROMPT_TIMEOUT_SECONDS)
-    } * 1_000;
-    let prompt = match gather
+    let intro = gather
         .intro_message
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != spoken_text.trim())
-    {
-        Some(intro) if !spoken_text.trim().is_empty() => format!("{} {intro}", spoken_text.trim()),
-        Some(intro) => intro.to_owned(),
-        None => spoken_text.trim().to_owned(),
-    };
-    let mut menu = Map::new();
-    menu.insert("id".to_owned(), json!("main"));
-    menu.insert("mainPrompt".to_owned(), json!(format!("#tts[{prompt}]")));
-    menu.insert("maxDigits".to_owned(), json!(gather.num_digits.max(1)));
-    menu.insert("timeoutMills".to_owned(), json!(timeout_ms));
-    if let Some(no_input) = gather
-        .no_input_message
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        menu.insert(
-            "timeoutPrompt".to_owned(),
-            json!(format!("#tts[{no_input}]")),
-        );
-    }
-    let mut action = Map::new();
-    action.insert("name".to_owned(), json!("runMenu"));
-    action.insert("locale".to_owned(), json!(locale.unwrap_or("en-US")));
-    action.insert("barge".to_owned(), json!(true));
-    action.insert("mainMenu".to_owned(), json!("main"));
-    action.insert("menus".to_owned(), Value::Array(vec![Value::Object(menu)]));
+        .filter(|intro| *intro != spoken_text.trim());
+    let words = [Some(spoken_text.trim()), intro]
+        .into_iter()
+        .flatten()
+        .filter(|words| !words.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let prompt = format!("#tts[{words}]");
+    let options = [1, 2].map(|key| json!({ "dtmf": key, "action": format!("return({key})") }));
     json!({
-        "instructions": [],
-        "action": Value::Object(action),
+        "action": {
+            "name": "runMenu",
+            "locale": locale.unwrap_or("en-US"),
+            "mainMenu": "main",
+            "enableVoice": false,
+            "barge": true,
+            "menus": [{
+                "id": "main",
+                "mainPrompt": prompt,
+                "repeatPrompt": prompt,
+                "repeats": PROMPT_REPEATS,
+                "maxDigits": gather.num_digits.max(1),
+                "timeoutMills": gather.wait_seconds() * 1_000,
+                "options": options,
+            }],
+        },
     })
 }
 
@@ -407,11 +405,6 @@ pub fn build_azure_acs_recognize_payload(
     voice_name: &str,
     gather: &AlternativeCallGather,
 ) -> Value {
-    let timeout = if gather.timeout_seconds == 0 {
-        CALL_DEFAULT_PROMPT_TIMEOUT_SECONDS
-    } else {
-        gather.timeout_seconds.min(MAX_PROMPT_TIMEOUT_SECONDS)
-    };
     json!({
         "recognizeInputType": "dtmf",
         "playPrompt": {
@@ -424,13 +417,13 @@ pub fn build_azure_acs_recognize_payload(
         "interruptPrompt": true,
         "recognizeOptions": {
             "interruptPrompt": true,
-            "initialSilenceTimeoutInSeconds": timeout,
+            "initialSilenceTimeoutInSeconds": gather.wait_seconds(),
             "targetParticipant": {
                 "kind": "phoneNumber",
                 "phoneNumber": { "value": target_phone }
             },
             "dtmfOptions": {
-                "interToneTimeoutInSeconds": timeout,
+                "interToneTimeoutInSeconds": AZURE_NEXT_KEY_SECONDS,
                 "maxTonesToCollect": gather.num_digits.max(1),
             }
         }

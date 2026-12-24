@@ -5,7 +5,7 @@ use http::StatusCode;
 use serde_json::Value;
 use url::Url;
 
-use super::{AlternativeProviderConfig, TelephonyProviderKind, CALL_AND_SMS_GATEWAY_NAME};
+use super::{TelephonyProviderKind, CALL_AND_SMS_GATEWAY_NAME};
 use crate::messaging_push::certificate_refusal_of;
 
 /// The longest text of a provider that is repeated (Node `MAX_ERROR_BODY_LENGTH`).
@@ -55,6 +55,16 @@ pub(super) fn provider_name(kind: TelephonyProviderKind, is_call: bool) -> &'sta
     }
 }
 
+/// Where Azure has the resources of Communication Services, in each of its clouds
+/// (Node `ALLOWED_ACS_HOST_SUFFIXES`).
+pub(super) const AZURE_DOMAINS: [&str; 5] = [
+    "communication.azure.com",
+    "communication.azure.us",
+    "communication.azure.cn",
+    "communication.microsoft.scloud",
+    "communication.eaglex.ic.gov",
+];
+
 /// A provider's own API: the domains it is at, and the fields its answer to a request it refused
 /// says why in. No other provider's answer is repeated: a configuration names its server, so
 /// whoever wrote it could read whatever answers there.
@@ -84,10 +94,7 @@ fn own_api(kind: TelephonyProviderKind) -> Option<OwnApi> {
         TelephonyProviderKind::Plivo => {
             (&["api.plivo.com"], &["/error", "/error/error", "/message"])
         }
-        TelephonyProviderKind::AzureAcs => (
-            &["communication.azure.com", "communication.azure.us"],
-            &["/error/code", "/error/message"],
-        ),
+        TelephonyProviderKind::AzureAcs => (&AZURE_DOMAINS, &["/error/code", "/error/message"]),
         TelephonyProviderKind::Sinch => (
             &["api.sinch.com"],
             &["/code", "/errorCode", "/text", "/message"],
@@ -103,11 +110,8 @@ fn own_api(kind: TelephonyProviderKind) -> Option<OwnApi> {
 }
 
 impl OwnApi {
-    fn is_at(&self, base_url: &str) -> bool {
-        let Ok(url) = Url::parse(base_url) else {
-            return false;
-        };
-        let host = url.host_str().unwrap_or_default();
+    fn is_at(&self, asked: &Url) -> bool {
+        let host = asked.host_str().unwrap_or_default();
         self.domains.iter().any(|domain| {
             host.strip_suffix(domain)
                 .is_some_and(|before| before.is_empty() || before.ends_with('.'))
@@ -144,26 +148,36 @@ impl OwnApi {
     }
 }
 
+/// A request that a provider answered with an error.
+pub(super) struct Refused<'a> {
+    pub(super) kind: TelephonyProviderKind,
+    /// What people know the provider by.
+    pub(super) name: &'a str,
+    /// The address that was asked.
+    pub(super) asked: &'a Url,
+    /// What no text may show of the settings.
+    pub(super) secrets: Vec<&'a str>,
+}
+
 /// What a provider that answered `status` said: "Telnyx returned HTTP 422: 40310 - Invalid
 /// 'to' address." All of its `answer` is for the server's log alone.
-pub(super) fn refusal(
-    cfg: &AlternativeProviderConfig,
-    is_call: bool,
-    status: StatusCode,
-    answer: &str,
-) -> String {
-    let name = provider_name(cfg.kind, is_call);
+pub(super) fn refusal(refused: &Refused<'_>, status: StatusCode, answer: &str) -> String {
+    let Refused {
+        kind,
+        name,
+        asked,
+        secrets,
+    } = refused;
     let status = status.as_u16();
-    let secrets = cfg.secrets();
     tracing::warn!(
         provider = name,
         status,
-        answer = %scrubbed_provider_text(answer, &secrets),
+        answer = %scrubbed_provider_text(answer, secrets),
         "a calling or SMS provider refused a request"
     );
-    let reason = own_api(cfg.kind)
-        .filter(|api| api.is_at(&cfg.base_url))
-        .map(|api| scrubbed_provider_text(&api.reason_in(answer), &secrets))
+    let reason = own_api(*kind)
+        .filter(|api| api.is_at(asked))
+        .map(|api| scrubbed_provider_text(&api.reason_in(answer), secrets))
         .unwrap_or_default();
     match reason.trim_end_matches('.') {
         "" => format!("{name} returned HTTP {status}."),
@@ -171,10 +185,11 @@ pub(super) fn refusal(
     }
 }
 
-/// Why nothing was sent to the server `cfg` names, which `refusal` says may not be reached.
-pub(super) fn not_allowed(cfg: &AlternativeProviderConfig, is_call: bool, refusal: &str) -> String {
-    let name = provider_name(cfg.kind, is_call);
-    if cfg.kind == TelephonyProviderKind::Gateway {
+/// Why nothing was sent to the server a configuration names, which `refusal` says may not be
+/// reached.
+pub(super) fn not_allowed(kind: TelephonyProviderKind, is_call: bool, refusal: &str) -> String {
+    let name = provider_name(kind, is_call);
+    if kind == TelephonyProviderKind::Gateway {
         // The installation's own: its address is its administrator's to know.
         tracing::error!("The URL of {name} was refused: {refusal}");
         return format!(
@@ -234,22 +249,23 @@ mod tests {
         );
     }
 
-    fn at(kind: TelephonyProviderKind, base_url: &str) -> AlternativeProviderConfig {
-        AlternativeProviderConfig {
+    fn said(
+        kind: TelephonyProviderKind,
+        asked: &str,
+        status: u16,
+        answer: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let refused = Refused {
             kind,
-            base_url: base_url.to_owned(),
-            api_key: "KEY-1234".to_owned(),
-            ..AlternativeProviderConfig::default()
-        }
-    }
-
-    fn said(kind: TelephonyProviderKind, base_url: &str, status: u16, answer: &str) -> String {
-        let status = StatusCode::from_u16(status).unwrap_or_default();
-        refusal(&at(kind, base_url), false, status, answer)
+            name: provider_name(kind, false),
+            asked: &Url::parse(asked)?,
+            secrets: vec!["KEY-1234"],
+        };
+        Ok(refusal(&refused, StatusCode::from_u16(status)?, answer))
     }
 
     #[test]
-    fn a_provider_s_own_api_says_why_it_refused() {
+    fn a_provider_s_own_api_says_why_it_refused() -> Result<(), Box<dyn std::error::Error>> {
         use TelephonyProviderKind as Kind;
 
         for (kind, base_url, answer, expected) in [
@@ -274,6 +290,12 @@ mod tests {
             (
                 Kind::AzureAcs,
                 "https://acme.communication.azure.com",
+                r#"{"error":{"code":"Denied","message":"Denied by the resource provider."}}"#,
+                "Azure Communication Services returned HTTP 422: Denied - Denied by the resource provider.",
+            ),
+            (
+                Kind::AzureAcs,
+                "https://acme.communication.azure.cn",
                 r#"{"error":{"code":"Denied","message":"Denied by the resource provider."}}"#,
                 "Azure Communication Services returned HTTP 422: Denied - Denied by the resource provider.",
             ),
@@ -316,14 +338,15 @@ mod tests {
                 "Plivo returned HTTP 422.",
             ),
         ] {
-            assert_eq!(said(kind, base_url, 422, answer), expected);
+            assert_eq!(said(kind, base_url, 422, answer)?, expected);
         }
+        Ok(())
     }
 
     /// The server is the one the configuration names: whatever answers there is not repeated
     /// unless it is the provider itself.
     #[test]
-    fn what_any_other_server_answers_is_not_repeated() {
+    fn what_any_other_server_answers_is_not_repeated() -> Result<(), Box<dyn std::error::Error>> {
         use TelephonyProviderKind as Kind;
 
         let answer = r#"{"errors":[{"code":"1","title":"the database is at 10.0.0.7"}],"message":"the database is at 10.0.0.7"}"#;
@@ -333,10 +356,9 @@ mod tests {
             "https://evilapi.telnyx.com",
             "https://example.com/api.telnyx.com",
             "https://api.telnyx.com@example.com",
-            "not a url",
         ] {
             assert_eq!(
-                said(Kind::Telnyx, base_url, 500, answer),
+                said(Kind::Telnyx, base_url, 500, answer)?,
                 "Telnyx returned HTTP 500.",
                 "{base_url}"
             );
@@ -347,30 +369,23 @@ mod tests {
             (Kind::HttpTemplate, "HTTP Template"),
         ] {
             assert_eq!(
-                said(kind, "https://api.telnyx.com", 502, answer),
+                said(kind, "https://api.telnyx.com", 502, answer)?,
                 format!("{name} returned HTTP 502.")
             );
         }
+        Ok(())
     }
 
     #[test]
     fn a_server_that_may_not_be_asked_is_said_to_be_the_configurations() {
         let refusal = "Webhook URL points to a private network address and is not allowed.";
         assert_eq!(
-            not_allowed(
-                &at(TelephonyProviderKind::SipVoiceGateway, "http://10.0.0.7"),
-                true,
-                refusal
-            ),
+            not_allowed(TelephonyProviderKind::SipVoiceGateway, true, refusal),
             "SIP Voice Gateway: request failed (Webhook URL points to a private network address and is not allowed.)."
         );
         // The installation's own gateway: where it is, is not for a project to read.
         assert_eq!(
-            not_allowed(
-                &at(TelephonyProviderKind::Gateway, "http://10.0.0.7"),
-                true,
-                refusal
-            ),
+            not_allowed(TelephonyProviderKind::Gateway, true, refusal),
             "Not delivered: the URL of the SMS and call gateway is not allowed. Your administrator can see why in the server's log."
         );
     }
