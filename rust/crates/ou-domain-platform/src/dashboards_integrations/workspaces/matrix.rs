@@ -20,6 +20,7 @@ use ou_crypto::{constant_time_eq_bytes, encrypt as encrypt_secret};
 use ou_notifications::chat_members::{member_props, ChatMember, ChatRecordKind, ChatWorkspace};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::router::{add_chat_record_note, execute_chat_record_move};
+use ou_notifications::webhook_target::MATRIX_HOMESERVER_ADDRESS;
 use parking_lot::Mutex as SyncMutex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -422,6 +423,7 @@ async fn send_matrix_room_reply(
     .to_string();
     let _ = pinned_json_call(
         &policy,
+        MATRIX_HOMESERVER_ADDRESS,
         Method::PUT,
         &url,
         Some(access_token),
@@ -646,6 +648,7 @@ pub(in super::super) async fn matrix_test_connection(
     let whoami_url = format!("{base}/_matrix/client/v3/account/whoami");
     let bot_user_id = match pinned_json_call(
         &policy,
+        MATRIX_HOMESERVER_ADDRESS,
         Method::GET,
         &whoami_url,
         Some(access_token),
@@ -676,6 +679,7 @@ pub(in super::super) async fn matrix_test_connection(
     let joined_url = format!("{base}/_matrix/client/v3/joined_rooms");
     let room_count = match pinned_json_call(
         &policy,
+        MATRIX_HOMESERVER_ADDRESS,
         Method::GET,
         &joined_url,
         Some(access_token),
@@ -700,6 +704,7 @@ pub(in super::super) async fn matrix_test_connection(
         );
         if let Ok((st, val)) = pinned_json_call(
             &policy,
+            MATRIX_HOMESERVER_ADDRESS,
             Method::GET,
             &profile_url,
             Some(access_token),
@@ -772,6 +777,7 @@ pub(in super::super) async fn matrix_connect(
     let whoami_url = format!("{homeserver_url}/_matrix/client/v3/account/whoami");
     let bot_user_id = match pinned_json_call(
         &policy,
+        MATRIX_HOMESERVER_ADDRESS,
         Method::GET,
         &whoami_url,
         Some(&access_token),
@@ -801,6 +807,7 @@ pub(in super::super) async fn matrix_connect(
         );
         if let Ok((st, val)) = pinned_json_call(
             &policy,
+            MATRIX_HOMESERVER_ADDRESS,
             Method::GET,
             &profile_url,
             Some(&access_token),

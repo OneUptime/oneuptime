@@ -690,6 +690,7 @@ pub fn merge_secret_overrides(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pg_governance::PgGovernanceStore;
     use aws_lc_rs::encoding::AsDer;
     use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
     use axum::http::StatusCode;
@@ -697,6 +698,7 @@ mod tests {
     use axum::Router;
     use base64::engine::general_purpose::STANDARD as BASE64_STD;
     use bytes::Bytes;
+    use ou_config::EnvSource;
     use ou_db_pg::session_audit::{SessionAuditAction, SessionOwner};
     use ou_http_kit::{AllowlistEntry, SsrfPolicy};
     use rcgen::{
@@ -1567,15 +1569,19 @@ mod tests {
         .is_err());
 
         // Resolve URL IPs (IPv6 bracket, hostname, invalid DNS) + send_ssrf_checked error paths + unsupported dest + nonzero retry delay.
-        assert!(resolve_url_ips(&Url::parse("http://[::1]:80/")?)
+        assert!(resolve_url_ips(&policy, &Url::parse("http://[::1]:80/")?)
             .await
             .is_ok());
-        assert!(resolve_url_ips(&Url::parse("http://localhost:80/")?)
-            .await
-            .is_ok());
-        assert!(resolve_url_ips(&Url::parse("http://nonexistent.invalid/")?)
-            .await
-            .is_err());
+        assert!(
+            resolve_url_ips(&policy, &Url::parse("http://localhost:80/")?)
+                .await
+                .is_ok()
+        );
+        assert!(
+            resolve_url_ips(&policy, &Url::parse("http://nonexistent.invalid/")?)
+                .await
+                .is_err()
+        );
         assert!(
             send_ssrf_checked(&policy, Method::POST, "not-a-url", HeaderMap::new(), None)
                 .await
@@ -1908,6 +1914,54 @@ mod tests {
             "[::]:0"
         );
         Ok(())
+    }
+
+    /// Why an export to a name at `address`, or to one that does not exist, is not made, and
+    /// whether it is tried again; `None` when it is made.
+    fn refused_name(policy: &SsrfPolicy, address: Option<[u8; 4]>) -> Option<(String, bool)> {
+        let refusal = match address {
+            None => policy.not_found("DNS lookup failed: no such host".to_string()),
+            Some(address) => policy
+                .validate_host_and_ips("siem.example.com", &[IpAddr::from(address)])
+                .err()?,
+        };
+        let failure = refused_target(&refusal);
+        Some((failure.message, failure.retryable))
+    }
+
+    #[test]
+    fn an_export_answers_the_same_for_an_internal_name_and_for_one_that_does_not_exist() {
+        let policy_of = |settings: &[(&str, &str)], is_billed: bool| {
+            PgGovernanceStore::audit_export_ssrf_policy_from_env(
+                &EnvSource::from_pairs(settings.iter().copied()),
+                is_billed,
+            )
+        };
+        let not_reached = Some(("Target could not be reached.".to_string(), true));
+        for policy in [
+            policy_of(&[], true),
+            policy_of(&[("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "true")], false),
+        ] {
+            assert_eq!(refused_name(&policy, None), not_reached);
+            assert_eq!(refused_name(&policy, Some([10, 0, 0, 5])), not_reached);
+            assert_eq!(refused_name(&policy, Some([127, 0, 0, 1])), not_reached);
+            assert_eq!(refused_name(&policy, Some([93, 184, 216, 34])), None);
+        }
+        // Where the network is the project's own, it is told what to change, and only what may
+        // pass by itself is tried again.
+        let own = policy_of(&[], false);
+        assert_eq!(
+            refused_name(&own, None),
+            Some(("DNS lookup failed: no such host".to_string(), true))
+        );
+        assert_eq!(refused_name(&own, Some([10, 0, 0, 5])), None);
+        assert_eq!(
+            refused_name(&own, Some([127, 0, 0, 1])),
+            Some((
+                "a private, loopback, or link-local address is blocked".to_string(),
+                false
+            ))
+        );
     }
 
     #[tokio::test]

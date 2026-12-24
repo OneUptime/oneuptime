@@ -458,18 +458,11 @@ impl Composition {
             .mcp_broadcaster
             .get_or_try_init(|| async {
                 if self.config.enabled_features.contains(&FeatureSet::Mcp) {
-                    let broadcaster = Arc::new(
-                        McpEventBroadcaster::new()
-                            .with_cache_and_pubsub(
-                                self.datastores.cache_backend(),
-                                Some(self.datastores.atomic_cache()),
-                                Some(self.datastores.pubsub_backend()),
-                            )
-                            .with_dashboard_client_url(format!(
-                                "{}/dashboard",
-                                self.config.base_url()
-                            )),
-                    );
+                    let broadcaster = Arc::new(crate::ai_events::broadcaster(
+                        &self.config,
+                        &self.env,
+                        &self.datastores,
+                    ));
                     if let Err(err) = broadcaster.start_pubsub_listener().await {
                         tracing::warn!(error = %err, "failed to start MCP Pub/Sub listener");
                     }

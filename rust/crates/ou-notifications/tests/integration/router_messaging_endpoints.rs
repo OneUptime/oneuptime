@@ -775,12 +775,10 @@ async fn outgoing_webhook_to_a_destination_the_ssrf_policy_blocks_is_400() -> Te
         .await?;
 
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "url={url}");
-        assert!(
-            reply
-                .error()?
-                .starts_with("outbound target blocked by SSRF policy"),
-            "url={url} error={:?}",
-            reply.error()
+        assert_eq!(
+            reply.error()?,
+            "Webhook URL points to a private, loopback, or link-local address and is not allowed.",
+            "url={url}"
         );
     }
     Ok(())

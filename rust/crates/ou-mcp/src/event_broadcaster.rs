@@ -23,7 +23,7 @@ use futures::stream::{self, StreamExt};
 use hmac::{Hmac, Mac};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError, PubSubBackend};
-use ou_http_kit::{send_pinned_request, RetryConfig, SsrfPolicy};
+use ou_http_kit::{send_pinned_request, OutboundTarget, RetryConfig, SsrfPolicy};
 use parking_lot::RwLock;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -263,14 +263,21 @@ pub async fn validate_webhook_url(
     let port = parsed
         .port_or_known_default()
         .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
-    let ips = dns
-        .resolve(host, port)
-        .await
-        .map_err(WebhookRegistrationError::BadData)?;
-    policy
-        .validate_url_and_ips(trimmed, &ips)
-        .map_err(|err| WebhookRegistrationError::BadData(err.to_string()))?;
-    Ok(ips)
+    let target = OutboundTarget {
+        label: "Agent event webhook URL",
+        policy,
+        private_network_hint: "",
+    };
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if let Some(address) = target
+        .written(bare)
+        .map_err(WebhookRegistrationError::BadData)?
+    {
+        return Ok(vec![address]);
+    }
+    target
+        .found(bare, dns.resolve(host, port).await)
+        .map_err(WebhookRegistrationError::BadData)
 }
 
 /// Configurable capacity caps enforced by [`McpEventBroadcaster`].

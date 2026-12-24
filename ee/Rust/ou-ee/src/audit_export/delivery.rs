@@ -11,7 +11,7 @@ use ou_http_kit::aws_sigv4::{compute_aws_sigv4, sha256_hex, AwsCanonicalSignInpu
 use ou_http_kit::tls::is_certificate_pem;
 use ou_http_kit::{
     node_tls_config, node_tls_config_trusting, send_pinned_request_direct, CertificateCheck,
-    RetryConfig, SsrfPolicy,
+    HttpClientError, RetryConfig, SsrfError, SsrfPolicy,
 };
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use reqwest::Method;
@@ -493,7 +493,22 @@ pub fn encode_uri_component(value: &str) -> String {
     out
 }
 
-pub(super) async fn resolve_url_ips(parsed: &Url) -> Result<Vec<IpAddr>, AuditExportDeliveryError> {
+/// Why `policy` keeps an export from its address. It is a setting to change, unless the name was
+/// not found, or it is not told whether it was: that is tried again.
+pub(super) fn refused_target(refusal: &SsrfError) -> AuditExportDeliveryError {
+    AuditExportDeliveryError {
+        message: refusal.to_string(),
+        retryable: matches!(
+            refusal,
+            SsrfError::ResolutionFailed(_) | SsrfError::Unreachable
+        ),
+    }
+}
+
+pub(super) async fn resolve_url_ips(
+    policy: &SsrfPolicy,
+    parsed: &Url,
+) -> Result<Vec<IpAddr>, AuditExportDeliveryError> {
     let host = parsed.host_str().unwrap_or_default();
     let bare_host = host
         .strip_prefix('[')
@@ -506,7 +521,7 @@ pub(super) async fn resolve_url_ips(parsed: &Url) -> Result<Vec<IpAddr>, AuditEx
     tokio::net::lookup_host((bare_host, port))
         .await
         .map(|addrs| addrs.map(|a| a.ip()).collect())
-        .map_err(|e| AuditExportDeliveryError::transient(format!("DNS lookup failed: {e}")))
+        .map_err(|e| refused_target(&policy.not_found(format!("DNS lookup failed: {e}"))))
 }
 
 pub(super) async fn send_ssrf_checked(
@@ -519,7 +534,7 @@ pub(super) async fn send_ssrf_checked(
     let parsed = policy
         .validate_url(url)
         .map_err(|e| AuditExportDeliveryError::permanent(e.to_string()))?;
-    let ips = resolve_url_ips(&parsed).await?;
+    let ips = resolve_url_ips(policy, &parsed).await?;
     let retry = RetryConfig {
         max_attempts: 1,
         request_timeout: Duration::from_secs(30),
@@ -534,14 +549,8 @@ pub(super) async fn send_ssrf_checked(
                 .collect();
             Ok((status, text))
         }
-        Err(err) => {
-            let msg = err.to_string();
-            let retryable = !msg.contains("SSRF") && !msg.contains("blocked");
-            Err(AuditExportDeliveryError {
-                message: msg,
-                retryable,
-            })
-        }
+        Err(HttpClientError::Ssrf(refusal)) => Err(refused_target(&refusal)),
+        Err(err) => Err(transient_err(err)),
     }
 }
 
@@ -1414,18 +1423,11 @@ pub(super) async fn resolve_syslog_addrs(
         tokio::net::lookup_host((bare_host, port))
             .await
             .map(|addrs| addrs.map(|a| a.ip()).collect())
-            .map_err(|e| {
-                let message = if policy.opaque_errors {
-                    "Target could not be reached.".to_string()
-                } else {
-                    format!("DNS lookup failed: {e}")
-                };
-                AuditExportDeliveryError::transient(message)
-            })?
+            .map_err(|e| refused_target(&policy.not_found(format!("DNS lookup failed: {e}"))))?
     };
     policy
         .validate_host_and_ips(bare_host, &ips)
-        .map_err(|e| AuditExportDeliveryError::permanent(e.to_string()))?;
+        .map_err(|refusal| refused_target(&refusal))?;
     Ok(ips
         .into_iter()
         .map(|ip| SocketAddr::new(ip, port))

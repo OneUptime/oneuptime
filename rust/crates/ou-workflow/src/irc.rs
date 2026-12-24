@@ -20,6 +20,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
+use crate::egress_target::allowed_server_addresses;
 use crate::types::WorkflowError;
 
 /// Default IRC nickname matching Node's `IRC_DEFAULT_NICKNAME`.
@@ -165,8 +166,11 @@ pub async fn run_irc_send_message(
         return Ok(irc_error(reason));
     }
 
-    let addrs = match resolve_and_validate_host(&settings.host, settings.port, ssrf_policy).await {
-        Ok(addrs) => addrs,
+    let server = (settings.host.as_str(), settings.port);
+    let addresses =
+        allowed_server_addresses("IRC server", server, ssrf_policy, ctx.dns_lookup.as_ref()).await;
+    let addresses = match addresses {
+        Ok(addresses) => addresses,
         Err(reason) => {
             ctx.logs.push(reason.clone());
             return Ok(irc_error(reason));
@@ -174,7 +178,7 @@ pub async fn run_irc_send_message(
     };
 
     let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
-    let tcp = match connect_first_allowed(&addrs, deadline).await {
+    let tcp = match connect_first_allowed(server, &addresses, deadline).await {
         Ok(stream) => stream,
         Err(reason) => {
             ctx.logs.push(reason.clone());
@@ -551,49 +555,21 @@ pub fn split_irc_message_lines(text: &str) -> Vec<String> {
     lines
 }
 
-async fn resolve_and_validate_host(
-    host: &str,
-    port: u16,
-    policy: &SsrfPolicy,
-) -> Result<Vec<SocketAddr>, String> {
-    let probe_host = if host.contains(':') {
-        format!("[{host}]")
-    } else {
-        host.to_string()
-    };
-    let probe_url = format!("https://{probe_host}:{port}/");
-
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        policy
-            .validate_url_and_ips(&probe_url, &[ip])
-            .map_err(|e| format!("IRC server address blocked: {e}"))?;
-        return Ok(vec![SocketAddr::new(ip, port)]);
-    }
-    let lookup = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|e| format!("Could not resolve IRC server {host}: {e}"))?;
-    let addrs: Vec<SocketAddr> = lookup.collect();
-    if addrs.is_empty() {
-        return Err(format!("Could not resolve IRC server {host}."));
-    }
-    let ips: Vec<IpAddr> = addrs.iter().map(SocketAddr::ip).collect();
-    policy
-        .validate_url_and_ips(&probe_url, &ips)
-        .map_err(|e| format!("IRC server {host} resolved to a blocked address: {e}"))?;
-    Ok(addrs)
-}
-
 async fn connect_first_allowed(
-    addrs: &[SocketAddr],
+    (host, port): (&str, u16),
+    addresses: &[IpAddr],
     deadline: tokio::time::Instant,
 ) -> Result<TcpStream, String> {
     let mut last_err = String::from("no addresses available");
-    for addr in addrs {
-        match tokio::time::timeout_at(deadline, TcpStream::connect(addr)).await {
+    for address in addresses {
+        let connecting = TcpStream::connect(SocketAddr::new(*address, port));
+        match tokio::time::timeout_at(deadline, connecting).await {
             Ok(Ok(stream)) => return Ok(stream),
             Ok(Err(err)) => last_err = err.to_string(),
             Err(_) => {
-                return Err(format!("Timed out connecting to IRC server at {addr}."));
+                return Err(format!(
+                    "Timed out connecting to IRC server at {host}:{port}."
+                ));
             }
         }
     }

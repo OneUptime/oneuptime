@@ -629,6 +629,9 @@ impl RequestAdaptationCache {
 ///   metadata (`169.254.169.254`, `fe80::/10`), Kubernetes API service IP, and forbidden hosts.
 /// - `!is_global_provider && block_private_addresses`: blocks ALL non-public CIDRs (multi-tenant
 ///   SaaS with `BILLING_ENABLED=true` or `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`).
+///
+/// Where private addresses are blocked, whoever writes a provider's address is not to learn which
+/// names the server's own network has: such a name and one that does not exist are refused alike.
 pub fn build_llm_ssrf_policy_for_deployment(
     is_global_provider: bool,
     block_private_addresses: bool,
@@ -638,7 +641,7 @@ pub fn build_llm_ssrf_policy_for_deployment(
         allowed_protocols: vec!["http".to_string(), "https".to_string()],
         allow_private_networks: is_global_provider || !block_private_addresses,
         allowlist: extra_allowlist,
-        opaque_errors: false,
+        opaque_errors: block_private_addresses,
     }
 }
 

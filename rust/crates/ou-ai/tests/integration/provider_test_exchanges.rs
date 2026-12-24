@@ -29,6 +29,8 @@ use uuid::Uuid;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const FAKE_HOST: &str = "llm-provider.test";
+/// A name that the server's DNS finds in the server's own network.
+const INTERNAL_HOST: &str = "vllm.internal.example.com";
 const API_KEY: &str = "sk-proj-0123456789abcdefXYZ";
 
 /// A request the fake provider was sent.
@@ -102,6 +104,7 @@ impl Fixture {
             .with_extra_allowlist(vec![AllowlistEntry::ExactHost(FAKE_HOST.to_string())]);
         let route_dns = StaticDnsLookup::new();
         route_dns.insert(FAKE_HOST, vec![IpAddr::V4(Ipv4Addr::new(104, 18, 7, 192))]);
+        route_dns.insert(INTERNAL_HOST, vec![IpAddr::from([10, 0, 3, 7])]);
 
         let providers = Arc::new(InMemoryAiStore::new());
         let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
@@ -434,5 +437,31 @@ async fn a_test_refused_before_it_asks_shows_no_exchange() -> TestResult {
         )
     );
     assert!(reply.get("exchanges").is_none(), "{reply}");
+    Ok(())
+}
+
+/// `#17279`: the Test button is not to tell which names the server's own network has.
+#[tokio::test]
+async fn a_test_says_the_same_of_an_internal_name_and_of_one_that_does_not_exist() -> TestResult {
+    let fixture = Fixture::start().await?;
+    let mut replies = Vec::new();
+    for host in [INTERNAL_HOST, "vllm.missing.example.com"] {
+        let id = Uuid::new_v4();
+        fixture.providers.put_provider(LlmProviderRecord {
+            id,
+            project_id: Some(Uuid::new_v4()),
+            llm_type: Some("OpenAI".to_string()),
+            api_key: Some(API_KEY.to_string()),
+            base_url: Some(format!("http://{host}:8000/v1")),
+            model_name: Some("gpt-4o".to_string()),
+            ..LlmProviderRecord::default()
+        });
+        replies.push(fixture.test(id).await?);
+    }
+    assert_eq!(replies[0], replies[1]);
+    assert_eq!(
+        replies[0].1["message"],
+        "OneUptime could not reach OpenAI: the LLM provider could not be reached. Check the Base URL, and that the OneUptime server can reach it."
+    );
     Ok(())
 }

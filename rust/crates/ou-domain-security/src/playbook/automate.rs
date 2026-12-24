@@ -14,13 +14,15 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ou_domain_platform::security_case_values::StateRow;
 use ou_http_kit::tls::is_certificate_pem;
 use ou_notifications::blocked_projects::not_sent_reason;
-use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
+use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::messaging_push::{
     is_retryable_webhook_status, send_signed_webhook_checked, CertificateRefusal,
     CheckedWebhookDelivery, WebhookCertificateCheck,
 };
+use ou_notifications::smtp_egress::SystemResolver;
 use ou_notifications::webhook_address::{mask_webhook_address, mask_webhook_address_in};
-use ou_workers::user_notifications::{resolve_url_ips, truncated_for_webhook_log};
+use ou_notifications::webhook_target::allowed_webhook_target;
+use ou_workers::user_notifications::truncated_for_webhook_log;
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::time::Duration;
@@ -219,30 +221,23 @@ impl StepContext<'_> {
             _ => None,
         };
         // The address is checked first, then the certificate the step trusts, as Node did.
-        let sent = match (resolve_url_ips(&url).await, refused_certificate) {
+        let policy = webhook_ssrf_policy(&self.deps.env);
+        let target = allowed_webhook_target(&policy, &SystemResolver, "Webhook URL", &url).await;
+        let sent = match (target, refused_certificate) {
             (Err(error), _) => Err(error),
             (Ok(_), Some(refusal)) => Err(refusal.to_string()),
-            (Ok(ips), None) => {
-                let env = &self.deps.env;
-                let policy = ssrf_policy_from_webhook_env(
-                    env.get_non_empty("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
-                        .as_deref(),
-                    env.get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
-                        .as_deref(),
-                );
-                send_signed_webhook_checked(
-                    &policy,
-                    &url,
-                    ips,
-                    None,
-                    Some(WEBHOOK_EVENT),
-                    &payload,
-                    WEBHOOK_RETRY_DELAYS,
-                    &check,
-                )
-                .await
-                .map_err(|error| error.to_string())
-            }
+            (Ok((_, ips)), None) => send_signed_webhook_checked(
+                &policy,
+                &url,
+                ips,
+                None,
+                Some(WEBHOOK_EVENT),
+                &payload,
+                WEBHOOK_RETRY_DELAYS,
+                &check,
+            )
+            .await
+            .map_err(|error| error.to_string()),
         };
         let reason = match &sent {
             Err(error) => Some(error.clone()),

@@ -162,10 +162,10 @@ impl WorkflowEngineConfig {
     }
 
     /// Builds a [`WorkflowEngineConfig`] reading `WORKFLOW_TIMEOUT_IN_MS`,
-    /// `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`, `ALLOW_PRIVATE_NETWORK_WEBHOOKS`,
-    /// `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST`, `WORKFLOW_MAX_LOG_CHARS` and
-    /// `WORKFLOW_MAX_RESUME_DATA_BYTES` from `lookup` (`#14456` F3/F4, `#14459`
-    /// F8, `#14400`).
+    /// `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`, `WORKFLOW_MAX_LOG_CHARS`,
+    /// `WORKFLOW_MAX_RESUME_DATA_BYTES` and what webhooks may reach
+    /// (`ou_notifications::custom_channel::webhook_ssrf_policy`) from `lookup`
+    /// (`#14456` F3/F4, `#14459` F8, `#14400`).
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
         let parse_u64 = |key: &str, default: u64| {
             lookup(key)
@@ -176,10 +176,8 @@ impl WorkflowEngineConfig {
         let workflow_timeout_ms = parse_u64("WORKFLOW_TIMEOUT_IN_MS", DEFAULT_WORKFLOW_TIMEOUT_MS);
         let script_timeout_ms =
             parse_u64("WORKFLOW_SCRIPT_TIMEOUT_IN_MS", DEFAULT_SCRIPT_TIMEOUT_MS);
-        let ssrf_policy = ou_notifications::custom_channel::ssrf_policy_from_webhook_env(
-            lookup("ALLOW_PRIVATE_NETWORK_WEBHOOKS").as_deref(),
-            lookup("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST").as_deref(),
-        );
+        let ssrf_policy =
+            ou_notifications::custom_channel::webhook_ssrf_policy_from_lookup(&lookup);
         let limits_env = ou_config::EnvSource::from_pairs(
             ["WORKFLOW_MAX_LOG_CHARS", "WORKFLOW_MAX_RESUME_DATA_BYTES"]
                 .into_iter()

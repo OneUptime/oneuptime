@@ -32,6 +32,8 @@ use crate::sending_health::{
     record_server_sending_outcome, ServerSendingChannel, ServerSendingFailureScope,
     ServerSendingOutcome,
 };
+use crate::smtp_egress::SystemResolver;
+use crate::webhook_target::allowed_webhook_target;
 
 /// Default OneUptime push relay send URL used by self-hosted servers when
 /// `EXPO_ACCESS_TOKEN` is not configured (`EnvironmentConfig.ts:3046-3048`).
@@ -823,25 +825,19 @@ async fn send_unified_push_to_device(
         payload["url"] = Value::String(u.to_owned());
     }
     let payload_bytes = payload.to_string().into_bytes();
-    if let Err(err) = unified_push_ssrf_policy.validate_url(&sub.endpoint) {
-        return SinglePushDispatchResult {
-            accepted: false,
-            provider_label: "UnifiedPush",
-            status_message: clip_text(&err.to_string(), 500),
-            ticket_id: None,
-            device_gone: false,
-            via_relay: false,
-            server_failure: Some(ServerSendingFailureScope::Server),
-            error_code: None,
-        };
-    }
-    let resolved_ips = match resolve_endpoint_ips(&sub.endpoint).await {
-        Ok(ips) => ips,
-        Err(err) => {
+    let checked = allowed_webhook_target(
+        unified_push_ssrf_policy,
+        &SystemResolver,
+        "UnifiedPush endpoint URL",
+        &sub.endpoint,
+    );
+    let resolved_ips = match checked.await {
+        Ok((_, addresses)) => addresses,
+        Err(refusal) => {
             return SinglePushDispatchResult {
                 accepted: false,
                 provider_label: "UnifiedPush",
-                status_message: clip_text(&err, 500),
+                status_message: clip_text(&refusal, 500),
                 ticket_id: None,
                 device_gone: false,
                 via_relay: false,
@@ -850,18 +846,6 @@ async fn send_unified_push_to_device(
             };
         }
     };
-    if let Err(err) = unified_push_ssrf_policy.validate_url_and_ips(&sub.endpoint, &resolved_ips) {
-        return SinglePushDispatchResult {
-            accepted: false,
-            provider_label: "UnifiedPush",
-            status_message: clip_text(&err.to_string(), 500),
-            ticket_id: None,
-            device_gone: false,
-            via_relay: false,
-            server_failure: Some(ServerSendingFailureScope::Server),
-            error_code: None,
-        };
-    }
     let urgency = match msg.level {
         PushDeliveryLevel::Critical => "high",
         PushDeliveryLevel::Standard => "normal",
@@ -907,34 +891,6 @@ async fn send_unified_push_to_device(
             error_code: None,
         },
     }
-}
-
-async fn resolve_endpoint_ips(raw_url: &str) -> Result<Vec<std::net::IpAddr>, String> {
-    let parsed = url::Url::parse(raw_url).map_err(|e| format!("Invalid push endpoint URL: {e}"))?;
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| "Push endpoint URL has no host".to_owned())?;
-    let bare = host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host);
-    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
-        return Ok(vec![ip]);
-    }
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    let addrs = tokio::net::lookup_host((bare, port))
-        .await
-        .map_err(|e| format!("Failed to resolve push host '{bare}': {e}"))?;
-    let mut ips = Vec::new();
-    for addr in addrs {
-        if !ips.contains(&addr.ip()) {
-            ips.push(addr.ip());
-        }
-    }
-    if ips.is_empty() {
-        return Err(format!("Push host '{bare}' resolved to no IP addresses"));
-    }
-    Ok(ips)
 }
 
 // ============================================================================
@@ -1431,15 +1387,6 @@ mod tests {
             PushTransportKind::ExpoAndroid
         );
 
-        // resolve_endpoint_ips for localhost & nonexistent host
-        let ips = resolve_endpoint_ips("http://localhost:8080/push").await?;
-        assert!(!ips.is_empty());
-        assert!(
-            resolve_endpoint_ips("https://nonexistent.invalid.oneuptime.test/push")
-                .await
-                .is_err()
-        );
-
         // enqueue_pending_expo_push_receipts enforces 10,000 cap
         let cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(64));
         let mut entries = Vec::with_capacity(10_005);
@@ -1490,6 +1437,21 @@ mod tests {
         let up_dns_res = send_unified_push_to_device(&up_msg_dns, &SsrfPolicy::default()).await;
         assert!(!up_dns_res.accepted);
         assert!(up_dns_res.server_failure.is_some());
+        assert_eq!(
+            up_dns_res.status_message,
+            "UnifiedPush endpoint URL hostname could not be resolved via DNS."
+        );
+        // A stranger's network is not told of (#17279).
+        let hidden = SsrfPolicy {
+            opaque_errors: true,
+            ..SsrfPolicy::default()
+        };
+        assert_eq!(
+            send_unified_push_to_device(&up_msg_dns, &hidden)
+                .await
+                .status_message,
+            "UnifiedPush endpoint URL could not be reached."
+        );
 
         let local_token = json!({
             "endpoint": "https://localhost/up",

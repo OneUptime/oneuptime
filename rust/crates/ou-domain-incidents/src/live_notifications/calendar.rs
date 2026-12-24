@@ -6,6 +6,8 @@ use super::fit;
 use crate::schedule_math::HolidayDates;
 use crate::state::DomainError;
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
+use ou_config::{should_block_private_addresses, EnvSource};
+use ou_http_kit::ssrf::{SsrfError, SsrfPolicy};
 use ou_ical::{CalendarError, Limits, Window};
 use std::net::IpAddr;
 use std::time::Duration as StdDuration;
@@ -223,7 +225,50 @@ pub fn normalize_external_calendar_link(value: &str) -> Result<(String, String),
     Ok((parsed.to_string(), host))
 }
 
-pub(super) async fn resolve_url_ips(raw_url: &str) -> Result<Vec<IpAddr>, String> {
+/// Where a server with these settings reads a holiday calendar from: never from this machine or
+/// a cloud's metadata service, and from its own network only where private addresses are not
+/// blocked for everyone (`DataSourceEgressGuard`, `#14417` Finding 2).
+pub(super) fn calendar_policy(env: &EnvSource, billing_enabled: bool) -> SsrfPolicy {
+    let block_private = should_block_private_addresses(env, billing_enabled, &mut Vec::new());
+    SsrfPolicy {
+        allow_private_networks: !block_private,
+        opaque_errors: block_private,
+        ..SsrfPolicy::default()
+    }
+}
+
+/// What a calendar's row keeps of a refusal of its address (`fromGuardError`).
+fn calendar_refusal(refusal: &SsrfError) -> DomainError {
+    let error = match refusal {
+        SsrfError::ResolutionFailed(_) | SsrfError::Unreachable => {
+            ExternalCalendarReadError::Unreachable
+        }
+        SsrfError::Blocked(_) | SsrfError::InvalidUrl(_) | SsrfError::DisallowedProtocol(_) => {
+            ExternalCalendarReadError::NotAllowed
+        }
+    };
+    encode_calendar_read_error(error, None)
+}
+
+/// A calendar's link, and the addresses its server may be reached at. What the link itself shows
+/// is checked before its name is looked up: the answer is then the same whether the name exists
+/// or not.
+pub(super) async fn calendar_server(
+    policy: &SsrfPolicy,
+    link: &str,
+) -> Result<(Url, Vec<IpAddr>), DomainError> {
+    let refused = |refusal: SsrfError| calendar_refusal(&refusal);
+    policy.validate_url(link).map_err(refused)?;
+    let addresses = resolve_url_ips(link)
+        .await
+        .map_err(|_| encode_calendar_read_error(ExternalCalendarReadError::Unreachable, None))?;
+    let url = policy
+        .validate_url_and_ips(link, &addresses)
+        .map_err(refused)?;
+    Ok((url, addresses))
+}
+
+async fn resolve_url_ips(raw_url: &str) -> Result<Vec<IpAddr>, String> {
     let parsed = Url::parse(raw_url).map_err(|e| format!("Invalid URL: {e}"))?;
     let host = parsed
         .host_str()
@@ -498,6 +543,46 @@ mod tests {
                 "example.com".to_string()
             ))
         );
+    }
+
+    /// `#17279`: a calendar says why it was not read, so where private addresses are blocked
+    /// for everyone, a link into the server's own network reads as one to no host at all.
+    #[test]
+    fn a_calendar_in_the_servers_network_reads_as_one_that_does_not_exist() {
+        let kept = |setting: (&str, &str), billed: bool, address: [u8; 4]| {
+            calendar_policy(&EnvSource::from_pairs([setting]), billed)
+                .validate_url_and_ips("https://cal.example.com/us.ics", &[IpAddr::from(address)])
+                .err()
+                .map(|refusal| calendar_refusal(&refusal).to_string())
+        };
+        for (setting, billed) in [
+            (("BILLING_ENABLED", "true"), true),
+            (("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "true"), false),
+        ] {
+            for address in [[10, 0, 3, 7], [127, 0, 0, 1]] {
+                let kept = kept(setting, billed, address);
+                assert_eq!(kept.as_deref(), Some("Unreachable"), "{setting:?}");
+            }
+            assert_eq!(kept(setting, billed, [93, 184, 216, 34]), None);
+        }
+        let own_network = ("BILLING_ENABLED", "false");
+        assert_eq!(kept(own_network, false, [10, 0, 3, 7]), None);
+        assert_eq!(
+            kept(own_network, false, [127, 0, 0, 1]).as_deref(),
+            Some("NotAllowed")
+        );
+    }
+
+    /// And a name that only a server's own network has is refused as what it is, so nobody learns
+    /// which of them exist: `localhost` does, the other does not.
+    #[tokio::test]
+    async fn a_name_of_the_servers_network_reads_the_same_whether_it_exists() {
+        let policy = calendar_policy(&EnvSource::from_pairs([("BILLING_ENABLED", "true")]), true);
+        for host in ["localhost", "no-such-name-in-this-network"] {
+            let server = calendar_server(&policy, &format!("https://{host}/us.ics")).await;
+            let kept = server.err().map(|error| error.to_string());
+            assert_eq!(kept.as_deref(), Some("NotAllowed"), "{host}");
+        }
     }
 
     #[tokio::test]

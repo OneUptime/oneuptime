@@ -1,5 +1,5 @@
 use super::{
-    confirm_subscription, default_email_subject, describe_subscriber_contact,
+    check_public_webhook, confirm_subscription, default_email_subject, describe_subscriber_contact,
     describe_subscriber_limit, enforce_subscriber_rate_limit, get_subscription,
     get_unsubscribe_link_details, holds_its_contact, is_valid_email, is_valid_phone,
     is_valid_slack_webhook, is_valid_teams_webhook, language_to_store, manage_subscription,
@@ -42,9 +42,11 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::EmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::notification_records::NotificationRecords;
+use ou_notifications::smtp_egress::HostResolver;
 use ou_security::{CounterRefusal, DistinctRefusal, RateLimitStore, RateLimitStoreError};
 use parking_lot::Mutex;
 use serde_json::{json, Map};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -1250,6 +1252,45 @@ fn empty_sub_record() -> StatusPageSubscriberRecord {
         is_unsubscribed: false,
         subscribed_resource_ids: Vec::new(),
     }
+}
+
+/// A DNS that finds every name at this address, or none.
+#[derive(Debug)]
+struct Finds(Option<[u8; 4]>);
+
+#[async_trait]
+impl HostResolver for Finds {
+    async fn resolve(&self, _host: &str) -> Result<Vec<IpAddr>, String> {
+        let address = self.0.ok_or("no such host")?;
+        Ok(vec![IpAddr::from(address)])
+    }
+}
+
+/// `#17279`: whoever opens a status page could sign up with any URL, and find out from the
+/// answers which names the server's own network has.
+#[tokio::test]
+async fn a_visitor_is_not_told_whether_a_webhooks_host_name_exists() {
+    let mut said = Vec::new();
+    for found in [
+        None,
+        Some([10, 0, 0, 5]),
+        Some([127, 0, 0, 1]),
+        Some([93, 184, 216, 34]),
+    ] {
+        let answer = check_public_webhook("https://db.example.com/hook", &Finds(found)).await;
+        said.push(answer.err().map(|error| error.to_string()));
+    }
+    let not_reached = Some("Webhook URL could not be reached.".to_string());
+    assert_eq!(
+        said,
+        [not_reached.clone(), not_reached.clone(), not_reached, None]
+    );
+    // An address is refused for what it shows.
+    let written = check_public_webhook("https://10.0.0.5/hook", &Finds(None)).await;
+    assert_eq!(
+        written.err().map(|error| error.to_string()).as_deref(),
+        Some("Webhook URL points to a private network address and is not allowed. Use a webhook URL on the public internet.")
+    );
 }
 
 #[tokio::test]

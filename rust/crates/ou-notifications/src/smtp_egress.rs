@@ -12,6 +12,7 @@ use std::fmt;
 use std::net::IpAddr;
 
 use async_trait::async_trait;
+use ou_http_kit::SsrfPolicy;
 
 /// The address checks, shared with every other address a project member names.
 pub use ou_http_kit::egress::{check_address, ip_literal, BlockedAddress};
@@ -61,6 +62,56 @@ impl EgressPolicy {
             include_resolution_detail: !block_private_addresses,
         }
     }
+
+    /// The same, as a policy of the HTTP clients, which [`addresses_allowed_by`] reads back.
+    pub(crate) fn ssrf_policy(self) -> SsrfPolicy {
+        SsrfPolicy {
+            allow_private_networks: !self.block_private_addresses,
+            opaque_errors: !self.include_resolution_detail,
+            ..SsrfPolicy::default()
+        }
+    }
+}
+
+/// What a server's name was found at.
+#[derive(Debug)]
+struct Found(Result<Vec<IpAddr>, String>);
+
+#[async_trait]
+impl HostResolver for Found {
+    async fn resolve(&self, _host: &str) -> Result<Vec<IpAddr>, String> {
+        self.0.clone()
+    }
+}
+
+/// [`allowed_addresses`] under a policy of the HTTP clients, where a server that the policy's
+/// allowlist names is reached wherever it is. A connection has to go to one of the addresses:
+/// the name could mean another by the time it is looked up again.
+pub async fn addresses_allowed_by(
+    policy: &SsrfPolicy,
+    host: &str,
+    label: &str,
+    resolver: &dyn HostResolver,
+) -> Result<Vec<IpAddr>, String> {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let found = match ip_literal(bare) {
+        Some(ip) => Ok(vec![ip]),
+        None => resolver.resolve(bare).await,
+    };
+    if let Ok(addresses) = &found {
+        let is_listed = |address: &IpAddr| {
+            let mut entries = policy.allowlist.iter();
+            entries.any(|entry| entry.matches_host(bare) || entry.matches_ip(*address))
+        };
+        if !addresses.is_empty() && addresses.iter().all(is_listed) {
+            return Ok(addresses.clone());
+        }
+    }
+    let egress = EgressPolicy {
+        block_private_addresses: !policy.allow_private_networks,
+        include_resolution_detail: !policy.opaque_errors,
+    };
+    allowed_addresses(host, label, egress, &Found(found)).await
 }
 
 /// The addresses `host` may be reached at, or why it may not be, in Node's words
@@ -89,15 +140,20 @@ pub async fn allowed_addresses(
     let detail = policy.include_resolution_detail;
     let unreachable = format!("{label} host {bare} could not be reached.");
     let lower = label.to_lowercase();
+    // What the caller is not told, the operator finds in the debug log.
     let addresses = match resolver.resolve(bare).await {
         Ok(addresses) => addresses,
-        Err(_) if !detail => return Err(unreachable),
+        Err(error) if !detail => {
+            tracing::debug!("EgressGuard: could not resolve {bare} - {error}");
+            return Err(unreachable);
+        }
         Err(error) => return Err(format!("Could not resolve {lower} host {bare}: {error}")),
     };
     if addresses.is_empty() {
         return Err(if detail {
             format!("Could not resolve {lower} host {bare}.")
         } else {
+            tracing::debug!("EgressGuard: {bare} resolved to no addresses.");
             unreachable
         });
     }
@@ -106,7 +162,13 @@ pub async fn allowed_addresses(
         .find_map(|ip| check_address(*ip, block).map(|blocked| (ip, blocked)));
     match blocked {
         None => Ok(addresses),
-        Some(_) if !detail => Err(unreachable),
+        Some((ip, blocked)) if !detail => {
+            tracing::debug!(
+                "EgressGuard: {bare} resolved to a blocked address {ip} - {}.",
+                blocked.reason
+            );
+            Err(unreachable)
+        }
         Some((ip, blocked)) => Err(format!(
             "{label} host {bare} resolves to {ip}, which is not allowed: {}.",
             blocked.reason

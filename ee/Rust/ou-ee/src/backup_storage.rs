@@ -1787,7 +1787,7 @@ mod tests {
         )?;
         assert_eq!(
             refused.object_size("x").await,
-            Err("Could not reach The S3-compatible storage: forbidden IP '127.0.0.1' is blocked. Check the endpoint.".to_string())
+            Err("Could not reach The S3-compatible storage: a private, loopback, or link-local address is blocked. Check the endpoint.".to_string())
         );
         let amazon = storage_of(
             "s3",
