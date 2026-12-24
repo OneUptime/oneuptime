@@ -4,6 +4,7 @@
 //! and each person's page (`UserOnCallLog`) and its notifications (`UserOnCallLogTimeline`).
 
 mod execution_logs;
+mod paging_ladder;
 mod policies_schedules;
 mod readiness_ladder;
 mod rows;
@@ -561,43 +562,6 @@ impl PgOnCallStore {
         );
         decode_all(self.all(&sql, id).await?)
     }
-
-    /// The methods each channel may page the person on in the project: their own, verified
-    /// where the channel is verified (`PagingLadderService.getUsableMethods`).
-    pub(super) async fn usable_methods(
-        &self,
-        project_id: Uuid,
-        user_id: Uuid,
-    ) -> Result<BTreeMap<String, BTreeSet<String>>, DomainError> {
-        let allow_unverified_admin_phone: bool = sqlx::query_scalar(
-            r#"SELECT COALESCE("allowUnverifiedAdminPhoneNotifications", FALSE)
-               FROM "GlobalConfig"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(GLOBAL_CONFIG_ID)
-        .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(false);
-        let custom_channels_active = custom_channels_are_active(self.enterprise_features.as_ref());
-        let selects: Vec<String> = METHOD_TABLES
-            .iter()
-            .map(|table| table.usable(allow_unverified_admin_phone, custom_channels_active))
-            .collect();
-        let rows: Vec<(String, String)> =
-            sqlx::query_as(sqlx::AssertSqlSafe(selects.join(" UNION ALL ")))
-                .bind(project_id)
-                .bind(user_id)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(failed)?;
-        let mut usable: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for (channel, id) in rows {
-            usable.entry(channel).or_default().insert(id);
-        }
-        Ok(usable)
-    }
 }
 
 #[async_trait]
@@ -794,7 +758,15 @@ impl OnCallStore for PgOnCallStore {
         &self,
         project_id: &str,
     ) -> Result<Vec<PagingLadderStep>, DomainError> {
-        self.get_default_paging_ladder_impl(project_id).await
+        let steps = self.get_default_paging_ladder_steps(project_id).await?;
+        Ok(steps.iter().map(PagingLadderSaveStep::to_plain).collect())
+    }
+
+    async fn get_default_paging_ladder_steps(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<PagingLadderSaveStep>, DomainError> {
+        self.get_default_paging_ladder_steps_impl(project_id).await
     }
 
     async fn set_default_paging_ladder(
@@ -810,7 +782,19 @@ impl OnCallStore for PgOnCallStore {
         project_id: &str,
         user_id: &str,
     ) -> Result<Vec<PagingLadderStep>, DomainError> {
-        self.get_user_paging_ladder_impl(project_id, user_id).await
+        let steps = self
+            .get_user_paging_ladder_steps(project_id, user_id)
+            .await?;
+        Ok(steps.iter().map(PagingLadderSaveStep::to_plain).collect())
+    }
+
+    async fn get_user_paging_ladder_steps(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<PagingLadderSaveStep>, DomainError> {
+        self.get_user_paging_ladder_steps_impl(project_id, user_id)
+            .await
     }
 
     async fn set_user_paging_ladder(

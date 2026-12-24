@@ -1402,12 +1402,15 @@ async fn teams_and_paging_ladders_are_kept_per_project_and_person() -> TestResul
     oncall
         .set_user_paging_ladder(PROJ, &USER_A.to_uppercase(), vec![step(1, "SMS")])
         .await?;
-    assert_eq!(
-        oncall
-            .get_user_paging_ladder(&PROJ.to_uppercase(), USER_A)
-            .await?,
-        vec![step(1, "SMS")]
-    );
+    // Read from the rules, a step names the number it texts; in memory it stays as it was saved.
+    let ladder = oncall
+        .get_user_paging_ladder(&PROJ.to_uppercase(), USER_A)
+        .await?;
+    let steps: Vec<(u32, &str)> = ladder
+        .iter()
+        .map(|step| (step.start_after_minutes, step.method_type.as_str()))
+        .collect();
+    assert_eq!(steps, [(1, "SMS")]);
     assert!(oncall
         .get_user_paging_ladder(PROJ, USER_C)
         .await?

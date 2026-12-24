@@ -692,6 +692,15 @@ async fn a_method_that_needs_no_code_starts_with_the_rules_of_a_verified_one_pg(
         rules
     };
 
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken"
+           ("version", "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData")
+           SELECT 1, $1, kind, 'ACME', 'bot-token', '{}'::jsonb
+           FROM unnest(ARRAY['Slack', 'MicrosoftTeams', 'Mattermost']) AS kind"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
     // The four methods that are used as soon as they are added, for somebody new each time.
     let add_all = |email: &'static str| {
         let (pool, service) = (pool.clone(), Arc::clone(&service));

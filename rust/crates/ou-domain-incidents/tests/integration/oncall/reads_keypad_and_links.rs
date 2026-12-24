@@ -897,14 +897,16 @@ async fn a_ladder_applies_the_project_s_default_and_needs_a_step() -> TestResult
     w.readiness(MEMBER).await?;
     w.readiness(THIRD).await?;
     // Seed caller's own ladder to verify apply-default NEVER overwrites the admin's own rules!
-    let admin_own = vec![PagingLadderStep {
+    let every_email = vec![PagingLadderStep {
         start_after_minutes: 0,
         method_type: "Email".to_string(),
         method_id: None,
     }];
     w.store
-        .set_user_paging_ladder(PROJ, ADMIN, admin_own.clone())
+        .set_user_paging_ladder(PROJ, ADMIN, every_email)
         .await?;
+    let admin_own = w.store.get_user_paging_ladder(PROJ, ADMIN).await?;
+    assert_eq!(admin_own.len(), 1);
 
     // Non-admin member cannot apply default ladder to members (422).
     let (status, _) = w

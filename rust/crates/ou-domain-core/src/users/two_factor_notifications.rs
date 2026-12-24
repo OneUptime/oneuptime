@@ -451,33 +451,43 @@ fn escape_html_text(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+/// Tells the audit log of an administrator's change to somebody's notification method
+/// (`UserNotificationMethodAdminService.writeAuditLog`), where a changed method is the old one
+/// deleted and a new one created. What is gone is told by three facts, never by its address: the
+/// administrator may not have seen that, and everybody who reads the audit log would.
 async fn emit_admin_method_audit_log(
     state: &CoreDomainState,
-    table_name: &str,
-    operation: &str,
-    record_id: &str,
-    project_id: &str,
+    notice: &AdminMethodOwnerNotice<'_>,
     props: &InteractionProps,
 ) {
     let Some(emitter) = state.records.as_ref().and_then(|r| r.audit_emitter()) else {
         return;
     };
     let (actor_type, actor_id) = props.actor_attribution();
-    emitter
-        .emit_audit(AuditEvent {
-            table_name: table_name.to_string(),
-            operation: operation.to_string(),
-            record_id: record_id.to_string(),
-            tenant_id: Some(project_id.to_string()),
-            user_id: props.user_id.clone(),
-            actor_type: actor_type.to_string(),
-            actor_id,
-            api_key_name: props.api_key_name.clone(),
-            mcp_client_name: props.mcp_client_name.clone(),
-            workflow_name: props.workflow_name.clone(),
-            workflow_run_as_audit: props.workflow_run_as_audit.clone(),
-        })
-        .await;
+    let event = |operation: &str| AuditEvent {
+        table_name: notice.meta.table.to_string(),
+        operation: operation.to_string(),
+        record_id: notice.record_id.to_string(),
+        tenant_id: Some(notice.project_id.to_string()),
+        user_id: props.user_id.clone(),
+        actor_type: actor_type.to_string(),
+        actor_id: actor_id.clone(),
+        api_key_name: props.api_key_name.clone(),
+        mcp_client_name: props.mcp_client_name.clone(),
+        workflow_name: props.workflow_name.clone(),
+        workflow_run_as_audit: props.workflow_run_as_audit.clone(),
+    };
+    if let Some(was_verified) = notice.removed_was_verified {
+        let mut facts = Map::new();
+        facts.insert("_id".to_string(), json!(notice.record_id));
+        facts.insert("projectId".to_string(), json!(notice.project_id));
+        facts.insert("userId".to_string(), json!(notice.target_uid));
+        facts.insert("isVerified".to_string(), json!(was_verified));
+        emitter.record_delete(event("delete"), facts).await;
+    }
+    if notice.action != "delete" {
+        emitter.emit_audit(event("create")).await;
+    }
 }
 
 struct AdminMethodOwnerNotice<'a> {
@@ -489,6 +499,8 @@ struct AdminMethodOwnerNotice<'a> {
     project_id: &'a str,
     masked_identifier: &'a str,
     replaced_masked_identifier: Option<&'a str>,
+    /// Of a method that is gone or changed: whether it was verified.
+    removed_was_verified: Option<bool>,
     is_usable_unverified: bool,
 }
 
@@ -638,15 +650,7 @@ async fn record_admin_method_change(
     notice: AdminMethodOwnerNotice<'_>,
     props: &InteractionProps,
 ) {
-    emit_admin_method_audit_log(
-        state,
-        notice.meta.table,
-        notice.action,
-        notice.record_id,
-        notice.project_id,
-        props,
-    )
-    .await;
+    emit_admin_method_audit_log(state, &notice, props).await;
     notify_owner_of_admin_method_change(state, &notice).await;
 }
 
@@ -1102,6 +1106,7 @@ pub(super) async fn admin_add_notification_method(
             project_id: &project_id,
             masked_identifier: masked,
             replaced_masked_identifier: None,
+            removed_was_verified: None,
             is_usable_unverified,
         },
         &props,
@@ -1266,6 +1271,7 @@ pub(super) async fn admin_update_notification_method(
         })
         .ok_or_else(|| DomainError::NotFound("Notification method not found.".to_string()))?;
     let old_masked = mask_identifier(&channel.address, kind == VerificationChannelKind::Email);
+    let was_verified = channel.is_verified;
     let allow_unverified = allow_unverified_admin_phone_for_server(&state).await;
     if let Some(addr) = payload
         .get("value")
@@ -1354,6 +1360,7 @@ pub(super) async fn admin_update_notification_method(
                 project_id: &project_id,
                 masked_identifier: new_masked,
                 replaced_masked_identifier: Some(&old_masked),
+                removed_was_verified: Some(was_verified),
                 is_usable_unverified,
             },
             &props,
@@ -1395,7 +1402,7 @@ pub(super) async fn admin_delete_notification_method(
         ));
     }
     let meta = admin_kind.meta();
-    let before_masked = if let Some(vkind) = meta.verifiable {
+    let (before_masked, was_verified) = if let Some(vkind) = meta.verifiable {
         let ch = state
             .store
             .get_notification_channel(vkind, &mid)
@@ -1405,16 +1412,12 @@ pub(super) async fn admin_delete_notification_method(
                     && c.user_id.eq_ignore_ascii_case(&target_uid)
             })
             .ok_or_else(|| DomainError::NotFound("Notification method not found.".to_string()))?;
-        mask_identifier(&ch.address, vkind == VerificationChannelKind::Email)
+        let is_email = vkind == VerificationChannelKind::Email;
+        (mask_identifier(&ch.address, is_email), ch.is_verified)
     } else if let Some(pool) = state.store.pg_pool() {
-        let Some((masked, _)) =
-            find_owned_pg_extra_method(pool, admin_kind, &project_id, &target_uid, &mid).await?
-        else {
-            return Err(DomainError::NotFound(
-                "Notification method not found.".to_string(),
-            ));
-        };
-        masked
+        find_owned_pg_extra_method(pool, admin_kind, &project_id, &target_uid, &mid)
+            .await?
+            .ok_or_else(|| DomainError::NotFound("Notification method not found.".to_string()))?
     } else {
         return Err(DomainError::NotFound(
             "Notification method not found.".to_string(),
@@ -1481,6 +1484,7 @@ pub(super) async fn admin_delete_notification_method(
             project_id: &project_id,
             masked_identifier: &before_masked,
             replaced_masked_identifier: None,
+            removed_was_verified: Some(was_verified),
             is_usable_unverified: false,
         },
         &props,

@@ -28,7 +28,9 @@ use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, SecondsF
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::relation_id::{read as read_id, read_consistent, stamp};
-use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceMessaging, WorkspaceRecord};
+use ou_db_pg::workspace_messaging::{
+    WorkspaceEventType, WorkspaceMessaging, WorkspaceRecord, WorkspaceType,
+};
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, MovedRow, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService,
@@ -160,7 +162,7 @@ pub(super) fn register(
             "UserSlack",
             "userSlackId",
             MethodHookKind::Workspace {
-                workspace_type: "Slack",
+                workspace_type: WorkspaceType::Slack,
                 account_id_col: "slackUserId",
                 account_name_col: "slackUserName",
             },
@@ -169,7 +171,7 @@ pub(super) fn register(
             "UserMicrosoftTeams",
             "userMicrosoftTeamsId",
             MethodHookKind::Workspace {
-                workspace_type: "MicrosoftTeams",
+                workspace_type: WorkspaceType::MicrosoftTeams,
                 account_id_col: "microsoftTeamsUserId",
                 account_name_col: "microsoftTeamsUserName",
             },
@@ -178,7 +180,7 @@ pub(super) fn register(
             "UserMattermost",
             "userMattermostId",
             MethodHookKind::Workspace {
-                workspace_type: "Mattermost",
+                workspace_type: WorkspaceType::Mattermost,
                 account_id_col: "mattermostUserId",
                 account_name_col: "mattermostUserName",
             },
@@ -190,6 +192,7 @@ pub(super) fn register(
                 rule_column: rule_col,
                 kind: method_kind,
                 postgres: deps.postgres.clone(),
+                workspace_messaging: Arc::new(deps.workspace_messaging.clone()),
                 encryption_secret: deps.encryption_secret.clone(),
                 billing_enabled: deps.billing_enabled,
                 cache: deps.cache.clone(),
