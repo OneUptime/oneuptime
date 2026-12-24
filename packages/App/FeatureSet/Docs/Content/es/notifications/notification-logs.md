@@ -83,8 +83,8 @@ Un código que no es de Twilio, como el estado HTTP con el que respondió tu pas
 
 | Estado | Qué significa |
 | --- | --- |
-| **Llamando** | Twilio realizó la llamada. Cambia en cuanto Twilio informa de cómo terminó la llamada. |
-| **Éxito** | Se contestó la llamada, y **Ver mensaje de estado** indica cuánto duró. Una llamada que aceptó la pasarela de SMS y llamadas del propio servidor queda en **Éxito** en cuanto la pasarela la acepta. |
+| **Llamando** | El proveedor realizó la llamada. Cambia en cuanto el proveedor informa de cómo terminó la llamada. |
+| **Éxito** | Se contestó la llamada, y **Ver mensaje de estado** indica cuánto duró. Una llamada que aceptó la pasarela de SMS y llamadas del propio servidor queda en **Éxito** en cuanto la pasarela la acepta, salvo que la pasarela informe de cómo terminan las llamadas. |
 | **Llamada perdida** | La llamada sonó sin respuesta: nadie contestó. |
 | **Ocupado** | La línea estaba ocupada, o se rechazó la llamada. |
 | **Buzón de voz** | El buzón de voz contestó una llamada de guardia. **Ver mensaje de estado** indica si se dejó un mensaje. |

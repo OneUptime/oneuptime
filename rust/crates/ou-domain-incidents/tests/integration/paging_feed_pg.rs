@@ -87,14 +87,20 @@ use ou_notifications::notification_records::{
     record_provider_report, PROVIDER_REPORT_MOVES_ON_FROM,
 };
 use ou_notifications::on_call_answers::OnCallKeypadAnswersRelay;
+use ou_notifications::provider_webhooks::{Webhook, PUBLIC_BASE};
 use ou_notifications::router::call_keypad::{
     sign_on_call_keypad_token, CallKeypadHandler, InMemoryKeypadReplayGuard, KeypadPressRequest,
     PgCallKeypadHandler,
 };
-use ou_notifications::router::{NotificationDataStore, PgNotificationDataStore};
+use ou_notifications::router::{
+    notification_router, NotificationDataStore, NotificationRouterState, PgNotificationDataStore,
+};
+use ou_notifications::saved_telephony::save_server_telephony;
 use ou_notifications::slack::SlackClient;
+use ou_notifications::voice_sms::TwimlStep;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_testkit::TestPgDatabase;
+use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -1140,6 +1146,78 @@ async fn a_level_whose_only_page_whatsapp_did_not_deliver_moves_on_at_once() -> 
         }),
         "{reasons:?}"
     );
+    Ok(())
+}
+
+/// The only page of Ada's level is a call, which Twilio takes and then reports that it could not
+/// connect: Grace, at the next level, is paged now.
+#[tokio::test]
+async fn a_level_whose_only_page_was_a_failed_call_moves_on_at_once() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    w.looks_levels_again();
+    let run = w.start().await?;
+    let (page, _) = w.notification_of(&run, ADA).await?;
+    let phone = Uuid::new_v4();
+    // Ada has a phone and no email, and is to be called now.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "UserCall" ("_id", "projectId", "userId", "phone", "verificationCode",
+               "isVerified", "version")
+           VALUES ('{phone}', '{PROJ}', '{ADA}', '+14155550100', '123456', true, 1);
+           UPDATE "Project" SET "enableCallNotifications" = true;
+           UPDATE "UserOnCallLogTimeline" SET "userEmailId" = NULL, "userCallId" = '{phone}',
+               "status" = 'Sending', "statusMessage" = 'Sending'
+           WHERE "_id" = '{page}';"#
+    )))
+    .execute(&w.pool)
+    .await?;
+    let account = json!({
+        "twilioAccountSID": "AC1", "twilioAuthToken": "secret-1",
+        "twilioPrimaryPhoneNumber": "+15550001111",
+    });
+    save_server_telephony(&w.pool, &account).await?;
+    let asked: Arc<Mutex<String>> = Arc::default();
+    let kept = Arc::clone(&asked);
+    let twilio = Router::new().fallback(move |body: String| {
+        *kept.lock() = body;
+        async { axum::Json(json!({ "sid": "CA1" })) }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, twilio).await });
+
+    let (pool, env) = (w.pool.clone(), EnvSource::new());
+    let sender =
+        ChannelDispatcher::new(pool, None, &env, false, PUBLIC_BASE).with_twilio_base_url(address);
+    let about = NotificationAbout {
+        project_id: Some(Uuid::parse_str(PROJ)?),
+        user_on_call_log_timeline_id: Some(page),
+        ..NotificationAbout::default()
+    };
+    let message = "API Outage".to_owned();
+    let steps = [TwimlStep::Say { message }];
+    let called = sender.make_call("+14155550100", "API Outage", &steps, &about);
+    let called = called.await;
+    assert!(called.sent, "{}", called.status_message);
+
+    // Twilio reports to the address that the call gave it.
+    let asked = asked.lock().clone();
+    let form: HashMap<_, _> = url::form_urlencoded::parse(asked.as_bytes()).collect();
+    let path = form["StatusCallback"].split('#').next().unwrap_or_default();
+    let path = path.strip_prefix(&format!("{PUBLIC_BASE}/notification"));
+    let path = path.ok_or("the address of another server")?;
+    let routes = NotificationRouterState {
+        twilio_public_base_url: PUBLIC_BASE.to_owned(),
+        ..NotificationRouterState::default()
+    };
+    let routes = routes.with_pg_stores(w.pool.clone(), Arc::clone(&w.service), None);
+    let routes = notification_router(Arc::new(routes));
+    for (status, level) in [("ringing", RULE_1), ("failed", RULE_2)] {
+        let report = Webhook::by("Twilio", "secret-1", path, &[("CallStatus", status)])?;
+        let answer = routes.clone().oneshot(report.request()?).await?;
+        assert_eq!(answer.status(), StatusCode::OK);
+        let lines = w.lines(&run).await?;
+        assert!(w.is_on(&run, level).await?, "{status}: {lines:?}");
+    }
     Ok(())
 }
 

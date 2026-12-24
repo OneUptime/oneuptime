@@ -83,8 +83,8 @@ Un code qui ne vient pas de Twilio, comme le statut HTTP qu'a renvoyé votre pas
 
 | Statut | Ce qu'il signifie |
 | --- | --- |
-| **Appel en cours** | Twilio a passé l'appel. Le statut change dès que Twilio indique comment l'appel s'est terminé. |
-| **Succès** | L'appel a été décroché, et **Voir le message de statut** indique sa durée. Un appel que la passerelle SMS et appels du serveur a pris est **Succès** dès que la passerelle l'accepte. |
+| **Appel en cours** | Le fournisseur a passé l'appel. Le statut change dès que le fournisseur indique comment l'appel s'est terminé. |
+| **Succès** | L'appel a été décroché, et **Voir le message de statut** indique sa durée. Un appel que la passerelle SMS et appels du serveur a pris est **Succès** dès que la passerelle l'accepte, sauf si la passerelle indique comment les appels se terminent. |
 | **Appel manqué** | L'appel a sonné sans réponse : personne n'a décroché. |
 | **Occupé** | La ligne était occupée, ou l'appel a été refusé. |
 | **Messagerie vocale** | La messagerie vocale a répondu à un appel d'astreinte. **Voir le message de statut** indique si un message a été laissé. |

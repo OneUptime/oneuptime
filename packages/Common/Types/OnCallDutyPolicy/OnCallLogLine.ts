@@ -168,7 +168,7 @@ export enum OnCallLogLineCode {
   EmailSentWithoutImages = "EmailSentWithoutImages",
   // A call that ended (#8576): how, how long, and its id.
   CallEnded = "CallEnded",
-  // A call Twilio placed and will say the end of (#11525): its id.
+  // A call its provider placed and will say the end of (#11525): its id.
   CallAwaitingOutcome = "CallAwaitingOutcome",
   /*
    * A person's page merged into their open page from another policy's run

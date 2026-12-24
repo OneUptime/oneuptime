@@ -322,8 +322,8 @@ function getCallStatusWords(
       return words(
         CALLING,
         M.OnItsWay,
-        translationKey("Twilio placed the call."),
-        translationKey("It changes once Twilio says how the call ended."),
+        translationKey("The provider placed the call."),
+        translationKey("It changes once the provider says how the call ended."),
       );
     case CallStatus.Success:
       // Twilio said it was answered: the message says so, and how long it lasted.
@@ -348,13 +348,14 @@ function getCallStatusWords(
       }
 
       /*
-       * Placed, and never told how it ended: on a server Twilio cannot call
-       * back, or before Calling was written.
+       * Placed, and never told how it ended: on a server its provider cannot
+       * call back, by a provider that reports nothing, or before Calling was
+       * written.
        */
       return words(
         SUCCESS,
         M.Done,
-        translationKey("Twilio placed the call."),
+        translationKey("The provider placed the call."),
         translationKey(
           "OneUptime was not told how it ended, so this is its last status.",
         ),
@@ -814,7 +815,7 @@ function getReportedDeliveryStatus(
  *     read (#11525): the delivery report writes its line on the
  *     notification as it does a failure's (API/SMS.ts, API/WhatsApp.ts);
  *   - a call still ringing, placed with its status callback (#11525): its
- *     notification says Twilio will tell how it ended
+ *     notification says its provider will tell how it ended
  *     (getCallAwaitingOutcomeMessage), as its log says Calling.
  *
  * Null for anything else: an SMS or a WhatsApp message on its way, whose
