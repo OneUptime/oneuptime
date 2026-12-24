@@ -208,7 +208,8 @@ pub(super) fn extract_project_id_from_query(query: &Map<String, Value>) -> Optio
 /// use distribution-aware aggregation (`sum(value)/sum(count)` for Avg, `sum(count)` for
 /// Count, `min(min)` for Min, `max(max)` for Max) instead of raw `sum(value)` (#14437).
 pub(super) async fn resolve_metric_routing_hints(
-    state: &AnalyticsApiState,
+    client: &ClickHouseClient,
+    cache: &dyn CacheBackend,
     req: &AggregateRequest,
 ) -> MetricRoutingHints {
     if req
@@ -233,7 +234,6 @@ pub(super) async fn resolve_metric_routing_hints(
         return MetricRoutingHints::default();
     }
 
-    let cache = state.cache.backend();
     let mut resolved: HashMap<String, Option<String>> = HashMap::with_capacity(names.len());
     let mut missing: Vec<String> = Vec::new();
 
@@ -251,7 +251,7 @@ pub(super) async fn resolve_metric_routing_hints(
 
     if !missing.is_empty() {
         let mut stmt = Statement::from_sql("SELECT name, any(metricPointType) AS pt FROM ");
-        stmt.push_identifier(state.client.database());
+        stmt.push_identifier(client.database());
         stmt.push_sql(".MetricItemV3 WHERE projectId = ");
         stmt.push_param(ChParamType::String, project_id.clone());
         if missing.len() == 1 {
@@ -263,8 +263,7 @@ pub(super) async fn resolve_metric_routing_hints(
         }
         stmt.push_sql(" AND retentionDate >= now() GROUP BY name");
 
-        match state
-            .client
+        match client
             .query_statement_json_values(&stmt, &QuerySettings::suggestion())
             .await
         {
@@ -358,7 +357,8 @@ pub(super) fn parse_bool_key_list(val: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn parse_sort_terms(
+/// The order a request asks for, column by column.
+pub fn parse_sort_terms(
     val: Option<&Value>,
 ) -> Result<Vec<(String, SortOrder)>, AnalyticsApiError> {
     let Some(obj) = val.and_then(Value::as_object) else {
