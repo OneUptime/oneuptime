@@ -1,6 +1,6 @@
 //! The workflows that wait for what the server does itself (#17122), on the server as it is
-//! composed: its own workers fire a burn rate rule and find a missed deadline, and each of them
-//! starts the workflow that listens for it.
+//! composed: its own workers move a page on, fire a burn rate rule and find a missed deadline,
+//! and each of them starts the workflow that listens for it.
 
 use chrono::{Duration, Utc};
 use ou_app::workers;
@@ -140,8 +140,9 @@ async fn seed_burning_slo(pool: &PgPool, project: Uuid) -> TestResult {
     .await
 }
 
-/// A burn rate rule that fires starts the workflows that turn a LaunchDarkly or an Unleash flag
-/// off, and a missed deadline one on the incident's SLA: each once, from the job the server runs.
+/// A page that moves on starts the workflow of "Tell Slack when an on-call policy changes
+/// status", a burn rate rule that fires the ones that turn a LaunchDarkly or an Unleash flag off,
+/// and a missed deadline one on the incident's SLA: each once, from the job the server runs.
 #[tokio::test]
 async fn what_the_servers_jobs_change_starts_the_workflows_that_wait_for_it() -> TestResult {
     logged();
@@ -157,6 +158,11 @@ async fn what_the_servers_jobs_change_starts_the_workflows_that_wait_for_it() ->
     let fired = ["lastAlertCreatedAt", "lastIncidentCreatedAt"];
     let mut waiting = Vec::new();
     for (job, trigger, columns) in [
+        (
+            "OnCallDutyPolicyExecutionLog:ExecutePendingExecutions",
+            "on-call-duty-policy-execution-log-on-update",
+            &["status"][..],
+        ),
         (
             "Slo:EvaluateSlos",
             "service-level-objective-burn-rate-rule-on-update",

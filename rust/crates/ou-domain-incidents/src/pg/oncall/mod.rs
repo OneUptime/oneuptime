@@ -55,7 +55,7 @@ pub(super) use ou_db_pg::milestones::{
     is_notification_delivered_status, ActivationMilestone, ProjectMilestones,
     ProjectMilestonesRelay,
 };
-pub(super) use ou_db_pg::{AccessChangeRelay, Slug};
+pub(super) use ou_db_pg::{announce_update, announce_upsert, AccessChangeRelay, Slug};
 pub(super) use ou_tz::Tz;
 pub(super) use parking_lot::RwLock;
 pub(super) use serde::Deserialize;
