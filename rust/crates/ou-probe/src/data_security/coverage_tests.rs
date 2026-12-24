@@ -331,6 +331,13 @@ async fn sql_sampler_covers_identifiers_pg_mysql_sqlserver_tablesample_and_caps(
         .iter()
         .any(|w| w.contains("5 tables in a row")));
 
+    // The Dashboard knows each of these sentences, and shows it in the language of its reader.
+    let known = ou_testkit::ScanWarnings::read()?;
+    for sampled in [&res, &expired_res, &byte_res, &list_err_res, &fail6_res] {
+        let said = &sampled.warnings;
+        assert!(known.unknown(said).is_empty(), "{said:?}");
+    }
+
     // 2. MySQL / MariaDB scan (including MAX_EXECUTION_TIME fallback to max_statement_time)
     let my_srv = fakes::mysql(script(vec![
         (
@@ -508,8 +515,11 @@ async fn the_documents_of_an_index_are_read_while_there_is_room_for_their_values
     assert!(!result.is_complete);
     assert_eq!(
         result.warnings,
-        ["Read only 400 documents of events: the values of more of them would take over 256\u{a0}MB of memory."]
+        ["Read only 400 documents of events: the values of more of them would take over 256 MB of memory."]
     );
+    let known = ou_testkit::ScanWarnings::read()?;
+    let warning = &result.warnings[0];
+    assert_eq!(known.key_of(warning), Some("searchDocumentsOutOfMemory"));
     Ok(())
 }
 
@@ -1126,6 +1136,19 @@ async fn data_security_d2_covers_engine_inference_secret_extractors_and_search_e
     .await?;
     assert!(!pg_expired.is_complete);
     assert!(pg_expired.warnings.iter().any(|w| w.contains("time limit")));
+
+    // The Dashboard knows each of these sentences, and shows it in the language of its reader.
+    let known = ou_testkit::ScanWarnings::read()?;
+    for sampled in [
+        &expired_res,
+        &fail_res,
+        &byte_res,
+        &pg_zero_bytes,
+        &pg_expired,
+    ] {
+        let said = &sampled.warnings;
+        assert!(known.unknown(said).is_empty(), "{said:?}");
+    }
 
     srv.abort();
     Ok(())

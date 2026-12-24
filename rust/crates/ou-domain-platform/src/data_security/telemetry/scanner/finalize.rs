@@ -360,15 +360,11 @@ pub(super) async fn finalize_sample(
     let mut is_complete = sample.is_complete;
     if sample.too_many_locations {
         is_complete = false;
-        warnings.push(format!(
-            "More than {TELEMETRY_SCAN_MAX_LOCATIONS_PER_STORE} distinct telemetry attributes were seen; only the first {TELEMETRY_SCAN_MAX_LOCATIONS_PER_STORE} were classified."
-        ));
+        warnings.push(warnings::too_many_attributes());
     }
     if sample.out_of_budget {
         is_complete = false;
-        warnings.push(
-            "The telemetry scan reached its byte budget before every record was read.".to_string(),
-        );
+        warnings.push(warnings::SAMPLE_OUT_OF_BUDGET.to_string());
     }
     warnings.extend(get_model_warnings(setup.model.as_ref(), &model_store_key));
 
@@ -520,14 +516,17 @@ pub async fn scan_project_telemetry(
         }
     }
 
-    let owner_names = read_owner_names(pool, project_id, &state.stores).await;
+    let owners = read_owners(pool, project_id, &state.stores).await;
     let shadow_detectors_by_store =
         get_telemetry_shadow_detectors(pool, project_id, &setup.allowed_values).await;
     let mut scans: Vec<TelemetryStoreScan> = Vec::with_capacity(state.stores.len());
-    for (_, sample) in state.stores {
+    for (_, mut sample) in state.stores {
+        if owners.is_gone(&sample) {
+            sample.warn(warnings::owner_gone(sample.is_rum_application));
+        }
         let service_id = sample.owner_id.clone();
         let store_kind = sample.kind;
-        let service_name = owner_names.get(&service_id.to_lowercase()).cloned();
+        let service_name = owners.name_of(&sample);
         let store_key = shadow_store_key(store_kind, &service_id);
         let detectors = shadow_detectors_by_store
             .get(&store_key)
@@ -747,7 +746,7 @@ pub async fn scan_project_telemetry_job(
             continue;
         }
         let owner_name = item.service_name.as_deref().unwrap_or("Service");
-        let data_store_id = ensure_telemetry_store(
+        let Some(data_store_id) = ensure_telemetry_store(
             &deps.service,
             &deps.pool,
             project_id,
@@ -758,7 +757,10 @@ pub async fn scan_project_telemetry_job(
             item.kind,
             finished_at,
         )
-        .await?;
+        .await?
+        else {
+            continue;
+        };
 
         let (written, created) = record_telemetry_scan(
             &deps.service,
