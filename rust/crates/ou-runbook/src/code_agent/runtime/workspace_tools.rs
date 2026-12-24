@@ -170,13 +170,19 @@ impl WorkspaceToolRuntime {
         let path = req_str(args, "path")?;
         let target = self.guard.resolve_for_read(path)?;
         let bytes = fs::read(&target.absolute_path).map_err(io_error)?;
-        if bytes.iter().take(8_000).any(|byte| *byte == 0) {
+        if is_binary(&bytes) {
             return Err(CodeAgentError::WorkspaceRefused(format!(
                 "{path} is not a text file."
             )));
         }
         let rel = target.relative_path.to_string_lossy().into_owned();
-        let window = read_file_window(&rel, &String::from_utf8_lossy(&bytes), args)?;
+        let text = String::from_utf8_lossy(&bytes);
+        let mut window = read_file_window(&rel, &text, args)?;
+        if matches!(text, Cow::Owned(_)) {
+            window.push_str(&format!(
+                "\n[{rel} is not UTF-8 text: what could not be read is shown as \u{FFFD}. Neither edit_file nor write_file changes it; say in your summary what should change in it.]"
+            ));
+        }
         self.read_files.insert(rel);
         Ok(window)
     }
@@ -195,13 +201,14 @@ impl WorkspaceToolRuntime {
         }
         let target = self.guard.resolve_for_write(path)?;
         let rel = target.relative_path.to_string_lossy().into_owned();
-        if target.absolute_path.is_file()
-            && !self.read_files.contains(&rel)
-            && !self.changed_files.contains(&rel)
-        {
-            return Err(CodeAgentError::WorkspaceRefused(format!(
-                "{rel} already exists, and you have not read it in this task. write_file replaces a whole file: read it first with read_file, and change it with edit_file, which replaces only the text you name."
-            )));
+        if target.absolute_path.is_file() {
+            let existing = fs::read(&target.absolute_path).map_err(io_error)?;
+            text_to_change(&rel, existing, "write_file", "writing it anew")?;
+            if !self.read_files.contains(&rel) && !self.changed_files.contains(&rel) {
+                return Err(CodeAgentError::WorkspaceRefused(format!(
+                    "{rel} already exists, and you have not read it in this task. write_file replaces a whole file: read it first with read_file, and change it with edit_file, which replaces only the text you name."
+                )));
+            }
         }
         // A file written is never the root, so it has a parent.
         fs::create_dir_all(target.absolute_path.parent().unwrap_or(self.guard.root()))
@@ -221,7 +228,7 @@ impl WorkspaceToolRuntime {
         let path = req_str(args, "path")?;
         let target = self.guard.resolve_for_write(path)?;
         let rel = target.relative_path.to_string_lossy().into_owned();
-        let existing = match fs::read_to_string(&target.absolute_path) {
+        let existing = match fs::read(&target.absolute_path) {
             Ok(existing) => existing,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Err(CodeAgentError::WorkspaceRefused(format!(
@@ -230,6 +237,7 @@ impl WorkspaceToolRuntime {
             }
             Err(error) => return Err(io_error(error)),
         };
+        let existing = text_to_change(&rel, existing, "edit_file", "an edit")?;
         let updated = apply_edits(&rel, &existing, args)?;
         fs::write(&target.absolute_path, &updated).map_err(io_error)?;
         self.changed_files.insert(rel.clone());
@@ -281,11 +289,14 @@ impl WorkspaceToolRuntime {
 
     /// The tools that go through the repository's files.
     async fn tool_files(&self, name: &str, args: &Value) -> Result<String, CodeAgentError> {
+        if name == "list_directory" {
+            return list_directory(&self.copy, &self.guard, &self.redactor, args).await;
+        }
         let files = repository_files(&self.copy, &self.redactor).await?;
-        match name {
-            "list_directory" => list_directory(&self.guard, &files, args),
-            "find_files" => find_files(&self.guard, &files, args),
-            _ => search_files(&self.guard, &files, args),
+        if name == "find_files" {
+            find_files(&self.guard, &files, args)
+        } else {
+            search_files(&self.guard, &files, args)
         }
     }
 
@@ -455,6 +466,31 @@ pub(super) fn read_question(calls: &[LlmToolCall]) -> Option<String> {
         .map(str::trim)
         .find(|question| !question.is_empty())
         .map(|question| question.chars().take(MAX_QUESTION_LENGTH).collect())
+}
+
+/// Whether `bytes`, a file's, are no text (Node's `isBinary`).
+fn is_binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(8_000).any(|byte| *byte == 0)
+}
+
+/// The text of `path`, a file that `tool` is about to change. What read_file could not show of a
+/// file in another encoding would be lost, so only UTF-8 text is changed.
+fn text_to_change(
+    path: &str,
+    bytes: Vec<u8>,
+    tool: &str,
+    change: &str,
+) -> Result<String, CodeAgentError> {
+    if is_binary(&bytes) {
+        return Err(CodeAgentError::WorkspaceRefused(format!(
+            "{path} is a binary file; {tool} changes text files only."
+        )));
+    }
+    String::from_utf8(bytes).map_err(|_| {
+        CodeAgentError::WorkspaceRefused(format!(
+            "{path} is not UTF-8 text, so {change} would change bytes you were never shown. Leave it as it is, or say in your summary what should change in it."
+        ))
+    })
 }
 
 /// A workspace file operation that failed, as the model is told of it.

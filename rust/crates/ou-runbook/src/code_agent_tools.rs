@@ -17,9 +17,11 @@ use regex_automata::nfa::thompson::WhichCaptures;
 use regex_automata::util::syntax;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -57,6 +59,10 @@ const SEARCH_MAX_RESULT_LINES: usize = 5_000;
 const SEARCH_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const GIT_LOG_DEFAULT_COUNT: i64 = 20;
 const GIT_LOG_MAX_COUNT: i64 = 200;
+/// A commit of `log`: one line, with the author's name and not the e-mail address.
+const GIT_LOG_FORMAT: &str = "--format=%h %ad %an: %s";
+/// A commit of `show`: as git shows one, without the author's e-mail address.
+const GIT_SHOW_FORMAT: &str = "--format=commit %H%nAuthor: %an%nDate:   %ad%n%n%w(0,4,4)%B";
 
 /// The time a command gets unless it asks for longer (`DEFAULT_AGENT_COMMAND_TIMEOUT_SECONDS`).
 pub const DEFAULT_AGENT_COMMAND_TIMEOUT_SECONDS: u64 = 120;
@@ -997,54 +1003,133 @@ fn below<'a>(prefix: &str, path: &'a str) -> Option<&'a str> {
     path.strip_prefix(prefix)?.strip_prefix('/')
 }
 
-/// `list_directory`: a folder of the repository of `files`, `depth` levels deep, folders
-/// ending with `/`.
-pub fn list_directory(
+/// The folders below `folder` that `.gitignore` leaves out, by their path below the root.
+async fn ignored_folders(
+    copy: &WorkingCopy,
+    folder: &str,
+    redactor: &SecretRedactor,
+) -> Result<HashSet<String>, CodeAgentError> {
+    let mut list = vec![
+        "--literal-pathspecs",
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+    ];
+    if !folder.is_empty() {
+        list.extend(["--", folder]);
+    }
+    let listed = copy.read_text(&list, redactor).await?;
+    Ok(listed
+        .split('\0')
+        .filter_map(|path| path.strip_suffix('/'))
+        .map(str::to_string)
+        .collect())
+}
+
+/// The lines of a folder's listing.
+struct Listing {
+    depth: usize,
+    /// The folders `.gitignore` leaves out, by their path below the repository's root.
+    ignored: HashSet<String>,
+    lines: Vec<String>,
+    is_cut: bool,
+}
+
+impl Listing {
+    /// Adds what is in `folder`, `level` levels below the folder asked for. `path` is its path
+    /// below the repository's root, "" for the root.
+    fn add(&mut self, folder: &Path, path: &str, level: usize) -> std::io::Result<()> {
+        let mut entries = fs::read_dir(folder)?.collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort_by_key(fs::DirEntry::file_name);
+        for entry in entries {
+            if self.lines.len() == LIST_DIRECTORY_MAX_ENTRIES {
+                self.is_cut = true;
+                break;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let kind = entry.file_type()?;
+            let below = if path.is_empty() {
+                name.clone()
+            } else {
+                format!("{path}/{name}")
+            };
+            let (mark, goes_in) = if kind.is_symlink() {
+                (" (link)", false)
+            } else if !kind.is_dir() {
+                ("", false)
+            } else if level + 1 == self.depth {
+                ("/", false)
+            } else if is_in_git_metadata(Path::new(&name)) {
+                ("/ (git metadata; not listed)", false)
+            } else if self.ignored.contains(&below) {
+                ("/ (ignored by .gitignore; not listed)", false)
+            } else {
+                ("/", true)
+            };
+            self.lines
+                .push(format!("{}{name}{mark}", "  ".repeat(level)));
+            if goes_in {
+                if let Err(error) = self.add(&entry.path(), &below, level + 1) {
+                    self.lines
+                        .push(format!("{}({error})", "  ".repeat(level + 1)));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `list_directory`: a folder of the repository as it is on the disk, `depth` levels deep,
+/// folders ending with `/`. The folder asked for is listed even where `.gitignore` leaves it
+/// out; one met on the way is only named, as `.git` is, and a link is not followed.
+pub async fn list_directory(
+    copy: &WorkingCopy,
     guard: &CodeAgentWorkspaceGuard,
-    files: &[String],
+    redactor: &SecretRedactor,
     args: &Value,
 ) -> Result<String, CodeAgentError> {
     let depth = optional_int(args, "depth")
         .unwrap_or(1)
         .clamp(1, LIST_DIRECTORY_MAX_DEPTH) as usize;
-    let prefix = folder_prefix(guard, Some(optional_str(args, "path").unwrap_or(".")))?;
-    let mut entries: BTreeMap<Vec<String>, bool> = BTreeMap::new();
-    for file in files {
-        let Some(rest) = below(&prefix, file) else {
-            continue;
-        };
-        let parts: Vec<&str> = rest.split('/').collect();
-        for level in 0..parts.len().min(depth) {
-            let key: Vec<String> = parts[..=level]
-                .iter()
-                .map(|part| part.to_string())
-                .collect();
-            entries.insert(key, level + 1 < parts.len());
+    let path = optional_str(args, "path").unwrap_or(".");
+    let target = guard.resolve_for_read(path)?;
+    match fs::metadata(&target.absolute_path) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err(refuse(format!("{path} is a file. read_file reads it."))),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Err(refuse(format!("{path} does not exist.")))
         }
+        Err(error) => return Err(CodeAgentError::Io(error.to_string())),
     }
-    if entries.is_empty() {
-        return Ok("(This folder has no files.)".to_string());
+    let relative = relative_string(&target.relative_path);
+    let folder: &str = if relative == "." { "" } else { &relative };
+    let ignored = if depth > 1 && copy.is_repository() {
+        ignored_folders(copy, folder, redactor).await?
+    } else {
+        HashSet::new()
+    };
+    let mut listing = Listing {
+        depth,
+        ignored,
+        lines: Vec::new(),
+        is_cut: false,
+    };
+    listing
+        .add(&target.absolute_path, folder, 0)
+        .map_err(|error| CodeAgentError::Io(error.to_string()))?;
+    if listing.lines.is_empty() {
+        return Ok("(empty directory)".to_string());
     }
-    let total = entries.len();
-    let mut out: Vec<String> = entries
-        .into_iter()
-        .take(LIST_DIRECTORY_MAX_ENTRIES)
-        .map(|(parts, is_folder)| {
-            let name = parts.last().cloned().unwrap_or_default();
-            format!(
-                "{}{name}{}",
-                "  ".repeat(parts.len() - 1),
-                if is_folder { "/" } else { "" }
-            )
-        })
-        .collect();
-    if total > LIST_DIRECTORY_MAX_ENTRIES {
-        out.push(format!(
-            "[... {} more entries: list a folder inside to see them.]",
-            total - LIST_DIRECTORY_MAX_ENTRIES
+    if listing.is_cut {
+        listing.lines.push(format!(
+            "[Stopped at {} entries. List a folder inside it, or a smaller depth; find_files finds files by name.]",
+            en_us_count(LIST_DIRECTORY_MAX_ENTRIES as u64)
         ));
     }
-    Ok(out.join("\n"))
+    Ok(listing.lines.join("\n"))
 }
 
 /// Escapes every character a regular expression reads specially.
@@ -1061,7 +1146,7 @@ fn escape_regex(text: &str) -> String {
 
 /// A glob (`**`, `*`, `?`, `{a,b}`, `[...]`) as a regular expression over a whole path.
 fn glob_regex(glob: &str) -> Result<Regex, CodeAgentError> {
-    let chars: Vec<char> = glob.chars().collect();
+    let chars: Vec<char> = glob.strip_prefix("./").unwrap_or(glob).chars().collect();
     let mut out = String::from("^");
     let mut open_braces = 0usize;
     let mut index = 0usize;
@@ -1196,34 +1281,42 @@ pub fn search_files(
         .clamp(0, SEARCH_MAX_CONTEXT_LINES) as usize;
     let files_only = flag(args, "files_only");
     let glob = match optional_str(args, "glob") {
+        Some(glob) if glob.starts_with('/') || glob.split('/').any(|part| part == "..") => {
+            return Err(refuse(
+                "glob matches paths inside the folder searched: no .. and no leading /.",
+            ))
+        }
         Some(glob) => Some((glob_regex(glob)?, glob.contains('/'))),
         None => None,
     };
-    let files: Vec<String> = match optional_str(args, "path") {
+    // A file named is searched alone, wherever it is.
+    let (prefix, named) = match optional_str(args, "path") {
         Some(path) => {
             let target = guard.resolve_for_read(path)?;
             if target.absolute_path.is_file() {
-                vec![relative_string(&target.relative_path)]
+                (
+                    String::new(),
+                    Some([relative_string(&target.relative_path)]),
+                )
             } else {
-                let prefix = folder_prefix(guard, Some(path))?;
-                files
-                    .iter()
-                    .filter(|file| below(&prefix, file).is_some())
-                    .cloned()
-                    .collect()
+                (folder_prefix(guard, Some(path))?, None)
             }
         }
-        None => files.to_vec(),
+        None => (String::new(), None),
     };
+    let files = named.as_ref().map_or(files, |file| file.as_slice());
     let mut out: Vec<String> = Vec::new();
     let mut stopped = false;
     for file in files {
+        let Some(in_folder) = below(&prefix, file) else {
+            continue;
+        };
         if let Some((glob, by_path)) = &glob {
-            if !glob_matches(glob, *by_path, &file) {
+            if !glob_matches(glob, *by_path, in_folder) {
                 continue;
             }
         }
-        let full = guard.root().join(&file);
+        let full = guard.root().join(file);
         if fs::metadata(&full).map_or(true, |meta| meta.len() > SEARCH_MAX_FILE_BYTES) {
             continue;
         }
@@ -1245,7 +1338,7 @@ pub fn search_files(
             continue;
         }
         if files_only {
-            out.push(file);
+            out.push(file.clone());
         } else if context == 0 {
             out.extend(
                 matches
@@ -1379,7 +1472,16 @@ pub fn git_command(
             let count = optional_int(args, "max_count")
                 .unwrap_or(GIT_LOG_DEFAULT_COUNT)
                 .clamp(1, GIT_LOG_MAX_COUNT);
-            push(&mut command, &["log", "--no-ext-diff", "--no-textconv"]);
+            push(
+                &mut command,
+                &[
+                    "log",
+                    "--date=short",
+                    GIT_LOG_FORMAT,
+                    "--no-ext-diff",
+                    "--no-textconv",
+                ],
+            );
             command.push(format!("--max-count={count}"));
             if stat {
                 push(&mut command, &["--stat"]);
@@ -1392,17 +1494,31 @@ pub fn git_command(
             }
         }
         "show" => {
-            push(&mut command, &["show", "--no-ext-diff", "--no-textconv"]);
+            push(
+                &mut command,
+                &[
+                    "show",
+                    "--date=short",
+                    GIT_SHOW_FORMAT,
+                    "--no-ext-diff",
+                    "--no-textconv",
+                ],
+            );
             if stat {
                 push(&mut command, &["--stat"]);
             }
-            command.push(revision.clone().unwrap_or_else(|| "HEAD".to_string()));
+            command.push(match &revision {
+                // A tag as the commit it names: git shows who made a tag with the address.
+                Some(revision) if !revision.contains(':') => format!("{revision}^{{commit}}"),
+                Some(revision) => revision.clone(),
+                None => "HEAD".to_string(),
+            });
         }
         "blame" => {
             if path.is_none() {
                 return Err(refuse("blame needs the path of a file."));
             }
-            push(&mut command, &["blame", "--no-textconv"]);
+            push(&mut command, &["blame", "--no-textconv", "--date=short"]);
             let start = optional_int(args, "start_line").filter(|line| *line >= 1);
             let end = optional_int(args, "end_line").filter(|line| *line >= 1);
             match (start, end) {
@@ -1459,10 +1575,53 @@ fn read_edits(args: &Value) -> Result<Vec<Edit>, CodeAgentError> {
     }
 }
 
-/// `edit_file`'s change to `existing`: every edit in order, or an error and none.
+/// Where `old` stands in `text`. read_file shows lines without their ends, so a plain line end
+/// in `old` stands for a Windows one as well; an `old` with Windows ones is taken as written.
+fn places_of(old: &str, text: &str) -> Vec<Range<usize>> {
+    let shown = if old.contains('\r') {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.replace("\r\n", "\n"))
+    };
+    // Where `shown` left out a `\r`: each moves what comes after it by one byte.
+    let left_out: Vec<usize> = if shown.len() == text.len() {
+        Vec::new()
+    } else {
+        text.match_indices("\r\n")
+            .enumerate()
+            .map(|(before, (at, _))| at - before)
+            .collect()
+    };
+    let in_text = |at: usize| at + left_out.partition_point(|line_end| *line_end < at);
+    shown
+        .match_indices(old)
+        .map(|(at, found)| in_text(at)..in_text(at + found.len()))
+        .collect()
+}
+
+/// `edit`'s new text with the line ends of `replaced`, the text it takes the place of; where
+/// that has none, or both kinds, with the ones most lines of the file have.
+fn new_text<'a>(edit: &'a Edit, replaced: &str, file_has_windows_ends: bool) -> Cow<'a, str> {
+    let windows = replaced.matches("\r\n").count();
+    let all = replaced.matches('\n').count();
+    let takes_windows_ends = if all > 0 && (windows == 0 || windows == all) {
+        windows == all
+    } else {
+        file_has_windows_ends
+    };
+    if takes_windows_ends && !edit.old_text.contains('\r') {
+        Cow::Owned(edit.new_text.replace("\r\n", "\n").replace('\n', "\r\n"))
+    } else {
+        Cow::Borrowed(&edit.new_text)
+    }
+}
+
+/// `edit_file`'s change to `existing`: every edit in order, or an error and none. The file
+/// keeps its line ends, the lines an edit adds included.
 pub fn apply_edits(path: &str, existing: &str, args: &Value) -> Result<String, CodeAgentError> {
     let edits = read_edits(args)?;
     let several = edits.len() > 1;
+    let has_windows_ends = existing.matches("\r\n").count() * 2 > existing.matches('\n').count();
     let mut text = existing.to_string();
     for (index, edit) in edits.iter().enumerate() {
         let which = if several {
@@ -1475,22 +1634,27 @@ pub fn apply_edits(path: &str, existing: &str, args: &Value) -> Result<String, C
                 "{which}old_text must not be empty; create a file with write_file."
             )));
         }
-        let count = text.matches(edit.old_text.as_str()).count();
-        if count == 0 {
+        let places = places_of(&edit.old_text, &text);
+        if places.is_empty() {
             return Err(refuse(format!(
                 "{which}old_text was not found in {path}. It must match the file exactly, whitespace and indentation included, without read_file's line numbers. No edit was made."
             )));
         }
-        if count > 1 && !edit.replace_all {
+        if places.len() > 1 && !edit.replace_all {
             return Err(refuse(format!(
-                "{which}old_text is in {path} {count} times. Include more of the lines around it so it matches one place, or set replace_all. No edit was made."
+                "{which}old_text is in {path} {} times. Include more of the lines around it so it matches one place, or set replace_all. No edit was made.",
+                places.len()
             )));
         }
-        text = if edit.replace_all {
-            text.replace(&edit.old_text, &edit.new_text)
-        } else {
-            text.replacen(&edit.old_text, &edit.new_text, 1)
-        };
+        let mut edited = String::with_capacity(text.len());
+        let mut copied = 0;
+        for place in places {
+            edited.push_str(&text[copied..place.start]);
+            copied = place.end;
+            edited.push_str(&new_text(edit, &text[place], has_windows_ends));
+        }
+        edited.push_str(&text[copied..]);
+        text = edited;
     }
     Ok(text)
 }
