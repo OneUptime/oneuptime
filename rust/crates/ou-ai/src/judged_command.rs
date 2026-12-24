@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use crate::auto_remediation::command_access::without_closing_full_stop;
 
 /// What a job carries of a command its policy lets run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct JudgedCommand {
     program: String,
     args: Vec<String>,

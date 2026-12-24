@@ -329,7 +329,7 @@ async fn agent_job_pg_of_run_wait_timeout_read_and_hand_over_cover_branches() ->
     Ok(())
 }
 
-/// A project whose Docker host, vCenter and cluster each have their AI agent, and a fix in it.
+/// A project whose vCenter and cluster each have their AI agent, and a fix in it.
 struct Agents {
     fix: Suggestion,
     vcenter: Uuid,

@@ -285,7 +285,8 @@ pub async fn read_through_agent(
     text: &str,
     step: &str,
 ) -> Result<Option<AgentJob>, sqlx::Error> {
-    let Ok(judged) = JudgedCommand::of_kubectl(text) else {
+    let read = JudgedCommand::of_kubectl(text).and_then(|read| read.that_only_reads("the cluster"));
+    let Ok(read) = read else {
         return Ok(None);
     };
     if command_switches::check_cluster(pool, fix.project_id, cluster, Switch::Fixes)
@@ -316,7 +317,7 @@ pub async fn read_through_agent(
     .bind(fix.project_id)
     .bind(step)
     .bind(text)
-    .bind(judged.into_payload(json!({})))
+    .bind(read.into_payload(json!({})))
     .bind(READ_TIMEOUT_MS)
     .bind(CLAIM_TIMEOUT_SECONDS as f64)
     .bind(fix.ai_run_id)
