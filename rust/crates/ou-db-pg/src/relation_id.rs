@@ -105,6 +105,32 @@ pub fn stamp(data: &mut Map<String, Value>, keys: &[&str], id: Option<&str>) {
     }
 }
 
+/// Leaves a write to a record that has one owner, a person or a team, with the one it gives it to:
+/// each reference under its id column alone, and the other cleared where it names one of the two.
+/// A write that names both keeps both, and one that only clears one leaves the other alone.
+/// `owners` are the names of each reference, its id column first, and its title in a refusal.
+pub fn hold_to_one_owner(
+    data: &mut Map<String, Value>,
+    owners: [(&[&str], &str); 2],
+) -> Result<(), DbError> {
+    let mut is_given = [false; 2];
+    for ((keys, title), is_given) in owners.into_iter().zip(&mut is_given) {
+        if is_present(data, keys) {
+            let owner = read_consistent(data, keys, title)?;
+            stamp(data, keys, owner.as_deref());
+            *is_given = owner.is_some();
+        }
+    }
+    let [(first, _), (second, _)] = owners;
+    let other = match is_given {
+        [true, false] => second,
+        [false, true] => first,
+        _ => return Ok(()),
+    };
+    stamp(data, other, None);
+    Ok(())
+}
+
 /// The refusal of a write that names one reference twice, differently (Node's
 /// `RelationIdUtil.getConflictMessage`).
 pub fn conflict_message(title: &str, keys_sent: &[&str]) -> String {
@@ -211,5 +237,53 @@ mod tests {
         stamp(&mut stamped, &[], Some("a1"));
         assert_eq!(stamped, data(json!({"cloudAccountId": null})));
         Ok(())
+    }
+
+    #[test]
+    fn a_record_is_one_persons_or_one_teams() {
+        const OWNERS: [(&[&str], &str); 2] =
+            [(&["userId", "user"], "User"), (&["teamId", "team"], "Team")];
+        for (sent, written) in [
+            (
+                json!({"userId": "u"}),
+                json!({"userId": "u", "teamId": null}),
+            ),
+            (
+                json!({"user": {"_id": "u"}}),
+                json!({"userId": "u", "teamId": null}),
+            ),
+            (
+                json!({"teamId": "t"}),
+                json!({"userId": null, "teamId": "t"}),
+            ),
+            (
+                json!({"team": {"_id": "t"}, "user": null}),
+                json!({"userId": null, "teamId": "t"}),
+            ),
+            (
+                json!({"userId": "u", "team": {"_id": "t"}}),
+                json!({"userId": "u", "teamId": "t"}),
+            ),
+            (json!({"userId": null}), json!({"userId": null})),
+            (json!({"team": null}), json!({"teamId": null})),
+            (
+                json!({"userId": "", "teamId": null}),
+                json!({"userId": null, "teamId": null}),
+            ),
+            (json!({"name": "x"}), json!({"name": "x"})),
+        ] {
+            let mut left = data(sent.clone());
+            assert_eq!(hold_to_one_owner(&mut left, OWNERS), Ok(()), "{sent}");
+            assert_eq!(Value::Object(left), written, "{sent}");
+        }
+        let mut two = data(json!({"userId": "u", "user": {"_id": "v"}}));
+        let refused = hold_to_one_owner(&mut two, OWNERS);
+        assert_eq!(
+            refused,
+            Err(DbError::BadData(conflict_message(
+                "User",
+                &["userId", "user"]
+            )))
+        );
     }
 }

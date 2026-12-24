@@ -7,6 +7,10 @@ use crate::executors::telemetry::assigned_exceptions::{
 use crate::test_helpers::seed_person;
 use crate::testing::run_owed_notices;
 use crate::user_notifications::EVENT_EXCEPTION_ASSIGNED;
+use ou_db_pg::{
+    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+};
+use ou_model_hooks::telemetry_exception::TelemetryExceptionHooks;
 use ou_notifications::test_mail::TestMail;
 use ou_testkit::TestPgDatabase;
 use sqlx::PgPool;
@@ -164,6 +168,60 @@ async fn only_those_who_may_read_an_exception_are_told_it_was_assigned_to_them()
         shop.assign("ErrA", &ana, alone).await?;
     }
     assert_eq!(shop.mailed().await?, []);
+    Ok(())
+}
+
+/// Who had an exception is not told that it was given to a team, and who is on the team is.
+#[tokio::test]
+async fn an_exception_is_handed_from_a_person_to_a_team_and_back() -> TestResult {
+    let Some(shop) = Shop::new().await? else {
+        return Ok(());
+    };
+    let ana = shop.person("ana", &[whole("ProjectOwner")]).await?;
+    let mia = shop.person("mia", &[whole("ProjectMember")]).await?;
+    let mut nights = Vec::new();
+    let night = shop.add("Team", json!({ "name": "Nights" })).await?;
+    for name in ["pat", "zoe"] {
+        let person = shop.person(name, &[whole("ProjectMember")]).await?;
+        let member = json!({ "teamId": night, "userId": person, "hasAcceptedInvitation": true });
+        shop.add("TeamMember", member).await?;
+        nights.push((
+            format!("{name}@example.com"),
+            "Exception assigned to Nights: ErrG".to_string(),
+        ));
+    }
+    let to_mia = json!({ "assigneeUserId": mia });
+    let exception = Uuid::parse_str(&shop.assign("ErrG", &ana, to_mia).await?)?;
+    let mias = [(
+        "mia@example.com".to_string(),
+        "Exception assigned to you: ErrG".to_string(),
+    )];
+    assert_eq!(shop.mailed().await?, mias);
+
+    let mut hooks = PgHookRegistry::new();
+    let of_exceptions = Arc::new(TelemetryExceptionHooks::new(None));
+    hooks.register("TelemetryException", of_exceptions)?;
+    let config = PgServiceConfig {
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(shop.pool.clone(), None)),
+        config,
+    );
+    let exceptions = find_table("TelemetryException").ok_or("no such table")?;
+    let mut by_ana = InteractionProps::root();
+    by_ana.user_id = Some(ana);
+    for (owner, told) in [
+        (json!({ "assignToTeamId": night }), nights.as_slice()),
+        (json!({ "assignToUserId": mia }), mias.as_slice()),
+    ] {
+        let owner = owner.as_object().cloned().unwrap_or_default();
+        service
+            .update_one_by_id(exceptions, exception, owner, None, &by_ana)
+            .await?;
+        assert_eq!(shop.mailed().await?, told);
+    }
     Ok(())
 }
 

@@ -28,7 +28,10 @@ use ou_ai::{ClosedLoopEventNotification, ClosedLoopEventPublisher, GitHubApp};
 use ou_cache::LocalCacheBackend;
 use ou_code_host::pull_request_state::PullRequestState;
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::{DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+};
+use ou_model_hooks::telemetry_exception::TelemetryExceptionHooks;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -289,10 +292,14 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
     .bind(INSTALLATION)
     .execute(&pool)
     .await?;
+    let mut hooks = PgHookRegistry::new();
+    let of_exceptions = Arc::new(TelemetryExceptionHooks::new(None));
+    hooks.register("TelemetryException", of_exceptions)?;
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
             encryption_secret: ["fix", "production", "verify"].join("-"),
+            hooks,
             ..PgServiceConfig::default()
         },
     ));
@@ -794,6 +801,14 @@ async fn a_deploy_of_the_fixs_commit_ships_it_and_an_occurrence_since_reopens_it
     let (is_resolved, regressed_at) = h.exception_state(exception_id).await?;
     assert!(!is_resolved);
     assert!(regressed_at.is_some());
+    let activity: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "activityType" FROM "TelemetryExceptionActivity"
+           WHERE "telemetryExceptionId" = $1"#,
+    )
+    .bind(exception_id)
+    .fetch_all(&h.pool)
+    .await?;
+    assert_eq!(activity, ["Regressed"]);
     // Announced to the agents following the project.
     let events = announced.events.lock();
     assert_eq!(events.len(), 1);

@@ -20,6 +20,7 @@ mod custom_field_option_renames;
 mod custom_field_renames;
 mod data_pipeline_owner_rules;
 mod discovered_names;
+mod exception_triage;
 mod feed;
 mod form_records;
 mod incident_episode_feed;
