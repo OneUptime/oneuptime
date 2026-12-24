@@ -13,6 +13,7 @@ pub use ou_telemetry::billable::{
 /// The attribute an exception row says where it was found under, and the source the logs
 /// ingest writes in it: the ingest's own, so what it writes and what is billed cannot disagree.
 pub use ou_telemetry::billable::{EXCEPTION_SOURCE_ATTRIBUTE, EXCEPTION_SOURCE_LOG};
+use ou_telemetry::service_resolution::TelemetryPillar;
 use std::fmt;
 
 /// A product usage is counted for (`TELEMETRY_USAGE_PRODUCT_TYPES`).
@@ -90,6 +91,19 @@ impl UsageProduct {
         }
     }
 
+    /// The type of telemetry it is in the retention settings. None for session
+    /// replay, which its application says the days of.
+    pub fn pillar(self) -> Option<TelemetryPillar> {
+        match self {
+            Self::Logs => Some(TelemetryPillar::Logs),
+            Self::Metrics => Some(TelemetryPillar::Metrics),
+            Self::Traces => Some(TelemetryPillar::Traces),
+            Self::Profiles => Some(TelemetryPillar::Profiles),
+            Self::SecurityEvents => Some(TelemetryPillar::SecurityEvents),
+            Self::SessionReplay => None,
+        }
+    }
+
     /// What a row of `data_ingested_in_gb` kept `retention_in_days` costs,
     /// in USD, where billing is on: the product's price for everything the
     /// row is billed for (`TelemetryMeteredPlan.getTotalCostInUSD`).
@@ -115,15 +129,46 @@ impl fmt::Display for UsageProduct {
     }
 }
 
-/// The days telemetry is billed for that is kept `kept_in_days`, where its resource, or else its
-/// project, keeps telemetry for `general_in_days`.
+/// How long a row is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct KeptFor {
+    /// The days, as it was stamped when it arrived.
+    pub days: i64,
+    /// Whether OneUptime keeps it by a rule of its own, whatever the project has set: an exception
+    /// as long as the log or span it was found in, and see [`is_kept_by_own_rule`].
+    pub by_own_rule: bool,
+}
+
+/// How long somebody has set the telemetry of one product to be kept that a service or resource
+/// sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetRetention {
+    /// Its general days: its own, or else its project's.
+    pub general_in_days: i64,
+    /// The most days that any of it is set to be kept, by a setting for the type of telemetry, a
+    /// severity or a status.
+    pub longest_in_days: i64,
+}
+
+/// The days telemetry is billed for: the days it is kept.
 ///
-/// Nobody pays for days that nothing is kept: what is kept shorter, by a setting for its type, its
-/// severity or its status, is billed for the days it is kept. What is kept longer costs what it did
-/// before, the general days: whether its price is to follow it too is not decided yet (#17989). To
-/// make it follow, answer `kept_in_days`.
-pub fn billed_days(kept_in_days: i64, general_in_days: i64) -> i64 {
-    kept_in_days.min(general_in_days)
+/// What a setting for its type, its severity or its status keeps shorter than the rest costs less,
+/// and what one keeps longer costs more (#17989). But nobody pays for days that nobody has set:
+/// what OneUptime keeps longer by a rule of its own is billed for the general days, and nothing for
+/// more than the longest days that are set.
+pub fn billed_days(kept: KeptFor, set: SetRetention) -> i64 {
+    let most = if kept.by_own_rule {
+        set.general_in_days
+    } else {
+        set.general_in_days.max(set.longest_in_days)
+    };
+    kept.days.min(most)
+}
+
+/// Whether the telemetry of a resource of `primary_entity_type` is kept by a rule of OneUptime's
+/// own: what a probe reads of a network device is kept as long as the readings of monitors.
+pub fn is_kept_by_own_rule(primary_entity_type: Option<&str>) -> bool {
+    primary_entity_type == Some("NetworkDevice")
 }
 
 /// What a GB of telemetry costs, kept for the retention below
@@ -268,11 +313,30 @@ mod tests {
     }
 
     #[test]
-    fn what_is_kept_shorter_than_the_rest_is_billed_for_its_own_days() {
-        assert_eq!(billed_days(14, 30), 14);
-        assert_eq!(billed_days(30, 30), 30);
-        // Kept longer: the price of the general days, for now.
-        assert_eq!(billed_days(90, 30), 30);
+    fn telemetry_is_billed_for_the_days_it_is_kept_and_for_none_that_nobody_has_set() {
+        let set = SetRetention {
+            general_in_days: 30,
+            longest_in_days: 90,
+        };
+        let billed = |days, by_own_rule, set| billed_days(KeptFor { days, by_own_rule }, set);
+        assert_eq!(billed(14, false, set), 14);
+        assert_eq!(billed(30, false, set), 30);
+        assert_eq!(billed(60, false, set), 60);
+        assert_eq!(billed(90, false, set), 90);
+        assert_eq!(billed(400, false, set), 90);
+        // All of the type is set to be kept shorter than the rest.
+        let shorter = SetRetention {
+            general_in_days: 30,
+            longest_in_days: 14,
+        };
+        assert_eq!(billed(14, false, shorter), 14);
+        assert_eq!(billed(60, false, shorter), 30);
+        // By a rule of OneUptime's own.
+        assert_eq!(billed(7, true, set), 7);
+        assert_eq!(billed(90, true, set), 30);
+        assert!(is_kept_by_own_rule(Some("NetworkDevice")));
+        assert!(!is_kept_by_own_rule(Some("Host")));
+        assert!(!is_kept_by_own_rule(None));
     }
 
     #[test]

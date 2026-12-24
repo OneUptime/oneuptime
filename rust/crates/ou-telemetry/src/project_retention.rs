@@ -71,9 +71,38 @@ impl ProjectRetention {
         resource_config: Option<&Value>,
         resource_days: Option<i64>,
     ) -> i64 {
+        self.days_in(pillar, None, resource_config, resource_days)
+    }
+
+    /// The most days any row of `pillar` is kept whose service or resource has `resource_config`
+    /// and `resource_days` of its own: by its severity, by its status or by neither.
+    pub fn longest_days_of(
+        &self,
+        pillar: TelemetryPillar,
+        resource_config: Option<&Value>,
+        resource_days: Option<i64>,
+    ) -> i64 {
+        pillar
+            .retention_buckets()
+            .iter()
+            .map(|bucket| self.days_in(pillar, Some(bucket), resource_config, resource_days))
+            .fold(
+                self.days_of(pillar, resource_config, resource_days),
+                i64::max,
+            )
+    }
+
+    /// The days a row of `pillar` with the severity or status `bucket` is kept.
+    fn days_in(
+        &self,
+        pillar: TelemetryPillar,
+        bucket: Option<&str>,
+        resource_config: Option<&Value>,
+        resource_days: Option<i64>,
+    ) -> i64 {
         resolve_telemetry_retention_days(
             pillar,
-            None,
+            bucket,
             resource_config,
             resource_days,
             self.config.as_ref(),
@@ -86,6 +115,7 @@ impl ProjectRetention {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service_resolution::{log_severity_retention_bucket, span_status_retention_bucket};
     use serde_json::json;
 
     #[derive(Debug)]
@@ -130,5 +160,50 @@ mod tests {
         assert_eq!(project.days_of(pillar, None, Some(5)), 5);
         assert_eq!(retention(config, Some(20)).days_of(pillar, None, None), 20);
         assert_eq!(ProjectRetention::default().days_of(pillar, None, None), 15);
+    }
+
+    #[test]
+    fn the_longest_days_are_the_most_that_any_row_of_the_type_is_kept() {
+        let service = json!({ "logs": { "bySeverity": { "Fatal": 120 } } });
+        let config = Some(json!({
+            "logs": { "default": 14, "bySeverity": { "Error": 90, "Debug": 3 } },
+            "traces": { "byStatus": { "1": 3 } },
+            "metrics": { "default": 60 },
+        }));
+        let (logs, traces) = (TelemetryPillar::Logs, TelemetryPillar::Traces);
+        let project = retention(config.clone(), None);
+        assert_eq!(project.longest_days_of(logs, None, None), 90);
+        assert_eq!(project.longest_days_of(traces, None, None), 7);
+        assert_eq!(
+            project.longest_days_of(TelemetryPillar::Metrics, None, None),
+            60
+        );
+        assert_eq!(
+            project.longest_days_of(TelemetryPillar::Profiles, None, None),
+            7
+        );
+        // A service's own days take the place of all its project says.
+        assert_eq!(project.longest_days_of(logs, None, Some(20)), 20);
+        assert_eq!(project.longest_days_of(logs, Some(&service), Some(20)), 120);
+        let held = retention(config, Some(30));
+        assert_eq!(held.longest_days_of(logs, Some(&service), None), 30);
+    }
+
+    #[test]
+    fn every_severity_and_every_status_counts_for_the_longest_days() {
+        for number in 0..=24 {
+            let severity = log_severity_retention_bucket("", number);
+            let config = json!({ "logs": { "bySeverity": { severity: 90 } } });
+            let longest =
+                retention(Some(config), None).longest_days_of(TelemetryPillar::Logs, None, None);
+            assert_eq!(longest, 90, "{severity}");
+        }
+        for code in 0..=2 {
+            let status = span_status_retention_bucket(code);
+            let config = json!({ "traces": { "byStatus": { status: 90 } } });
+            let longest =
+                retention(Some(config), None).longest_days_of(TelemetryPillar::Traces, None, None);
+            assert_eq!(longest, 90, "{status}");
+        }
     }
 }
