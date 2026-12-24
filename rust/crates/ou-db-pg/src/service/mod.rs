@@ -582,6 +582,15 @@ impl PgService {
         &self.config.encryption_secret
     }
 
+    /// The same, and the secret it replaced while one is set: for what reads an encrypted column
+    /// in a transaction of its own.
+    pub fn encryption_secrets(&self) -> (&str, Option<&str>) {
+        (
+            &self.config.encryption_secret,
+            self.config.previous_encryption_secret.as_deref(),
+        )
+    }
+
     /// Registers `PgHooks` for `table_name`, over any hooks it had.
     pub fn register_hooks(&mut self, table_name: &'static str, hooks: Arc<dyn PgHooks>) {
         self.hooks
