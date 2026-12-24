@@ -1101,26 +1101,39 @@ pub(crate) fn acknowledge_snmp_inform(inform: &[u8]) -> Result<Vec<u8>, SnmpErro
     Ok(ber_tlv(0x30, &answer))
 }
 
-/// Maps an RFC 3414 §5 `usmStats` OID to its human-readable counter name.
-pub fn usm_stats_name(oid: &str) -> Option<&'static str> {
-    let clean = oid.trim().trim_start_matches('.');
-    match clean {
-        "1.3.6.1.6.3.15.1.1.1" | "1.3.6.1.6.3.15.1.1.1.0" => Some("usmStatsUnsupportedSecLevels"),
-        "1.3.6.1.6.3.15.1.1.2" | "1.3.6.1.6.3.15.1.1.2.0" => Some("usmStatsNotInTimeWindows"),
-        "1.3.6.1.6.3.15.1.1.3" | "1.3.6.1.6.3.15.1.1.3.0" => Some("usmStatsUnknownUserNames"),
-        "1.3.6.1.6.3.15.1.1.4" | "1.3.6.1.6.3.15.1.1.4.0" => Some("usmStatsUnknownEngineIDs"),
-        "1.3.6.1.6.3.15.1.1.5" | "1.3.6.1.6.3.15.1.1.5.0" => Some("usmStatsWrongDigests"),
-        "1.3.6.1.6.3.15.1.1.6" | "1.3.6.1.6.3.15.1.1.6.0" => Some("usmStatsDecryptionErrors"),
-        _ => None,
-    }
+/// What a device objects to in an SNMPv3 request, which it says by naming its counter of such
+/// requests (`usmStats`, RFC 3414 §5): the counter's number, the words Node's probe had for the
+/// objection, and what an SNMP walk calls it (`SnmpWalkAuthenticationReason`).
+pub(super) const USM_OBJECTIONS: [(u32, &str, &str); 6] = [
+    (1, "Unsupported Security Level", "unsupportedSecurityLevel"),
+    (NOT_IN_TIME_WINDOW, "Not In Time Window", "notInTimeWindow"),
+    (3, "Unknown User Name", "unknownUser"),
+    (UNKNOWN_ENGINE_ID, "Unknown Engine ID", "unknownEngineId"),
+    (
+        5,
+        "Wrong Digest (incorrect password, community or key)",
+        "wrongDigest",
+    ),
+    (6, "Decryption Error", "decryption"),
+];
+const NOT_IN_TIME_WINDOW: u32 = 2;
+const UNKNOWN_ENGINE_ID: u32 = 4;
+
+/// The number of the counter that a Report PDU names.
+fn usm_counter(msg: &SnmpMessage) -> Option<u32> {
+    msg.varbinds.iter().find_map(|vb| {
+        let oid = vb.oid.trim().trim_start_matches('.');
+        let number = oid.strip_prefix("1.3.6.1.6.3.15.1.1.")?;
+        number.strip_suffix(".0").unwrap_or(number).parse().ok()
+    })
 }
 
-/// Formats an SNMPv3 Report PDU (`0xA8`) into an actionable human-readable error message.
+/// Says what an SNMPv3 Report PDU (`0xA8`) objects to.
 pub fn format_snmp_report_error(msg: &SnmpMessage) -> String {
-    for vb in &msg.varbinds {
-        if let Some(name) = usm_stats_name(&vb.oid) {
-            return format!("SNMPv3 Report PDU: {name} ({})", vb.oid);
-        }
+    let counter = usm_counter(msg);
+    let mut objections = USM_OBJECTIONS.iter();
+    if let Some((_, words, _)) = objections.find(|(number, ..)| Some(*number) == counter) {
+        return (*words).to_string();
     }
     if let Some(first) = msg.varbinds.first() {
         format!(
@@ -1134,19 +1147,11 @@ pub fn format_snmp_report_error(msg: &SnmpMessage) -> String {
 }
 
 pub(super) fn is_not_in_time_windows_report(msg: &SnmpMessage) -> bool {
-    msg.pdu_tag == PDU_REPORT
-        && msg
-            .varbinds
-            .iter()
-            .any(|vb| usm_stats_name(&vb.oid) == Some("usmStatsNotInTimeWindows"))
+    msg.pdu_tag == PDU_REPORT && usm_counter(msg) == Some(NOT_IN_TIME_WINDOW)
 }
 
 pub(super) fn is_unknown_engine_id_report(msg: &SnmpMessage) -> bool {
-    msg.pdu_tag == PDU_REPORT
-        && msg
-            .varbinds
-            .iter()
-            .any(|vb| usm_stats_name(&vb.oid) == Some("usmStatsUnknownEngineIDs"))
+    msg.pdu_tag == PDU_REPORT && usm_counter(msg) == Some(UNKNOWN_ENGINE_ID)
 }
 
 pub(super) fn decode_pdu(
