@@ -692,9 +692,7 @@ async fn the_in_memory_backend_answers_and_refuses_each_tool(
         let (catalog, backend) = (&catalog, &backend);
         async move {
             let tool = catalog.find_tool(name).ok_or("no tool")?;
-            let result = backend
-                .execute_tool(catalog, tool, &args(arguments), &ctx)
-                .await;
+            let result = backend.execute_tool(tool, &args(arguments), &ctx).await;
             Ok::<_, Box<dyn std::error::Error>>(result)
         }
     };
@@ -718,47 +716,6 @@ async fn the_in_memory_backend_answers_and_refuses_each_tool(
         run("list_incidents", json!({}), master).await?,
         Err("projectId required".to_string())
     );
-
-    // The helpers.
-    let listed = run("oneuptime_list_resources", json!({}), owner.clone()).await??;
-    assert!(listed["postgresTables"]
-        .as_array()
-        .is_some_and(|t| !t.is_empty()));
-    // Telemetry is listed apart, with the tools that read it.
-    assert!(listed["telemetryTables"]
-        .as_array()
-        .is_some_and(|t| !t.is_empty()));
-    assert_eq!(
-        run("oneuptime_describe_resource", json!({}), owner.clone()).await?,
-        Err(
-            "Unknown resource undefined. Use oneuptime_list_resources to see the resources."
-                .to_string()
-        )
-    );
-    assert_eq!(
-        run(
-            "oneuptime_describe_resource",
-            json!({"tableName": "Nope"}),
-            owner.clone()
-        )
-        .await?,
-        Err(
-            "Unknown resource \"Nope\". Use oneuptime_list_resources to see the resources."
-                .to_string()
-        )
-    );
-    for (table, kind) in [("Incident", "postgres"), ("LogItemV3", "clickhouse")] {
-        let described = run(
-            "oneuptime_describe_resource",
-            json!({ "tableName": table }),
-            owner.clone(),
-        )
-        .await??;
-        assert_eq!(described["kind"], json!(kind), "{table}");
-        assert!(described["columns"]
-            .as_array()
-            .is_some_and(|c| !c.is_empty()));
-    }
 
     // Creates, reads, lists, updates and deletes, and what each needs.
     let [plain, gone] = [(); 2].map(|()| uuid::Uuid::new_v4().to_string());

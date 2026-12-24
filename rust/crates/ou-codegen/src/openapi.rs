@@ -5,7 +5,10 @@
 use bytes::Bytes;
 use flate2::read::GzDecoder;
 use flate2::{Compression, GzBuilder};
-use ou_db_pg::{effective_column_permissions, effective_relation_permissions, DatabaseRequestType};
+use ou_db_pg::{
+    effective_column_permissions, effective_relation_permissions, is_read_through_a_relation,
+    is_sorted_by_through_a_relation, DatabaseRequestType,
+};
 use ou_schema_ir::{
     api_singular_name, is_api_excluded_permissions, ChColumnDescriptor, PgColumnDescriptor,
     PgRelationDescriptor, PgTableDescriptor, QueryOperatorFamily,
@@ -388,16 +391,6 @@ pub fn count_by_group_columns(table: &PgTableDescriptor) -> Vec<&'static str> {
         .collect()
 }
 
-/// Whether a read through a relation may name `col` of the related record.
-fn is_read_on_relation_query(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> bool {
-    let is_id_or_time = matches!(
-        col.name,
-        "_id" | "createdAt" | "updatedAt" | "deletedAt" | "version"
-    );
-    !col.hide_column_in_documentation
-        && (col.can_read_on_relation_query || (is_id_or_time && is_readable_column(table, col)))
-}
-
 fn pg_query_filter_ref(col: &PgColumnDescriptor) -> &'static str {
     match col.column_type {
         Some("Boolean") => "#/components/schemas/QueryFilterBoolean",
@@ -527,7 +520,7 @@ fn ensure_relation_select_schema(
     let target = ou_schema_ir::find_pg_table(target_table)?;
     let mut props = serde_json::Map::new();
     for col in target.columns() {
-        if is_read_on_relation_query(target, col) {
+        if is_read_through_a_relation(target, col) {
             props.insert(
                 col.name.to_string(),
                 serde_json::json!({ "type": "boolean" }),
@@ -560,12 +553,7 @@ fn ensure_relation_sort_schema(
     let target = ou_schema_ir::find_pg_table(target_table)?;
     let mut props = serde_json::Map::new();
     for col in target.columns() {
-        if is_read_on_relation_query(target, col)
-            && col.is_sortable()
-            && !col.hashed
-            && !col.encrypted
-            && col.relation_readers != Some("column-readers")
-        {
+        if is_sorted_by_through_a_relation(target, col) {
             props.insert(
                 col.name.to_string(),
                 serde_json::json!({ "$ref": "#/components/schemas/SortOrder" }),

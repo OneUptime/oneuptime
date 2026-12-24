@@ -1157,16 +1157,6 @@ fn emit_ch_model(
     insert_write_paths(&base, schema_name, tag_name, &flags, &meta, paths);
 }
 
-/// Whether a list of a telemetry table may be sorted by `col`: it holds one value, not a list or
-/// a map.
-fn is_sortable_ch_column(col: &ChColumnDescriptor) -> bool {
-    !col.column_type.starts_with("Array")
-        && !matches!(
-            col.column_type,
-            "JSON" | "JSON Array" | "Map(String, String)"
-        )
-}
-
 /// Whether a list of a telemetry table may be grouped by `col`: its values repeat, as a name's
 /// do and a measured number's or a moment's do not.
 fn is_groupable_ch_column(col: &ChColumnDescriptor) -> bool {
@@ -1205,7 +1195,7 @@ fn insert_ch_model_schemas(
                 serde_json::json!({ "$ref": ch_query_filter_ref(col) }),
             );
             select_props.insert(name(), boolean());
-            if is_sortable_ch_column(col) {
+            if col.is_sortable() {
                 sort_props.insert(
                     name(),
                     serde_json::json!({ "$ref": "#/components/schemas/SortOrder" }),
