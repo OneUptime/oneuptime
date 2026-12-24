@@ -205,8 +205,11 @@ async fn build_live_app(
                 UserPermission::allow("ReadHost"),
                 // A host's cloud machine is read as its reader, as Node's `vmOfHost` reads it.
                 UserPermission::allow("ReadCloudResource"),
-                // Latency matrix filters monitors through caller RBAC (`#16547`).
+                // The overview counts sites and devices by their status.
+                UserPermission::allow("ReadProjectMonitorStatus"),
+                // The latency matrix reads each monitor's probes as its reader does (`#16547`).
                 UserPermission::allow("ReadProjectMonitor"),
+                UserPermission::allow("ReadMonitorProbe"),
             ],
         ),
     ] {
@@ -686,7 +689,8 @@ async fn group_c_network_sites_usage_latency_hosts_imports_and_clickhouse_parity
     assert_eq!(st, StatusCode::OK, "latency-matrix failed: {matrix_json}");
     assert_eq!(matrix_json["monitors"][0]["id"], mon_id.to_string());
     assert_eq!(matrix_json["probes"][0]["id"], probe_id.to_string());
-    assert_eq!(matrix_json["cells"][0]["responseTimeInMs"], json!(42.5));
+    let cell = &matrix_json["cells"][mon_id.to_string()][probe_id.to_string()];
+    assert_eq!(cell["latencyInMs"], json!(42.5), "{matrix_json}");
 
     // -----------------------------------------------------------------------
     // 3. #14156 — Host <-> CloudResource 1-to-1 matching & 10-condition needs-attention
@@ -1355,7 +1359,14 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
             "defaultMonitorStatusId": op_status.to_string(),
             "monitorStepsInstanceArray": [{
                 "_type": "MonitorStep",
-                "value": { "id": "step-1", "networkDeviceMonitor": { "networkDeviceId": "template" } }
+                "value": {
+                    "id": "step-1",
+                    "networkDeviceMonitor": { "networkDeviceId": "template" },
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": { "monitorCriteriaInstanceArray": [] }
+                    }
+                }
             }]
         }
     }))
@@ -1697,7 +1708,7 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
             .await?;
     assert_eq!(scan_status, "Pending");
 
-    // Overview, site summary, children, search, map, device-counts return exact TS shapes!
+    // The network pages count what is there now.
     let (st, overview) = send_json(
         &app,
         Method::POST,
@@ -1717,12 +1728,12 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
         "/api/network-site/search",
         viewer_token,
         project_id,
-        Some(json!({ "query": "Floor" })),
+        Some(json!({ "searchText": "Floor" })),
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "site search: {site_search}");
     assert_eq!(site_search["results"][0]["id"], child_site_id.to_string());
-    assert_eq!(site_search["results"][0]["path"], json!(["Region East"]));
+    assert_eq!(site_search["results"][0]["path"], "Region East");
 
     let (st, dev_counts) = send_json(
         &app,

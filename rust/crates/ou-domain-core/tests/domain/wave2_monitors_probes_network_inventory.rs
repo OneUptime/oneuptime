@@ -200,7 +200,6 @@ fn setup_wave2() -> Result<(axum::Router, Arc<CoreDomainState>, String), Box<dyn
         ip_address: "10.10.0.1".to_string(),
         site_id: Some(SITE_1.to_string()),
         status: "Up".to_string(),
-        latency_ms: 1.5,
         neighbor_device_ids: Vec::new(),
         ..Default::default()
     });
@@ -618,18 +617,18 @@ async fn wave2_network_devices_sites_discovery_hosts_cloud_and_resource_ai() -> 
         (
             Method::POST,
             "/api/network-site/children",
-            Some(json!({ "parentSiteId": SITE_1 })),
+            Some(json!({ "siteId": SITE_1 })),
         ),
         (Method::POST, "/api/network-site/map", Some(json!({}))),
         (
             Method::POST,
             "/api/network-site/search",
-            Some(json!({ "query": "DC" })),
+            Some(json!({ "searchText": "DC" })),
         ),
         (
             Method::POST,
             "/api/network-site/maintenance-windows",
-            Some(json!({})),
+            Some(json!({ "siteId": SITE_1 })),
         ),
         (Method::POST, "/api/network-site/summary", Some(json!({}))),
         (

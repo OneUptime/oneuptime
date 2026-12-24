@@ -59,6 +59,7 @@ mod monitor_templates_parity;
 mod monitor_uptime_pg;
 mod monitors_parity_pg;
 mod network_inventory_pg_ch;
+mod network_pages_pg;
 mod notification_method_tests_pg;
 mod notification_rule_emails_pg;
 mod openstack_capacity_pg_ch;

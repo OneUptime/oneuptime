@@ -65,7 +65,7 @@ pub(super) use ou_db_pg::{
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::postgres::PgRow;
 pub(super) use sqlx::Row;
-pub(super) use std::collections::{HashMap, HashSet};
+pub(super) use std::collections::HashMap;
 pub(super) use std::sync::Arc;
 pub(super) use uuid::Uuid;
 
@@ -237,70 +237,6 @@ impl NetworkInventoryStore for PgCoreStore {
             .await
             .map_err(failed)?;
         Ok(usize::try_from(res.rows_affected()).unwrap_or(0))
-    }
-
-    async fn get_network_latency_matrix(&self, project_id: &str) -> Result<Value, DomainError> {
-        let Some(pid) = id_of(project_id) else {
-            return Ok(json!({ "monitors": [], "probes": [], "cells": [] }));
-        };
-        let rows = sqlx::query(
-            r#"SELECT mp."monitorId", m."name" AS "monitorName", mp."probeId",
-                      p."name" AS "probeName", mp."lastMonitoringLog"
-               FROM "MonitorProbe" mp
-               JOIN "Monitor" m ON m."_id" = mp."monitorId" AND m."deletedAt" IS NULL
-               JOIN "Probe" p ON p."_id" = mp."probeId" AND p."deletedAt" IS NULL
-               WHERE mp."projectId" = $1
-                 AND mp."deletedAt" IS NULL
-                 AND mp."isEnabled" = true
-                 AND m."networkDeviceId" IS NOT NULL
-               ORDER BY m."name" ASC, p."name" ASC"#,
-        )
-        .bind(pid)
-        .fetch_all(self.pool())
-        .await
-        .map_err(failed)?;
-
-        let mut monitors_seen: HashSet<String> = HashSet::new();
-        let mut probes_seen: HashSet<String> = HashSet::new();
-        let mut monitors: Vec<Value> = Vec::new();
-        let mut probes: Vec<Value> = Vec::new();
-        let mut cells: Vec<Value> = Vec::new();
-
-        for row in &rows {
-            let mid = row
-                .try_get::<Uuid, _>("monitorId")
-                .map_err(failed)?
-                .to_string();
-            let mname = text(row, "monitorName").map_err(failed)?;
-            let pr_id = row
-                .try_get::<Uuid, _>("probeId")
-                .map_err(failed)?
-                .to_string();
-            let pname = text(row, "probeName").map_err(failed)?;
-            let last_log: Option<Value> = row.try_get("lastMonitoringLog").map_err(failed)?;
-
-            if monitors_seen.insert(mid.clone()) {
-                monitors.push(json!({ "id": mid, "name": mname }));
-            }
-            if probes_seen.insert(pr_id.clone()) {
-                probes.push(json!({ "id": pr_id, "name": pname }));
-            }
-
-            let (rt, is_online, monitored_at) = extract_matrix_cell(last_log.as_ref());
-            cells.push(json!({
-                "monitorId": mid,
-                "probeId": pr_id,
-                "responseTimeInMs": rt,
-                "isOnline": is_online,
-                "monitoredAt": monitored_at,
-            }));
-        }
-
-        Ok(json!({
-            "monitors": monitors,
-            "probes": probes,
-            "cells": cells,
-        }))
     }
 
     async fn list_controller_connection_names(
