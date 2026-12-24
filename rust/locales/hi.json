@@ -472,6 +472,8 @@
   "Preserve the evidence": "Preserve the evidence",
   "Press {{acknowledgeKey}} to acknowledge, or {{escalateKey}} to escalate.": "स्वीकार करने के लिए {{acknowledgeKey}} दबाएँ, या एस्केलेट करने के लिए {{escalateKey}} दबाएँ।",
   "Press {{acknowledgeKey}} to acknowledge, {{escalateKey}} to escalate, or {{resolveKey}} to resolve.": "स्वीकार करने के लिए {{acknowledgeKey}}, एस्केलेट करने के लिए {{escalateKey}}, या सुलझाने के लिए {{resolveKey}} दबाएँ।",
+  "Private alert": "निजी अलर्ट",
+  "Private incident": "निजी घटना",
   "Probe behind: {{behindProbeNames}}": "प्रोब पीछे चल रहा है: {{behindProbeNames}}",
   "Probe disconnected: {{disconnectedProbeNames}}": "प्रोब डिस्कनेक्ट: {{disconnectedProbeNames}}",
   "Quarantine the container in NeuVector": "NeuVector में कंटेनर को क्वारंटीन करें",
