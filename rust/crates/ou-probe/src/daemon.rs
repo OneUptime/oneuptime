@@ -38,6 +38,7 @@ use crate::interface_addresses::{
     PROBE_INTERFACE_ADDRESSES_FIELD,
 };
 use crate::monitors::answers_memory;
+use crate::monitors::cadence::due_again_in;
 use crate::monitors::check_budget::{self, CheckLimit};
 use crate::monitors::icmp_capability::ICMP_RECHECK_INTERVAL;
 use crate::monitors::probe_egress::{self, PROBE_EGRESS_CHECK_INTERVAL};
@@ -1258,11 +1259,10 @@ async fn run_monitor_check(
     let monitor_type = monitor_label(monitor, &["monitorType"]);
     let span = tracing::info_span!("probe.monitor.check", monitor_type = %monitor_type);
     let time_given = Duration::from_millis(deadline_ms);
-    let budget = check_budget::budget_for(
-        monitor.get("monitoringInterval").and_then(Value::as_str),
-        time_given,
-        Utc::now(),
-    );
+    let (interval, now) = (monitor.get("monitoringInterval"), Utc::now());
+    let interval = interval.and_then(Value::as_str);
+    let budget = check_budget::budget_for(interval, time_given, now);
+    let due_again_in = interval.and_then(|interval| due_again_in(interval, now));
     let limit = CheckLimit::starting_now(time_given);
     async {
         let steps = exec.execute_monitor_within(Some(limit), monitor, probe_id);
@@ -1271,7 +1271,8 @@ async fn run_monitor_check(
         // They wait in one queue from now on, so that none is lost when this stops waiting.
         let delivery = join_all(results.into_iter().map(|result| async {
             let label = format!("monitor {}", result.monitor_id.as_str());
-            if let Err(err) = batcher.enqueue(result, label).await {
+            let sent = batcher.enqueue_until_due_again(result, label, due_again_in);
+            if let Err(err) = sent.await {
                 tracing::warn!(error = %err, "failed to enqueue probe monitor response");
             }
         }));
@@ -1322,6 +1323,7 @@ mod tests {
     mod device_polls;
     mod first_checks;
     mod own_faults;
+    mod results_that_wait;
     mod secret_values;
 
     use super::*;

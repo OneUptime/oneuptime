@@ -30,8 +30,9 @@ const NAMESPACE: &str = "monitor-probe-newest-result";
 const KEPT_FOR: Duration = Duration::from_secs(60 * 60);
 
 const MINUTE_MS: i64 = 60_000;
-/// How long after a newer result an older one can still arrive: a probe sends each four times at
-/// most, waits 45 seconds for an answer, and ten more before it sends it again.
+/// How long after a newer result an older one can still arrive: a probe sends each four times in a
+/// row at most, waits 45 seconds for an answer, and ten more before it sends it again. One that it
+/// keeps for longer, while OneUptime is away, it does not send after a newer one.
 const LATEST_ARRIVAL_MS: i64 = 5 * MINUTE_MS;
 /// How far two clocks can be apart that are both right.
 const CLOCKS_APART_MS: i64 = MINUTE_MS;
