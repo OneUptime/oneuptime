@@ -92,6 +92,13 @@ fn dashboard_variables_are_checked_as_values_they_could_take() -> TestResult {
     Ok(())
 }
 
+/// A query is read once, and not once for each `{{` in it that nothing closes.
+#[test]
+fn many_open_braces_of_a_query_are_read_in_a_time_in_line_with_their_number() {
+    let query = "{".repeat(1_000_000);
+    assert_eq!(with_sample_values(&query, &|_: &str| None), query);
+}
+
 /// What a chart draws and a monitor compares passes: an instant vector or a
 /// number, with its macros, variables and comparison.
 #[test]
