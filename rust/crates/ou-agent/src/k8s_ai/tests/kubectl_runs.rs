@@ -3,20 +3,33 @@
 
 use super::*;
 
-/// What is reported of `script`, run as kubectl with `limit_ms` to finish in.
+/// What is reported of a reading, with `script` run as kubectl and `limit_ms` to finish in.
 async fn run(script: &str, limit_ms: u64) -> Result<JobReport, Box<dyn std::error::Error>> {
+    let read = json!(["get", "pods"]);
+    run_job("AiInvestigation", &read, script, limit_ms).await
+}
+
+/// What is reported of a job of `origin` that asks for `args`.
+async fn run_job(
+    origin: &str,
+    args: &Value,
+    script: &str,
+    limit_ms: u64,
+) -> Result<JobReport, Box<dyn std::error::Error>> {
     let dir = tempdir()?;
     let kubectl = dir.path().join("kubectl");
     write_script(&kubectl, &format!("#!/bin/sh\n{script}\n"))?;
     let mut job = parse_claimed_k8s_job(&json!({
         "jobId": "j-1",
-        "origin": "AiInvestigation",
+        "origin": origin,
         "stepType": "Kubectl",
-        "payload": {"clusterIdentifier": "prod-k8s", "args": ["get", "pods"]}
+        "payload": {"clusterIdentifier": "prod-k8s", "args": args}
     }))
     .ok_or("no job")?;
     job.timeout_ms = limit_ms;
-    let result = executor_in(dir.path(), &kubectl)?.execute(&job).await;
+    let mut executor = executor_in(dir.path(), &kubectl)?;
+    executor.writes_off = None;
+    let result = executor.execute(&job).await;
     // Nothing of the command stays behind.
     let left = fs::read_dir(dir.path().join(JOB_DIR_PARENT_NAME))?.count();
     assert_eq!(left, 0);
@@ -47,6 +60,25 @@ async fn a_kubectl_that_never_heard_back_is_reported_with_what_to_check() -> Tes
         result.error_message.as_deref(),
         Some("Killed (timeout 100ms): kubectl produced no output at all, so the in-cluster Kubernetes API server is probably unreachable from this agent. Check network policies that apply to the agent's pod.")
     );
+    Ok(())
+}
+
+/// The cluster has taken what it was asked for as soon as it answers, long before kubectl ends.
+#[tokio::test]
+async fn a_change_stopped_at_its_time_limit_may_go_on_in_the_cluster() -> TestResult {
+    let delete = json!(["delete", "pod", "web-1", "-n", "shop"]);
+    for (script, printed) in [
+        ("sleep 60", ""),
+        ("echo web-1 deleted; sleep 60", "[stdout]\nweb-1 deleted\n"),
+    ] {
+        let result = run_job("AiRemediation", &delete, script, 1_000).await?;
+        assert_eq!(result.output, printed);
+        assert_eq!((result.success, result.exit_code), (false, None));
+        assert_eq!(
+            result.error_message.as_deref(),
+            Some("Killed (timeout 1000ms). The change may already have reached the cluster, which goes on with it when kubectl is gone: read with kubectl get what the command changes before running it again.")
+        );
+    }
     Ok(())
 }
 

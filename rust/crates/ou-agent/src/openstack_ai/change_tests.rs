@@ -353,7 +353,7 @@ async fn an_evacuation_stops_where_nova_does_not_answer() -> TestResult {
     // The second may have happened, and the third was not sent.
     assert_eq!(cloud.asked("one"), [FIRST, SECOND]);
     assert_eq!((result.success, result.exit_code), (false, 1));
-    let line = format!("/servers/{SECOND}/action: no answer: Killed (timeout 3000ms): no answer for Nova's POST /servers/{SECOND}/action in time.");
+    let line = format!("/servers/{SECOND}/action: no answer: Killed (timeout 3000ms): no answer for Nova's POST /servers/{SECOND}/action in time. The change may still be carried out: read the state of what it changes before sending it again.");
     assert!(result.stdout.contains(&line), "{}", result.stdout);
     assert_eq!(touched(&result), all_three());
     Ok(())

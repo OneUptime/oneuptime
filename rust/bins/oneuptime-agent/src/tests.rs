@@ -2219,7 +2219,7 @@ async fn main_cli_edge_cases_logs_follow_validation_and_resource_ai_exec() -> Te
     // 7. `resource-ai exec` covers both `--prepare-only` approval and real guarded execution.
     let os_env = EnvSource::from_pairs([
         ("AI_AGENT_RESOURCE_TYPE", "OpenStackCloud".to_string()),
-        ("AI_AGENT_RESOURCE_IDENTIFIER", "demo-cloud".to_string()),
+        ("RESOURCE_IDENTIFIER", "demo-cloud".to_string()),
         ("AI_AGENT_ALLOW_WRITES", "false".to_string()),
     ]);
     let prep_out = execute_cli(
