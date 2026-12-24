@@ -31,7 +31,7 @@ use uuid::Uuid;
 
 use super::{
     encode_uri_component, format_last_error, google_delegation_hint, google_token_error,
-    http_client, non_empty_str, parse_google_service_account_json, parse_json_obj,
+    http_client, non_empty_str, parse_google_service_account_json, parse_json_obj, provider_title,
     raw_non_empty_str, redact_video_call_error, send_provider_request,
     sign_google_service_account_jwt, summarize_error_body, teams_token_error, zoom_api_base_url,
     zoom_token_error, ProviderHttpResponse, VideoCallProviderEndpoints, BASE64_STANDARD,
@@ -660,7 +660,7 @@ impl UnifiedVideoCallTokenStore {
 
         let refresh_token = non_empty_str(&latest_secrets, "refreshToken")
             .ok_or_else(|| {
-                let title = provider_display_name(&conn.provider);
+                let title = provider_title(&conn.provider);
                 VideoCallTokenError::MissingCredential(format!(
                     "{title} connection has no refresh token. Reconnect {title} in Project Settings > Workspace > Video Calls."
                 ))
@@ -1518,15 +1518,6 @@ fn apply_refreshed_tokens(
     }
 }
 
-fn provider_display_name(provider: &str) -> &str {
-    match provider {
-        "Zoom" => "Zoom",
-        "GoogleMeet" => "Google Meet",
-        "MicrosoftTeams" => "Microsoft Teams",
-        other => other,
-    }
-}
-
 /// Stable 64-bit FNV-1a hash used to derive a PostgreSQL session advisory lock key.
 fn fnv1a_i64(input: &str) -> i64 {
     let mut hash: u64 = 0xcbf29ce484222325;
@@ -1605,11 +1596,11 @@ mod token_store_unit_tests {
     #[tokio::test]
     async fn token_store_helpers_missing_tokens_lock_timeout_and_idle_failure(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // provider_display_name all arms
-        assert_eq!(provider_display_name("Zoom"), "Zoom");
-        assert_eq!(provider_display_name("GoogleMeet"), "Google Meet");
-        assert_eq!(provider_display_name("MicrosoftTeams"), "Microsoft Teams");
-        assert_eq!(provider_display_name("Custom"), "Custom");
+        // provider_title all arms
+        assert_eq!(provider_title("Zoom"), "Zoom");
+        assert_eq!(provider_title("GoogleMeet"), "Google Meet");
+        assert_eq!(provider_title("MicrosoftTeams"), "Microsoft Teams");
+        assert_eq!(provider_title("Custom"), "Custom");
 
         // resolve_url_ips IP literal, localhost DNS, invalid DNS, invalid URL, no host
         assert_eq!(
@@ -1731,7 +1722,7 @@ mod token_store_unit_tests {
             Err(VideoCallTokenError::MissingCredential(_))
         ));
 
-        // 3. OAuth missing refreshToken -> MissingCredential (uses provider_display_name)
+        // 3. OAuth missing refreshToken -> MissingCredential (uses provider_title)
         let no_refresh_id = Uuid::new_v4();
         insert_conn(
             no_refresh_id,

@@ -1,0 +1,1456 @@
+{
+ "providers": [
+  {
+   "provider": "Zoom",
+   "title": "Zoom",
+   "config": [
+    {
+     "key": "accountId",
+     "title": "Account ID",
+     "type": "text",
+     "required": true
+    },
+    {
+     "key": "clientId",
+     "title": "Client ID",
+     "type": "text",
+     "required": true
+    },
+    {
+     "key": "hostEmail",
+     "title": "Meeting host",
+     "type": "email",
+     "required": true
+    }
+   ],
+   "secrets": [
+    {
+     "key": "clientSecret",
+     "title": "Client secret",
+     "type": "password",
+     "required": true
+    }
+   ],
+   "afterSignIn": []
+  },
+  {
+   "provider": "GoogleMeet",
+   "title": "Google Meet",
+   "config": [
+    {
+     "key": "impersonatedUserEmail",
+     "title": "Create meetings as",
+     "type": "email",
+     "required": true
+    },
+    {
+     "key": "accessType",
+     "title": "Who can join",
+     "type": "dropdown",
+     "required": true,
+     "options": [
+      "TRUSTED",
+      "OPEN"
+     ],
+     "defaultValue": "TRUSTED"
+    }
+   ],
+   "secrets": [
+    {
+     "key": "serviceAccountJson",
+     "title": "Service account JSON key",
+     "type": "json",
+     "required": true
+    }
+   ],
+   "afterSignIn": [
+    {
+     "key": "accessType",
+     "title": "Who can join",
+     "type": "dropdown",
+     "required": true,
+     "options": [
+      "TRUSTED",
+      "OPEN"
+     ],
+     "defaultValue": "TRUSTED"
+    }
+   ]
+  },
+  {
+   "provider": "MicrosoftTeams",
+   "title": "Microsoft Teams",
+   "config": [
+    {
+     "key": "tenantId",
+     "title": "Directory (tenant) ID",
+     "type": "text",
+     "required": true
+    },
+    {
+     "key": "clientId",
+     "title": "Application (client) ID",
+     "type": "text",
+     "required": true
+    },
+    {
+     "key": "organizerUserId",
+     "title": "Organizer object ID",
+     "type": "text",
+     "required": true
+    },
+    {
+     "key": "lobbyBypass",
+     "title": "Who skips the lobby",
+     "type": "dropdown",
+     "required": true,
+     "options": [
+      "organization",
+      "everyone"
+     ],
+     "defaultValue": "organization"
+    }
+   ],
+   "secrets": [
+    {
+     "key": "clientSecret",
+     "title": "Client secret",
+     "type": "password",
+     "required": true
+    }
+   ],
+   "afterSignIn": [
+    {
+     "key": "lobbyBypass",
+     "title": "Who skips the lobby",
+     "type": "dropdown",
+     "required": true,
+     "options": [
+      "organization",
+      "everyone"
+     ],
+     "defaultValue": "organization"
+    }
+   ]
+  },
+  {
+   "provider": "CustomLink",
+   "title": "Meeting link",
+   "config": [
+    {
+     "key": "joinUrl",
+     "title": "Meeting link",
+     "type": "url",
+     "required": true
+    }
+   ],
+   "secrets": [],
+   "afterSignIn": null
+  }
+ ],
+ "cases": [
+  {
+   "name": "Zoom without the client secret",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client",
+     "hostEmail": "incidents@example.com"
+    },
+    "secrets": {}
+   },
+   "refused": "Client secret is required for Zoom."
+  },
+  {
+   "name": "a Zoom host that is no address",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client",
+     "hostEmail": "ops"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Meeting host must be the email address of a Zoom user, such as incidents@example.com."
+  },
+  {
+   "name": "a setting Zoom does not have",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client",
+     "hostEmail": "incidents@example.com",
+     "color": "red"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Configuration contains an unknown setting \"color\" for Zoom."
+  },
+  {
+   "name": "a Teams tenant that is no tenant",
+   "call": "own_app",
+   "given": {
+    "provider": "MicrosoftTeams",
+    "config": {
+     "tenantId": "not a tenant",
+     "clientId": "11111111-2222-3333-4444-555555555555",
+     "organizerUserId": "11111111-2222-3333-4444-555555555555",
+     "lobbyBypass": "everyone"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Directory (tenant) ID must be a GUID, such as 00000000-0000-0000-0000-000000000000."
+  },
+  {
+   "name": "an empty Google key",
+   "call": "own_app",
+   "given": {
+    "provider": "GoogleMeet",
+    "config": {
+     "impersonatedUserEmail": "incidents@example.com",
+     "accessType": "OPEN"
+    },
+    "secrets": {
+     "serviceAccountJson": "{}"
+    }
+   },
+   "refused": "Service account JSON key must contain client_email and private_key. Paste the whole key file you downloaded from Google Cloud."
+  },
+  {
+   "name": "a meeting link without encryption",
+   "call": "own_app",
+   "given": {
+    "provider": "CustomLink",
+    "config": {
+     "joinUrl": "http://meet.example.com/x"
+    },
+    "secrets": {}
+   },
+   "refused": "Meeting link must be an https link."
+  },
+  {
+   "name": "a provider there is not",
+   "call": "own_app",
+   "given": {
+    "provider": "Webex",
+    "config": {},
+    "secrets": {}
+   },
+   "refused": "Provider must be one of Zoom, Google Meet, Microsoft Teams or Meeting link."
+  },
+  {
+   "name": "a huddle, which needs no connection",
+   "call": "own_app",
+   "given": {
+    "provider": "SlackHuddle",
+    "config": {},
+    "secrets": {}
+   },
+   "refused": "Provider must be one of Zoom, Google Meet, Microsoft Teams or Meeting link."
+  },
+  {
+   "name": "whole Zoom settings",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client",
+     "hostEmail": "incidents@example.com"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "answer": {
+    "accountId": "acct",
+    "clientId": "client",
+    "hostEmail": "incidents@example.com"
+   }
+  },
+  {
+   "name": "whole Google Meet settings",
+   "call": "own_app",
+   "given": {
+    "provider": "GoogleMeet",
+    "config": {
+     "impersonatedUserEmail": "incidents@example.com",
+     "accessType": "OPEN"
+    },
+    "secrets": {
+     "serviceAccountJson": "{\"type\":\"service_account\",\"client_email\":\"meet@example.iam.gserviceaccount.com\",\"client_id\":\"1234567890\",\"private_key\":\"<a private key>\"}"
+    }
+   },
+   "answer": {
+    "impersonatedUserEmail": "incidents@example.com",
+    "accessType": "OPEN"
+   }
+  },
+  {
+   "name": "whole Teams settings",
+   "call": "own_app",
+   "given": {
+    "provider": "MicrosoftTeams",
+    "config": {
+     "tenantId": "11111111-2222-3333-4444-555555555555",
+     "clientId": "11111111-2222-3333-4444-555555555555",
+     "organizerUserId": "11111111-2222-3333-4444-555555555555",
+     "lobbyBypass": "everyone"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "answer": {
+    "tenantId": "11111111-2222-3333-4444-555555555555",
+    "clientId": "11111111-2222-3333-4444-555555555555",
+    "organizerUserId": "11111111-2222-3333-4444-555555555555",
+    "lobbyBypass": "everyone"
+   }
+  },
+  {
+   "name": "a whole meeting link",
+   "call": "own_app",
+   "given": {
+    "provider": "CustomLink",
+    "config": {
+     "joinUrl": "https://meet.example.com/war-room"
+    },
+    "secrets": {}
+   },
+   "answer": {
+    "joinUrl": "https://meet.example.com/war-room"
+   }
+  },
+  {
+   "name": "Google Meet without who can join",
+   "call": "own_app",
+   "given": {
+    "provider": "GoogleMeet",
+    "config": {
+     "impersonatedUserEmail": "incidents@example.com"
+    },
+    "secrets": {
+     "serviceAccountJson": "{\"type\":\"service_account\",\"client_email\":\"meet@example.iam.gserviceaccount.com\",\"client_id\":\"1234567890\",\"private_key\":\"<a private key>\"}"
+    }
+   },
+   "answer": {
+    "impersonatedUserEmail": "incidents@example.com",
+    "accessType": "TRUSTED"
+   }
+  },
+  {
+   "name": "Google Meet with who can join left empty",
+   "call": "own_app",
+   "given": {
+    "provider": "GoogleMeet",
+    "config": {
+     "impersonatedUserEmail": "incidents@example.com",
+     "accessType": "  "
+    },
+    "secrets": {
+     "serviceAccountJson": "{\"type\":\"service_account\",\"client_email\":\"meet@example.iam.gserviceaccount.com\",\"client_id\":\"1234567890\",\"private_key\":\"<a private key>\"}"
+    }
+   },
+   "answer": {
+    "impersonatedUserEmail": "incidents@example.com",
+    "accessType": "TRUSTED"
+   }
+  },
+  {
+   "name": "Google Meet with who can join set to null",
+   "call": "own_app",
+   "given": {
+    "provider": "GoogleMeet",
+    "config": {
+     "impersonatedUserEmail": "incidents@example.com",
+     "accessType": null
+    },
+    "secrets": {
+     "serviceAccountJson": "{\"type\":\"service_account\",\"client_email\":\"meet@example.iam.gserviceaccount.com\",\"client_id\":\"1234567890\",\"private_key\":\"<a private key>\"}"
+    }
+   },
+   "answer": {
+    "impersonatedUserEmail": "incidents@example.com",
+    "accessType": "TRUSTED"
+   }
+  },
+  {
+   "name": "Teams without who skips the lobby",
+   "call": "own_app",
+   "given": {
+    "provider": "MicrosoftTeams",
+    "config": {
+     "tenantId": "11111111-2222-3333-4444-555555555555",
+     "clientId": "11111111-2222-3333-4444-555555555555",
+     "organizerUserId": "11111111-2222-3333-4444-555555555555"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "answer": {
+    "tenantId": "11111111-2222-3333-4444-555555555555",
+    "clientId": "11111111-2222-3333-4444-555555555555",
+    "organizerUserId": "11111111-2222-3333-4444-555555555555",
+    "lobbyBypass": "organization"
+   }
+  },
+  {
+   "name": "Zoom with a user id as host",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client",
+     "hostEmail": "kFFvsJc-Q1OSxaJQLvaa_A"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "answer": {
+    "accountId": "acct",
+    "clientId": "client",
+    "hostEmail": "kFFvsJc-Q1OSxaJQLvaa_A"
+   }
+  },
+  {
+   "name": "Zoom with space around the values",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": " acct ",
+     "clientId": "client",
+     "hostEmail": " incidents@example.com "
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "answer": {
+    "accountId": " acct ",
+    "clientId": "client",
+    "hostEmail": " incidents@example.com "
+   }
+  },
+  {
+   "name": "Teams with a domain as tenant",
+   "call": "own_app",
+   "given": {
+    "provider": "MicrosoftTeams",
+    "config": {
+     "tenantId": "contoso.onmicrosoft.com",
+     "clientId": "11111111-2222-3333-4444-555555555555",
+     "organizerUserId": "11111111-2222-3333-4444-555555555555",
+     "lobbyBypass": "everyone"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "answer": {
+    "tenantId": "contoso.onmicrosoft.com",
+    "clientId": "11111111-2222-3333-4444-555555555555",
+    "organizerUserId": "11111111-2222-3333-4444-555555555555",
+    "lobbyBypass": "everyone"
+   }
+  },
+  {
+   "name": "Teams with a GUID in capitals and spaces",
+   "call": "own_app",
+   "given": {
+    "provider": "MicrosoftTeams",
+    "config": {
+     "tenantId": " ABCDEF01-2222-3333-4444-555555555555 ",
+     "clientId": "11111111-2222-3333-4444-555555555555",
+     "organizerUserId": "11111111-2222-3333-4444-555555555555",
+     "lobbyBypass": "everyone"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "answer": {
+    "tenantId": " ABCDEF01-2222-3333-4444-555555555555 ",
+    "clientId": "11111111-2222-3333-4444-555555555555",
+    "organizerUserId": "11111111-2222-3333-4444-555555555555",
+    "lobbyBypass": "everyone"
+   }
+  },
+  {
+   "name": "Zoom without a host",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Meeting host is required for Zoom."
+  },
+  {
+   "name": "Zoom without anything",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {},
+    "secrets": {}
+   },
+   "refused": "Account ID is required for Zoom."
+  },
+  {
+   "name": "Zoom with an empty account",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "  ",
+     "clientId": "client",
+     "hostEmail": "incidents@example.com"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Account ID is required for Zoom."
+  },
+  {
+   "name": "Zoom with a secret of spaces",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client",
+     "hostEmail": "incidents@example.com"
+    },
+    "secrets": {
+     "clientSecret": "   "
+    }
+   },
+   "refused": "Client secret is required for Zoom."
+  },
+  {
+   "name": "Zoom with a null secret",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client",
+     "hostEmail": "incidents@example.com"
+    },
+    "secrets": {
+     "clientSecret": null
+    }
+   },
+   "refused": "Client secret is required for Zoom."
+  },
+  {
+   "name": "Zoom with a number as account",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": 42,
+     "clientId": "client",
+     "hostEmail": "incidents@example.com"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Account ID must be text."
+  },
+  {
+   "name": "Zoom with a secret that is no text",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client",
+     "hostEmail": "incidents@example.com"
+    },
+    "secrets": {
+     "clientSecret": true
+    }
+   },
+   "refused": "Client secret must be text."
+  },
+  {
+   "name": "Zoom with a credential it does not have",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client",
+     "hostEmail": "incidents@example.com"
+    },
+    "secrets": {
+     "clientSecret": "s",
+     "token": "t"
+    }
+   },
+   "refused": "Credentials contains an unknown setting \"token\" for Zoom."
+  },
+  {
+   "name": "Zoom with the account among the credentials",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "hostEmail": "incidents@example.com"
+    },
+    "secrets": {
+     "accountId": "a",
+     "clientId": "c",
+     "clientSecret": "s"
+    }
+   },
+   "refused": "Account ID is required for Zoom."
+  },
+  {
+   "name": "Zoom with a host of six letters",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client",
+     "hostEmail": "abcdef"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "answer": {
+    "accountId": "acct",
+    "clientId": "client",
+    "hostEmail": "abcdef"
+   }
+  },
+  {
+   "name": "Zoom with a host of five letters",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client",
+     "hostEmail": "abcde"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Meeting host must be the email address of a Zoom user, such as incidents@example.com."
+  },
+  {
+   "name": "Zoom with two hosts",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client",
+     "hostEmail": "a@example.com, b@example.com"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Meeting host must be the email address of a Zoom user, such as incidents@example.com."
+  },
+  {
+   "name": "Zoom with a host in quotes and a space",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client",
+     "hostEmail": "\"a b\"@example.com"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Meeting host must be the email address of a Zoom user, such as incidents@example.com."
+  },
+  {
+   "name": "Zoom with a host at an address in numbers",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client",
+     "hostEmail": "a@[192.0.2.1]"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "answer": {
+    "accountId": "acct",
+    "clientId": "client",
+    "hostEmail": "a@[192.0.2.1]"
+   }
+  },
+  {
+   "name": "Zoom with a host without a dot",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client",
+     "hostEmail": "incidents@example"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Meeting host must be the email address of a Zoom user, such as incidents@example.com."
+  },
+  {
+   "name": "Zoom with a host whose name has 65 letters",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client",
+     "hostEmail": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@example.com"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Meeting host must be the email address of a Zoom user, such as incidents@example.com."
+  },
+  {
+   "name": "Zoom with a host whose last label has 64 letters",
+   "call": "own_app",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client",
+     "hostEmail": "a@example.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Meeting host must be the email address of a Zoom user, such as incidents@example.com."
+  },
+  {
+   "name": "Google Meet as somebody without an address",
+   "call": "own_app",
+   "given": {
+    "provider": "GoogleMeet",
+    "config": {
+     "impersonatedUserEmail": "service account",
+     "accessType": "OPEN"
+    },
+    "secrets": {
+     "serviceAccountJson": "{\"type\":\"service_account\",\"client_email\":\"meet@example.iam.gserviceaccount.com\",\"client_id\":\"1234567890\",\"private_key\":\"<a private key>\"}"
+    }
+   },
+   "refused": "Create meetings as must be the email address of a Google Workspace user, such as incidents@example.com."
+  },
+  {
+   "name": "Google Meet with a user id",
+   "call": "own_app",
+   "given": {
+    "provider": "GoogleMeet",
+    "config": {
+     "impersonatedUserEmail": "incidents",
+     "accessType": "OPEN"
+    },
+    "secrets": {
+     "serviceAccountJson": "{\"type\":\"service_account\",\"client_email\":\"meet@example.iam.gserviceaccount.com\",\"client_id\":\"1234567890\",\"private_key\":\"<a private key>\"}"
+    }
+   },
+   "refused": "Create meetings as must be the email address of a Google Workspace user, such as incidents@example.com."
+  },
+  {
+   "name": "Google Meet with another way in",
+   "call": "own_app",
+   "given": {
+    "provider": "GoogleMeet",
+    "config": {
+     "impersonatedUserEmail": "incidents@example.com",
+     "accessType": "RESTRICTED"
+    },
+    "secrets": {
+     "serviceAccountJson": "{\"type\":\"service_account\",\"client_email\":\"meet@example.iam.gserviceaccount.com\",\"client_id\":\"1234567890\",\"private_key\":\"<a private key>\"}"
+    }
+   },
+   "refused": "Who can join must be one of: TRUSTED, OPEN."
+  },
+  {
+   "name": "Google Meet with a way in of another spelling",
+   "call": "own_app",
+   "given": {
+    "provider": "GoogleMeet",
+    "config": {
+     "impersonatedUserEmail": "incidents@example.com",
+     "accessType": "open"
+    },
+    "secrets": {
+     "serviceAccountJson": "{\"type\":\"service_account\",\"client_email\":\"meet@example.iam.gserviceaccount.com\",\"client_id\":\"1234567890\",\"private_key\":\"<a private key>\"}"
+    }
+   },
+   "refused": "Who can join must be one of: TRUSTED, OPEN."
+  },
+  {
+   "name": "Google Meet with a key that is no JSON",
+   "call": "own_app",
+   "given": {
+    "provider": "GoogleMeet",
+    "config": {
+     "impersonatedUserEmail": "incidents@example.com",
+     "accessType": "OPEN"
+    },
+    "secrets": {
+     "serviceAccountJson": "nope"
+    }
+   },
+   "refused": "Service account JSON key must be a JSON object."
+  },
+  {
+   "name": "Google Meet with a list as key",
+   "call": "own_app",
+   "given": {
+    "provider": "GoogleMeet",
+    "config": {
+     "impersonatedUserEmail": "incidents@example.com",
+     "accessType": "OPEN"
+    },
+    "secrets": {
+     "serviceAccountJson": "[]"
+    }
+   },
+   "refused": "Service account JSON key must be a JSON object."
+  },
+  {
+   "name": "Google Meet with a key without the private key",
+   "call": "own_app",
+   "given": {
+    "provider": "GoogleMeet",
+    "config": {
+     "impersonatedUserEmail": "incidents@example.com",
+     "accessType": "OPEN"
+    },
+    "secrets": {
+     "serviceAccountJson": "{\"client_email\":\"meet@example.iam.gserviceaccount.com\"}"
+    }
+   },
+   "refused": "Service account JSON key must contain client_email and private_key. Paste the whole key file you downloaded from Google Cloud."
+  },
+  {
+   "name": "Google Meet with a private key that cannot be read",
+   "call": "own_app",
+   "given": {
+    "provider": "GoogleMeet",
+    "config": {
+     "impersonatedUserEmail": "incidents@example.com",
+     "accessType": "OPEN"
+    },
+    "secrets": {
+     "serviceAccountJson": "{\"client_email\":\"meet@example.iam.gserviceaccount.com\",\"private_key\":\"nope\"}"
+    }
+   },
+   "refused": "Service account JSON key has a private_key that is not a readable PEM private key. Paste the key file exactly as downloaded."
+  },
+  {
+   "name": "Google Meet with a key of another host",
+   "call": "own_app",
+   "given": {
+    "provider": "GoogleMeet",
+    "config": {
+     "impersonatedUserEmail": "incidents@example.com",
+     "accessType": "OPEN"
+    },
+    "secrets": {
+     "serviceAccountJson": "{\"client_email\":\"meet@example.iam.gserviceaccount.com\",\"private_key\":\"nope\",\"token_uri\":\"https://example.com/token\"}"
+    }
+   },
+   "refused": "Service account JSON key has a token_uri that is not on a Google host, such as https://oauth2.googleapis.com/token."
+  },
+  {
+   "name": "Google Meet with a key whose host is no address",
+   "call": "own_app",
+   "given": {
+    "provider": "GoogleMeet",
+    "config": {
+     "impersonatedUserEmail": "incidents@example.com",
+     "accessType": "OPEN"
+    },
+    "secrets": {
+     "serviceAccountJson": "{\"client_email\":\"meet@example.iam.gserviceaccount.com\",\"private_key\":\"nope\",\"token_uri\":\"token\"}"
+    }
+   },
+   "refused": "Service account JSON key has a token_uri that is not an absolute https URL."
+  },
+  {
+   "name": "Teams with an app that is no GUID",
+   "call": "own_app",
+   "given": {
+    "provider": "MicrosoftTeams",
+    "config": {
+     "tenantId": "11111111-2222-3333-4444-555555555555",
+     "clientId": "my-app",
+     "organizerUserId": "11111111-2222-3333-4444-555555555555",
+     "lobbyBypass": "everyone"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Application (client) ID must be a GUID, such as 00000000-0000-0000-0000-000000000000."
+  },
+  {
+   "name": "Teams with an address as organizer",
+   "call": "own_app",
+   "given": {
+    "provider": "MicrosoftTeams",
+    "config": {
+     "tenantId": "11111111-2222-3333-4444-555555555555",
+     "clientId": "11111111-2222-3333-4444-555555555555",
+     "organizerUserId": "ops@example.com",
+     "lobbyBypass": "everyone"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Organizer object ID must be the Object ID (a GUID) of a Microsoft Entra user, not an email address. Find it in the Entra admin center under Users."
+  },
+  {
+   "name": "Teams with a GUID without its lines",
+   "call": "own_app",
+   "given": {
+    "provider": "MicrosoftTeams",
+    "config": {
+     "tenantId": "11111111-2222-3333-4444-555555555555",
+     "clientId": "11111111222233334444555555555555",
+     "organizerUserId": "11111111-2222-3333-4444-555555555555",
+     "lobbyBypass": "everyone"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Application (client) ID must be a GUID, such as 00000000-0000-0000-0000-000000000000."
+  },
+  {
+   "name": "Teams with a tenant of one word",
+   "call": "own_app",
+   "given": {
+    "provider": "MicrosoftTeams",
+    "config": {
+     "tenantId": "contoso",
+     "clientId": "11111111-2222-3333-4444-555555555555",
+     "organizerUserId": "11111111-2222-3333-4444-555555555555",
+     "lobbyBypass": "everyone"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Directory (tenant) ID must be a GUID, such as 00000000-0000-0000-0000-000000000000."
+  },
+  {
+   "name": "Teams with a tenant that ends in a line",
+   "call": "own_app",
+   "given": {
+    "provider": "MicrosoftTeams",
+    "config": {
+     "tenantId": "contoso-.example.com",
+     "clientId": "11111111-2222-3333-4444-555555555555",
+     "organizerUserId": "11111111-2222-3333-4444-555555555555",
+     "lobbyBypass": "everyone"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Directory (tenant) ID must be a GUID, such as 00000000-0000-0000-0000-000000000000."
+  },
+  {
+   "name": "Teams with another lobby",
+   "call": "own_app",
+   "given": {
+    "provider": "MicrosoftTeams",
+    "config": {
+     "tenantId": "11111111-2222-3333-4444-555555555555",
+     "clientId": "11111111-2222-3333-4444-555555555555",
+     "organizerUserId": "11111111-2222-3333-4444-555555555555",
+     "lobbyBypass": "nobody"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Who skips the lobby must be one of: organization, everyone."
+  },
+  {
+   "name": "a meeting link without an address",
+   "call": "own_app",
+   "given": {
+    "provider": "CustomLink",
+    "config": {},
+    "secrets": {}
+   },
+   "refused": "Meeting link is required for Meeting link."
+  },
+  {
+   "name": "a meeting link that is a word",
+   "call": "own_app",
+   "given": {
+    "provider": "CustomLink",
+    "config": {
+     "joinUrl": "meet"
+    },
+    "secrets": {}
+   },
+   "refused": "Meeting link must be a full https link, such as https://example.zoom.us/j/1234567890."
+  },
+  {
+   "name": "a meeting link with a password",
+   "call": "own_app",
+   "given": {
+    "provider": "CustomLink",
+    "config": {
+     "joinUrl": "https://user:pass@meet.example.com/x"
+    },
+    "secrets": {}
+   },
+   "refused": "Meeting link must not contain a user name or password."
+  },
+  {
+   "name": "a meeting link that is too long",
+   "call": "own_app",
+   "given": {
+    "provider": "CustomLink",
+    "config": {
+     "joinUrl": "https://meet.example.com/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    "secrets": {}
+   },
+   "refused": "Meeting link must be at most 2048 characters."
+  },
+  {
+   "name": "a meeting link with a credential",
+   "call": "own_app",
+   "given": {
+    "provider": "CustomLink",
+    "config": {
+     "joinUrl": "https://meet.example.com/war-room"
+    },
+    "secrets": {
+     "clientSecret": "s"
+    }
+   },
+   "refused": "Credentials contains an unknown setting \"clientSecret\" for Meeting link."
+  },
+  {
+   "name": "a provider in small letters",
+   "call": "own_app",
+   "given": {
+    "provider": "zoom",
+    "config": {
+     "accountId": "acct",
+     "clientId": "client",
+     "hostEmail": "incidents@example.com"
+    },
+    "secrets": {
+     "clientSecret": "secret"
+    }
+   },
+   "refused": "Provider must be one of Zoom, Google Meet, Microsoft Teams or Meeting link."
+  },
+  {
+   "name": "no provider",
+   "call": "own_app",
+   "given": {
+    "provider": "",
+    "config": {},
+    "secrets": {}
+   },
+   "refused": "Provider must be one of Zoom, Google Meet, Microsoft Teams or Meeting link."
+  },
+  {
+   "name": "a Zoom sign-in",
+   "call": "after_sign_in",
+   "given": {
+    "provider": "Zoom",
+    "config": {}
+   },
+   "answer": {}
+  },
+  {
+   "name": "a Zoom sign-in with a host",
+   "call": "after_sign_in",
+   "given": {
+    "provider": "Zoom",
+    "config": {
+     "hostEmail": "incidents@example.com"
+    }
+   },
+   "refused": "Configuration contains an unknown setting \"hostEmail\" for Zoom."
+  },
+  {
+   "name": "a Google sign-in",
+   "call": "after_sign_in",
+   "given": {
+    "provider": "GoogleMeet",
+    "config": {}
+   },
+   "answer": {
+    "accessType": "TRUSTED"
+   }
+  },
+  {
+   "name": "a Google sign-in that lets everybody in",
+   "call": "after_sign_in",
+   "given": {
+    "provider": "GoogleMeet",
+    "config": {
+     "accessType": "OPEN"
+    }
+   },
+   "answer": {
+    "accessType": "OPEN"
+   }
+  },
+  {
+   "name": "a Google sign-in with another way in",
+   "call": "after_sign_in",
+   "given": {
+    "provider": "GoogleMeet",
+    "config": {
+     "accessType": "x"
+    }
+   },
+   "refused": "Who can join must be one of: TRUSTED, OPEN."
+  },
+  {
+   "name": "a Teams sign-in",
+   "call": "after_sign_in",
+   "given": {
+    "provider": "MicrosoftTeams",
+    "config": {}
+   },
+   "answer": {
+    "lobbyBypass": "organization"
+   }
+  },
+  {
+   "name": "a Teams sign-in with a tenant",
+   "call": "after_sign_in",
+   "given": {
+    "provider": "MicrosoftTeams",
+    "config": {
+     "lobbyBypass": "everyone",
+     "tenantId": "11111111-2222-3333-4444-555555555555"
+    }
+   },
+   "refused": "Configuration contains an unknown setting \"tenantId\" for Microsoft Teams."
+  },
+  {
+   "name": "a meeting link nobody signs in for",
+   "call": "after_sign_in",
+   "given": {
+    "provider": "CustomLink",
+    "config": {
+     "joinUrl": "https://meet.example.com/war-room"
+    }
+   },
+   "refused": "Meeting link cannot be connected by signing in."
+  },
+  {
+   "name": "a sign-in at a provider there is not",
+   "call": "after_sign_in",
+   "given": {
+    "provider": "Webex",
+    "config": {}
+   },
+   "refused": "Provider must be one of Zoom, Google Meet, Microsoft Teams or Meeting link."
+  },
+  {
+   "name": "a new secret",
+   "call": "merge",
+   "given": {
+    "provider": "Zoom",
+    "stored": {
+     "clientSecret": "old"
+    },
+    "sent": {
+     "clientSecret": "new"
+    }
+   },
+   "answer": {
+    "clientSecret": "new"
+   }
+  },
+  {
+   "name": "an untouched secret",
+   "call": "merge",
+   "given": {
+    "provider": "Zoom",
+    "stored": {
+     "clientSecret": "old"
+    },
+    "sent": {
+     "clientSecret": ""
+    }
+   },
+   "answer": {
+    "clientSecret": "old"
+   }
+  },
+  {
+   "name": "a secret of spaces",
+   "call": "merge",
+   "given": {
+    "provider": "Zoom",
+    "stored": {
+     "clientSecret": "old"
+    },
+    "sent": {
+     "clientSecret": " "
+    }
+   },
+   "answer": {
+    "clientSecret": " "
+   }
+  },
+  {
+   "name": "a secret taken away",
+   "call": "merge",
+   "given": {
+    "provider": "Zoom",
+    "stored": {
+     "clientSecret": "old"
+    },
+    "sent": {
+     "clientSecret": null
+    }
+   },
+   "answer": {}
+  },
+  {
+   "name": "a stored setting that is gone, taken away",
+   "call": "merge",
+   "given": {
+    "provider": "Zoom",
+    "stored": {
+     "clientSecret": "old",
+     "token": "t"
+    },
+    "sent": {
+     "token": null
+    }
+   },
+   "answer": {
+    "clientSecret": "old"
+   }
+  },
+  {
+   "name": "a setting there never was, taken away",
+   "call": "merge",
+   "given": {
+    "provider": "Zoom",
+    "stored": {
+     "clientSecret": "old"
+    },
+    "sent": {
+     "token": null
+    }
+   },
+   "refused": "Credentials contains an unknown setting \"token\" for Zoom."
+  },
+  {
+   "name": "a setting there never was",
+   "call": "merge",
+   "given": {
+    "provider": "Zoom",
+    "stored": {
+     "clientSecret": "old"
+    },
+    "sent": {
+     "token": "t"
+    }
+   },
+   "answer": {
+    "clientSecret": "old",
+    "token": "t"
+   }
+  },
+  {
+   "name": "nothing sent",
+   "call": "merge",
+   "given": {
+    "provider": "Zoom",
+    "stored": {
+     "clientSecret": "old"
+    },
+    "sent": {}
+   },
+   "answer": {
+    "clientSecret": "old"
+   }
+  },
+  {
+   "name": "at a provider there is not",
+   "call": "merge",
+   "given": {
+    "provider": "Webex",
+    "stored": {},
+    "sent": {}
+   },
+   "refused": "Provider must be one of Zoom, Google Meet, Microsoft Teams or Meeting link."
+  },
+  {
+   "name": "settings",
+   "call": "read",
+   "given": {
+    "value": {
+     "a": "b"
+    },
+    "named": "Configuration"
+   },
+   "answer": {
+    "a": "b"
+   }
+  },
+  {
+   "name": "settings as text",
+   "call": "read",
+   "given": {
+    "value": "{\"a\":\"b\"}",
+    "named": "Configuration"
+   },
+   "answer": {
+    "a": "b"
+   }
+  },
+  {
+   "name": "settings as text with space around it",
+   "call": "read",
+   "given": {
+    "value": " {\"a\":\"b\"} ",
+    "named": "Configuration"
+   },
+   "answer": {
+    "a": "b"
+   }
+  },
+  {
+   "name": "empty text",
+   "call": "read",
+   "given": {
+    "value": "",
+    "named": "Configuration"
+   },
+   "answer": {}
+  },
+  {
+   "name": "text of spaces",
+   "call": "read",
+   "given": {
+    "value": "  ",
+    "named": "Configuration"
+   },
+   "refused": "Configuration must be a JSON object."
+  },
+  {
+   "name": "no settings",
+   "call": "read",
+   "given": {
+    "value": null,
+    "named": "Configuration"
+   },
+   "answer": {}
+  },
+  {
+   "name": "a list",
+   "call": "read",
+   "given": {
+    "value": [],
+    "named": "Configuration"
+   },
+   "refused": "Configuration must be a JSON object."
+  },
+  {
+   "name": "a list as text",
+   "call": "read",
+   "given": {
+    "value": "[]",
+    "named": "Configuration"
+   },
+   "refused": "Configuration must be a JSON object."
+  },
+  {
+   "name": "null as text",
+   "call": "read",
+   "given": {
+    "value": "null",
+    "named": "Credentials"
+   },
+   "refused": "Credentials must be a JSON object."
+  },
+  {
+   "name": "a word",
+   "call": "read",
+   "given": {
+    "value": "word",
+    "named": "Credentials"
+   },
+   "refused": "Credentials must be a JSON object."
+  },
+  {
+   "name": "a number",
+   "call": "read",
+   "given": {
+    "value": 7,
+    "named": "Configuration"
+   },
+   "refused": "Configuration must be a JSON object."
+  },
+  {
+   "name": "true",
+   "call": "read",
+   "given": {
+    "value": true,
+    "named": "Configuration"
+   },
+   "refused": "Configuration must be a JSON object."
+  }
+ ]
+}

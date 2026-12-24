@@ -1538,12 +1538,12 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
         &owner_hdrs,
         Some(json!({
             "provider": "Zoom",
-            "config": { "hostEmail": "host@acme.test" },
-            "secrets": {
+            "config": {
                 "accountId": "acct-1",
                 "clientId": "cid-1",
-                "clientSecret": "csec-1"
-            }
+                "hostEmail": "host@acme.test"
+            },
+            "secrets": { "clientSecret": "csec-1" }
         })),
     )
     .await?;
