@@ -354,7 +354,8 @@ async fn submit_structured_form(
 
     verify_form_captcha(state, headers, captcha_token).await?;
 
-    let inputs = pg_load_form_build_inputs(state.store.pg_pool(), form).await?;
+    let answers = data_val.get("answers");
+    let inputs = pg_load_form_build_inputs(state.store.pg_pool(), form, answers).await?;
     let built = build_public_form(form, &inputs, state.config.captcha.is_enabled());
     let template_id = data_val
         .get("templateId")

@@ -51,9 +51,10 @@ impl SavedForm<'_> {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default(),
+            templates: self.templates.cloned(),
             ..FormRecord::default()
         };
-        let inputs = pg_load_form_build_inputs(Some(pool), &form)
+        let inputs = pg_load_form_build_inputs(Some(pool), &form, None)
             .await
             .map_err(|err| DbError::Database(err.to_string()))?;
         let asked = build_public_form(&form, &inputs, false);
