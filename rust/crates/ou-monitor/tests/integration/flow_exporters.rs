@@ -1,9 +1,10 @@
 //! Whose the traffic is that a router reports: every device's that has the router's address, on a
-//! project's own probe and on one that all projects share (#18187).
+//! project's own probe and on one that all projects share (#18187). An archived device is one of
+//! them, and what it logs is its own too (#18182).
 
 use chrono::Utc;
 use ou_db_pg::testing::fresh_pool;
-use ou_monitor::probe_flow_syslog::build_network_flow_v1_rows;
+use ou_monitor::probe_flow_syslog::{build_network_flow_v1_rows, build_probe_syslog_logs};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -141,6 +142,39 @@ async fn a_flow_is_stored_for_every_device_that_has_the_address_it_came_from(
         expected.sort();
         let owners = owners(&pool, probe, probe_project, exporter).await?;
         assert_eq!(owners, expected, "{exporter}, on {probe_project:?}");
+    }
+    Ok(())
+}
+
+/// Archiving a device takes it off the list, and it goes on collecting.
+#[tokio::test]
+async fn the_flows_and_the_logs_of_an_archived_device_are_its_own() -> Result<(), TestError> {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let acme = project(&pool, "acme").await?;
+    for (name, probe_project) in [("own", Some(acme)), ("shared", None)] {
+        let probe = probe(&pool, probe_project, name).await?;
+        let router = device(&pool, acme, probe, "10.90.0.1", None).await?;
+        sqlx::query(r#"UPDATE "NetworkDevice" SET "isArchived" = TRUE WHERE "_id" = $1"#)
+            .bind(router)
+            .execute(&pool)
+            .await?;
+        let of_router = [(acme.to_string(), router.to_string())];
+        let of_flows = owners(&pool, probe, probe_project, "10.90.0.1").await?;
+        assert_eq!(of_flows, of_router, "{name}");
+
+        let message = json!({
+            "sourceIpAddress": "10.90.0.1", "facility": 23, "severity": 3,
+            "hostname": "edge", "message": "Power supply 2 failed",
+            "raw": "<187>Dec 25 04:00:00 edge: Power supply 2 failed",
+            "receivedAt": Utc::now().to_rfc3339(),
+        });
+        let logs =
+            build_probe_syslog_logs(&pool, probe, probe_project, &[message], Utc::now()).await?;
+        let of_logs: Vec<_> = logs
+            .iter()
+            .map(|log| (log.project_id, log.device_id))
+            .collect();
+        assert_eq!(of_logs, [(acme, Some(router))], "{name}");
     }
     Ok(())
 }
