@@ -28,6 +28,7 @@ mod owned_through_live;
 mod owned_through_matrix;
 mod parent_list_live;
 mod parent_rules;
+mod parts_of_parents;
 mod pending_invitee_profiles_live;
 mod pg_live;
 mod project_people;
