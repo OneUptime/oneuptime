@@ -216,6 +216,8 @@ Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binarie
 
 مقدارهایی که سیستم‌عامل فراهم نمی‌کند حذف می‌شوند، و معیاری روی مقداری که در گزارش نیست برقرار نمی‌شود: مقدار ناموجود ۰ نیست. زبانه **متریک‌ها** مانیتور نمودار در دسترس بودن، CPU، حافظه، مصرف و I/O دیسک، میانگین‌های بار، swap، ترافیک و خطاهای شبکه، اتصال‌ها، مدت روشن‌بودن و تعداد فرایندها را رسم می‌کند.
 
+On macOS, the volumes of a disk share its free space, so the usage of each, such as `/`, is that of the whole disk. `df` there counts only the files of the one volume as used.
+
 ## معیارهای مانیتورینگ
 
 معیارها تعیین می‌کنند مانیتور کی آنلاین، دچار افت یا آفلاین است و کی هشدار یا حادثه باز می‌کند. هر فیلتر در یک معیار یک **نوع فیلتر**، یک **شرط فیلتر** و در بیشتر انواع یک مقدار دارد.

@@ -216,6 +216,8 @@ Cada informe lleva el nombre de host del servidor y:
 
 Los valores que el sistema operativo no proporciona se omiten, y un criterio sobre un valor que el informe no tiene no se cumple: un valor ausente no es 0. La pestaña **Métricas** del monitor muestra gráficos de disponibilidad, CPU, memoria, uso y E/S de disco, promedios de carga, swap, tráfico y errores de red, conexiones, tiempo de actividad y número de procesos.
 
+On macOS, the volumes of a disk share its free space, so the usage of each, such as `/`, is that of the whole disk. `df` there counts only the files of the one volume as used.
+
 ## Criterios de monitoreo
 
 Los criterios deciden cuándo el monitor está en línea, degradado o sin conexión, y cuándo abre una alerta o un incidente. Cada filtro de un criterio tiene un **Tipo de filtro**, una **Condición de filtro** y, en la mayoría de los tipos, un valor.

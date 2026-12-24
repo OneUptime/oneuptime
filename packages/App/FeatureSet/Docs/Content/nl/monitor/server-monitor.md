@@ -216,6 +216,8 @@ Elk rapport bevat de hostnaam van de server en:
 
 Waarden die het besturingssysteem niet levert, worden weggelaten, en een criterium op een waarde die het rapport niet heeft, wordt niet vervuld: een ontbrekende waarde is geen 0. Het tabblad **Metrieken** van de monitor toont grafieken van beschikbaarheid, CPU, geheugen, schijfgebruik en -I/O, gemiddelde belasting, swap, netwerkverkeer en -fouten, verbindingen, uptime en het aantal processen.
 
+On macOS, the volumes of a disk share its free space, so the usage of each, such as `/`, is that of the whole disk. `df` there counts only the files of the one volume as used.
+
 ## Bewakingscriteria
 
 Criteria bepalen wanneer de monitor online, verminderd of offline is, en wanneer hij een waarschuwing of een incident opent. Elk filter in een criterium heeft een **Filtertype**, een **Filtervoorwaarde** en bij de meeste typen een waarde.

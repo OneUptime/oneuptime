@@ -1,0 +1,150 @@
+# What the commands of OpenBSD print, as the agent asks for it (host/mac_bsd_tests.rs). The host, its users and its
+# programs are made up; the form is that of the sources of OpenBSD 7.8 (sbin/sysctl, usr.bin/vmstat, usr.bin/top,
+# sbin/swapctl, bin/ps, sbin/mount, usr.bin/netstat).
+
+$ sysctl hw.machine hw.ncpuonline hw.uuid kern.cp_time kern.hostname kern.osrelease vm.loadavg
+hw.machine=amd64
+hw.ncpuonline=4
+hw.uuid=4C4C4544-0042-3510-8051-B4C04F4D3532
+kern.cp_time=1000,200,300,40,60,8400
+kern.hostname=orders.example.com
+kern.osrelease=7.8
+vm.loadavg=1.10 0.90 0.70
+= 0
+
+$ sysctl hw.machine hw.ncpuonline hw.uuid kern.cp_time kern.hostname kern.osrelease vm.loadavg
+hw.machine=amd64
+hw.ncpuonline=4
+hw.uuid=4C4C4544-0042-3510-8051-B4C04F4D3532
+kern.cp_time=1500,300,500,90,110,8500
+kern.hostname=orders.example.com
+kern.osrelease=7.8
+vm.loadavg=1.10 0.90 0.70
+= 0
+
+$ sysctl -n kern.boottime
+1798099200
+= 0
+
+$ vmstat -s
+       4096 bytes per page
+     507163 pages managed
+     204800 pages free
+     102400 pages active
+      51200 pages inactive
+          0 pages being paged out
+      12345 pages wired
+      98765 pages zeroed
+          4 pages reserved for pagedaemon
+          6 pages reserved for kernel
+     262144 swap pages
+      32768 swap pages in use
+      41234 pages freed by pagedaemon
+= 0
+
+$ top -b -d1
+load averages:  1.10,  0.90,  0.70    orders.example.com 08:00:00
+52 processes: 51 idle, 1 on processor                       up 1 day, 00:00
+CPU states: 11.2% user,  2.2% nice,  3.3% sys,  0.4% spin,  0.6% intr, 82.3% idle
+Memory: Real: 400M/1200M act/tot Free: 800M Cache: 300M Swap: 128M/1024M
+
+  PID USERNAME PRI NICE  SIZE   RES STATE     WAIT      TIME    CPU COMMAND
+ 4021 _orders   10    0 8192K 3120K sleep/0   kqread    1:02  0.00% orders-history-exporter
+= 0
+
+$ swapctl -sk
+total: 1048576 1K-blocks allocated, 131072 used, 917504 available
+= 0
+
+$ ps -axww -o pid= -o rss= -o time= -o state= -o lstart= -o ruser=
+    1   412   0:01.02 I    Thu Dec 24 08:00:00 2026     root
+  231  1840   0:00.40 Ssp  Thu Dec 24 08:00:21 2026     root
+ 1977     0   0:00.00 Z    Thu Dec 24 08:01:00 2026     root
+ 4021  3120   1:02.50 Sp   Thu Dec 24 08:02:03 2026     _orders
+ 4022 51200  12:00.00 R/2  Thu Dec 24 08:02:04 2026     _orders
+ 4023   900   0:00.01 T    Thu Dec 24 08:02:05 2026     nobody
+= 0
+
+$ ps -axww -o pid= -o rss= -o time= -o state= -o lstart= -o ruser=
+    1   412   0:01.02 I    Thu Dec 24 08:00:00 2026     root
+  231  1840   0:00.40 Ssp  Thu Dec 24 08:00:21 2026     root
+ 1977     0   0:00.00 Z    Thu Dec 24 08:01:00 2026     root
+ 4021  3120   1:03.50 Sp   Thu Dec 24 08:02:03 2026     _orders
+ 4022 51200  12:15.00 R/2  Thu Dec 24 08:02:04 2026     _orders
+ 4023   900   0:00.01 T    Thu Dec 24 08:02:05 2026     nobody
+= 0
+
+$ ps -axww -o pid= -o ucomm=
+    1 init
+  231 httpd
+ 1977 sh
+ 4021 orders-history-exporter
+ 4022 python3.12
+ 4023 Acme Order Worker
+= 0
+
+$ ps -axww -o pid= -o args=
+    1 /sbin/init
+  231 httpd: parent (httpd)
+ 1977 (sh)
+ 4021 /usr/local/bin/orders-history-exporter-v2 --port 9100
+ 4022 /usr/local/bin/python3 /opt/orders/worker.py (python3.12)
+ 4023 /opt/acme tools/bin/Acme Order Worker 86400
+= 0
+
+$ mount
+/dev/sd0a on / type ffs (local)
+/dev/sd0k on /home type ffs (local, nodev, nosuid)
+/dev/sd1a on /mnt/My Files (old) type ffs (local, nodev)
+nas.example.com:/export on /mnt/nas type nfs (v3, udp, timeo=100, retrans=101)
+/dev/cd0a on /mnt/cdrom type cd9660 (local, read-only)
+= 0
+
+$ netstat -inb
+Name    Mtu   Network     Address              Ibytes     Obytes
+lo0     32768 <Link>                          1000000    1000000
+em0     1500  <Link>      52:54:00:12:34:56   40000000   20000000
+em0     1500  192.0.2/24  192.0.2.10          40000000   20000000
+enc0*   0     <Link>                                0          0
+wg0     1420  <Link>                            24000      16000
+= 0
+
+$ netstat -ind
+Name    Mtu   Network     Address              Ipkts Idrop    Opkts Odrop Colls
+lo0     32768 <Link>                            2000     0     2000     0     0
+em0     1500  <Link>      52:54:00:12:34:56    50000     4    40000     2     0
+em0     1500  192.0.2/24  192.0.2.10           50000     4    40000     2     0
+enc0*   0     <Link>                               0     0        0     0     0
+wg0     1420  <Link>                             300     0      200     0     0
+= 0
+
+$ netstat -ine
+Name    Mtu   Network     Address              Ipkts Ierrs    Opkts Oerrs Colls
+lo0     32768 <Link>                            2000     0     2000     0     0
+em0     1500  <Link>      52:54:00:12:34:56    50000     3    40000     1     0
+em0     1500  192.0.2/24  192.0.2.10           50000     3    40000     1     0
+enc0*   0     <Link>                               0     0        0     0     0
+wg0     1420  <Link>                             300     0      200     0     0
+= 0
+
+$ netstat -an
+Active Internet connections (including servers)
+Proto   Recv-Q Send-Q  Local Address          Foreign Address        TCP-State
+tcp          0      0  192.0.2.10.22          192.0.2.20.51234       ESTABLISHED
+tcp          0      0  192.0.2.10.9100        192.0.2.21.40000       TIME_WAIT
+tcp          0      0  *.22                   *.*                    LISTEN
+Active Internet connections (including servers)
+Proto   Recv-Q Send-Q  Local Address          Foreign Address
+udp          0      0  *.514                  *.*
+Active UNIX domain sockets
+Address            Type   Recv-Q Send-Q Inode              Conn               Refs               Nextref            Addr
+0xffff800000a1b2c3 stream 0      0      0xffff8000001a2b3c 0x0                0x0                0x0                /dev/log
+= 0
+
+# Block size, blocks, free blocks and blocks left for programs of each path.
+$ statfs
+2048 507163 253581 228223 /
+2048 5071630 2535815 2282234 /home
+2048 1000000 40 -600 /mnt/My Files (old)
+8192 1000000 750000 750000 /mnt/nas
+= 0
