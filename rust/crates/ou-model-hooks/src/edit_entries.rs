@@ -1,14 +1,18 @@
-//! What an edit changed of an incident, an alert or a monitor, as one entry of its feed that its
-//! Slack, Microsoft Teams, Mattermost and Matrix channels hear (the end of Node's
-//! `IncidentService.onUpdateSuccess`, `AlertService.onUpdateSuccess` and
-//! `MonitorService.onUpdateSuccess`, with `EventFieldChange` and `CustomFieldFeedChange`): a
-//! section for each thing that is another than before, and the updates those are, for the rules
-//! that choose them. An edit that changes nothing says nothing.
+//! What an edit changed of an incident, an alert, a maintenance event or a monitor, as one entry
+//! of its feed that its Slack, Microsoft Teams, Mattermost and Matrix channels hear (the end of
+//! Node's `IncidentService.onUpdateSuccess`, `AlertService.onUpdateSuccess`,
+//! `ScheduledMaintenanceService.onUpdateSuccess` and `MonitorService.onUpdateSuccess`, with
+//! `EventFieldChange`, `ScheduledMaintenanceFieldChange` and `CustomFieldFeedChange`): a section
+//! for each thing that is another than before, and the updates those are, for the rules that
+//! choose them. An edit that changes nothing says nothing. A maintenance event's entry is kept to
+//! its feed.
 
+use crate::created_entries::{affected_lines, date, moment as moment_of, select_affected};
 use crate::feed::{columns, text_of, BLUE_500, GRAY_500};
 use crate::incident_feed::FeedApiKeyActor;
 use crate::js;
 use crate::record_entries::{RecordEntry, RecordFeeds, RecordName};
+use crate::report_schedule::{read_stored_recurring, IntervalType, Recurring};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord, WorkspaceUpdateKind};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
@@ -29,6 +33,10 @@ enum Shown {
     Markdown,
     /// As typed, its line breaks kept: a monitor's description (`FeedMarkdown.multilineText`).
     Lines,
+    /// A time.
+    Moment,
+    /// How long before an event its subscribers are reminded of it.
+    Reminders,
 }
 
 /// A text column of a record: what its section is headed, and what it says when it is emptied.
@@ -39,12 +47,94 @@ struct TextColumn {
     shown: Shown,
 }
 
+impl TextColumn {
+    /// What a record holds of it: equal for two that read the same.
+    fn held(&self, row: &PgRow) -> String {
+        match self.shown {
+            Shown::Line | Shown::Markdown | Shown::Lines => {
+                let value = text_of(row, self.column).unwrap_or_default();
+                value.replace("\r\n", "\n").trim().to_string()
+            }
+            Shown::Moment => moment_of(row, self.column)
+                .map(|at| at.to_rfc3339())
+                .unwrap_or_default(),
+            Shown::Reminders => reminders(row.get(self.column)).join("\n"),
+        }
+    }
+
+    /// How a record's entry shows it, `held` being what it holds.
+    fn markdown(&self, row: &PgRow, held: &str) -> MarkdownText {
+        let as_typed = |text: &str| FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(text)]);
+        if held.is_empty() {
+            return as_typed(self.when_empty);
+        }
+        match self.shown {
+            Shown::Line => as_typed(held),
+            Shown::Markdown => FeedMarkdown::as_markdown(held),
+            Shown::Lines => FeedMarkdown::multiline_text(held),
+            Shown::Moment => as_typed(&date(row, self.column).unwrap_or_default()),
+            Shown::Reminders => {
+                let reminders: Vec<MarkdownArg<'_>> = held.lines().map(MarkdownArg::Text).collect();
+                FeedMarkdown::bullet_list(&reminders, None)
+            }
+        }
+    }
+}
+
+/// How long before an event its subscribers are reminded of it, each once and the longest first:
+/// "1 Week", "2 Days".
+fn reminders(list: Option<&Value>) -> Vec<String> {
+    let mut reminders: Vec<Recurring> = list
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|reminder| read_stored_recurring(Some(reminder)))
+        .collect();
+    let rank = |reminder: &Recurring| match reminder.interval_type {
+        IntervalType::Year => 0,
+        IntervalType::Month => 1,
+        IntervalType::Week => 2,
+        IntervalType::Day => 3,
+        IntervalType::Hour => 4,
+    };
+    reminders.sort_by(|a, b| {
+        rank(a)
+            .cmp(&rank(b))
+            .then(b.interval_count.total_cmp(&a.interval_count))
+    });
+    let mut named: Vec<String> = reminders
+        .iter()
+        .map(|reminder| {
+            let count = reminder.interval_count;
+            let plural = if count == 1.0 { "" } else { "s" };
+            format!("{count} {}{plural}", reminder.interval_type.as_str())
+        })
+        .collect();
+    named.dedup();
+    named
+}
+
+/// A list of the project's records: its labels, its status pages.
+struct NamedList {
+    relation: &'static str,
+    heading: &'static str,
+    when_empty: &'static str,
+}
+
+const LABELS: NamedList = NamedList {
+    relation: "labels",
+    heading: "🏷️ Labels",
+    when_empty: "All labels removed.",
+};
+
 /// A record's one related record of a list of the project's: its severity, its postmortem status.
 struct Picked {
     /// The column that names it, and the relation.
     column: &'static str,
     relation: &'static str,
     heading: &'static str,
+    /// What it says when none is picked any more; nothing for none.
+    when_empty: Option<&'static str>,
     kind: WorkspaceUpdateKind,
 }
 
@@ -55,10 +145,15 @@ struct Edits {
     /// tell of them.
     custom_fields: Option<&'static str>,
     texts: &'static [TextColumn],
+    lists: &'static [NamedList],
     picked: &'static [Picked],
     /// Whether its entry tells of the monitors it affects.
     tells_monitors: bool,
+    /// Whether it tells of everything it affects.
+    tells_resources: bool,
     has_monitor_status: bool,
+    /// Whether its channels hear of it.
+    is_posted: bool,
     /// How its entry opens, with the record's name and whether a person or a key made the change.
     opening: fn(&RecordName, bool) -> MarkdownText,
 }
@@ -103,6 +198,10 @@ fn record_opening(name: &RecordName, has_author: bool) -> MarkdownText {
     }
 }
 
+fn maintenance_opening(_: &RecordName, _: bool) -> MarkdownText {
+    FeedMarkdown::as_markdown("**Scheduled Maintenance was updated.**")
+}
+
 /// A monitor's: "✏️ Updated Monitor **[API](…)**.", else "Monitor **[API](…) was updated.**".
 fn monitor_opening(name: &RecordName, has_author: bool) -> MarkdownText {
     let link = FeedMarkdown::link(MarkdownArg::Text(&name.number), &name.link);
@@ -126,22 +225,27 @@ const INCIDENT: Edits = Edits {
     entry_type: "IncidentUpdated",
     custom_fields: Some("IncidentCustomField"),
     texts: &INCIDENT_TEXTS,
+    lists: &[LABELS],
     picked: &[
         Picked {
             column: "postmortemStatusId",
             relation: "postmortemStatus",
             heading: "📘 Postmortem Status",
+            when_empty: None,
             kind: WorkspaceUpdateKind::Postmortem,
         },
         Picked {
             column: "incidentSeverityId",
             relation: "incidentSeverity",
             heading: "⚠️ Incident Severity",
+            when_empty: None,
             kind: WorkspaceUpdateKind::SeverityChanges,
         },
     ],
     tells_monitors: true,
+    tells_resources: false,
     has_monitor_status: true,
+    is_posted: true,
     opening: record_opening,
 };
 
@@ -149,15 +253,80 @@ const ALERT: Edits = Edits {
     entry_type: "AlertUpdated",
     custom_fields: Some("AlertCustomField"),
     texts: &ALERT_TEXTS,
+    lists: &[LABELS],
     picked: &[Picked {
         column: "alertSeverityId",
         relation: "alertSeverity",
         heading: "⚠️ Alert Severity",
+        when_empty: None,
         kind: WorkspaceUpdateKind::SeverityChanges,
     }],
     tells_monitors: true,
+    tells_resources: false,
     has_monitor_status: false,
+    is_posted: true,
     opening: record_opening,
+};
+
+const fn time(column: &'static str, heading: &'static str, when_empty: &'static str) -> TextColumn {
+    TextColumn {
+        column,
+        heading,
+        when_empty,
+        shown: Shown::Moment,
+    }
+}
+
+const MAINTENANCE: Edits = Edits {
+    entry_type: "ScheduledMaintenanceUpdated",
+    custom_fields: None,
+    texts: &[
+        TextColumn {
+            column: "title",
+            heading: "Title",
+            when_empty: "No title provided.",
+            shown: Shown::Line,
+        },
+        time("startsAt", "Starts At", "No time provided."),
+        time("endsAt", "Ends At", "No time provided."),
+        time(
+            "publishOnStatusPageAt",
+            "Publish on Status Page At",
+            "Cleared, so it is published right away.",
+        ),
+        TextColumn {
+            column: "description",
+            heading: "Scheduled Maintenance Description",
+            when_empty: "No description provided.",
+            shown: Shown::Markdown,
+        },
+        TextColumn {
+            column: "sendSubscriberNotificationsOnBeforeTheEvent",
+            heading: "Notify Subscribers Before Event Starts",
+            when_empty: "No reminders before the event.",
+            shown: Shown::Reminders,
+        },
+    ],
+    lists: &[
+        NamedList {
+            relation: "statusPages",
+            heading: "Shown on Status Pages",
+            when_empty: "Not shown on any status page.",
+        },
+        LABELS,
+    ],
+    picked: &[Picked {
+        column: "changeMonitorStatusToId",
+        relation: "changeMonitorStatusTo",
+        heading: "Change Monitor Status to",
+        when_empty: Some("Monitors keep their status."),
+        kind: WorkspaceUpdateKind::Other,
+    }],
+    tells_monitors: true,
+    tells_resources: true,
+    has_monitor_status: false,
+    is_posted: false,
+    opening: maintenance_opening,
 };
 
 /// A monitor's name and description, both shown as typed, and its labels (`MONITOR_FIELDS`).
@@ -178,9 +347,12 @@ const MONITOR: Edits = Edits {
             shown: Shown::Lines,
         },
     ],
+    lists: &[LABELS],
     picked: &[],
     tells_monitors: false,
+    tells_resources: false,
     has_monitor_status: false,
+    is_posted: true,
     opening: monitor_opening,
 };
 
@@ -188,6 +360,7 @@ const fn edits_of(record: WorkspaceEventType) -> Option<&'static Edits> {
     match record {
         WorkspaceEventType::Incident => Some(&INCIDENT),
         WorkspaceEventType::Alert => Some(&ALERT),
+        WorkspaceEventType::ScheduledMaintenance => Some(&MAINTENANCE),
         WorkspaceEventType::Monitor => Some(&MONITOR),
         _ => None,
     }
@@ -200,7 +373,7 @@ fn is_told(edits: &Edits, column: &str) -> bool {
             .picked
             .iter()
             .any(|picked| picked.column == column || picked.relation == column)
-        || column == "labels"
+        || edits.lists.iter().any(|list| list.relation == column)
         || edits.custom_fields.is_some() && column == "customFields"
         || edits.tells_monitors && matches!(column, "monitors" | "monitor")
         || edits.has_monitor_status
@@ -212,7 +385,15 @@ fn is_told(edits: &Edits, column: &str) -> bool {
 pub fn select_to_tell(record: WorkspaceEventType, written: &PgRow) -> Option<Map<String, Value>> {
     let edits = edits_of(record)?;
     let table = record.table().and_then(find_table)?;
-    if !written.keys().any(|column| is_told(edits, column)) {
+    let affected = if edits.tells_resources {
+        select_affected(table)
+    } else {
+        Map::new()
+    };
+    if !written
+        .keys()
+        .any(|column| is_told(edits, column) || affected.contains_key(column))
+    {
         return None;
     }
     let mut select = columns(&["_id", "projectId"]);
@@ -222,7 +403,7 @@ pub fn select_to_tell(record: WorkspaceEventType, written: &PgRow) -> Option<Map
     for text in edits.texts {
         select.insert(text.column.to_string(), json!(true));
     }
-    let mut relations: Vec<&str> = vec!["labels"];
+    let mut relations: Vec<&str> = edits.lists.iter().map(|list| list.relation).collect();
     if edits.tells_monitors {
         relations.extend(["monitors", "monitor"]);
     }
@@ -242,6 +423,7 @@ pub fn select_to_tell(record: WorkspaceEventType, written: &PgRow) -> Option<Map
             );
         }
     }
+    select.extend(affected);
     Some(select)
 }
 
@@ -277,60 +459,88 @@ fn section(heading: &str, said: MarkdownArg<'_>) -> String {
 
 fn text_changes(edits: &Edits, before: &PgRow, after: &PgRow, said: &mut Said) {
     for text in edits.texts {
-        let read = |row: &PgRow| {
-            let value = text_of(row, text.column).unwrap_or_default();
-            value.replace("\r\n", "\n").trim().to_string()
-        };
-        let now = read(after);
-        if now == read(before) {
+        let now = text.held(after);
+        if now == text.held(before) {
             continue;
         }
-        let markdown = match text.shown {
-            Shown::Markdown => FeedMarkdown::as_markdown(&now),
-            Shown::Lines => FeedMarkdown::multiline_text(&now),
-            Shown::Line => MarkdownText::default(),
-        };
+        let markdown = text.markdown(after, &now);
         said.add(
             WorkspaceUpdateKind::Edits,
-            section(
-                text.heading,
-                if now.is_empty() {
-                    MarkdownArg::Text(text.when_empty)
-                } else if text.shown == Shown::Line {
-                    MarkdownArg::Text(&now)
-                } else {
-                    MarkdownArg::Markdown(&markdown)
-                },
-            ),
+            section(text.heading, MarkdownArg::Markdown(&markdown)),
         );
     }
 }
 
-fn label_changes(before: &PgRow, after: &PgRow, said: &mut Said) {
-    let (before, after) = (related(before, "labels"), related(after, "labels"));
-    if more_of(&before, &after).is_empty() && more_of(&after, &before).is_empty() {
-        return;
+/// Whether a list names other records than before.
+fn is_list_changed(before: &PgRow, after: &PgRow, relation: &str) -> bool {
+    let (before, after) = (related(before, relation), related(after, relation));
+    !more_of(&before, &after).is_empty() || !more_of(&after, &before).is_empty()
+}
+
+fn list_changes(edits: &Edits, before: &PgRow, after: &PgRow, said: &mut Said) {
+    for list in edits.lists {
+        if !is_list_changed(before, after, list.relation) {
+            continue;
+        }
+        let after = related(after, list.relation);
+        let mut names: Vec<&str> = after.iter().map(|(_, name)| *name).collect();
+        names.sort_by_key(|name| name.to_lowercase());
+        let names: Vec<MarkdownArg<'_>> = names.into_iter().map(MarkdownArg::Text).collect();
+        let names = FeedMarkdown::bullet_list(&names, Some(list.when_empty));
+        said.add(
+            WorkspaceUpdateKind::Edits,
+            section(list.heading, MarkdownArg::Markdown(&names)),
+        );
     }
-    let mut names: Vec<&str> = after.iter().map(|(_, name)| *name).collect();
-    names.sort_by_key(|name| name.to_lowercase());
-    let names: Vec<MarkdownArg<'_>> = names.into_iter().map(MarkdownArg::Text).collect();
-    let list = FeedMarkdown::bullet_list(&names, Some("All labels removed."));
-    said.add(
-        WorkspaceUpdateKind::Edits,
-        section("🏷️ Labels", MarkdownArg::Markdown(&list)),
-    );
 }
 
 fn picked_changes(edits: &Edits, before: &PgRow, after: &PgRow, said: &mut Said) {
     for picked in edits.picked {
-        let was = related(before, picked.relation);
-        for (_, name) in more_of(&related(after, picked.relation), &was) {
-            said.add(
-                picked.kind,
-                section(picked.heading, MarkdownArg::Text(name)),
-            );
+        let (was, is) = (
+            related(before, picked.relation),
+            related(after, picked.relation),
+        );
+        let now = match is.first() {
+            Some((_, name)) if !more_of(&is, &was).is_empty() => Some(*name),
+            None if !was.is_empty() => picked.when_empty,
+            _ => None,
+        };
+        if let Some(now) = now {
+            said.add(picked.kind, section(picked.heading, MarkdownArg::Text(now)));
         }
     }
+}
+
+/// Says what an event affects now, when an edit changed that. One that affects nothing any more
+/// has the monitors taken off it named, and here that it lost something else.
+fn resource_changes(
+    feeds: &RecordFeeds,
+    record: &WorkspaceRecord,
+    before: &PgRow,
+    after: &PgRow,
+    said: &mut Said,
+) {
+    let Some(table) = record.event_type.table().and_then(find_table) else {
+        return;
+    };
+    let changed: Vec<String> = select_affected(table)
+        .into_iter()
+        .map(|(list, _)| list)
+        .filter(|list| is_list_changed(before, after, list))
+        .collect();
+    let affected = affected_lines(&feeds.dashboard_url, &record.project_id, after);
+    let affected = if !affected.is_empty() && !changed.is_empty() {
+        affected.join("\n")
+    } else if changed.iter().any(|list| list != "monitors") {
+        "No other affected resources.".to_string()
+    } else {
+        return;
+    };
+    let affected = FeedMarkdown::as_markdown(&affected);
+    said.add(
+        WorkspaceUpdateKind::Edits,
+        section("Resources Affected", MarkdownArg::Markdown(&affected)),
+    );
 }
 
 /// The monitors a record affects: an incident's, or an alert's one.
@@ -568,9 +778,9 @@ impl Said {
 }
 
 impl RecordFeeds {
-    /// Writes in an incident's, an alert's or a monitor's feed what an edit changed of it, and
-    /// posts it in its channels. `before` is the record as [`select_to_tell`] read it before the
-    /// edit.
+    /// Writes in the feed of an incident, an alert, a maintenance event or a monitor what an edit
+    /// changed of it, and posts it in its channels. `before` is the record as [`select_to_tell`]
+    /// read it before the edit.
     pub async fn tell_edited(
         &self,
         service: &PgService,
@@ -617,7 +827,7 @@ impl RecordFeeds {
         };
         let mut said = Said::default();
         text_changes(edits, before, after, &mut said);
-        label_changes(before, after, &mut said);
+        list_changes(edits, before, after, &mut said);
         if let Some(table) = edits.custom_fields {
             if before.get("customFields") != after.get("customFields") {
                 let fields = custom_fields(service, table, &record.project_id).await?;
@@ -625,6 +835,9 @@ impl RecordFeeds {
             }
         }
         picked_changes(edits, before, after, &mut said);
+        if edits.tells_resources {
+            resource_changes(self, record, before, after, &mut said);
+        }
         if edits.tells_monitors {
             monitor_changes(self, record, before, after, &mut said);
         }
@@ -648,11 +861,13 @@ impl RecordFeeds {
         let opening = (edits.opening)(&name, has_author);
         let mut entry = RecordEntry::new(edits.entry_type, format!("{opening}{}", said.sections))
             .color(GRAY_500)
-            .made_by_actor(user_id, api_key)
-            .posted_with_author();
-        // A monitor's rules choose no updates: its entries go wherever its messages go.
-        if !is_monitor {
-            entry = entry.as_updates(said.kinds);
+            .made_by_actor(user_id, api_key);
+        if edits.is_posted {
+            entry = entry.posted_with_author();
+            // A monitor's rules choose no updates: its entries go wherever its messages go.
+            if !is_monitor {
+                entry = entry.as_updates(said.kinds);
+            }
         }
         self.write(service, record, entry).await;
         Ok(())
@@ -772,7 +987,7 @@ mod tests {
         }));
         let mut said = Said::default();
         text_changes(&INCIDENT, &before, &after, &mut said);
-        label_changes(&before, &after, &mut said);
+        list_changes(&INCIDENT, &before, &after, &mut said);
         picked_changes(&INCIDENT, &before, &after, &mut said);
         let feeds = RecordFeeds {
             dashboard_url: DashboardUrl::new(true, "ou.test"),
@@ -832,7 +1047,7 @@ mod tests {
         }));
         let mut said = Said::default();
         text_changes(&MONITOR, &before, &after, &mut said);
-        label_changes(&before, &after, &mut said);
+        list_changes(&MONITOR, &before, &after, &mut said);
         assert_eq!(
             said.sections,
             "\n\n**Name**:\n\nAPI \\*v2\\*\
@@ -872,6 +1087,80 @@ mod tests {
             record_opening(&incident, false).as_str(),
             "**[Incident INC-7](https://ou.test/dashboard/p/incidents/i) was updated.**"
         );
+    }
+
+    #[test]
+    fn a_maintenance_event_s_edit_says_its_times_reminders_lists_and_what_it_affects() {
+        let reminder = |unit: &str, count: i64| {
+            json!({ "_type": "Recurring", "value": {
+                "intervalType": unit,
+                "intervalCount": { "_type": "PositiveNumber", "value": count },
+            } })
+        };
+        let before = row(json!({
+            "startsAt": "2026-12-24T14:00:00.000Z",
+            "publishOnStatusPageAt": "2026-12-24T09:00:00.000Z",
+            "sendSubscriberNotificationsOnBeforeTheEvent": [reminder("Hour", 2), reminder("Day", 1)],
+            "statusPages": [{ "_id": "s1", "name": "Public" }],
+            "hosts": [{ "_id": "h1", "name": "web-01", "projectId": "p" }],
+            "changeMonitorStatusTo": { "_id": "m1", "name": "Degraded" },
+        }));
+        let feeds = RecordFeeds {
+            dashboard_url: DashboardUrl::new(true, "ou.test"),
+            ..RecordFeeds::default()
+        };
+        let record = WorkspaceRecord::new("p", WorkspaceEventType::ScheduledMaintenance, "e");
+        let told = |after: &PgRow| {
+            let mut said = Said::default();
+            text_changes(&MAINTENANCE, &before, after, &mut said);
+            list_changes(&MAINTENANCE, &before, after, &mut said);
+            picked_changes(&MAINTENANCE, &before, after, &mut said);
+            resource_changes(&feeds, &record, &before, after, &mut said);
+            said.sections
+        };
+
+        let mut same = before.clone();
+        same.insert(
+            "startsAt".to_string(),
+            json!({ "_type": "DateTime", "value": "2026-12-24T16:00:00+02:00" }),
+        );
+        same.insert(
+            "sendSubscriberNotificationsOnBeforeTheEvent".to_string(),
+            json!([reminder("Day", 1), reminder("Hour", 2), reminder("Day", 1)]),
+        );
+        assert_eq!(told(&same), "");
+
+        let reminders = [reminder("Day", 2), reminder("Week", 1), reminder("Day", 3)];
+        assert_eq!(
+            told(&row(json!({
+                "startsAt": "2026-12-24T14:30:00.000Z",
+                "sendSubscriberNotificationsOnBeforeTheEvent": reminders,
+                "statusPages": [{ "_id": "s2", "name": "Internal" }, { "_id": "S1", "name": "Public" }],
+                "services": [{ "_id": "v1", "name": "Checkout", "projectId": "p" }],
+            }))),
+            "\n\n**Starts At**:\n\nDec 24 2026, 14:30 UTC\
+             \n\n**Publish on Status Page At**:\n\nCleared, so it is published right away.\
+             \n\n**Notify Subscribers Before Event Starts**:\n\n- 1 Week\n- 3 Days\n- 2 Days\
+             \n\n**Shown on Status Pages**:\n\n- Internal\n- Public\
+             \n\n**Change Monitor Status to**:\n\nMonitors keep their status.\
+             \n\n**Resources Affected**:\n\n- [Service Checkout](https://ou.test/dashboard/p/service/v1)"
+        );
+
+        let event = WorkspaceEventType::ScheduledMaintenance;
+        assert_eq!(
+            select_to_tell(event, &row(json!({ "enableReminders": true }))),
+            None
+        );
+        let select = select_to_tell(event, &row(json!({ "hosts": [] }))).unwrap_or_default();
+        for column in [
+            "startsAt",
+            "statusPages",
+            "hosts",
+            "cloudResources",
+            "labels",
+        ] {
+            assert!(select.contains_key(column), "{column}");
+        }
     }
 
     #[test]
