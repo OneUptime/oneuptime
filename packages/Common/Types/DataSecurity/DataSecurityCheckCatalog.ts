@@ -796,11 +796,15 @@ export const DATA_SECURITY_CHECKS: ReadonlyArray<DataSecurityCheckInfo> = [
       default: { steps: ["Stop sharing the snapshot with outside accounts."] },
     },
     evaluate: (input: DataStoreCheckInput): DataSecurityCheckResult => {
-      const shared: ReadonlyArray<string> =
-        input.posture.snapshotSharedWith || [];
+      const shared: ReadonlyArray<string> | null | undefined =
+        input.posture.snapshotSharedWith;
 
-      if (input.posture.snapshotSharedWith === undefined) {
+      if (shared === undefined) {
         return NOT_APPLICABLE;
+      }
+
+      if (shared === null) {
+        return UNKNOWN;
       }
 
       return shared.length > 0
@@ -832,11 +836,16 @@ export const DATA_SECURITY_CHECKS: ReadonlyArray<DataSecurityCheckInfo> = [
       },
     },
     evaluate: (input: DataStoreCheckInput): DataSecurityCheckResult => {
-      if (input.posture.sharedWithExternal === undefined) {
+      const shared: ReadonlyArray<string> | null | undefined =
+        input.posture.sharedWithExternal;
+
+      if (shared === undefined) {
         return NOT_APPLICABLE;
       }
 
-      const shared: ReadonlyArray<string> = input.posture.sharedWithExternal;
+      if (shared === null) {
+        return UNKNOWN;
+      }
 
       return shared.length > 0
         ? fail(`Shared with ${shared.slice(0, 5).join(", ")}.`)

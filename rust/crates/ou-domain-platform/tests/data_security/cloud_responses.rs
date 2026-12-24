@@ -66,7 +66,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 
-fn test_aws_keys() -> AwsKeys {
+pub(crate) fn test_aws_keys() -> AwsKeys {
     AwsKeys {
         access_key_id: "SERVERKEY".to_string(),
         secret_access_key: "SERVERSECRET".to_string(),
@@ -84,7 +84,7 @@ fn conn_settings(provider: &str, config: Value, secrets: Value) -> ConnectionSet
     }
 }
 
-fn make_gcp_sa_json(project_id: &str) -> TestResult<String> {
+pub(crate) fn make_gcp_sa_json(project_id: &str) -> TestResult<String> {
     let key =
         PrivateDecryptingKey::generate(KeySize::Rsa2048).map_err(|e| format!("rsa key: {e:?}"))?;
     let der: Pkcs8V1Der<'static> = key.as_der().map_err(|e| format!("der: {e:?}"))?;
