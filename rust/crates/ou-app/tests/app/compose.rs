@@ -112,9 +112,11 @@ const OF_A_NEW_INSTALLATION: [&str; 3] = ["setup-email", "setup-https", "setup-s
 /// set: the ClickHouse every test shares has less room than the limit, the
 /// tests running now hold nearly every connection of the PostgreSQL they
 /// share, or the Valkey they share says that the scheduled jobs of a test
-/// that is over no longer run.
-const OF_THE_SHARED_MACHINE: [&str; 3] = [
+/// that is over no longer run, or that ClickHouse refused an insert in the
+/// last two minutes.
+const OF_THE_SHARED_MACHINE: [&str; 4] = [
     "clickhouse-disk",
+    "clickhouse-insert-backpressure",
     "postgres-connections",
     "scheduled-job-not-running",
 ];

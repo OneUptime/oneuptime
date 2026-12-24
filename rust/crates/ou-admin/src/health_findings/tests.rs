@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::health_catalogue::finding;
 use crate::status_health::InstallationHealthLevel;
+use crate::support_bundle_probes::SUPPORT_QUEUE_NAMES;
 
 use super::*;
 use ou_config::EnvSource;
@@ -130,11 +131,14 @@ fn each_kind_this_release_finds_is_found_by_a_check_it_makes() {
 }
 
 #[test]
-fn the_monitored_queues_are_pagings_notifications_and_the_rest() {
-    assert_eq!(
-        MONITORED_QUEUES,
-        ["WorkerCritical", "WorkerNotifications", "Worker"]
-    );
+fn the_monitored_queues_are_all_but_those_oneuptime_puts_no_job_in() {
+    let monitored: BTreeSet<&str> = MONITORED_QUEUES.into_iter().collect();
+    assert_eq!(monitored.len(), MONITORED_QUEUES.len());
+    let others: Vec<&str> = SUPPORT_QUEUE_NAMES
+        .into_iter()
+        .filter(|queue| !monitored.contains(queue))
+        .collect();
+    assert_eq!(others, ["Telemetry", "SessionReplay"]);
 }
 
 #[test]

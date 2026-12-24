@@ -227,6 +227,17 @@ pub enum QueueJobsRunBy {
     CriticalWorkers,
 }
 
+impl QueueJobsRunBy {
+    /// Its value, as the page and OneUptime Health's catalogue keep it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::App => "app",
+            Self::Workers => "workers",
+            Self::CriticalWorkers => "critical-workers",
+        }
+    }
+}
+
 /// How long a queue's oldest job may wait (`QueueWaitLimit`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct QueueWaitLimit {
