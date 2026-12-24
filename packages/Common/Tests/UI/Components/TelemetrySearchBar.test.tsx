@@ -105,6 +105,28 @@ describe("TelemetrySearchBar", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  test("Enter submits what stands before the filter it makes a chip of", () => {
+    const onChange: Mock<(value: string) => void> = jest.fn();
+    const onSubmit: Mock<(search?: string) => void> = jest.fn();
+    const onFieldValueSelect: Mock<(fieldKey: string, value: string) => void> =
+      jest.fn();
+
+    render(
+      <TelemetrySearchBar
+        value="@http.status_code:>=500 @http.method:GET"
+        onChange={onChange}
+        onSubmit={onSubmit}
+        onFieldValueSelect={onFieldValueSelect}
+      />,
+    );
+
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+
+    expect(onFieldValueSelect).toHaveBeenCalledWith("http.method", "GET");
+    expect(onChange).toHaveBeenCalledWith("@http.status_code:>=500 ");
+    expect(onSubmit.mock.calls).toEqual([["@http.status_code:>=500"]]);
+  });
+
   test("scores attribute and value suggestions with prefix > token-boundary > substring and highlights matches", () => {
     const onChange: (value: string) => void = jest.fn();
 

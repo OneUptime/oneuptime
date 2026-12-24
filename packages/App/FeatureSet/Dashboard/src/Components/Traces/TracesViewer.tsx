@@ -210,6 +210,7 @@ import {
   getTraceChipFacetKey,
   getTraceChosenFacetKeys,
   hasTraceDurationFilter,
+  hasTraceExclusionsOfTheListAlone,
   isTraceFieldOfFacet,
   parseTraceSearch,
   readTraceExclusions,
@@ -3975,12 +3976,25 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     );
 
   /*
-   * The half of the host's scope the aggregation payload cannot express. The
-   * list applies it, the chart and the facet counts above the list do not, so
-   * it is named on screen — the module computes it precisely so this never
-   * has to be silent.
+   * What the aggregation payload cannot express of the host's scope and of
+   * the chips. The list applies it, the chart and the facet counts above the
+   * list do not, so it is named on screen.
    */
-  const hasScopeHint: boolean = spanScope.notCarried.length > 0;
+  const listOnlyFilters: Array<string> = [...spanScope.notCarried];
+
+  if (
+    hasTraceExclusionsOfTheListAlone(
+      baseQuery as unknown as Record<string, unknown>,
+      readTraceExclusions({
+        chips: activeFilters,
+        attributeFacetKeys: ATTRIBUTE_FACET_KEYS,
+      }),
+    )
+  ) {
+    listOnlyFilters.push(translationKey("excluded values"));
+  }
+
+  const hasScopeHint: boolean = listOnlyFilters.length > 0;
 
   // What a pivot or the chart leaves out, each in its sentence's language.
   const getNotCarriedList: (labels: Array<string>) => ComposedValue = (
@@ -4444,8 +4458,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       // Search
       searchValue={searchValue}
       onSearchChange={setSearchValue}
-      onSearchSubmit={() => {
-        setSubmittedSearch(searchValue);
+      onSearchSubmit={(search: string = searchValue) => {
+        setSubmittedSearch(search);
         setPage(1);
       }}
       searchPlaceholder="Search traces — e.g. service:api status:error @http.method:GET"
@@ -4704,7 +4718,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       <div className="text-xs text-gray-500">
         {translator.translateTemplate(
           "The chart and facet counts above are not narrowed by: {{filters}}. The list is.",
-          { filters: getNotCarriedList(spanScope.notCarried) },
+          { filters: getNotCarriedList(listOnlyFilters) },
         )}
       </div>
       {viewer}

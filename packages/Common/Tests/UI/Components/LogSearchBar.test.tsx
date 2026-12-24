@@ -151,6 +151,28 @@ describe("LogSearchBar", () => {
     expect(onChange).toHaveBeenCalledWith("-severity:Error");
   });
 
+  test("Enter submits what stands before the filter it makes a chip of", () => {
+    const onChange: Mock<(value: string) => void> = jest.fn();
+    const onSubmit: Mock<(search?: string) => void> = jest.fn();
+    const onFieldValueSelect: Mock<(fieldKey: string, value: string) => void> =
+      jest.fn();
+
+    render(
+      <LogSearchBar
+        value="@http.status_code:>=500 @http.method:GET"
+        onChange={onChange}
+        onSubmit={onSubmit}
+        onFieldValueSelect={onFieldValueSelect}
+      />,
+    );
+
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+
+    expect(onFieldValueSelect).toHaveBeenCalledWith("http.method", "GET");
+    expect(onChange).toHaveBeenCalledWith("@http.status_code:>=500 ");
+    expect(onSubmit.mock.calls).toEqual([["@http.status_code:>=500"]]);
+  });
+
   test("clamps ArrowDown navigation to MAX_VISIBLE_SUGGESTIONS and supports Cmd/Ctrl+Enter and / hint", () => {
     const onChange: (value: string) => void = jest.fn();
     const onSubmit: () => void = jest.fn();
