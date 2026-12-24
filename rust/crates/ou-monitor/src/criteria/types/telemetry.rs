@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 
 // ============================================================================
 // 11. Telemetry & Infrastructure Monitors
@@ -81,6 +82,13 @@ pub(super) fn judge_trace_filter(response: &Value, filter: &Map<String, Value>) 
         per_minute: "spans/min",
     };
     judge_count(counted, count, response, filter)
+}
+
+/// Whether a group that sent no span meets the condition, such as "fewer than 1": a monitor that
+/// asks for that is judged on the groups that went silent too.
+pub(crate) fn is_met_without_spans(filter: &Map<String, Value>) -> bool {
+    text_of(filter, "checkOn") == extra_check_on::SPAN_COUNT
+        && judge_trace_filter(&json!({ "spanCount": 0 }), filter).is_some()
 }
 
 pub(super) fn judge_exception_filter(

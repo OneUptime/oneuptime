@@ -137,14 +137,19 @@ pub(super) fn step_position(steps: &Value, current_step: &Map<String, Value>) ->
     (idx + 1, count)
 }
 
-pub(super) fn build_state_change_log(judged: &Judged<'_>) -> Value {
-    to_stored_check(
-        judged.check,
-        Some(&judged.monitor.identity.monitor_type),
-        judged.configured_destination.as_deref(),
-        judged.monitor.keep_response_content,
-        false,
-    )
+/// The series that met a criteria.
+pub(super) fn fingerprints_of(matches: &[PerSeriesMatch]) -> HashSet<&str> {
+    matches.iter().map(|one| one.fingerprint.as_str()).collect()
+}
+
+/// The check, for what is to keep a copy of it.
+pub(super) fn check_to_keep<'a>(judged: &'a Judged<'_>) -> CheckToKeep<'a> {
+    CheckToKeep {
+        check: judged.check,
+        monitor_type: &judged.monitor.identity.monitor_type,
+        configured_destination: judged.configured_destination.as_deref(),
+        keeps_response_content: judged.monitor.keep_response_content,
+    }
 }
 
 /// Builds `RecordEvidence` (`monitorSummary`, `telemetryQuery`) matching Node's
@@ -172,13 +177,15 @@ pub(super) fn build_monitor_summary_snapshot(
     if mtype.is_empty() || mtype == "Manual" {
         return None;
     }
-    let stored_check = to_stored_check(
-        judged.check,
-        Some(mtype),
-        judged.configured_destination.as_deref(),
-        judged.monitor.keep_response_content,
-        false,
-    );
+    let stored_check = || {
+        to_stored_check(
+            judged.check,
+            Some(mtype),
+            judged.configured_destination.as_deref(),
+            judged.monitor.keep_response_content,
+            false,
+        )
+    };
     let mut snap = Map::new();
     snap.insert("version".to_string(), json!(1));
     snap.insert("source".to_string(), json!("Captured"));
@@ -220,18 +227,18 @@ pub(super) fn build_monitor_summary_snapshot(
         }
         snap.insert("telemetryMonitorSummary".to_string(), Value::Object(tel));
     } else if mtype == monitor_type::SERVER {
-        snap.insert("serverMonitorResponse".to_string(), stored_check);
+        snap.insert("serverMonitorResponse".to_string(), stored_check());
     } else if mtype == INCOMING_REQUEST {
-        snap.insert("incomingMonitorRequest".to_string(), stored_check);
+        snap.insert("incomingMonitorRequest".to_string(), stored_check());
     } else if mtype == monitor_type::INCOMING_EMAIL {
-        snap.insert("incomingEmailMonitorRequest".to_string(), stored_check);
+        snap.insert("incomingEmailMonitorRequest".to_string(), stored_check());
     } else if mtype == monitor_type::PROBE_STATUS {
-        snap.insert("probeStatusMonitorResponse".to_string(), stored_check);
+        snap.insert("probeStatusMonitorResponse".to_string(), stored_check());
     } else {
         if let Some(pid) = stored_id(judged.check.get("probeId")) {
             snap.insert("probeId".to_string(), json!(pid));
         }
-        snap.insert("probeMonitorResponse".to_string(), stored_check);
+        snap.insert("probeMonitorResponse".to_string(), stored_check());
     }
 
     snap.insert(
@@ -765,6 +772,7 @@ mod helpers_unit_tests {
                 default_status: None,
                 hold_status: false,
                 resources: MonitorRecordResources::for_evaluation(None),
+                acted_on: HashSet::new(),
                 is_event: false,
             };
             let summary = MonitorEvaluationSummary::new(Utc::now());

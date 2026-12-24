@@ -63,6 +63,7 @@ impl PgMonitorEvaluator {
             step_count,
             probe_name,
             resources: MonitorRecordResources::for_evaluation(Some(&monitor.steps)),
+            acted_on: fingerprints_of(&verdict.series_matches),
         };
         let mut record_fingerprints: HashMap<Uuid, String> = HashMap::new();
 
@@ -99,7 +100,6 @@ impl PgMonitorEvaluator {
                     let recovery_cause = first_met
                         .map(|m| m.root_cause.as_str())
                         .unwrap_or("Incoming request reported recovery.");
-                    let state_log = build_state_change_log(&judged);
                     let inc_rec = self
                         .records
                         .resolve_grouped_recoveries_with_log(
@@ -113,7 +113,7 @@ impl PgMonitorEvaluator {
                                 series_resolved_explicitly: true,
                             },
                             &recoveries,
-                            Some(&state_log),
+                            Some(check_to_keep(&judged)),
                         )
                         .await?;
                     let alert_rec = self
@@ -129,7 +129,7 @@ impl PgMonitorEvaluator {
                                 series_resolved_explicitly: true,
                             },
                             &recoveries,
-                            Some(&state_log),
+                            Some(check_to_keep(&judged)),
                         )
                         .await?;
                     evaluation.incidents_resolved.extend(inc_rec.resolved);
@@ -182,6 +182,7 @@ impl PgMonitorEvaluator {
             monitor,
             monitor_id,
             check_payload: response,
+            acted_on: fingerprints_of(&verdict.series_matches),
             now,
             previous_status: previous_status.as_deref(),
             evaluation: &evaluation,
@@ -285,7 +286,6 @@ impl PgMonitorEvaluator {
                 .await?;
             (inc, al)
         } else {
-            let state_log = build_state_change_log(judged);
             let inc = self
                 .records
                 .resolve_open_per_series_with_log(
@@ -301,7 +301,7 @@ impl PgMonitorEvaluator {
                     &evaluated_set,
                     &breaching_by_criteria_id,
                     explicit_resolved_set.as_ref(),
-                    Some(&state_log),
+                    Some(check_to_keep(judged)),
                 )
                 .await?;
             let al = self
@@ -319,7 +319,7 @@ impl PgMonitorEvaluator {
                     &evaluated_set,
                     &breaching_by_criteria_id,
                     explicit_resolved_set.as_ref(),
-                    Some(&state_log),
+                    Some(check_to_keep(judged)),
                 )
                 .await?;
             (inc, al)
@@ -955,10 +955,9 @@ impl PgMonitorEvaluator {
             root_cause,
             series_resolved_explicitly: judged.monitor.identity.monitor_type == INCOMING_REQUEST,
         };
-        let state_log = build_state_change_log(judged);
         let resolution = self
             .records
-            .resolve_open_with_log(kind, resolving, Some(&state_log))
+            .resolve_open_with_log(kind, resolving, Some(check_to_keep(judged)))
             .await?;
         Ok(resolution)
     }
@@ -1074,13 +1073,7 @@ impl PgMonitorEvaluator {
         why: StatusMove,
     ) -> Result<Option<String>, EvaluationError> {
         let monitor_id = judged.monitor_id;
-        let redacted_check = to_stored_check(
-            judged.check,
-            Some(&judged.monitor.identity.monitor_type),
-            judged.configured_destination.as_deref(),
-            judged.monitor.keep_response_content,
-            false,
-        );
+        let kept_check = check_to_keep(judged).copy_for(None, &judged.acted_on);
         let written = self
             .status
             .change_status(StatusChange {
@@ -1091,7 +1084,7 @@ impl PgMonitorEvaluator {
                 starts_at: judged.now,
                 root_cause: root_cause.to_string(),
                 is_owner_notified: why == StatusMove::BackToDefault,
-                status_change_log: Some(redacted_check),
+                status_change_log: Some(kept_check),
             })
             .await?;
         match written {
@@ -1115,6 +1108,7 @@ impl PgMonitorEvaluator {
             monitor,
             monitor_id,
             check_payload,
+            acted_on,
             now,
             previous_status,
             evaluation,
@@ -1163,7 +1157,7 @@ impl PgMonitorEvaluator {
             evaluated_at: now,
             keep_response_content: monitor.keep_response_content,
             retention_days,
-            check_payload: check_payload.clone(),
+            check_payload: with_fewer_series(check_payload, &acted_on).into_owned(),
             monitor_summary,
             evaluation_details,
             evaluation_summary,

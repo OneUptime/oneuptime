@@ -33,6 +33,7 @@ mod receiving_heartbeat;
 mod record_text;
 mod records;
 mod series_records;
+mod silent_devices;
 mod silent_series;
 mod unread_windows;
 mod wave3_monitor_metrics_and_server;

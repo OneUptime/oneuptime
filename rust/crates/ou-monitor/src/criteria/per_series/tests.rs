@@ -293,6 +293,61 @@ async fn each_criteria_of_a_device_is_judged_on_the_parts_it_names() -> TestResu
     Ok(())
 }
 
+/// The records of a port are found by the fingerprint of its labels, and Node, which opened those
+/// that are open at the upgrade to this server, counts what the port is called on the device among
+/// them. Without it, each of them would resolve, and page once more for the same port.
+#[tokio::test]
+async fn a_port_is_known_by_its_name_and_its_alias() -> TestResult {
+    let every_port = json!({ "interfaceName": "*" });
+    let down = device_filter(extra_check_on::SNMP_INTERFACE_IS_DOWN, every_port.clone());
+    let gone = device_filter(extra_check_on::SNMP_TRANSCEIVER_NOT_DETECTED, every_port);
+    let step = step_with(&[
+        ("port-down", "offline", json!([down])),
+        ("optic-gone", "degraded", json!([gone])),
+    ]);
+    let is_down = |name: &str, alias: &str| {
+        json!({
+            "name": name,
+            "alias": alias,
+            "isAdministrativelyUp": true,
+            "isOperationallyUp": false
+        })
+    };
+    let switch = json!({ "snmpResponse": {
+        "isOnline": true,
+        "interfaces": [is_down("Gi1/1", "Uplink "), is_down("Gi1/2", "")],
+        "transceivers": [{
+            "interfaceIndex": 3,
+            "interfaceName": "Gi1/3",
+            "interfaceAlias": "Core",
+            "isPresent": false,
+            "missingPolls": 5
+        }]
+    } });
+    let (verdict, _) = judge("Network Device", &step, &switch).await?;
+    let known_by: Vec<(Value, &str)> = verdict
+        .series_matches
+        .iter()
+        .map(|one| (json!(one.labels), one.fingerprint.as_str()))
+        .collect();
+    // The fingerprints are those that Node's `PerEntityCriteriaFanOut` gives.
+    assert_eq!(
+        known_by,
+        [
+            (
+                json!({ "interfaceName": "Gi1/1", "interfaceAlias": "Uplink " }),
+                "028ba729cbece862"
+            ),
+            (json!({ "interfaceName": "Gi1/2" }), "d80fda4a8ba2b25c"),
+            (
+                json!({ "interfaceName": "Gi1/3", "interfaceAlias": "Core" }),
+                "2a09bdb70fc5c7b0"
+            ),
+        ]
+    );
+    Ok(())
+}
+
 /// A criteria that names no "*" is about the device as a whole, beside one that does.
 #[tokio::test]
 async fn a_criteria_without_a_wildcard_is_judged_once_for_the_device() -> TestResult {

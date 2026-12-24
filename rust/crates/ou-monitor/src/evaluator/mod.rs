@@ -74,6 +74,7 @@ use crate::records::{
     MAX_OPENED_FROM_EMAILS_PER_HOUR,
 };
 use crate::retry_hints::has_recovery_condition;
+use crate::stored_check::{with_fewer_series, CheckToKeep};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use fred::prelude::Client as ValkeyClient;
@@ -343,6 +344,8 @@ struct WriteMonitorLogRequest<'a> {
     monitor: &'a CheckedMonitor,
     monitor_id: Uuid,
     check_payload: &'a Value,
+    /// The series the evaluation acted on.
+    acted_on: HashSet<&'a str>,
     now: DateTime<Utc>,
     previous_status: Option<&'a str>,
     evaluation: &'a Evaluation,
@@ -758,6 +761,8 @@ struct Judged<'a> {
     probe_name: Option<String>,
     /// What the records the evaluation opens are about beyond their series, read once for all.
     resources: MonitorRecordResources<'a>,
+    /// The series that met a criteria: a copy of the check that has no room for all keeps them.
+    acted_on: HashSet<&'a str>,
 }
 
 /// Applies checks from probes, webhooks, servers, emails, network devices,

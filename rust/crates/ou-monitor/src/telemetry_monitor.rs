@@ -45,9 +45,11 @@ mod metric_queries;
 mod openstack_machines;
 mod queries;
 mod resource_heartbeat;
+mod span_groups;
 mod workflow_email;
 
 pub use extra_monitors::*;
+use span_groups::KeptGroups;
 pub use workflow_email::build_workflow_trigger_email;
 
 /// Queue used for scheduled telemetry & infrastructure monitor evaluations.
@@ -117,6 +119,7 @@ pub struct TelemetryMonitorEvaluator {
     kept_baselines: Arc<KeptBaselines>,
     kept_counts: Arc<KeptCounts>,
     kept_exceptions: Arc<KeptExceptions>,
+    kept_span_groups: Arc<KeptGroups>,
 }
 
 impl fmt::Debug for TelemetryMonitorEvaluator {
@@ -157,6 +160,7 @@ impl TelemetryMonitorEvaluator {
             kept_baselines: Arc::default(),
             kept_counts: Arc::default(),
             kept_exceptions: Arc::default(),
+            kept_span_groups: Arc::default(),
         }
     }
 
@@ -597,45 +601,6 @@ pub(super) fn extract_group_row_labels(
     labels
 }
 
-pub(super) fn step_criteria_can_match_zero(step: &Map<String, Value>) -> bool {
-    let Some(instances) = step
-        .get("monitorCriteria")
-        .and_then(|mc| mc.pointer("/value/monitorCriteriaInstanceArray"))
-        .and_then(Value::as_array)
-    else {
-        return false;
-    };
-    for inst in instances {
-        let Some(c) = inst.get("value").and_then(Value::as_object) else {
-            continue;
-        };
-        if c.get("isEnabled") == Some(&Value::Bool(false)) {
-            continue;
-        }
-        if let Some(filters) = c.get("filters").and_then(Value::as_array) {
-            for f in filters {
-                let ft = f.get("filterType").and_then(Value::as_str).unwrap_or("");
-                let thresh = f.get("value").and_then(|v| {
-                    v.as_f64()
-                        .or_else(|| v.as_str()?.trim().parse::<f64>().ok())
-                });
-                let matches_zero = match (ft, thresh) {
-                    ("Less Than", Some(t)) => 0.0 < t,
-                    ("Less Than Or Equal To", Some(t)) => 0.0 <= t,
-                    ("Equal To", Some(t)) => t == 0.0,
-                    ("Not Equal To", Some(t)) => t != 0.0,
-                    ("Is Empty", _) => true,
-                    _ => false,
-                };
-                if matches_zero {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
 pub(super) fn retain_latest_per_series(points: Vec<MetricPoint>) -> Vec<MetricPoint> {
     let mut latest: BTreeMap<BTreeMap<String, String>, MetricPoint> = BTreeMap::new();
     for pt in points {
@@ -800,30 +765,7 @@ mod incoming_email_and_lookback_tests {
     }
 
     #[test]
-    fn telemetry_helper_branches_cover_zero_counts_attributes_and_timestamps() {
-        for (ft, val, expected) in [
-            ("Less Than", json!(5), true),
-            ("Less Than Or Equal To", json!(0), true),
-            ("Equal To", json!(0), true),
-            ("Not Equal To", json!(1), true),
-            ("Is Empty", json!(null), true),
-            ("Greater Than", json!(1), false),
-        ] {
-            let step_val = json!({
-                "monitorCriteria": {
-                    "value": {
-                        "monitorCriteriaInstanceArray": [{
-                            "value": {
-                                "filters": [{ "filterType": ft, "value": val }]
-                            }
-                        }]
-                    }
-                }
-            });
-            let step = step_val.as_object().cloned().unwrap_or_default();
-            assert_eq!(step_criteria_can_match_zero(&step), expected, "{ft}");
-        }
-
+    fn telemetry_helper_branches_cover_attributes_and_timestamps() {
         let mut clauses = Vec::new();
         push_attribute_clauses(
             &mut clauses,

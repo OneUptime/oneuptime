@@ -257,6 +257,7 @@ impl PgMonitorEvaluator {
                     monitor: &monitor,
                     monitor_id,
                     check_payload: response,
+                    acted_on: HashSet::new(),
                     now,
                     previous_status: previous_status.as_deref(),
                     evaluation: &evaluation,
