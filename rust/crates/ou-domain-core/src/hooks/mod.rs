@@ -9,6 +9,7 @@
 
 mod delete_guards;
 mod monitor_probe_ties;
+mod monitors_of_devices;
 mod notification_rule_emails;
 mod project_hooks;
 mod site_type_hierarchy;
@@ -19,6 +20,7 @@ mod views_timelines;
 
 pub use delete_guards::*;
 pub use monitor_probe_ties::*;
+pub use monitors_of_devices::*;
 pub use notification_rule_emails::*;
 pub use project_hooks::*;
 pub use team_and_user_hooks::*;
@@ -394,6 +396,7 @@ pub fn register_model_hooks_with_deps(
     )?;
     registry.register_additional("MonitorProbe", Arc::new(MonitorProbeTieFollowUpHooks))?;
     registry.register_additional("Monitor", Arc::new(NewMonitorTieHooks))?;
+    registry.register_additional("Monitor", Arc::new(MonitorsOfDevicesHooks))?;
     let mut team_member_hooks = TeamMemberHooks::default()
         .with_permissions(deps.permissions.clone())
         .with_schedule_roster_refresher(deps.schedule_roster_refresher)
