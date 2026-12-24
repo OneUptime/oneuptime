@@ -111,6 +111,13 @@ impl ModelHooks for TimelineHooks {
             &create_by.props,
         )
         .await?;
+        let said = match self.record {
+            Record::Incident => "Incident state created by ",
+            Record::Alert => "Alert state created by ",
+        };
+        let dashboard = &self.feeds.dashboard_url;
+        name_who_changed_state(ctx, dashboard, &mut create_by, &project_id, said).await?;
+        let data = &mut create_by.data;
         let lock = TimelineStateLock::acquire(names.timeline_table, &record_id).await;
         let starts_at = timeline_starts_at(data.get("startsAt"));
         data.insert("startsAt".to_string(), starts_at.clone());
