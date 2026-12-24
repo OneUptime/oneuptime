@@ -124,7 +124,7 @@ Una etiqueta que tiene el mismo nombre que otra etiqueta, de cuando los nombres 
 
 ## Eliminar el proyecto
 
-Eliminar un proyecto elimina todo lo que contiene, para cada miembro: sus monitores, incidentes, páginas de estado, configuración de guardias y telemetría. Nada lo recupera.
+Eliminar un proyecto elimina todo lo que contiene, para cada miembro: sus monitores, incidentes, páginas de estado y configuración de guardias de inmediato, y su telemetría en el plazo de un día. Nada lo recupera.
 
 :::steps
 ### Abrir la zona de peligro

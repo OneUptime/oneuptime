@@ -124,7 +124,7 @@ Un'etichetta che ha lo stesso nome di un'altra etichetta, da prima che i nomi do
 
 ## Eliminare il progetto
 
-Eliminare un progetto elimina tutto ciò che contiene, per ogni membro: monitor, incidenti, pagine di stato, configurazione della reperibilità e telemetria. Niente lo riporta indietro.
+Eliminare un progetto elimina tutto ciò che contiene, per ogni membro: monitor, incidenti, pagine di stato e configurazione della reperibilità subito, la telemetria entro un giorno. Niente lo riporta indietro.
 
 :::steps
 ### Aprire la zona pericolosa

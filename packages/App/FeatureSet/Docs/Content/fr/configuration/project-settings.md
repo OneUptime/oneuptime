@@ -124,7 +124,7 @@ Une étiquette qui porte le même nom qu'une autre étiquette, datant d'avant l'
 
 ## Supprimer le projet
 
-Supprimer un projet supprime tout ce qu'il contient, pour chaque membre : ses moniteurs, ses incidents, ses pages de statut, sa configuration d'astreinte et sa télémétrie. Rien ne le ramène.
+Supprimer un projet supprime tout ce qu'il contient, pour chaque membre : ses moniteurs, ses incidents, ses pages de statut et sa configuration d'astreinte immédiatement, sa télémétrie sous 24 heures. Rien ne le ramène.
 
 :::steps
 ### Ouvrir la zone de danger
