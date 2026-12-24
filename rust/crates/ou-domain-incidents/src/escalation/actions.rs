@@ -1,4 +1,5 @@
 use super::*;
+use ou_cache::CacheBackend;
 
 impl EscalationEngine {
     /// Acknowledges an active page/execution by `user_id`, transitioning the execution log
@@ -168,24 +169,19 @@ impl EscalationEngine {
         let prediction = self.predict_pass_on(&log, &uid, false).await?;
 
         // The level picked: refused when escalating pages a level now and it is not one of
-        // the levels it may page; the next level is no pick at all.
-        let mut picked: Option<&str> = None;
+        // the levels it may page.
         if let (Some(target), PassOnOutcomeKind::NextRulePaged) =
             (target_rule_id, prediction.outcome)
         {
-            match prediction
+            let is_available = prediction
                 .level_choices
                 .iter()
-                .position(|choice| choice.escalation_rule_id.eq_ignore_ascii_case(target))
-            {
-                None => {
-                    return Ok(PassOnOutcome::refused(
-                        Some(&log.id),
-                        PassOnRefusal::LevelNotAvailable,
-                    ))
-                }
-                Some(0) => {}
-                Some(_) => picked = Some(target),
+                .any(|choice| choice.escalation_rule_id.eq_ignore_ascii_case(target));
+            if !is_available {
+                return Ok(PassOnOutcome::refused(
+                    Some(&log.id),
+                    PassOnRefusal::LevelNotAvailable,
+                ));
             }
         }
 
@@ -232,6 +228,19 @@ impl EscalationEngine {
                 .await?;
         }
 
+        // Whoever else is left on the level may have escalated in the same moment, or the run may
+        // have moved on. Now that this answer is written, whoever comes last finds nobody left.
+        let latest = self.oncall_store.get_execution_log(&log.id).await?;
+        let log = latest
+            .filter(|latest| latest.status.is_paging())
+            .unwrap_or(log);
+        let prediction = self.predict_pass_on(&log, &uid, false).await?;
+        // The next level is no pick at all.
+        let picked = target_rule_id.filter(|target| {
+            let mut later = prediction.level_choices.iter().skip(1);
+            later.any(|choice| choice.escalation_rule_id.eq_ignore_ascii_case(target))
+        });
+
         // Carried out as `OnCallPagePassOn.carryOut`: the run waits for whoever is still on
         // its level, goes on as it is when it moved past the person's, and otherwise moves.
         let moves = match prediction.outcome {
@@ -250,7 +259,7 @@ impl EscalationEngine {
                     due_at: now,
                     schedule: SendSchedule::Escalation,
                 },
-                self.advance_from(&log, picked),
+                self.advance_from(&log, picked, None),
             )
             .await?;
             let after_log = self.oncall_store.get_execution_log(&log.id).await?;
@@ -443,31 +452,19 @@ impl EscalationEngine {
             .oncall_store
             .list_execution_log_timelines(&log.id)
             .await?;
-        let mut passed_on: HashSet<String> = lines
-            .iter()
-            .filter(|line| line.status == "Passed On")
-            .filter_map(|line| line.alerted_user_id.as_deref())
-            .map(str::to_lowercase)
-            .collect();
+        let mut passed_on = passed_on_in(&lines);
         passed_on.insert(uid.to_string());
         let current = log
             .last_executed_escalation_rule_id
             .as_deref()
             .unwrap_or_default();
-        // The lines of the level the run is on that say who is still on the page.
-        let on_level: Vec<(&str, &str)> = lines
+        let on_level = people_of_level(log, &lines);
+        // Not paged by the level the run is on: the run has moved past the person's level. Who
+        // escalated is written on the run's level, whichever paged them, so that says nothing.
+        let is_paged_by_level = on_level
             .iter()
-            .filter(|line| {
-                line.escalation_rule_id
-                    .as_deref()
-                    .is_some_and(|rule| rule.eq_ignore_ascii_case(current))
-            })
-            .filter_map(|line| Some((line.alerted_user_id.as_deref()?, line.status.as_str())))
-            .collect();
-        // Not paged by the level the run is on: the run has moved past the person's level.
-        if !on_level.iter().any(|(user, status)| {
-            user.eq_ignore_ascii_case(uid) && (is_still_on_page(status) || *status == "Passed On")
-        }) {
+            .any(|(user, status)| user.eq_ignore_ascii_case(uid) && is_still_on_page(status));
+        if !is_paged_by_level {
             result.outcome = PassOnOutcomeKind::AlreadyEscalated;
             result.rule = rules
                 .iter()
@@ -478,13 +475,9 @@ impl EscalationEngine {
                 });
             return Ok(result);
         }
-        let still_ids: Vec<String> = on_level
-            .iter()
-            .filter(|(user, status)| {
-                is_still_on_page(status) && !passed_on.contains(&user.to_lowercase())
-            })
-            .map(|(user, _)| (*user).to_lowercase())
-            .collect();
+        let mut still_ids = still_on_level(&on_level, &passed_on);
+        let to_come = Box::pin(self.still_to_page(log, &rules, &lines, &passed_on));
+        still_ids.extend(to_come.await?);
         if !still_ids.is_empty() {
             result.outcome = PassOnOutcomeKind::OthersStillPaged;
             let name_map = self
@@ -549,6 +542,89 @@ impl EscalationEngine {
             });
         }
         Ok(result)
+    }
+
+    /// Whom the level the run is on has still to page, while it is being paged or was cut short:
+    /// nobody once it has been paged to its end. `lines` are the run's.
+    async fn still_to_page(
+        &self,
+        log: &ExecutionLogRecord,
+        rules: &[EscalationRuleRecord],
+        lines: &[ExecutionLogTimelineRecord],
+        passed_on: &HashSet<String>,
+    ) -> Result<Vec<String>, DomainError> {
+        let is_current = |rule_id: &str| {
+            log.last_executed_escalation_rule_id
+                .as_deref()
+                .is_some_and(|current| current.eq_ignore_ascii_case(rule_id))
+        };
+        let current = rules.iter().find(|rule| is_current(&rule.id));
+        let Some(level) = current.filter(|_| log.is_paging_a_level()) else {
+            return Ok(Vec::new());
+        };
+        let has_line = |user_id: &str| {
+            lines.iter().any(|line| {
+                line.escalation_rule_id.as_deref().is_some_and(is_current)
+                    && log
+                        .last_escalation_rule_executed_at
+                        .is_none_or(|started_at| line.created_at >= started_at)
+                    && line
+                        .alerted_user_id
+                        .as_deref()
+                        .is_some_and(|user| user.eq_ignore_ascii_case(user_id))
+            })
+        };
+        let overrides: Vec<UserOverrideRecord> = self
+            .oncall_store
+            .list_overrides(&log.project_id)
+            .await?
+            .into_iter()
+            .map(|stored| stored.record)
+            .collect();
+        let steps = self
+            .resolve_targets(
+                &log.project_id,
+                Some(&log.on_call_duty_policy_id),
+                NamedTargets::of_level(level, &[]),
+                &overrides,
+                self.clock.now(),
+            )
+            .await?
+            .into_steps(passed_on);
+        Ok(steps
+            .into_iter()
+            .filter_map(|step| match step {
+                TargetStep::Page(person) => Some(person.user_id),
+                TargetStep::Skip(_) => None,
+            })
+            .filter(|user_id| !has_line(user_id))
+            .collect())
+    }
+
+    /// Moves a run on at once whose level everybody it reached has escalated. Whoever escalates
+    /// last does that themselves, unless the database failed just then, or their level was still
+    /// being paged and the others on it could not be reached.
+    pub(crate) async fn leave_escalated_level(
+        &self,
+        execution_log_id: &str,
+        cache: Option<&dyn CacheBackend>,
+    ) -> Result<AdvanceOutcome, DomainError> {
+        let log = self
+            .oncall_store
+            .get_execution_log(execution_log_id)
+            .await?
+            .ok_or_else(|| DomainError::NotFound("Execution log not found.".to_string()))?;
+        let lines = self
+            .oncall_store
+            .list_execution_log_timelines(&log.id)
+            .await?;
+        let on_level = people_of_level(&log, &lines);
+        let is_escalated = on_level.iter().any(|(_, status)| *status == "Passed On")
+            && still_on_level(&on_level, &passed_on_in(&lines)).is_empty();
+        if !is_escalated || log.is_paging_a_level() {
+            return Ok(unclaimed(log));
+        }
+        self.advance_from(&log, None, cache).await
     }
 
     /// Ends a primary `UserOnCallLog` as `Completed` (unacknowledged) and promotes any
@@ -735,6 +811,46 @@ pub(super) fn open_pages_about_run_record<'a>(
         .collect();
     open.sort_by_key(|page| page.created_at);
     open
+}
+
+/// Who the lines of a run say has escalated its page.
+fn passed_on_in(lines: &[ExecutionLogTimelineRecord]) -> HashSet<String> {
+    lines
+        .iter()
+        .filter(|line| line.status == "Passed On")
+        .filter_map(|line| line.alerted_user_id.as_deref())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// The people of the level the run is on, each with what a line of the level says of them.
+fn people_of_level<'a>(
+    log: &ExecutionLogRecord,
+    lines: &'a [ExecutionLogTimelineRecord],
+) -> Vec<(&'a str, &'a str)> {
+    let Some(current) = log.last_executed_escalation_rule_id.as_deref() else {
+        return Vec::new();
+    };
+    lines
+        .iter()
+        .filter(|line| {
+            line.escalation_rule_id
+                .as_deref()
+                .is_some_and(|rule| rule.eq_ignore_ascii_case(current))
+        })
+        .filter_map(|line| Some((line.alerted_user_id.as_deref()?, line.status.as_str())))
+        .collect()
+}
+
+/// Who of a level has a page they may still take: they have not escalated it.
+fn still_on_level(on_level: &[(&str, &str)], passed_on: &HashSet<String>) -> Vec<String> {
+    on_level
+        .iter()
+        .filter(|(user, status)| {
+            is_still_on_page(status) && !passed_on.contains(&user.to_lowercase())
+        })
+        .map(|(user, _)| (*user).to_lowercase())
+        .collect()
 }
 
 /// Whether a run line says its person was reached and may still take the page
