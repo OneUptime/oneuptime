@@ -16,8 +16,10 @@ mod changes;
 mod impact;
 pub(crate) mod linked_infrastructure;
 pub(crate) mod log_stall;
+mod openstack;
 mod past_records;
 mod security_case;
+mod suspect_commits;
 mod transceivers;
 
 #[cfg(test)]
@@ -31,6 +33,7 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService, ReadAudience};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use self::linked_infrastructure::{
@@ -39,6 +42,7 @@ use self::linked_infrastructure::{
 use crate::ai_memory::{id_at, text_at, time_at, MemorySubjectKind};
 use crate::command_reach::CommandReach;
 use crate::investigation_coverage::read_covered_alert_ids;
+use crate::investigation_facts::OpenStackFacts;
 use crate::run_readers::RunReaders;
 use crate::service_knowledge::{named_services, NamedService};
 use crate::toolbox::ClickHouseQueryClient;
@@ -115,6 +119,8 @@ struct Subject {
     created_at: DateTime<Utc>,
     /// An incident's monitors, or an alert's one.
     monitors: Vec<(Uuid, String)>,
+    /// What those monitors check.
+    monitor_steps: Vec<Value>,
     labels: Vec<String>,
     services: Vec<NamedService>,
     /// The SLOs it is linked to.
@@ -126,6 +132,8 @@ struct Subject {
     series_labels: Value,
     /// The alerts of other series that the run of an alert covers.
     covered: Vec<Uuid>,
+    /// What is told of its OpenStack cloud, once it was read ([`openstack::of`]).
+    openstack: OnceCell<OpenStackFacts>,
 }
 
 /// Reads what the run `about` a record is told, for its `readers`.
@@ -151,6 +159,12 @@ pub(crate) async fn read(
     context.add_noted(read_or_none(changes, "recent changes", &subject));
     let case = security_case::section(&reads, &subject).await.map(Some);
     context.add(read_or_none(case, "security case", &subject));
+    let naming = security_case::naming_section(&reads, &subject).await;
+    context.add(read_or_none(
+        naming.map(Some),
+        "security cases that name it",
+        &subject,
+    ));
     let clusters = access::clusters(&reads, &subject).await.map(Some);
     let clusters = read_or_none(clusters, "clusters it can reach", &subject).unwrap_or_default();
     context.add_access(access::of_clusters(&clusters));
@@ -257,7 +271,7 @@ async fn read_subject(
         "createdAt": true, "seriesFingerprint": true, "seriesLabels": true,
         "labels": { "name": true }, "serviceLevelObjectives": { "_id": true },
     });
-    select[monitors] = json!({ "_id": true, "name": true });
+    select[monitors] = json!({ "_id": true, "name": true, "monitorSteps": true });
     if let Some(select) = select.as_object_mut() {
         select_resources(select);
     }
@@ -287,6 +301,9 @@ async fn read_subject(
         root_cause: present("rootCause"),
         created_at: time_at(&row, "createdAt").unwrap_or_else(Utc::now),
         monitors: of_related(&row, monitors).filter_map(id_and_name).collect(),
+        monitor_steps: of_related(&row, monitors)
+            .filter_map(|monitor| monitor.get("monitorSteps").cloned())
+            .collect(),
         labels: names_in(&row, "labels"),
         services: named_services(&row, "services"),
         slos: of_related(&row, "serviceLevelObjectives")
@@ -296,6 +313,7 @@ async fn read_subject(
         series: present("seriesFingerprint"),
         series_labels: row.get("seriesLabels").cloned().unwrap_or_default(),
         covered,
+        openstack: OnceCell::new(),
     }))
 }
 
