@@ -1,6 +1,7 @@
 //! User notification method loading, page record content loading, zero-rule
 //! fallback selection, and rule scope resolution for [`LiveNotificationDispatcher`].
 
+use super::unusable::{UnusableMethod, UserMethods, Why};
 use super::{
     DispatchChannel, DispatchTargetMethod, ExecutionMetaRow, LiveNotificationDispatcher,
     LoadedPageRow, PageContent, RuleScope, UserPushRow, GLOBAL_CONFIG_ID, PAGE_RULE_TYPES,
@@ -10,6 +11,7 @@ use ou_notifications::custom_channel::{
     CustomChannelConfig, MqttChannelConfig, DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS,
     DEFAULT_MQTT_TOPIC_TEMPLATE,
 };
+use ou_notifications::push_support::{classify_push_device_type, PushTransportKind};
 use ou_notifications::rules::{
     choose_fallback_methods, is_method_eligible_for_delivery, FallbackChannelPolicy,
     NotificationChannel, UserNotificationMethod, UserRuleEvaluationPolicy, WorkspacePlatform,
@@ -43,7 +45,7 @@ struct MethodQueryContext<'a> {
 
 async fn load_push_methods(
     ctx: &MethodQueryContext<'_>,
-    out: &mut Vec<DispatchTargetMethod>,
+    out: &mut UserMethods,
 ) -> Result<(), sqlx::Error> {
     // Push (includes criticalAlertSound, criticalAlertVolume, deviceName for #14415 Finding 3)
     let pushes: Vec<UserPushRow> = sqlx::query_as(
@@ -70,7 +72,7 @@ async fn load_push_methods(
             is_critical_alert_enabled: is_critical,
         };
         if is_method_eligible_for_delivery(&method, ctx.policy) {
-            out.push(DispatchTargetMethod {
+            out.usable.push(DispatchTargetMethod {
                 channel: DispatchChannel::Push,
                 method_id: id,
                 destination: token,
@@ -85,6 +87,18 @@ async fn load_push_methods(
                 is_verified,
                 added_by_admin: false,
             });
+        } else {
+            let kind = classify_push_device_type(Some(&device_type), &token);
+            out.unusable.push(UnusableMethod {
+                channel: DispatchChannel::Push,
+                method_id: id,
+                why: if kind == PushTransportKind::WebPush {
+                    Why::BrowserGone
+                } else {
+                    Why::PhoneGone
+                },
+                name: device_name.unwrap_or_default(),
+            });
         }
     }
     Ok(())
@@ -95,7 +109,7 @@ async fn load_admin_capable_methods(
     table: &str,
     dest_col: &str,
     channel: DispatchChannel,
-    out: &mut Vec<DispatchTargetMethod>,
+    out: &mut UserMethods,
 ) -> Result<(), sqlx::Error> {
     let sql = format!(
         r#"SELECT "_id", "{dest_col}", "isVerified", "isAddedByAdmin"
@@ -121,7 +135,7 @@ async fn load_admin_capable_methods(
             is_critical_alert_enabled: false,
         };
         if is_method_eligible_for_delivery(&method, ctx.policy) {
-            out.push(DispatchTargetMethod {
+            out.usable.push(DispatchTargetMethod {
                 channel,
                 method_id: id,
                 destination,
@@ -136,6 +150,13 @@ async fn load_admin_capable_methods(
                 is_verified,
                 added_by_admin,
             });
+        } else {
+            out.unusable.push(UnusableMethod {
+                channel,
+                method_id: id,
+                why: Why::NotVerified,
+                name: destination,
+            });
         }
     }
     Ok(())
@@ -146,7 +167,7 @@ async fn load_optional_dest_methods(
     table: &str,
     dest_col: &str,
     channel: DispatchChannel,
-    out: &mut Vec<DispatchTargetMethod>,
+    out: &mut UserMethods,
 ) -> Result<(), sqlx::Error> {
     let sql = format!(
         r#"SELECT "_id", "{dest_col}", "isVerified"
@@ -161,9 +182,8 @@ async fn load_optional_dest_methods(
         .await?;
 
     for (id, dest, is_verified) in rows {
-        let Some(destination) = dest.filter(|s| !s.trim().is_empty()) else {
-            continue;
-        };
+        // An account has no address before it is connected.
+        let destination = dest.unwrap_or_default();
         let method = UserNotificationMethod {
             id: id.to_string(),
             project_id: ctx.project_id.to_string(),
@@ -174,8 +194,8 @@ async fn load_optional_dest_methods(
             added_by_admin: false,
             is_critical_alert_enabled: false,
         };
-        if is_method_eligible_for_delivery(&method, ctx.policy) {
-            out.push(DispatchTargetMethod {
+        if !destination.trim().is_empty() && is_method_eligible_for_delivery(&method, ctx.policy) {
+            out.usable.push(DispatchTargetMethod {
                 channel,
                 method_id: id,
                 destination,
@@ -189,6 +209,13 @@ async fn load_optional_dest_methods(
                 critical_volume: None,
                 is_verified,
                 added_by_admin: false,
+            });
+        } else {
+            out.unusable.push(UnusableMethod {
+                channel,
+                method_id: id,
+                why: Why::NotVerified,
+                name: String::new(),
             });
         }
     }
@@ -249,7 +276,7 @@ impl LiveNotificationDispatcher {
         &self,
         project_id: Uuid,
         user_id: Uuid,
-        out: &mut Vec<DispatchTargetMethod>,
+        out: &mut UserMethods,
     ) -> Result<(), sqlx::Error> {
         // Webhook (always verified)
         let webhooks: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
@@ -269,9 +296,15 @@ impl LiveNotificationDispatcher {
                     webhook_id = %id,
                     "A webhook notification method cannot be paged: its address cannot be read with this server's ENCRYPTION_SECRET."
                 );
+                out.unusable.push(UnusableMethod {
+                    channel: DispatchChannel::Webhook,
+                    method_id: id,
+                    why: Why::Unreadable,
+                    name: String::new(),
+                });
                 continue;
             };
-            out.push(DispatchTargetMethod {
+            out.usable.push(DispatchTargetMethod {
                 channel: DispatchChannel::Webhook,
                 method_id: id,
                 destination: url,
@@ -288,16 +321,16 @@ impl LiveNotificationDispatcher {
             });
         }
 
-        // CustomNotificationChannel (enabled + pageEveryoneByDefault or referenced by a rule).
+        // CustomNotificationChannel (pageEveryoneByDefault or referenced by a rule).
         // Loads full transport configuration including MQTT settings and deliveryHealth (`A4-T5-11`).
         let custom_rows = sqlx::query(
-            r#"SELECT "_id", "name", "transport", "webhookUrl", "secret",
+            r#"SELECT "_id", "name", "isEnabled", "transport", "webhookUrl", "secret",
                       "pageEveryoneByDefault", "deliveryHealth",
                       "mqttBrokerUrl", "mqttTopicTemplate", "mqttQos", "mqttRetain",
                       "mqttClientIdPrefix", "mqttUsername", "mqttPassword",
                       "mqttClientCertPem", "mqttClientKeyPem", "mqttCaCertPem"
                FROM "CustomNotificationChannel"
-               WHERE "isEnabled" = true AND "deletedAt" IS NULL
+               WHERE "deletedAt" IS NULL
                ORDER BY "name" ASC, "_id" ASC"#,
         )
         .fetch_all(&self.pool)
@@ -307,6 +340,16 @@ impl LiveNotificationDispatcher {
             let id: Uuid = row.try_get("_id")?;
             let name_opt: Option<String> = row.try_get("name").ok().flatten();
             let name = name_opt.clone().unwrap_or_default();
+            let cannot_be_used = |why| UnusableMethod {
+                channel: DispatchChannel::CustomChannel,
+                method_id: id,
+                why,
+                name: name.clone(),
+            };
+            if !row.try_get::<bool, _>("isEnabled")? {
+                out.unusable.push(cannot_be_used(Why::TurnedOff));
+                continue;
+            }
             let transport_raw: String = row
                 .try_get::<Option<String>, _>("transport")
                 .ok()
@@ -323,6 +366,7 @@ impl LiveNotificationDispatcher {
             let (destination, cfg) = if is_mqtt {
                 let raw_broker: Option<String> = row.try_get("mqttBrokerUrl").ok().flatten();
                 let Some(broker_url) = self.decrypt_secret(raw_broker) else {
+                    out.unusable.push(cannot_be_used(Why::Unreadable));
                     continue;
                 };
                 let topic_template = row
@@ -385,6 +429,7 @@ impl LiveNotificationDispatcher {
             } else {
                 let raw_url: Option<String> = row.try_get("webhookUrl").ok().flatten();
                 let Some(url) = self.decrypt_secret(raw_url) else {
+                    out.unusable.push(cannot_be_used(Why::Unreadable));
                     continue;
                 };
                 (
@@ -401,7 +446,7 @@ impl LiveNotificationDispatcher {
                 )
             };
 
-            out.push(DispatchTargetMethod {
+            out.usable.push(DispatchTargetMethod {
                 channel: DispatchChannel::CustomChannel,
                 method_id: id,
                 destination,
@@ -424,21 +469,21 @@ impl LiveNotificationDispatcher {
         Ok(())
     }
 
-    /// Loads eligible personal methods (plus enabled `pageEveryoneByDefault` custom channels)
-    /// for `(project_id, user_id)` in fallback priority order.
+    /// Loads the personal methods and the custom channels for `(project_id, user_id)`: those that
+    /// a page can go to, in fallback priority order, and the others.
     pub(super) async fn load_user_methods(
         &self,
         project_id: Uuid,
         user_id: Uuid,
         policy: UserRuleEvaluationPolicy,
-    ) -> Result<Vec<DispatchTargetMethod>, sqlx::Error> {
+    ) -> Result<UserMethods, sqlx::Error> {
         let ctx = MethodQueryContext {
             pool: &self.pool,
             project_id,
             user_id,
             policy,
         };
-        let mut out = Vec::new();
+        let mut out = UserMethods::default();
         load_push_methods(&ctx, &mut out).await?;
         load_admin_capable_methods(&ctx, "UserEmail", "email", DispatchChannel::Email, &mut out)
             .await?;

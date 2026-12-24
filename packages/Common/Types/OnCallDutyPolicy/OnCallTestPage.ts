@@ -656,6 +656,14 @@ export enum OnCallTestPageLineCode {
   ChannelsOffFallsBack = "ChannelsOffFallsBack",
   ChannelsOffNoFallback = "ChannelsOffNoFallback",
   ChannelsOffNothingToFallBackTo = "ChannelsOffNothingToFallBackTo",
+  /*
+   * The same where a rule names a method that cannot be used (#17996): it is
+   * not verified, or its device no longer receives notifications.
+   * `channels`: those of their rules.
+   */
+  UnusableMethodsFallsBack = "UnusableMethodsFallsBack",
+  UnusableMethodsNoFallback = "UnusableMethodsNoFallback",
+  UnusableMethodsNothingToFallBackTo = "UnusableMethodsNothingToFallBackTo",
   // They are not a member of the project. `name`.
   NotProjectMember = "NotProjectMember",
   // They are away, and nobody covers for them. `name`, `awayUntil`.
@@ -698,7 +706,10 @@ export interface OnCallTestPageLine {
    * WorkspaceNotConnected.
    */
   channel?: OnCallPageChannel | undefined;
-  // ChannelsOffFallsBack and the two after it: the channels that are off.
+  /*
+   * ChannelsOffFallsBack and the two after it: the channels that are off.
+   * UnusableMethodsFallsBack and the two after it: those of their rules.
+   */
   channels?: Array<OnCallPageChannel> | undefined;
   // PushDeviceNoLongerReceives.
   isMobileApp?: boolean | undefined;
@@ -946,6 +957,13 @@ export enum OnCallTestPageWarningCode {
   ChannelsOffFallsBack = "ChannelsOffFallsBack",
   ChannelsOffNoFallback = "ChannelsOffNoFallback",
   ChannelsOffNothingToFallBackTo = "ChannelsOffNothingToFallBackTo",
+  /*
+   * The same where a rule names a method that cannot be used (#17996).
+   * `channels`: those of their rules.
+   */
+  UnusableMethodsFallsBack = "UnusableMethodsFallsBack",
+  UnusableMethodsNoFallback = "UnusableMethodsNoFallback",
+  UnusableMethodsNothingToFallBackTo = "UnusableMethodsNothingToFallBackTo",
   // A channel a rule of theirs uses is switched off, in the project or, for push, on the server.
   ChannelOff = "ChannelOff",
   // A method a rule of theirs uses is not verified (a custom channel: off).
@@ -956,7 +974,10 @@ export interface OnCallTestPageWarning {
   code: OnCallTestPageWarningCode;
   // The channel it is about: ChannelOff and MethodNotVerified.
   channel?: OnCallPageChannel | undefined;
-  // The channels that are off: ChannelsOffFallsBack and the two after it.
+  /*
+   * The channels that are off: ChannelsOffFallsBack and the two after it.
+   * Those of their rules: UnusableMethodsFallsBack and the two after it.
+   */
   channels?: Array<OnCallPageChannel> | undefined;
   // The sentence, in English.
   message: string;

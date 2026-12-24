@@ -3,6 +3,7 @@
 
 use super::on_its_way::OnItsWay;
 use super::test_page_facts::TestPageFacts;
+use super::unusable::UnusableLine;
 use super::{
     fit, page_facts::PageFacts, strip_duplicate_page_prefix, webhook_page, DispatchChannel,
     DispatchTargetMethod, LiveNotificationDispatcher, LoadedPageRow, PageContent, PushLogEntry,
@@ -128,6 +129,43 @@ impl NotificationToSend {
             target: target.clone(),
             push_level: push_level.map(str::to_string),
             repeat_number,
+        }
+    }
+}
+
+/// A notification, or the line for a method that cannot be used, as the log first has it.
+struct FirstLine {
+    id: Uuid,
+    rule_id: Option<Uuid>,
+    channel: DispatchChannel,
+    method_id: Uuid,
+    status: &'static str,
+    message: String,
+}
+
+impl FirstLine {
+    fn of_notification(sent: &NotificationToSend) -> Self {
+        let target = &sent.target;
+        Self {
+            id: sent.id,
+            rule_id: sent.rule_id,
+            channel: target.channel,
+            method_id: target.method_id,
+            status: "Sending",
+            message: target
+                .channel
+                .sending_message(&target.destination, sent.repeat_number),
+        }
+    }
+
+    fn of_not_sent(line: &UnusableLine) -> Self {
+        Self {
+            id: line.id,
+            rule_id: Some(line.rule_id),
+            channel: line.method.channel,
+            method_id: line.method.method_id,
+            status: "Error",
+            message: line.method.line(),
         }
     }
 }
@@ -1079,15 +1117,16 @@ impl LiveNotificationDispatcher {
         })
     }
 
-    /// Writes the notifications of one rule as "Sending", all of them or none. The page notes
-    /// with them that the rule ran (`claim`), so no rule runs twice and none is lost by a
-    /// failure or a server that stops in between; `false`, and nothing is written, when it ran
-    /// already.
+    /// Writes the notifications of one rule as "Sending", and a line for each of its methods that
+    /// cannot be used (`not_sent`), all of them or none. The page notes with them that the rule
+    /// ran (`claim`), so no rule runs twice and none is lost by a failure or a server that stops
+    /// in between; `false`, and nothing is written, when it ran already.
     pub(super) async fn write_notifications(
         &self,
         page: &LoadedPageRow,
         claim: &str,
         notifications: &[NotificationToSend],
+        not_sent: &[UnusableLine],
     ) -> Result<bool, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         let now = Utc::now();
@@ -1095,12 +1134,12 @@ impl LiveNotificationDispatcher {
         if !atomic_claim_notification_rule(&mut *tx, log_id, claim, &now.to_rfc3339()).await? {
             return Ok(false);
         }
-        for notification in notifications {
-            let target = &notification.target;
-            let method_col = target.channel.timeline_column();
-            let initial_msg = target
-                .channel
-                .sending_message(&target.destination, notification.repeat_number);
+        let lines = notifications
+            .iter()
+            .map(FirstLine::of_notification)
+            .chain(not_sent.iter().map(FirstLine::of_not_sent));
+        for line in lines {
+            let method_col = line.channel.timeline_column();
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "UserOnCallLogTimeline" (
                        "_id", "projectId", "userId", "userNotificationLogId",
@@ -1114,14 +1153,14 @@ impl LiveNotificationDispatcher {
                    )
                    VALUES (
                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                       'Sending', $15, $16, $17, 1, 'System', clock_timestamp(), clock_timestamp()
+                       $18, $15, $16, $17, 1, 'System', clock_timestamp(), clock_timestamp()
                    )"#
             )))
-            .bind(notification.id)
+            .bind(line.id)
             .bind(page.project_id)
             .bind(page.user_id)
             .bind(page.user_on_call_log_id)
-            .bind(notification.rule_id)
+            .bind(line.rule_id)
             .bind(page.policy_id)
             .bind(page.execution_log_id)
             .bind(page.execution_log_timeline_id)
@@ -1131,16 +1170,24 @@ impl LiveNotificationDispatcher {
             .bind(page.alert_id)
             .bind(page.incident_episode_id)
             .bind(page.alert_episode_id)
-            .bind(fit(&initial_msg, 500))
-            .bind(target.method_id)
+            .bind(fit(&line.message, 500))
+            .bind(line.method_id)
             .bind(page.team_id)
+            .bind(line.status)
             .execute(&mut *tx)
             .await?;
         }
         if let Err(error) = tx.commit().await {
             // The database may have stored them and its answer be lost: the page would count as
             // sent, and nobody send it. The next try takes the claim back first.
-            let rule_id = notifications.first().and_then(|sent| sent.rule_id);
+            let rule_id = match notifications.first() {
+                Some(sent) => sent.rule_id,
+                // A claim that is a rule's own begins with it.
+                None => not_sent
+                    .first()
+                    .map(|line| line.rule_id)
+                    .filter(|rule_id| claim.starts_with(&rule_id.to_string())),
+            };
             let owed = OnCallRuleClaimInFlight {
                 claim_key: claim.to_string(),
                 rule_id: rule_id.map(|id| id.to_string()).unwrap_or_default(),
@@ -1162,11 +1209,16 @@ impl LiveNotificationDispatcher {
         page: PageToSend,
         notifications: Vec<NotificationToSend>,
     ) {
-        if let Some(feed) = &self.paging_feed {
-            let ids: Vec<Uuid> = notifications.iter().map(|sent| sent.id).collect();
-            feed.notifications_created(&ids).await;
-        }
+        let ids: Vec<Uuid> = notifications.iter().map(|sent| sent.id).collect();
+        self.tell_feed_of(&ids).await;
         self.send_each(page, notifications);
+    }
+
+    /// Tells the feed of the notifications, or the lines, that were `written`.
+    pub(super) async fn tell_feed_of(&self, written: &[Uuid]) {
+        if let Some(feed) = &self.paging_feed {
+            feed.notifications_created(written).await;
+        }
     }
 
     /// Sends the notifications behind whoever pages.
@@ -1392,7 +1444,7 @@ impl LiveNotificationDispatcher {
         message: &str,
     ) -> Result<bool, sqlx::Error> {
         let eval_policy = self.rule_evaluation_policy().await?;
-        let available_methods = self
+        let theirs = self
             .load_user_methods(page.project_id, page.user_id, eval_policy)
             .await?;
         let push_level: Option<String> = sqlx::query_scalar::<_, Option<String>>(
@@ -1403,16 +1455,18 @@ impl LiveNotificationDispatcher {
         .fetch_optional(&self.pool)
         .await?
         .flatten();
-        let notifications: Vec<NotificationToSend> = rule
-            .methods
-            .iter()
-            // Only a push repeats.
-            .filter(|(channel, _)| rule.repeat_number == 0 || *channel == DispatchChannel::Push)
-            .filter_map(|(channel, method_id)| {
-                available_methods
-                    .iter()
-                    .find(|method| method.channel == *channel && method.method_id == *method_id)
-            })
+        // Only a push repeats.
+        let named =
+            rule.methods.iter().copied().filter(|(channel, _)| {
+                rule.repeat_number == 0 || *channel == DispatchChannel::Push
+            });
+        let (usable, unusable) = theirs.of_rule(named);
+        let not_sent: Vec<UnusableLine> = unusable
+            .into_iter()
+            .map(|method| UnusableLine::new(rule.rule_id, method))
+            .collect();
+        let notifications: Vec<NotificationToSend> = usable
+            .into_iter()
             .map(|method| {
                 NotificationToSend::new(
                     Some(rule.rule_id),
@@ -1424,12 +1478,14 @@ impl LiveNotificationDispatcher {
             .collect();
         let to_send = self.page_to_send(page, message, false).await?;
         if !self
-            .write_notifications(page, rule.claim, &notifications)
+            .write_notifications(page, rule.claim, &notifications, &not_sent)
             .await?
         {
             return Ok(false);
         }
         self.send_behind(to_send, notifications).await;
+        let not_sent: Vec<Uuid> = not_sent.iter().map(|line| line.id).collect();
+        self.tell_feed_of(&not_sent).await;
         Ok(true)
     }
 
