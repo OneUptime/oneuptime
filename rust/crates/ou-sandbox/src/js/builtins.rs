@@ -1,7 +1,8 @@
 //! Built-in ECMAScript formatting, encoding, Intl, and Axios body helpers for `ou-sandbox`.
 
 use crate::error::SandboxError;
-use crate::host::MemoryTracker;
+use crate::host::{HostRuntime, MemoryTracker};
+use crate::http_bridge::HttpBudgetTracker;
 use crate::js::date;
 use crate::js::json;
 use crate::js::value::{is_symbol_property_key, number_to_js_string, IntlFormatter, JsValue};
@@ -850,8 +851,9 @@ pub fn encode_axios_body(
     raw_body: Option<&JsValue>,
     headers: &mut BTreeMap<String, String>,
     effective_verb: &str,
-    memory: &MemoryTracker,
+    host: &HostRuntime,
 ) -> Result<Option<Vec<u8>>, SandboxError> {
+    let memory = &host.memory;
     let content_type_key = headers
         .keys()
         .find(|k| k.eq_ignore_ascii_case("content-type"))
@@ -907,14 +909,14 @@ pub fn encode_axios_body(
         }
         Some(JsValue::Object(cell)) if is_explicit_form => {
             let entries = cell.lock().enumerable_entries_cloned();
-            let mut ser = url::form_urlencoded::Serializer::new(String::new());
-            for (k, v) in entries {
-                if is_symbol_property_key(&k) || matches!(v, JsValue::Undefined) {
+            let mut form = url::form_urlencoded::Serializer::new(String::new());
+            for (mut name, value) in entries {
+                if is_symbol_property_key(&name) || matches!(value, JsValue::Undefined) {
                     continue;
                 }
-                append_form_value(&mut ser, &k, &v);
+                append_form_value(&mut form, &mut name, &value, &host.http_budget)?;
             }
-            Some(ser.finish().into_bytes())
+            Some(form.finish().into_bytes())
         }
         Some(JsValue::Object(cell)) if is_explicit_multipart => {
             let boundary = "----OneUptimeFormBoundary7MA4YWxkTrZu0gW";
@@ -991,31 +993,43 @@ fn stringify_body_js(
     }
 }
 
+/// Adds the values of `value` to `form`, each under `name` and its own way in `value`. Counted in
+/// `budget`.
 fn append_form_value(
-    ser: &mut url::form_urlencoded::Serializer<'_, String>,
-    key: &str,
-    val: &JsValue,
-) {
-    match val {
+    form: &mut url::form_urlencoded::Serializer<'_, String>,
+    name: &mut String,
+    value: &JsValue,
+    budget: &HttpBudgetTracker,
+) -> Result<(), SandboxError> {
+    let outer = name.len();
+    match value {
         JsValue::Null => {
-            ser.append_pair(key, "");
+            budget.send_field(name, "")?;
+            form.append_pair(name, "");
         }
         JsValue::Array(cell) => {
+            name.push_str("[]");
             for item in cell.snapshot() {
-                append_form_value(ser, &format!("{key}[]"), &item);
+                append_form_value(form, name, &item, budget)?;
             }
         }
         JsValue::Object(cell) => {
-            for (k, v) in cell.lock().enumerable_entries_cloned() {
-                if !is_symbol_property_key(&k) && !matches!(v, JsValue::Undefined) {
-                    append_form_value(ser, &format!("{key}[{k}]"), &v);
+            for (key, item) in cell.lock().enumerable_entries_cloned() {
+                if !is_symbol_property_key(&key) && !matches!(item, JsValue::Undefined) {
+                    name.extend(["[", &key, "]"]);
+                    append_form_value(form, name, &item, budget)?;
+                    name.truncate(outer);
                 }
             }
         }
         other => {
-            ser.append_pair(key, &other.to_js_string());
+            let text = other.to_js_string();
+            budget.send_field(name, &text)?;
+            form.append_pair(name, &text);
         }
     }
+    name.truncate(outer);
+    Ok(())
 }
 
 /// Formats a `Date` using `date::*` or falls back to `to_js_string`.
