@@ -661,7 +661,7 @@ impl RunnerStepExecutor {
     /// command is checked again here (`ai_command_refusal`); no Runner runs a
     /// step type the server runs itself.
     pub(super) fn refusal(&self, job: &ClaimedRunnerJob) -> Option<String> {
-        let step_type = step_type_name(job.step_type);
+        let step_type = job.step_type.name();
         if self.config.is_kubernetes_agent_mode && job.step_type != RunbookStepType::Kubectl {
             return Some(format!(
                 "This Runner is the Kubernetes agent's in-cluster Runner: it only runs policy-tiered kubectl for OneUptime AI and never {step_type} steps. Bash and SSH commands need a Runner installed on a host (Runbooks > Runners)."
@@ -685,11 +685,11 @@ impl RunnerStepExecutor {
             }
         }
         if job.origin.is_ai_origin() {
-            if let Some(refusal) = self.ai_command_refusal(job, &step_type) {
+            if let Some(refusal) = self.ai_command_refusal(job, step_type) {
                 return Some(refusal);
             }
         }
-        if let Some(refusal) = missing_part_refusal(job, &step_type) {
+        if let Some(refusal) = missing_part_refusal(job, step_type) {
             return Some(refusal);
         }
         (!job.step_type.is_runner_side()).then(|| format!("Unsupported step type: {step_type}"))
@@ -1311,16 +1311,6 @@ fn missing_part_refusal(job: &ClaimedRunnerJob, step_type: &str) -> Option<Strin
             }
         )
     })
-}
-
-/// A step type as a job names it (`Bash`, `SSH`, ...).
-pub(super) fn step_type_name(step_type: RunbookStepType) -> String {
-    serde_json::to_value(step_type)
-        .ok()
-        .as_ref()
-        .and_then(Value::as_str)
-        .unwrap_or("unknown")
-        .to_string()
 }
 
 /// A Kubernetes step's kubectl script (`payload.script`), when it has one

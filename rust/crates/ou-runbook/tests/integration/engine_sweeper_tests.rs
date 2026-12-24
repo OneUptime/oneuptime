@@ -1,7 +1,7 @@
 //! The engine's recovery sweeps: scheduled runbooks that are due, runs that
 //! were never picked up, and Runners that went quiet.
 
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_runbook::{
     InMemoryRunbookQueue, Runbook, RunbookExecutionEngine, RunbookExecutionStatus, RunbookStep,
     RunbookStepType, RunbookTriggerType, RunnerConnectionStatus, StartRunbookRequest,
@@ -16,14 +16,10 @@ fn manual_step() -> RunbookStep {
     RunbookStep {
         id: "confirm".to_string(),
         name: "Confirm the backup".to_string(),
-        step_type: RunbookStepType::Manual,
+        step_type: RunbookStepType::Manual.into(),
         script: String::new(),
         payload: json!({}),
         runner_id: None,
-        resource_ai_agent_id: None,
-        cluster_identifier: None,
-        resource_identifier: None,
-        external_mcp_server_id: None,
         secret_variable_names: Vec::new(),
         claim_timeout_ms: None,
         timeout_in_ms: 0,
@@ -90,7 +86,13 @@ async fn a_due_runbook_starts_once_and_is_scheduled_again() -> TestResult {
     assert_eq!(summary.affected_count, 3);
     for run_id in &summary.affected_ids {
         let run = engine.get_execution(*run_id).ok_or("run not kept")?;
-        assert_eq!(run.trigger_type, RunbookTriggerType::Schedule);
+        assert_eq!(run.trigger_type, Some(RunbookTriggerType::Schedule));
+        // The time it was due, as JavaScript writes one.
+        let scheduled_for = due.to_rfc3339_opts(SecondsFormat::Millis, true);
+        assert_eq!(
+            json!(run.trigger_details),
+            json!({ "scheduledFor": scheduled_for })
+        );
         assert_eq!(run.status, RunbookExecutionStatus::Scheduled);
     }
     assert_eq!(queue.snapshot().len(), 3);
@@ -160,12 +162,11 @@ async fn scheduled_run(
     Ok(run.id)
 }
 
-fn requeued(queue: &Arc<InMemoryRunbookQueue>, run_id: Uuid) -> bool {
-    let key = format!("requeue-lost-{run_id}");
+fn is_queued(queue: &Arc<InMemoryRunbookQueue>, run_id: Uuid) -> bool {
     queue
         .snapshot()
         .iter()
-        .any(|job| job.idempotency_key.as_deref() == Some(key.as_str()))
+        .any(|job| job.runbook_execution_id == run_id)
 }
 
 #[tokio::test]
@@ -178,18 +179,20 @@ async fn a_run_nobody_picked_up_is_queued_again() -> TestResult {
     engine
         .run_execution(started, now - ChronoDuration::minutes(6))
         .await?;
+    // What the starts queued is lost.
+    queue.drain();
 
     // A queue that refuses it leaves it for the next sweep.
     queue.fail_next_enqueue("queue unavailable");
     let summary = engine.sweep_requeue_lost_scheduled_runs(now).await;
     assert_eq!(summary.affected_count, 0);
-    assert!(!requeued(&queue, lost));
+    assert!(!is_queued(&queue, lost));
 
     let summary = engine.sweep_requeue_lost_scheduled_runs(now).await;
     assert_eq!(summary.affected_ids, vec![lost]);
-    assert!(requeued(&queue, lost));
-    assert!(!requeued(&queue, recent));
-    assert!(!requeued(&queue, started));
+    assert!(is_queued(&queue, lost));
+    assert!(!is_queued(&queue, recent));
+    assert!(!is_queued(&queue, started));
     Ok(())
 }
 

@@ -327,7 +327,7 @@ async fn start(
             incident_id: suggestion.incident_id,
             alert_id: suggestion.alert_id,
             trigger_type: "AutoRemediation",
-            trigger_details: Value::Object(trigger_details),
+            trigger_details,
             triggered_by_user_id: None,
             inputs: rollback.inputs.clone().unwrap_or_default(),
         },

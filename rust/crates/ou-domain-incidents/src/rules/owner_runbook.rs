@@ -1,6 +1,7 @@
 //! Owner and runbook rule engines.
 
 use super::*;
+use ou_jobs::{runbook_execution_job, PgJobQueue};
 
 // ============================================================================
 // 2. Owner Rule Engine
@@ -738,7 +739,7 @@ pub(crate) async fn apply_chosen_owner_rules(
 
 /// Evaluates enabled `RunbookRule` rows for `kind` (`Incident`, `Alert`, `ScheduledMaintenance`),
 /// creates `RunbookExecution` (`status = 'Scheduled'`, `triggerType = 'Rule'`), and enqueues
-/// `Runbook:Execute` onto `ou_jobs` (`QueueName::Runbook`).
+/// `Runbook:Execute` onto `ou_jobs` (the `Runbook` queue).
 pub async fn apply_runbook_rules(
     pool: &PgPool,
     kind: RuleRecordKind,
@@ -1111,34 +1112,13 @@ pub(super) async fn finish_runbook_rule_starts(
         .await
         .map_err(|e| pg_failed("RunbookExecution.insert", e))?;
 
-        let enqueued_at = now.to_rfc3339();
-        let payload = json!({
-            "jobName": RUNBOOK_EXECUTION_JOB_NAME,
-            "isScheduledRun": false,
-            "dueAt": enqueued_at,
-            "runbookExecutionId": exec_id.to_string(),
-            "enqueuedAt": enqueued_at,
-            "data": {
-                "runbookExecutionId": exec_id.to_string(),
-                "enqueuedAt": enqueued_at,
-            },
-        });
-        let idempotency_key = format!("runbook-exec:{exec_id}");
-        let queued = sqlx::query(
-            r#"INSERT INTO "ou_jobs"
-               ("queue", "payload", "status", "max_attempts", "idempotency_key", "available_at")
-               VALUES ($1, $2, 'queued', 1, $3, NOW())
-               ON CONFLICT DO NOTHING"#,
-        )
-        .bind(QueueName::Runbook.as_str())
-        .bind(payload)
-        .bind(&idempotency_key)
-        .execute(pool)
-        .await;
-        count_enqueue(
-            QueueName::Runbook.as_str(),
-            Enqueued::of_insert(&queued.as_ref().map(|done| done.rows_affected())),
-        );
+        let queued = PgJobQueue::new(pool.clone())
+            .enqueue(&runbook_execution_job(
+                exec_id,
+                now,
+                std::time::Duration::ZERO,
+            ))
+            .await;
         if let Err(err) = queued {
             tracing::error!(
                 runbook_execution_id = %exec_id,

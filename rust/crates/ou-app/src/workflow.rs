@@ -29,8 +29,8 @@ use ou_http_kit::{SsrfPolicy, TrustRoots};
 use ou_jobs::PgJobQueue;
 use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
 use ou_runbook::{
-    move_approvals_before_their_steps, PgRunbookQueueDispatcher, QueuedRunbookJob,
-    RunbookQueueDispatcher, RunbookStep,
+    move_approvals_before_their_steps, read_runbook_steps, PgRunbookQueueDispatcher,
+    QueuedRunbookJob, RunbookQueueDispatcher, RunbookStep,
 };
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
@@ -459,8 +459,7 @@ const WORKFLOW_RUNBOOK_NOT_QUEUED_REASON: &str =
     "OneUptime could not queue this run, so none of its steps ran. Run the runbook again.";
 
 fn build_workflow_runbook_step_executions(steps: Option<&Value>) -> Option<Value> {
-    let steps_val = steps?;
-    let parsed: Vec<RunbookStep> = serde_json::from_value(steps_val.clone()).ok()?;
+    let parsed = read_runbook_steps(steps);
     if parsed.is_empty() {
         return None;
     }
@@ -654,7 +653,6 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
             .enqueue(QueuedRunbookJob {
                 runbook_execution_id: exec_uuid,
                 delay: Duration::ZERO,
-                idempotency_key: Some(format!("workflow-runbook:{exec_uuid}")),
                 enqueued_at: now,
             })
             .await
@@ -1382,3 +1380,7 @@ mod tests {
 #[cfg(test)]
 #[path = "workflow_error_tests.rs"]
 mod workflow_error_tests;
+
+#[cfg(test)]
+#[path = "runbook_trigger_tests.rs"]
+mod runbook_trigger_tests;

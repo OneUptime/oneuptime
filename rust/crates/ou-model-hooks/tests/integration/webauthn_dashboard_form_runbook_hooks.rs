@@ -1918,5 +1918,25 @@ async fn audit_batch6_dashboard_runbook_dst_and_form_branding_images() -> TestRe
         1
     );
 
+    // A type of OneUptime AI's own commands is saved neither with a new runbook nor in this one.
+    for step_type in ["Kubectl", "McpProxy", "ResourceCommand"] {
+        let steps = json!([{ "id": "s1", "type": step_type, "title": "Restart", "config": {} }]);
+        let refused = format!("The step \"Restart\" has the type \"{step_type}\"");
+        let new =
+            json!({ "projectId": h.project_id.to_string(), "name": step_type, "steps": steps });
+        let created = h.service.create(rb_tbl, row(new), &owner, vec![]).await;
+        assert!(
+            matches!(&created, Err(DbError::BadData(message)) if message.starts_with(&refused)),
+            "{step_type}: {:?}",
+            created.map(|created| created.record)
+        );
+        let change = UpdateBy::by_id(rbid, row(json!({ "steps": steps })), owner.clone());
+        let updated = h.service.update_by(rb_tbl, change).await;
+        assert!(
+            matches!(&updated, Err(DbError::BadData(message)) if message.starts_with(&refused)),
+            "{step_type}: {updated:?}"
+        );
+    }
+
     Ok(())
 }

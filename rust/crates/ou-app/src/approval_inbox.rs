@@ -611,7 +611,6 @@ impl ApprovalSource for RunbookStepApprovals {
             UnifiedApprovalDecisionAction::Dismiss => ManualStepAction::Skip,
         };
         let now = Utc::now();
-        self.engine.upsert_execution(execution);
         self.engine
             .complete_or_skip_manual_step(
                 execution_id,

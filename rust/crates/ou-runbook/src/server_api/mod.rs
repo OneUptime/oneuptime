@@ -1092,44 +1092,17 @@ impl RunbookServerState {
         Ok(self.engine.get_runbook(id))
     }
 
-    /// Reads an execution (and its runner jobs) from PostgreSQL (if configured) and hydrates the engine.
+    /// The run as it stands.
     pub(super) async fn load_execution(
         &self,
         id: Uuid,
     ) -> Result<Option<RunbookExecution>, PgRunbookStoreError> {
-        if let Some(ref store) = self.pg_store {
-            match store.get_execution(id).await {
-                Ok(Some(exec)) => {
-                    self.engine.upsert_execution(exec.clone());
-                    match store.list_jobs_for_execution(id).await {
-                        Ok(jobs) => {
-                            for (job, claimer) in jobs {
-                                self.engine.upsert_job(job, claimer);
-                            }
-                        }
-                        Err(err) => {
-                            tracing::error!(
-                                execution_id = %id,
-                                error = %err,
-                                "failed to load RunnerJobs for RunbookExecution from PostgreSQL"
-                            );
-                            return Err(err);
-                        }
-                    }
-                    return Ok(Some(exec));
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    tracing::error!(
-                        execution_id = %id,
-                        error = %err,
-                        "failed to load RunbookExecution from PostgreSQL"
-                    );
-                    return Err(err);
-                }
-            }
-        }
-        Ok(self.engine.get_execution(id))
+        let Some(store) = &self.pg_store else {
+            return Ok(self.engine.get_execution(id));
+        };
+        store.get_execution(id).await.inspect_err(|error| {
+            tracing::error!(execution_id = %id, %error, "a runbook's run could not be read");
+        })
     }
 
     /// Reads a Runner from PostgreSQL (if configured), falling back to memory only while

@@ -23,14 +23,14 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const SECRET: &str = concat!("runs-", "of-", "labelled-", "runbooks");
+pub(crate) const SECRET: &str = concat!("runs-", "of-", "labelled-", "runbooks");
 const RUN_REFUSED: &str = "You do not have permission to start runbook executions in this project.";
 const ADVANCE_REFUSED: &str =
     "You do not have permission to change runbook executions in this project.";
 const WEBHOOK_URL_REFUSED: &str = "You do not have permission to see or reset this runbook's webhook URL. It starts runs of the runbook, so it is shown only to people who may edit the runbook and run it.";
 
 /// A row of `table` holding `columns`, written as the database holds it: its id.
-async fn row(pool: &PgPool, table: &str, columns: Value) -> TestResult<Uuid> {
+pub(crate) async fn row(pool: &PgPool, table: &str, columns: Value) -> TestResult<Uuid> {
     let id = Uuid::new_v4();
     let mut row = columns.as_object().cloned().unwrap_or_default();
     row.insert("_id".to_string(), json!(id));
@@ -48,10 +48,10 @@ async fn row(pool: &PgPool, table: &str, columns: Value) -> TestResult<Uuid> {
 }
 
 /// A grant of a team: a permission, allowed or blocked, on `labels` or on every record.
-struct Grant<'a> {
-    permission: &'a str,
-    is_block: bool,
-    labels: &'a [Uuid],
+pub(crate) struct Grant<'a> {
+    pub(crate) permission: &'a str,
+    pub(crate) is_block: bool,
+    pub(crate) labels: &'a [Uuid],
 }
 
 /// A member of `project` signed in, whose team holds `grants`: their session's token.
@@ -107,7 +107,11 @@ async fn member(pool: &PgPool, project: Uuid, grants: &[Grant<'_>]) -> TestResul
 }
 
 /// An API key of `project` that holds `grants`: the key.
-async fn api_key(pool: &PgPool, project: Uuid, grants: &[Grant<'_>]) -> TestResult<String> {
+pub(crate) async fn api_key(
+    pool: &PgPool,
+    project: Uuid,
+    grants: &[Grant<'_>],
+) -> TestResult<String> {
     let key = Uuid::new_v4().to_string();
     let stored: String =
         sqlx::query_scalar("SELECT encode(sha256(convert_to($1 || $2, 'UTF8')), 'hex')")
@@ -157,7 +161,7 @@ async fn ask(
 }
 
 /// [`ask`], by whoever the header `credential` says.
-async fn ask_with(
+pub(crate) async fn ask_with(
     app: &Router,
     project: Uuid,
     credential: (&str, &str),
