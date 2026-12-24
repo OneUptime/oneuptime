@@ -270,9 +270,9 @@ async fn previews_read_who_a_page_or_drill_would_reach() -> TestResult {
         .post("/on-call-test-page/preview", Who::Member, json!({}))
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["mode"], "person");
-    assert_eq!(body["userId"], MEMBER);
-    assert_eq!(body["methods"][0]["methodType"], "Push");
+    assert_eq!(body["kind"], "Self");
+    assert_eq!(body["people"][0]["userId"], MEMBER);
+    assert_eq!(body["people"][0]["methods"][0]["channel"], "Push");
 
     // A drill's preview names each policy of the project it can read, and its first level.
     w.policy(0).await?;
@@ -311,16 +311,22 @@ async fn previews_read_who_a_page_or_drill_would_reach() -> TestResult {
     assert_eq!(policies[0]["policyId"], POLICY);
     assert_eq!(policies[0]["policyName"], "Primary");
     assert_eq!(policies[0]["mayTest"], true);
-    assert_eq!(policies[0]["firstLevelUserIds"], json!([MEMBER]));
-    assert_eq!(policies[0]["walkLevels"], json!([]));
     assert_eq!(policies[0]["preview"]["kind"], "Policy");
     assert_eq!(policies[0]["preview"]["people"][0]["userId"], MEMBER);
+    assert_eq!(policies[0]["preview"]["walkLevels"], json!([]));
     assert_eq!(policies[1]["policyId"], empty);
     assert_eq!(policies[1]["policyName"], "Empty");
     assert_eq!(policies[1]["mayTest"], true);
-    assert_eq!(policies[1]["firstLevelUserIds"], json!([]));
-    assert_eq!(policies[1]["walkLevels"], json!([]));
+    assert_eq!(policies[1]["preview"]["people"], json!([]));
+    assert_eq!(policies[1]["preview"]["walkLevels"], json!([]));
     assert_eq!(policies[1]["preview"]["levelCount"], 0);
+    assert_eq!(
+        policies[1]["preview"]["notPagedCodes"],
+        json!([{
+            "code": "PolicyHasNoLevels",
+            "message": "This policy has no escalation rules yet, so a test pages nobody.",
+        }])
+    );
     Ok(())
 }
 
