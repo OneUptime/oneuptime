@@ -360,37 +360,6 @@ impl CodeHostConnectionApi {
         self.settle(paths).await
     }
 
-    /// The text of the file at `file_path` on `reference`, a branch or a commit
-    /// (`getFileContent`): none when there is no such file, it is a folder, or it is binary. A
-    /// plain Git server has no API that reads one.
-    pub async fn file_text(
-        &mut self,
-        reference: &str,
-        file_path: &str,
-    ) -> Result<Option<String>, CodeHostHttpError> {
-        // As for its tree: Azure DevOps' file API is not Git, and a read it refuses marks
-        // nothing on the connection.
-        if let Some(azure_devops) = &self.azure_devops {
-            return azure_devops
-                .file_text(reference, is_commit_sha(reference), file_path)
-                .await;
-        }
-        let text = match (&self.gitlab, &self.forgejo) {
-            (Some(gitlab), _) => {
-                gitlab
-                    .file_text(&self.gitlab_project, reference, file_path)
-                    .await
-            }
-            (None, Some(forgejo)) => {
-                forgejo
-                    .file_text(&self.owner, &self.name, reference, file_path)
-                    .await
-            }
-            (None, None) => Err(not_read()),
-        };
-        self.settle(text).await
-    }
-
     /// The pull (or merge) request `number`, as a command on it is carried out.
     pub async fn pull_request(
         &mut self,
@@ -626,12 +595,24 @@ impl CodeHostConnectionApi {
 
     /// The text of the file at `file_path` on `reference`, a branch or a commit, with its blob
     /// SHA (`CodeHostReader.getFileContent`): none when there is no such file, it is a folder,
-    /// or it is binary.
+    /// or it is binary. Azure DevOps does not say the blob, and a plain Git server has no API
+    /// that reads a file.
     pub async fn file_content(
         &mut self,
         reference: &str,
         file_path: &str,
     ) -> Result<Option<CodeHostFileContent>, CodeHostHttpError> {
+        // As for its tree: Azure DevOps' file API is not Git, and a read it refuses marks
+        // nothing on the connection.
+        if let Some(azure_devops) = &self.azure_devops {
+            let text = azure_devops
+                .file_text(reference, is_commit_sha(reference), file_path)
+                .await?;
+            return Ok(text.map(|content| CodeHostFileContent {
+                content,
+                blob_sha: None,
+            }));
+        }
         let read = match (&self.gitlab, &self.forgejo) {
             (Some(gitlab), _) => {
                 gitlab

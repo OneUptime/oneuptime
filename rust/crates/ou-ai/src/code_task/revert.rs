@@ -24,16 +24,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use ou_code_host::github::app::code_writer::CodeWriter;
 use ou_code_host::github::app::commits::CommitHistory;
-use ou_code_host::github::app::conversation::ConversationRepository;
-use ou_code_host::github::app::GitHubApp;
-use ou_code_host::github::binding::is_installation_bound_to_project;
-use ou_code_host::hosts::connection_api::CodeHostConnectionApi;
 use ou_code_host::hosts::types::is_commit_sha;
-use ou_code_host::hosts::writes::{
-    CodeHostFileBlob, CodeHostFileContent, CodeHostFileExpected, CodeHostFileWrite,
-};
+use ou_code_host::hosts::writes::{CodeHostFileBlob, CodeHostFileExpected, CodeHostFileWrite};
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::{DbError, InteractionProps};
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg};
@@ -44,6 +37,7 @@ use uuid::Uuid;
 
 use super::access::{select_of, table, CODE_TASK_ASK_REFUSED_MESSAGE};
 use super::context::carried_records;
+use super::writer::{RepositoryWriter, WrittenRepository};
 use super::writes::assert_can_start;
 use super::{
     is_valid_branch_name, start_task, utf16_prefix, CodeTaskApiState, StartedTask, TurnLinks,
@@ -1215,275 +1209,63 @@ pub(crate) struct DirectRevert {
     pub commit_sha: String,
 }
 
-/// Where a revert is written with no clone (Node's `CodeHostWriter`, with `CodeHostCommits`'
-/// commit reader and `CodeHostAccess`' file reader beside it): a GitHub repository through the
-/// App's installation bound to the project, a GitLab, Forgejo or Gitea one through its
-/// connection.
-enum RevertHost<'a> {
-    GitHub(Box<GitHubRevertHost<'a>>),
-    Connection(Box<CodeHostConnectionApi>),
-}
-
-/// A GitHub repository's side of a revert: the App, a writer of the repository's contents and
-/// a reader of its commits, through the installation bound to the project.
-struct GitHubRevertHost<'a> {
-    app: &'a Arc<GitHubApp>,
-    writer: CodeWriter<'a>,
-    history: CommitHistory,
-    repository: GitHubReviewedRepository,
-}
-
-impl RevertHost<'_> {
-    /// The host's word for a pull request: "merge request" on GitLab.
-    fn pull_request_term(&self) -> &'static str {
-        match self {
-            Self::GitHub(_) => CodeRepositoryType::GitHub.pull_request_term(),
-            Self::Connection(api) => api.kind.pull_request_term(),
+/// The files commit `sha` changed (`CodeHostCommitReader.getCommit`).
+async fn changed_files(
+    writer: &mut RepositoryWriter<'_>,
+    sha: &str,
+) -> Result<Vec<RevertedFile>, String> {
+    let files = match writer {
+        RepositoryWriter::GitHub(github) => {
+            CommitHistory::new(
+                Arc::clone(github.app),
+                &github.installation_id,
+                &github.organization_name,
+                &github.repository_name,
+            )
+            .commit(sha)
+            .await
+            .map_err(|error| error.to_string())?
+            .1
         }
-    }
-
-    /// The files commit `sha` changed (`CodeHostCommitReader.getCommit`).
-    async fn changed_files(&mut self, sha: &str) -> Result<Vec<RevertedFile>, String> {
-        let files = match self {
-            Self::GitHub(github) => {
-                github
-                    .history
-                    .commit(sha)
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .1
-            }
-            Self::Connection(api) => api.commit(sha).await.map_err(|error| error.message)?.1,
-        };
-        Ok(files
-            .into_iter()
-            .map(|file| RevertedFile {
-                path: file.path,
-                status: file.status,
-            })
-            .collect())
-    }
-
-    /// The branch the host itself says is the default (`getDefaultBranchName`).
-    async fn default_branch_name(&mut self) -> Result<String, String> {
-        match self {
-            Self::GitHub(github) => github
-                .writer
-                .default_branch_name()
-                .await
-                .map_err(|error| error.to_string()),
-            Self::Connection(api) => api
-                .default_branch_name()
-                .await
-                .map_err(|error| error.message),
+        RepositoryWriter::Connection(api) => {
+            api.commit(sha).await.map_err(|error| error.message)?.1
         }
-    }
-
-    /// Whether the branch is there (`getBranch`).
-    async fn has_branch(&mut self, branch_name: &str) -> Result<bool, String> {
-        match self {
-            Self::GitHub(github) => github
-                .writer
-                .branch(branch_name)
-                .await
-                .map(|branch| branch.is_some())
-                .map_err(|error| error.to_string()),
-            Self::Connection(api) => api
-                .branch(branch_name)
-                .await
-                .map(|branch| branch.is_some())
-                .map_err(|error| error.message),
-        }
-    }
-
-    /// The file at `file_path` on `reference`, with its version (`CodeHostReader
-    /// .getFileContent`).
-    async fn file_content(
-        &mut self,
-        reference: &str,
-        file_path: &str,
-    ) -> Result<Option<CodeHostFileContent>, String> {
-        match self {
-            Self::GitHub(github) => github
-                .writer
-                .file_content(reference, file_path)
-                .await
-                .map_err(|error| error.to_string()),
-            Self::Connection(api) => api
-                .file_content(reference, file_path)
-                .await
-                .map_err(|error| error.message),
-        }
-    }
-
-    /// A branch made from another: false when one of its name is there (`createBranch`).
-    async fn create_branch(
-        &mut self,
-        branch_name: &str,
-        from_branch_name: &str,
-    ) -> Result<bool, String> {
-        match self {
-            Self::GitHub(github) => github
-                .writer
-                .create_branch(branch_name, from_branch_name)
-                .await
-                .map_err(|error| error.to_string()),
-            Self::Connection(api) => api
-                .create_branch(branch_name, from_branch_name)
-                .await
-                .map_err(|error| error.message),
-        }
-    }
-
-    /// What a commit on `branch_name` would find at each path (`getFileBlobShas`).
-    async fn file_blobs(
-        &mut self,
-        branch_name: &str,
-        file_paths: &[String],
-    ) -> Vec<CodeHostFileBlob> {
-        match self {
-            Self::GitHub(github) => github.writer.file_blob_shas(branch_name, file_paths).await,
-            Self::Connection(api) => api.file_blobs(branch_name, file_paths).await,
-        }
-    }
-
-    /// One commit writing each file whole, held to `expected` (`commitFiles`): its SHA.
-    async fn commit_files(
-        &mut self,
-        branch_name: &str,
-        commit_message: &str,
-        files: &[CodeHostFileWrite],
-        expected: &[CodeHostFileExpected],
-    ) -> Result<String, String> {
-        match self {
-            Self::GitHub(github) => github
-                .writer
-                .commit_files(branch_name, commit_message, files, expected)
-                .await
-                .map(|made| made.commit_sha)
-                .map_err(|error| error.to_string()),
-            Self::Connection(api) => api
-                .commit_files(branch_name, commit_message, files, expected)
-                .await
-                .map(|made| made.commit_sha)
-                .map_err(|error| error.message),
-        }
-    }
-
-    /// The pull (or merge) request, ready for review (`openPullRequest`): its address and
-    /// number.
-    async fn open_pull_request(
-        &mut self,
-        base_branch_name: &str,
-        head_branch_name: &str,
-        title: &str,
-        body: &str,
-    ) -> Result<(String, i64), String> {
-        match self {
-            Self::GitHub(github) => github
-                .app
-                .open_fix_pull_request(&ou_code_host::github::app::FixPullRequest {
-                    installation_id: &github.repository.installation_id,
-                    organization_name: &github.repository.organization_name,
-                    repository_name: &github.repository.repository_name,
-                    base_branch_name,
-                    head_branch_name,
-                    title,
-                    body,
-                })
-                .await
-                .map(|opened| (opened.html_url, opened.number))
-                .map_err(|error| error.to_string()),
-            Self::Connection(api) => api
-                .open_pull_request(base_branch_name, head_branch_name, title, body)
-                .await
-                .map(|opened| (opened.html_url, opened.number))
-                .map_err(|error| error.message),
-        }
-    }
-
-    /// Whether the repository is public: none when the host would not say
-    /// (`ProductionReviewHost.isRepositoryPublic`).
-    async fn is_repository_public(&self, db: &Arc<ou_db_pg::PgService>) -> Option<bool> {
-        match self {
-            Self::GitHub(github) => {
-                let hosts = ProductionReviewHosts::new(Arc::clone(db))
-                    .with_github_app(Arc::clone(github.app), None);
-                match hosts.github(github.repository.clone()) {
-                    Some(host) => host.is_repository_public().await,
-                    None => None,
-                }
-            }
-            Self::Connection(api) => match (&api.gitlab, &api.forgejo) {
-                (Some(gitlab), _) => gitlab.is_project_public(&api.gitlab_project).await,
-                (None, Some(forgejo)) => forgejo.is_repository_public(&api.owner, &api.name).await,
-                (None, None) => None,
-            },
-        }
-    }
-}
-
-/// The host `repository` is written through with no clone (`CodeHostWriters.open`, with its
-/// commit reader): GitHub through the App's installation bound to the project, GitLab, Forgejo
-/// and Gitea through the repository's connection - or why there is none.
-async fn open_revert_host<'a>(
-    state: &'a CodeTaskApiState,
-    project_id: Uuid,
-    repository: &super::access::Repository,
-    provider: CodeRepositoryType,
-    installation_id: Option<&str>,
-) -> Result<RevertHost<'a>, String> {
-    if provider != CodeRepositoryType::GitHub {
-        let api = match state.readers().code_hosts() {
-            Some(code_hosts) => code_hosts
-                .connection_api(&repository.id.to_string())
-                .await
-                .map_err(|error| error.to_string())?,
-            None => None,
-        };
-        return api
-            .map(|api| RevertHost::Connection(Box::new(api)))
-            .ok_or_else(|| "Code host writer unavailable (NotReached).".to_string());
-    }
-    let not_reached = || "Code host writer unavailable (NotReached).".to_string();
-    let app = state.readers().github_app().ok_or_else(not_reached)?;
-    let (Some(installation), Some(owner), Some(name)) = (
-        installation_id.filter(|id| !id.is_empty()),
-        repository
-            .organization_name
-            .as_deref()
-            .filter(|owner| !owner.is_empty()),
-        repository
-            .repository_name
-            .as_deref()
-            .filter(|name| !name.is_empty()),
-    ) else {
-        return Err(not_reached());
     };
-    if !is_installation_bound_to_project(&state.db, project_id, installation)
-        .await
-        .map_err(|error| error.to_string())?
-    {
-        return Err(not_reached());
-    }
-    let writer = app
-        .code_writer(ConversationRepository {
-            installation_id: installation,
-            organization_name: owner,
-            repository_name: name,
+    Ok(files
+        .into_iter()
+        .map(|file| RevertedFile {
+            path: file.path,
+            status: file.status,
         })
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(RevertHost::GitHub(Box::new(GitHubRevertHost {
-        app,
-        writer,
-        history: CommitHistory::new(Arc::clone(app), installation, owner, name),
-        repository: GitHubReviewedRepository {
-            installation_id: installation.to_string(),
-            organization_name: owner.to_string(),
-            repository_name: name.to_string(),
+        .collect())
+}
+
+/// Whether the repository is public: none when the host would not say
+/// (`ProductionReviewHost.isRepositoryPublic`).
+async fn is_repository_public(
+    writer: &RepositoryWriter<'_>,
+    db: &Arc<ou_db_pg::PgService>,
+) -> Option<bool> {
+    match writer {
+        RepositoryWriter::GitHub(github) => {
+            let hosts = ProductionReviewHosts::new(Arc::clone(db))
+                .with_github_app(Arc::clone(github.app), None);
+            let repository = GitHubReviewedRepository {
+                installation_id: github.installation_id.clone(),
+                organization_name: github.organization_name.clone(),
+                repository_name: github.repository_name.clone(),
+            };
+            match hosts.github(repository) {
+                Some(host) => host.is_repository_public().await,
+                None => None,
+            }
+        }
+        RepositoryWriter::Connection(api) => match (&api.gitlab, &api.forgejo) {
+            (Some(gitlab), _) => gitlab.is_project_public(&api.gitlab_project).await,
+            (None, Some(forgejo)) => forgejo.is_repository_public(&api.owner, &api.name).await,
+            (None, None) => None,
         },
-    })))
+    }
 }
 
 /// The revert, through the host's API with no clone, of a small commit whose files nobody
@@ -1524,15 +1306,21 @@ async fn try_direct_revert(
     };
     let installation_id = text_of("gitHubAppInstallationId");
     let pull_request_content = text_of("productionReviewPullRequestContent");
-    let mut host = open_revert_host(
-        state,
-        project_id,
-        repository,
-        provider,
-        installation_id.as_deref(),
-    )
-    .await?;
-    let files = host.changed_files(merge_commit_sha).await?;
+    let mut host = state
+        .readers()
+        .writer(
+            project_id,
+            WrittenRepository {
+                id: repository.id,
+                kind: provider,
+                organization_name: repository.organization_name.as_deref(),
+                repository_name: repository.repository_name.as_deref(),
+                installation_id: installation_id.as_deref(),
+            },
+        )
+        .await
+        .map_err(|why| why.to_string())?;
+    let files = changed_files(&mut host, merge_commit_sha).await?;
     evaluate_direct_revert_eligibility(&files)?;
     let default_branch = host.default_branch_name().await?;
     let base_branch = [
@@ -1546,7 +1334,7 @@ async fn try_direct_revert(
     .find(|branch| !branch.is_empty())
     .map(str::to_string)
     .ok_or_else(|| "Could not determine target base branch for revert.".to_string())?;
-    if !host.has_branch(&base_branch).await? {
+    if host.branch(&base_branch).await?.is_none() {
         return Err(format!(
             "Base branch \"{base_branch}\" does not exist on host."
         ));
@@ -1603,7 +1391,7 @@ async fn try_direct_revert(
         });
     }
     // What the pull request may show (unknown visibility is public).
-    let is_public = host.is_repository_public(&state.db).await;
+    let is_public = is_repository_public(&host, &state.db).await;
     let content = crate::production_review::report::ProductionReviewPullRequestContent::read(
         pull_request_content.as_deref(),
     );
@@ -1654,9 +1442,10 @@ async fn try_direct_revert(
         merge_commit_sha,
         term,
     );
-    let commit_sha = host
+    let commit = host
         .commit_files(&revert_branch, &commit_message, &writes, &expected)
-        .await?;
+        .await
+        .map_err(|why| why.to_string())?;
     let title = build_revert_pull_request_title(
         fix.pull_request_number,
         fix.title.as_deref(),
@@ -1677,14 +1466,14 @@ async fn try_direct_revert(
         pull_request_term: term,
         omit_telemetry_summary,
     });
-    let (pull_request_url, pull_request_number) = host
+    let opened = host
         .open_pull_request(&base_branch, &revert_branch, &title, &body)
         .await?;
     Ok(DirectRevert {
         branch_name: revert_branch,
-        pull_request_url,
-        pull_request_number,
-        commit_sha,
+        pull_request_url: opened.html_url,
+        pull_request_number: opened.number,
+        commit_sha: commit.commit_sha,
     })
 }
 

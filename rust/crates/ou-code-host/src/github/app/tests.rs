@@ -2,6 +2,7 @@
 //! path, query, headers, body) and what it makes of the answers.
 
 use super::*;
+use crate::hosts::writes::CodeHostFileContent;
 use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
 use aws_lc_rs::signature::KeyPair as _;
 use aws_lc_rs::signature::{UnparsedPublicKey, RSA_PKCS1_2048_8192_SHA256};
@@ -276,7 +277,7 @@ impl MockGitHub {
             ),
             ("GET", ["repos", "acme", _, "contents", "docs", "CODE%20OWNERS"]) => answer(
                 200,
-                json!({ "type": "file", "encoding": "base64", "content": "KiBA\nYWxp\nY2UK\n" }),
+                json!({ "type": "file", "encoding": "base64", "content": "KiBA\nYWxp\nY2UK\n", "sha": "e1f2" }),
             ),
             ("POST", ["repos", "acme", _, "check-runs"]) => answer(
                 201,
@@ -721,12 +722,15 @@ async fn a_repositorys_branches_and_files_are_read_with_a_token_for_its_contents
     assert!(!found.is_complete);
 
     assert_eq!(
-        reader.file_text("main", "docs/CODE OWNERS").await?,
-        Some("* @alice\n".to_string())
+        reader.file_content("main", "docs/CODE OWNERS").await?,
+        Some(CodeHostFileContent {
+            content: "* @alice\n".to_string(),
+            blob_sha: Some("e1f2".to_string()),
+        })
     );
-    assert_eq!(reader.file_text("main", "docs").await?, None);
-    assert_eq!(reader.file_text("main", "gone.ts").await?, None);
-    let refused = reader.file_text("main", "big.bin").await;
+    assert_eq!(reader.file_content("main", "docs").await?, None);
+    assert_eq!(reader.file_content("main", "gone.ts").await?, None);
+    let refused = reader.file_content("main", "big.bin").await;
     assert!(
         matches!(&refused, Err(GitHubAppError::Failed(said)) if said.contains("big.bin")),
         "{refused:?}"

@@ -1,6 +1,6 @@
 //! A repository's code on GitHub, read as the OneUptime GitHub App (Node's
 //! `GitHubUtil.listBranchNames`, `getFileContent` and `getRepositoryTreePaths`): its branches'
-//! names, the text of a file and the files there are, with a token that can read that one
+//! names, a file with its version and the files there are, with a token that can read that one
 //! repository's contents and nothing else.
 
 use serde_json::Value;
@@ -11,6 +11,7 @@ use crate::hosts::address::encode_path;
 use crate::hosts::types::{
     decode_base64_text, read_blob_paths, CodeHostBranchNames, MAX_BRANCH_NAMES,
 };
+use crate::hosts::writes::CodeHostFileContent;
 
 /// The permissions a repository's code is read with.
 pub const CODE_READ_PERMISSIONS: &[(&str, &str)] = &[("contents", "read"), ("metadata", "read")];
@@ -172,14 +173,14 @@ impl CodeReader<'_> {
         ))
     }
 
-    /// The text of the file at `file_path` on `reference` (`getFileContent`): none when there
-    /// is no such file, it is a folder, or it is binary. One GitHub does not hand over whole
-    /// is refused, saying so.
-    pub async fn file_text(
+    /// The file at `file_path` on `reference`, with its version (`getFileContent`): none when
+    /// there is no such file, it is a folder, or it is binary. One GitHub does not hand over
+    /// whole is refused, saying so.
+    pub async fn file_content(
         &self,
         reference: &str,
         file_path: &str,
-    ) -> Result<Option<String>, GitHubAppError> {
+    ) -> Result<Option<CodeHostFileContent>, GitHubAppError> {
         let Some(file) = self
             .get(
                 &format!(
@@ -193,17 +194,34 @@ impl CodeReader<'_> {
         else {
             return Ok(None);
         };
-        // A folder answers the list of its entries.
-        if file.get("type").and_then(Value::as_str) != Some("file") {
-            return Ok(None);
-        }
-        let encoding = file.get("encoding").and_then(Value::as_str).unwrap_or("");
-        if !matches!(encoding, "" | "base64") {
-            return Err(GitHubAppError::Failed(format!(
-                "{file_path} is more than GitHub hands over at once."
-            )));
-        }
-        let encoded = file.get("content").and_then(Value::as_str).unwrap_or("");
-        Ok(decode_base64_text(encoded))
+        read_file_content(&file, file_path)
     }
+}
+
+/// The file that GitHub's contents API answered with: its text and its git blob.
+pub(super) fn read_file_content(
+    file: &Value,
+    file_path: &str,
+) -> Result<Option<CodeHostFileContent>, GitHubAppError> {
+    // A folder answers the list of its entries.
+    if file.get("type").and_then(Value::as_str) != Some("file") {
+        return Ok(None);
+    }
+    let encoding = file.get("encoding").and_then(Value::as_str).unwrap_or("");
+    if !matches!(encoding, "" | "base64") {
+        return Err(GitHubAppError::Failed(format!(
+            "{file_path} is more than GitHub hands over at once."
+        )));
+    }
+    let encoded = file.get("content").and_then(Value::as_str).unwrap_or("");
+    Ok(
+        decode_base64_text(encoded).map(|content| CodeHostFileContent {
+            content,
+            blob_sha: file
+                .get("sha")
+                .and_then(Value::as_str)
+                .filter(|sha| !sha.is_empty())
+                .map(str::to_string),
+        }),
+    )
 }

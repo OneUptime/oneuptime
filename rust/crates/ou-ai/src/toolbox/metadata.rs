@@ -1,6 +1,7 @@
 //! Complete OneUptime AI tool metadata catalog (106 catalog tools + 7 run-only tools).
 
 use super::*;
+use crate::code_changes::actions::{CommitCodeToBranch, OpenCodePullRequest};
 use crate::data_security_actions::{
     DATA_SECURITY_ACTIONS, DRAFT_RULE_DESCRIPTION, QUERY_PROPOSALS_DESCRIPTION,
 };
@@ -10,21 +11,6 @@ use crate::workflow_reads::QUERY_WORKFLOWS;
 use serde_json::json;
 
 /// The files a commit writes (`FileChangesSchema`).
-fn file_changes_schema() -> Value {
-    json!({
-        "type": "array",
-        "description": "The files to write. Each entry replaces that file's ENTIRE contents, so send the complete new file, not a diff or a fragment. Read the file with read_code_file first so you do not destroy code you never saw.",
-        "items": {
-            "type": "object",
-            "properties": {
-                "filePath": {"type": "string", "description": "Repository-relative path, e.g. 'src/billing/charge.ts'. A path that does not exist yet creates a new file."},
-                "content": {"type": "string", "description": "The complete new contents of the file."}
-            },
-            "required": ["filePath", "content"]
-        }
-    })
-}
-
 /// The kind of profile a tool reads (`PROFILE_TYPE_ARGUMENT`): one, for what they measure is in
 /// no common unit.
 fn profile_type_schema() -> Value {
@@ -454,19 +440,8 @@ fn write_and_setup_tools() -> Vec<AiToolMetadata> {
             .map(|action| setup_tool(action)),
     );
     tools.extend([
-        write_tool("open_code_pull_request", "Create a branch, commit code changes, and open a pull request on a connected repository.", false, false, json!({
-            "title": {"type": "string"},
-            "description": {"type": "string"},
-            "changes": file_changes_schema(),
-            "commitMessage": {"type": "string"},
-            "repositoryId": {"type": "string"}
-        }), &["title", "changes"]),
-        write_tool("commit_code_to_branch", "Commit code changes to an existing non-protected branch.", false, false, json!({
-            "branchName": {"type": "string"},
-            "commitMessage": {"type": "string"},
-            "changes": file_changes_schema(),
-            "repositoryId": {"type": "string"}
-        }), &["branchName", "changes"]),
+        setup_tool(&OpenCodePullRequest),
+        setup_tool(&CommitCodeToBranch),
         setup_tool(&crate::setup_actions::workflow::CreateWorkflow),
         setup_tool(&crate::setup_actions::workflow_change::UpdateWorkflow),
         setup_tool(&crate::setup_actions::invite::InvitePeople),
