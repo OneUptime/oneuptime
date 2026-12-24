@@ -239,6 +239,27 @@ impl AiContextActivity {
         Value::Object(activity)
     }
 
+    /// What a run read, as [`Self::to_json`] kept it; `None` when that holds no notes.
+    pub fn from_json(kept: &Value) -> Option<Self> {
+        let text = |value: &Value| value.as_str().map(str::to_string);
+        let parts: Vec<AiContextPart> = kept["parts"]
+            .as_array()?
+            .iter()
+            .filter_map(|part| {
+                let rule_id = part["ruleId"].as_str().and_then(|id| id.parse().ok());
+                Some(AiContextPart {
+                    rule: rule_id.zip(text(&part["ruleName"])),
+                    text: text(&part["text"])?,
+                })
+            })
+            .collect();
+        let left_out = kept["leftOutRuleNames"].as_array();
+        (!parts.is_empty()).then(|| Self {
+            parts,
+            left_out_rule_names: left_out.into_iter().flatten().filter_map(text).collect(),
+        })
+    }
+
     /// The run's activity line for what it read (`getAiContextEventSummary`): a warning when a
     /// rule's notes had to be left out.
     pub fn event_summary(&self) -> Value {
@@ -407,6 +428,9 @@ mod tests {
             ],
         )
         .ok_or("nothing was read")?;
+        // What a recording keeps of them gives the same notes again.
+        let kept = AiContextActivity::from_json(&activity.to_json());
+        assert_eq!(kept.as_ref(), Some(&activity));
         let prompt = activity.with_prompt("Feature rules.");
         assert!(
             prompt.ends_with(
@@ -464,6 +488,10 @@ mod tests {
         let summary = activity.event_summary();
         assert_eq!(summary["severity"], json!("Warning"));
         assert_eq!(summary["aiContext"]["leftOutRuleNames"], json!(["c", "d"]));
+        let kept = AiContextActivity::from_json(&summary["aiContext"]);
+        assert_eq!(kept.as_ref(), Some(&activity));
+        assert_eq!(AiContextActivity::from_json(&Value::Null), None);
+        assert_eq!(AiContextActivity::from_json(&json!({ "parts": [] })), None);
         assert!(summary["message"].as_str().is_some_and(|message| message.ends_with(
             " Left out the AI context of AI rules \"c\" and \"d\": a run reads at most 30,000 characters of AI context."
         )));

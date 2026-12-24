@@ -121,6 +121,7 @@ pub mod redaction;
 pub(crate) mod redaction_readings;
 pub mod rejected_parameter;
 pub mod remediation;
+pub mod report_text;
 pub mod resource_telemetry;
 mod root_cause_post;
 pub mod run_attempts;
@@ -216,13 +217,12 @@ pub use governance::{
 };
 pub use hooks::ProjectAiDailyLimitsHooks;
 pub use investigation::{
-    decide_ai_first_responder_hold, execute_queued_ai_run, extract_ruled_out_causes,
-    release_first_responder_holds_in_pg, release_first_responder_holds_in_pg_with_feed,
-    resolve_project_llm_provider_config, run_agentic_investigation, AiFirstResponderHoldDecision,
-    ExecutedInvestigationResult, InvestigationServices, InvestigationToRun, QueuedRunServices,
-    AI_HOLD_OUTAGE_RECORD_COUNT, AI_HOLD_OUTAGE_WINDOW_MINUTES, AI_HOLD_PAGE_NOW_PRESSED,
-    AI_HOLD_RECURRENCE_WINDOW_HOURS, DEFAULT_AI_HOLD_MINUTES, MAX_AI_HOLD_MINUTES,
-    MIN_AI_HOLD_MINUTES,
+    decide_ai_first_responder_hold, execute_queued_ai_run, release_first_responder_holds_in_pg,
+    release_first_responder_holds_in_pg_with_feed, resolve_project_llm_provider_config,
+    run_agentic_investigation, AiFirstResponderHoldDecision, ExecutedInvestigationResult,
+    InvestigationServices, InvestigationToRun, QueuedRunServices, AI_HOLD_OUTAGE_RECORD_COUNT,
+    AI_HOLD_OUTAGE_WINDOW_MINUTES, AI_HOLD_PAGE_NOW_PRESSED, AI_HOLD_RECURRENCE_WINDOW_HOURS,
+    DEFAULT_AI_HOLD_MINUTES, MAX_AI_HOLD_MINUTES, MIN_AI_HOLD_MINUTES,
 };
 pub use investigation_recording::{
     compress_recording, get_for_run as get_investigation_recording, inflate_recording,
