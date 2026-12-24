@@ -8,22 +8,26 @@
 //!    and accurate `interfacesUp`/`interfacesDown` sync (skipping `monitoringMethod == 'Monitor'`),
 //!    and what it learned of the device: what it sets up of it (`network_device_setup`), and its
 //!    addresses (`network_device_addresses`)
-//! 5. `NetworkInterface` upsert + unmonitored interface pruning before metrics & evaluation
+//! 5. The rows of its ports (`network_device_ports`) + unmonitored interface pruning before
+//!    metrics & evaluation
 //! 6. The discovered devices its tables show (`ou_domain_core::network_endpoints`) and the
 //!    MACs its ARP table teaches (`ou_domain_core::network_mac_learning`)
 //! 7. ClickHouse `MetricItemV3` write (`save_walk_metrics`)
 //! 8. Monitor fan-out with top-level `isOnline`, `responseTimeInMs`, `isTimeout`.
 
 use crate::criteria::stored_id;
+use crate::criteria::types::why_ports_were_not_read;
 use crate::evaluation_summary::OnCallPageTiming;
 use crate::evaluator::{says_nothing, EvaluationError, PgMonitorEvaluator};
 use crate::monitor_metrics::{names, serialize_metric_points_ndjson, MonitorMetricPoint};
 use crate::network_device_addresses::{name_looked_up, PolledAddresses};
 use crate::network_device_ping::{failure_cause_of_poll, ping_for_monitors};
+use crate::network_device_ports::{muted_ports, PolledPorts, PortsOfDevice};
 use crate::network_device_setup::DeviceSetup;
 use crate::probe_step_gate::{is_capability_declared, probe_capability};
 use crate::snmp_rates::{
-    attach_interface_rates, attach_oid_rates, build_rate_baseline_walk_log, FIBRE_CHANNEL_COUNTERS,
+    attach_interface_rates, attach_oid_rates, build_rate_baseline_walk_log, ports_listed_last,
+    FIBRE_CHANNEL_COUNTERS,
 };
 use crate::snmp_tables::{table_points, DeviceTables};
 use crate::snmp_transceivers::merge_transceiver_snapshot;
@@ -41,7 +45,7 @@ use ou_domain_core::network_site_rollup::is_monitor_backed;
 use ou_network_events::device_vendor::snmp_vendor_name;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 const MAX_NEIGHBORS: usize = 256;
@@ -64,7 +68,7 @@ pub struct NetworkDevicePollResult {
     pub monitors_evaluated: usize,
 }
 
-fn truncate_str(raw: Option<&str>, max_chars: usize) -> Option<String> {
+pub(crate) fn truncate_str(raw: Option<&str>, max_chars: usize) -> Option<String> {
     let s = raw?.trim();
     if s.is_empty() {
         return None;
@@ -89,7 +93,7 @@ fn ports_of_optics_read(snmp: &Value) -> Vec<i32> {
     ports
 }
 
-fn finite_f64(v: Option<&Value>) -> Option<f64> {
+pub(crate) fn finite_f64(v: Option<&Value>) -> Option<f64> {
     v.and_then(|x| {
         x.as_f64()
             .or_else(|| x.as_i64().map(|i| i as f64))
@@ -123,7 +127,7 @@ pub(crate) fn normalize_mac(raw: &str) -> Option<String> {
     ))
 }
 
-fn iface_admin_up(iface: &Value) -> bool {
+pub(crate) fn iface_admin_up(iface: &Value) -> bool {
     iface
         .get("isAdministrativelyUp")
         .and_then(Value::as_bool)
@@ -136,7 +140,7 @@ fn iface_admin_up(iface: &Value) -> bool {
         .unwrap_or(true)
 }
 
-fn iface_oper_up(iface: &Value) -> bool {
+pub(crate) fn iface_oper_up(iface: &Value) -> bool {
     iface
         .get("isOperationallyUp")
         .and_then(Value::as_bool)
@@ -192,7 +196,7 @@ pub async fn process_network_device_poll(
                   "lastPollReceivedAt", "lastPolledAt", "refreshRequestedAt",
                   "monitoringMethod", "snmpTables",
                   "oidTemplateId", "snmpTableSnapshot", "transceiverSnapshot",
-                  "lldpNeighbors", "cdpNeighbors", "discoveredDetails"
+                  "lldpNeighbors", "cdpNeighbors", "discoveredDetails", "lastRebootedAt"
            FROM "NetworkDevice"
            WHERE "_id" = $1 AND "probeId" = $2 AND "deletedAt" IS NULL
            LIMIT 1"#,
@@ -226,6 +230,7 @@ pub async fn process_network_device_poll(
     let prev_transceiver_snapshot: Option<Value> = dev_row.try_get("transceiverSnapshot")?;
     let prev_lldp: Option<Value> = dev_row.try_get("lldpNeighbors")?;
     let prev_cdp: Option<Value> = dev_row.try_get("cdpNeighbors")?;
+    let last_rebooted_at: Option<DateTime<Utc>> = dev_row.try_get("lastRebootedAt")?;
 
     let is_monitor_only = is_monitor_backed(monitoring_method.as_deref());
     let is_out_of_order = last_poll_received.is_some_and(|prev| prev > received_at);
@@ -291,8 +296,8 @@ pub async fn process_network_device_poll(
     let snmp_response_time_ms = snmp.and_then(|s| finite_f64(s.get("responseTimeInMs")));
     let snmp_is_timeout = snmp.and_then(|s| s.get("isTimeout").and_then(Value::as_bool));
 
-    // 3. Upsert NetworkInterface & compute accurate counts + unmonitored pruning.
-    let mut unmonitored_indexes: HashSet<i32> = HashSet::new();
+    // 3. The rows of its ports & accurate counts.
+    let mut ports: Option<PortsOfDevice> = None;
     let mut interfaces_total: Option<i32> = None;
     let mut interfaces_up: Option<i32> = None;
     let mut interfaces_down: Option<i32> = None;
@@ -302,43 +307,38 @@ pub async fn process_network_device_poll(
             .and_then(|s| s.get("interfaces"))
             .and_then(Value::as_array)
         {
-            if !ifaces.is_empty() {
-                let count = |is_up: bool| {
-                    let of_state = ifaces
-                        .iter()
-                        .filter(|iface| iface_admin_up(iface) && iface_oper_up(iface) == is_up);
-                    i32::try_from(of_state.count()).unwrap_or(i32::MAX)
-                };
-                interfaces_total = Some(i32::try_from(ifaces.len()).unwrap_or(i32::MAX));
-                interfaces_up = Some(count(true));
-                interfaces_down = Some(count(false));
+            let count = |is_up: bool| {
+                let of_state = ifaces
+                    .iter()
+                    .filter(|iface| iface_admin_up(iface) && iface_oper_up(iface) == is_up);
+                i32::try_from(of_state.count()).unwrap_or(i32::MAX)
+            };
+            interfaces_total = Some(i32::try_from(ifaces.len()).unwrap_or(i32::MAX));
+            interfaces_up = Some(count(true));
+            interfaces_down = Some(count(false));
 
-                if !is_out_of_order && !is_monitor_only {
-                    let (upserted, unmon) =
-                        upsert_network_interfaces(pool, project_id, device_id, ifaces, received_at)
-                            .await;
-                    result.interfaces_upserted = upserted;
-                    unmonitored_indexes = unmon;
-                }
+            if !is_out_of_order && !is_monitor_only {
+                let polled = PolledPorts {
+                    project_id,
+                    device_id,
+                    listed: ifaces,
+                    is_whole_list: snmp.and_then(why_ports_were_not_read).is_none(),
+                    listed_before: prev_walk_log.as_ref().and_then(ports_listed_last),
+                    received_at,
+                };
+                ports = Some(polled.record(pool).await?);
             }
         }
     }
 
-    // Also load any unmonitored interface indexes even if upsert skipped.
-    if unmonitored_indexes.is_empty() {
-        if let Ok(rows) = sqlx::query_scalar::<_, i32>(
-            r#"SELECT "interfaceIndex" FROM "NetworkInterface"
-               WHERE "networkDeviceId" = $1
-                 AND "deletedAt" IS NULL
-                 AND "isMonitored" = FALSE"#,
-        )
-        .bind(device_id)
-        .fetch_all(pool)
-        .await
-        {
-            unmonitored_indexes.extend(rows);
-        }
-    }
+    let ports = match ports {
+        Some(ports) => ports,
+        None => PortsOfDevice {
+            muted: muted_ports(pool, device_id).await?,
+            ..PortsOfDevice::default()
+        },
+    };
+    result.interfaces_upserted = ports.written;
 
     // 4. CAS Inventory Sync on `NetworkDevice`.
     if is_monitor_only {
@@ -364,6 +364,7 @@ pub async fn process_network_device_poll(
                 iface_counts: (interfaces_total, interfaces_up, interfaces_down),
                 prev_lldp: prev_lldp.as_ref(),
                 prev_cdp: prev_cdp.as_ref(),
+                last_rebooted_at,
                 new_walk_log: new_walk_log.as_ref(),
                 merged_table_snapshot: merged_table_snapshot.as_ref(),
                 merged_transceiver_snapshot: merged_transceiver_snapshot.as_ref(),
@@ -388,12 +389,21 @@ pub async fn process_network_device_poll(
         .await;
     }
 
-    // 6. Neither charted nor judged: the interfaces and the optics nobody monitors.
+    // 6. The ports that a criteria names and this poll did not list are judged as well. Neither
+    // charted nor judged: the interfaces and the optics nobody monitors.
+    if let Some(snmp) = report
+        .get_mut("snmpResponse")
+        .and_then(Value::as_object_mut)
+    {
+        snmp.remove("unlistedInterfaces");
+        if !ports.unlisted.is_empty() {
+            snmp.insert("unlistedInterfaces".to_string(), json!(ports.unlisted));
+        }
+    }
     for parts in ["/snmpResponse/interfaces", "/snmpResponse/transceivers"] {
         if let Some(parts) = report.pointer_mut(parts).and_then(Value::as_array_mut) {
-            parts.retain(|part| {
-                iface_index(part).is_none_or(|index| !unmonitored_indexes.contains(&index))
-            });
+            parts
+                .retain(|part| iface_index(part).is_none_or(|index| !ports.muted.contains(&index)));
         }
     }
 
@@ -537,11 +547,38 @@ struct NetworkDeviceInventorySyncInput<'a> {
     iface_counts: (Option<i32>, Option<i32>, Option<i32>),
     prev_lldp: Option<&'a Value>,
     prev_cdp: Option<&'a Value>,
+    last_rebooted_at: Option<DateTime<Utc>>,
     new_walk_log: Option<&'a Value>,
     merged_table_snapshot: Option<&'a Value>,
     merged_transceiver_snapshot: Option<&'a Value>,
     /// The first poll since somebody asked to read the device again (`isFirstPollSinceRefresh`).
     answers_a_refresh: bool,
+}
+
+/// When a device that says how long it has been up was started. It counts hundredths of a second
+/// in 32 bits, so after 497 days it begins at nothing again: a start that would be whole rounds of
+/// the counter later than the one known is that one.
+fn last_restart(
+    known: Option<DateTime<Utc>>,
+    uptime_secs: f64,
+    received_at: DateTime<Utc>,
+) -> DateTime<Utc> {
+    const ROUND_SECS: f64 = 4_294_967_296.0 / 100.0;
+    const TOLERANCE_SECS: f64 = 3_600.0;
+    let before = |secs: f64| {
+        ou_tz::earlier(
+            received_at,
+            ChronoDuration::try_seconds(secs.round() as i64),
+        )
+    };
+    let counted = before(uptime_secs);
+    let later_by = known.map_or(0.0, |known| (counted - known).num_seconds() as f64);
+    let rounds = (later_by / ROUND_SECS).round();
+    if rounds >= 1.0 && (later_by - rounds * ROUND_SECS).abs() <= TOLERANCE_SECS {
+        before(uptime_secs + rounds * ROUND_SECS)
+    } else {
+        counted
+    }
 }
 
 async fn sync_network_device_inventory(
@@ -565,6 +602,7 @@ async fn sync_network_device_inventory(
         iface_counts,
         prev_lldp,
         prev_cdp,
+        last_rebooted_at,
         new_walk_log,
         merged_table_snapshot,
         merged_transceiver_snapshot,
@@ -597,12 +635,7 @@ async fn sync_network_device_inventory(
         .and_then(|si| finite_f64(si.get("sysUpTimeSeconds")))
         .or_else(|| snmp.and_then(|s| finite_f64(s.get("sysUpTimeSeconds"))))
         .filter(|&secs| secs > 0.0)
-        .map(|secs| {
-            ou_tz::earlier(
-                received_at,
-                ChronoDuration::try_seconds(secs.round() as i64),
-            )
-        });
+        .map(|uptime| last_restart(last_rebooted_at, uptime, received_at));
 
     let vendor = truncate_str(
         ent_info
@@ -880,169 +913,6 @@ async fn fan_out_network_device_monitors(
         }
     }
     Ok(())
-}
-
-async fn upsert_network_interfaces(
-    pool: &PgPool,
-    project_id: Uuid,
-    device_id: Uuid,
-    ifaces: &[Value],
-    received_at: DateTime<Utc>,
-) -> (usize, HashSet<i32>) {
-    let mut existing: HashMap<i32, (Uuid, bool)> = HashMap::new();
-    if let Ok(rows) = sqlx::query(
-        r#"SELECT "_id", "interfaceIndex", COALESCE("isMonitored", TRUE) AS "isMonitored"
-           FROM "NetworkInterface"
-           WHERE "networkDeviceId" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(device_id)
-    .fetch_all(pool)
-    .await
-    {
-        for r in rows {
-            if let (Ok(id), Ok(idx), Ok(mon)) = (
-                r.try_get::<Uuid, _>("_id"),
-                r.try_get::<i32, _>("interfaceIndex"),
-                r.try_get::<bool, _>("isMonitored"),
-            ) {
-                existing.insert(idx, (id, mon));
-            }
-        }
-    }
-
-    let mut upserted = 0usize;
-    let mut unmonitored = HashSet::new();
-    for (&idx, &(_, mon)) in &existing {
-        if !mon {
-            unmonitored.insert(idx);
-        }
-    }
-
-    for iface in ifaces {
-        let Some(idx) = iface_index(iface) else {
-            continue;
-        };
-        let name = truncate_str(iface.get("name").and_then(Value::as_str), 100)
-            .unwrap_or_else(|| format!("ifIndex-{idx}"));
-        let alias = truncate_str(iface.get("alias").and_then(Value::as_str), 100);
-        let admin_up = iface_admin_up(iface);
-        let oper_up = iface_oper_up(iface);
-        let speed_mbps = finite_f64(iface.get("speedInBitsPerSecond"))
-            .or_else(|| finite_f64(iface.get("speed")))
-            .map(|bps| bps / 1_000_000.0);
-        let in_rate_mbps = finite_f64(iface.get("inBitsPerSecond")).map(|bps| bps / 1_000_000.0);
-        let out_rate_mbps = finite_f64(iface.get("outBitsPerSecond")).map(|bps| bps / 1_000_000.0);
-        let util_pct = finite_f64(iface.get("utilizationPercent"));
-        let err_ps = finite_f64(iface.get("errorsPerSecond"));
-        let mac = iface
-            .get("macAddress")
-            .and_then(Value::as_str)
-            .and_then(normalize_mac);
-        let if_type: Option<i32> = iface
-            .get("interfaceType")
-            .or_else(|| iface.get("type"))
-            .and_then(|v| {
-                v.as_i64()
-                    .and_then(|n| i32::try_from(n).ok())
-                    .or_else(|| v.as_str()?.trim().parse::<i32>().ok())
-            });
-        let fc_port_type = truncate_str(
-            iface
-                .pointer("/fibreChannel/portType")
-                .or_else(|| iface.get("fibreChannelPortType"))
-                .and_then(Value::as_str),
-            100,
-        );
-        let down_reason = truncate_str(iface.get("downReason").and_then(Value::as_str), 100);
-
-        let res = if let Some(&(row_id, _)) = existing.get(&idx) {
-            sqlx::query(
-                r#"UPDATE "NetworkInterface"
-                   SET "name" = $2,
-                       "alias" = $3,
-                       "isAdministrativelyUp" = $4,
-                       "isOperationallyUp" = $5,
-                       "speedInMbps" = ($6::double precision)::numeric,
-                       "inRateMbps" = ($7::double precision)::numeric,
-                       "outRateMbps" = ($8::double precision)::numeric,
-                       "utilizationPercent" = ($9::double precision)::numeric,
-                       "errorsPerSecond" = ($10::double precision)::numeric,
-                       "macAddress" = COALESCE($11, "macAddress"),
-                       "interfaceType" = COALESCE($12, "interfaceType"),
-                       "fibreChannelPortType" = COALESCE($13, "fibreChannelPortType"),
-                       "downReason" = $14,
-                       "lastSeenAt" = $15,
-                       "updatedAt" = CURRENT_TIMESTAMP
-                   WHERE "_id" = $1 AND ("lastSeenAt" IS NULL OR "lastSeenAt" <= $15)"#,
-            )
-            .bind(row_id)
-            .bind(&name)
-            .bind(&alias)
-            .bind(admin_up)
-            .bind(oper_up)
-            .bind(speed_mbps)
-            .bind(in_rate_mbps)
-            .bind(out_rate_mbps)
-            .bind(util_pct)
-            .bind(err_ps)
-            .bind(&mac)
-            .bind(if_type)
-            .bind(&fc_port_type)
-            .bind(&down_reason)
-            .bind(received_at)
-            .execute(pool)
-            .await
-        } else {
-            let new_id = Uuid::new_v4();
-            sqlx::query(
-                r#"INSERT INTO "NetworkInterface"
-                   ("_id", "version", "projectId", "networkDeviceId", "interfaceIndex", "name", "alias",
-                    "isMonitored", "isAdministrativelyUp", "isOperationallyUp",
-                    "speedInMbps", "inRateMbps", "outRateMbps", "utilizationPercent",
-                    "errorsPerSecond", "macAddress", "interfaceType", "fibreChannelPortType",
-                    "downReason", "lastSeenAt", "createdAt", "updatedAt")
-                   VALUES ($1, 1, $2, $3, $4, $5, $6, TRUE, $7, $8,
-                           ($9::double precision)::numeric, ($10::double precision)::numeric,
-                           ($11::double precision)::numeric, ($12::double precision)::numeric,
-                           ($13::double precision)::numeric, $14, $15, $16, $17, $18,
-                           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"#,
-            )
-            .bind(new_id)
-            .bind(project_id)
-            .bind(device_id)
-            .bind(idx)
-            .bind(&name)
-            .bind(&alias)
-            .bind(admin_up)
-            .bind(oper_up)
-            .bind(speed_mbps)
-            .bind(in_rate_mbps)
-            .bind(out_rate_mbps)
-            .bind(util_pct)
-            .bind(err_ps)
-            .bind(&mac)
-            .bind(if_type)
-            .bind(&fc_port_type)
-            .bind(&down_reason)
-            .bind(received_at)
-            .execute(pool)
-            .await
-        };
-
-        match res {
-            Ok(_) => upserted += 1,
-            Err(err) => {
-                tracing::warn!(
-                    device_id = %device_id,
-                    interface_index = idx,
-                    error = %err,
-                    "failed to upsert NetworkInterface row"
-                );
-            }
-        }
-    }
-
-    (upserted, unmonitored)
 }
 
 /// Inputs for [`build_walk_metric_points`].

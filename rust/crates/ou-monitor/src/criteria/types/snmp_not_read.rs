@@ -11,8 +11,20 @@ use serde_json::{Map, Value};
 const NOTHING_TO_READ: &str = "No OIDs configured";
 
 /// Why the probe could not read the ports of a device to the end of the list.
-fn why_ports_were_not_read(walk: &Value) -> Option<&str> {
+pub(crate) fn why_ports_were_not_read(walk: &Value) -> Option<&str> {
     text_at(walk, "interfaceWalkFailure")
+}
+
+/// The port of a device that a criteria asks for by its name and that its poll did not list
+/// (`network_device_ports`). A criteria on every port asks for none by its name.
+pub(super) fn unlisted_port<'a>(walk: &'a Value, name: &str) -> Option<&'a Value> {
+    if matches!(name.trim(), "" | "*") {
+        return None;
+    }
+    let unlisted = walk.get("unlistedInterfaces")?.as_array()?;
+    unlisted
+        .iter()
+        .find(|port| interface_matches_scope(port, Some(name)))
 }
 
 /// Why a check did not read what `filter` asks for. `None` when it did, and for a filter on what
@@ -35,7 +47,7 @@ pub(crate) fn why_not_read(check: &Value, filter: &Map<String, Value>) -> Option
         | extra_check_on::SNMP_INTERFACE_UTILIZATION
         | extra_check_on::SNMP_INTERFACE_ERRORS
         | extra_check_on::SNMP_FIBRE_CHANNEL_COUNTER => {
-            why_port_was_not_read(walk, option("interfaceName").filter(|name| *name != "*"))
+            why_port_was_not_read(walk, option("interfaceName"))
         }
         extra_check_on::SNMP_TABLE_VALUE
         | extra_check_on::SNMP_TABLE_ROW_COUNT
@@ -69,8 +81,19 @@ fn why_port_was_not_read(walk: &Value, name: Option<&str>) -> Option<String> {
     if listed.any(|port| interface_matches_scope(port, name)) {
         return None;
     }
-    why_ports_were_not_read(walk)
-        .map(|cause| format!("The ports of the device could not be read on this check: {cause}"))
+    if let Some(cause) = why_ports_were_not_read(walk) {
+        return Some(format!(
+            "The ports of the device could not be read on this check: {cause}"
+        ));
+    }
+    let name = name?;
+    let missing = unlisted_port(walk, name)?;
+    (missing.get("isGone") == Some(&Value::Bool(false))).then(|| {
+        format!(
+            "The device did not list {name} on this check. It counts as gone when the next check \
+             does not list it either."
+        )
+    })
 }
 
 #[cfg(test)]
@@ -87,6 +110,8 @@ mod tests {
             "The ports of the device could not be read on this check: Request timed out.";
         const NO_TABLE: &str =
             "The SNMP table VPN Tunnels could not be read on this check: Request timed out.";
+        const NOT_LISTED: &str = "The device did not list Gi1/0/2 on this check. It counts as \
+                                  gone when the next check does not list it either.";
         let first = json!({ "interfaceIndex": 1, "name": "Gi1/0/1", "isOperationallyUp": true });
         let port = |name: &str| json!({ "interfaceName": name });
         let every_port = [
@@ -118,6 +143,10 @@ mod tests {
                     "tables": [{ "key": "vpn", "name": "VPN Tunnels", "rows": [],
                                  "failureCause": cause }] })
         };
+        let unlisted = |is_gone: bool| {
+            json!({ "isOnline": true, "interfaces": [first],
+                    "unlistedInterfaces": [{ "name": "Gi1/0/2", "isGone": is_gone }] })
+        };
         let cut_short = json!({ "isOnline": true, "interfaces": [first],
                                 "interfaceWalkFailure": failed });
         let no_ports = json!({ "isOnline": true, "interfaceWalkFailure": failed });
@@ -145,6 +174,15 @@ mod tests {
             (&cut_short, &every_port[..], port("*"), None),
             (&cut_short, &every_port[..], port("Gi1/0/1"), None),
             (&cut_short, &every_port[..], port("Gi1/0/2"), Some(NO_PORTS)),
+            (
+                &unlisted(false),
+                &every_port[..],
+                port("Gi1/0/2"),
+                Some(NOT_LISTED),
+            ),
+            (&unlisted(true), &every_port[..], port("Gi1/0/2"), None),
+            (&unlisted(false), &every_port[..], port("Gi1/0/9"), None),
+            (&unlisted(false), &every_port[..], port("*"), None),
             (
                 &tables(json!(failed)),
                 &every_table[..],

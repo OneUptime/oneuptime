@@ -876,7 +876,7 @@ Kriterien prüfen jedes Abfrageergebnis und jeden Trap und eröffnen Vorfälle o
 | SNMP OID Value | Der Wert, den eine OID zurückgegeben hat. | Nicht ausgewertet |
 | SNMP OID Exists | Ob eine OID einen Wert zurückgibt. | Nicht ausgewertet |
 | SNMP OID Rate (per second) | Wie schnell eine Zähler-OID seit der vorigen Abfrage pro Sekunde gewachsen ist: Ein Zähler wächst nur, warnen Sie also darauf, nicht auf seinen Wert. Kein Ergebnis, bevor sie zweimal gelesen wurde. | Nicht ausgewertet |
-| SNMP Interface Is Down | Wahr, wenn eine administrativ aktivierte Schnittstelle betrieblich ausgefallen ist. | Nicht ausgewertet |
+| SNMP Interface Is Down | Wahr, wenn eine administrativ aktivierte Schnittstelle betrieblich ausgefallen ist oder wenn das Gerät die im Kriterium genannte Schnittstelle nicht mehr aufführt. | Nicht ausgewertet |
 | SNMP Interface Utilization (in %) | Die Verbindungsauslastung der am stärksten belasteten Schnittstelle. | Nicht ausgewertet |
 | SNMP Interface Errors (per second) | Die Fehlerrate der schlechtesten Schnittstelle. | Nicht ausgewertet |
 | SNMP Fibre Channel Counter (per second) | Ein Fibre-Channel-Zähler der Ports eines SAN-Switches — CRC-Fehler, verworfene Frames, Credit-Verlust und die übrigen — pro Sekunde, am schlechtesten Port im Bereich; `*` löst eine Warnung pro Port aus. | Nicht ausgewertet |
