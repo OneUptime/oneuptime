@@ -175,6 +175,8 @@ Alerts for payments:
 | `seriesResourceBlock` | シリーズのすべてのラベルを Markdown のリストにしたもの。説明に最適です。 |
 | `seriesDebugCommands` | まさにこのリソースに対する読み取り専用のコマンド (`kubectl` や `docker` など) を Markdown のリストにしたもの。 |
 
+ラベルとコマンドはチームのためのものです。テンプレートに入れていないものは、OneUptime が説明の末尾に **Affected resource** と **Start here** として追加します。ステータスページとその RSS フィード、購読者へのメッセージには、この 2 つのブロックを除いた説明が表示されます。タイトルは、シリーズの名前も含めてそのまま表示されます。
+
 ## モニターの種類ごとの変数
 
 ### ウェブサイトと API のモニター

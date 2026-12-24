@@ -314,6 +314,7 @@ fn named_in_markdown(series: &SeriesToOpen<'_>) -> MarkdownText {
 mod tests {
     use super::*;
     use crate::grouping::compute_series_fingerprint;
+    use ou_markdown::description_for_visitors;
     use std::error::Error;
 
     /// What Node's `MonitorSeriesRollup` and `PerSeriesResolutionRootCause` write of the same
@@ -412,6 +413,18 @@ mod tests {
             );
             let expected = node("description");
             assert_eq!(description, expected, "the description of {of_case}");
+            // A visitor of a status page reads what the template says, not the names.
+            let own = if names_a_series(
+                text("description", "template"),
+                text("description", "rendered"),
+            ) {
+                text("description", "ofTheFirst")
+            } else {
+                text("description", "rendered")
+            };
+            let shown = description_for_visitors(Some(&description));
+            let (shown, own) = (shown.trim_end(), own.trim_end());
+            assert_eq!(shown, own, "what visitors read of {of_case}");
             let notes = rollup.notes(
                 text("notes", "template"),
                 text("notes", "rendered"),
@@ -482,6 +495,9 @@ mod tests {
              them meets the criteria any more.\n\n\
              - Pod: checkout-1\n- Pod: checkout-2"
         );
+        let description = rollup.description("Pods are silent.", "Pods are silent.", String::new);
+        let shown = description_for_visitors(Some(&description));
+        assert_eq!(shown, "Pods are silent.");
         assert_eq!(
             rollup.root_cause(""),
             "Nothing this monitor watches sent any data: 2 series met this criteria. The first of \

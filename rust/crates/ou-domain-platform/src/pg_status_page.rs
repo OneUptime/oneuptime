@@ -9,7 +9,7 @@ use crate::state::{
 use crate::status_page_content::MAX_HISTORY_IN_DAYS;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::PlanType;
-use ou_markdown::remove_openstack_reach_from_description;
+use ou_markdown::description_for_visitors;
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -406,7 +406,7 @@ impl PgPlatformStore {
                 let id = row.try_get::<Uuid, _>("_id")?.to_string();
                 let title: String = row.try_get("title")?;
                 let description: Option<String> = row.try_get("description")?;
-                let description = remove_openstack_reach_from_description(description.as_deref());
+                let description = description_for_visitors(description.as_deref());
                 let declared_at: DateTime<Utc> = row.try_get("declaredAt")?;
                 let number: Option<i32> = row.try_get("incidentNumber")?;
                 let number_prefix: Option<String> = row.try_get("incidentNumberWithPrefix")?;
@@ -492,7 +492,7 @@ impl PgPlatformStore {
                 let id = row.try_get::<Uuid, _>("_id")?.to_string();
                 let title: String = row.try_get("title")?;
                 let description: Option<String> = row.try_get("description")?;
-                let description = remove_openstack_reach_from_description(description.as_deref());
+                let description = description_for_visitors(description.as_deref());
                 let declared_at: DateTime<Utc> = row.try_get("declaredAt")?;
                 let number: Option<i32> = row.try_get("episodeNumber")?;
                 let number_prefix: Option<String> = row.try_get("episodeNumberWithPrefix")?;
