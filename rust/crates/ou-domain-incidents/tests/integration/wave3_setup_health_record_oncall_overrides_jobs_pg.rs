@@ -1228,7 +1228,6 @@ async fn record_on_call_rules_criteria_legacy_observers_holds_state_change_and_r
         pool: &pool,
         service: &svc,
         dashboard_url: &dash_url,
-        run_messages: None,
         workspace_messaging: None,
         cache: None,
     };

@@ -12,6 +12,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
+use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
@@ -410,7 +411,9 @@ pub(crate) struct OnCallWorld {
     pub(crate) starter: Arc<RunStarter>,
     /// What the crates below this one tell of the runs they write.
     pub(crate) run_feed: OnCallRunFeedRelay,
-    run_messages: RunMessageConfig,
+    /// The project's chats: a test that fills it sees what they are told.
+    pub(crate) chats: WorkspaceMessagingRelay,
+    pub(crate) run_messages: RunMessageConfig,
 }
 
 /// Whom a level of a policy names, and how many minutes it waits for one of them.
@@ -537,12 +540,15 @@ impl OnCallWorld {
         let cache = Arc::new(LocalCacheBackend::new(500));
         let starter_relay = RunStarterRelay::default();
         let run_feed = OnCallRunFeedRelay::default();
+        let chats = WorkspaceMessagingRelay::new();
+        let dashboard_url = dashboard.clone();
         let mut hooks = PgHookRegistry::new();
         register_base_model_hooks(
             &mut hooks,
             &ModelHookDeps::default()
                 .with_postgres(pool.clone())
                 .with_dashboard_url(dashboard.clone())
+                .with_workspace_messaging(chats.clone())
                 .with_on_call_run_feed(run_feed.clone()),
         )?;
         register_model_hooks(
@@ -550,6 +556,7 @@ impl OnCallWorld {
             &IncidentsHookDeps::new(false)
                 .with_postgres(pool.clone())
                 .with_dashboard_url(dashboard.clone())
+                .with_workspace_messaging(chats.clone())
                 .with_run_starter(starter_relay.clone())
                 .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>),
         )?;
@@ -562,6 +569,7 @@ impl OnCallWorld {
         ));
         let feed = PagingFeed::new(pool.clone(), Arc::clone(&service), dashboard)
             .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>);
+        let feed = feed.with_workspace_messaging(Arc::new(chats.clone()));
         let mail = Mailbox::default();
         let dispatcher_on = |pool: PgPool| {
             Arc::new(
@@ -585,6 +593,14 @@ impl OnCallWorld {
         let store: Arc<dyn OnCallStore> =
             Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None).with_paging_feed(feed.clone()));
         let run_messages = RunMessageConfig::default();
+        let run_messages = RunMessageConfig {
+            dashboard_url,
+            ..run_messages
+        };
+        let run_messages = RunMessageConfig {
+            messaging: Some(Arc::new(chats.clone())),
+            ..run_messages
+        };
         let starter = Arc::new(RunStarter::new(
             pool.clone(),
             Arc::clone(&cache) as Arc<dyn CacheBackend>,
@@ -605,6 +621,7 @@ impl OnCallWorld {
             live,
             starter,
             run_feed,
+            chats,
             run_messages,
         };
         for (person, ..) in PEOPLE {

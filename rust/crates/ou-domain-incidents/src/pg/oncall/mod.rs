@@ -888,7 +888,15 @@ impl OnCallStore for PgOnCallStore {
     }
 
     async fn upsert_execution_log(&self, log: ExecutionLogRecord) -> Result<(), DomainError> {
-        self.upsert_execution_log_impl(log).await
+        self.upsert_execution_log_impl(log, None).await
+    }
+
+    async fn start_direct_page_run(
+        &self,
+        run: ExecutionLogRecord,
+        message: Option<&str>,
+    ) -> Result<(), DomainError> {
+        self.upsert_execution_log_impl(run, message).await
     }
 
     async fn tell_run_feed(&self, run_id: &str, news: RunFeedNews) {

@@ -19,7 +19,6 @@ use crate::pg::{rotation_of, PgOnCallStore};
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
-use crate::policy_runs::run_message::{RunMessageConfig, RunMessageRefresher};
 use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::policy_runs::schedule_roster::{
     refresh_schedule_roster_and_bump_shift_config, ScheduleChangeTellerRelay,
@@ -227,16 +226,6 @@ pub(super) fn register(
         Arc::new(RunHooks {
             postgres: deps.postgres.clone(),
             dashboard_url: deps.dashboard_url.clone(),
-            run_messages: deps.postgres.clone().map(|pool| {
-                RunMessageRefresher::new(
-                    pool,
-                    RunMessageConfig {
-                        encryption_secret: deps.encryption_secret.clone(),
-                        previous_encryption_secret: deps.previous_encryption_secret.clone(),
-                        ..RunMessageConfig::default()
-                    },
-                )
-            }),
             workspace_messaging: Arc::new(deps.workspace_messaging.clone()),
             cache: deps.cache.clone(),
             run_starter: deps.run_starter.clone(),

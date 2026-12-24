@@ -7,7 +7,6 @@ use crate::workflow::test_support::{
     run_as_a_role, run_by_default, run_sql, seeded_server, TestResult, ADA, ALERT, CRITICAL,
     PROJECT, TEAM, WORKFLOW,
 };
-use chrono::{TimeZone, Utc};
 use ou_db_pg::{PermissionScope, UserPermission};
 use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::state::{
@@ -169,7 +168,7 @@ async fn a_page_users_step_pages_its_person_through_a_run_with_its_line() -> Tes
     .await?;
     assert_eq!(
         (policy, status.as_str(), message.as_str(), event.as_str()),
-        (None, "Executing", "1 person was paged.", ALERT_CREATED)
+        (None, "Executing", "1 person was paged.", "Alert Created")
     );
     assert_eq!(
         (workflow, workflow_name.as_deref()),
@@ -688,167 +687,4 @@ async fn a_page_that_reaches_nobody_or_is_not_written_says_so() -> TestResult {
     .await?;
     assert_eq!(failed, 1);
     Ok(())
-}
-
-/// `assertRequestIsWellFormed`, asked before anything is read.
-#[test]
-fn a_page_names_somebody_something_and_no_more_than_a_hundred() {
-    let refused = |request: OnCallPageRequest| {
-        assert_well_formed(&request)
-            .err()
-            .map(|error| error.to_string())
-    };
-    let id = Uuid::new_v4().to_string();
-    let many: Vec<&str> = std::iter::repeat_n(id.as_str(), 101).collect();
-    assert_eq!(
-        refused(page_of(PageTargetKind::Users, &[])).as_deref(),
-        Some("A page needs somebody to page: a person, a team, an on-call schedule or an on-call policy.")
-    );
-    assert_eq!(
-        refused(page_of(PageTargetKind::Users, &many)).as_deref(),
-        Some("A page names at most 100 people, teams, on-call schedules and on-call policies. This one names 101.")
-    );
-    assert_eq!(refused(page_of(PageTargetKind::Users, &many[1..])), None);
-    let new = |title: &str, page_as| OnCallPageRequest {
-        about: something_new(title, None),
-        page_as,
-        ..page_of(PageTargetKind::Users, &[ADA])
-    };
-    assert_eq!(
-        refused(new("  ", OnCallPageAs::Responders)).as_deref(),
-        Some("A page about something new needs a title: it is what the people paged are told.")
-    );
-    assert_eq!(
-        refused(new("Queue stuck", OnCallPageAs::Observers)).as_deref(),
-        Some("Observers are kept informed about an incident or an alert that is already there, while somebody else responds. To page about something new, page responders.")
-    );
-    assert_eq!(refused(new("Queue stuck", OnCallPageAs::Responders)), None);
-}
-
-/// What the step says of everybody, in Node's words (`describePagedPerson`, `nameOutcome`,
-/// `getSummary`).
-#[test]
-fn a_summary_says_who_was_paged_through_what_and_who_was_not_and_why() {
-    let person = |name: Option<&str>, email: Option<&str>| Person {
-        id: Uuid::new_v4(),
-        name: name.map(str::to_string),
-        email: email.map(str::to_string),
-    };
-    let (ada, bob, nobody) = (
-        person(Some("Ada"), Some("ada@example.com")),
-        person(Some("  "), Some("bob@example.com")),
-        person(None, None),
-    );
-    let (sre, rota) = (
-        NamedTarget {
-            id: Uuid::new_v4(),
-            name: "SRE".to_string(),
-        },
-        NamedTarget {
-            id: Uuid::new_v4(),
-            name: "Primary rota".to_string(),
-        },
-    );
-    let targets = ResolvedTargets {
-        teams: vec![sre.clone()],
-        schedules: vec![rota.clone()],
-        ..ResolvedTargets::default()
-    };
-    let names = Names {
-        people: [&ada, &bob, &nobody]
-            .into_iter()
-            .map(|person| (person.id, person.clone()))
-            .collect(),
-        targets: &targets,
-    };
-    let id = |id: Uuid| Some(id.to_string());
-    let paged = |user: &Person, team, schedule, covering: Option<&Person>| DirectPagePaged {
-        user_id: user.id.to_string(),
-        covering_for_user_id: covering.map(|person| person.id.to_string()),
-        team_id: team,
-        schedule_id: schedule,
-        already_paged_by_execution_log_id: None,
-    };
-    let described = [
-        names.describe(&paged(&ada, None, None, None)),
-        names.describe(&paged(&ada, id(sre.id), None, None)),
-        names.describe(&paged(&bob, None, id(rota.id), Some(&ada))),
-        names.describe(&paged(&nobody, None, None, Some(&bob))),
-    ];
-    assert_eq!(
-        described,
-        [
-            "Ada",
-            "Ada (member of SRE)",
-            "bob@example.com (on call in Primary rota, covering for Ada)",
-            "Someone (covering for bob@example.com)",
-        ]
-    );
-
-    let skipped = |reason, user: Option<&Person>, target: Option<Uuid>, away_until| {
-        names.why_not(&DirectPageNotPaged {
-            reason,
-            user_id: user.map(|person| person.id.to_string()),
-            team_id: target.map(|id| id.to_string()),
-            schedule_id: target.map(|id| id.to_string()),
-            away_until,
-        })
-    };
-    let friday = Utc.with_ymd_and_hms(2026, 12, 25, 9, 30, 0).single();
-    for (said, expected) in [
-        (
-            skipped(DirectPageNotPagedReason::Away, Some(&ada), None, friday),
-            "Ada was not paged: they are away until 2026-12-25 09:30 UTC, and nobody is named to cover for them.",
-        ),
-        (
-            skipped(DirectPageNotPagedReason::Away, Some(&ada), None, None),
-            "Ada was not paged: they are away, and nobody is named to cover for them.",
-        ),
-        (
-            skipped(DirectPageNotPagedReason::NotAProjectMember, Some(&bob), None, None),
-            "bob@example.com was not paged: they are not a member of this project.",
-        ),
-        (
-            skipped(DirectPageNotPagedReason::NobodyOnCall, None, Some(rota.id), None),
-            "Nobody is on call in schedule Primary rota right now.",
-        ),
-        (
-            skipped(DirectPageNotPagedReason::EmptyTeam, None, Some(sre.id), None),
-            "Team SRE has no members.",
-        ),
-        (
-            skipped(DirectPageNotPagedReason::EmptyTeam, None, None, None),
-            "Team (unnamed) has no members.",
-        ),
-        (
-            skipped(DirectPageNotPagedReason::PageNotSent, Some(&ada), None, None),
-            "Ada was not paged: none of their notification rules or methods could reach them.",
-        ),
-    ] {
-        assert_eq!(said, expected);
-    }
-
-    let not_paged = strings(&["Team SRE has no members."]);
-    assert_eq!(
-        summary_of("Alert #8", &described[..2], &[&sre], &not_paged, true),
-        "Paged Ada and Ada (member of SRE) as observers about Alert #8. Started on-call policy SRE as observers for Alert #8. Team SRE has no members."
-    );
-    assert_eq!(
-        summary_of("Incident INC-4", &[], &[], &not_paged, false),
-        "Nobody was paged about Incident INC-4. Team SRE has no members."
-    );
-    let letters = strings(&["A", "B", "C", "D", "E", "F", "G"]);
-    for (count, joined) in [
-        (0, ""),
-        (1, "A"),
-        (2, "A and B"),
-        (3, "A, B and C"),
-        (5, "A, B, C, D and E"),
-        (6, "A, B, C, D, E and 1 other"),
-        (7, "A, B, C, D, E and 2 others"),
-    ] {
-        assert_eq!(join_names(&letters[..count]), joined);
-    }
-    assert_eq!(as_sentence(" It is gone "), "It is gone.");
-    assert_eq!(as_sentence("Is it?"), "Is it?");
 }

@@ -29,7 +29,7 @@ use crate::hooks_and_backends::StaticLic;
 use crate::support::{config, image, on_a_stack_of_its_own, Services, TestResult, LIMIT};
 
 /// What every process holds, by the names its start-up log gives them.
-const SHARED_PARTS: [&str; 18] = [
+const SHARED_PARTS: [&str; 19] = [
     "asks_project_ai_from_hooks",
     "tells_schedule_changes",
     "works_out_schedule_rosters",
@@ -37,6 +37,7 @@ const SHARED_PARTS: [&str; 18] = [
     "starts_on_call_runs",
     "answers_keypads",
     "knows_who_is_on_call",
+    "pages_from_chats",
     "takes_back_call_transcripts",
     "invites_private_users",
     "messages_new_subscribers",
