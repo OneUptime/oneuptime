@@ -27,7 +27,7 @@ Terraform이 출력한 메시지나 겪은 일을 아래 표에서 찾으세요.
 | `with the same name already exists` | 같은 종류의 다른 레코드가 갖지 않은 이름을 붙이거나, 그 이름을 가진 레코드를 가져오세요: [다른 레코드가 이미 가진 이름](#다른-레코드가-이미-가진-이름) 참고 |
 | 도메인 또는 호스트 이름의 `already exists` | 다른 레코드가 갖지 않은 값을 붙이거나, 그 값을 가진 레코드를 가져오세요: [다른 레코드가 이미 가진 도메인과 식별자](#다른-레코드가-이미-가진-도메인과-식별자) 참고 |
 | `Cannot import non-existent remote object` | ID와 키의 권한을 확인하세요: [리소스 가져오기](/docs/terraform/importing-resources#문제-해결) 참고 |
-| `Provider produced inconsistent result after apply` | 프로바이더를 업그레이드하세요: [apply 후 일관되지 않은 결과](#apply-후-일관되지-않은-결과) 참고 |
+| `Provider produced inconsistent result after apply` | 프로바이더를 업그레이드하거나 OneUptime이 보관하는 표기로 값을 적으세요: [apply 후 일관되지 않은 결과](#apply-후-일관되지-않은-결과) 참고 |
 | 추가하지 않은 리소스를 플랜이 만듦 | 키가 더 이상 그 리소스를 읽을 수 없고, OneUptime이 `404`로 응답했습니다. 키에 읽기 권한을 돌려준 다음 `terraform import`로 리소스를 가져오세요: [리소스가 state에서 사라지고 다음 apply가 다시 만듦](#리소스가-state에서-사라지고-다음-apply가-다시-만듦) 참고 |
 | apply 후 `priority`나 `order`가 바뀜 | 각각에 다른 것이 가지지 않은 번호를 주세요: [움직이는 우선순위나 순서](#움직이는-우선순위나-순서) 참고 |
 | `Invalid Configuration for Read-Only Attribute` | 구성에서 그 속성을 제거하세요: [읽기 전용 속성](#읽기-전용-속성) 참고 |
@@ -134,10 +134,27 @@ Terraform은 한 번의 apply에서 변경을 나란히 수행하므로, 같은 
 
 `Provider produced inconsistent result after apply`는 프로바이더가 계획한 것과 다른 값을 돌려주었다는 뜻입니다. 예전 프로바이더는 서버가 계산하는 값에서 이런 일이 있었습니다. 서버가 `monitor_steps` 안에 추가하는 기본값, 서버가 다른 형식으로 쓰던 타임스탬프, `probe_version` 같은 래핑된 값, 그리고 수신 요청 모니터가 마지막으로 하트비트를 받은 시각처럼 서버가 최신으로 유지하는 속성입니다. 또 API가 소수를 텍스트로 보내면 null로 읽었기 때문에, 상태 페이지 막대 색상 규칙의 apply는 매번 `uptime_percent_greater_than_or_equal_to`에서 실패했습니다. 현재 프로바이더는 이 모든 경우를 처리합니다. 타임스탬프는 시각으로 비교하고, 레이블 목록은 집합으로 다루며, 숫자는 작성한 그대로 다시 읽고, 설정하지 않은 속성은 다음 새로 고침이 서버 값을 읽을 때까지 계획된 값을 유지합니다.
 
+OneUptime은 일부 값을 자체 표기로 보관하기도 합니다. 예를 들어 링크에는 호스트 뒤에 `/`가 붙습니다. 예전 프로바이더는 이것도 다른 값으로 여겼습니다. 현재 프로바이더는 이런 값을 구성에 적힌 그대로 state에 유지하고, OneUptime의 값이 달라졌을 때만 변경을 계획합니다.
+
 :::steps
 1. 프로바이더를 업그레이드하세요: 프로바이더 요구 사항에 `version = "{{TERRAFORM_PROVIDER_VERSION}}"`를 그대로 두고 `terraform init -upgrade`를 실행합니다.
 2. 다시 적용하세요. 실패한 apply가 tainted로 표시해 둔 리소스는 한 번 교체되고, 그 뒤의 플랜은 비어 있습니다. 대신 리소스를 그대로 유지하려면 먼저 주소를 지정해 표시를 지우세요: `terraform untaint oneuptime_status_page_history_chart_bar_color.operational`.
 :::
+
+아직 업그레이드할 수 없다면 OneUptime이 보관하는 표기로 값을 적으세요. 오류의 `but now` 뒤에 그 값이 나옵니다:
+
+| 리소스 | 속성 | 기존 표기 | 바꿔 쓸 값 |
+| --- | --- | --- | --- |
+| `oneuptime_openstack_cloud` | `auth_url` | `"https://keystone.example.com:5000/v3"` | `"https://keystone.example.com:5000"` |
+| `oneuptime_vcenter` | `vcenter_url` | `"https://vcsa.example.com/ui"` | `"https://vcsa.example.com"` |
+| `oneuptime_status_page_domain`, `oneuptime_dashboard_domain`, `oneuptime_form_domain` | `subdomain` | `"@"` | `""` |
+| `oneuptime_status_page_header_link`, `oneuptime_status_page_footer_link` | `link` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_service` | `runbook_url`, `repository_url` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_status_page_subscriber` | `subscriber_email` | `"Jane@Example.com"` | `"jane@example.com"` |
+| `oneuptime_status_page_subscriber` | `subscriber_phone` | `"0044 20 7946 0958"` | `"+442079460958"` |
+| `oneuptime_service_ai_note` | `note` | `<<-EOT ... EOT` | `chomp(<<-EOT ... EOT)` |
+
+다른 모든 링크와 이메일 주소도 같은 방식으로 보관됩니다.
 
 현재 프로바이더에서도 이렇게 실패하면 [github.com/OneUptime/oneuptime/issues](https://github.com/OneUptime/oneuptime/issues)에 보고해 주세요. 프로바이더 버전, 리소스 유형, 실패하는 가장 작은 `resource` 블록, 전체 오류를 함께 보내 주세요. 오류에는 값이 바뀐 속성이 나오며, 이것이 보내 주실 내용 중 가장 유용합니다.
 

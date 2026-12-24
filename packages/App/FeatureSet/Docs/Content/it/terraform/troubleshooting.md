@@ -27,7 +27,7 @@ Cerca nella tabella qui sotto il messaggio che Terraform ha stampato, o ciò che
 | `with the same name already exists` | Dagli un nome che nessun altro del suo tipo abbia, o importa il record che lo ha: vedi [Nomi che un altro record ha già](#nomi-che-un-altro-record-ha-già) |
 | `already exists` per un dominio o un nome host | Dagli un valore che nessun altro record abbia, o importa il record che lo ha: vedi [Domini e identificatori che un altro record ha già](#domini-e-identificatori-che-un-altro-record-ha-già) |
 | `Cannot import non-existent remote object` | Controlla l'ID e le autorizzazioni della chiave: vedi [Importare risorse](/docs/terraform/importing-resources#risoluzione-dei-problemi) |
-| `Provider produced inconsistent result after apply` | Aggiorna il provider: vedi [Risultato incoerente dopo l'apply](#risultato-incoerente-dopo-lapply) |
+| `Provider produced inconsistent result after apply` | Aggiorna il provider, o scrivi il valore come lo conserva OneUptime: vedi [Risultato incoerente dopo l'apply](#risultato-incoerente-dopo-lapply) |
 | Un piano crea una risorsa che non hai aggiunto | La chiave non può più leggerla, e OneUptime ha risposto `404`: restituisci alla chiave l'accesso in lettura, poi importa la risorsa con `terraform import`: vedi [Una risorsa lascia lo stato, e l'apply successivo la crea di nuovo](#una-risorsa-lascia-lo-stato-e-lapply-successivo-la-crea-di-nuovo) |
 | Una `priority` o un `order` cambia dopo l'apply | Dai a ciascuno un numero che nessun altro ha: vedi [Una priorità o un ordine che si sposta](#una-priorità-o-un-ordine-che-si-sposta) |
 | `Invalid Configuration for Read-Only Attribute` | Togli l'attributo dalla configurazione: vedi [Attributi di sola lettura](#attributi-di-sola-lettura) |
@@ -134,10 +134,27 @@ Un valore che ha solo un record archiviato, come il nome host di un host archivi
 
 `Provider produced inconsistent result after apply` significa che il provider ha restituito valori diversi da quelli che aveva pianificato. I provider più vecchi lo facevano con valori che il server calcola: i valori predefiniti che il server aggiunge dentro `monitor_steps`, orari che il server scriveva in un altro modo, valori incapsulati come `probe_version`, e attributi che il server tiene aggiornati, come quando un monitor delle richieste in arrivo ha ricevuto il suo ultimo heartbeat. Leggevano anche un numero decimale come null quando l'API lo inviava come testo, quindi ogni apply di una regola di colore delle barre di una pagina di stato falliva su `uptime_percent_greater_than_or_equal_to`. I provider attuali gestiscono tutto questo: gli orari vengono confrontati come istanti, gli elenchi di etichette sono insiemi, i numeri vengono riletti come li hai scritti, e un attributo che non hai impostato mantiene il suo valore pianificato finché il prossimo aggiornamento non legge quello del server.
 
+OneUptime conserva anche alcuni valori in una grafia propria, come un link con una `/` dopo l'host. I provider più vecchi prendevano anche questo per un altro valore. Un provider attuale mantiene un valore del genere nello stato come lo scrive la tua configurazione, e pianifica una modifica solo quando OneUptime ne ha un altro.
+
 :::steps
 1. Aggiorna il provider: mantieni `version = "{{TERRAFORM_PROVIDER_VERSION}}"` nel requisito del provider, ed esegui `terraform init -upgrade`.
 2. Applica di nuovo. Una risorsa che l'apply fallito ha lasciato contrassegnata come tainted viene sostituita una volta, e dopo i piani sono vuoti. Per conservare invece la risorsa così com'è, togli prima il contrassegno tramite il suo indirizzo: `terraform untaint oneuptime_status_page_history_chart_bar_color.operational`.
 :::
+
+Se non puoi ancora aggiornare, scrivi il valore come lo conserva OneUptime. L'errore lo mostra dopo `but now`:
+
+| Risorsa | Attributo | Invece di | Scrivi |
+| --- | --- | --- | --- |
+| `oneuptime_openstack_cloud` | `auth_url` | `"https://keystone.example.com:5000/v3"` | `"https://keystone.example.com:5000"` |
+| `oneuptime_vcenter` | `vcenter_url` | `"https://vcsa.example.com/ui"` | `"https://vcsa.example.com"` |
+| `oneuptime_status_page_domain`, `oneuptime_dashboard_domain`, `oneuptime_form_domain` | `subdomain` | `"@"` | `""` |
+| `oneuptime_status_page_header_link`, `oneuptime_status_page_footer_link` | `link` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_service` | `runbook_url`, `repository_url` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_status_page_subscriber` | `subscriber_email` | `"Jane@Example.com"` | `"jane@example.com"` |
+| `oneuptime_status_page_subscriber` | `subscriber_phone` | `"0044 20 7946 0958"` | `"+442079460958"` |
+| `oneuptime_service_ai_note` | `note` | `<<-EOT ... EOT` | `chomp(<<-EOT ... EOT)` |
+
+Ogni altro link e indirizzo email viene conservato allo stesso modo.
 
 Se un provider attuale fallisce ancora in questo modo, segnalalo su [github.com/OneUptime/oneuptime/issues](https://github.com/OneUptime/oneuptime/issues), con la versione del provider, il tipo di risorsa, il più piccolo blocco `resource` che fallisce, e l'errore completo. L'errore nomina l'attributo il cui valore è cambiato, che è la cosa più utile da inviare.
 

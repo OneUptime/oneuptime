@@ -27,7 +27,7 @@ Look up the message Terraform printed, or what you saw happen, in the table belo
 | `with the same name already exists` | Give it a name no other one of its kind has, or import the record that has it: see [Names another record has](#names-another-record-has) |
 | `already exists` for a domain or a host name | Give it a value no other record has, or import the record that has it: see [Domains and identifiers another record has](#domains-and-identifiers-another-record-has) |
 | `Cannot import non-existent remote object` | Check the ID and the key's permissions: see [Importing Resources](/docs/terraform/importing-resources#troubleshooting) |
-| `Provider produced inconsistent result after apply` | Upgrade the provider: see [Inconsistent result after apply](#inconsistent-result-after-apply) |
+| `Provider produced inconsistent result after apply` | Upgrade the provider, or write the value as OneUptime keeps it: see [Inconsistent result after apply](#inconsistent-result-after-apply) |
 | A plan creates a resource you did not add | The key can no longer read it, and OneUptime answered `404`: give the key read access back, then `terraform import` the resource: see [A resource leaves the state, and the next apply creates it again](#a-resource-leaves-the-state-and-the-next-apply-creates-it-again) |
 | A `priority` or `order` changes after apply | Give each one a number nobody else holds: see [A priority or order that moves](#a-priority-or-order-that-moves) |
 | `Invalid Configuration for Read-Only Attribute` | Remove the attribute from the configuration: see [Read-only attributes](#read-only-attributes) |
@@ -134,10 +134,27 @@ A value only an archived record has, such as an archived host's host name, fails
 
 `Provider produced inconsistent result after apply` means the provider returned other values than it planned. Older providers did this with values the server works out: defaults the server adds inside `monitor_steps`, timestamps the server wrote another way, wrapped values like `probe_version`, and attributes the server keeps up to date, such as when an incoming request monitor last received its heartbeat. They also read a decimal number as null when the API sent it as text, so every apply of a status page bar color rule failed on `uptime_percent_greater_than_or_equal_to`. Current providers handle all of these: timestamps are compared as instants, label lists are sets, numbers read back as you wrote them, and an attribute you did not set keeps its planned value until the next refresh reads the server's.
 
+OneUptime also keeps some values in a spelling of its own, such as a link with a `/` after its host. Older providers took that for another value too. A current provider keeps such a value in the state as your configuration writes it, and plans a change only once OneUptime holds another one.
+
 :::steps
 1. Upgrade the provider: keep `version = "{{TERRAFORM_PROVIDER_VERSION}}"` in the provider requirement, and run `terraform init -upgrade`.
 2. Apply again. A resource the failed apply left tainted is replaced once, and plans are empty after that. To keep the resource as it is instead, untaint it by its address first: `terraform untaint oneuptime_status_page_history_chart_bar_color.operational`.
 :::
+
+If you cannot upgrade yet, write the value as OneUptime keeps it. The error shows it after `but now`:
+
+| Resource | Attribute | Instead of | Write |
+| --- | --- | --- | --- |
+| `oneuptime_openstack_cloud` | `auth_url` | `"https://keystone.example.com:5000/v3"` | `"https://keystone.example.com:5000"` |
+| `oneuptime_vcenter` | `vcenter_url` | `"https://vcsa.example.com/ui"` | `"https://vcsa.example.com"` |
+| `oneuptime_status_page_domain`, `oneuptime_dashboard_domain`, `oneuptime_form_domain` | `subdomain` | `"@"` | `""` |
+| `oneuptime_status_page_header_link`, `oneuptime_status_page_footer_link` | `link` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_service` | `runbook_url`, `repository_url` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_status_page_subscriber` | `subscriber_email` | `"Jane@Example.com"` | `"jane@example.com"` |
+| `oneuptime_status_page_subscriber` | `subscriber_phone` | `"0044 20 7946 0958"` | `"+442079460958"` |
+| `oneuptime_service_ai_note` | `note` | `<<-EOT ... EOT` | `chomp(<<-EOT ... EOT)` |
+
+Every other link and email address is kept the same way.
 
 If a current provider still fails this way, report it at [github.com/OneUptime/oneuptime/issues](https://github.com/OneUptime/oneuptime/issues), with the provider version, the resource type, the smallest `resource` block that fails, and the whole error. The error names the attribute whose value changed, which is the most useful thing to send.
 

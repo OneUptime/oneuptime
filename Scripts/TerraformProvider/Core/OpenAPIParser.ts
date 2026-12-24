@@ -9,6 +9,7 @@ import {
   TERRAFORM_SERVER_OWNED_KINDS,
 } from "./Types";
 import { StringUtils } from "./StringUtils";
+import { getKindOfColumn, getKindOfType } from "./KeptSpellings";
 import {
   describePersonEmail,
   describePersonEmailLookup,
@@ -193,6 +194,7 @@ export class OpenAPIParser {
       resource.schema = this.generateResourceSchema(resource.operationSchemas);
       OpenAPIParser.refuseListOrderDefault(resource);
       this.describeWhatOneUptimeOwns(resource);
+      OpenAPIParser.tellHowTextsAreKept(resource);
       this.resolveChangesOnlyWith(resource);
       this.resolveRelations(resource.schema);
       for (const operationSchema of Object.values(resource.operationSchemas)) {
@@ -1462,6 +1464,31 @@ export class OpenAPIParser {
   }
 
   /*
+   * The kind of each text whose spelling OneUptime keeps
+   * (Core/KeptSpellings.ts). A link is told by its type in the answer alone:
+   * a request sends it as plain text. A column that is plain text to the
+   * spec is told by its name.
+   */
+  private static tellHowTextsAreKept(resource: TerraformResource): void {
+    const readSchema: Record<string, TerraformAttribute> =
+      resource.operationSchemas?.read || {};
+
+    for (const [name, attribute] of Object.entries(resource.schema)) {
+      const keptAs: string | undefined =
+        getKindOfColumn(
+          resource.tableName || "",
+          attribute.apiFieldName || name,
+        ) ||
+        attribute.keptAs ||
+        readSchema[name]?.keptAs;
+
+      if (keptAs) {
+        attribute.keptAs = keptAs;
+      }
+    }
+  }
+
+  /*
    * An attribute that changes only together with a new value of another
    * (the spec's x-oneuptime-changes-only-with) names that one by its
    * Terraform name: a monitor secret's secret_type names secret_value. The
@@ -1838,6 +1865,8 @@ export class OpenAPIParser {
      * out of resources (#12470).
      */
     const isVolatile: boolean = prop["x-oneuptime-volatile"] === true;
+    // The kind of text whose spelling OneUptime keeps, when its type tells.
+    const keptAs: string | undefined = getKindOfType(prop);
 
     const base: TerraformAttribute = {
       type: "string",
@@ -1863,6 +1892,7 @@ export class OpenAPIParser {
         : {}),
       ...(serverOwned ? { serverOwned } : {}),
       ...(isVolatile ? { volatile: true } : {}),
+      ...(keptAs ? { keptAs } : {}),
     };
 
     /*

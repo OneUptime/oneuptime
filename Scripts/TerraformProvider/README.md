@@ -435,6 +435,29 @@ where the code went, which OneUptime refuses in place for that reason.
 `changestogether_plan_test.go` covers type-only, value-only and type-and-value
 changes through the provider's protocol server against a fake API.
 
+## Texts that OneUptime keeps in another spelling
+
+OneUptime keeps some texts in a spelling of its own: a link gets a `/` after
+its host, an email address small letters. Terraform takes any other text than
+the planned one for a mistake of the provider, so the state holds each text as
+the configuration writes it (`StaticFiles/spelling.go`, #18815). The generator:
+
+- gives every text a configuration writes the plan modifier
+  `KeepSpelling(kind)`, and its resource the steps after a create, an update
+  and a read that put the written text back and remember what OneUptime
+  answered for it. A new column needs nothing for that;
+- tells the text's kind (`Core/KeptSpellings.ts`) by the column's type in the
+  spec (`x-oneuptime-type`), or by its name where the spec has it as plain
+  text. By the kind the provider knows what OneUptime keeps of a text it has
+  not written itself, as right after an import.
+
+`StaticFiles/testdata/kept_spellings.json` holds what OneUptime keeps of a text
+of each kind. The server's test (`kept_spellings_tests.rs` in
+`rust/crates/ou-domain-core/src/infra_hooks`) holds the server to it, and
+`spelling_test.go` the provider. Add a column there when OneUptime starts to
+keep its texts another way. Without a rule in `spelling.go`, the plan after an
+import shows one update of it, and no plan after that does.
+
 ## 📚 Documentation
 
 - **Provider docs** are auto-generated for each resource and data source
