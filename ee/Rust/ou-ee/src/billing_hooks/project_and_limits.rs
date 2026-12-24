@@ -69,12 +69,8 @@ pub(super) async fn load_project_plan_state(
         .as_deref()
         .and_then(|id| plans.by_id(id).map(|p| p.name().to_string()))
         .or(plan_name);
-    let is_unpaid = sub_status
-        .as_deref()
-        .is_some_and(ou_billing::SubscriptionPlan::is_unpaid)
-        || metered_status
-            .as_deref()
-            .is_some_and(ou_billing::SubscriptionPlan::is_unpaid);
+    let is_unpaid = !ou_billing::is_subscription_active(sub_status.as_deref())
+        || !ou_billing::is_subscription_active(metered_status.as_deref());
     Ok((resolved_name, is_unpaid, monitors_limit))
 }
 

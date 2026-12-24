@@ -1213,10 +1213,19 @@ async fn r2_t3_08_public_and_embedded_forms_enforce_growth_plan_and_reject_block
             deleted: false,
             expect_open: false,
         },
+        // A failed payment that is tried again closes no form; a subscription that ended does.
+        Case {
+            label: "past-due-growth",
+            plan: "Growth",
+            sub_status: "past_due",
+            is_blocked: false,
+            deleted: false,
+            expect_open: true,
+        },
         Case {
             label: "unpaid-growth",
             plan: "Growth",
-            sub_status: "past_due",
+            sub_status: "unpaid",
             is_blocked: false,
             deleted: false,
             expect_open: false,
