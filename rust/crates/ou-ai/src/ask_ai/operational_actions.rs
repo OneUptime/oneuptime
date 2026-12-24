@@ -17,6 +17,7 @@ use ou_db_pg::find_table;
 use ou_db_pg::server_products::ProductKey;
 use serde_json::{json, Map, Value};
 
+use super::carried_records::carried_by_action;
 use crate::agentic::ObservabilityToolExecutor;
 use crate::record_actions::RECORD_ACTIONS;
 use crate::setup_actions::words::{CardWords, Sentence, SentenceValue};
@@ -618,6 +619,7 @@ impl SetupAction for OperationalAction {
         args: &Map<String, Value>,
         ctx: &SetupActionContext,
     ) -> Result<ActionResult, ActionFailure> {
+        let carried = carried_by_action(ctx, self.name, args).await?;
         let mut executor = PgClickHouseToolExecutor::new(
             ctx.pool.clone(),
             None,
@@ -629,6 +631,7 @@ impl SetupAction for OperationalAction {
                 shared_report_of: None,
             },
         )
+        .with_carried_records(carried)
         .with_record_writer(Arc::clone(&ctx.service), ctx.props.clone())
         .with_billing_enabled(ctx.billing_enabled)
         .with_server_products(ctx.products.clone())
@@ -933,6 +936,7 @@ mod tests {
         );
         let ctx = SetupActionContext {
             project_id,
+            conversation: None,
             props,
             service,
             pool: pool.clone(),

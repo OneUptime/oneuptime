@@ -140,6 +140,7 @@ async fn apply_setup_health_fix_covers_turn_on_channel_and_create_on_call_rules_
 
     let ctx = SetupActionContext {
         project_id,
+        conversation: None,
         props: owner_props(project_id, user_id),
         service: Arc::clone(&service),
         pool: pool.clone(),
