@@ -10,6 +10,7 @@ mod callers;
 mod change_event_retention;
 mod cloud_cost;
 mod created_rows;
+mod drop_filter_estimate;
 mod exception_ai;
 mod logql_levels;
 mod nested_input;
