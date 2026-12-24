@@ -245,9 +245,7 @@ impl ProbeIngestQueueConsumer {
                         secret_cols: &["password", "apiToken", "openMetricsSecret"],
                     },
                 )
-                .await?;
-                self.update_xcp_ng_token_expiry_from_test(probe_id, body)
-                    .await
+                .await
             }
             ProbeIngestQueueKind::StorageArrayTest => {
                 self.handle_connection_test(

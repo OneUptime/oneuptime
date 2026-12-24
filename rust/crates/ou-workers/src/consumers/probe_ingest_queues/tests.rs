@@ -534,7 +534,7 @@ async fn live_pg_probe_ingest_queue_consumers_cover_all_14_queues(
         .process_payload(&json!({ "probeId": probe_id, "collection": { "openStackCloudId": os_cloud_id, "status": "PartiallySucceeded" } }))
         .await?;
 
-    // 5. All 5 Connection Tests (verifies secrets wiped + XCP-ng token expiry propagated).
+    // 5. All 5 Connection Tests (verifies secrets wiped + the connection's own token left alone).
     let xcp_conn_id = Uuid::new_v4();
     seed_row(
         &pool,
@@ -617,8 +617,8 @@ async fn live_pg_probe_ingest_queue_consumers_cover_all_14_queues(
     .bind(xcp_conn_id)
     .fetch_one(&pool)
     .await?;
-    assert!(exp.is_some());
-    assert!(warned.is_none());
+    assert!(exp.is_none());
+    assert!(warned.is_some());
 
     // Earlier token expiry -> keeps apiTokenExpiryWarnedAt branch; missing connection returns false.
     assert!(
