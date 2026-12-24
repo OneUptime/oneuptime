@@ -3611,7 +3611,7 @@ async fn a_link_asked_for_on_the_license_page_says_who_asked() -> TestResult {
         "The link works for 14 days.",
         "Requested at:",
         "198.51.100.7",
-        "Utrecht, NL",
+        "Utrecht, Netherlands",
         "Firefox 127 on Linux",
     ] {
         assert!(email.contains(said), "the email does not say {said}");
