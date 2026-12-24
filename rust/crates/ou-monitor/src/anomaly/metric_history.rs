@@ -6,7 +6,8 @@
 //! of a histogram that Prometheus scraped is a time where its samples are counts: a query that is
 //! narrowed or grouped, or is one of those, is read back itself, a series at a time, on the same
 //! hour of the earlier days. A series whose rows are not kept for two weeks can never have its
-//! own baseline, so the rollup judges it where that is on its scale.
+//! own baseline, so the rollup judges it where that is on its scale. So is a query of what
+//! OneUptime measures of incidents and alerts, which the rollup does not have.
 
 use super::hour_baseline::{
     from_stored_hour, keeps_weeks_needed, BaselineWindow, DayRow, EarlierSamples, HourBaseline,
@@ -15,10 +16,15 @@ use super::hour_baseline::{
 use super::kept_reads::KeptReads;
 use super::payload::Normal;
 use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
-use crate::infra_scoping::{ch_quote, ch_ts, distribution_metric_select, FinishedPods};
+use crate::infra_scoping::{
+    ch_quote, ch_ts, distribution_metric_select, scalar_metric_select, table_of_metric,
+    FinishedPods,
+};
 use crate::telemetry_monitor::json_f64;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
-use ou_db_ch::{is_classic_histogram_bucket_name, ClickHouseClient, ClickHouseError};
+use ou_db_ch::{
+    is_classic_histogram_bucket_name, is_mutable_metric_name, ClickHouseClient, ClickHouseError,
+};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -145,6 +151,12 @@ impl HistoryQuery<'_> {
         })
     }
 
+    /// Whether the hourly rollup has the metric's samples. What is corrected after it was
+    /// written is not in it.
+    fn is_in_rollup(&self) -> bool {
+        !is_mutable_metric_name(self.metric_name)
+    }
+
     fn minutes_per_point(&self) -> f64 {
         self.data_point_secs as f64 / 60.0
     }
@@ -153,7 +165,7 @@ impl HistoryQuery<'_> {
     fn is_on_scale_of_samples(&self, is_distribution: bool) -> bool {
         let is_of_buckets =
             self.is_percentile() && is_classic_histogram_bucket_name(self.metric_name);
-        !self.is_total() && !is_distribution && !is_of_buckets
+        !self.is_total() && !is_distribution && !is_of_buckets && self.is_in_rollup()
     }
 
     fn source(&self, is_distribution: bool) -> Source {
@@ -230,7 +242,7 @@ impl MetricHistory<'_> {
         if let Some(kept) = self.kept.get(&key) {
             return Ok((kept, false));
         }
-        let is_distribution = self.is_distribution(query, judged).await?;
+        let is_distribution = query.is_in_rollup() && self.is_distribution(query, judged).await?;
         let source = query.source(is_distribution);
         let may_read_samples =
             query.is_on_scale_of_samples(is_distribution) && !query.reads_only_own_rows;
@@ -363,16 +375,32 @@ fn rows_statement(query: &HistoryQuery<'_>, judged: JudgedHour, window: Baseline
     );
     clauses.push(in_hours);
     clauses.push("retentionDate >= now()".to_string());
-    let data_points = distribution_metric_select(
-        query.metric_name,
-        &clauses,
-        query.aggregation,
-        query.group_by,
-        Some(query.data_point_secs),
-        // Every data point has a time of its own.
-        DateTime::<Utc>::UNIX_EPOCH,
-        true,
-    );
+    let bucket_secs = Some(query.data_point_secs);
+    // Every data point has a time of its own.
+    let now = DateTime::<Utc>::UNIX_EPOCH;
+    let (metric, aggregation, group_by) = (query.metric_name, query.aggregation, query.group_by);
+    let data_points = if query.is_in_rollup() {
+        distribution_metric_select(
+            metric,
+            &clauses,
+            aggregation,
+            group_by,
+            bucket_secs,
+            now,
+            true,
+        )
+    } else {
+        let table = table_of_metric(query.project_id, metric);
+        scalar_metric_select(
+            &table,
+            &clauses,
+            aggregation,
+            group_by,
+            bucket_secs,
+            now,
+            true,
+        )
+    };
     let series: String = (0..query.group_by.len())
         .map(|index| format!(", g_{index}"))
         .collect();
