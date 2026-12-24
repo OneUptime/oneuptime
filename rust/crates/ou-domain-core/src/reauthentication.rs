@@ -30,9 +30,10 @@ use crate::{DomainError, REFUSAL_CODE_FIELD};
 use async_trait::async_trait;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
+use ou_auth::authenticator_codes::{use_authenticator_code, EnteredCode, USED_CODE_MESSAGE};
 use ou_auth::crypto_tokens::{
-    hash_backup_code, normalize_backup_code, verify_totp_code, MasterAdminTwoFactorRequirement,
-    PasswordHash, TwoFactorRequirementAccount,
+    hash_backup_code, normalize_backup_code, MasterAdminTwoFactorRequirement, PasswordHash,
+    TwoFactorRequirementAccount,
 };
 use ou_auth::passkeys::{RelyingPartyConfig, StoredWebAuthnCredential};
 use ou_auth::reauthentication::{
@@ -981,8 +982,11 @@ async fn check_proof(
         return Ok((!spent).then(|| WRONG_BACKUP_CODE_MESSAGE.to_string()));
     }
     let code = proof.code.as_deref().unwrap_or_default();
-    let right = authenticator_code_is_right(state, user, code);
-    Ok((!right).then(|| WRONG_CODE_MESSAGE.to_string()))
+    Ok(match use_code_of_any_app(state, user, code).await? {
+        EnteredCode::Right => None,
+        EnteredCode::Wrong => Some(WRONG_CODE_MESSAGE.to_string()),
+        EnteredCode::Used => Some(USED_CODE_MESSAGE.to_string()),
+    })
 }
 
 /// A key's answer (Node's `checkKey`): `None` when it confirms, with its new
@@ -1089,13 +1093,30 @@ async fn hash_password_again(
     state.store.rehash_password(&user.id, rehash).await
 }
 
-/// A code any of the account's verified authenticator apps shows now.
-fn authenticator_code_is_right(state: &CoreDomainState, user: &UserRecord, code: &str) -> bool {
+/// What `code` is to the account's verified authenticator apps: used up by
+/// this when one of them shows it now.
+async fn use_code_of_any_app(
+    state: &CoreDomainState,
+    user: &UserRecord,
+    code: &str,
+) -> Result<EnteredCode, DomainError> {
+    let used = state.challenges.as_ref();
     let now_seconds = state.clock.now_ms() / 1_000;
-    user.totp_authenticators
+    let mut entered = EnteredCode::Wrong;
+    for app in user
+        .totp_authenticators
         .iter()
         .filter(|app| app.is_verified)
-        .any(|app| verify_totp_code(&app.secret, code, now_seconds))
+    {
+        let of_this_app =
+            use_authenticator_code(used, &app.id, &app.secret, code, now_seconds).await;
+        match of_this_app.map_err(unavailable)? {
+            EnteredCode::Right => return Ok(EnteredCode::Right),
+            EnteredCode::Used => entered = EnteredCode::Used,
+            EnteredCode::Wrong => {}
+        }
+    }
+    Ok(entered)
 }
 
 /// Spends one of the account's unused backup codes, if `code` is one.
@@ -1136,7 +1157,8 @@ async fn forget_attempts(state: &CoreDomainState, session: &Session) {
     }
 }
 
-fn unavailable(_: DomainError) -> DomainError {
+/// What cannot be read or kept in the cache is told in one sentence.
+pub(crate) fn unavailable<E>(_: E) -> DomainError {
     DomainError::ServiceUnavailable(UNAVAILABLE_MESSAGE.to_string())
 }
 

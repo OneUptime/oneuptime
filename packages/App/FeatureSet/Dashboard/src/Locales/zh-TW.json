@@ -49010,6 +49010,7 @@
   "That budget window has rolled over and usage is back under the ceiling; this is the last exhaustion, not a live one. Raise the budget if you expect the same traffic again.": "該預算週期已重置，用量已回到上限以下；這是上一次的用盡紀錄，而非目前正在發生的情況。如果預期會再出現相同的流量，請提高預算。",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "該代碼不正確。請輸入驗證器應用程式目前顯示的 6 位數驗證碼。",
   "That code is not right. Enter the code from the latest message we sent, or send a new code.": "該驗證碼不正確。請輸入我們最近傳送的訊息中的驗證碼，或傳送新驗證碼。",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "該代碼已被使用。請等驗證器應用程式顯示下一個驗證碼，然後輸入它。",
   "That counts as down, so an incident opens.": "這會被視為當機，因此會建立事件。",
   "That counts as down, so its status changes to Offline.": "這會被視為當機，因此其狀態會變為離線。",
   "That credential's secret. Set both or neither.": "That credential's secret. Set both or neither.",

@@ -53,9 +53,7 @@ pub(super) use ou_auth::account_links::{hash_link_token, RESET_PASSWORD_LINK_EXP
 pub(super) use ou_auth::account_mail::{
     AccountMail, AccountMailError, AccountMailKind, AccountSecurityEvent, PRODUCT_NAME,
 };
-pub(super) use ou_auth::crypto_tokens::{
-    generate_backup_codes, verify_totp_code, TwoFactorRequirementAccount,
-};
+pub(super) use ou_auth::crypto_tokens::{generate_backup_codes, TwoFactorRequirementAccount};
 pub(super) use ou_auth::password_rule::password_validation_error;
 pub use ou_auth::second_step::SSO_MANAGED_SIGN_IN_MESSAGE;
 pub(super) use ou_auth::two_factor_wrong_codes;
