@@ -12,6 +12,7 @@ use crate::baseline::{
     DEFAULT_CHUNK_STATEMENTS,
 };
 use crate::migration_lock::{acquire_advisory_lock, release_advisory_lock, AdvisoryLockPolicy};
+use crate::migration_lock_wait::LockWaits;
 use crate::migration_progress::{
     MigrationProgress, MIGRATION_HEARTBEAT_INTERVAL, SCHEMA_MIGRATION,
 };
@@ -49,6 +50,8 @@ pub struct MigrationOptions {
     /// How long a migration's statement waits for a table's lock, and how
     /// long a migration that ran out of it is tried again.
     pub statement_lock: StatementLockPolicy,
+    /// How often a migration that runs long says that it still runs.
+    pub heartbeat: Duration,
 }
 
 impl Default for MigrationOptions {
@@ -57,6 +60,7 @@ impl Default for MigrationOptions {
             chunk_statements: DEFAULT_CHUNK_STATEMENTS,
             lock_policy: AdvisoryLockPolicy::migrations(),
             statement_lock: StatementLockPolicy::default(),
+            heartbeat: MIGRATION_HEARTBEAT_INTERVAL,
         }
     }
 }
@@ -111,8 +115,14 @@ impl StatementLockPolicy {
     }
 
     /// `error`, which ended the last of `attempts` tries `started` ago, saying
-    /// the migration could not get its locks.
-    fn gave_up(&self, error: PgError, attempts: u32, started: Instant) -> PgError {
+    /// the migration could not get its locks, and who had them (`holder`).
+    fn gave_up(
+        &self,
+        error: PgError,
+        attempts: u32,
+        started: Instant,
+        holder: Option<String>,
+    ) -> PgError {
         let PgError::MigrationStatement {
             migration,
             statement,
@@ -125,11 +135,15 @@ impl StatementLockPolicy {
         let each = self.lock_timeout.map_or(0, |timeout| {
             u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)
         });
+        let held = match holder {
+            Some(holder) => format!("A lock it needs was held by {holder}"),
+            None => "Another transaction held a lock it needs".to_string(),
+        };
         PgError::MigrationStatement {
             migration,
             statement,
             reason: format!(
-                "{reason}. Another transaction held a lock it needs: tried {attempts} time(s) over {waited} s, each waiting at most {each} ms for a lock before rolling back (DATABASE_MIGRATION_LOCK_TIMEOUT_MS, DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS)"
+                "{reason}. {held}: tried {attempts} time(s) over {waited} s, each waiting at most {each} ms for a lock before rolling back (DATABASE_MIGRATION_LOCK_TIMEOUT_MS, DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS)"
             ),
         }
     }
@@ -206,20 +220,27 @@ impl LockRetries {
     }
 
     /// After a try of `name` failed with `failed`: waits and answers `Ok`
-    /// when it is to be tried again, else the error that ends the run.
+    /// when it is to be tried again, else the error that ends the run. What
+    /// `waits` saw says who held the lock.
     pub(crate) async fn after_failure(
         &mut self,
         name: &str,
         failed: MigrationAttemptError,
+        waits: &LockWaits,
     ) -> Result<(), PgError> {
         self.attempts = self.attempts.saturating_add(1);
         if !failed.is_lock_contention {
             return Err(failed.error);
         }
+        let holder = waits.rolled_back(self.attempts, self.policy.retry_for);
         let Some(wait) = self.policy.next_retry(self.started, self.attempts) else {
             return Err(self
                 .policy
-                .gave_up(failed.error, self.attempts, self.started));
+                .gave_up(failed.error, self.attempts, self.started, holder));
+        };
+        let held = match holder {
+            Some(holder) => format!("A lock it needs is held by {holder}"),
+            None => "Another transaction holds a lock it needs".to_string(),
         };
         let retry_in_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
         tracing::warn!(
@@ -227,10 +248,11 @@ impl LockRetries {
             migration = %name,
             attempt = self.attempts + 1,
             retry_in_ms,
-            "Schema migration {name} rolled back: {}. Another transaction holds a lock it needs; it is tried again in {retry_in_ms} ms. App queries on the table are not held up meanwhile.",
+            "Schema migration {name} rolled back: {}. {held}; it is tried again in {retry_in_ms} ms. App queries on the table are not held up meanwhile.",
             failed.error
         );
         tokio::time::sleep(wait).await;
+        waits.tried_again();
         Ok(())
     }
 }
@@ -349,7 +371,15 @@ async fn run_locked(
     )
     .await?;
 
-    let result = migrate_locked(&mut conn, baseline, migrations, options, before_applying).await;
+    let result = migrate_locked(
+        &mut conn,
+        pool,
+        baseline,
+        migrations,
+        options,
+        before_applying,
+    )
+    .await;
 
     release_advisory_lock(&mut conn, SCHEMA_MIGRATION_ADVISORY_LOCK_ID).await;
     let _ = conn.close().await;
@@ -418,6 +448,7 @@ fn check_migrations(migrations: &[SqlMigration]) -> Result<(), PgError> {
 
 async fn migrate_locked(
     conn: &mut PgConnection,
+    pool: &PgPool,
     baseline: &Baseline,
     migrations: &[SqlMigration],
     options: MigrationOptions,
@@ -489,18 +520,25 @@ async fn migrate_locked(
         .filter(|migration| !applied.contains(&migration.name))
         .collect();
     for (index, migration) in pending.iter().enumerate() {
+        let lock_timeout = options.statement_lock.lock_timeout;
+        let waits = LockWaits::of_session(conn, pool, lock_timeout).await;
         let progress = MigrationProgress::start(
             SCHEMA_MIGRATION,
             &migration.name,
             index + 1,
             pending.len(),
-            MIGRATION_HEARTBEAT_INTERVAL,
+            &waits,
+            options.heartbeat,
         );
         let mut retries = LockRetries::new(options.statement_lock);
         loop {
-            match apply_migration(conn, migration, options.statement_lock.lock_timeout).await {
+            match apply_migration(conn, migration, lock_timeout).await {
                 Ok(()) => break,
-                Err(failed) => retries.after_failure(&migration.name, failed).await?,
+                Err(failed) => {
+                    retries
+                        .after_failure(&migration.name, failed, &waits)
+                        .await?;
+                }
             }
         }
         progress.finished();
