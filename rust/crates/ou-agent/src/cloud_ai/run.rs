@@ -16,6 +16,7 @@ use super::http::{
     CloudTransportFailureKind, MAX_CLOUD_RESPONSE_BYTES,
 };
 use super::settings::{carries_required_tag, format_required_tag, CloudAgentSettings};
+use crate::ai_agent::jobs::StopRequest;
 use ou_resource_policy::cloud_catalog::{
     get_cloud_integer_flag, get_cloud_resource_kind, with_cloud_article, CloudProvider,
     CloudWritePath, ParsedCloudCommand,
@@ -106,6 +107,9 @@ pub struct CloudRuntime {
     /// Waits between polls of a long-running operation (tests wait for nothing).
     pub sleep: CloudSleep,
     pub user_agent: String,
+    /// Whether OneUptime wants the command stopped: a change it has not sent yet is not sent,
+    /// and one that is being carried out is no longer waited for.
+    pub(crate) stop: StopRequest,
 }
 
 /// A wait the runtime makes: the real one, or a test's that waits for nothing.
@@ -278,14 +282,18 @@ impl CloudCommandRun {
     }
 
     /// Waits between polls of a long-running operation, never past the budget (`pause`).
-    /// `false` when there is no time left to wait.
+    /// `false` when there is no time left to wait, or OneUptime wants the command stopped.
     pub async fn pause(&self, wait_ms: i64) -> bool {
         let wait = wait_ms.min(self.remaining_ms());
         if wait <= 0 {
             return false;
         }
-        (self.runtime.sleep)(Duration::from_millis(u64::try_from(wait).unwrap_or(0))).await;
-        self.remaining_ms() > 0
+        let waited = (self.runtime.sleep)(Duration::from_millis(u64::try_from(wait).unwrap_or(0)));
+        tokio::select! {
+            biased;
+            () = self.runtime.stop.given() => false,
+            () = waited => self.remaining_ms() > 0,
+        }
     }
 
     /// `"ECS service"`, `"virtual machine"` (`kindName`).
@@ -322,11 +330,18 @@ impl CloudCommandRun {
 
     /// THE change call is next: `replaced` is what it replaces (the output's first line). A dry
     /// run stops here, before the call, and the change is never marked started (the first half
-    /// of `change`).
+    /// of `change`). So does a change that OneUptime no longer wants, as when Enable AI was
+    /// turned off while the agent signed in.
     pub fn begin_change(&mut self, replaced: BTreeMap<String, String>) -> Result<(), CloudError> {
         self.replaced = Some(replaced.clone());
         if self.dry_run {
             return Err(CloudError::DryRunStop(replaced));
+        }
+        if let Some(reason) = self.runtime.stop.reason() {
+            return Err(CloudError::NotRun {
+                message: format!("The change was not sent, so nothing was changed: {reason}"),
+                is_refusal: false,
+            });
         }
         self.change_started = true;
         Ok(())

@@ -6,12 +6,16 @@
 
 mod engine;
 mod executor;
+mod look;
 mod targets;
 
 #[cfg(test)]
 mod executor_tests;
+#[cfg(test)]
+mod look_tests;
 
-pub(crate) use executor::{DockerExecutor, OwnContainerReport};
+pub(crate) use executor::{is_container_engine, DockerExecutor};
+pub(crate) use look::{EngineLook, SWARM_ROLE_DETAIL, SWARM_WORKER};
 
 use std::fs;
 use std::path::PathBuf;
