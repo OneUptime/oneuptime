@@ -322,14 +322,22 @@ pub async fn apply_smpp_delivery_receipt(
     Ok(true)
 }
 
-/// How long to wait each time before a receipt is written again that the database did not take:
-/// the SMSC was told that it came, and does not send it again.
-const RECEIPT_WAITS: [Duration; 4] = [
+/// How long to wait each time before a receipt is written again that the database did not take,
+/// some 18 minutes in all: the SMSC was told that it came, and does not send it again.
+const RECEIPT_WAITS: [Duration; 8] = [
     Duration::from_secs(1),
     Duration::from_secs(5),
     Duration::from_secs(20),
     Duration::from_secs(60),
+    Duration::from_secs(120),
+    Duration::from_secs(300),
+    Duration::from_secs(300),
+    Duration::from_secs(300),
 ];
+
+/// How long to wait each time before the SMS of a receipt is looked for again. An SMSC can say
+/// what became of an SMS before its log has the ID that the SMSC gave it.
+const UNKNOWN_SMS_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(5)];
 
 /// What an SMPP session does with its SMSC's delivery receipts: writes them to the
 /// SMS logs in `store` ([`apply_smpp_delivery_receipt`]).
@@ -351,22 +359,34 @@ impl std::fmt::Debug for StoreSmppReceipts {
 #[async_trait::async_trait]
 impl SmppReceipts for StoreSmppReceipts {
     async fn receipt(&self, receipt: SmppDeliveryReceipt, account: DeliveryConfig) {
+        let message_id = receipt.message_id.as_str();
         let mut waits = RECEIPT_WAITS.into_iter();
+        let mut unknown_waits = UNKNOWN_SMS_WAITS.into_iter();
         loop {
-            match apply_smpp_delivery_receipt(self.0.as_ref(), &receipt, account).await {
+            let written = apply_smpp_delivery_receipt(self.0.as_ref(), &receipt, account).await;
+            let wait = match written {
                 Ok(true) => return,
                 Ok(false) => {
-                    tracing::debug!(
-                        message_id = %receipt.message_id,
-                        "An SMPP delivery receipt named no SMS OneUptime sent."
-                    );
-                    return;
+                    let wait = unknown_waits.next();
+                    if wait.is_none() {
+                        tracing::debug!(
+                            message_id,
+                            "An SMPP delivery receipt named no SMS OneUptime sent."
+                        );
+                    }
+                    wait
                 }
                 Err(error) => {
-                    tracing::error!(%error, message_id = %receipt.message_id, "An SMPP delivery receipt could not be written down.");
+                    let wait = waits.next();
+                    if wait.is_some() {
+                        tracing::warn!(%error, message_id, "An SMPP delivery receipt could not be written down. It is tried again.");
+                    } else {
+                        tracing::error!(%error, message_id, "An SMPP delivery receipt could not be written down, and is given up.");
+                    }
+                    wait
                 }
-            }
-            let Some(wait) = waits.next() else {
+            };
+            let Some(wait) = wait else {
                 return;
             };
             tokio::time::sleep(wait).await;

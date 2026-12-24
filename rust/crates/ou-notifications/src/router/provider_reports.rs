@@ -3,7 +3,8 @@
 //! status callbacks of `API/SMS.ts` and `API/Call.ts`).
 //!
 //! While the database fails, a report is answered with a 5xx, and its provider sends it again.
-//! What the first could not write, the next one does.
+//! What the first could not write, the next one does. An SMSC says it once, on its session: what
+//! it said is written again here (`StoreSmppReceipts`).
 
 use std::future::Future;
 use std::time::Duration;
@@ -456,16 +457,23 @@ pub(super) async fn note_server_health(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+
     use async_trait::async_trait;
     use chrono::Utc;
+    use ou_runtime::testing::PrintedLog;
     use parking_lot::Mutex;
+    use tokio::time::Instant;
 
+    use super::super::alt_callbacks::StoreSmppReceipts;
     use super::super::stores::{
         NewCallLog, NewSmsLog, NewWorkspaceLog, ProjectCallSmsConfigRecord, UserContactRecord,
         UserPushDeviceRecord,
     };
     use super::*;
     use crate::delivery_health::DeliveryFailureKind;
+    use crate::smpp_session::{SmppDeliveryReceipt, SmppReceipts};
 
     const FROM: &str = "+14155550100";
     const TO: &str = "+447700900100";
@@ -481,6 +489,8 @@ mod tests {
         writes_left: Mutex<usize>,
         /// Whether another report writes the log first, each time it is read.
         is_always_overtaken: bool,
+        /// What is answered first to whoever looks for the SMS by the ID its provider gave it.
+        before_found: Mutex<VecDeque<Result<Option<SmsLogCallbackRecord>, DbError>>>,
         health: Mutex<Vec<ServerDeliveryReport>>,
         told: Mutex<Vec<String>>,
     }
@@ -493,6 +503,7 @@ mod tests {
                 is_answered: false,
                 writes_left: Mutex::new(usize::MAX),
                 is_always_overtaken: false,
+                before_found: Mutex::default(),
                 health: Mutex::default(),
                 told: Mutex::default(),
             }
@@ -544,6 +555,13 @@ mod tests {
             _: &str,
         ) -> Result<Option<SmsLogCallbackRecord>, DbError> {
             Ok(Some(self.sms()))
+        }
+        async fn find_sms_log_by_provider_message_id(
+            &self,
+            _: &str,
+        ) -> Result<Option<SmsLogCallbackRecord>, DbError> {
+            let first = self.before_found.lock().pop_front();
+            first.unwrap_or_else(|| Ok(Some(self.sms())))
         }
         async fn find_call_log_for_callback(
             &self,
@@ -735,6 +753,71 @@ mod tests {
             assert_eq!(*message.told.lock(), vec![line; 2], "{what}");
         }
         Ok(())
+    }
+
+    /// An SMSC says once what became of an SMS. That is written once the database is back, for some
+    /// minutes, and once the SMS's log has its ID. What it says of an SMS of somebody else's is
+    /// passed over. The server's log tells the two apart (#17770).
+    #[tokio::test(start_paused = true)]
+    async fn what_an_smsc_said_is_written_once_the_database_is_back() {
+        let again = "could not be written down. It is tried again.";
+        let given_up = "could not be written down, and is given up.";
+        for (away, unknown, status, lasted, logged) in [
+            (0, 0, "Undelivered", 0, vec![]),
+            (1, 0, "Undelivered", 1, vec![again]),
+            (6, 0, "Undelivered", 506, vec![again; 6]),
+            (
+                9,
+                0,
+                "Sent",
+                1_106,
+                [vec![again; 8], vec![given_up]].concat(),
+            ),
+            (0, 1, "Undelivered", 1, vec![]),
+            (1, 2, "Undelivered", 7, vec![again]),
+            (0, 3, "Sent", 6, vec![]),
+        ] {
+            let what = format!("away {away} times, then unknown {unknown} times");
+            let refused = || Err(DbError::Database("the connection was refused".to_owned()));
+            let before = std::iter::repeat_with(refused).take(away);
+            let before = before.chain(std::iter::repeat_with(|| Ok(None)).take(unknown));
+            let message = Arc::new(OneMessage {
+                before_found: Mutex::new(before.collect()),
+                ..OneMessage::of("Sent")
+            });
+            let printed = PrintedLog::default();
+            let listens = printed.listen(None);
+            let started = Instant::now();
+            StoreSmppReceipts::new(message.clone())
+                .receipt(
+                    SmppDeliveryReceipt {
+                        message_id: "of-the-smsc".to_owned(),
+                        stat: "UNDELIV".to_owned(),
+                        status: "Undelivered",
+                        err: Some("034".to_owned()),
+                        is_final: true,
+                        raw_text: String::new(),
+                    },
+                    DeliveryConfig::Server,
+                )
+                .await;
+            drop(listens);
+
+            assert_eq!(*message.status.lock(), status, "{what}");
+            let told = message.told.lock().clone();
+            let expected = if status == "Sent" {
+                vec![]
+            } else {
+                vec!["page-1: Error, SMPP delivery receipt: UNDELIV (err: 034). Message ID: of-the-smsc"]
+            };
+            assert_eq!(told, expected, "{what}");
+            assert_eq!(started.elapsed().as_secs(), lasted, "{what}");
+            let lines = printed.lines();
+            assert_eq!(lines.len(), logged.len(), "{what}: {lines:?}");
+            for (line, words) in lines.iter().zip(logged) {
+                assert!(line.contains(words), "{what}: {line}");
+            }
+        }
     }
 
     /// Telnyx, Plivo and a gateway say that a call was answered, and then by whom. A person who
