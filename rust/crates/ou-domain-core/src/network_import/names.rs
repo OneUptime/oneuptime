@@ -3,6 +3,7 @@
 //! name (`normalizeSystemName`, `normalizeNetbiosName`, `normalizeReverseDnsName`).
 
 use ou_model_hooks::js;
+use ou_network_events::system_name::normalize_system_name;
 
 /// The longest device name (`MAX_DEVICE_NAME_LENGTH`).
 pub const MAX_DEVICE_NAME_LENGTH: usize = 80;
@@ -12,26 +13,6 @@ pub const MAX_DNS_NAME_LENGTH: usize = 253;
 const MAX_DNS_LABEL_LENGTH: usize = 63;
 /// The longest NetBIOS name (`MAX_NETBIOS_NAME_LENGTH`).
 const MAX_NETBIOS_NAME_LENGTH: usize = 15;
-
-/// System names a device answers when nobody named it (`PLACEHOLDER_SYSTEM_NAMES`).
-const PLACEHOLDER_SYSTEM_NAMES: [&str; 16] = [
-    "localhost",
-    "localhost.localdomain",
-    "localhost4",
-    "localhost4.localdomain4",
-    "localhost6",
-    "localhost6.localdomain6",
-    "ip6-localhost",
-    "ip6-loopback",
-    "(none)",
-    "none",
-    "(unknown)",
-    "unknown",
-    "(null)",
-    "null",
-    "n/a",
-    "-",
-];
 
 /// The first `max` UTF-16 units of `text` (`substring(0, max)`).
 pub fn cut(text: &str, max: usize) -> String {
@@ -109,43 +90,6 @@ pub fn short_hostname(value: &str) -> Option<String> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
     (is_alphabetic || is_punycode).then(|| (*first).to_string())
-}
-
-/// Something spelled as an IPv4 address, or as an IPv6 one (`isAddressLiteral`).
-fn is_address_literal(value: &str) -> bool {
-    if js::length(value) > 45 {
-        return false;
-    }
-    let octets: Vec<&str> = value.split('.').collect();
-    if octets.len() == 4
-        && octets.iter().all(|octet| {
-            (1..=3).contains(&octet.len()) && octet.bytes().all(|byte| byte.is_ascii_digit())
-        })
-    {
-        return true;
-    }
-    value
-        .chars()
-        .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'))
-        && value.matches(':').count() >= 2
-}
-
-/// A system name that names the device (`normalizeSystemName`): not padding, control
-/// characters, a placeholder or an address.
-pub fn normalize_system_name(value: Option<&str>) -> Option<String> {
-    let candidate = js::trim(strip_padding(value?));
-    let has_control = candidate.chars().any(|c| {
-        let code = u32::from(c);
-        code < 0x20 || (0x7f..=0x9f).contains(&code)
-    });
-    if candidate.is_empty()
-        || has_control
-        || PLACEHOLDER_SYSTEM_NAMES.contains(&candidate.to_lowercase().as_str())
-        || is_address_literal(candidate)
-    {
-        return None;
-    }
-    Some(candidate.to_string())
 }
 
 /// Where a device's name came from (`DeviceNameSource`), the best first.

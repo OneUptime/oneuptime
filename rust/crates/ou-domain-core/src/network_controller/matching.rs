@@ -7,8 +7,8 @@ use super::meraki::{
     normalize_mac, substring_utf16, ControllerDevice, NETWORK_CONTROLLER_PRODUCT_TYPES,
 };
 use crate::infra_jobs::discovered_inventory::clean_discovered_text;
-use crate::network_import::names::normalize_system_name;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_network_events::system_name::normalize_system_name;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
