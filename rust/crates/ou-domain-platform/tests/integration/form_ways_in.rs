@@ -1,7 +1,7 @@
 //! Forms of one project, and the three ways a visitor can send one in: by its link, on its own
 //! domain and on a status page it is on. For tests of what happens to what a visitor wrote.
 
-use crate::common::{send_json, HttpResponse, TestResult};
+use crate::common::{send, send_json, HttpResponse, TestResult};
 use axum::http::Method;
 use axum::Router;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -300,6 +300,43 @@ impl FormProject {
 }
 
 impl TestForm {
+    /// Where the form is, and the page's address a browser says it comes from.
+    fn address(&self, way: WayIn) -> (String, Option<String>) {
+        match way {
+            WayIn::Link => (
+                format!("/api/form/public/{}", self.share_key),
+                Some("https://oneuptime.com".to_string()),
+            ),
+            WayIn::OwnDomain => (
+                "/api/form/custom-domain".to_string(),
+                Some(format!("https://{}", self.domain)),
+            ),
+            WayIn::StatusPage => (
+                format!("/api/status-page/forms/{}/{}", self.status_page_id, self.id),
+                None,
+            ),
+        }
+    }
+
+    fn headers<'a>(&'a self, way: WayIn, origin: Option<&'a str>) -> Vec<(&'a str, &'a str)> {
+        let mut headers = Vec::new();
+        if let Some(origin) = origin {
+            headers.push(("origin", origin));
+            headers.push((FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE));
+        }
+        if way == WayIn::OwnDomain {
+            headers.push(("host", self.domain.as_str()));
+        }
+        headers
+    }
+
+    /// What the form's page is told of the form.
+    pub async fn read(&self, router: &Router, way: WayIn) -> TestResult<HttpResponse> {
+        let (address, origin) = self.address(way);
+        let headers = self.headers(way, origin.as_deref());
+        send(router, Method::GET, &address, &headers, None).await
+    }
+
     /// Posts `body` to what the form answers at `route` (`submit`, `follow-up/reply`).
     pub async fn post(
         &self,
@@ -308,29 +345,9 @@ impl TestForm {
         route: &str,
         body: &Value,
     ) -> TestResult<HttpResponse> {
-        let own_origin = format!("https://{}", self.domain);
-        let page = (FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE);
-        let (path, headers) = match way {
-            WayIn::Link => (
-                format!("/api/form/public/{}/{route}", self.share_key),
-                vec![("origin", "https://oneuptime.com"), page],
-            ),
-            WayIn::OwnDomain => (
-                format!("/api/form/custom-domain/{route}"),
-                vec![
-                    ("host", self.domain.as_str()),
-                    ("origin", own_origin.as_str()),
-                    page,
-                ],
-            ),
-            WayIn::StatusPage => (
-                format!(
-                    "/api/status-page/forms/{}/{}/{route}",
-                    self.status_page_id, self.id
-                ),
-                Vec::new(),
-            ),
-        };
+        let (address, origin) = self.address(way);
+        let headers = self.headers(way, origin.as_deref());
+        let path = format!("{address}/{route}");
         send_json(router, Method::POST, &path, &headers, body).await
     }
 
