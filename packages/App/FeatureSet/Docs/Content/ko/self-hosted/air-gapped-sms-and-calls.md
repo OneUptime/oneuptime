@@ -174,6 +174,14 @@ sipVoiceGateway:
 
 Docker Compose에서는 `config.env`에 `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300` 및 선택적으로 `SIP_AUTH_USERNAME`과 `SIP_PUBLIC_HOST`를 설정합니다. 실시간 등록 상태(`disabled`, `registering`, `registered`, `failed`), 만료 시각 및 성능 저하 여부는 `GET /healthz`와 `POST /test`에 표시되며 종료 시 게이트웨이가 `Expires: 0`으로 안전하게 등록을 해제합니다.
 
+### When OneUptime Does Not Answer the Gateway
+
+While OneUptime restarts, for example during an upgrade, the gateway asks it again for half a minute. The caller hears that they should hold the line, and is put through once OneUptime answers.
+
+When it does not answer in that time, the caller hears that the call cannot be put through and that they should try again later. The gateway reports the call once OneUptime answers again, for up to a day, and the policy's owners are told of the missed call. A gateway that is itself restarted before that loses the report: only its log then names the call.
+
+A gateway that is stopped takes no new calls and lets those in progress go on for up to a minute. Docker Compose and the Helm chart give it 90 seconds. In Kubernetes, `sipVoiceGateway.terminationGracePeriodSeconds` changes that time.
+
 ### 암호화된 음성 미디어 (SDES-SRTP)
 
 SIP over TLS(`transport: tls`)와 함께 SIP Voice Gateway는 **RFC 3711 / RFC 4568 SDES-SRTP**(`AES_CM_128_HMAC_SHA1_80` 및 `AES_CM_128_HMAC_SHA1_32`)를 지원하여 발신 통화와 수신 B2BUA 브리지 모두에서 G.711 음성과 RFC 4733 DTMF 숫자를 종단 간 암호화합니다.

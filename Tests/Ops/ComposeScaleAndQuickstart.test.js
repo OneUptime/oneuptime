@@ -359,6 +359,23 @@ describe("3 & 4. stop_grace_period, healthchecks, and depends_on ordering", () =
     ).toBe("55000");
   });
 
+  /*
+   * #17767: a SIP Voice Gateway that is stopped lets the calls in progress go
+   * on. Docker killed it after 30 seconds, and with it whoever was speaking.
+   */
+  test("the SIP Voice Gateway is stopped only after its calls had their time", () => {
+    const config = readText("rust/crates/ou-sip-gateway/src/config.rs");
+    const callsGoOnFor = config.match(
+      /const CALLS_GO_ON_FOR: Duration = Duration::from_secs\((\d+)\);/,
+    );
+    expect(callsGoOnFor).not.toBeNull();
+
+    // After that it signs off at the PBX and ends what is left.
+    expect(
+      durationSeconds(base.services["sip-voice-gateway"].stop_grace_period),
+    ).toBeGreaterThanOrEqual(Number(callsGoOnFor[1]) + 15);
+  });
+
   test("app, ingress, probe-1, probe-2, and global-runner define healthchecks", () => {
     expect(base.services.app.healthcheck.test).toEqual([
       "CMD",

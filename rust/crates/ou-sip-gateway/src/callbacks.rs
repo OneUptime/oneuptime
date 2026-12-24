@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use hmac::{Hmac, Mac};
+use ou_http_kit::unanswered_reason;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
@@ -71,25 +72,26 @@ fn client() -> Option<&'static reqwest::Client> {
         .as_ref()
 }
 
-/// POSTs `raw_body` as JSON to `url`, signed when there is a secret.
-/// Refuses non-HTTP(S) URLs and never follows redirects.
+/// POSTs `raw_body` as JSON to `url`, signed when there is a secret: the answer, or why there is
+/// none. Refuses non-HTTP(S) URLs and never follows redirects.
 pub(crate) async fn post_signed(
     url: &str,
     raw_body: String,
     secret: Option<&str>,
-) -> Option<reqwest::Response> {
+) -> Result<reqwest::Response, String> {
     if !is_valid_callback_url(url) {
         tracing::warn!("Refused callback URL with unsupported scheme or missing host");
-        return None;
+        return Err("its URL is no http or https URL".to_string());
     }
-    let client = client()?;
+    let client = client().ok_or("the gateway's HTTP client could not be made")?;
     let mut request = client
         .post(url)
         .header(http::header::CONTENT_TYPE, "application/json");
     if let Some(secret) = secret.filter(|secret| !secret.is_empty()) {
         request = request.header(SIGNATURE_HEADER, sign_gateway_body(&raw_body, secret));
     }
-    request.body(raw_body).send().await.ok()
+    let sent = request.body(raw_body).send().await;
+    sent.map_err(|error| unanswered_reason(&error, &[]).to_string())
 }
 
 /// How many seconds a report waits each time before it is sent again: ten minutes in all, which
@@ -111,9 +113,14 @@ impl Report {
     /// answers there, or it has a failure of its own.
     pub(crate) async fn is_settled(&self) -> bool {
         let post = post_signed(&self.url, self.raw_body.clone(), self.secret.as_deref());
-        let answer = tokio::time::timeout(ANSWERS_WITHIN, post).await;
-        let status = answer.ok().flatten().map(|answer| answer.status());
-        let said = status.map_or_else(|| "no answer".to_owned(), |status| status.to_string());
+        let answer = tokio::time::timeout(ANSWERS_WITHIN, post)
+            .await
+            .unwrap_or_else(|_| Err("no answer in time".to_owned()))
+            .map(|answer| answer.status());
+        let said = answer
+            .as_ref()
+            .map_or_else(Clone::clone, ToString::to_string);
+        let status = answer.ok();
         if status.is_none_or(|status| {
             status.is_server_error() || matches!(status.as_u16(), 408 | 425 | 429)
         }) {
@@ -145,21 +152,25 @@ impl Report {
     }
 }
 
-/// Reads at most `max_bytes` from `response`'s body; returns `None` if the body exceeds
-/// `max_bytes` or fails to stream.
+/// `response`'s body, of `max_bytes` at most: else why it could not be read whole.
 pub(crate) async fn read_bounded_response_text(
     mut response: reqwest::Response,
     max_bytes: usize,
-) -> Option<String> {
+) -> Result<String, String> {
     let mut out = Vec::new();
-    while let Ok(Some(chunk)) = response.chunk().await {
-        if out.len().saturating_add(chunk.len()) > max_bytes {
-            tracing::warn!("Webhook response body exceeded {max_bytes} byte limit");
-            return None;
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if out.len().saturating_add(chunk.len()) > max_bytes => {
+                return Err(format!("its answer is larger than {max_bytes} bytes"));
+            }
+            Ok(Some(chunk)) => out.extend_from_slice(&chunk),
+            Ok(None) => return Ok(String::from_utf8_lossy(&out).into_owned()),
+            Err(error) => {
+                let reason = unanswered_reason(&error, &[]);
+                return Err(format!("its answer was cut off: {reason}"));
+            }
         }
-        out.extend_from_slice(&chunk);
     }
-    Some(String::from_utf8_lossy(&out).into_owned())
 }
 
 #[cfg(test)]
@@ -287,7 +298,7 @@ mod tests {
         assert!(
             post_signed("ftp://127.0.0.1/hook", "{}".to_owned(), Some("s"))
                 .await
-                .is_none()
+                .is_err()
         );
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -319,19 +330,17 @@ mod tests {
             "{}".to_owned(),
             Some("sec"),
         )
-        .await
-        .ok_or("expected response from /small")?;
+        .await?;
         assert_eq!(
             read_bounded_response_text(ok_resp, 64).await.as_deref(),
-            Some("small-ok")
+            Ok("small-ok")
         );
 
-        let large_resp = post_signed(&format!("http://{addr}/large"), "{}".to_owned(), None)
-            .await
-            .ok_or("expected response from /large")?;
+        let large_resp =
+            post_signed(&format!("http://{addr}/large"), "{}".to_owned(), None).await?;
         assert!(
-            read_bounded_response_text(large_resp, 64).await.is_none(),
-            "response exceeding max_bytes must return None"
+            read_bounded_response_text(large_resp, 64).await.is_err(),
+            "a response over max_bytes is not read"
         );
 
         server.abort();
