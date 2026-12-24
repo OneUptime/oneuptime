@@ -81,6 +81,9 @@ pub const EMAIL_SENT_CACHE_NAMESPACE: &str = "sign-in-settings-cleared-email-sen
 /// What a sent email's key holds.
 const SENT_MARK: &str = "sent";
 
+/// How long an email whose mark cannot be read waits while Valkey is away.
+const VALKEY_IS_ASKED_AGAIN_AFTER: Duration = Duration::from_secs(30);
+
 /// The template the email is written with (`EmailTemplateType.SignInSettingsCleared`).
 pub const SIGN_IN_SETTINGS_CLEARED_TEMPLATE: &str = "SignInSettingsCleared.hbs";
 
@@ -379,13 +382,19 @@ pub async fn send_sign_in_settings_cleared_email(
         return Ok(0);
     }
     let key = format!("{EMAIL_SENT_CACHE_NAMESPACE}-{}", job.email_key());
-    // A cache that cannot be read is tried again, rather than risk a second email.
-    let was_sent = deps
-        .cache
-        .get(&key)
-        .await
-        .map_err(|error| HandlerError::Failed(error.to_string()))?
-        .is_some_and(|mark| mark == SENT_MARK);
+    // A cache that cannot be read is tried again, rather than risk a second email: while Valkey
+    // is away for as long as it takes, and otherwise until the last attempt.
+    let mark = deps.cache.get(&key).await.map_err(|error| {
+        if error.is_away() {
+            HandlerError::NotItsTurn {
+                wait: VALKEY_IS_ASKED_AGAIN_AFTER,
+                reason: error.to_string(),
+            }
+        } else {
+            HandlerError::Failed(error.to_string())
+        }
+    })?;
+    let was_sent = mark.is_some_and(|mark| mark == SENT_MARK);
     if was_sent {
         tracing::info!(
             "The email saying their sign-in settings were cleared already went to user {}; it is not sent again.",
@@ -1107,6 +1116,53 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" \u{b7} ")
         );
+    }
+
+    /// A cache that is away, as Valkey is during an outage.
+    #[derive(Debug)]
+    struct Away;
+
+    #[async_trait::async_trait]
+    impl ou_cache::CacheBackend for Away {
+        async fn get(&self, _key: &str) -> Result<Option<String>, ou_cache::CacheError> {
+            Err(ou_cache::CacheError::Away("not connected".to_string()))
+        }
+        async fn set(
+            &self,
+            _key: &str,
+            _value: String,
+            _ttl: Duration,
+        ) -> Result<(), ou_cache::CacheError> {
+            Err(ou_cache::CacheError::Away("not connected".to_string()))
+        }
+        async fn delete(&self, _key: &str) -> Result<(), ou_cache::CacheError> {
+            Err(ou_cache::CacheError::Away("not connected".to_string()))
+        }
+    }
+
+    /// Its attempts would be over after a quarter of an hour, and the email lost.
+    #[tokio::test]
+    async fn the_email_waits_for_valkey_without_using_up_an_attempt(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Nothing is read of the database before.
+        let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/none")?;
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let deps = ExecutorDeps::new(pool, service, Arc::new(Away));
+        let ctx = WorkerJobContext::new(
+            SIGN_IN_SETTINGS_CLEARED_EMAIL_JOB,
+            QueueName::Worker,
+            email(SignInSettingsClearedBy::ServerAdmin).to_job_data(),
+            crate::execution::JobDeadline::none(),
+        );
+        let sent = send_sign_in_settings_cleared_email(&deps, &ctx).await;
+        assert!(
+            matches!(sent, Err(HandlerError::NotItsTurn { .. })),
+            "{sent:?}"
+        );
+        Ok(())
     }
 
     #[tokio::test]

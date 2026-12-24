@@ -471,7 +471,7 @@ async fn connect_reports_a_backend_error_for_a_bad_url_or_an_unreachable_server(
         ValkeyCacheBackend::connect(&format!("redis://127.0.0.1:{port}")),
     )
     .await?;
-    assert!(matches!(unreachable, Err(CacheError::Backend(_))));
+    assert!(matches!(unreachable, Err(CacheError::Away(_))));
     Ok(())
 }
 
@@ -501,7 +501,7 @@ async fn a_plaintext_url_opens_without_tls() -> TestResult {
     let (first, connected) = first_byte_sent(&ValkeyTls::default()).await?;
     // RESP: the client's first command is an array of bulk strings.
     assert_eq!(first, b'*');
-    assert!(matches!(connected, Err(CacheError::Backend(_))));
+    assert!(matches!(connected, Err(CacheError::Away(_))));
     Ok(())
 }
 
@@ -515,7 +515,7 @@ async fn a_plaintext_url_leaves_the_tls_settings_unused() -> TestResult {
     };
     let (first, connected) = first_byte_sent(&tls).await?;
     assert_eq!(first, b'*');
-    let Err(CacheError::Backend(error)) = connected else {
+    let Err(CacheError::Away(error)) = connected else {
         return Err("the server hung up, so connect should have failed".into());
     };
     assert!(!error.contains("TLS"), "{error}");
@@ -910,10 +910,14 @@ fn valkey_timeouts_are_read_with_node_names_and_the_valkey_one_wins() {
             warnings.len(),
         )
     };
-    // Unset: fred's own 10 s to connect, and no limit on a command, as before.
+    // Unset: fred's own 10 s to connect, and 5 s for a command, so that nobody waits for as
+    // long as Valkey is away.
     assert_eq!(read(&[]), (ValkeyTimeouts::default(), 0));
     assert_eq!(ValkeyTimeouts::default().connect, Duration::from_secs(10));
-    assert_eq!(ValkeyTimeouts::default().command, None);
+    assert_eq!(
+        ValkeyTimeouts::default().command,
+        Some(Duration::from_secs(5))
+    );
     let set = read(&[
         ("VALKEY_CONNECT_TIMEOUT_MS", "2500"),
         ("VALKEY_COMMAND_TIMEOUT_MS", "750"),
@@ -942,7 +946,11 @@ fn valkey_timeouts_are_read_with_node_names_and_the_valkey_one_wins() {
         ("VALKEY_CONNECT_TIMEOUT_MS", "0"),
         ("VALKEY_COMMAND_TIMEOUT_MS", "0"),
     ]);
-    assert_eq!(zero, (ValkeyTimeouts::default(), 1));
+    let unlimited = ValkeyTimeouts {
+        command: None,
+        ..ValkeyTimeouts::default()
+    };
+    assert_eq!(zero, (unlimited, 1));
 }
 
 #[tokio::test]
@@ -970,9 +978,11 @@ async fn a_command_that_outlasts_valkey_command_timeout_ms_fails() -> TestResult
         started.elapsed()
     );
     // Without one, the same command waits out the second it asks for.
-    let unlimited =
-        ValkeyCacheBackend::connect_with(&url, &ValkeyTls::default(), ValkeyTimeouts::default())
-            .await?;
+    let no_limit = ValkeyTimeouts {
+        command: None,
+        ..ValkeyTimeouts::default()
+    };
+    let unlimited = ValkeyCacheBackend::connect_with(&url, &ValkeyTls::default(), no_limit).await?;
     let waited: Option<(String, String)> = unlimited
         .client()
         .custom(blpop(), vec![key.clone(), "1".to_string()])

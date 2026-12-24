@@ -679,8 +679,12 @@ async fn valkey_set_mget_info_config_slowlog_time_and_pubsub_events_work_live() 
     let other_ch = format!("{prefix}:other");
     let mut ev_rx = valkey.subscribe_events(&ch).await?;
     let _other_rx = valkey.subscribe(&other_ch).await?;
-    let reached = valkey.publish_counted(&ch, "hello".to_string()).await?;
-    assert!(reached.unwrap_or(0) >= 1);
+    // Subscribed as soon as it is sent, which Valkey may read after what is published.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while valkey.publish_counted(&ch, "hello".to_string()).await? != Some(1) {
+        assert!(Instant::now() < deadline, "the subscription is not heard");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     valkey.publish(&other_ch, "ignore-me".to_string()).await?;
     let received = tokio::time::timeout(Duration::from_secs(5), ev_rx.recv()).await?;
     assert_eq!(received, Some(PubSubEvent::Message("hello".to_string())));

@@ -227,7 +227,7 @@ fn settings(host: &str, port: u16, extra: &[(&str, String)]) -> Vec<(String, Str
 fn refusal(connected: Result<ValkeyCacheBackend, CacheError>) -> Result<String, TestError> {
     match connected {
         Ok(_) => Err("the connection was expected to fail".into()),
-        Err(CacheError::Backend(error)) => Ok(error),
+        Err(CacheError::Backend(error) | CacheError::Away(error)) => Ok(error),
     }
 }
 

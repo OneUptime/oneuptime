@@ -180,6 +180,7 @@ where
         env,
     );
     core.records = Some(database.service());
+    core.monitor_locks = datastores.lock_while_away_too();
     core.custom_domains = token_signing_key.map(|key| {
         CertificateParts {
             env,
