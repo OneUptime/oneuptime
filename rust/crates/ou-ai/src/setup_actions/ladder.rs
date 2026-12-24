@@ -620,11 +620,15 @@ fn to_argument_steps(steps: &[DefaultLadderStep]) -> Value {
 
 /// One card of the paging grid (`PagingLadderCell`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct LadderCell {
-    rule_type: &'static str,
-    severity_column: &'static str,
-    severity_id: String,
-    is_archived: bool,
+pub struct LadderCell {
+    /// What its rules are for (`UserNotificationRule.ruleType`).
+    pub rule_type: &'static str,
+    /// The rule column that names its severity.
+    pub severity_column: &'static str,
+    /// Severity UUID string.
+    pub severity_id: String,
+    /// Whether its severity is archived: such a card is never written.
+    pub is_archived: bool,
 }
 
 impl LadderCell {
@@ -635,17 +639,27 @@ impl LadderCell {
 
 /// One `UserNotificationRule` row as the ladder reads it.
 #[derive(Debug, Clone)]
-struct RuleRow {
-    id: String,
-    rule_type: String,
-    incident_severity_id: Option<String>,
-    alert_severity_id: Option<String>,
-    notify_after_minutes: i64,
-    is_opt_out: bool,
-    push_notification_level: Option<String>,
-    repeat_every_minutes: Option<i64>,
-    method_column: Option<&'static str>,
-    method_id: Option<String>,
+pub struct RuleRow {
+    /// Row UUID string.
+    pub id: String,
+    /// What the rule is for (`ruleType`).
+    pub rule_type: String,
+    /// The incident severity it is for.
+    pub incident_severity_id: Option<String>,
+    /// The alert severity it is for.
+    pub alert_severity_id: Option<String>,
+    /// Minutes after the page starts.
+    pub notify_after_minutes: i64,
+    /// Whether it says not to page at all.
+    pub is_opt_out: bool,
+    /// How a push of it sounds.
+    pub push_notification_level: Option<String>,
+    /// How often a push of it repeats.
+    pub repeat_every_minutes: Option<i64>,
+    /// The column that names its method.
+    pub method_column: Option<&'static str>,
+    /// Method UUID string.
+    pub method_id: Option<String>,
 }
 
 impl RuleRow {
@@ -844,7 +858,7 @@ async fn read_rules(ctx: &SetupActionContext, user_id: Uuid) -> Result<Vec<RuleR
 }
 
 /// Reads the person's current majority ladder across live cells (`readPagingLadder`).
-fn read_paging_ladder(cells: &[LadderCell], rules: &[RuleRow]) -> Vec<PagingLadderStep> {
+pub fn read_paging_ladder(cells: &[LadderCell], rules: &[RuleRow]) -> Vec<PagingLadderStep> {
     let mut rules_by_cell: HashMap<String, Vec<&RuleRow>> = HashMap::new();
     for rule in rules {
         if let Some(key) = rule.cell_key() {
@@ -1063,34 +1077,54 @@ async fn plan_ladder(
 
 /// Planned writes to bring every live cell to the ladder (`PagingLadderPlan`).
 #[derive(Debug, Default)]
-struct SavePlan {
-    create: Vec<RuleToCreate>,
-    update: Vec<RuleToUpdate>,
-    delete: Vec<String>,
-    unchanged_count: usize,
+pub struct SavePlan {
+    /// Steps no rule pages yet.
+    pub create: Vec<RuleToCreate>,
+    /// Rules that page a step's method at another wait, or another way.
+    pub update: Vec<RuleToUpdate>,
+    /// Rules of no step, by their ids.
+    pub delete: Vec<String>,
+    /// How many rules already page their step.
+    pub unchanged_count: usize,
 }
 
+/// A rule that is missing (`PagingLadderRuleToCreate`).
 #[derive(Debug)]
-struct RuleToCreate {
-    rule_type: &'static str,
-    severity_column: &'static str,
-    severity_id: String,
-    method_column: &'static str,
-    method_id: String,
-    notify_after_minutes: i64,
-    push_notification_level: Option<String>,
-    repeat_every_minutes: i64,
+pub struct RuleToCreate {
+    /// What the rule is for (`ruleType`).
+    pub rule_type: &'static str,
+    /// The column that names its severity.
+    pub severity_column: &'static str,
+    /// Severity UUID string.
+    pub severity_id: String,
+    /// The column that names its method.
+    pub method_column: &'static str,
+    /// Method UUID string.
+    pub method_id: String,
+    /// Minutes after the page starts.
+    pub notify_after_minutes: i64,
+    /// How a push sounds; `None` for anything but a push.
+    pub push_notification_level: Option<String>,
+    /// How often a push repeats; 0 for never.
+    pub repeat_every_minutes: i64,
 }
 
+/// A rule to change in place, and what of it (`PagingLadderRuleUpdate`).
 #[derive(Debug)]
-struct RuleToUpdate {
-    id: String,
-    notify_after_minutes: Option<i64>,
-    push_notification_level: Option<String>,
-    repeat_every_minutes: Option<i64>,
+pub struct RuleToUpdate {
+    /// Row UUID string.
+    pub id: String,
+    /// Its new wait.
+    pub notify_after_minutes: Option<i64>,
+    /// How a push of it sounds now.
+    pub push_notification_level: Option<String>,
+    /// How often a push of it repeats now.
+    pub repeat_every_minutes: Option<i64>,
 }
 
-fn plan_save(cells: &[LadderCell], rules: &[RuleRow], steps: &[PagingLadderStep]) -> SavePlan {
+/// What to write so that every live card holds `steps` and nothing else, in which a rule that
+/// already pages a step stays the same row (`planPagingLadderSave`).
+pub fn plan_save(cells: &[LadderCell], rules: &[RuleRow], steps: &[PagingLadderStep]) -> SavePlan {
     let ladder = normalize_ladder_steps(steps);
     let mut plan = SavePlan::default();
     let mut rules_by_cell: HashMap<String, Vec<&RuleRow>> = HashMap::new();

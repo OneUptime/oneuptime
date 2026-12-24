@@ -5,9 +5,13 @@ use ou_http_kit::{
     WEBHOOK_PRIVATE_NETWORK_HINT,
 };
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
+use ou_notifications::model_hooks::only_links_made_by_sign_in;
 use ou_notifications::user_notification_rule_defaults::{
     add_default_notification_rules_for_verified_method, VerifiedNotificationMethod,
 };
+use ou_notifications::workspace_bot_posts::cannot_post_as_bot_reason;
+use ou_notifications::workspace_connection::read_project_auth;
+use ou_notifications::workspace_refusal::workspace_display_name;
 use std::future::Future;
 use std::net::IpAddr;
 
@@ -30,7 +34,7 @@ pub(super) enum MethodHookKind {
     Verifiable(VerifiableChannel),
     Webhook,
     Workspace {
-        workspace_type: &'static str,
+        workspace_type: WorkspaceType,
         account_id_col: &'static str,
         account_name_col: &'static str,
     },
@@ -40,6 +44,8 @@ pub(super) struct NotificationMethodHooks {
     pub(super) rule_column: &'static str,
     pub(super) kind: MethodHookKind,
     pub(super) postgres: Option<PgPool>,
+    /// What says how Slack calls the account a person connected.
+    pub(super) workspace_messaging: Arc<dyn WorkspaceMessaging>,
     pub(super) encryption_secret: String,
     pub(super) billing_enabled: bool,
     /// Where the words of a call that holds a code are kept for the provider that says them.
@@ -280,21 +286,130 @@ impl NotificationMethodHooks {
         match self.kind {
             MethodHookKind::Webhook => Some(VerifiedNotificationMethod::Webhook(id)),
             MethodHookKind::Workspace {
-                workspace_type: "Slack",
+                workspace_type: WorkspaceType::Slack,
                 ..
             } => Some(VerifiedNotificationMethod::Slack(id)),
             MethodHookKind::Workspace {
-                workspace_type: "MicrosoftTeams",
+                workspace_type: WorkspaceType::MicrosoftTeams,
                 ..
             } => Some(VerifiedNotificationMethod::MicrosoftTeams(id)),
             MethodHookKind::Workspace {
-                workspace_type: "Mattermost",
+                workspace_type: WorkspaceType::Mattermost,
                 ..
             } => Some(VerifiedNotificationMethod::Mattermost(id)),
             MethodHookKind::Standard
             | MethodHookKind::Verifiable(_)
             | MethodHookKind::Workspace { .. } => None,
         }
+    }
+
+    /// Gives a new Slack, Microsoft Teams or Mattermost method the account its person connected
+    /// in the project themselves (`onBeforeCreate` of Node's `UserSlackService` and the two like
+    /// it), which is also what verifies it. A request that names an account is refused: anybody
+    /// could have their pages sent to somebody else.
+    async fn take_connected_account(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: &mut CreateBy,
+        workspace_type: WorkspaceType,
+        account_id_col: &str,
+        account_name_col: &str,
+    ) -> Result<(), DbError> {
+        let data = &mut create_by.data;
+        if !create_by.props.is_root {
+            if is_set(data, "isVerified") {
+                return refuse("isVerified cannot be set to true");
+            }
+            let is_name_refused = workspace_type == WorkspaceType::Mattermost;
+            let refused = [
+                Some(account_id_col),
+                is_name_refused.then_some(account_name_col),
+            ];
+            if let Some(column) = refused.into_iter().flatten().find(|col| is_set(data, col)) {
+                return refuse(format!("{column} cannot be set directly"));
+            }
+        }
+        let project_id = project_of(data, create_by.props.tenant_id.as_deref());
+        let user_id =
+            read_consistent(data, &USER_KEYS, "User")?.or_else(|| create_by.props.user_id.clone());
+        let (Some(project_id), Some(user_id)) = (project_id, user_id) else {
+            return refuse("projectId and userId are required");
+        };
+        stamp(data, &USER_KEYS, Some(&user_id));
+
+        let workspace = workspace_display_name(workspace_type);
+        let of_the_person = object([("projectId", json!(project_id)), ("userId", json!(user_id))]);
+        let added = ctx
+            .service
+            .count_by(
+                ctx.table,
+                of_the_person.clone(),
+                None,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?;
+        if added.count > 0 {
+            return refuse(format!(
+                "{workspace} is already added as a notification method for this project."
+            ));
+        }
+
+        let connection =
+            read_project_auth(ctx.service, &project_id, workspace_type.as_str()).await?;
+        if !connection.is_some_and(|connection| !connection.auth_token.is_empty()) {
+            return refuse(cannot_post_as_bot_reason(workspace_type, false));
+        }
+
+        let mut link_query = of_the_person;
+        link_query.insert("workspaceType".to_string(), json!(workspace_type.as_str()));
+        let link = find_rows(
+            ctx,
+            "WorkspaceUserAuthToken",
+            only_links_made_by_sign_in(link_query),
+            columns(&["workspaceUserId", "miscData"]),
+            Some(("createdAt", "DESC")),
+            1,
+        )
+        .await?
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+        let Some(account_id) = link
+            .get("workspaceUserId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+        else {
+            return refuse(format!(
+                "Your {workspace} account is not connected to OneUptime in this project yet. Connect it under User Settings > Workspace > {workspace}, then add it here."
+            ));
+        };
+        data.insert(account_id_col.to_string(), json!(account_id));
+        data.insert("isVerified".to_string(), Value::Bool(true));
+
+        // Only a label: without one the method is added all the same.
+        let named_when_connected = |key: &str| {
+            link.get("miscData")
+                .and_then(|misc| misc.get(key))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        let name = match workspace_type {
+            WorkspaceType::Slack => self
+                .workspace_messaging
+                .account_in_workspace(&project_id, &user_id, workspace_type)
+                .await
+                .filter(|account| account.id == account_id.trim())
+                .and_then(|account| account.name),
+            WorkspaceType::Mattermost => named_when_connected("username"),
+            WorkspaceType::MicrosoftTeams | WorkspaceType::Matrix => {
+                named_when_connected("displayName")
+            }
+        };
+        if let Some(name) = name.filter(|name| !name.is_empty()) {
+            data.insert(account_name_col.to_string(), json!(name));
+        }
+        Ok(())
     }
 }
 
@@ -546,91 +661,14 @@ impl ModelHooks for NotificationMethodHooks {
                 account_id_col,
                 account_name_col,
             } => {
-                let Some(project_id) =
-                    project_of(&create_by.data, create_by.props.tenant_id.as_deref())
-                else {
-                    return refuse("projectId is required");
-                };
-                let user_id = read_consistent(&create_by.data, &USER_KEYS, "User")?
-                    .or(create_by.props.user_id.clone());
-                if let Some(ref uid) = user_id {
-                    stamp(&mut create_by.data, &USER_KEYS, Some(uid));
-                    // Refuse duplicates for (projectId, userId).
-                    let dup = ctx
-                        .service
-                        .count_by(
-                            ctx.table,
-                            object([("projectId", json!(project_id)), ("userId", json!(uid))]),
-                            None,
-                            &InteractionProps::root(),
-                            false,
-                        )
-                        .await?;
-                    if dup.count > 0 {
-                        return refuse(format!(
-                            "You already have a {workspace_type} notification method in this project."
-                        ));
-                    }
-                    // Look up WorkspaceUserAuthToken to populate account ID/name if missing.
-                    let has_account_id = create_by
-                        .data
-                        .get(account_id_col)
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| !s.trim().is_empty());
-                    if !has_account_id {
-                        if let (Some(ref pool), Ok(proj_uuid), Ok(user_uuid)) = (
-                            &self.postgres,
-                            Uuid::parse_str(&project_id),
-                            Uuid::parse_str(uid),
-                        ) {
-                            let token_row: Option<(String, Value)> = sqlx::query_as(
-                                r#"SELECT "workspaceUserId", "miscData"
-                                   FROM "WorkspaceUserAuthToken"
-                                   WHERE "projectId" = $1
-                                     AND "userId" = $2
-                                     AND "workspaceType" = $3
-                                     AND "deletedAt" IS NULL
-                                   ORDER BY "updatedAt" DESC
-                                   LIMIT 1"#,
-                            )
-                            .bind(proj_uuid)
-                            .bind(user_uuid)
-                            .bind(workspace_type)
-                            .fetch_optional(pool)
-                            .await
-                            .ok()
-                            .flatten();
-                            if let Some((ws_uid, misc)) = token_row {
-                                create_by
-                                    .data
-                                    .insert(account_id_col.to_string(), json!(ws_uid));
-                                if !is_set(&create_by.data, account_name_col) {
-                                    if let Some(name) = misc
-                                        .get("userName")
-                                        .or_else(|| misc.get("displayName"))
-                                        .or_else(|| misc.get("name"))
-                                        .and_then(Value::as_str)
-                                    {
-                                        create_by
-                                            .data
-                                            .insert(account_name_col.to_string(), json!(name));
-                                    }
-                                }
-                                create_by
-                                    .data
-                                    .insert("isVerified".to_string(), Value::Bool(true));
-                            } else if !create_by.props.is_root {
-                                return refuse(format!(
-                                    "Connect your {workspace_type} account in this project first before adding it as a notification method."
-                                ));
-                            }
-                        }
-                    } else {
-                        create_by
-                            .data
-                            .insert("isVerified".to_string(), Value::Bool(true));
-                    }
-                }
+                self.take_connected_account(
+                    ctx,
+                    &mut create_by,
+                    workspace_type,
+                    account_id_col,
+                    account_name_col,
+                )
+                .await?;
             }
         }
         match pending_dispatch {
@@ -1121,6 +1159,7 @@ impl ModelHooks for PageHooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
     use ou_http_kit::AllowlistEntry;
     use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
     use ou_notifications::email_settings::{EmailServer, MailTransportType};
@@ -1136,6 +1175,7 @@ mod tests {
             rule_column: "userEmailId",
             kind: MethodHookKind::Verifiable(VerifiableChannel::Email),
             postgres: Some(pool.clone()),
+            workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
             encryption_secret: "secret".to_string(),
             billing_enabled: true,
             cache: None,
@@ -1184,6 +1224,7 @@ mod tests {
             rule_column: "userEmailId",
             kind: MethodHookKind::Verifiable(VerifiableChannel::Email),
             postgres: Some(pool.clone()),
+            workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
             encryption_secret: "secret".to_string(),
             billing_enabled: false,
             cache: None,

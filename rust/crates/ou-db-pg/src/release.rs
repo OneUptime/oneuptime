@@ -65,6 +65,15 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             .to_string(),
             non_transactional: false,
         },
+        SqlMigration {
+            timestamp: 1_809_356_000_000,
+            name: "ChatAccountsAndWebhooksGetTheirRules".to_string(),
+            sql: include_str!(
+                "../migrations/1809356000000-ChatAccountsAndWebhooksGetTheirRules.sql"
+            )
+            .to_string(),
+            non_transactional: false,
+        },
     ]
 }
 

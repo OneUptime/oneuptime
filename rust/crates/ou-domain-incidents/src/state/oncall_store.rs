@@ -193,6 +193,14 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         &self,
         project_id: &str,
     ) -> Result<Vec<PagingLadderStep>, DomainError>;
+    /// [`Self::get_default_paging_ladder`] with how each push of it sounds and repeats.
+    async fn get_default_paging_ladder_steps(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<PagingLadderSaveStep>, DomainError> {
+        let steps = self.get_default_paging_ladder(project_id).await?;
+        Ok(steps.into_iter().map(Into::into).collect())
+    }
     /// Sets a project's default paging ladder.
     async fn set_default_paging_ladder(
         &self,
@@ -205,6 +213,15 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         project_id: &str,
         user_id: &str,
     ) -> Result<Vec<PagingLadderStep>, DomainError>;
+    /// [`Self::get_user_paging_ladder`] with how each push of it sounds and repeats.
+    async fn get_user_paging_ladder_steps(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<PagingLadderSaveStep>, DomainError> {
+        let steps = self.get_user_paging_ladder(project_id, user_id).await?;
+        Ok(steps.into_iter().map(Into::into).collect())
+    }
     /// Saves a user's paging ladder in `project_id`.
     async fn set_user_paging_ladder(
         &self,
@@ -226,19 +243,16 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
             steps.iter().map(PagingLadderSaveStep::to_plain).collect();
         if existing == plain {
             return Ok(PagingLadderSaveResult {
-                created_count: 0,
-                updated_count: 0,
-                deleted_count: 0,
                 unchanged_count: plain.len(),
+                ..PagingLadderSaveResult::default()
             });
         }
         self.set_user_paging_ladder(project_id, user_id, plain.clone())
             .await?;
         Ok(PagingLadderSaveResult {
             created_count: plain.len(),
-            updated_count: 0,
             deleted_count: existing.len(),
-            unchanged_count: 0,
+            ..PagingLadderSaveResult::default()
         })
     }
 

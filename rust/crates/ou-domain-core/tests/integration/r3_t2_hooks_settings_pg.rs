@@ -751,7 +751,8 @@ async fn r3_t2_09_connection_hooks_block_cross_tenant_and_cross_label_oracles() 
 /// `#16552` (`R3-T2-10`): `UserNotificationMethodAdminAPI` rejects Project API keys on all 6
 /// routes, rejects departed target users on all 6 routes, handles all 10 channel tables in LIST,
 /// deletion-impact, and DELETE (via `PgService`), honors `allowUnverifiedAdminPhoneNotifications`
-/// on PUT, sends owner security emails, and records redacted audit log entries.
+/// on PUT, sends owner security emails, and records audit log entries without the addresses
+/// (`#17240`).
 #[tokio::test]
 async fn r3_t2_10_user_notification_method_admin_security_10_channels_and_audit() -> TestResult {
     let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -970,7 +971,7 @@ async fn r3_t2_10_user_notification_method_admin_security_10_channels_and_audit(
         resolver,
         Arc::new(PgCoreStore::new(pool.clone())),
     );
-    state.records = Some(records);
+    state.records = Some(Arc::clone(&records));
     state.mail = Some(mail);
     let app = build_router(Arc::new(state));
 
@@ -1227,28 +1228,7 @@ async fn r3_t2_10_user_notification_method_admin_security_10_channels_and_audit(
     .await?;
     assert_eq!(active_pushes, 0);
 
-    // 7. Audit events & owner security emails were recorded for ADD, UPDATE, and DELETEs.
-    let events = audit.events();
-    assert!(
-        events
-            .iter()
-            .any(|e| e.table_name == "UserSMS" && e.operation == "create"),
-        "missing create audit event: {events:?}"
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| e.table_name == "UserSMS" && e.operation == "update"),
-        "missing update audit event: {events:?}"
-    );
-    for tbl in ["UserPush", "UserSlack", "UserWebhook"] {
-        assert!(
-            events
-                .iter()
-                .any(|e| e.table_name == tbl && e.operation == "delete"),
-            "missing delete audit event for {tbl}: {events:?}"
-        );
-    }
+    // 7. The owner is told of each by email.
     let sent_emails = outbox.0.lock().clone();
     assert!(
         sent_emails.len() >= 5,
@@ -1256,6 +1236,108 @@ async fn r3_t2_10_user_notification_method_admin_security_10_channels_and_audit(
         sent_emails.len()
     );
     assert!(sent_emails.iter().all(|m| m.to == "responder@oncall.test"));
+
+    // 8. An email address is added, changed and removed; its owner adds a webhook of their own.
+    let methods = format!("/api/user-notification-method-admin/user/{target_uid}");
+    let (st, added_email) = send_http(
+        &app,
+        Method::POST,
+        &methods,
+        Some(&owner_jwt),
+        None,
+        Some(project),
+        Some(json!({ "methodType": "Email", "value": "pager@oncall.test" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{added_email}");
+    let method_id = |view: &Value| Uuid::parse_str(view["methodId"].as_str().unwrap_or_default());
+    let added_email_id = method_id(&added_email)?;
+    let added_email_path = format!("{methods}/Email/{added_email_id}");
+    for (method, body) in [
+        (Method::PUT, Some(json!({ "value": "other@oncall.test" }))),
+        (Method::DELETE, None),
+    ] {
+        let (st, answer) = send_http(
+            &app,
+            method.clone(),
+            &added_email_path,
+            Some(&owner_jwt),
+            None,
+            Some(project),
+            body,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{method}: {answer}");
+    }
+    records
+        .create(
+            find_table("UserWebhook").ok_or("UserWebhook")?,
+            json_map(json!({
+                "projectId": project.to_string(),
+                "userId": target_uid.to_string(),
+                "name": "Mine",
+                "webhookUrl": "https://hooks.example.com/mine",
+            })),
+            &owner_props(project, target_uid),
+            Vec::new(),
+        )
+        .await?;
+
+    // 9. The audit log holds what the administrator did (#17240): a method that was added is a
+    // create, one that was changed a delete and a create, one that is gone a delete.
+    let events = audit.events();
+    let entries: Vec<(&str, &str, Uuid)> = events
+        .iter()
+        .map(|it| {
+            let id = Uuid::parse_str(&it.record_id)?;
+            Ok((it.table_name.as_str(), it.operation.as_str(), id))
+        })
+        .collect::<TestResult<_>>()?;
+    assert_eq!(
+        entries,
+        [
+            ("UserSMS", "create", method_id(&added_sms)?),
+            ("UserSMS", "delete", sms_id),
+            ("UserSMS", "create", sms_id),
+            ("UserPush", "delete", push_id),
+            ("UserSlack", "delete", slack_id),
+            ("UserWebhook", "delete", webhook_id),
+            ("UserEmail", "create", added_email_id),
+            ("UserEmail", "delete", added_email_id),
+            ("UserEmail", "create", added_email_id),
+            ("UserEmail", "delete", added_email_id),
+        ]
+    );
+    assert!(audit.updates().is_empty());
+    let (by, in_project) = (Some(owner_uid.to_string()), Some(project.to_string()));
+    assert!(events
+        .iter()
+        .all(|it| it.user_id == by && it.tenant_id == in_project));
+    // What is gone is told by whose it was and whether it was verified, never by its address.
+    let gone: Vec<Value> = audit
+        .deletes()
+        .into_iter()
+        .map(|(_, facts)| Value::Object(facts))
+        .collect();
+    let facts = |id: Uuid, was_verified: bool| {
+        json!({
+            "_id": id.to_string(),
+            "projectId": project.to_string(),
+            "userId": target_uid.to_string(),
+            "isVerified": was_verified,
+        })
+    };
+    assert_eq!(
+        gone,
+        [
+            facts(sms_id, false),
+            facts(push_id, true),
+            facts(slack_id, true),
+            facts(webhook_id, true),
+            facts(added_email_id, false),
+            facts(added_email_id, false),
+        ]
+    );
     Ok(())
 }
 

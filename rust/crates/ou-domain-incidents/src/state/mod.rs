@@ -866,10 +866,14 @@ impl IncidentsDomainState {
     /// Writes an audit event to the audit log, where the server keeps one (the Enterprise
     /// Edition's); the Community Edition keeps none, and the event goes nowhere, as in Node.
     pub async fn record_audit_event(&self, event: AuditEvent) {
-        let emitter = self.audit_emitter.read().clone();
-        if let Some(emitter) = emitter {
+        if let Some(emitter) = self.audit_emitter() {
             emitter.emit_audit(event).await;
         }
+    }
+
+    /// The audit log, where the server keeps one.
+    pub(crate) fn audit_emitter(&self) -> Option<Arc<dyn AuditEmitter>> {
+        self.audit_emitter.read().clone()
     }
 
     /// Configures whether SaaS billing enforcement (`CallerPlan` unknown-plan fail-closed) is on.
