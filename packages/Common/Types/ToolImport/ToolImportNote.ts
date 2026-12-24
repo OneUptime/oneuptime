@@ -162,6 +162,8 @@ export enum ToolImportNoteCode {
   // {name}: what the page showed.
   StatusPageResourceNotSupported = "StatusPageResourceNotSupported",
   StatusPageMonitorLeftOut = "StatusPageMonitorLeftOut",
+  StatusPagePartAdded = "StatusPagePartAdded",
+  StatusPagePartByHand = "StatusPagePartByHand",
   // {plan}: the plan that lets visitors choose the parts they follow.
   StatusPageSubscriberChoiceNeedsPlan = "StatusPageSubscriberChoiceNeedsPlan",
   // {plan}: the plan a status page's groups need.

@@ -21,7 +21,7 @@ flowchart TB
 - **키는 한 번만 사용됩니다.** OneUptime이 계정을 읽는 동안 암호화되어 보관되고, 읽기가 끝나는 즉시 삭제됩니다. 성공 여부와는 관계없습니다. 다시 표시되거나 로그에 기록되는 일은 없습니다.
 - **OneUptime은 읽기만 합니다.** Atlassian Statuspage 자체 API만 호출합니다: `api.statuspage.io`. 요청은 1초에 한 번이며, 이는 Statuspage가 키 하나에 허용하는 최대치입니다. Atlassian Statuspage이(가) 속도를 줄이라고 요청하면 기다렸다가 다시 시도합니다.
 - **가져오기를 시작하기 전에는 아무것도 만들어지지 않습니다.** 미리 보기는 항목마다 새 항목인지, 이미 OneUptime에 있는지(그대로 사용됨), 이전 가져오기에서 가져왔는지, 또는 가져올 수 없는 이유가 무엇인지 보여 줍니다.
-- **다시 실행해도 같은 것을 두 번 만들지 않습니다.** OneUptime은 각 가져오기가 가져온 것을 Atlassian Statuspage ID로 기억합니다. Atlassian Statuspage에 페이지나 구성 요소을(를) 추가한 뒤 다시 실행하면 새로운 것만 만들어집니다.
+- **다시 실행해도 같은 것을 두 번 만들지 않습니다.** OneUptime은 각 가져오기가 가져온 것을 Atlassian Statuspage ID로 기억합니다. Atlassian Statuspage에 페이지나 구성 요소을(를) 추가한 뒤 다시 실행하면 새로운 것만 만들어집니다. 가져온 뒤에 상태 페이지에 추가한 것은 OneUptime의 해당 페이지에도 추가됩니다.
 
 ## 시작하기 전에
 
