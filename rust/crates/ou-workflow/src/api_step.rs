@@ -2108,6 +2108,38 @@ mod tests {
         Ok(())
     }
 
+    /// The run's log and the steps after it read why a call failed: never its URL, which can hold
+    /// a secret.
+    #[tokio::test]
+    async fn a_call_that_gets_no_answer_says_why_without_its_url() -> TestResult {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{TEST_HOST}:{}", listener.local_addr()?.port());
+        // It hangs up on the first call, and leaves the next waiting.
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let _ = socket.read(&mut [0; 4096]).await;
+            }
+            let _waiting = listener.accept().await;
+            std::future::pending::<()>().await;
+        });
+        for (remaining_ms, why) in [(10_000, "socket hang up"), (300, "timeout of ")] {
+            let mut harness = StepHarness::new();
+            harness.remaining_ms = remaining_ms;
+            let url = format!("{base}/hooks/it's-a-token?key=it's-a-token");
+            let args = json!({ "url": url, "retry-count": 1, "retry-delay-ms": 60_000 });
+            let (port, values) = seen(run(&mut harness, "api-get", args).await?);
+            assert_eq!(port, "error");
+            let error = values["error"].as_str().unwrap_or_default();
+            assert!(
+                error.starts_with(&format!("Request failed to {base}. {why}")),
+                "{error}"
+            );
+            let told = format!("{values} {:?}", harness.logs);
+            assert!(!told.contains("a-token"), "{told}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn an_ipv6_literal_is_its_own_address() -> TestResult {
         let url = check_url("http://[::1]:8080/x")?;
@@ -2183,8 +2215,7 @@ mod tests {
         let mut harness = StepHarness::new();
         let (port, values) = seen(run(&mut harness, "api-get", json!({ "url": url })).await?);
         assert_eq!(port, "error");
-        let err = values["error"].as_str().unwrap_or_default();
-        assert!(err.starts_with("HTTP request failed:"), "{err}");
+        assert_eq!(values["error"], json!("The server's certificate is self-signed, or signed by a CA OneUptime does not trust, so the request was not sent. Under the step's More fields, paste that CA's certificate in CA certificate, or turn on Allow self-signed certificates."));
 
         // 2. Supplying the server's custom CA PEM succeeds.
         let mut harness = StepHarness::new();
@@ -2202,7 +2233,7 @@ mod tests {
 
         // 3. Supplying an unrelated CA PEM fails TLS verification.
         let mut harness = StepHarness::new();
-        let (port, _) = seen(
+        let (port, values) = seen(
             run(
                 &mut harness,
                 "api-post",
@@ -2211,6 +2242,7 @@ mod tests {
             .await?,
         );
         assert_eq!(port, "error");
+        assert_eq!(values["error"], json!("The server's certificate is not signed by the step's CA certificate, so the request was not sent. Under the step's More fields, paste the certificate of the CA that signed it, or the server's own certificate when it is self-signed."));
 
         // 4. Strict boolean `allow-self-signed-certificates: true` bypasses verification.
         let mut harness = StepHarness::new();
