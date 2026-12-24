@@ -12,9 +12,11 @@ use ou_db_ch::{
     ClickHouseSchemaMigration, ClusterTarget, GitHubChangeRepository, LocalDiskWal, ObjectKind,
     WalConfig, WalRecord, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS, SCHEMA_MIGRATIONS_TABLE,
 };
-use ou_testkit::TestClickHouseDatabase;
+use ou_schema_ir::ch_tables;
+use ou_testkit::{schema_differences, TestClickHouseDatabase};
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::BTreeMap;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -160,6 +162,36 @@ async fn an_unreachable_server_is_reported() -> TestResult {
     Ok(())
 }
 
+/// Where the database is otherwise than the schema describes it (#18339). What is read through a
+/// table `Name` is kept in `NameLocal`, which has the same columns.
+async fn differences(client: &ClickHouseClient) -> Result<Vec<String>, ClickHouseError> {
+    #[derive(Deserialize)]
+    struct Stored {
+        column: String,
+        kind: String,
+    }
+    let columns = format!(
+        "SELECT concat(table, '.', name) AS column, type AS kind FROM system.columns \
+         WHERE database = currentDatabase() AND table != '{SCHEMA_MIGRATIONS_TABLE}' \
+         AND table NOT IN (SELECT name FROM system.tables \
+         WHERE database = currentDatabase() AND engine = 'MaterializedView')"
+    );
+    let stored: Vec<Stored> = client.query_readonly_json_rows(&columns, 60).await?;
+    let stored = stored
+        .into_iter()
+        .map(|stored| (stored.column, stored.kind));
+
+    let mut described = BTreeMap::new();
+    for table in ch_tables() {
+        for column in table.columns() {
+            let (table, column, kind) = (table.table_name, column.key, column.clickhouse_type);
+            described.insert(format!("{table}.{column}"), kind.to_string());
+            described.insert(format!("{table}Local.{column}"), kind.to_string());
+        }
+    }
+    Ok(schema_differences(&described, &stored.collect()))
+}
+
 #[tokio::test]
 async fn the_real_baseline_creates_the_node_release_s_tables() -> TestResult {
     let started = std::time::Instant::now();
@@ -173,6 +205,13 @@ async fn the_real_baseline_creates_the_node_release_s_tables() -> TestResult {
         ))
         .await?;
     assert_eq!(tables.trim(), baseline.objects().len().to_string());
+    let found = differences(&client).await?;
+    assert!(
+        found.is_empty(),
+        "rust/schema-ir/schema-ir.json.gz and rust/crates/ou-db-ch/baseline/schema.sql differ: \
+         {found:#?}. A column stands in both, in the second one in two tables: `Name`, and \
+         `NameLocal` that keeps its rows."
+    );
     let target = ClusterTarget::new(db.database(), TEST_CLUSTER, None)?;
     let plan = plan_clickhouse_baseline(&client, baseline, &target).await?;
     assert!(plan.missing.is_empty());
@@ -249,6 +288,11 @@ async fn the_real_baseline_creates_the_node_release_s_tables() -> TestResult {
     assert_eq!(applied, ["20261216_test_add_note_col"]);
     let rerun = apply_clickhouse_migrations(&client, &target, &custom).await?;
     assert!(rerun.is_empty());
+    // Its column is one that the schema does not have.
+    assert_eq!(
+        differences(&client).await?,
+        ["the schema has no ChangeEventV1Local.migrationTestNote"]
+    );
 
     // Built-in severity canonicalization migration repairs legacy non-canonical rows.
     let now_str = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();

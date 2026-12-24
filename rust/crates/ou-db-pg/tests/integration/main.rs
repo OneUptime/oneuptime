@@ -64,6 +64,7 @@ mod relation_sorts_live;
 mod rows_kept;
 mod rule_emptied_limits;
 mod runs_by_subject;
+mod schema_and_database;
 mod scrub_rules_of_services;
 mod security_and_query_matrix;
 mod server_products;

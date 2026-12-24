@@ -841,43 +841,6 @@ CREATE TABLE public.{} (id integer);
         Ok(())
     }
 
-    /// A test's database holds every column the Schema IR names, those this
-    /// release's migrations add among them (`GlobalConfig.blockedEmailDomains`),
-    /// so a read of any record selects only columns that are there (#15169).
-    #[tokio::test]
-    async fn a_fresh_database_holds_every_column_the_schema_names(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
-        let held: std::collections::BTreeSet<(String, String)> = sqlx::query_as(
-            "SELECT table_name::text, column_name::text FROM information_schema.columns \
-             WHERE table_schema = 'public'",
-        )
-        .fetch_all(&pool)
-        .await?
-        .into_iter()
-        .collect();
-        // Node's virtual columns are computed in the query, not stored (`is_virtual_column`).
-        let missing: Vec<String> = ou_schema_ir::pg_tables()
-            .iter()
-            .flat_map(|table| {
-                table
-                    .columns()
-                    .iter()
-                    .map(move |column| (table.table_name, column.name))
-            })
-            .filter(|(table, column)| !crate::query::is_virtual_column(table, column))
-            .filter(|(table, column)| !held.contains(&(table.to_string(), column.to_string())))
-            .map(|(table, column)| format!("{table}.{column}"))
-            .collect();
-        assert_eq!(missing, Vec::<String>::new());
-        assert!(columns_of(&pool, "GlobalConfig")
-            .await?
-            .contains(&"blockedEmailDomains".to_string()));
-        pool.close().await;
-        drop(db);
-        Ok(())
-    }
-
     #[test]
     fn template_lock_keys_differ_by_name() {
         assert_ne!(template_lock_key("ou_tpl_a"), template_lock_key("ou_tpl_b"));

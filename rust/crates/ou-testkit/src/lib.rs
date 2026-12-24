@@ -19,6 +19,7 @@ mod cancelled_orders;
 mod captured_log;
 mod dashboard_routes;
 mod deliveries;
+mod differences;
 #[cfg(unix)]
 mod failing_listener;
 mod failure_sentences;
@@ -38,6 +39,7 @@ pub use cancelled_orders::CancelledOrders;
 pub use captured_log::CapturedLog;
 pub use dashboard_routes::DashboardRoutes;
 pub use deliveries::Deliveries;
+pub use differences::schema_differences;
 #[cfg(unix)]
 pub use failing_listener::FailingListener;
 pub use failure_sentences::FailureSentences;
