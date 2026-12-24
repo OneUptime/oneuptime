@@ -19,7 +19,7 @@
 //! `SHOW GLOBAL VARIABLES WHERE Variable_name = ?` with a strict `[A-Za-z0-9_.-]` setting name)
 //! use [`build_unpreparable_mysql_sql`].
 
-use super::net::{io_failure, DatabaseTlsOptions};
+use super::net::{io_failure, tls_failure, DatabaseTlsOptions};
 use super::resp::{RespConnectOptions, RespConnection};
 use super::settings::DatabaseTlsMode;
 use super::types::DbError;
@@ -161,8 +161,8 @@ pub fn sql_error(err: sqlx::Error, endpoint: &str, engine_is_mysql: bool) -> DbE
             DbError {
                 code: database.code().map(|code| code.into_owned()),
                 errno,
-                mongo_code: None,
                 message: database.message().to_string(),
+                ..DbError::default()
             }
         }
         sqlx::Error::Io(io) => io_failure(&io, endpoint),
@@ -178,13 +178,13 @@ pub fn sql_error(err: sqlx::Error, endpoint: &str, engine_is_mysql: bool) -> DbE
                     DbError::message("The server does not support SSL connections")
                 };
             }
-            if let Some(inner) = tls.downcast_ref::<std::io::Error>() {
-                return io_failure(inner, endpoint);
+            if let Some(failure) = tls_failure(tls.as_ref()) {
+                return failure;
             }
-            if let Some(inner) = tls.downcast_ref::<rustls::Error>() {
-                return super::net::tls_failure(inner);
+            match tls.downcast_ref::<std::io::Error>() {
+                Some(inner) => io_failure(inner, endpoint),
+                None => DbError::coded("EPROTO", text),
             }
-            DbError::coded("EPROTO", text)
         }
         sqlx::Error::PoolTimedOut => DbError::coded("ETIMEDOUT", "connect ETIMEDOUT"),
         other => DbError::message(other.to_string()),
@@ -339,10 +339,13 @@ pub fn mysql_connect_options(options: &DatabaseConnectOptions) -> MySqlConnectOp
         .no_engine_substitution(false)
         .timezone(None::<String>)
         .set_names(false)
-        .ssl_mode(match options.tls.mode {
-            DatabaseTlsMode::Off => MySqlSslMode::Disabled,
-            DatabaseTlsMode::Verify => MySqlSslMode::VerifyIdentity,
-            DatabaseTlsMode::NoVerify => MySqlSslMode::Required,
+        .ssl_mode(match (options.tls.mode, &options.tls.ca) {
+            (DatabaseTlsMode::Off, _) => MySqlSslMode::Disabled,
+            // The certificate MySQL makes itself names no host, so Node's driver never looked at
+            // the name. The CA's signature is enough where it is one's own CA.
+            (DatabaseTlsMode::Verify, Some(_)) => MySqlSslMode::VerifyCa,
+            (DatabaseTlsMode::Verify, None) => MySqlSslMode::VerifyIdentity,
+            (DatabaseTlsMode::NoVerify, _) => MySqlSslMode::Required,
         });
     if let (DatabaseTlsMode::Verify, Some(ca)) = (options.tls.mode, &options.tls.ca) {
         mysql = mysql.ssl_ca_from_pem(ca.as_bytes().to_vec());

@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Router;
 use http::header::LOCATION;
 use http::{StatusCode, Uri};
+use ou_tls::testing::{cases, Server, Speaks, TestError};
 use parking_lot::Mutex;
 use std::future::pending;
 use tokio::io::AsyncReadExt;
@@ -53,6 +54,36 @@ async fn failure_of(request: DirectRequest) -> Result<DirectError, String> {
         Ok(answer) => Err(format!("it was answered: {answer:?}")),
         Err(error) => Ok(error),
     }
+}
+
+/// Proxmox and OpenStack may have their name in the Common Name alone, which XCP-ng's collector and
+/// agent never look at (#18645).
+#[tokio::test]
+async fn a_certificate_lists_a_name_or_has_it_in_its_common_name() -> Result<(), TestError> {
+    let answer = "HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+    for case in cases()? {
+        let kind = case.kind;
+        let shows = Speaks::Tls13.server(&case.certificate, None)?;
+        let server = Server::answering(shows, answer).await?;
+        let ca = case.ca.pem()?;
+        let ask = |trust| {
+            send(DirectRequest {
+                host: "localhost".to_string(),
+                ..get(server.port(), trust)
+            })
+        };
+        let taken = ask(Trust::Only(ca.clone())).await;
+        assert_eq!(taken.is_ok(), case.refused.is_none(), "{kind}: {taken:?}");
+        let listed = ask(Trust::Listed(ca)).await;
+        let lists = kind == "its name in subjectAltName";
+        assert_eq!(listed.is_ok(), lists, "{kind}: {listed:?}");
+        if let (Ok(_), Err(error)) = (taken, listed) {
+            assert_eq!(error.message, CERTIFICATE_NAMES_NO_ADDRESS, "{kind}");
+            assert_eq!(error.code, Some("ERR_TLS_CERT_ALTNAME_INVALID"));
+            assert!(!error.may_have_been_sent());
+        }
+    }
+    Ok(())
 }
 
 /// A port of 127.0.0.1 nothing listens on.

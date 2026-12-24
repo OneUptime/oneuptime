@@ -13,6 +13,7 @@ workspace = true
 openssl = [
     "dep:native-tls",
     "dep:ou-tls",
+    "native-tls/openssl",
     "reqwest/http2",
     "reqwest/native-tls",
     "reqwest/native-tls-alpn",

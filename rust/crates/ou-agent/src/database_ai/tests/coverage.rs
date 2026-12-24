@@ -16,8 +16,7 @@ use super::super::mysql::{
     parse_mysql_server, probe_mysql, run_mysql_diagnostic,
 };
 use super::super::net::{
-    connect_stream, io_code, io_failure, lookup_failure, tls_client_config, tls_failure,
-    DatabaseTlsOptions,
+    connect_stream, io_code, io_failure, lookup_failure, tls_failure, DatabaseTlsOptions,
 };
 use super::super::postgres::{describe_postgres_error, probe_postgres, run_postgres_diagnostic};
 use super::super::redis::{describe_redis_error, probe_redis, run_redis_diagnostic};
@@ -36,6 +35,7 @@ use super::super::*;
 use crate::resource_ai::{evaluate_resource_argv, GuardedCommand};
 use async_trait::async_trait;
 use ou_config::EnvSource;
+use ou_http_kit::TlsError;
 use ou_resource_policy::database::{parse_database_command, DatabaseEngine};
 use ou_resource_policy::{AiResourceType, ResourceCommandTier};
 use std::io::{Error as IoError, ErrorKind};
@@ -457,8 +457,8 @@ END OF INNODB MONITOR OUTPUT";
             Some(DbError {
                 errno: Some(1094),
                 code: Some("ER_NO_SUCH_THREAD".to_string()),
-                mongo_code: None,
                 message: "Unknown thread id".to_string(),
+                ..DbError::default()
             }),
             None,
             "failed",
@@ -564,10 +564,9 @@ END OF INNODB MONITOR OUTPUT";
         1064,
     ] {
         let err = DbError {
-            code: None,
             errno: Some(errno),
-            mongo_code: None,
             message: "msg".to_string(),
+            ..DbError::default()
         };
         assert!(
             describe_mysql_error(&err, "u", "env").is_some(),
@@ -760,10 +759,9 @@ async fn postgres_mongo_and_redis_uncovered_diagnostics_and_errors() -> TestResu
     );
     for code in [18, 13, 50, 59, 11600, 91] {
         let err = DbError {
-            code: None,
-            errno: None,
             mongo_code: Some(code),
             message: "m".to_string(),
+            ..DbError::default()
         };
         assert!(
             describe_mongo_error(&err, "", "env").is_some(),
@@ -866,7 +864,7 @@ async fn postgres_mongo_and_redis_uncovered_diagnostics_and_errors() -> TestResu
 
 #[tokio::test]
 async fn net_tls_drivers_bson_resp_and_settings_edge_cases() -> TestResult {
-    // 1. net.rs: io_code, tls_failure, io_failure, lookup_failure, tls_client_config
+    // 1. net.rs: io_code, tls_failure, io_failure, lookup_failure
     for (kind, expected) in [
         (ErrorKind::ConnectionRefused, Some("ECONNREFUSED")),
         (ErrorKind::HostUnreachable, Some("EHOSTUNREACH")),
@@ -879,17 +877,24 @@ async fn net_tls_drivers_bson_resp_and_settings_edge_cases() -> TestResult {
     ] {
         assert_eq!(io_code(&IoError::new(kind, "x")), expected);
     }
-    for err in [
-        rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidForName),
-        rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
-        rustls::Error::InvalidCertificate(rustls::CertificateError::Expired),
-        rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidYet),
-        rustls::Error::InvalidCertificate(rustls::CertificateError::Revoked),
-        rustls::Error::InvalidMessage(rustls::InvalidMessage::InvalidContentType),
-        rustls::Error::General("other".to_string()),
-    ] {
-        assert!(tls_failure(&err).code.is_some());
-    }
+    // Why TLS failed is kept with its code, whatever error it is inside. What the network says
+    // is none of TLS.
+    let of_tls = IoError::from(TlsError::NotTls);
+    let failure = tls_failure(&of_tls).ok_or("it is one of TLS")?;
+    assert_eq!(failure.tls.as_deref(), Some(&TlsError::NotTls));
+    assert_eq!(
+        failure.code.as_deref(),
+        Some("ERR_SSL_WRONG_VERSION_NUMBER")
+    );
+    assert_eq!(
+        failure.message,
+        "the server does not speak TLS on this port"
+    );
+    assert_eq!(
+        io_failure(&of_tls, "h:1").tls.as_deref(),
+        Some(&TlsError::NotTls)
+    );
+    assert!(tls_failure(&IoError::new(ErrorKind::ConnectionReset, "r")).is_none());
     assert_eq!(
         io_failure(&IoError::new(ErrorKind::ConnectionReset, "r"), "h:1")
             .code
@@ -912,17 +917,6 @@ async fn net_tls_drivers_bson_resp_and_settings_edge_cases() -> TestResult {
         io_failure(&IoError::new(ErrorKind::UnexpectedEof, "eof"), "h:1")
             .message
             .contains("closed")
-    );
-    assert_eq!(
-        io_failure(
-            &IoError::other(rustls::Error::InvalidCertificate(
-                rustls::CertificateError::Expired
-            )),
-            "h:1"
-        )
-        .code
-        .as_deref(),
-        Some("CERT_HAS_EXPIRED")
     );
     assert_eq!(
         lookup_failure(
@@ -1018,11 +1012,6 @@ async fn net_tls_drivers_bson_resp_and_settings_edge_cases() -> TestResult {
     .ok_or("expected eof error")?;
     assert!(eof_err.code.is_some());
     eof_task.abort();
-    assert!(tls_client_config(&DatabaseTlsOptions {
-        mode: DatabaseTlsMode::Off,
-        ca: None
-    })?
-    .is_none());
 
     // 2. drivers.rs: parameterized vs unpreparable MySQL classification, sql_error, connect_options
     assert!(is_preparable_mysql_statement("SELECT ?"));
@@ -1088,17 +1077,10 @@ async fn net_tls_drivers_bson_resp_and_settings_edge_cases() -> TestResult {
         .as_deref(),
         Some("ECONNREFUSED")
     );
+    let of_tls = sqlx::Error::Tls(Box::new(IoError::from(TlsError::NotTls)));
     assert_eq!(
-        sql_error(
-            sqlx::Error::Tls(Box::new(rustls::Error::InvalidCertificate(
-                rustls::CertificateError::UnknownIssuer
-            ))),
-            "h:1",
-            false
-        )
-        .code
-        .as_deref(),
-        Some("UNABLE_TO_GET_ISSUER_CERT_LOCALLY")
+        sql_error(of_tls, "h:1", false).tls.as_deref(),
+        Some(&TlsError::NotTls)
     );
     assert_eq!(
         sql_error(sqlx::Error::Tls("generic".into()), "h:1", false)
@@ -1417,7 +1399,6 @@ async fn database_executor_ca_errors_timeouts_posture_bson_mongo_wire_and_redis(
         ),
         ("lookup failed", Some("ENOTFOUND"), "does not resolve"),
         ("no route", Some("EHOSTUNREACH"), "no network route"),
-        ("self signed certificate in chain", None, "not trusted"),
         ("does not support SSL", None, "protocol level"),
         ("connect timed out", Some("ETIMEDOUT"), "no answer from"),
         ("socket hang up", Some("ECONNRESET"), "was closed"),

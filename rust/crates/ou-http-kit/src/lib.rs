@@ -30,7 +30,7 @@ pub use body_budget::{BodyBudget, BodyMemory};
 pub use client::{
     backoff_delay, causes, certificate_name_mismatch, certificate_problem, is_retryable_status,
     node_dial_order, parse_retry_after, read_answer, refused_tunnel, send_pinned_request,
-    send_pinned_request_direct, tls_failure_code, unanswered_code, unanswered_reason,
+    send_pinned_request_direct, tls_error, tls_failure_code, unanswered_code, unanswered_reason,
     BoundedResponse, HttpClientError, PinnedRequest, PinnedRequestError, RetryConfig, Unanswered,
     WEBHOOK_MAX_RESPONSE_BYTES,
 };
@@ -64,8 +64,8 @@ pub use step_failure::{
 pub use tls::{
     node_tls_config, node_tls_config_trusting, node_tls_config_with, node_tls_config_with_options,
     trusting_only, trusting_process_roots, warn_if_nothing_is_checked, with_process_roots,
-    CertificateCheck, CertificateProblem, ClientTls, NameMismatch, PresentedCertificate,
-    TlsOptions, TlsStream, TrustRoots, CHECKS_NOTHING,
+    with_roots, CertificateCheck, CertificateProblem, ClientTls, NameMismatch,
+    PresentedCertificate, TlsError, TlsOptions, TlsStream, TrustRoots, CHECKS_NOTHING,
 };
 pub use uri::encode_uri_component;
 pub use user_agent::{outbound_user_agent, program_user_agent};

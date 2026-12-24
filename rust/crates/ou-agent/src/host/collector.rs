@@ -114,7 +114,7 @@ pub async fn verify_secret_key_once(
             }
         }
         Err(err) => {
-            let safe_err = redact_secret(&err.to_string(), secret_key);
+            let safe_err = redact_secret(&told_of_oneuptime(&err), secret_key);
             if is_redirect_refused_error(&err) {
                 KeyVerificationOutcome::Refused(safe_err)
             } else {
@@ -241,7 +241,7 @@ pub async fn post_server_monitor_report(
             Ok((status, ra))
         }
         Err(err) => {
-            let redacted = redact_secret(&err.to_string(), &report.secret_key);
+            let redacted = redact_secret(&told_of_oneuptime(&err), &report.secret_key);
             Err(AgentError::Http(redacted))
         }
     }

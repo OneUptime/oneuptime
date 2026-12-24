@@ -229,7 +229,7 @@ oneuptime whoami --check
 :::
 
 :::details گواهی سرور پذیرفته نشد
-`Error: Request failed to https://... The server's certificate was not accepted` یعنی CLI به گواهی‌ای که سرور نشان داد اعتماد ندارد: اغلب گواهی‌ای که مرجع صدور گواهی خود شرکت شما امضا کرده، یا گواهی‌ای که یک پراکسیِ بازرسی‌کنندهٔ TLS نشان می‌دهد. گواهی مرجع را در یک فایل PEM بگذارید و `NODE_EXTRA_CA_CERTS` را برابر مسیر آن قرار دهید: CLI در کنار گواهی‌های سیستم به آن اعتماد می‌کند. `NODE_TLS_REJECT_UNAUTHORIZED=0` این بررسی را خاموش می‌کند، که فقط برای آزمودن چیزی باید این کار را بکنید.
+`Error: Request failed to https://... The server's certificate was not accepted` یعنی CLI به گواهی‌ای که سرور نشان داد اعتماد ندارد: اغلب گواهی‌ای که مرجع صدور گواهی خود شرکت شما امضا کرده، یا گواهی‌ای که یک پراکسیِ بازرسی‌کنندهٔ TLS نشان می‌دهد. گواهی مرجع را در یک فایل PEM بگذارید و `NODE_EXTRA_CA_CERTS` را برابر مسیر آن قرار دهید: CLI در کنار گواهی‌های سیستم به آن اعتماد می‌کند. `NODE_TLS_REJECT_UNAUTHORIZED=0` این بررسی را خاموش می‌کند، که فقط برای آزمودن چیزی باید این کار را بکنید. The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## گام‌های بعدی

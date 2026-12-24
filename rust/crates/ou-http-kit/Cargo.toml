@@ -11,8 +11,8 @@ workspace = true
 # TLS with OpenSSL, at the level Node had, for all the server's programs. The agent and the CLI
 # are built for Windows, macOS and FreeBSD too, and do without it.
 openssl = [
-    "dep:native-tls",
     "dep:ou-tls",
+    "native-tls/openssl",
     "reqwest/http2",
     "reqwest/native-tls",
     "reqwest/native-tls-alpn",
@@ -34,13 +34,16 @@ hex.workspace = true
 http.workspace = true
 # To tell a connection the server closed before it answered from other failures.
 hyper.workspace = true
-native-tls = { workspace = true, optional = true }
+# The errors of the libraries that make their TLS connections with it: reqwest with the feature
+# `openssl`, sqlx with either.
+native-tls.workspace = true
 ou-runtime.workspace = true
+# The TLS without the feature `openssl`.
+ou-rustls.workspace = true
 ou-tls = { workspace = true, optional = true }
 parking_lot.workspace = true
 rcgen = { workspace = true, optional = true }
 reqwest.workspace = true
-# The TLS without the feature `openssl`, and its check that keeps Node's words for a refusal.
 rustls.workspace = true
 # The roots Node trusts started with `--use-openssl-ca`: OpenSSL's store.
 rustls-native-certs.workspace = true
@@ -49,13 +52,11 @@ sha2.workspace = true
 tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio.workspace = true
-tokio-rustls.workspace = true
 # A client's own limit for connecting.
 tower = { workspace = true, features = ["timeout"] }
 # The warning Node prints for a file of extra certificates it cannot read.
 tracing.workspace = true
 url.workspace = true
-webpki-roots.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
@@ -66,5 +67,9 @@ ou-http-kit = { workspace = true, features = ["testing"] }
 ou-tls = { workspace = true, features = ["testing"] }
 # Certificates for the TLS tests are made when they run: no key is committed.
 rcgen.workspace = true
+# The servers of those tests.
+tokio-rustls.workspace = true
 # The warning a child process logs, read from what it prints.
 tracing-subscriber.workspace = true
+# How many roots the web PKI has.
+webpki-roots.workspace = true

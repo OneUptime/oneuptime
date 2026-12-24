@@ -22,6 +22,7 @@ pub mod connection_string;
 pub mod js;
 pub mod probe_variable;
 pub mod reader;
+pub mod refused_tls;
 pub mod rows;
 pub mod session;
 pub mod statements;
