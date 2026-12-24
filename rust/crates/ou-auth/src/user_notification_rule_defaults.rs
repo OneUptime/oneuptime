@@ -179,8 +179,7 @@ impl DefaultRuleStep {
 /// rules.
 #[derive(Debug, Clone, Copy)]
 pub enum DefaultLadderSource<'a> {
-    /// Read `Project.defaultPagingLadder` from PostgreSQL (falling back to
-    /// immediate rules if the read fails, matching Node).
+    /// Read `Project.defaultPagingLadder` from PostgreSQL.
     ReadFromProject,
     /// Use the `Project.defaultPagingLadder` JSON value the caller already read.
     Provided(Option<&'a Value>),
@@ -307,44 +306,42 @@ fn db(err: sqlx::Error) -> DbError {
     DbError::Database(err.to_string())
 }
 
-async fn read_project_default_ladder(pool: &PgPool, project_id: Uuid) -> Option<Value> {
-    match sqlx::query_scalar::<_, Option<Value>>(
+async fn read_project_default_ladder(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+) -> Result<Option<Value>, sqlx::Error> {
+    let ladder: Option<Option<Value>> = sqlx::query_scalar(
         r#"SELECT "defaultPagingLadder" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    {
-        Ok(ladder) => ladder.flatten(),
-        Err(err) => {
-            tracing::error!(error = %err, "Could not read the project's default ladder.");
-            None
-        }
-    }
+    .fetch_optional(conn)
+    .await?;
+    Ok(ladder.flatten())
 }
 
-/// The steps a method of `channel` gets in every severity of the project. A custom channel has
-/// no channel a default ladder names ([`VerifiedNotificationMethod::channel`]): it is never
-/// filtered by one.
+/// The steps a method of `channel` gets in every severity of the project; an error when the
+/// project's default ladder cannot be read, which is not the same as none. A custom channel has no
+/// channel a default ladder names ([`VerifiedNotificationMethod::channel`]): it is never filtered
+/// by one.
 pub(crate) async fn default_steps(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     project_id: Uuid,
     channel: Option<&str>,
     ladder: DefaultLadderSource<'_>,
-) -> Vec<DefaultRuleStep> {
+) -> Result<Vec<DefaultRuleStep>, sqlx::Error> {
     let Some(channel) = channel else {
-        return vec![DefaultRuleStep::immediate()];
+        return Ok(vec![DefaultRuleStep::immediate()]);
     };
     let loaded;
     let ladder = match ladder {
         DefaultLadderSource::ReadFromProject => {
-            loaded = read_project_default_ladder(pool, project_id).await;
+            loaded = read_project_default_ladder(conn, project_id).await?;
             loaded.as_ref()
         }
         DefaultLadderSource::Provided(provided) => provided,
     };
-    default_ladder_steps_for_channel(ladder, channel)
-        .unwrap_or_else(|| vec![DefaultRuleStep::immediate()])
+    Ok(default_ladder_steps_for_channel(ladder, channel)
+        .unwrap_or_else(|| vec![DefaultRuleStep::immediate()]))
 }
 
 /// The ids of a project's severities of one kind, deterministically ordered.
@@ -582,7 +579,14 @@ pub async fn add_default_notification_rules_for_verified_method_with_options(
     method: VerifiedNotificationMethod,
     ladder: DefaultLadderSource<'_>,
 ) -> Result<u32, DbError> {
-    let steps = default_steps(pool, project_id, method.channel(), ladder).await;
+    let steps = {
+        let mut conn = pool.acquire().await.map_err(db)?;
+        default_steps(&mut conn, project_id, method.channel(), ladder).await
+    };
+    let steps = steps.unwrap_or_else(|error| {
+        tracing::error!(%error, "Could not read the project's default ladder.");
+        vec![DefaultRuleStep::immediate()]
+    });
     let Some(service) = service else {
         let mut tx = pool.begin().await.map_err(db)?;
         lock_defaults(&mut tx, project_id, user_id)

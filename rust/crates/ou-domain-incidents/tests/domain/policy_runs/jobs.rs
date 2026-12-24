@@ -3,6 +3,7 @@
 
 use super::RecordingCache;
 use crate::common::{AnyError, TestResult};
+use ou_auth::member_set_up::NewMember;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::domain_jobs::OVERRIDDEN_JOBS;
 use ou_domain_incidents::policy_runs::ai_holds::REVIEW_AI_FIRST_RESPONDER_HOLDS;
@@ -19,6 +20,7 @@ use ou_domain_incidents::policy_runs::user_on_call_pending::{
     USER_ON_CALL_EXECUTE_PENDING, USER_ON_CALL_SETTLE_STUCK_TIMELINES,
 };
 use ou_domain_incidents::readiness::digest::WEEKLY_READINESS_DIGEST;
+use ou_jobs::PgJobQueue;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::{DeadlineReason, JobDeadline};
@@ -110,22 +112,23 @@ async fn the_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResult
         WEEKLY_READINESS_DIGEST,
     ];
     expected.extend(OVERRIDDEN_JOBS);
-    // Not in Node's catalog: first those that tell people which policies page them.
+    // Not in Node's catalog: first those about the people whom policies page.
     let all_of_its_own = registry.extra_jobs().to_vec();
-    let (tell, jobs_of_its_own): (Vec<&JobSpec>, Vec<&JobSpec>) = all_of_its_own
+    let (of_people, jobs_of_its_own): (Vec<&JobSpec>, Vec<&JobSpec>) = all_of_its_own
         .iter()
         .copied()
-        .partition(|job| job.name.starts_with("OnCallDutyPolicy:Tell"));
-    let tell: Vec<&str> = tell.iter().map(|job| job.name).collect();
+        .partition(|job| job.name.starts_with("OnCallDutyPolicy:"));
+    let of_people: Vec<&str> = of_people.iter().map(|job| job.name).collect();
     assert_eq!(
-        tell,
+        of_people,
         [
             "OnCallDutyPolicy:TellAddedOrRemoved",
             "OnCallDutyPolicy:TellWhoJoined",
-            "OnCallDutyPolicy:TellWhoLeft"
+            "OnCallDutyPolicy:TellWhoLeft",
+            "OnCallDutyPolicy:SetUpWhoJoined"
         ]
     );
-    expected.extend(tell);
+    expected.extend(of_people);
     let names: Vec<&str> = jobs_of_its_own.iter().map(|job| job.name).collect();
     assert_eq!(
         names,
@@ -156,6 +159,55 @@ async fn the_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResult
             "registry runs {job_name} unless it is not ported"
         );
     }
+    Ok(())
+}
+
+/// Somebody who could not be set up as they joined a project can be paged in it once the worker
+/// has run the job that was saved with their membership (#18856).
+#[tokio::test]
+async fn the_job_saved_with_a_membership_gives_them_a_way_to_be_paged() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let [project, team, person] = [(); 3].map(|()| Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ('{project}', 1, 'Acme', 'acme');
+           INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ('{team}', 1, '{project}', 'SRE', 'sre');
+           INSERT INTO "User" ("_id", "version", "name", "email", "slug", "isEmailVerified")
+           VALUES ('{person}', 1, 'Ann', 'ann@example.com', 'ann', true);
+           INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES (1, '{project}', '{team}', '{person}', true);"#
+    )))
+    .execute(&pool)
+    .await?;
+    let mut write = pool.begin().await?;
+    let member = NewMember::left_without(project, person);
+    member.queue_on(&mut write).await?;
+    write.commit().await?;
+
+    let (deps, _cache) = deps(&pool);
+    let mut registry = DomainExecutorRegistry::ported_only();
+    register_executors(&mut registry, &deps);
+    let lease = std::time::Duration::from_secs(60);
+    let job = PgJobQueue::new(pool.clone())
+        .claim_next("Worker", "a-worker", lease)
+        .await?
+        .ok_or("no job waits")?;
+    let mut jobs = registry.extra_jobs().iter().copied();
+    let spec = jobs
+        .find(|spec| job.payload["jobName"] == spec.name)
+        .ok_or("the server has no such job")?;
+    let payload = job.payload.clone();
+    let ctx = WorkerJobContext::new(spec.name, spec.queue, payload, JobDeadline::none());
+    registry.resolve(spec).execute(spec, &ctx).await?;
+    let has: (i64, i64) = sqlx::query_as(
+        r#"SELECT (SELECT count(*) FROM "UserEmail" WHERE "userId" = $1 AND "isVerified"),
+                  (SELECT count(*) FROM "UserNotificationSetting" WHERE "userId" = $1)"#,
+    )
+    .bind(person)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(has, (1, 55));
     Ok(())
 }
 
