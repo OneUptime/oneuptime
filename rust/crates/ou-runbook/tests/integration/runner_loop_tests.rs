@@ -8,6 +8,8 @@ use axum::routing::post;
 use axum::{Json, Router};
 use ou_config::EnvSource;
 use ou_runbook::{RunnerConfig, RunnerRuntime};
+use ou_runtime::own_telemetry::OwnTelemetryCollector;
+use ou_runtime::{init_tracing_with_collector, LogOutput, LogStream};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt as _;
@@ -716,6 +718,113 @@ async fn an_in_cluster_runner_whose_key_is_refused_registers_again_and_goes_on()
     };
     assert_eq!(with_the_old_key(calls.to(HEARTBEAT)), 3);
     assert_eq!(calls.to("/disconnect")[0]["agentKey"], "key-2");
+    Ok(())
+}
+
+/// Sets up this process's log as that of a Runner that exports its own logs too.
+fn log_as_a_runner() {
+    let output = LogOutput {
+        service: "runner",
+        json: true,
+        stream: LogStream::Stderr,
+    };
+    init_tracing_with_collector(output, "info", Some(&OwnTelemetryCollector::new()));
+}
+
+/// What a heartbeat has of this process's log: every message, and those with `marker`.
+fn logged<'a>(heartbeat: &'a Value, marker: &str) -> (usize, Vec<&'a str>) {
+    let lines = heartbeat["recentLogLines"]["lines"].as_array();
+    let messages: Vec<&str> = lines
+        .into_iter()
+        .flatten()
+        .filter_map(|line| line["message"].as_str())
+        .collect();
+    let all = messages.len();
+    let marked = messages
+        .into_iter()
+        .filter_map(|message| message.strip_prefix(marker));
+    (all, marked.collect())
+}
+
+/// OneUptime Health lists them (#17503): each once, however often a heartbeat fails.
+#[tokio::test]
+async fn a_global_runners_heartbeat_has_what_it_warned_of_since_the_last_answered_one() -> TestResult
+{
+    log_as_a_runner();
+    let marker = format!("{}: ", Uuid::new_v4().simple());
+    tracing::warn!("{marker}as it started, token=for-nobody");
+    let of_the_server = marker.clone();
+    let calls = run_with(
+        &[],
+        in_a_hurry,
+        Arc::new(move |path: &str, seen: usize| {
+            if path != HEARTBEAT {
+                return (StatusCode::OK, json!({"job": null}));
+            }
+            let marker = &of_the_server;
+            // What the Runner logs while its heartbeat waits for the answer.
+            match seen {
+                1 => tracing::error!("{marker}then this"),
+                2 => (0..60).for_each(|number| tracing::warn!("{marker}{number}")),
+                _ => tracing::info!("{marker}nobody asked"),
+            }
+            if seen == 1 {
+                return (StatusCode::BAD_GATEWAY, json!({}));
+            }
+            let mut said = granting(false, false);
+            said["isGlobalRunner"] = json!(true);
+            (StatusCode::OK, said)
+        }),
+        |calls| calls.to(HEARTBEAT).len() >= 5,
+        Duration::from_secs(20),
+    )
+    .await?;
+    let heartbeats = calls.to(HEARTBEAT);
+    // It does not know yet that it is a global Runner.
+    assert_eq!(heartbeats[0].get("recentLogLines"), None);
+    let first = "as it started, token=[REDACTED]";
+    assert_eq!(logged(&heartbeats[1], &marker).1, [first]);
+    let (host, sent_from) = (
+        &heartbeats[1]["hostInfo"]["hostname"],
+        &heartbeats[1]["recentLogLines"]["hostname"],
+    );
+    assert!(host.is_string(), "{host}");
+    assert_eq!(sent_from, host);
+    // That one was not answered.
+    assert_eq!(logged(&heartbeats[2], &marker).1, [first, "then this"]);
+    // Of more than fifty, the last.
+    let (all, marked) = logged(&heartbeats[3], &marker);
+    assert_eq!(all, 50);
+    assert_eq!(marked.last(), Some(&"59"));
+    assert!(!marked.contains(&"0"), "{marked:?}");
+    assert_eq!(logged(&heartbeats[4], &marker).1, Vec::<&str>::new());
+    Ok(())
+}
+
+/// It runs on its project's machines, and its log stays there: OneUptime says which Runner is a
+/// global one, and not the Runner's host.
+#[tokio::test]
+async fn a_projects_own_runner_sends_nothing_of_its_log() -> TestResult {
+    log_as_a_runner();
+    for is_global in ["false", "true"] {
+        tracing::warn!("for its project alone");
+        let calls = run_with(
+            &[("ONEUPTIME_RUNNER_IS_GLOBAL", is_global)],
+            in_a_hurry,
+            Arc::new(|path: &str, _: usize| match path {
+                HEARTBEAT => (StatusCode::OK, granting(false, false)),
+                _ => (StatusCode::OK, json!({"job": null})),
+            }),
+            |calls| calls.to(HEARTBEAT).len() >= 3,
+            Duration::from_secs(20),
+        )
+        .await?;
+        let heartbeats = calls.to(HEARTBEAT);
+        assert!(heartbeats.len() >= 3);
+        for heartbeat in &heartbeats {
+            assert_eq!(heartbeat.get("recentLogLines"), None, "{is_global}");
+        }
+    }
     Ok(())
 }
 

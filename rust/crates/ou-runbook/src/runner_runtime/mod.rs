@@ -845,7 +845,12 @@ impl RunnerStanding {
 
     /// Whether this is a global Runner: OneUptime says so, or this host does.
     pub fn is_global_runner(&self) -> bool {
-        self.configured_global || *self.said_global.read() == Some(true)
+        self.configured_global || self.is_said_to_be_global()
+    }
+
+    /// Whether OneUptime says that this is a global Runner.
+    fn is_said_to_be_global(&self) -> bool {
+        *self.said_global.read() == Some(true)
     }
 
     /// What the Runner may do now (Node's `RunnerCapabilities.resolve`).
