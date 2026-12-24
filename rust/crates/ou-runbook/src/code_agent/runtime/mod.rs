@@ -16,14 +16,15 @@ use crate::code_agent_retry::{
 };
 use crate::code_agent_tools::{
     apply_edits, build_system_prompt, code_agent_tool_definitions, command_max_seconds,
-    default_command_timeout_seconds, describe_command_timed_out, describe_edit, parse_plan,
-    read_file_window, read_repository_instructions, render_plan, requested_command_timeout_seconds,
-    shorten_tool_output, CodeAgentRunLimits, PlanStep, RunStop, RunStopReason, SystemPromptOptions,
-    CODE_AGENT_BEGIN,
+    describe_command_timed_out, describe_edit, find_files, git_command, list_directory, parse_plan,
+    read_file_window, read_repository_instructions, read_tool_output, render_plan,
+    repository_files, requested_command_timeout_seconds, search_files, shorten_tool_output,
+    CodeAgentRunLimits, PlanStep, RunStop, RunStopReason, SystemPromptOptions, CODE_AGENT_BEGIN,
 };
-use crate::code_fix_git::git_changed_files;
+use crate::code_fix_git::{git_changed_files, GIT_DEFAULT_TIMEOUT};
 use crate::code_fix_log::CodeFixTaskLog;
 use crate::governance::SecretRedactor;
+use crate::runner_git::WorkingCopy;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -34,7 +35,6 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::process::Command;
 use workspace_tools::*;
 
 // ============================================================================
@@ -686,17 +686,17 @@ impl InHouseCodeAgent {
     }
 
     /// Runs the agent on `prompt` (the task as its handler words it, with everything the
-    /// server sent about it) inside `workspace_dir`. Opens no pull request.
+    /// server sent about it) inside `copy`. Opens no pull request.
     pub fn run_with_prompt<'a>(
         &'a self,
         ctx: &'a CodeFixTaskContext,
-        workspace_dir: &'a Path,
+        copy: &'a WorkingCopy,
         prompt: &'a str,
     ) -> BoxedFuture<'a, Result<CodeAgentRunOutcome, CodeAgentError>> {
-        Box::pin(self.run_session(ctx, workspace_dir, "", false, Some(prompt)))
+        Box::pin(self.run_session(ctx, copy, "", false, Some(prompt)))
     }
 
-    /// Builds and tests the change in `workspace_dir` with the repository's setup, build
+    /// Builds and tests the change in `copy` with the repository's setup, build
     /// and test commands, each for up to [`VERIFICATION_COMMAND_TIMEOUT`]; when one
     /// fails, asks the agent to repair its change (at most
     /// [`MAX_VERIFICATION_REPAIR_ATTEMPTS`] times) and runs them again (Node's
@@ -704,16 +704,16 @@ impl InHouseCodeAgent {
     pub fn verify_with_repairs<'a>(
         &'a self,
         ctx: &'a CodeFixTaskContext,
-        workspace_dir: &'a Path,
+        copy: &'a WorkingCopy,
         original_prompt: &'a str,
     ) -> BoxedFuture<'a, VerificationOutcome> {
-        Box::pin(self.verify_and_repair(ctx, workspace_dir, original_prompt))
+        Box::pin(self.verify_and_repair(ctx, copy, original_prompt))
     }
 
     pub(super) async fn verify_and_repair(
         &self,
         ctx: &CodeFixTaskContext,
-        workspace_dir: &Path,
+        copy: &WorkingCopy,
         original_prompt: &str,
     ) -> VerificationOutcome {
         let commands = verification_commands(ctx);
@@ -732,7 +732,7 @@ impl InHouseCodeAgent {
         self.log_info(&format!(
             "Verifying the fix ({described}) at the repository root..."
         ));
-        let mut failure = self.run_verification(&commands, workspace_dir).await;
+        let mut failure = self.run_verification(&commands, copy.path()).await;
         let mut attempts = 0usize;
         let mut repair_summaries = Vec::new();
         let mut repair_paths: Vec<String> = Vec::new();
@@ -748,11 +748,9 @@ impl InHouseCodeAgent {
             let prompt = build_repair_prompt(original_prompt, &failed);
             // Listed after the commands ran and before the repair, so what they left behind
             // is not taken for the repair's.
-            let before = self.list_dirty_paths(workspace_dir).await;
-            let repaired = self
-                .run_session(ctx, workspace_dir, "", false, Some(&prompt))
-                .await;
-            for path in self.list_dirty_paths(workspace_dir).await {
+            let before = self.list_dirty_paths(copy).await;
+            let repaired = self.run_session(ctx, copy, "", false, Some(&prompt)).await;
+            for path in self.list_dirty_paths(copy).await {
                 if !before.contains(&path) && !repair_paths.contains(&path) {
                     repair_paths.push(path);
                 }
@@ -771,7 +769,7 @@ impl InHouseCodeAgent {
                     break;
                 }
             }
-            failure = self.run_verification(&commands, workspace_dir).await;
+            failure = self.run_verification(&commands, copy.path()).await;
         }
         let attempt_word = |count: usize| if count == 1 { "attempt" } else { "attempts" };
         match failure {
@@ -819,9 +817,9 @@ impl InHouseCodeAgent {
         }
     }
 
-    /// Every changed or new path of `workspace_dir`, as git lists them.
-    pub(super) async fn list_dirty_paths(&self, workspace_dir: &Path) -> Vec<String> {
-        git_changed_files(workspace_dir, &self.redactor)
+    /// Every changed or new path of `copy`, as git lists them.
+    pub(super) async fn list_dirty_paths(&self, copy: &WorkingCopy) -> Vec<String> {
+        git_changed_files(copy, &self.redactor)
             .await
             .unwrap_or_default()
     }
@@ -885,15 +883,15 @@ impl InHouseCodeAgent {
         self
     }
 
-    /// Runs a full server-mediated code-fix session inside `workspace_dir`.
+    /// Runs a full server-mediated code-fix session inside `copy`.
     pub fn run<'a>(
         &'a self,
         ctx: &'a CodeFixTaskContext,
-        workspace_dir: &'a Path,
+        copy: &'a WorkingCopy,
         head_branch: &'a str,
         open_pr_when_changed: bool,
     ) -> BoxedFuture<'a, Result<CodeAgentRunOutcome, CodeAgentError>> {
-        Box::pin(self.run_session(ctx, workspace_dir, head_branch, open_pr_when_changed, None))
+        Box::pin(self.run_session(ctx, copy, head_branch, open_pr_when_changed, None))
     }
 
     fn evaluate_session_turn_limits(
@@ -1062,7 +1060,7 @@ impl InHouseCodeAgent {
     async fn run_session(
         &self,
         ctx: &CodeFixTaskContext,
-        workspace_dir: &Path,
+        copy: &WorkingCopy,
         head_branch: &str,
         open_pr_when_changed: bool,
         prompt: Option<&str>,
@@ -1076,10 +1074,9 @@ impl InHouseCodeAgent {
                 ctx.task_type
             )))?;
 
-        let guard = CodeAgentWorkspaceGuard::new(workspace_dir)?;
-        let instructions = read_repository_instructions(&guard);
         let mut tools_rt =
-            WorkspaceToolRuntime::new(guard, self.sandbox.clone(), self.redactor.clone());
+            WorkspaceToolRuntime::new(copy.clone(), self.sandbox.clone(), self.redactor.clone())?;
+        let instructions = read_repository_instructions(&tools_rt.guard);
         let mut detector = AgentLoopDetector::new();
         let mut fit = ConversationFit::default();
 
