@@ -16,6 +16,7 @@ use ou_resource_policy::openstack::OpenStackChangeReach;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use super::cluster_executor::KUBERNETES_AI_AGENT;
 use super::git_ops::{CommandGitOps, GitOpsLastingFix, RevertWatch};
 use super::resource_type::AiResourceType;
 
@@ -265,6 +266,12 @@ pub struct PlanCommand {
 }
 
 impl PlanCommand {
+    /// Whether it was composed for the Runner in its cluster, not the Kubernetes AI agent there.
+    pub(crate) fn is_for_the_clusters_runner(&self) -> bool {
+        self.step_type == CommandStepType::Kubectl
+            && self.runner_name_snapshot != KUBERNETES_AI_AGENT
+    }
+
     /// The command `value` holds, the plan's `place`th, or none when the plan cannot be trusted
     /// with it.
     fn parse(value: &Value, place: i64) -> Option<Self> {

@@ -120,8 +120,9 @@ async fn target_access_all_gap_codes_and_subject_linking_live_pg() -> TestResult
     let legacy_runner_id = Uuid::new_v4();
 
     sqlx::query(
-        r#"INSERT INTO "Runner" ("_id", version, "projectId", name, slug, key, "connectionStatus", "lastAlive")
-           VALUES ($1, 1, $2, 'Legacy K8s Runner', $3, 'lr-1', 'connected', NOW())"#,
+        r#"INSERT INTO "Runner" ("_id", version, "projectId", name, slug, key, "connectionStatus", "lastAlive", "canRunAiCommands", "hostInfo")
+           VALUES ($1, 1, $2, 'kubernetes-agent/c-legacy', $3, 'lr-1', 'connected', NOW(), TRUE,
+                   '{"kubernetes":{"inCluster":true,"clusterIdentifier":"c-legacy","allowWrites":true}}')"#,
     )
     .bind(legacy_runner_id)
     .bind(project_id)

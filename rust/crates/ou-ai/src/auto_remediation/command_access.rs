@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use super::agent_job::REMOVED_SSH_COMMAND_MESSAGE;
 use super::cloud_targets::{check_change, ChangeCheck};
+use super::cluster_executor::{self, KUBERNETES_AI_AGENT};
 use super::command_plan::{CommandPlan, CommandStepType, PlanCommand};
 use super::command_policy::{evaluate_bash_command, BashPolicyVerdict};
 use super::resource_type::AiResourceType;
@@ -59,31 +60,77 @@ struct Access {
     allowlist: Vec<String>,
     /// Whether the project has OneUptime AI on.
     is_ai_on: bool,
-    /// Its agent, and whether that is there to take a command.
-    agent: Option<(Uuid, bool)>,
+    /// What runs its commands.
+    agent: Option<Agent>,
+}
+
+/// What runs the commands of a cluster or a resource.
+struct Agent {
+    id: Uuid,
+    /// Why it takes none now; none when it does.
+    refuses: Option<String>,
 }
 
 impl Access {
-    /// Reads the row `id` of `table` in the project of `fix`, its agent joined as `agent`.
+    /// The cluster `id` in the project of `fix`: its Kubernetes AI agent runs its commands, or
+    /// the Runner in it.
+    async fn of_cluster(
+        pool: &PgPool,
+        fix: &Suggestion,
+        id: Uuid,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let cluster = cluster_executor::of_cluster(pool, fix.project_id, id).await?;
+        let agent = cluster
+            .and_then(|cluster| cluster.executor)
+            .map(|executor| Agent {
+                id: executor.id,
+                refuses: executor.refusal(),
+            });
+        let allowlist = "aiKubectlCommandAllowlist";
+        Self::read(pool, fix, "KubernetesCluster", allowlist, agent, id).await
+    }
+
+    /// The resource `id` of the kind `kind` in the project of `fix`, with its agent.
+    async fn of_resource(
+        pool: &PgPool,
+        fix: &Suggestion,
+        kind: AiResourceType,
+        id: Uuid,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let agent: Option<(Uuid, Option<String>)> = sqlx::query_as(
+            r#"SELECT "_id", "connectionStatus" FROM "ResourceAiAgent"
+               WHERE "resourceId" = $1 AND "resourceType" = $2 AND "projectId" = $3
+                 AND "deletedAt" IS NULL
+               ORDER BY "lastAliveAt" DESC NULLS LAST LIMIT 1"#,
+        )
+        .bind(id)
+        .bind(kind.as_str())
+        .bind(fix.project_id)
+        .fetch_optional(pool)
+        .await?;
+        let agent = agent.map(|(id, status)| Agent {
+            id,
+            refuses: (status.as_deref() != Some("connected"))
+                .then(|| not_connected(kind.agent_display_name())),
+        });
+        Self::read(pool, fix, kind.table(), "aiCommandAllowlist", agent, id).await
+    }
+
+    /// Reads the row `id` of `table` in the project of `fix`, whose commands `agent` runs.
     async fn read(
         pool: &PgPool,
         fix: &Suggestion,
         table: &str,
         allowlist: &str,
-        agent: &str,
+        agent: Option<Agent>,
         id: Uuid,
     ) -> Result<Option<Self>, sqlx::Error> {
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT place."name", place."aiRemediationMode", place."{allowlist}" AS "allowlist",
-                      COALESCE(project."enableAi", TRUE) AS "isAiOn", agent."_id" AS "agentId",
-                      (agent."connectionStatus" = 'connected') AS "isConnected"
+                      COALESCE(project."enableAi", TRUE) AS "isAiOn"
                FROM "{table}" place
                INNER JOIN "Project" project
                  ON project."_id" = place."projectId" AND project."deletedAt" IS NULL
-               LEFT JOIN LATERAL (
-                   SELECT a."_id", a."connectionStatus" FROM {agent} AND a."deletedAt" IS NULL
-                   ORDER BY a."lastAliveAt" DESC NULLS LAST LIMIT 1
-               ) agent ON TRUE
                WHERE place."_id" = $1 AND place."projectId" = $2 AND place."deletedAt" IS NULL"#
         )))
         .bind(id)
@@ -94,14 +141,12 @@ impl Access {
             return Ok(None);
         };
         let allowlist: Option<Value> = row.try_get("allowlist")?;
-        let agent: Option<Uuid> = row.try_get("agentId")?;
-        let is_connected: Option<bool> = row.try_get("isConnected")?;
         Ok(Some(Self {
             name: row.try_get("name")?,
             mode: row.try_get("aiRemediationMode")?,
             allowlist: entries(allowlist.as_ref()),
             is_ai_on: row.try_get("isAiOn")?,
-            agent: agent.map(|id| (id, is_connected == Some(true))),
+            agent,
         }))
     }
 
@@ -115,14 +160,28 @@ impl Access {
         if !self.is_ai_on {
             return no_longer("AI is disabled for this project");
         }
-        match self.agent {
-            Some((id, _)) if !id.to_string().eq_ignore_ascii_case(&command.runner_id) => Some(format!(
-                "{what} is no longer reached through the {agent_name} this plan was composed for (the agent was reset or replaced)"
-            )),
-            Some((_, true)) => None,
-            _ => no_longer(&format!("its {agent_name} is not connected")),
+        let Some(agent) = &self.agent else {
+            return no_longer(&not_connected(agent_name));
+        };
+        if !agent
+            .id
+            .to_string()
+            .eq_ignore_ascii_case(&command.runner_id)
+        {
+            return Some(if command.is_for_the_clusters_runner() {
+                let runner = &command.runner_name_snapshot;
+                format!("{what} is no longer reached through Runner \"{runner}\", which this plan was composed for")
+            } else {
+                format!("{what} is no longer reached through the {agent_name} this plan was composed for (the agent was reset or replaced)")
+            });
         }
+        agent.refuses.as_deref().and_then(no_longer)
     }
+}
+
+/// Why nothing runs a command while the agent `name` is away.
+fn not_connected(name: &str) -> String {
+    format!("its {name} is not connected")
 }
 
 /// The entries of an allowlist as it is stored.
@@ -266,7 +325,7 @@ pub async fn refusal(
     purpose: Purpose,
 ) -> Option<String> {
     let (place, agent_name) = match command.step_type {
-        CommandStepType::Kubectl => ("cluster".to_string(), "Kubernetes AI agent"),
+        CommandStepType::Kubectl => ("cluster".to_string(), KUBERNETES_AI_AGENT),
         CommandStepType::ResourceCommand => {
             let Some(kind) = command.resource_type else {
                 return Some("the resource command names no valid resource".to_string());
@@ -299,25 +358,8 @@ pub async fn refusal(
         name.clone().unwrap_or_else(|| id.to_string())
     );
     let access = match command.resource_type {
-        None => {
-            let agent = r#""KubernetesAiAgent" a WHERE a."kubernetesClusterId" = place."_id""#;
-            Access::read(
-                pool,
-                fix,
-                "KubernetesCluster",
-                "aiKubectlCommandAllowlist",
-                agent,
-                id,
-            )
-            .await
-        }
-        Some(kind) => {
-            let agent = format!(
-                r#""ResourceAiAgent" a WHERE a."resourceId" = place."_id" AND a."resourceType" = '{}'"#,
-                kind.as_str()
-            );
-            Access::read(pool, fix, kind.table(), "aiCommandAllowlist", &agent, id).await
-        }
+        None => Access::of_cluster(pool, fix, id).await,
+        Some(kind) => Access::of_resource(pool, fix, kind, id).await,
     };
     let access = match access {
         Ok(Some(access)) => access,

@@ -84,7 +84,10 @@ fn runner_summary_json(runner: &ClusterExecutorSummary) -> Value {
             None => Value::Null,
         },
     );
-    obj.insert("canRunAiCommands".to_string(), json!(true));
+    obj.insert(
+        "canRunAiCommands".to_string(),
+        json!(runner.takes_ai_commands),
+    );
     if let Some(posture) = &runner.posture {
         obj.insert(
             "posture".to_string(),
@@ -301,6 +304,8 @@ mod tests {
                 },
                 is_online: true,
                 is_legacy_runner: legacy_runner,
+                takes_ai_commands: true,
+                is_in_its_cluster: true,
                 posture: Some(KubernetesAgentPosture {
                     in_cluster: true,
                     allow_writes: false,
