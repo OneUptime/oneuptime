@@ -1429,7 +1429,7 @@ impl AppDatabase {
     }
 
     /// The queue workflows are started on, for what starts one that no record's change does
-    /// (a form somebody submitted).
+    /// (a form somebody submitted, an email).
     pub fn workflow_runs(&self) -> Arc<PgRunQueue> {
         Arc::clone(&self.workflow_runs)
     }

@@ -5,9 +5,12 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_base_api::InMemoryAuthResolver;
+use ou_base_api::{
+    AuthResolver, InMemoryAuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan,
+};
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
+use ou_crypto::{decrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_db_ch::testing::{fresh_clickhouse, TestingError};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseError};
 use ou_db_pg::testing::fresh_pool;
@@ -42,12 +45,14 @@ use ou_monitor::telemetry_monitor::{
     should_process_server_monitor, step_lookback_seconds, unwrap_server_monitor_payload,
     CheckServerOnlineStatusExecutor, IncomingEmailIngestJob, ProbeStatusMonitorEvaluator,
     ProbeStatusMonitorSweepExecutor, ServerMonitorIngestJob, TelemetryMonitorEvaluationJob,
-    TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor, WorkflowSubscriptionPlan,
+    TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
 };
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobKind, JobSpec};
 use ou_workers::cron::{WorkerJobContext, WorkerJobHandler};
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
+use ou_workers::PgQueueBackend;
+use ou_workflow::{PgRunQueue, WorkflowQuotaCache};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -2948,6 +2953,24 @@ async fn seed_project_and_statuses(
     Ok((project_id, op_id, down_id))
 }
 
+/// What starts the workflows of `pool`, by the plans of their projects that `standing` tells.
+pub(crate) fn workflow_runs(pool: &PgPool, standing: Arc<dyn AuthResolver>) -> PgRunQueue {
+    let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+    let service = Arc::new(PgService::new(executor, PgServiceConfig::default()));
+    let jobs = Arc::new(PgQueueBackend::new(pool.clone()));
+    PgRunQueue::new(pool.clone(), service, standing, jobs)
+}
+
+/// The JSON that a run started by [`workflow_runs`] keeps, which the database holds as `stored`:
+/// encrypted.
+fn values_kept_as(stored: &str) -> Result<String, Box<dyn Error + Send + Sync>> {
+    assert!(stored.starts_with(ENCRYPTED_VALUE_PREFIX), "{stored}");
+    Ok(decrypt(
+        stored,
+        &PgServiceConfig::default().encryption_secret,
+    )?)
+}
+
 async fn insert_monitor(
     pool: &PgPool,
     project_id: Uuid,
@@ -3569,7 +3592,9 @@ async fn telemetry_evaluator_and_extra_monitors_live_pg_ch() -> TestResult {
     .await?;
 
     PgJobQueue::new(pool.clone()).ensure_schema().await?;
-    let email_job = IncomingEmailIngestJob::new(evaluator.clone(), keys.clone());
+    let standing = Arc::new(InMemoryAuthResolver::new("cov-m2-runs"));
+    let email_job = IncomingEmailIngestJob::new(evaluator.clone(), keys.clone())
+        .with_workflow_runs(Arc::new(workflow_runs(&pool, standing)));
     assert!(email_job.apply(&json!({})).await.is_err());
     // Unknown workflow key -> ignored cleanly
     assert!(email_job
@@ -3602,9 +3627,10 @@ async fn telemetry_evaluator_and_extra_monitors_live_pg_ch() -> TestResult {
     .bind(wf_id)
     .fetch_optional(&pool)
     .await?;
-    let stored_trigger_str = log_row
+    let stored = log_row
         .and_then(|(tv,)| tv)
         .ok_or("expected WorkflowLog.triggerValues")?;
+    let stored_trigger_str = values_kept_as(&stored)?;
     let stored_trigger: Value = serde_json::from_str(&stored_trigger_str)?;
     assert_eq!(stored_trigger["html-body"], "<p>Trigger</p>");
     assert!(stored_trigger.get("htmlBody").is_none());
@@ -3853,7 +3879,9 @@ async fn profile_monitor_hydrates_profile_stack_enforces_retention_and_narrows_u
 }
 
 /// A4-T6-13: Incoming-email workflow delivery enforces billing plan limits, unpaid
-/// subscription lockouts, and rolling 30-day workflow quota + cache accounting.
+/// subscription lockouts, and rolling 30-day workflow quota + cache accounting. An email starts one
+/// run however often its job is tried, and every run's row keeps the email encrypted, a refused
+/// one's too.
 #[tokio::test]
 async fn incoming_email_workflow_delivery_enforces_plan_unpaid_and_30d_quota() -> TestResult {
     let Some((_pg_guard, pool)) = fresh_pool().await? else {
@@ -3891,31 +3919,45 @@ async fn incoming_email_workflow_delivery_enforces_plan_unpaid_and_30d_quota() -
     .execute(&pool)
     .await?;
 
-    let plans = vec![
-        WorkflowSubscriptionPlan {
-            name: "Free".to_string(),
-            monthly_plan_id: "plan-free-m".to_string(),
-            yearly_plan_id: "plan-free-y".to_string(),
-        },
-        WorkflowSubscriptionPlan {
-            name: "Growth".to_string(),
-            monthly_plan_id: "plan-growth-m".to_string(),
-            yearly_plan_id: "plan-growth-y".to_string(),
-        },
-    ];
+    let settings = PgAuthSettings {
+        billing_enabled: true,
+        subscription_plans: vec![
+            SubscriptionPlan {
+                name: "Free".to_string(),
+                monthly_plan_id: "plan-free-m".to_string(),
+                yearly_plan_id: "plan-free-y".to_string(),
+            },
+            SubscriptionPlan {
+                name: "Growth".to_string(),
+                monthly_plan_id: "plan-growth-m".to_string(),
+                yearly_plan_id: "plan-growth-y".to_string(),
+            },
+        ],
+        ..PgAuthSettings::default()
+    };
+    let standing = Arc::new(PgAuthResolver::with_signing_key(
+        pool.clone(),
+        settings,
+        String::new(),
+    ));
     let cache = Arc::new(LocalCacheBackend::new(256));
-    let email_job = IncomingEmailIngestJob::new(evaluator, keys)
-        .with_billing_config(true, plans)
-        .with_workflow_quota_cache(
-            Arc::clone(&cache) as Arc<dyn CacheBackend>,
-            Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>,
-            std::time::Duration::from_secs(300),
-        );
-    let email_payload = json!({
-        "workflowSecretKey": wf_key.to_string(),
-        "emailFrom": "sender@example.com",
-        "emailSubject": "Hello workflow"
-    });
+    let quota_cache = WorkflowQuotaCache::new(
+        Arc::clone(&cache) as Arc<dyn CacheBackend>,
+        Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>,
+        std::time::Duration::from_secs(300),
+    );
+    let runs = workflow_runs(&pool, Arc::clone(&standing) as Arc<dyn AuthResolver>)
+        .with_quota_cache(quota_cache);
+    let email_job = IncomingEmailIngestJob::new(evaluator, keys).with_workflow_runs(Arc::new(runs));
+    let email_received_at = |received_at: &str| {
+        json!({
+            "workflowSecretKey": wf_key.to_string(),
+            "emailFrom": "sender@example.com",
+            "emailSubject": "Hello workflow",
+            "receivedAt": received_at
+        })
+    };
+    let project = project_id.to_string();
     let quota_key = format!("oneuptime:workflow:quota:30d:{project_id}");
 
     // 1. Free plan -> refused with Workflow Count Exceeded, 0 jobs enqueued.
@@ -3929,7 +3971,9 @@ async fn incoming_email_workflow_delivery_enforces_plan_unpaid_and_30d_quota() -
     .bind(project_id)
     .execute(&pool)
     .await?;
-    email_job.apply(&email_payload).await?;
+    email_job
+        .apply(&email_received_at("2026-06-15T12:00:01.000Z"))
+        .await?;
     let (free_status, free_logs): (String, String) = sqlx::query_as(
         r#"SELECT "workflowStatus", "logs" FROM "WorkflowLog" WHERE "workflowId" = $1 ORDER BY "createdAt" DESC LIMIT 1"#,
     )
@@ -3950,7 +3994,10 @@ async fn incoming_email_workflow_delivery_enforces_plan_unpaid_and_30d_quota() -
     .bind(project_id)
     .execute(&pool)
     .await?;
-    email_job.apply(&email_payload).await?;
+    standing.forget_current_plan(&project).await;
+    email_job
+        .apply(&email_received_at("2026-06-15T12:00:02.000Z"))
+        .await?;
     let (unpaid_status, unpaid_logs): (String, String) = sqlx::query_as(
         r#"SELECT "workflowStatus", "logs" FROM "WorkflowLog" WHERE "workflowId" = $1 ORDER BY "createdAt" DESC LIMIT 1"#,
     )
@@ -3969,6 +4016,7 @@ async fn incoming_email_workflow_delivery_enforces_plan_unpaid_and_30d_quota() -
     .bind(project_id)
     .execute(&pool)
     .await?;
+    standing.forget_current_plan(&project).await;
     cache
         .set(
             &quota_key,
@@ -3976,7 +4024,9 @@ async fn incoming_email_workflow_delivery_enforces_plan_unpaid_and_30d_quota() -
             std::time::Duration::from_secs(300),
         )
         .await?;
-    email_job.apply(&email_payload).await?;
+    email_job
+        .apply(&email_received_at("2026-06-15T12:00:03.000Z"))
+        .await?;
     let (limit_status, limit_logs): (String, String) = sqlx::query_as(
         r#"SELECT "workflowStatus", "logs" FROM "WorkflowLog" WHERE "workflowId" = $1 ORDER BY "createdAt" DESC LIMIT 1"#,
     )
@@ -3994,8 +4044,11 @@ async fn incoming_email_workflow_delivery_enforces_plan_unpaid_and_30d_quota() -
     assert_eq!(scheduled_before, 0);
 
     // 4. Active Growth plan under limit (cache cleared -> seeded from PG count 0, then incremented to 1).
+    // Its job is tried twice, and it starts one run.
     cache.delete(&quota_key).await?;
-    email_job.apply(&email_payload).await?;
+    let email = email_received_at("2026-06-15T12:00:04.000Z");
+    email_job.apply(&email).await?;
+    email_job.apply(&email).await?;
     let scheduled_after: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "WorkflowLog" WHERE "workflowId" = $1 AND "workflowStatus" = 'Scheduled'"#,
     )
@@ -4008,5 +4061,17 @@ async fn incoming_email_workflow_delivery_enforces_plan_unpaid_and_30d_quota() -
         Some("1"),
         "quota cache must be seeded to 0 and incremented to 1 after scheduling"
     );
+
+    let rows: Vec<Option<String>> =
+        sqlx::query_scalar(r#"SELECT "triggerValues" FROM "WorkflowLog" WHERE "workflowId" = $1"#)
+            .bind(wf_id)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(rows.len(), 4);
+    for stored in rows {
+        let values = values_kept_as(stored.as_deref().unwrap_or_default())?;
+        let values: Value = serde_json::from_str(&values)?;
+        assert_eq!(values["subject"], "Hello workflow");
+    }
     Ok(())
 }

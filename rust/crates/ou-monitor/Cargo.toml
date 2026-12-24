@@ -36,6 +36,7 @@ ou-telemetry.workspace = true
 ou-tz.workspace = true
 ou-wire.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers" }
+ou-workflow = { version = "18.8.0", path = "../ou-workflow" }
 parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true

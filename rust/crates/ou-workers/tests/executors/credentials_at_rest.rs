@@ -20,6 +20,8 @@ use uuid::Uuid;
 
 const JOB: &str = "CredentialsAtRest:EncryptInPlace";
 const SECRET: &str = "credentials-at-rest-test-secret";
+/// The workflow that emails start.
+const WORKFLOW: Uuid = Uuid::from_u128(0x18672);
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -140,6 +142,12 @@ fn required(table: &str) -> &'static [(&'static str, &'static str)] {
             ("probeId", "gen_random_uuid()"),
             ("cidr", "'10.0.0.0/24'"),
         ],
+        "WorkflowLog" => &[
+            PROJECT,
+            ("workflowId", "'00000000-0000-0000-0000-000000018672'"),
+            ("logs", "'Scheduled.'"),
+            ("workflowStatus", "'Scheduled'"),
+        ],
         _ => &[],
     }
 }
@@ -160,6 +168,14 @@ async fn seed(
     sqlx::query("SET session_replication_role = replica")
         .execute(&mut *connection)
         .await?;
+    sqlx::query(
+        r#"INSERT INTO "Workflow" ("_id", "version", "projectId", "name", "slug", "incomingEmailSecretKey")
+           VALUES ($1, 1, $1, 'Mail', 'mail', $2) ON CONFLICT DO NOTHING"#,
+    )
+    .bind(WORKFLOW)
+    .bind(encrypt("the key in its address", SECRET))
+    .execute(&mut *connection)
+    .await?;
     let mut ids = BTreeMap::new();
     for (table, targets) in tables {
         let id = Uuid::new_v4();
@@ -233,17 +249,17 @@ fn is_protected(target: &ColumnToEncrypt, value: &Value) -> bool {
 
 /// The upgrade happened `ago`: when each group's data migration ran.
 async fn upgraded(pool: &PgPool, ago: Duration) -> Res<()> {
+    let migrations: Vec<&str> = GROUPS.iter().map(|group| group.migration).collect();
+    sqlx::query(r#"DELETE FROM "DataMigrations" WHERE "name" = ANY($1)"#)
+        .bind(&migrations)
+        .execute(pool)
+        .await?;
     sqlx::query(
-        r#"UPDATE "DataMigrations" SET "executedAt" = now() - make_interval(secs => $1)
-           WHERE "name" = ANY($2)"#,
+        r#"INSERT INTO "DataMigrations" ("version", "name", "executed", "executedAt")
+           SELECT 1, "of", TRUE, now() - make_interval(secs => $1) FROM unnest($2::text[]) "of""#,
     )
     .bind(ago.num_seconds() as f64)
-    .bind(
-        GROUPS
-            .iter()
-            .map(|group| group.migration)
-            .collect::<Vec<_>>(),
-    )
+    .bind(&migrations)
     .execute(pool)
     .await?;
     Ok(())
@@ -296,7 +312,7 @@ async fn a_day_after_the_upgrade_every_credential_stored_as_written_is_encrypted
     // A day later each is encrypted where it is, a deleted row's too, and reads the same.
     upgraded(&pool, Duration::hours(25)).await?;
     let first = run_job(&server, JOB, JobDeadline::none()).await?;
-    assert_eq!(first.records_processed, 2 * 39);
+    assert_eq!(first.records_processed, 2 * 40);
     for target in columns() {
         for id in [live[target.table], deleted[target.table]] {
             let value = stored(&pool, &target, id).await?;
@@ -306,11 +322,8 @@ async fn a_day_after_the_upgrade_every_credential_stored_as_written_is_encrypted
         }
     }
     // The rest of a JSON value is as it was.
-    let sets = ColumnToEncrypt {
-        kind: "discovery scan",
-        table: "NetworkDeviceDiscoveryScan",
-        column: "snmpConfigs",
-    };
+    let is_sets = |target: &ColumnToEncrypt| target.column == "snmpConfigs";
+    let sets = columns().into_iter().find(is_sets).ok_or("snmpConfigs")?;
     let value = stored(&pool, &sets, live[sets.table]).await?;
     assert_eq!(
         (&value[0]["name"], &value[0]["snmpPort"]),
@@ -390,16 +403,7 @@ async fn a_run_that_cannot_go_on_records_nothing_and_the_next_goes_on() -> TestR
             (CredentialsAtRestOutcome::NotUpgradedYet, 0)
         );
     }
-    for group in GROUPS {
-        sqlx::query(
-            r#"INSERT INTO "DataMigrations" ("_id", "version", "name", "executed", "executedAt")
-               VALUES ($1, 1, $2, true, now() - interval '25 hours')"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(group.migration)
-        .execute(&pool)
-        .await?;
-    }
+    upgraded(&pool, Duration::hours(25)).await?;
     // A run out of time reads nothing.
     let passed = JobDeadline::none();
     passed.end(DeadlineReason::Timeout("its time is up".to_string()));
