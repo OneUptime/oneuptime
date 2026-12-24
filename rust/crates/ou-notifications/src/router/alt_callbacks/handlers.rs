@@ -574,8 +574,8 @@ pub async fn handle_telnyx_sms_status_callback(
     let sig = header_str(&headers, "telnyx-signature-ed25519");
     let now = Utc::now().timestamp();
     // Without a key saved, the token in the address, which only Telnyx was told, vouches for it.
-    if !keys.is_empty()
-        && !keys
+    if keys.is_empty()
+        || !keys
             .iter()
             .any(|k| verify_telnyx_webhook_signature(k, ts, sig, &body, now))
     {
@@ -893,8 +893,8 @@ pub async fn handle_telnyx_call_status_callback(
     let sig = header_str(&headers, "telnyx-signature-ed25519");
     let now = Utc::now().timestamp();
     // Without a key saved, the token in the address, which only Telnyx was told, vouches for it.
-    if !keys.is_empty()
-        && !keys
+    if keys.is_empty()
+        || !keys
             .iter()
             .any(|k| verify_telnyx_webhook_signature(k, ts, sig, &body, now))
     {
@@ -1048,7 +1048,7 @@ pub async fn handle_plivo_answer_webhook(
         return json_error(StatusCode::FORBIDDEN, "invalid plivo signature");
     }
 
-    let xml = if let Some(key) = form_or_json_str(None, &form_body, &["Digits"]) {
+    let xml = if let Some(key) = form_or_json_str(None, &form_body, &["NoDigits"]) {
         if let Some(page) = log.user_on_call_log_timeline_id.as_deref() {
             if let Err(error) = store.apply_on_call_keypad_digit(page, &key).await {
                 tracing::error!(%error, call_log_id = %log.id, "The key pressed on a call through Plivo could not be applied");

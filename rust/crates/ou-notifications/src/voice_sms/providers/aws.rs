@@ -195,7 +195,7 @@ pub(super) async fn end_user_messaging(
             ),
             (
                 "OriginationIdentity",
-                message.setting("originationIdentity").map(Into::into),
+                message.setting("fromNumber").map(Into::into),
             ),
             ("ConfigurationSetName", configuration_set),
             ("MaxPrice", message.setting("maxPrice").map(Into::into)),

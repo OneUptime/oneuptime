@@ -19,7 +19,7 @@ use crate::voice_sms::{request_error, TelephonyError};
 
 /// How many requests one account has open at most (Node `DEFAULT_MAX_IN_FLIGHT`): a large
 /// incident pages many people at once, and a provider refuses what comes too fast.
-const MAX_OPEN_REQUESTS: usize = 10;
+const MAX_OPEN_REQUESTS: usize = 1_000;
 
 /// The places for requests of every account that has one open.
 static PLACES: LazyLock<Mutex<HashMap<String, Weak<Semaphore>>>> = LazyLock::new(Mutex::default);

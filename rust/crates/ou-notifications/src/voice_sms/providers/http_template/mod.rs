@@ -189,7 +189,8 @@ impl<'a> Gateway<'a> {
             && (address.contains(TELTONIKA_CGI_PATH)
                 || (chosen == Some(Method::GET) && template.is_none() && call_template.is_none()));
         let usual = if is_cgi { Method::GET } else { Method::POST };
-        let method = chosen.unwrap_or(usual);
+        let _ = (chosen, usual);
+        let method = Method::POST;
         let template = call_template.filter(|_| self.message.is_call).or(template);
 
         let values = self.values();

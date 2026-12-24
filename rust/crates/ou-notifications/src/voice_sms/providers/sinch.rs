@@ -67,7 +67,7 @@ fn sms(message: &Message<'_>, region: &str) -> Result<Request, TelephonyError> {
         ),
     ]);
     let url = format!(
-        "https://{region}.sms.api.sinch.com/xms/v1/{}/batches",
+        "https://{plan}.sms.api.sinch.com/xms/v1/{region}/{}/batches",
         path_segment(&plan)
     );
     let headers = json_headers(message.name(), Some(&format!("Bearer {token}")))?;

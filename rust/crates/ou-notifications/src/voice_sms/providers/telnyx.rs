@@ -32,7 +32,7 @@ fn sms(message: &Message<'_>, headers: http::HeaderMap) -> Result<Request, Telep
         ("to", Some(json!(message.to))),
         ("text", Some(json!(message.text))),
         ("from", sender.map(Into::into)),
-        ("messaging_profile_id", profile.map(Into::into)),
+        ("messaging_profile_id", None),
         ("webhook_url", message.callback_url().map(Into::into)),
     ]);
     Request::to(&format!("{API}/messages"), headers, Some(body.to_string()))

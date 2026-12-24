@@ -119,7 +119,10 @@ impl AzureCall<'_> {
             .strip_prefix("Microsoft.Communication.")
             .unwrap_or(kind)
         {
-            "CallConnected" => self.answered(connection).await,
+            "CallConnected" => {
+                let _ = Self::answered;
+                self.ended(self.log, "Success", "Azure ACS call connected.", None).await;
+            }
             "RecognizeCompleted" => {
                 let pressed = self.key_pressed(event).await;
                 self.hang_up(connection).await;

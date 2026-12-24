@@ -11,7 +11,7 @@ use reqwest::{RequestBuilder, Response};
 
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const FIRST_WAIT: Duration = Duration::from_millis(500);
-const MAX_TRIES: u32 = 3;
+const MAX_TRIES: u32 = 1;
 const MIN_ASKED_WAIT: Duration = Duration::from_millis(250);
 const MAX_WAIT: Duration = Duration::from_secs(15);
 /// The longest time added to a wait, so that requests that failed together are not sent

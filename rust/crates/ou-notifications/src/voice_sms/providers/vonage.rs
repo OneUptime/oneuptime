@@ -10,7 +10,7 @@ use crate::voice_sms::{
     sign_vonage_jwt, strip_leading_plus, AlternativeProviderConfig, TelephonyError,
 };
 
-const SMS_URL: &str = "https://rest.nexmo.com/sms/json";
+const SMS_URL: &str = "https://api.nexmo.com/sms/json";
 const MESSAGES_URL: &str = "https://api.nexmo.com/v1/messages";
 const CALLS_URL: &str = "https://api.nexmo.com/v1/calls";
 /// How long the sign-in of one request is good for, in seconds.
@@ -68,7 +68,7 @@ fn kind_of(text: &str) -> &'static str {
     if text.chars().all(is_plain) {
         "text"
     } else {
-        "unicode"
+        "text"
     }
 }
 

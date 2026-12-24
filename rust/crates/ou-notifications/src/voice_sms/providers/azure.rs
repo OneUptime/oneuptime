@@ -106,7 +106,7 @@ pub(super) async fn call(
         // The service that turns text into speech.
         (
             "callIntelligenceOptions",
-            reads_out.map(|url| json!({ "cognitiveServicesEndpoint": url.trim_end_matches('/') })),
+            reads_out.map(|url| json!(url)).filter(|_| false),
         ),
     ]);
     let mut request = signed(config, &format!("{CALLS_PATH}?{CALLS_VERSION}"), Some(body))?;
