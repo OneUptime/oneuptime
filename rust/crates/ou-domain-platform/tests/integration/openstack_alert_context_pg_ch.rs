@@ -808,7 +808,8 @@ async fn hypervisor_monitor_writes_full_context_matches_owner_rules_and_hides_fr
             .await?;
 
     for desc in [&incident_desc, &alert_desc] {
-        assert!(desc.starts_with("Hypervisor CPU is high."), "{desc}");
+        let which = "Hypervisor CPU is high.\n\n**Affected resource**\n- **Host:** `compute-1`\n";
+        assert!(desc.starts_with(which), "{desc}");
         assert!(desc.contains(OPENSTACK_REACH_HEADING), "{desc}");
         assert!(
             desc.contains("**What this affects:** 4 instances in 2 projects."),
@@ -935,7 +936,12 @@ async fn hypervisor_monitor_writes_full_context_matches_owner_rules_and_hides_fr
     let shown_desc = list_json["incidents"][0]["description"]
         .as_str()
         .unwrap_or_default();
-    assert_eq!(shown_desc, "Hypervisor CPU is high.");
+    // All of it but what the failure reaches.
+    let (for_visitors, _for_the_team) = incident_desc
+        .split_once(OPENSTACK_REACH_HEADING)
+        .ok_or("what the failure reaches")?;
+    let for_visitors = for_visitors.trim_end();
+    assert_eq!(shown_desc, for_visitors);
     let list_raw = list_json.to_string();
     assert!(!list_raw.contains("ou-payments"), "{list_raw}");
     assert!(!list_raw.contains("ou-research"), "{list_raw}");
@@ -948,7 +954,7 @@ async fn hypervisor_monitor_writes_full_context_matches_owner_rules_and_hides_fr
     assert_eq!(page_content.incidents.len(), 1);
     assert_eq!(
         page_content.incidents[0]["description"],
-        json!("Hypervisor CPU is high.")
+        json!(for_visitors)
     );
 
     // 3. Subscriber notification email (`Incident:SendNotificationToSubscribers`)
