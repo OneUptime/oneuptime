@@ -253,6 +253,14 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
         ),
         Some(true)
     );
+    // What a product keeps in ClickHouse is not changed while a server admin has it off.
+    assert_eq!(
+        has(
+            "ou_analytics_api::analytics_router",
+            "refuses_writes_while_a_product_is_off"
+        ),
+        Some(true)
+    );
     // The wrong keys sent for AI agents and Runners on the code-fix routes are counted in the
     // counter every server shares.
     assert_eq!(

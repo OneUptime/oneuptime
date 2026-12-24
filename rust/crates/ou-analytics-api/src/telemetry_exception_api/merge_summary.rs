@@ -1,4 +1,5 @@
 use super::*;
+use ou_db_pg::server_products::ProductKey;
 
 // ============================================================================
 // 5, 6, 7. Merge, Unmerge, Merge-Split (`TelemetryExceptionMerge.ts`)
@@ -319,6 +320,9 @@ pub(super) async fn exception_merge(
         "Invalid Project ID",
     )
     .await?;
+    if let Some(refusal) = state.refusal_while_off(ProductKey::Exceptions).await {
+        return Ok(refusal);
+    }
     check_exception_update_access(&state, &caller, &project_id)?;
     require_pg_pool(&state)?;
     let safe = copy_safe_json_value(&raw_body);
@@ -576,6 +580,9 @@ pub(super) async fn exception_unmerge(
     let merged_id = parse_uuid_param(&id, "Telemetry Exception ID")?;
     let (caller, project_id, _scope) =
         authorize_guarded_caller(&headers, None, "ExceptionItemV3", "Invalid Project ID").await?;
+    if let Some(refusal) = state.refusal_while_off(ProductKey::Exceptions).await {
+        return Ok(refusal);
+    }
     check_exception_update_access(&state, &caller, &project_id)?;
     let pool = require_pg_pool(&state)?;
 
@@ -740,6 +747,9 @@ pub(super) async fn exception_merge_split(
     let split_id = parse_uuid_param(&id, "Telemetry Exception ID")?;
     let (caller, project_id, _scope) =
         authorize_guarded_caller(&headers, None, "ExceptionItemV3", "Invalid Project ID").await?;
+    if let Some(refusal) = state.refusal_while_off(ProductKey::Exceptions).await {
+        return Ok(refusal);
+    }
     check_exception_update_access(&state, &caller, &project_id)?;
     require_pg_pool(&state)?;
 

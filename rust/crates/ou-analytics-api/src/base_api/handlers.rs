@@ -536,6 +536,9 @@ pub(super) async fn handle_create_item(
     let caller = headers
         .caller_for(Some(&raw_body), table, OperationKind::Create)
         .await?;
+    if let Some(refusal) = state.refusal_of_write(&caller, table.table_name).await {
+        return Ok(refusal);
+    }
     if table.table_name == "AuditLogV2" && !caller.is_root {
         return Err(RouteError::from(AnalyticsApiError::NotAuthorized(
             AUDIT_LOG_CREATE_REFUSED_MESSAGE.to_string(),
@@ -667,6 +670,9 @@ pub(super) async fn handle_update_item(
     let caller = headers
         .caller_for(Some(&raw_body), table, OperationKind::Update)
         .await?;
+    if let Some(refusal) = state.refusal_of_write(&caller, table.table_name).await {
+        return Ok(refusal);
+    }
     let safe_body = copy_safe_json_value(&raw_body);
     let mut data = safe_body
         .as_object()
@@ -732,6 +738,9 @@ pub(super) async fn handle_delete_item(
     let caller = headers
         .caller_for(None, table, OperationKind::Delete)
         .await?;
+    if let Some(refusal) = state.refusal_of_write(&caller, table.table_name).await {
+        return Ok(refusal);
+    }
     let mut write_query = Map::new();
     write_query.insert("_id".to_string(), Value::String(id.clone()));
     authorize_and_scope_query(&caller, table, OperationKind::Delete, &mut write_query, &[])?;
