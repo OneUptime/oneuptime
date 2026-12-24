@@ -95,8 +95,8 @@ jobs:
         working-directory: rust
         run: cargo fmt --all -- --check
 
-      - name: Check Rust hygiene (dead_code, unused deps, file and function sizes)
-        run: python3 rust/scripts/check_rust_hygiene.py --self-test --check-dead-code --check-unused-deps --check-file-sizes
+      - name: Check Rust hygiene (dead_code, unused deps, file and function sizes, what goes without Valkey)
+        run: python3 rust/scripts/check_rust_hygiene.py --self-test --check-dead-code --check-unused-deps --check-file-sizes --check-without-valkey
 
       - name: Clippy check
         working-directory: rust
