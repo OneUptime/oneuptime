@@ -19,7 +19,7 @@ use crate::probe_refusal_alarm::{
 };
 use crate::probe_store::StoredProbe;
 use chrono::{DateTime, Utc};
-use ou_cache::{CacheBackend, ServerCache};
+use ou_cache::{CacheBackend, CacheStructures, ServerCache};
 use ou_crypto::timing_safe_equal;
 use ou_domain_core::probe_pending_work as shared_pending_work;
 pub use ou_domain_core::probe_pending_work::{ProbePendingWork, MARK_PENDING_MARGIN_MS};
@@ -769,14 +769,10 @@ impl ProbeSchedulingMetrics {
         let Ok(view) = serde_json::to_string(&self.snapshot(now_utc)) else {
             return;
         };
-        if let Err(error) = write_hash_field(
-            cache.as_ref(),
-            PROBE_SCHEDULING_METRICS_KEY,
-            &self.replica,
-            view,
-            PROBE_SCHEDULING_METRICS_TTL_SECS,
-        )
-        .await
+        let ttl = Duration::from_secs(PROBE_SCHEDULING_METRICS_TTL_SECS.unsigned_abs());
+        if let Err(error) = cache
+            .hash_set_with_expiry(PROBE_SCHEDULING_METRICS_KEY, &self.replica, &view, ttl)
+            .await
         {
             tracing::debug!(error = %error, "Could not write this replica's probe scheduling metrics.");
         }
@@ -803,33 +799,6 @@ impl ProbeSchedulingMetrics {
             }
         });
     }
-}
-
-/// `HSET key field value` and `EXPIRE key ttl` when `cache` is Valkey; otherwise a JSON
-/// object kept under `key`, a field each, as a process without Valkey reads it back.
-async fn write_hash_field(
-    cache: &dyn CacheBackend,
-    key: &str,
-    field: &str,
-    value: String,
-    ttl_secs: i64,
-) -> Result<(), String> {
-    let ttl = Duration::from_secs(u64::try_from(ttl_secs).unwrap_or(0));
-    if let Some(valkey) = cache.as_valkey() {
-        return valkey
-            .hash_set_with_expiry(key, field, &value, ttl)
-            .await
-            .map_err(|error| error.to_string());
-    }
-    let mut fields: Map<String, Value> = match cache.get(key).await.map_err(|e| e.to_string())? {
-        Some(raw) => serde_json::from_str(&raw).unwrap_or_default(),
-        None => Map::new(),
-    };
-    fields.insert(field.to_string(), Value::String(value));
-    cache
-        .set(key, Value::Object(fields).to_string(), ttl)
-        .await
-        .map_err(|error| error.to_string())
 }
 
 fn prune_samples(q: &mut VecDeque<(Instant, f64)>, now: Instant, window: Duration) {
@@ -1148,15 +1117,12 @@ mod tests {
             max_concurrent_requests: 32,
         }));
         metrics.publish(now).await;
-        let stored = shared
-            .get(PROBE_SCHEDULING_METRICS_KEY)
+        let fields = shared
+            .hash_entries(PROBE_SCHEDULING_METRICS_KEY)
             .await
-            .ok()
-            .flatten()
             .unwrap_or_default();
-        let fields: Value = serde_json::from_str(&stored).unwrap_or_default();
-        let view: Value = fields["replica-1"]
-            .as_str()
+        let view: Value = fields
+            .get("replica-1")
             .and_then(|view| serde_json::from_str(view).ok())
             .unwrap_or_default();
         assert_eq!(view["replica"], "replica-1");
