@@ -5,7 +5,7 @@
 //!   whose `onCallDutyPolicyId IS NULL` -> marks `status = 'Error'` with `NO_ESCALATION_RULES_MESSAGE`.
 //! - `paging_feed/runs.rs` + `paging_feed/effects.rs`: `recover_started_feed_entry_for_escalation`
 //!   and `recover_waiting_feed_entry` for `AlertEpisode` & `IncidentEpisode` (hits
-//!   `has_initial_feed_item` for `AlertEpisodeFeed` & `IncidentEpisodeFeed`), plus `Debug` impls.
+//!   `initial_entries_posted` for `AlertEpisodeFeed` & `IncidentEpisodeFeed`), plus `Debug` impls.
 //! - `policy_runs/run_message.rs`: `OnCallWorkspaceMessaging::with_fallback` + `refresh_now`.
 //! - `pg/twilio.rs`: `has_project_default_twilio_account` for non-Twilio provider (`"Gateway"` ->
 //!   `false`) and encrypted valid `"Twilio"` provider (`true` for SMS & Call).
@@ -39,6 +39,7 @@ use ou_domain_incidents::call_transcripts::{
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::owner_reminders::send_unresolved_reminders;
 use ou_domain_incidents::paging_feed::effects::PagingFeed;
 use ou_domain_incidents::paging_feed::runs::{
@@ -946,6 +947,7 @@ async fn wave11_live_notifications_timing_whatsapp_calendar_owner_rem_and_transc
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
 
     // 2. live_notifications.rs calendar redirect invalid Location & premature chunked EOF (L1135-1179)
     let raw_listener = TcpListener::bind("127.0.0.1:0").await?;

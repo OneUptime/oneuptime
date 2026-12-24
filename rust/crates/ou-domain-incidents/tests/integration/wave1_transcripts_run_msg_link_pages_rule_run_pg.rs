@@ -1139,6 +1139,7 @@ async fn link_pages_acknowledge_pass_on_observer_test_page_html_and_json_matrix(
                     alerted_user_id: Some(user_id.clone()),
                     team_id: None,
                     schedule_id: None,
+                    is_next_in_rotation: false,
                     overrided_by_user_id: None,
                     status: "Notification Sent".to_string(),
                     status_message: "Paged".to_string(),

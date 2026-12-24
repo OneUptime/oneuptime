@@ -57,14 +57,14 @@ const LEGACY_LEVEL_NO_USERS_MESSAGE: &str = "Skipped because no users in this ru
 const LEGACY_PASSED_ON_STATUS_MESSAGE: &str = "Passed on: could not take this page.";
 
 /// The line for somebody a later rule would have paged, who had escalated the run's page
-/// already (`ON_CALL_PAGE_PASSED_ON_SKIP_TIMELINE_MESSAGE`), and the same as runs before the
-/// rename wrote it.
-const PASSED_ON_SKIP_MESSAGES: [&str; 2] = [
-    "Skipped because they escalated this page.",
-    "Skipped because they passed this page on.",
-];
+/// already (`ON_CALL_PAGE_PASSED_ON_SKIP_TIMELINE_MESSAGE`).
+pub const PASSED_ON_SKIP_MESSAGE: &str = "Skipped because they escalated this page.";
 
-/// A direct page's second line for somebody it paged already
+/// The same line as runs before the rename wrote it
+/// (`LEGACY_ON_CALL_PAGE_PASSED_ON_SKIP_TIMELINE_MESSAGE`).
+const LEGACY_PASSED_ON_SKIP_MESSAGE: &str = "Skipped because they passed this page on.";
+
+/// The second line of a level, or a direct page, for somebody it pages already
 /// (`ALREADY_PAGED_TIMELINE_MESSAGE`).
 pub const ALREADY_PAGED_TIMELINE_MESSAGE: &str =
     "Skipped because notification sent to this user already.";
@@ -455,7 +455,8 @@ pub fn is_passed_on_status_message(status_message: Option<&str>) -> bool {
 /// Whether a line is the one that passes over somebody who escalated
 /// (`isOnCallPagePassedOnSkipTimelineMessage`).
 pub fn is_passed_on_skip_line(status_message: Option<&str>) -> bool {
-    PASSED_ON_SKIP_MESSAGES.contains(&js::trim(status_message.unwrap_or_default()))
+    let message = js::trim(status_message.unwrap_or_default());
+    message == PASSED_ON_SKIP_MESSAGE || message == LEGACY_PASSED_ON_SKIP_MESSAGE
 }
 
 /// Whether a step about nobody says all there is in its headline (`isSaidInItsOwnWords`).

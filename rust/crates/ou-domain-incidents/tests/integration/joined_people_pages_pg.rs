@@ -14,6 +14,7 @@ use ou_domain_incidents::escalation::{
     EscalationEngine, StartExecutionRequest, TriggeredRecordKind,
 };
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::policy_runs::user_on_call_pending::{
     execute_pending_user_on_call_logs, UserOnCallPendingDeps,
@@ -330,6 +331,8 @@ impl World {
 
     /// The address or phone of each page of the policy that was sent, one entry a page.
     async fn pages_of(&self, policy: Uuid) -> TestResult<Vec<String>> {
+        // Pages are sent behind whoever pages.
+        on_their_way::finish().await;
         let mut pages: Vec<String> = sqlx::query_scalar(
             r#"SELECT COALESCE(email."email", phone."deviceToken", 'another way')::text
                FROM "UserOnCallLogTimeline" AS page

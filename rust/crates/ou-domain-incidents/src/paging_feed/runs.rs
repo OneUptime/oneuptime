@@ -33,7 +33,9 @@ use crate::policy_runs::in_flight::{
     forget_started_feed, read_started_feed_pending, remember_started_feed, StartedFeedKind,
     StartedFeedPending, ON_CALL_RUN_STARTED_FEED_MAX_TRIES,
 };
+use crate::record_locks::{LockName, LockTimes, RecordLock};
 use chrono::{DateTime, Utc};
+use futures::future::BoxFuture;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::DbError;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
@@ -45,7 +47,17 @@ use ou_model_hooks::incident_feed::IncidentFeedEventType;
 use ou_model_hooks::js;
 use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use sqlx::{PgPool, Row};
+use std::future::Future;
+use std::time::Duration;
 use uuid::Uuid;
+
+/// The lock a run's initial entry is looked for and written under. Whoever creates a run or lets
+/// a held one go tells of it, and so does the job that starts it, maybe at the same moment.
+const INITIAL_ENTRY_LOCK: &str = "OnCallPolicyRun.initialFeedEntry";
+const INITIAL_ENTRY_LOCK_TIMES: LockTimes = LockTimes {
+    lasts: Duration::from_secs(5),
+    wait: Duration::from_secs(5),
+};
 
 /// What became of a run, for its record's feed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,52 +243,57 @@ pub fn run_status_color(status: &str) -> &'static str {
 /// callers that track pending retries (`OnCallRunStartedFeedPending`) know when a write failed.
 /// Feed-only: Slack, Microsoft Teams, Mattermost and Matrix hear of the run through its single
 /// live message (`OnCallPolicyRunMessage.refresh`).
-async fn write_run_entry_checked(
-    deps: PagingFeedDeps<'_>,
-    run: &RunForFeed,
-    markdown: &str,
-    color: &str,
+fn write_run_entry_checked<'a>(
+    deps: PagingFeedDeps<'a>,
+    run: &'a RunForFeed,
+    markdown: &'a str,
+    color: &'a str,
     user_id: Option<Uuid>,
     posted_at: Option<DateTime<Utc>>,
-) -> Result<(), DbError> {
-    let feeds = RecordFeeds::default();
-    let project = run.project_id.to_string();
-    let user = user_id.map(|id| id.to_string());
-    for (record_id, event_type, feed_event) in [
-        (
-            run.incident_id,
-            WorkspaceEventType::Incident,
-            IncidentFeedEventType::ON_CALL_POLICY.as_str(),
-        ),
-        (
-            run.alert_id,
-            WorkspaceEventType::Alert,
-            AlertFeedEventType::ON_CALL_POLICY.as_str(),
-        ),
-        (
-            run.alert_episode_id,
-            WorkspaceEventType::AlertEpisode,
-            AlertEpisodeFeedEventType::ON_CALL_POLICY.as_str(),
-        ),
-        (
-            run.incident_episode_id,
-            WorkspaceEventType::IncidentEpisode,
-            IncidentEpisodeFeedEventType::ON_CALL_POLICY.as_str(),
-        ),
-    ] {
-        if let Some(record_id) = record_id {
-            let record = WorkspaceRecord::new(project.clone(), event_type, record_id.to_string());
-            let mut entry = RecordEntry::new(feed_event, markdown).color(color);
-            if let Some(user) = user.as_deref() {
-                entry = entry.by_user(user);
+) -> BoxFuture<'a, Result<(), DbError>> {
+    // On the heap: an entry is written within the hooks of the record it is about, which are deep
+    // enough for a worker's stack without it.
+    Box::pin(async move {
+        let feeds = RecordFeeds::default();
+        let project = run.project_id.to_string();
+        let user = user_id.map(|id| id.to_string());
+        for (record_id, event_type, feed_event) in [
+            (
+                run.incident_id,
+                WorkspaceEventType::Incident,
+                IncidentFeedEventType::ON_CALL_POLICY.as_str(),
+            ),
+            (
+                run.alert_id,
+                WorkspaceEventType::Alert,
+                AlertFeedEventType::ON_CALL_POLICY.as_str(),
+            ),
+            (
+                run.alert_episode_id,
+                WorkspaceEventType::AlertEpisode,
+                AlertEpisodeFeedEventType::ON_CALL_POLICY.as_str(),
+            ),
+            (
+                run.incident_episode_id,
+                WorkspaceEventType::IncidentEpisode,
+                IncidentEpisodeFeedEventType::ON_CALL_POLICY.as_str(),
+            ),
+        ] {
+            if let Some(record_id) = record_id {
+                let record =
+                    WorkspaceRecord::new(project.clone(), event_type, record_id.to_string());
+                let mut entry = RecordEntry::new(feed_event, markdown).color(color);
+                if let Some(user) = user.as_deref() {
+                    entry = entry.by_user(user);
+                }
+                if let Some(at) = posted_at {
+                    entry = entry.at(at);
+                }
+                feeds.write_checked(deps.service, &record, entry).await?;
             }
-            if let Some(at) = posted_at {
-                entry = entry.at(at);
-            }
-            feeds.write_checked(deps.service, &record, entry).await?;
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// One entry of the run's record's feed (`addToRecordFeed`), logging and swallowing errors so
@@ -426,7 +443,7 @@ fn find_policy_bold_span(
 
 /// Truncates `at` to whole milliseconds, matching `IncidentFeedItem` / `AlertFeedItem`
 /// serialization (`SecondsFormat::Millis`) and JavaScript `Date` precision so `postedAt >= since`
-/// in [`has_initial_feed_item`] always matches an entry written for the same timestamp.
+/// in [`initial_entries_posted`] always matches an entry written for the same timestamp.
 fn floor_to_millis(at: DateTime<Utc>) -> DateTime<Utc> {
     DateTime::from_timestamp_millis(at.timestamp_millis()).unwrap_or(at)
 }
@@ -450,17 +467,17 @@ fn initial_feed_since(
     raw.map(floor_to_millis)
 }
 
-/// Checks whether the record's feed already holds a matching `"started"` or `"waiting"` entry
-/// for `run`'s policy at or after `since` (`OnCallRunStartedFeedEntry.hasFeedItem`).
-async fn has_initial_feed_item(
+/// When the `"started"` or `"waiting"` entries for `run`'s policy were posted that the record's
+/// feed holds at or after `since` (`OnCallRunStartedFeedEntry.hasFeedItem`).
+async fn initial_entries_posted(
     pool: &PgPool,
     run: &RunForFeed,
     kind: StartedFeedKind,
     policy_link: &str,
     since: Option<DateTime<Utc>>,
-) -> Result<bool, DbError> {
+) -> Result<Vec<Option<DateTime<Utc>>>, DbError> {
     let Some((policy_id, _)) = run.policy else {
-        return Ok(false);
+        return Ok(Vec::new());
     };
     let (table, fk_col, event_col, record_id) = if let Some(id) = run.incident_id {
         ("IncidentFeed", "incidentId", "incidentFeedEventType", id)
@@ -481,7 +498,7 @@ async fn has_initial_feed_item(
             id,
         )
     } else {
-        return Ok(false);
+        return Ok(Vec::new());
     };
 
     let sql = format!(
@@ -503,16 +520,34 @@ async fn has_initial_feed_item(
             .await
             .map_err(|err| DbError::Database(err.to_string()))?;
 
-    Ok(rows.into_iter().any(|(md_opt, posted_at)| {
-        if let (Some(since_at), Some(at)) = (since, posted_at) {
-            if at < since_at {
-                return false;
+    Ok(rows
+        .into_iter()
+        .filter(|(md_opt, posted_at)| {
+            if let (Some(since_at), Some(at)) = (since, *posted_at) {
+                if at < since_at {
+                    return false;
+                }
             }
-        }
-        md_opt
-            .as_deref()
-            .is_some_and(|md| matches_initial_feed_markdown(md, policy_id, Some(policy_link), kind))
-    }))
+            md_opt.as_deref().is_some_and(|md| {
+                matches_initial_feed_markdown(md, policy_id, Some(policy_link), kind)
+            })
+        })
+        .map(|(_, posted_at)| posted_at)
+        .collect())
+}
+
+/// Does `work` on the initial entry of `run` while nobody else looks for it or writes it.
+fn alone_with_initial_entry<'a, T: Send + 'a>(
+    run: &'a RunForFeed,
+    work: impl Future<Output = T> + Send + 'a,
+) -> BoxFuture<'a, T> {
+    Box::pin(async move {
+        let name = LockName::new(INITIAL_ENTRY_LOCK, run.id.to_string());
+        let held = RecordLock::take(name, INITIAL_ENTRY_LOCK_TIMES).await;
+        let done = work.await;
+        held.release().await;
+        done
+    })
 }
 
 fn build_initial_feed_entry(
@@ -608,13 +643,17 @@ async fn ensure_initial_feed_entry_written(
     let Some(link) = policy_link(deps, run) else {
         return Ok(());
     };
-    let effective_since = initial_feed_since(run, kind, since);
-    if has_initial_feed_item(deps.pool, run, kind, link.as_str(), effective_since).await? {
-        return Ok(());
-    }
-    let (markdown, color, user_id) =
-        build_initial_feed_entry(run, kind, link, started_early_reason, started_from_waiting);
-    write_run_entry_checked(deps, run, &markdown, color, user_id, effective_since).await
+    let since = initial_feed_since(run, kind, since);
+    alone_with_initial_entry(run, async {
+        let posted = initial_entries_posted(deps.pool, run, kind, link.as_str(), since).await?;
+        if !posted.is_empty() {
+            return Ok(());
+        }
+        let (markdown, color, user_id) =
+            build_initial_feed_entry(run, kind, link, started_early_reason, started_from_waiting);
+        write_run_entry_checked(deps, run, &markdown, color, user_id, since).await
+    })
+    .await
 }
 
 /// A policy's run, as it was created (`onCreateSuccess`, `writeInitialFeedEntryOrRemember`):
@@ -636,8 +675,18 @@ async fn tell_created(deps: PagingFeedDeps<'_>, run: &RunForFeed) {
         StartedFeedKind::Started
     };
     let since = initial_feed_since(run, kind, None);
-    let (markdown, color, user_id) = build_initial_feed_entry(run, kind, link, None, Some(false));
-    if let Err(err) = write_run_entry_checked(deps, run, &markdown, color, user_id, since).await {
+    let written = alone_with_initial_entry(run, async {
+        // The job may have started the run by now, and told of it: at this moment of the feed.
+        let posted = initial_entries_posted(deps.pool, run, kind, link.as_str(), since).await?;
+        if posted.contains(&since) {
+            return Ok(());
+        }
+        let (markdown, color, user_id) =
+            build_initial_feed_entry(run, kind, link, None, Some(false));
+        write_run_entry_checked(deps, run, &markdown, color, user_id, since).await
+    })
+    .await;
+    if let Err(err) = written {
         tracing::error!(
             run_id = %run.id,
             project_id = %run.project_id,

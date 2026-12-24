@@ -270,10 +270,12 @@ impl DomainJobExecutor for TimeoutStuckExecutions {
         _spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
+        let run_message_config = run_message_config_of(&self.deps);
         let deps = StuckRunsDeps {
             pool: &self.deps.pool,
             service: &self.deps.service,
             cache: self.deps.cache.as_ref(),
+            run_message_config: &run_message_config,
         };
         let deadline = ctx.deadline.clone();
         let has_passed = move || deadline.has_passed();

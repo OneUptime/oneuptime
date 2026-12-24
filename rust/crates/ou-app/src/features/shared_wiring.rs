@@ -27,6 +27,7 @@ use ou_config::{AppConfig, EnvSource};
 use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
 use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
 use ou_domain_incidents::on_call_duty::DomainOnCallDuty;
+use ou_domain_incidents::policy_runs::run_starter::RunTeller;
 use ou_domain_platform::state::PlatformDomainState;
 use ou_domain_platform::status_page_subscribers::NewSubscriberMessages;
 use ou_model_hooks::record_entries::RecordFeeds;
@@ -257,10 +258,13 @@ impl SharedWiring {
                 &self.incidents.schedule_change_teller,
             ))));
         // Every page's start, wait and end is told on its record's feed, whoever wrote it: a key
-        // pressed on a phone, a monitor's take-over, OneUptime AI.
-        database
-            .on_call_run_feed()
-            .fill(Arc::new(self.incidents.paging_feed.clone()));
+        // pressed on a phone, a monitor's take-over, OneUptime AI. A run that is due pages its
+        // first level at once, on whichever server it was written.
+        database.on_call_run_feed().fill(Arc::new(RunTeller::new(
+            self.incidents.paging_feed.clone(),
+            Arc::clone(&self.incidents.run_starter),
+        )));
+        database.set_run_starter(Arc::clone(&self.incidents.run_starter));
         // A provider's report of a page it could not deliver may leave an on-call level nobody
         // can be reached at: its run moves on at once.
         database.set_undelivered_levels(Arc::clone(&self.incidents.undelivered_levels));

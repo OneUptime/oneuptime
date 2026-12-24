@@ -267,6 +267,7 @@ impl ChannelDispatcher {
                         &built,
                         None,
                     )
+                    .outside()
                     .await
                 {
                     Ok(res) => {
@@ -345,6 +346,7 @@ impl ChannelDispatcher {
             (Some(tid), Some(cid), Some(csec)) => self
                 .teams_client
                 .get_bot_access_token(tid, cid, csec)
+                .outside()
                 .await
                 .map_err(|e| e.to_string())?,
             _ => self
@@ -398,6 +400,7 @@ impl ChannelDispatcher {
                     target_channel_or_user,
                     tid,
                 )
+                .outside()
                 .await
                 .map_err(|e| e.to_string())?
         } else {
@@ -419,6 +422,7 @@ impl ChannelDispatcher {
                         &custom.teams_card,
                         Some(&custom.notification_text),
                     )
+                    .outside()
                     .await
                     .map_err(|e| e.to_string())?;
                 *kept_dm_target = Some((
@@ -442,6 +446,7 @@ impl ChannelDispatcher {
                     markdown_message,
                     &[],
                 )
+                .outside()
                 .await
                 .map(|res| {
                     (
@@ -527,7 +532,7 @@ impl ChannelDispatcher {
                 .await
             {
                 if resp.status().is_success() {
-                    if let Ok(me) = resp.json::<Value>().await {
+                    if let Ok(me) = resp.json::<Value>().outside().await {
                         bot_user_id = me.get("id").and_then(Value::as_str).map(str::to_owned);
                     }
                 }
@@ -546,7 +551,7 @@ impl ChannelDispatcher {
                 .await
             {
                 Ok(resp) if resp.status().is_success() => {
-                    let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+                    let body: Value = resp.json().outside().await.unwrap_or_else(|_| json!({}));
                     body.get("id")
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
@@ -580,7 +585,7 @@ impl ChannelDispatcher {
             .await
         {
             Ok(resp) if resp.status().is_success() => {
-                let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+                let body: Value = resp.json().outside().await.unwrap_or_else(|_| json!({}));
                 let pid = body.get("id").and_then(Value::as_str).map(str::to_owned);
                 Ok((pid, "Mattermost message sent.".to_string()))
             }

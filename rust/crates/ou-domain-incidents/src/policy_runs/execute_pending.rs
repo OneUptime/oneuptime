@@ -13,14 +13,18 @@
 //! - Ends a direct page nobody answered once its pages are over and it has waited for an answer
 //!   (`endDirectPageIfItsPagesAreOver`);
 //! - Coordinates active level execution with Node's Valkey `OnCallLevelsInFlight` claims;
-//! - Refreshes each updated run's live Slack / Microsoft Teams message via
-//!   [`refresh_on_call_policy_run_message_now`].
+//! - Has each updated run's live Slack / Microsoft Teams message drawn again
+//!   ([`refresh_in_background`]).
+//!
+//! Several runs are worked on at the same time, and no provider is waited for: the pages go out
+//! behind the job.
 
 use crate::escalation::direct_page::{
     has_direct_page_waited_for_acknowledgement, DIRECT_PAGE_STATUSES_STILL_OUT,
 };
 use crate::escalation::{
-    EscalationEngine, OnCallDutyPolicyStatus, RUN_WENT_THROUGH_EVERY_RULE_MESSAGE,
+    EscalationEngine, LevelWait, OnCallDutyPolicyStatus, PAGING_LEVEL_MESSAGE_START,
+    RUN_WENT_THROUGH_EVERY_RULE_MESSAGE,
 };
 use crate::paging_feed::run_text::{
     run_ended_while_waiting_message, run_record_handled_message, run_record_resolved_message,
@@ -33,9 +37,11 @@ use crate::policy_runs::in_flight::{
     level_in_flight, move_on_in_flight, read_started_feeds_pending, LevelInFlight, MoveOnInFlight,
     PageStart, ScheduledSend, StartedFeedPending,
 };
-use crate::policy_runs::run_message::{refresh_on_call_policy_run_message_now, RunMessageConfig};
-use crate::state::{DomainError, ManualClock, NotificationDispatcher, OnCallStore};
+use crate::policy_runs::rounds::{work_on, Round};
+use crate::policy_runs::run_message::{refresh_in_background, RunMessageConfig};
+use crate::state::{DomainClock, DomainError, NotificationDispatcher, OnCallStore, RunningClock};
 use chrono::{DateTime, Duration, Utc};
+use futures::future::BoxFuture;
 use ou_cache::CacheBackend;
 use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
 use ou_runtime::app_metrics::notification::{PageStartKind, SendSchedule};
@@ -51,7 +57,7 @@ pub const EXECUTE_PENDING_EXECUTIONS: &str =
     "OnCallDutyPolicyExecutionLog:ExecutePendingExecutions";
 
 /// Page size for keyset pagination across `OnCallDutyPolicyExecutionLog` (`POLICY_RUN_PAGE_SIZE`).
-const PAGE_SIZE: i64 = 100;
+const PAGE_SIZE: usize = 100;
 
 /// Unanswered test pages (policy or direct-person) end cleanly after 15 minutes (`#14414` F4i).
 const TEST_PAGE_TIMEOUT_MINUTES: i64 = 15;
@@ -135,6 +141,13 @@ pub struct PendingRunsExecuted {
 }
 
 impl PendingRunsExecuted {
+    fn add(&mut self, other: Self) {
+        self.advanced += other.advanced;
+        self.ended += other.ended;
+        self.skipped += other.skipped;
+        self.failed += other.failed;
+    }
+
     /// Total runs processed (advanced + ended).
     pub fn processed(&self) -> u64 {
         self.advanced + self.ended
@@ -176,12 +189,37 @@ pub(crate) enum PendingRecordKind {
 }
 
 impl PendingRecordKind {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::Incident,
+        Self::Alert,
+        Self::IncidentEpisode,
+        Self::AlertEpisode,
+    ];
+
     pub(crate) const fn noun(self) -> &'static str {
         match self {
             Self::Incident => "incident",
             Self::Alert => "alert",
             Self::IncidentEpisode => "incident episode",
             Self::AlertEpisode => "alert episode",
+        }
+    }
+
+    /// The column of a run that names the record it pages about.
+    pub(crate) const fn run_column(self) -> &'static str {
+        match self {
+            Self::Incident => "triggeredByIncidentId",
+            Self::Alert => "triggeredByAlertId",
+            Self::IncidentEpisode => "triggeredByIncidentEpisodeId",
+            Self::AlertEpisode => "triggeredByAlertEpisodeId",
+        }
+    }
+
+    /// The table of the states it goes through.
+    pub(crate) const fn state_table(self) -> &'static str {
+        match self {
+            Self::Incident | Self::IncidentEpisode => "IncidentState",
+            Self::Alert | Self::AlertEpisode => "AlertState",
         }
     }
 }
@@ -298,27 +336,39 @@ pub async fn execute_pending_runs(
     has_passed: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<PendingRunsExecuted, DomainError> {
     let mut summary = PendingRunsExecuted::default();
-    let mut after: Option<Uuid> = None;
+    let clock = RunningClock::set_to(now);
+    let mut round = Round::begin(deps.cache, EXECUTE_PENDING_EXECUTIONS).await;
 
-    while !has_passed() {
-        let page = fetch_pending_page(deps.pool, now, after).await?;
-        let fetched = page.len();
-        let last_id = page.last().map(|r| r.id);
+    loop {
+        let page = fetch_pending_page(deps.pool, now, round.next()).await?;
         let run_ids: Vec<Uuid> = page.iter().map(|r| r.id).collect();
         let pending_started_feeds = read_started_feeds_pending(deps.cache, &run_ids).await;
 
-        for run in page {
-            if has_passed() {
-                break;
-            }
-            let pending_feed = pending_started_feeds.get(&run.id);
-            process_pending_run(&deps, &run, pending_feed, now, &mut summary).await;
+        let mut runs: Vec<BoxFuture<'_, PendingRunsExecuted>> = Vec::with_capacity(page.len());
+        for run in &page {
+            let (deps, clock) = (&deps, &clock);
+            let feed = pending_started_feeds.get(&run.id);
+            runs.push(Box::pin(async move {
+                let mut of_run = PendingRunsExecuted::default();
+                // Boxed again, so that a run that is not begun yet takes little room.
+                Box::pin(process_pending_run(
+                    deps,
+                    run,
+                    feed,
+                    clock.now(),
+                    &mut of_run,
+                ))
+                .await;
+                of_run
+            }));
         }
-
-        if fetched < usize::try_from(PAGE_SIZE).unwrap_or(100) {
+        let done = work_on(runs, has_passed).await;
+        for of_run in &done {
+            summary.add(*of_run);
+        }
+        if !round.goes_on(&run_ids, done.len(), PAGE_SIZE).await {
             break;
         }
-        after = last_id;
     }
 
     Ok(summary)
@@ -349,7 +399,7 @@ LEFT JOIN "OnCallDutyPolicy" p ON p."_id" = e."onCallDutyPolicyId" AND p."delete
 async fn fetch_pending_page(
     pool: &PgPool,
     now: DateTime<Utc>,
-    after: Option<Uuid>,
+    (after, up_to): (Option<Uuid>, Option<Uuid>),
 ) -> Result<Vec<PendingRunRow>, DomainError> {
     let sql = format!(
         r#"{RUN_COLUMNS}
@@ -359,13 +409,15 @@ async fn fetch_pending_page(
                OR (e."status" = 'Scheduled' AND (e."pagingStartsAt" IS NULL OR e."pagingStartsAt" <= $1))
              )
              AND ($2::uuid IS NULL OR e."_id" > $2)
+             AND ($3::uuid IS NULL OR e."_id" <= $3)
            ORDER BY e."_id" ASC
-           LIMIT $3"#
+           LIMIT $4"#
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(now)
         .bind(after)
-        .bind(PAGE_SIZE)
+        .bind(up_to)
+        .bind(PAGE_SIZE as i64)
         .fetch_all(pool)
         .await
         .map_err(pg_err("execute_pending_runs"))?;
@@ -496,14 +548,14 @@ async fn stop_deleted_or_archived_policy_run(
                     );
                 }
             }
-            forget_level_in_flight(deps.cache, run_id_str).await;
-            forget_move_on_in_flight(deps.cache, run_id_str).await;
+            tokio::join!(
+                forget_level_in_flight(deps.cache, run_id_str),
+                forget_move_on_in_flight(deps.cache, run_id_str),
+            );
             deps.oncall_store
                 .tell_run_feed(run_id_str, RunFeedNews::StatusWritten)
                 .await;
-            let _ =
-                refresh_on_call_policy_run_message_now(deps.pool, run.id, deps.run_message_config)
-                    .await;
+            refresh_in_background(deps.pool, deps.run_message_config, run.id);
             summary.ended += 1;
         }
         Ok(false) => summary.skipped += 1,
@@ -598,16 +650,13 @@ async fn check_pending_run_record_state(
 async fn advance_waiting_or_scheduled_run(
     deps: &ExecutePendingDeps<'_>,
     run: &PendingRunRow,
-    run_id_str: &str,
+    existing_in_flight: Option<LevelInFlight>,
     is_ai_held: bool,
     now: DateTime<Utc>,
     summary: &mut PendingRunsExecuted,
 ) {
-    if run.paging_starts_at.is_some_and(|at| now < at) {
-        summary.skipped += 1;
-        return;
-    }
-    let existing_in_flight = level_in_flight(deps.cache, run_id_str).await;
+    let run_id_str = run.id.to_string();
+    let run_id_str = run_id_str.as_str();
     let existing_page_start = existing_in_flight
         .as_ref()
         .and_then(|level| level.page_start.as_ref())
@@ -642,12 +691,15 @@ async fn advance_waiting_or_scheduled_run(
             start: PageStartKind::PageStarted,
         }
     };
-    let clock = Arc::new(ManualClock::new(now));
+    let clock = Arc::new(RunningClock::set_to(now));
     let engine = EscalationEngine::new(
         Arc::clone(&deps.oncall_store),
         Arc::clone(&deps.dispatcher),
         clock,
     );
+    // What is resumed when the start fails before its first level is recorded: a page again's
+    // own start, which says where it starts and whom it pages first. The level itself is kept
+    // by whoever wins the run, once it pages it.
     let in_flight = LevelInFlight {
         rule_id: run
             .last_executed_rule_id
@@ -667,11 +719,13 @@ async fn advance_waiting_or_scheduled_run(
         }),
         page_again: existing_in_flight.and_then(|l| l.page_again),
     };
-    keep_level_in_flight(deps.cache, run_id_str, &in_flight).await;
 
     let outcome_res = if run.status == "Waiting" {
-        let res =
-            timing::run_in_page_start(page_start, engine.wake_waiting_execution(run_id_str)).await;
+        let res = timing::run_in_page_start(
+            page_start,
+            engine.wake_waiting_execution_with_cache(run_id_str, Some(deps.cache)),
+        )
+        .await;
         if is_ai_held && matches!(&res, Ok(outcome) if outcome.claimed) {
             if let Err(err) = sqlx::query(
                 r#"UPDATE "OnCallDutyPolicyExecutionLog"
@@ -711,15 +765,21 @@ async fn advance_waiting_or_scheduled_run(
                         .recover_started_feed_entry_for_escalation(run_id_str)
                         .await;
                 }
-                timing::run_in_page_start(
-                    page_start,
-                    engine.advance_execution_with_cache(run_id_str, None, true, Some(deps.cache)),
-                )
+                timing::run_in_page_start(page_start, async {
+                    if let Some(page_again) = &in_flight.page_again {
+                        engine
+                            .start_page_again(run_id_str, page_again, Some(deps.cache))
+                            .await
+                    } else {
+                        engine
+                            .advance_execution_with_cache(run_id_str, None, true, Some(deps.cache))
+                            .await
+                    }
+                })
                 .await
             }
+            // Somebody else pages it, and keeps its markers.
             Ok(false) => {
-                forget_level_in_flight(deps.cache, run_id_str).await;
-                forget_move_on_in_flight(deps.cache, run_id_str).await;
                 summary.skipped += 1;
                 return;
             }
@@ -733,15 +793,18 @@ async fn advance_waiting_or_scheduled_run(
 async fn advance_executing_run(
     deps: &ExecutePendingDeps<'_>,
     run: &PendingRunRow,
-    run_id_str: &str,
+    move_on: Option<MoveOnInFlight>,
+    level: Option<LevelInFlight>,
     now: DateTime<Utc>,
     summary: &mut PendingRunsExecuted,
 ) {
+    let run_id_str = run.id.to_string();
+    let run_id_str = run_id_str.as_str();
     let mut last_rule_executed_at = run.last_rule_executed_at;
     let mut execute_next_in_minutes = run.execute_next_in_minutes;
 
     // 1. Settle any move-on in flight whose worker died after claiming (issue #8410).
-    if let Some(move_on) = move_on_in_flight(deps.cache, run_id_str).await {
+    if let Some(move_on) = move_on {
         if !settle_move_on_in_flight(
             deps,
             run,
@@ -762,27 +825,20 @@ async fn advance_executing_run(
 
     // 2. Resume any escalation level in flight whose paging stopped part way (issues #8406 / #8514)
     //    BEFORE checking the level's wait window so unpaged responders are paged immediately.
-    let existing_in_flight = level_in_flight(deps.cache, run_id_str).await;
-    if let Some(level) = &existing_in_flight {
+    if let Some(level) = &level.or_else(|| level_still_paging(run)) {
         if handle_level_in_flight(deps, run, run_id_str, level, now, summary).await {
             return;
         }
     }
 
     // 3. Wait check: skip early if the current level's escalation window has not expired yet.
-    if let Some(last_at) = last_rule_executed_at {
-        let wait = Duration::minutes(execute_next_in_minutes.max(0));
-        if now < last_at + wait {
-            summary.skipped += 1;
-            return;
-        }
+    let wait_from = |started_at| LevelWait::new(started_at, execute_next_in_minutes);
+    if last_rule_executed_at.is_some_and(|started_at| !wait_from(started_at).is_over_at(now)) {
+        summary.skipped += 1;
+        return;
     }
-
-    let wait = Duration::minutes(execute_next_in_minutes.max(0));
-    let due_at = timing::get_due_moment(
-        Some(last_rule_executed_at.unwrap_or(run.created_at) + wait),
-        now,
-    );
+    let wait = wait_from(last_rule_executed_at.unwrap_or(run.created_at));
+    let due_at = timing::get_due_moment(Some(wait.ends_at()), now);
     let scheduled_send = ScheduledSendMoment {
         due_at,
         schedule: SendSchedule::Escalation,
@@ -801,7 +857,7 @@ async fn advance_executing_run(
             .await;
     }
 
-    let clock = Arc::new(ManualClock::new(now));
+    let clock = Arc::new(RunningClock::set_to(now));
     let engine = EscalationEngine::new(
         Arc::clone(&deps.oncall_store),
         Arc::clone(&deps.dispatcher),
@@ -932,6 +988,25 @@ async fn settle_move_on_in_flight(
     true
 }
 
+/// The level a run says it is paging, when no marker of it is kept: a server without Valkey keeps
+/// its markers itself, and loses them as it stops. Its last sign of life is its start.
+fn level_still_paging(run: &PendingRunRow) -> Option<LevelInFlight> {
+    if !run.status_message.starts_with(PAGING_LEVEL_MESSAGE_START) {
+        return None;
+    }
+    let started_at = run.last_rule_executed_at?;
+    Some(LevelInFlight {
+        rule_id: run.last_executed_rule_id?.to_string(),
+        started_at,
+        heartbeat_at: started_at,
+        stopped: false,
+        first_user_ids: Vec::new(),
+        scheduled_send: None,
+        page_start: None,
+        page_again: None,
+    })
+}
+
 /// Inspects an existing `LevelInFlight` marker (`ExecutePendingExecutions.resumeLevelInFlight`).
 /// Returns `true` when the level was handled (either actively in progress -> skipped, or resumed
 /// on this tick), or `false` when the marker was stale and forgotten so normal escalation proceeds.
@@ -961,33 +1036,28 @@ async fn handle_level_in_flight(
     };
 
     // Case 1: Page-again start that failed/stopped before its first rule was recorded (#8514).
-    if level.page_again.is_some() && run.last_executed_rule_id.is_none() {
+    if let Some(page_again) = level
+        .page_again
+        .as_ref()
+        .filter(|_| run.last_executed_rule_id.is_none())
+    {
         if !level.is_to_resume(now) {
             summary.skipped += 1;
             return true;
         }
-        let clock = Arc::new(ManualClock::new(now));
+        let clock = Arc::new(RunningClock::set_to(now));
         let engine = EscalationEngine::new(
             Arc::clone(&deps.oncall_store),
             Arc::clone(&deps.dispatcher),
             clock,
         );
+        let start = engine.start_page_again(run_id_str, page_again, Some(deps.cache));
         let outcome_res = if let Some(ps) = preserved_page_start {
-            timing::run_in_page_start(
-                ps,
-                engine.start_handed_over_page_again(run_id_str, level, Some(deps.cache)),
-            )
-            .await
+            timing::run_in_page_start(ps, start).await
         } else if let Some(ss) = preserved_send {
-            timing::run_as_scheduled_send(
-                ss,
-                engine.start_handed_over_page_again(run_id_str, level, Some(deps.cache)),
-            )
-            .await
+            timing::run_as_scheduled_send(ss, start).await
         } else {
-            engine
-                .start_handed_over_page_again(run_id_str, level, Some(deps.cache))
-                .await
+            start.await
         };
         record_advance_outcome(deps, run.id, level, now, outcome_res, summary).await;
         return true;
@@ -1015,7 +1085,7 @@ async fn handle_level_in_flight(
         started_at = %level.started_at.to_rfc3339(),
         "On-call escalation level stopped part way; resuming unpaged responders"
     );
-    let clock = Arc::new(ManualClock::new(now));
+    let clock = Arc::new(RunningClock::set_to(now));
     let engine = EscalationEngine::new(
         Arc::clone(&deps.oncall_store),
         Arc::clone(&deps.dispatcher),
@@ -1036,7 +1106,9 @@ async fn handle_level_in_flight(
     true
 }
 
-async fn process_pending_run(
+/// Moves one run on as far as it can go now: it ends, starts its first level, goes on to its
+/// next, or is left as it is.
+pub(crate) async fn process_pending_run(
     deps: &ExecutePendingDeps<'_>,
     run: &PendingRunRow,
     pending_started_feed: Option<&StartedFeedPending>,
@@ -1088,25 +1160,40 @@ async fn process_pending_run(
         return;
     }
 
-    // Respect per-run transient step retry backoff (`onRunStepFailed`, `#14414` Finding 2).
-    let fk = run_failure_key(run.id);
-    if let Ok(Some(raw)) = deps.cache.get(&fk).await {
-        if let Ok(backoff) = serde_json::from_str::<RunStepFailureBackoff>(&raw) {
-            if now.timestamp_millis() < backoff.retry_at_ms {
-                summary.skipped += 1;
-                return;
-            }
-        }
+    // Only a held run waits for its moment. The one of a scheduled run is when it was written,
+    // by another clock than this one maybe.
+    if run.status == "Waiting" && run.paging_starts_at.is_some_and(|at| now < at) {
+        summary.skipped += 1;
+        return;
+    }
+
+    // What a step that failed left behind (`onRunStepFailed`, `#14414` Finding 2), and what a
+    // server that stopped part way did.
+    let (is_backing_off, move_on, level) = tokio::join!(
+        is_step_backing_off(deps.cache, run.id, now),
+        move_on_in_flight(deps.cache, &run_id_str),
+        level_in_flight(deps.cache, &run_id_str),
+    );
+    if is_backing_off {
+        summary.skipped += 1;
+        return;
     }
 
     // 3. Handle `Waiting` and due `Scheduled` runs.
     if run.status == "Waiting" || run.status == "Scheduled" {
-        advance_waiting_or_scheduled_run(deps, run, &run_id_str, is_ai_held, now, summary).await;
+        advance_waiting_or_scheduled_run(deps, run, level, is_ai_held, now, summary).await;
         return;
     }
 
     // 4. Handle `Executing` runs.
-    advance_executing_run(deps, run, &run_id_str, now, summary).await;
+    advance_executing_run(deps, run, move_on, level, now, summary).await;
+}
+
+/// Whether the last step of the run failed, and it is not to be tried again yet.
+async fn is_step_backing_off(cache: &dyn CacheBackend, run_id: Uuid, now: DateTime<Utc>) -> bool {
+    let kept = cache.get(&run_failure_key(run_id)).await.ok().flatten();
+    kept.and_then(|raw| serde_json::from_str::<RunStepFailureBackoff>(&raw).ok())
+        .is_some_and(|backoff| now.timestamp_millis() < backoff.retry_at_ms)
 }
 
 enum AiHoldOutcomeUpdate {
@@ -1134,15 +1221,11 @@ async fn finish_handled_run(
     .await
     {
         Ok(true) => {
-            forget_level_in_flight(deps.cache, &run_id_str).await;
-            forget_move_on_in_flight(deps.cache, &run_id_str).await;
             deps.oncall_store
                 .tell_run_feed(&run_id_str, RunFeedNews::StatusWritten)
                 .await;
-            forget_started_feed(deps.cache, &run_id_str).await;
-            let _ =
-                refresh_on_call_policy_run_message_now(deps.pool, run.id, deps.run_message_config)
-                    .await;
+            forget_markers(deps.cache, &run_id_str).await;
+            refresh_in_background(deps.pool, deps.run_message_config, run.id);
             summary.ended += 1;
             true
         }
@@ -1225,7 +1308,7 @@ async fn count_pages_still_out(pool: &PgPool, run_id: Uuid) -> Result<i64, Domai
     .map_err(pg_err("execute_pending_runs"))
 }
 
-async fn record_advance_outcome(
+pub(super) async fn record_advance_outcome(
     deps: &ExecutePendingDeps<'_>,
     run_id: Uuid,
     in_flight: &LevelInFlight,
@@ -1236,17 +1319,14 @@ async fn record_advance_outcome(
     let run_id_str = run_id.to_string();
     match outcome_res {
         Ok(outcome) => {
-            forget_level_in_flight(deps.cache, &run_id_str).await;
-            forget_move_on_in_flight(deps.cache, &run_id_str).await;
-            forget_started_feed(deps.cache, &run_id_str).await;
-            let _ = deps.cache.delete(&run_failure_key(run_id)).await;
+            // The markers of a run somebody else moves on are theirs.
             if outcome.claimed {
-                let _ = refresh_on_call_policy_run_message_now(
-                    deps.pool,
-                    run_id,
-                    deps.run_message_config,
-                )
-                .await;
+                let failure_key = run_failure_key(run_id);
+                let (_, _) = tokio::join!(
+                    forget_markers(deps.cache, &run_id_str),
+                    deps.cache.delete(&failure_key),
+                );
+                refresh_in_background(deps.pool, deps.run_message_config, run_id);
                 if matches!(
                     outcome.status,
                     OnCallDutyPolicyStatus::ExecutionCompleted
@@ -1284,7 +1364,6 @@ async fn record_advance_outcome(
                     r#"UPDATE "OnCallDutyPolicyExecutionLog"
                        SET "status" = 'Error',
                            "statusMessage" = $2,
-                           "pagingStartsAt" = NULL,
                            "version" = "version" + 1,
                            "updatedAt" = now()
                        WHERE "_id" = $1
@@ -1348,6 +1427,15 @@ async fn record_advance_outcome(
     }
 }
 
+/// Forgets what was kept of what the run was doing, and that it is still to be told of.
+async fn forget_markers(cache: &dyn CacheBackend, run_id: &str) {
+    tokio::join!(
+        forget_level_in_flight(cache, run_id),
+        forget_move_on_in_flight(cache, run_id),
+        forget_started_feed(cache, run_id),
+    );
+}
+
 async fn settle_run_in_pg(
     pool: &PgPool,
     run_id: Uuid,
@@ -1361,7 +1449,6 @@ async fn settle_run_in_pg(
             r#"UPDATE "OnCallDutyPolicyExecutionLog"
                    SET "status" = $3,
                        "statusMessage" = $4,
-                       "pagingStartsAt" = NULL,
                        "version" = "version" + 1,
                        "updatedAt" = now()
                    WHERE "_id" = $1 AND "status" = $2 AND "deletedAt" IS NULL"#,
@@ -1377,7 +1464,6 @@ async fn settle_run_in_pg(
             r#"UPDATE "OnCallDutyPolicyExecutionLog"
                    SET "status" = $3,
                        "statusMessage" = $4,
-                       "pagingStartsAt" = NULL,
                        "aiHoldOutcome" = NULL,
                        "version" = "version" + 1,
                        "updatedAt" = now()
@@ -1394,7 +1480,6 @@ async fn settle_run_in_pg(
             r#"UPDATE "OnCallDutyPolicyExecutionLog"
                    SET "status" = $3,
                        "statusMessage" = $4,
-                       "pagingStartsAt" = NULL,
                        "aiHoldOutcome" = $5,
                        "version" = "version" + 1,
                        "updatedAt" = now()
@@ -1412,11 +1497,14 @@ async fn settle_run_in_pg(
     Ok(res.rows_affected() > 0)
 }
 
+/// Takes a run that is to start. One that waited keeps when it began to page, and one that never
+/// did has no such moment.
 async fn promote_scheduled_to_executing(pool: &PgPool, run_id: Uuid) -> Result<bool, DomainError> {
     let res = sqlx::query(
         r#"UPDATE "OnCallDutyPolicyExecutionLog"
            SET "status" = 'Executing',
-               "pagingStartsAt" = NULL,
+               "pagingStartsAt" = CASE WHEN "pagingStartedEarlyReason" IS NOT NULL
+                                       THEN "pagingStartsAt" END,
                "version" = "version" + 1,
                "updatedAt" = now()
            WHERE "_id" = $1 AND "status" = 'Scheduled' AND "deletedAt" IS NULL"#,

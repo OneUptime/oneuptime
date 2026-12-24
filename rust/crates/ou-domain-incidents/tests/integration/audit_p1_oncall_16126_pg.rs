@@ -36,6 +36,7 @@ use ou_db_pg::{
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_ai::LiveAiDraftProvider;
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::policy_runs::execute_pending::{execute_pending_runs, ExecutePendingDeps};
 use ou_domain_incidents::policy_runs::in_flight::{
@@ -170,6 +171,7 @@ async fn send_router_json(
         .header("content-type", "application/json")
         .body(req_body)?;
     let resp = app.clone().oneshot(req).await?;
+    on_their_way::finish().await;
     let status = resp.status();
     let bytes = resp.into_body().collect().await?.to_bytes();
     let json = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
@@ -776,6 +778,7 @@ async fn cloud_p1_02_workflow_run_stops_on_ack_and_in_flight_crash_recovery_pg()
         &never_passed,
     )
     .await?;
+    on_their_way::finish().await;
 
     let wf_status: String = sqlx::query_scalar(
         r#"SELECT "status" FROM "OnCallDutyPolicyExecutionLog" WHERE "_id" = $1"#,
@@ -851,6 +854,7 @@ async fn cloud_p1_02_workflow_run_stops_on_ack_and_in_flight_crash_recovery_pg()
         &never_passed,
     )
     .await?;
+    on_their_way::finish().await;
     assert!(
         move_on_in_flight(&cache, &move_on_run_id.to_string())
             .await
@@ -873,6 +877,7 @@ async fn cloud_p1_02_workflow_run_stops_on_ack_and_in_flight_crash_recovery_pg()
         &never_passed,
     )
     .await?;
+    on_their_way::finish().await;
     assert!(
         move_on_in_flight(&cache, &move_on_run_id.to_string())
             .await
@@ -991,6 +996,7 @@ async fn cloud_p1_02_workflow_run_stops_on_ack_and_in_flight_crash_recovery_pg()
         &never_passed,
     )
     .await?;
+    on_their_way::finish().await;
 
     let resumed_dispatches = &dispatcher.sent()[before_resume..];
     assert_eq!(
@@ -1206,6 +1212,7 @@ async fn cloud_p1_03_outbound_call_passes_configured_call_voice_pg() -> TestResu
             "Voice Check Outage",
         )
         .await?;
+    on_their_way::finish().await;
     assert!(sent, "expected outbound on-call phone call to succeed");
 
     let raw_form = captured_bodies

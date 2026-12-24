@@ -3,8 +3,9 @@
 
 use crate::escalation::{
     DirectPageAbout, DirectPageRequest, DirectPageTargets, EscalationEngine, ExecutionLogRecord,
-    ExecutionLogTimelineRecord, NotDeliveredLevel, OnCallDutyPolicyStatus, TriggeredRecordKind,
-    UserOnCallLogRecord, UserOnCallLogTimelineRecord, RUN_WENT_THROUGH_EVERY_RULE_MESSAGE,
+    ExecutionLogTimelineRecord, NotDeliveredLevel, OnCallDutyPolicyStatus, RunPlace,
+    TriggeredRecordKind, UserOnCallLogRecord, UserOnCallLogTimelineRecord,
+    RUN_WENT_THROUGH_EVERY_RULE_MESSAGE,
 };
 use crate::fire_drill::{build_who_is_told_from_monitor, MonitorWhoIsToldContext};
 use crate::link_pages::handle_acknowledge_post;
@@ -309,6 +310,13 @@ impl OnCallStore for DefaultProfilesStore {
         self.inner
             .give_back_escalation_advance(execution_log_id, claimed_at, previous_last_executed_at)
             .await
+    }
+    async fn write_run_progress(
+        &self,
+        log: &ExecutionLogRecord,
+        from: &RunPlace,
+    ) -> Result<bool, DomainError> {
+        self.inner.write_run_progress(log, from).await
     }
     async fn add_execution_log_timeline(
         &self,
@@ -665,7 +673,7 @@ async fn wave13_escalation_direct_page_default_store_and_pure_helpers() -> TestR
         .resume_level(&empty_run.id, &level_empty, Some(&cache))
         .await?;
 
-    // 4. Direct page with unknown team (no targets resolved -> DIRECT_PAGE_NOBODY_TO_PAGE_LINE, L781-789)!
+    // 4. A direct page to a team that is not there pages nobody!
     let dp_res = engine
         .start_direct_page(DirectPageRequest {
             project_id: project_id.clone(),

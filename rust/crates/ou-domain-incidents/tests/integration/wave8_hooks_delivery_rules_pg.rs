@@ -43,6 +43,7 @@ use ou_domain_incidents::custom_channel_actions::{
 use ou_domain_incidents::grouping::{group_record_in_postgres, GroupingOutcome};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::owner_reminders::send_unresolved_reminders;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::rules::ReminderRecordKind;
@@ -1258,6 +1259,7 @@ async fn wave8_live_notifications_delivery_calendar_redirects_and_twilio_pg() ->
             "Test Page Fire Drill",
         )
         .await;
+    on_their_way::finish().await;
     assert!(sent_emails.load(Ordering::SeqCst) >= 1);
     let _ = now;
     Ok(())

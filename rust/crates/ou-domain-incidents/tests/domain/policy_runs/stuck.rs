@@ -11,6 +11,7 @@ use ou_domain_incidents::policy_runs::in_flight::PageAgainClaim;
 use ou_domain_incidents::policy_runs::in_flight::{
     keep_level_in_flight, level_in_flight, LevelInFlight, PageAgainInFlight, PageStart,
 };
+use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
 use ou_domain_incidents::policy_runs::runs::{
     hand_started_run_to_escalation, keep_page_again_start_if_missing, page_again_in_flight_of_run,
 };
@@ -180,6 +181,7 @@ async fn tick(
         pool,
         service,
         cache,
+        run_message_config: &RunMessageConfig::default(),
     };
     Ok(settle_stuck_runs(deps, now()?, &|| false).await?)
 }
@@ -667,6 +669,7 @@ async fn the_runs_are_read_500_at_a_time_while_the_deadline_lasts() -> TestResul
         pool: &pool,
         service: &service,
         cache: &cache,
+        run_message_config: &RunMessageConfig::default(),
     };
     assert!(format!("{deps:?}").starts_with("StuckRunsDeps"));
     let passed = settle_stuck_runs(deps, now()?, &|| true).await?;

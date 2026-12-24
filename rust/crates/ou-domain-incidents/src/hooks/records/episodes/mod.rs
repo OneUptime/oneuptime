@@ -539,6 +539,8 @@ pub(super) struct EpisodeHooks {
     pub(super) postgres: Option<PgPool>,
     pub(super) feeds: RecordFeeds,
     pub(super) cache: Option<Arc<dyn CacheBackend>>,
+    /// What pages the first level of the on-call runs an episode starts.
+    pub(super) run_starter: RunStarterRelay,
 }
 
 #[async_trait]
@@ -926,6 +928,8 @@ impl ModelHooks for EpisodeHooks {
                     &scheduled.execution_log_ids,
                 )
                 .await;
+                self.run_starter
+                    .start_in_background(scheduled.immediate_execution_log_ids.clone());
             }
             or_logged(
                 scheduled.map(|_| ()),
@@ -1064,7 +1068,7 @@ impl ModelHooks for EpisodeHooks {
                             EpisodeRecord::Incident => RuleRecordKind::IncidentEpisode,
                             EpisodeRecord::Alert => RuleRecordKind::AlertEpisode,
                         };
-                        if let Err(err) = reevaluate_waiting_runs_on_record_change_with_feed(
+                        match reevaluate_waiting_runs_on_record_change_with_feed(
                             pool,
                             Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
                             kind,
@@ -1073,12 +1077,13 @@ impl ModelHooks for EpisodeHooks {
                         )
                         .await
                         {
-                            tracing::error!(
+                            Ok(started) => self.run_starter.start_in_background(started),
+                            Err(err) => tracing::error!(
                                 episode_id = %rec_id,
                                 project_id = %proj_uuid,
                                 error = %err,
                                 "Failed to re-evaluate waiting on-call runs on episode update"
-                            );
+                            ),
                         }
                         if let Err(err) =
                             apply_owner_rules(pool, ctx.service, rule_kind, proj_uuid, rec_id).await

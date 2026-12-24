@@ -1064,6 +1064,7 @@ pub(super) async fn test_page_person(
             alerted_user_id: Some(target_uid.clone()),
             team_id: None,
             schedule_id: None,
+            is_next_in_rotation: false,
             overrided_by_user_id: None,
             status: "Executing".to_string(),
             status_message: SENDING_NOTIFICATION_TO_USER_MESSAGE.to_string(),

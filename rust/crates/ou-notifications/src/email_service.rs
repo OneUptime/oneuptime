@@ -34,6 +34,7 @@ use ou_markdown::{
     EmailInlineImages, EmailPlainText, EmailSize, InlineImageMimeType, MAX_CARRIED_LOGOS_PER_EMAIL,
     MAX_CARRIED_LOGO_BYTES, MAX_EMAIL_BYTES,
 };
+use ou_runtime::job_places::WaitsOutside;
 use ou_wire::ExceptionCode;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
@@ -1410,7 +1411,10 @@ impl MailService {
                     .transport_checking_afresh(&server, options.timeout)
                     .await?
             } else {
-                self.transports.transport(&server, options.timeout).await?
+                self.transports
+                    .transport(&server, options.timeout)
+                    .outside()
+                    .await?
             },
             provider: server.transport_type.delivery_provider(),
             from_email: server.from_email,
@@ -1429,7 +1433,7 @@ impl MailService {
         envelope: &EmailEnvelope,
         render_settings: &EmailRenderSettings,
     ) -> Result<(Option<String>, Option<String>), EmailSendError> {
-        let refusal = match transport.send_mail(&message).await {
+        let refusal = match transport.send_mail(&message).outside().await {
             Ok(id) => return Ok((id, None)),
             Err(error) if !message.inline_images.is_empty() && error.refused_inline_images() => {
                 mail_error_message(&error).to_string()
@@ -1444,6 +1448,7 @@ impl MailService {
         message.inline_images.clear();
         let id = transport
             .send_mail(&message)
+            .outside()
             .await
             .map_err(EmailSendError::Mail)?;
         Ok((id, Some(refusal)))

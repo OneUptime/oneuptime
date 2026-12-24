@@ -15,24 +15,22 @@ async fn complete_pending_log(
     {
         report.completed = report.completed.saturating_add(1);
         if clear_backoff {
-            let _ = deps.cache.delete(&ctx.failure_key).await;
+            forget_failures(deps, ctx).await;
         }
     }
 }
 
-async fn is_in_retry_backoff(
-    deps: &UserOnCallPendingDeps<'_>,
-    failure_key: &str,
-    now: DateTime<Utc>,
-) -> bool {
-    if let Ok(Some(raw_fail)) = deps.cache.get(failure_key).await {
-        if let Ok(fail_rec) = serde_json::from_str::<LogFailureBackoff>(&raw_fail) {
-            if now.timestamp_millis() < fail_rec.retry_at - 30_000 {
-                return true;
-            }
-        }
+/// Forgets that earlier tries failed, once one did not.
+async fn forget_failures(deps: &UserOnCallPendingDeps<'_>, ctx: &PendingLogCtx) {
+    if ctx.failed_before {
+        let _ = deps.cache.delete(&failure_key(ctx.log_id)).await;
     }
-    false
+}
+
+/// Whether the last try failed, and it is not time for the next one yet.
+fn is_in_retry_backoff(failure: &str, now: DateTime<Utc>) -> bool {
+    serde_json::from_str::<LogFailureBackoff>(failure)
+        .is_ok_and(|failure| now.timestamp_millis() < failure.retry_at - 30_000)
 }
 
 /// Steps 3 & 4: verify accepted project membership and short-circuit test pages.
@@ -253,7 +251,7 @@ async fn resolve_already_paged_merge(
                 return false;
             }
             report.merged_settled = report.merged_settled.saturating_add(1);
-            let _ = deps.cache.delete(&ctx.failure_key).await;
+            forget_failures(deps, ctx).await;
             false
         }
         OnCallMergedPageStanding::TakesOver => {
@@ -479,7 +477,7 @@ async fn run_zero_rule_fallback(
             return;
         }
         report.completed = report.completed.saturating_add(1);
-        let _ = deps.cache.delete(&ctx.failure_key).await;
+        forget_failures(deps, ctx).await;
         return;
     }
 
@@ -510,7 +508,7 @@ async fn run_zero_rule_fallback(
             );
         }
         report.failed = report.failed.saturating_add(1);
-        let _ = deps.cache.delete(&ctx.failure_key).await;
+        forget_failures(deps, ctx).await;
         return;
     }
 
@@ -589,7 +587,7 @@ async fn run_zero_rule_fallback(
                         }
                         report.failed = report.failed.saturating_add(1);
                     }
-                    let _ = deps.cache.delete(&ctx.failure_key).await;
+                    forget_failures(deps, ctx).await;
                 }
                 Err(err) => {
                     give_back_claim(
@@ -797,19 +795,24 @@ async fn dispatch_due_rules_and_finalize(
     } else if !dispatched_any {
         report.skipped = report.skipped.saturating_add(1);
     }
-    let _ = deps.cache.delete(&ctx.failure_key).await;
+    forget_failures(deps, ctx).await;
 }
 
 pub(super) async fn process_single_user_on_call_log(
     deps: &UserOnCallPendingDeps<'_>,
-    row: &sqlx::postgres::PgRow,
+    row: &PgRow,
     log_id: Uuid,
     now: DateTime<Utc>,
     report: &mut UserOnCallPendingReport,
 ) {
-    // 1. Retry backoff check.
-    let fk = failure_key(log_id);
-    if is_in_retry_backoff(deps, &fk, now).await {
+    // 1. Retry backoff check, and what a server that stopped part way left, read at once.
+    let (failure_key, claim_key) = (failure_key(log_id), in_flight_claim_key(log_id));
+    let (failure, claim) = tokio::join!(deps.cache.get(&failure_key), deps.cache.get(&claim_key));
+    let failure = failure.ok().flatten();
+    if failure
+        .as_deref()
+        .is_some_and(|failure| is_in_retry_backoff(failure, now))
+    {
         report.skipped = report.skipped.saturating_add(1);
         return;
     }
@@ -817,9 +820,11 @@ pub(super) async fn process_single_user_on_call_log(
     let Some(mut ctx) = PendingLogCtx::from_row(row, log_id, now) else {
         return;
     };
+    ctx.failed_before = failure.is_some();
 
     // 2. Settle any stale Valkey in-flight claim.
-    match settle_in_flight_claim(deps, log_id, &ctx.executed_map, now).await {
+    let claim = claim.ok().flatten();
+    match settle_in_flight_claim(deps, log_id, claim, &ctx.executed_map, now).await {
         InFlightSettlement::NotYet => {
             ctx.waits_for_claim_in_flight = true;
         }

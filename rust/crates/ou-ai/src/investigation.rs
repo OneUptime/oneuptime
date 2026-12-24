@@ -42,7 +42,6 @@ use crate::llm::{LLMMessage, LLMProviderConfig, LlmType};
 use crate::pipelines::InvestigationTldr;
 use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 use crate::prompt_text::{field, MAX_PROMPT_FIELD_LENGTH};
-use crate::remediation::post_remediation_feed;
 use crate::run_attempts::{fail_or_requeue, FailedAttemptOutcome};
 use crate::run_limits::AiRunLimitsSource;
 use crate::run_queue::hand_off_settled_investigation;
@@ -1810,8 +1809,8 @@ pub async fn decide_ai_first_responder_hold(
 
 /// Immediately releases any active AI first-responder holds (`status = 'Waiting' AND
 /// aiHoldOutcome = 'Holding'`) on `record_id` in PostgreSQL, transitioning them to
-/// `'Scheduled'` with `aiHoldOutcome = 'Page now pressed'`, setting `pagingStartsAt = now`,
-/// recording `pagingStartedEarlyReason`, and posting a feed entry (`#14463` Finding 6).
+/// `'Scheduled'` with `aiHoldOutcome = 'Page now pressed'`, setting `pagingStartsAt = now` and
+/// recording `pagingStartedEarlyReason` (`#14463` Finding 6).
 pub async fn release_first_responder_holds_in_pg(
     pool: &PgPool,
     project_id: Uuid,
@@ -1826,9 +1825,9 @@ pub async fn release_first_responder_holds_in_pg(
     .await
 }
 
-/// Same as [`release_first_responder_holds_in_pg`], additionally relaying each released run
-/// into `ou-domain-incidents`' record feed (`RunFeedNews::StartedFromWaiting`) when `run_feed`
-/// is supplied (`#15932`).
+/// Same as [`release_first_responder_holds_in_pg`], additionally telling each released run to
+/// `run_feed`: the record's feed says that its policy pages now, and why, and its first level is
+/// paged at once (`OnCallRunFeedNews::StartedFromWaiting`, `#15932`).
 pub async fn release_first_responder_holds_in_pg_with_feed(
     pool: &PgPool,
     project_id: Uuid,
@@ -1850,7 +1849,7 @@ pub async fn release_first_responder_holds_in_pg_with_feed(
                "pagingStartsAt" = $3,
                "aiHoldOutcome" = $4,
                "pagingStartedEarlyReason" = $5,
-               "statusMessage" = $5,
+               "statusMessage" = 'Execution started.',
                "version" = "version" + 1,
                "updatedAt" = $3
            WHERE "projectId" = $1
@@ -1870,27 +1869,14 @@ pub async fn release_first_responder_holds_in_pg_with_feed(
         .await
         .map_err(|e| format!("failed to release AI first-responder holds: {e}"))?;
 
-    let started = u64::try_from(released_ids.len()).unwrap_or(0);
-    if started > 0 {
-        if let Some(relay) = run_feed {
-            for run_id in &released_ids {
-                relay
-                    .tell_run(*run_id, OnCallRunFeedNews::StartedFromWaiting)
-                    .await;
-            }
+    if let Some(relay) = run_feed {
+        for run_id in &released_ids {
+            relay
+                .tell_run(*run_id, OnCallRunFeedNews::StartedFromWaiting)
+                .await;
         }
-        post_remediation_feed(
-            pool,
-            project_id,
-            (!is_alert).then_some(record_id),
-            is_alert.then_some(record_id),
-            None,
-            &format!("**Page now**: {clipped_reason} ({started} on-call policy run(s) started)."),
-            now,
-        )
-        .await;
     }
-    Ok(started)
+    Ok(u64::try_from(released_ids.len()).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]

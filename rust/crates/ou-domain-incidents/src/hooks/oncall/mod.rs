@@ -16,7 +16,11 @@ use crate::paging_feed::run_text::is_run_status_feed_news;
 use crate::paging_feed::runs::tell_run;
 use crate::paging_feed::{PagingFeedDeps, RunFeedNews};
 use crate::pg::{rotation_of, PgOnCallStore};
+use crate::policy_runs::execute_pending::{
+    read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
+};
 use crate::policy_runs::run_message::{RunMessageConfig, RunMessageRefresher};
+use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::policy_runs::schedule_roster::{
     refresh_schedule_roster_and_bump_shift_config, ScheduleChangeTellerRelay,
 };
@@ -233,6 +237,7 @@ pub(super) fn register(
             }),
             workspace_messaging: Arc::new(deps.workspace_messaging.clone()),
             cache: deps.cache.clone(),
+            run_starter: deps.run_starter.clone(),
         }),
     )?;
     registry.register(

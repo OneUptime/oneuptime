@@ -13,6 +13,7 @@
 //! kept, and one that cannot be written keeps nothing.
 
 use chrono::{DateTime, TimeZone, Utc};
+use futures::future::{join_all, BoxFuture};
 use ou_cache::CacheBackend;
 use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
@@ -153,6 +154,29 @@ impl PageAgainClaim {
             obj.insert("pageAgainRunId".into(), json!(run_id));
         }
         Value::Object(obj)
+    }
+
+    /// The start of the page again it claimed, kept in flight until its first level is recorded
+    /// (`getPageAgainStart`), so that whoever starts it in its place knows where, and whom to
+    /// page first. A page is never due later than `now` (`OnCallPageTiming.getDueMoment`).
+    pub(crate) fn start_in_flight(&self, now: DateTime<Utc>) -> LevelInFlight {
+        LevelInFlight {
+            rule_id: self.start_at_rule_id.clone().unwrap_or_default(),
+            started_at: now,
+            heartbeat_at: now,
+            stopped: false,
+            first_user_ids: self.acknowledged_by_user_id.iter().cloned().collect(),
+            scheduled_send: None,
+            page_start: Some(PageStart {
+                started_at: self.due_at.min(now),
+                start: PAGE_STARTED.to_string(),
+            }),
+            page_again: Some(PageAgainInFlight {
+                start_at_rule_id: self.start_at_rule_id.clone(),
+                acknowledged_by_user_id: self.acknowledged_by_user_id.clone(),
+                minutes: self.minutes,
+            }),
+        }
     }
 
     /// The claim `entry` keeps, or `None` for one that is not a claim (`fromKept`).
@@ -680,18 +704,23 @@ pub async fn read_started_feed_pending(
     }
 }
 
-/// Reads pending initial feed entries for a page of runs (`OnCallRunStartedFeedPending.read`).
+/// Reads pending initial feed entries for a page of runs (`OnCallRunStartedFeedPending.read`),
+/// all at the same time.
 pub async fn read_started_feeds_pending(
     cache: &dyn CacheBackend,
     run_ids: &[Uuid],
 ) -> HashMap<Uuid, StartedFeedPending> {
-    let mut pending = HashMap::new();
-    for run_id in run_ids {
-        if let Some(item) = read_started_feed_pending(cache, &run_id.to_string()).await {
-            pending.insert(*run_id, item);
-        }
-    }
-    pending
+    let reads = run_ids
+        .iter()
+        .map(|run_id| -> BoxFuture<'_, Option<StartedFeedPending>> {
+            let run_id = run_id.to_string();
+            Box::pin(async move { read_started_feed_pending(cache, &run_id).await })
+        });
+    let read = join_all(reads).await;
+    let of_runs = run_ids.iter().zip(read);
+    of_runs
+        .filter_map(|(run_id, pending)| Some((*run_id, pending?)))
+        .collect()
 }
 
 /// Marks the run `run_id` so the worker writes its "started" feed entry once, if its record's

@@ -289,12 +289,16 @@ impl ModelHooks for TimelineHooks {
                 if let Err(err) = on_record_state_changed(
                     pool,
                     Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
-                    kind,
-                    proj_uuid,
-                    rec_uuid,
-                    names.state_table,
-                    state_uuid,
-                    starts_at,
+                    RecordStateChange {
+                        kind,
+                        project_id: proj_uuid,
+                        record_id: rec_uuid,
+                        state_id: state_uuid,
+                        previous_state_id: state_before
+                            .as_deref()
+                            .and_then(|id| Uuid::parse_str(id).ok()),
+                    },
+                    Utc::now(),
                 )
                 .await
                 {

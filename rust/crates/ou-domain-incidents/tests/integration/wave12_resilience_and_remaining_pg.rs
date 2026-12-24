@@ -42,6 +42,7 @@ use ou_domain_incidents::monitor_pause::{
     apply_monitors_on_incident_create, pause_monitors_on_maintenance_start,
     release_monitors_on_incident_resolve,
 };
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::owner_reminders::send_unresolved_reminders;
 use ou_domain_incidents::paging_feed::effects::PagingFeed;
 use ou_domain_incidents::paging_feed::runs::{
@@ -1476,6 +1477,7 @@ async fn wave12_shift_reminders_linked_schedule_live_delivery_and_pending_merges
                 &format!("Test page delivery {idx}"),
             )
             .await?;
+        on_their_way::finish().await;
     }
 
     // 3. user_on_call_pending.rs (L884-1001): Already Paged log merged into an acknowledged primary log!
@@ -1568,6 +1570,7 @@ async fn wave12_shift_reminders_linked_schedule_live_delivery_and_pending_merges
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert!(
         rep.rules_dispatched >= 1 || rep.completed >= 1 || rep.merged_settled >= 1,
         "rep={rep:?}"
@@ -1620,6 +1623,7 @@ async fn wave12_shift_reminders_linked_schedule_live_delivery_and_pending_merges
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
 
     Ok(())
 }
@@ -1801,6 +1805,7 @@ async fn wave12_helpers_ack_perm_episode_delete_sla_resolved_and_page_again_err_
     };
     let _ = settle_pages_again_in_flight(&dead_pool, &cache, now).await;
     let _ = page_again_after_ack_timeout(pa_deps_dead, now, &|| false).await;
+    on_their_way::finish().await;
 
     Ok(())
 }

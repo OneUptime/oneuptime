@@ -34,6 +34,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 use thiserror::Error;
 
 /// Unified error type for Incidents & On-Call domain operations and HTTP routes.
@@ -196,6 +197,30 @@ pub struct SystemClock;
 impl DomainClock for SystemClock {
     fn now(&self) -> DateTime<Utc> {
         Utc::now()
+    }
+}
+
+/// A clock set to a moment, that goes on from there: a job that pages many runs writes what it
+/// does as done when it did it, not as done when the job began.
+#[derive(Debug)]
+pub(crate) struct RunningClock {
+    set_to: DateTime<Utc>,
+    set_at: Instant,
+}
+
+impl RunningClock {
+    /// Sets a clock to `now`.
+    pub(crate) fn set_to(now: DateTime<Utc>) -> Self {
+        Self {
+            set_to: now,
+            set_at: Instant::now(),
+        }
+    }
+}
+
+impl DomainClock for RunningClock {
+    fn now(&self) -> DateTime<Utc> {
+        self.set_to + chrono::Duration::from_std(self.set_at.elapsed()).unwrap_or_default()
     }
 }
 

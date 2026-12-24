@@ -26,6 +26,7 @@ use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, AlternativeCallGather, CallAndSmsGatewayClient,
     CallAndSmsGatewayEvent, GatewayPayloadInput, TelephonyProviderKind, TwilioClient, TwimlStep,
 };
+use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -191,6 +192,7 @@ impl ChannelDispatcher {
                 },
                 delivery,
             )
+            .outside()
             .await;
 
         let charged = if dispatch_res.is_ok() && should_charge {
@@ -881,6 +883,7 @@ impl ChannelDispatcher {
                 },
                 delivery,
             )
+            .outside()
             .await;
 
         let charged = if dispatch_res.is_ok() && should_charge {
