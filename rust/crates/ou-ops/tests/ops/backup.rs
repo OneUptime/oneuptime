@@ -11,6 +11,8 @@ use crate::common::{Terminal, TestResult};
 use crate::world::{context, failed, ok, Process, World};
 
 const NAME: &str = "db-2026-12-12T1200Z-v18.7.0.backup";
+/// What a dump leaves out while OneUptime runs.
+const WITHOUT_QUEUE: &str = "--exclude-table-data=public.ou_jobs --exclude-table-data=public.ou_job_dead_letters --exclude-table-data=public.ou_job_list_items --exclude-table-data=public.ou_cron_leases --exclude-table-data=public.ou_incoming_request_lists --exclude-table-data=public.ou_incoming_requests --exclude-table-data=public.ou_kept_values --exclude-table-data=public.ou_kept_members --exclude-table-data=public.ou_copied_values ";
 
 pub fn install(config: &str) -> Result<TempDir, std::io::Error> {
     let folder = tempfile::tempdir()?;
@@ -47,10 +49,30 @@ async fn it_dumps_as_backup_sh_dumps() -> TestResult {
         )
     );
     assert!(world.seen.borrow().contains(&format!(
-        "docker run --net=host --rm -e PGPASSWORD --volume={}:/var/lib/postgresql/data postgres:15 /usr/bin/pg_dump --format=custom --dbname=postgresql://postgres@localhost:5400/oneuptimedb --file=/var/lib/postgresql/data/{NAME}.partial",
+        "docker run --net=host --rm -e PGPASSWORD --volume={}:/var/lib/postgresql/data postgres:15 /usr/bin/pg_dump --format=custom {WITHOUT_QUEUE}--dbname=postgresql://postgres@localhost:5400/oneuptimedb --file=/var/lib/postgresql/data/{NAME}.partial",
         backups.display()
     )));
     assert!(backups.join(NAME).is_file());
+    Ok(())
+}
+
+/// #17692: what waits in the queue has run by the time a backup is restored, and would run again.
+/// With OneUptime stopped, as for a move to another server, it has not, and goes along.
+#[tokio::test]
+async fn what_waits_in_the_queue_is_in_a_backup_only_when_oneuptime_is_stopped() -> TestResult {
+    for (running, is_left_out) in [
+        (ok("app\npostgres\nclickhouse\n"), true),
+        (ok("postgres\nclickhouse\n"), false),
+        (failed(1, "no configuration file provided"), false),
+    ] {
+        let folder = install("DATABASE_PASSWORD=pw\n")?;
+        let world = World::with(&[("ps --services", running)]);
+        let (code, terminal) = backup(&args(folder.path()), &world, &[]).await;
+        assert_eq!(code, 0, "{}", terminal.said());
+        assert_eq!(world.ran("/usr/bin/pg_dump"), 1);
+        assert_eq!(world.ran(WITHOUT_QUEUE), usize::from(is_left_out));
+        assert_eq!(world.ran("--exclude-table-data"), usize::from(is_left_out));
+    }
     Ok(())
 }
 
