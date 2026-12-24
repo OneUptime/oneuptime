@@ -86,17 +86,16 @@ pub(super) use ou_notifications::operator_slack::UserCreatedNotice;
 pub(super) use ou_notifications::project_messaging::{CannotSend, PaidMessagingChannel};
 pub(super) use ou_notifications::smtp_egress::EgressPolicy;
 pub(super) use ou_notifications::telephony_config::{
-    build_channel_verification_call, build_channel_verification_email,
-    build_channel_verification_sms, build_incoming_call_number_verification_sms,
-    build_telegram_verification_info,
+    build_telegram_verification_info, code_not_sent_message,
 };
-pub(super) use ou_notifications::whatsapp_templates::build_whatsapp_verification_code;
 pub(super) use ou_security::{
     RateLimitDecision, VerificationCodeRateLimit, VerificationCodeRateLimitBucket,
 };
 pub(super) use ou_tz::Tz;
 pub(super) use ou_workers::executors::sign_in_settings_cleared::SignInSettingsClearedBy;
-pub(super) use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
+pub(super) use ou_workers::user_notifications::{
+    ChannelDispatcher, NotificationAbout, VerifiedMethod,
+};
 pub(super) use rand::Rng;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::{PgPool, Row};
@@ -849,73 +848,55 @@ pub(super) fn build_live_channel_dispatcher(
     build_live_channel_dispatcher_with_env(state, pool, &env).0
 }
 
-/// Dispatches the freshly issued 6-digit verification code for `channel` through
-/// the live notification transports (`#14451` Finding 1) when a PostgreSQL pool is wired.
-pub(super) async fn dispatch_channel_verification_code(
+/// Sends `code` to `channel`, or answers why it did not go out. Without a database there is
+/// nothing to send it through.
+async fn dispatch_channel_verification_code(
     state: &CoreDomainState,
     channel: &NotificationChannelRecord,
     code: &str,
-) {
+) -> Result<(), String> {
     let Some(pool) = state.store.pg_pool() else {
-        return;
+        return Ok(());
     };
-    let destination = channel.address.trim();
-    if destination.is_empty() {
-        return;
+    let method = match channel.kind {
+        VerificationChannelKind::Email => VerifiedMethod::Email,
+        VerificationChannelKind::Sms => VerifiedMethod::Sms,
+        VerificationChannelKind::Call => VerifiedMethod::Call,
+        VerificationChannelKind::WhatsApp => VerifiedMethod::WhatsApp,
+        VerificationChannelKind::IncomingCallNumber => VerifiedMethod::IncomingCallNumber,
+    };
+    let project_id = Uuid::parse_str(&channel.project_id).ok();
+    let user_id = Uuid::parse_str(&channel.user_id).ok();
+    build_live_channel_dispatcher(state, pool)
+        .send_verification_code(method, channel.address.trim(), code, project_id, user_id)
+        .await
+}
+
+/// Sends `channel` a new code and answers how it stands then. Whoever asked is told of one that
+/// did not go out, and it is taken off the row: nobody can know it. The next one waits as long as
+/// after any other, as the message may have left all the same
+/// (`ChannelVerification.issueAndSendCode`).
+pub(super) async fn send_new_verification_code(
+    state: &CoreDomainState,
+    channel: NotificationChannelRecord,
+) -> Result<NotificationChannelRecord, DomainError> {
+    let (mut issued, code) = issue_channel_verification_code(state, channel).await?;
+    let sent = dispatch_channel_verification_code(state, &issued, &code).await;
+    let Err(reason) = sent else {
+        return Ok(issued);
+    };
+    tracing::warn!(kind = ?issued.kind, id = %issued.id, %reason, "A verification code did not go out");
+    // An email server's words are for whoever runs it, not for a member of the project.
+    if issued.kind == VerificationChannelKind::Email {
+        return Ok(issued);
     }
-    let dispatcher = build_live_channel_dispatcher(state, pool);
-    let about = NotificationAbout {
-        project_id: Uuid::parse_str(&channel.project_id).ok(),
-        user_id: Uuid::parse_str(&channel.user_id).ok(),
-        is_sensitive: true,
-        ..NotificationAbout::default()
-    };
-    let outcome = match channel.kind {
-        VerificationChannelKind::Email => {
-            let envelope = build_channel_verification_email(code);
-            dispatcher
-                .send_email(destination, envelope, &about, None)
-                .await
-        }
-        VerificationChannelKind::Sms => {
-            let text = build_channel_verification_sms(code);
-            dispatcher.send_sms(destination, &text, &about).await
-        }
-        VerificationChannelKind::IncomingCallNumber => {
-            let text = build_incoming_call_number_verification_sms(code);
-            dispatcher.send_sms(destination, &text, &about).await
-        }
-        VerificationChannelKind::Call => {
-            let (plain, steps) = build_channel_verification_call(code);
-            dispatcher
-                .make_call(destination, &plain, &steps, "en", None, &about)
-                .await
-        }
-        VerificationChannelKind::WhatsApp => {
-            let wa = build_whatsapp_verification_code(code);
-            dispatcher
-                .send_whatsapp(
-                    destination,
-                    &wa.template_key,
-                    &wa.language_code,
-                    &wa.body_template,
-                    &wa.ordered_param_names,
-                    &wa.variables,
-                    &wa.preview_text,
-                    &about,
-                )
-                .await
-        }
-    };
-    if !outcome.sent {
-        tracing::warn!(
-            channel_kind = ?channel.kind,
-            channel_id = %channel.id,
-            status = %outcome.log_status,
-            message = %outcome.status_message,
-            "Verification code delivery did not succeed"
-        );
+    let refusal = code_not_sent_message(&issued.address, &reason);
+    issued.verification_code_digest = None;
+    issued.verification_code_expires_at_ms = None;
+    if let Err(error) = state.store.upsert_notification_channel(issued).await {
+        tracing::error!(%error, "A verification code that did not go out stays on its row");
     }
+    Err(DomainError::BadData(refusal))
 }
 
 pub(super) async fn handle_channel_resend(
@@ -948,8 +929,7 @@ pub(super) async fn handle_channel_resend(
         .ok_or_else(|| DomainError::BadData(CHANNEL_NO_ITEM_MESSAGE.to_string()))?;
     let item_id = parse_uuid(item_id_raw, CHANNEL_NOT_FOUND_MESSAGE)?;
     let channel = load_owned_member_channel(&state, kind, &item_id, &caller_id).await?;
-    let (updated, code) = issue_channel_verification_code(&state, channel).await?;
-    dispatch_channel_verification_code(&state, &updated, &code).await;
+    let updated = send_new_verification_code(&state, channel).await?;
 
     // Where the new code stands, so the dialog shows its times and the next
     // cooldown without asking again (Node's ChannelVerificationResendRoute).
@@ -1256,13 +1236,10 @@ mod coverage_push_tests {
             .is_none());
         }
 
-        // dispatch_channel_verification_code without PG returns early; with PG dispatches all 5 kinds!
-        dispatch_channel_verification_code(
-            &state,
-            &channel(VerificationChannelKind::Email, &pid, "a@b.test", false),
-            "123456",
-        )
-        .await;
+        // Without a database there is nothing to send a code through.
+        let email = channel(VerificationChannelKind::Email, &pid, "a@b.test", false);
+        let sent = dispatch_channel_verification_code(&state, &email, "123456").await;
+        assert_eq!(sent, Ok(()));
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
         };
@@ -1276,26 +1253,16 @@ mod coverage_push_tests {
             Arc::new(PgCoreStore::new(pool)) as Arc<dyn CoreStore>,
         );
         pg_state.cache = Some(Arc::new(LocalCacheBackend::new(64)));
-        // Empty destination returns early
-        dispatch_channel_verification_code(
-            &pg_state,
-            &channel(VerificationChannelKind::Email, &pid, "  ", false),
-            "123456",
-        )
-        .await;
-        // All 4 channel dispatch match arms (gracefully log warning when no SMTP/Twilio configured)
+        // On a server that nothing is set up on, each says why its code did not go out.
         for (kind, dest) in [
             (VerificationChannelKind::Email, "ops@acme.test"),
             (VerificationChannelKind::Sms, "+15551234567"),
             (VerificationChannelKind::Call, "+15551234567"),
             (VerificationChannelKind::WhatsApp, "+15551234567"),
         ] {
-            dispatch_channel_verification_code(
-                &pg_state,
-                &channel(kind, &pid, dest, false),
-                "654321",
-            )
-            .await;
+            let to = channel(kind, &pid, dest, false);
+            let sent = dispatch_channel_verification_code(&pg_state, &to, "654321").await;
+            assert!(sent.is_err_and(|why| !why.is_empty()), "{kind:?}");
         }
         Ok(())
     }
@@ -1335,7 +1302,8 @@ mod coverage_push_tests {
                 user_id: user.to_string(),
                 ..channel(kind, &project.to_string(), "+15551234567", false)
             };
-            dispatch_channel_verification_code(&state, &number, "654321").await;
+            let sent = dispatch_channel_verification_code(&state, &number, "654321").await;
+            assert!(sent.is_err(), "{kind:?}");
         }
 
         let service = PgService::new(

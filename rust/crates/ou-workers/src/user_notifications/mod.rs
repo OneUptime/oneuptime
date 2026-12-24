@@ -79,6 +79,7 @@ mod service;
 mod sms_and_call;
 #[cfg(test)]
 mod tests;
+mod verification_codes;
 mod workspace_dm;
 
 pub use ou_delivery_ledger::DeliveryChannel;
@@ -88,6 +89,7 @@ pub use service::{
     UserNotificationDeliveryOptions, UserNotificationService, UserWhatsAppPayload,
     WorkspaceDirectMessageBlocks,
 };
+pub use verification_codes::VerifiedMethod;
 
 /// GlobalConfig singleton row ID (`ObjectID.getZeroObjectID()`).
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
