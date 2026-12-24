@@ -3,6 +3,7 @@
 use super::sql_sampler::push_warning;
 use super::*;
 use ou_config::TextRoom;
+use ou_data_classifier::index_mapping::{MappedFields, MappingRules};
 use ou_http_kit::{read_answer, trusting_only, PinnedRequestError};
 
 // ============================================================================
@@ -19,6 +20,12 @@ pub(super) const SEARCH_JSON_KEYS: &[&str] = &[
     "caCertificate",
     "verifyCertificate",
 ];
+
+pub(super) const MAPPING_RULES: MappingRules<'static> = MappingRules {
+    skipped: SKIPPED_SEARCH_TYPES,
+    left_out: EXCLUDED_FROM_SOURCE_TYPES,
+    longest_address: MAX_SEARCH_URL_LENGTH,
+};
 
 /// Parsed Elasticsearch/OpenSearch connection (`SearchConnection`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -535,54 +542,6 @@ pub(super) fn is_search_field_excluded(
                 || lower == format!("{idx}{LOCATION_SEPARATOR}{field}")
         })
     })
-}
-
-pub(super) fn read_mapping_fields(body: Option<&Value>) -> Vec<(String, String)> {
-    let mut fields = Vec::new();
-    let Some(root) = body.and_then(Value::as_object) else {
-        return fields;
-    };
-    fn walk(props: &Value, prefix: &str, depth: usize, out: &mut Vec<(String, String)>) {
-        if depth > 12 {
-            return;
-        }
-        let Some(map) = props.as_object() else {
-            return;
-        };
-        for (name, def) in map {
-            let Some(def_obj) = def.as_object() else {
-                continue;
-            };
-            let path = if prefix.is_empty() {
-                name.clone()
-            } else {
-                format!("{prefix}.{name}")
-            };
-            if let Some(sub) = def_obj.get("properties") {
-                walk(sub, &path, depth + 1, out);
-                continue;
-            }
-            let field_type = def_obj
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("object")
-                .to_string();
-            out.push((path, field_type));
-        }
-    }
-    if let Some((_, index_val)) = root.iter().next() {
-        if let Some(mut mappings) = index_val.get("mappings").and_then(Value::as_object) {
-            if !mappings.contains_key("properties") && mappings.len() == 1 {
-                if let Some(inner) = mappings.values().next().and_then(Value::as_object) {
-                    mappings = inner;
-                }
-            }
-            if let Some(props) = mappings.get("properties") {
-                walk(props, "", 0, &mut fields);
-            }
-        }
-    }
-    fields
 }
 
 pub(super) fn encode_search_target(target: &str) -> String {
@@ -1202,7 +1161,7 @@ pub(super) async fn sample_search_store(
 
         let mapped =
             match read_search_group_mapping(&http, &connection, group, options.deadline).await {
-                Ok(fields) => fields,
+                Ok(mapped) => mapped,
                 Err(e) => {
                     consecutive_failures += 1;
                     is_complete = false;
@@ -1214,24 +1173,11 @@ pub(super) async fn sample_search_store(
                 }
             };
 
-        let readable_field_count = mapped
-            .iter()
-            .filter(|(_, ty)| !SKIPPED_SEARCH_TYPES.contains(&ty.as_str()))
-            .count();
-        let sort_field: Option<String> = group.timestamp_field.clone().or_else(|| {
-            mapped
-                .iter()
-                .any(|(path, ty)| {
-                    path == "@timestamp" && matches!(ty.as_str(), "date" | "date_nanos")
-                })
-                .then(|| "@timestamp".to_string())
-        });
-        let excluded_fields: Vec<String> = mapped
-            .iter()
-            .filter(|(_, ty)| EXCLUDED_FROM_SOURCE_TYPES.contains(&ty.as_str()))
-            .map(|(path, _)| path.clone())
-            .collect();
-        let width = readable_field_count.clamp(1, MAX_FIELDS_PER_INDEX).max(1);
+        let sort_field = group
+            .timestamp_field
+            .clone()
+            .or_else(|| mapped.has_timestamp.then(|| "@timestamp".to_string()));
+        let width = mapped.readable.clamp(1, MAX_FIELDS_PER_INDEX);
         let wanted = options
             .limits
             .max_rows_per_table
@@ -1246,7 +1192,7 @@ pub(super) async fn sample_search_store(
                 group,
                 wanted,
                 sort_field: sort_field.as_deref(),
-                excluded_fields: &excluded_fields,
+                excluded_fields: &mapped.left_out,
                 options,
             },
             &mut result.bytes_read,
@@ -1448,7 +1394,7 @@ async fn read_search_group_mapping(
     connection: &SearchConnection,
     group: &IndexGroup,
     deadline: DateTime<Utc>,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<MappedFields, String> {
     match search_get(
         http,
         &format!(
@@ -1462,11 +1408,11 @@ async fn read_search_group_mapping(
     .await
     {
         Ok((code, body)) if (200..300).contains(&code) => {
-            let parsed = serde_json::from_str::<Value>(&body).ok();
-            Ok(read_mapping_fields(parsed.as_ref()))
+            let mapping = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            Ok(MappedFields::read(&mapping, MAPPING_RULES))
         }
         Err(SearchGetError::Timeout(e)) => Err(e),
-        _ => Ok(Vec::new()),
+        _ => Ok(MappedFields::default()),
     }
 }
 
