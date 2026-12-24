@@ -508,21 +508,21 @@ pub struct FireDrillRecord {
     pub execution_log_ids: Vec<String>,
 }
 
-/// One resolved notification method from a user's `UserNotificationRule` rows for a test page
-/// preview (`OnCallTestPageService.getPersonPreview`).
+/// One method that a test page of a person goes to: by a rule of theirs, or picked by the
+/// fallback (`OnCallTestPagePreviewMethod`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestPagePreviewRuleMethod {
     /// Canonical channel name (`"Push"`, `"Email"`, `"SMS"`, `"Call"`, etc.).
     pub channel: String,
-    /// Masked destination address/handle shown when previewing oneself.
-    pub masked_identifier: String,
+    /// Where it goes: its address, number or name. Only the person themselves is shown it.
+    pub address: String,
     /// Configured `notifyAfterMinutes` delay on the rule.
     pub notify_after_minutes: i32,
     /// Whether the underlying personal method is verified or usable unverified.
     pub is_verified: bool,
 }
 
-/// Per-severity paging rules summary read for one person during a test page preview.
+/// How a page of one kind and severity reaches one person, read for a test page's preview.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TestPageUserPagingRules {
     /// Whether the person has at least one non-opt-out rule for the requested `(recordKind, severityId)`.
@@ -531,4 +531,70 @@ pub struct TestPageUserPagingRules {
     pub is_opted_out: bool,
     /// Methods matched by those rules, ordered by `(notifyAfterMinutes ASC, createdAt ASC)`.
     pub methods: Vec<TestPagePreviewRuleMethod>,
+    /// With no rule: what the fallback picks of their methods (`getFallbackRules`).
+    pub fallback: Vec<TestPagePreviewRuleMethod>,
+    /// With no rule: the channels they have a method a page may use on, also the ones that the
+    /// project has off.
+    pub verified_channels: Vec<String>,
+}
+
+impl TestPageUserPagingRules {
+    /// What a store that keeps no rules of its own, as tests have one, knows of a person: the
+    /// coverage and the methods that their readiness has. A rule stands for every method.
+    pub(crate) fn of_readiness(
+        profile: &UserReadinessProfile,
+        record_kind: &str,
+        severity_id: Option<&str>,
+    ) -> Self {
+        let rule_type = if record_kind.eq_ignore_ascii_case("Alert") {
+            "When alert on-call policy is executed"
+        } else {
+            "When incident on-call policy is executed"
+        };
+        let mut cells: Vec<&ReadinessCoverageCellRecord> = profile
+            .coverage
+            .iter()
+            .filter(|cell| {
+                cell.rule_type.eq_ignore_ascii_case(rule_type)
+                    && severity_id.is_none_or(|severity| {
+                        cell.severity_id
+                            .as_deref()
+                            .is_some_and(|id| id.eq_ignore_ascii_case(severity))
+                    })
+            })
+            .collect();
+        if cells.is_empty() && severity_id.is_none() {
+            cells = profile.coverage.iter().collect();
+        }
+        let methods: Vec<TestPagePreviewRuleMethod> = profile
+            .methods
+            .iter()
+            .map(|method| TestPagePreviewRuleMethod {
+                channel: method.method_type.clone(),
+                address: method.masked_identifier.clone(),
+                notify_after_minutes: 0,
+                is_verified: method.is_verified || method.is_usable_unverified,
+            })
+            .collect();
+        if cells.iter().any(|cell| cell.has_rule) {
+            return Self {
+                has_rule: true,
+                methods,
+                ..Self::default()
+            };
+        }
+        let fallback: Vec<TestPagePreviewRuleMethod> = methods
+            .into_iter()
+            .filter(|method| method.is_verified)
+            .collect();
+        Self {
+            is_opted_out: !cells.is_empty() && cells.iter().all(|cell| cell.is_opt_out),
+            verified_channels: fallback
+                .iter()
+                .map(|method| method.channel.clone())
+                .collect(),
+            fallback,
+            ..Self::default()
+        }
+    }
 }

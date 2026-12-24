@@ -1649,23 +1649,33 @@ async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() 
     }
     seed_project_and_users(&pool, project_id, &all_users, team_id).await?;
 
-    // Verified SMS + Call methods on admin_id so preview prices both channels.
+    // Rules of admin_id by a verified number for SMS and one for calls, so the preview prices both.
+    let sms_id = Uuid::new_v4();
+    let call_id = Uuid::new_v4();
+    for (table, id, phone) in [
+        ("UserSMS", sms_id, "+15555550101"),
+        ("UserCall", call_id, "+15555550102"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{table}" ("_id", "projectId", "userId", "phone", "verificationCode", "isVerified", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, '111111', true, 1, now(), now())"#
+        )))
+        .bind(id)
+        .bind(project_id)
+        .bind(admin_id)
+        .bind(phone)
+        .execute(&pool)
+        .await?;
+    }
     sqlx::query(
-        r#"INSERT INTO "UserSMS" ("_id", "projectId", "userId", "phone", "verificationCode", "isVerified", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, '+15555550101', '111111', true, 1, now(), now())"#,
+        r#"INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId", "ruleType", "notifyAfterMinutes", "userSmsId", "userCallId", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), $1, $2, 'When incident on-call policy is executed', 0, $3, NULL, 1, now(), now()),
+                  (gen_random_uuid(), $1, $2, 'When incident on-call policy is executed', 0, NULL, $4, 1, now(), now())"#,
     )
-    .bind(Uuid::new_v4())
     .bind(project_id)
     .bind(admin_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "UserCall" ("_id", "projectId", "userId", "phone", "verificationCode", "isVerified", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, '+15555550102', '222222', true, 1, now(), now())"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(admin_id)
+    .bind(sms_id)
+    .bind(call_id)
     .execute(&pool)
     .await?;
 

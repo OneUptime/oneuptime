@@ -174,17 +174,22 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         Ok(ProjectReadinessSettings::default())
     }
 
-    /// Reads the exact `UserNotificationRule` methods for `(project_id, user_id, record_kind,
-    /// severity_id)` for a test page preview (`OnCallTestPageService.getPersonPreview`).
-    /// Returns `Ok(None)` when the store does not carry rule-level detail (in-memory store).
+    /// How a page of `record_kind` and `severity_id` reaches a person, read for a test page's
+    /// preview (`OnCallTestPageService.getPersonPreview`): what their rules name, or with none
+    /// what the fallback picks.
     async fn list_user_paging_rules_for_severity(
         &self,
-        _project_id: &str,
-        _user_id: &str,
-        _record_kind: &str,
-        _severity_id: Option<&str>,
-    ) -> Result<Option<TestPageUserPagingRules>, DomainError> {
-        Ok(None)
+        project_id: &str,
+        user_id: &str,
+        record_kind: &str,
+        severity_id: Option<&str>,
+    ) -> Result<TestPageUserPagingRules, DomainError> {
+        let profile = self.get_user_readiness(project_id, user_id).await?;
+        Ok(profile
+            .map(|profile| {
+                TestPageUserPagingRules::of_readiness(&profile, record_kind, severity_id)
+            })
+            .unwrap_or_default())
     }
 
     /// Gets a project's default paging ladder.
