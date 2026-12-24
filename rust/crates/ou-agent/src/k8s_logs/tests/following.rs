@@ -508,6 +508,44 @@ async fn a_pod_can_opt_out_and_in_again() -> TestResult {
     tailing.stop().await
 }
 
+/// The chart's test `pod-log-namespaces_test.yaml` says what it makes of each of these rules.
+#[tokio::test]
+async fn the_rules_of_the_chart_say_whose_lines_arrive() -> TestResult {
+    let pods = [("dns", "kube-system"), ("web", "app")];
+    for (rules, include, exclude, arrive) in [
+        ("the default ones", "", "kube-system", &["web"][..]),
+        ("none", "", "", &["dns", "web"][..]),
+        (
+            "one that includes kube-system",
+            "kube-system",
+            "",
+            &["dns"][..],
+        ),
+    ] {
+        let (cluster, oneuptime) = started().await?;
+        for (name, namespace) in pods {
+            cluster.put(name, |pod| pod["metadata"]["namespace"] = json!(namespace));
+            cluster.run(name);
+            cluster.write(name, "INFO up");
+        }
+        let env = [
+            ("NAMESPACE_INCLUDE", include),
+            ("NAMESPACE_EXCLUDE", exclude),
+        ];
+        let tailing = Tailing::start(&cluster, &oneuptime, quick(), &env)?;
+        for name in arrive {
+            oneuptime.expect(name, &["INFO up"]).await?;
+        }
+        a_while().await;
+        for (name, _) in pods {
+            let is_read = !log_questions(&cluster, name).is_empty();
+            assert_eq!(is_read, arrive.contains(&name), "{rules}: {name}");
+        }
+        tailing.stop().await?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn lines_below_min_severity_are_read_but_never_sent() -> TestResult {
     let (cluster, oneuptime) = started().await?;

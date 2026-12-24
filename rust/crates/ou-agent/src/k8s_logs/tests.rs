@@ -580,7 +580,7 @@ async fn a_cluster_ca_holding_a_broken_certificate_stops_the_collector() -> Test
 }
 
 #[test]
-fn the_cluster_ca_defaults_to_the_service_account_one() -> TestResult {
+fn the_cluster_ca_and_the_excluded_namespace_have_defaults() -> TestResult {
     let required = [
         ("ONEUPTIME_URL", "http://a"),
         ("ONEUPTIME_INGESTION_KEY", "k"),
@@ -591,6 +591,8 @@ fn the_cluster_ca_defaults_to_the_service_account_one() -> TestResult {
         default.kubernetes_ca_path,
         "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
     );
+    // The same for a tailer that is started by hand, which nobody told what to leave out.
+    assert_eq!(default.namespace_exclude, ["kube-system"]);
     let custom = K8sLogsConfig::from_env(&EnvSource::from_pairs(
         required
             .into_iter()
@@ -746,7 +748,7 @@ fn settings_are_read_from_the_environment() -> TestResult {
     assert!(re.is_match("prod.ns+(a)123"));
     assert!(!re.is_match("prodXns+(a)123"));
 
-    // Blank NAMESPACE_EXCLUDE falls back to ["kube-system"], EXPORT_MAX_RETRIES parsed.
+    // An empty NAMESPACE_EXCLUDE leaves no namespace out, EXPORT_MAX_RETRIES parsed.
     let cfg = K8sLogsConfig::from_env(&EnvSource::from_pairs([
         ("ONEUPTIME_URL", "http://127.0.0.1:1"),
         ("ONEUPTIME_INGESTION_KEY", "k"),
@@ -755,7 +757,7 @@ fn settings_are_read_from_the_environment() -> TestResult {
         ("EXPORT_MAX_RETRIES", "2"),
         ("BATCH_MAX_MS", "2500"),
     ]))?;
-    assert_eq!(cfg.namespace_exclude, vec!["kube-system"]);
+    assert_eq!(cfg.namespace_exclude, Vec::<String>::new());
     assert_eq!(cfg.export_max_retries, 2);
     assert_eq!(cfg.batch_max_ms, 2500);
     Ok(())

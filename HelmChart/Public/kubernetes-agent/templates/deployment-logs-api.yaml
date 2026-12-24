@@ -69,6 +69,8 @@ spec:
             {{- $podLogExclude := include "kubernetes-agent.namespaceRulePatterns" (dict "root" . "action" "exclude" "scope" "podLogs") | fromJsonArray }}
             - name: NAMESPACE_INCLUDE
               value: {{ join "," $podLogInclude | quote }}
+            # Empty when no rule excludes a namespace, and then none is left
+            # out: without the variable the tailer leaves out kube-system.
             - name: NAMESPACE_EXCLUDE
               value: {{ join "," $podLogExclude | quote }}
             {{- if $windowsOnly }}
