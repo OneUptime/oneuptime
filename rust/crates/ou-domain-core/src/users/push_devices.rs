@@ -10,6 +10,7 @@
 use super::*;
 use crate::state::PushDeviceChange;
 use async_trait::async_trait;
+use ou_auth::way_to_be_paged::WayToBePaged;
 use ou_db_pg::{
     find_table, relation_id, CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgRow,
 };
@@ -19,10 +20,7 @@ use ou_notifications::messaging_push::{
 };
 use ou_notifications::push_support::CRITICAL_ALERT_SOUND_NAMES;
 use ou_notifications::push_switch::PUSH_TURNED_OFF_MESSAGE;
-use ou_notifications::user_notification_rule_defaults::{
-    add_default_notification_rules_for_verified_method_with_options, DefaultLadderSource,
-    VerifiedNotificationMethod,
-};
+use ou_notifications::user_notification_rule_defaults::VerifiedNotificationMethod;
 use ou_workers::user_notifications::PushPresentation;
 use url::Url;
 
@@ -369,29 +367,26 @@ async fn devices_with_token(
 }
 
 /// Gives a device its owner's default rules, so that it is paged from the start. The device is
-/// registered whether or not they could be written.
+/// registered whether or not they could be written: then the job does it that was queued as it was.
 async fn give_default_rules(state: &CoreDomainState, project: &str, user: &str, device: &str) {
     let Some(pool) = state.store.pg_pool() else {
         return;
     };
-    let (Ok(project), Ok(user), Ok(device)) = (
+    let (Ok(project_id), Ok(user_id), Ok(id)) = (
         Uuid::parse_str(project),
         Uuid::parse_str(user),
         Uuid::parse_str(device),
     ) else {
         return;
     };
-    let added = add_default_notification_rules_for_verified_method_with_options(
-        pool,
-        None,
-        project,
-        user,
-        VerifiedNotificationMethod::Push(device),
-        DefaultLadderSource::ReadFromProject,
-    )
-    .await;
-    if let Err(error) = added {
-        tracing::error!(%project, %user, %device, %error, "the default rules of a push device were not written");
+    let method = VerifiedNotificationMethod::Push(id);
+    let verified = WayToBePaged {
+        project_id,
+        user_id,
+        method,
+    };
+    if let Err(error) = verified.give_rules(pool, None).await {
+        tracing::error!(%project, %user, %device, %error, "The default rules of a push device could not be written; a job does it.");
     }
 }
 
@@ -573,6 +568,7 @@ async fn take_over(
         platform: Some(said.kind.clone()),
         device_name: Some(said.name.clone()),
         is_verified: Some(true),
+        gives_default_rules: false,
         critical_alerts_enabled: said.rings_through,
         critical_alert_sound: said.sound.map(str::to_string),
         critical_alert_volume: said.volume,
@@ -945,6 +941,7 @@ async fn set_verified(
 ) -> Result<bool, DomainError> {
     let change = PushDeviceChange {
         is_verified: Some(is_verified),
+        gives_default_rules: is_verified,
         ..PushDeviceChange::default()
     };
     state.store.change_push_device(&device.id, change).await

@@ -925,6 +925,9 @@ pub struct PushDeviceChange {
     pub device_name: Option<String>,
     /// Whether notifications reach it now.
     pub is_verified: Option<bool>,
+    /// Whether it gets its default rules after this, where it has none: a job is queued with the
+    /// change that writes them where nothing else does.
+    pub gives_default_rules: bool,
     /// Whether a critical page rings through silent mode on it now.
     pub critical_alerts_enabled: Option<bool>,
     /// Its new alarm.

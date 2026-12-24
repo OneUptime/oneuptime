@@ -50,6 +50,7 @@ pub mod testing;
 pub mod two_factor_wrong_codes;
 pub mod user_notification_rule_defaults;
 pub mod verification_resend;
+pub mod way_to_be_paged;
 pub mod xml_dsig;
 
 use axum::http::{header, HeaderValue, StatusCode};

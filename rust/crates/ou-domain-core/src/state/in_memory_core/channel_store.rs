@@ -45,6 +45,13 @@ impl ChannelStore for InMemoryCoreStore {
         Ok(())
     }
 
+    async fn verify_notification_channel(
+        &self,
+        record: NotificationChannelRecord,
+    ) -> Result<(), DomainError> {
+        self.upsert_notification_channel(record).await
+    }
+
     async fn delete_notification_channel(
         &self,
         kind: VerificationChannelKind,
@@ -236,11 +243,10 @@ impl ChannelStore for InMemoryCoreStore {
 
     async fn create_default_notification_rules_for_channel(
         &self,
-        _project_id: &str,
+        project_id: &str,
         _user_id: &str,
         kind: VerificationChannelKind,
         channel_id: &str,
-        default_paging_ladder: Option<&Value>,
     ) -> Result<u32, DomainError> {
         if kind == VerificationChannelKind::IncomingCallNumber {
             return Ok(0);
@@ -254,9 +260,11 @@ impl ChannelStore for InMemoryCoreStore {
             VerificationChannelKind::WhatsApp => "WhatsApp",
             VerificationChannelKind::IncomingCallNumber => return Ok(0),
         };
+        let project = self.get_project(project_id).await?;
+        let ladder = project.and_then(|project| project.default_paging_ladder);
         let steps =
             ou_notifications::user_notification_rule_defaults::default_ladder_steps_for_channel(
-                default_paging_ladder,
+                ladder.as_ref(),
                 channel_name,
             )
             .map_or(1u32, |steps| u32::try_from(steps.len()).unwrap_or(u32::MAX));
@@ -278,7 +286,6 @@ impl ChannelStore for InMemoryCoreStore {
         project_id: &str,
         user_id: &str,
         phone: &str,
-        default_paging_ladder: Option<&Value>,
     ) -> Result<u32, DomainError> {
         let target_digits: String = phone.chars().filter(char::is_ascii_digit).collect();
         if target_digits.is_empty() {
@@ -314,7 +321,6 @@ impl ChannelStore for InMemoryCoreStore {
                     user_id,
                     VerificationChannelKind::Call,
                     id,
-                    default_paging_ladder,
                 )
                 .await?;
         }

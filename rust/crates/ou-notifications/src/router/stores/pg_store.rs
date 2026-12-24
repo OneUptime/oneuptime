@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_auth::way_to_be_paged::WayToBePaged;
 use ou_db_pg::{
     find_table, DatabaseRequestType, DbError, InteractionProps, PgRow, PgService, UpdateBy,
 };
@@ -27,9 +28,7 @@ use crate::sending_health::{
 };
 use crate::telegram_updates::TelegramVerificationOutcome;
 use crate::telephony_config::ServerTelephonyConfig;
-use crate::user_notification_rule_defaults::{
-    add_default_notification_rules_for_verified_method, VerifiedNotificationMethod,
-};
+use crate::user_notification_rule_defaults::VerifiedNotificationMethod;
 
 use super::*;
 
@@ -1236,14 +1235,12 @@ impl NotificationDataStore for PgNotificationDataStore {
         &self,
         claimed: &ClaimedTelegramRow,
     ) -> Result<u32, DbError> {
-        add_default_notification_rules_for_verified_method(
-            &self.pool,
-            &self.service,
-            parse_uuid(&claimed.project_id)?,
-            parse_uuid(&claimed.user_id)?,
-            VerifiedNotificationMethod::Telegram(parse_uuid(&claimed.id)?),
-        )
-        .await
+        let way = WayToBePaged {
+            project_id: parse_uuid(&claimed.project_id)?,
+            user_id: parse_uuid(&claimed.user_id)?,
+            method: VerifiedNotificationMethod::Telegram(parse_uuid(&claimed.id)?),
+        };
+        way.give_rules(&self.pool, Some(&self.service)).await
     }
 
     /// Written as Node's `recordProviderReport` writes it, through the records' service, whose
