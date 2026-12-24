@@ -1176,13 +1176,6 @@ fn to_finite_f64(value: &Value) -> Option<f64> {
 pub(super) fn extract_m2m_writes(
     table: &PgTableDescriptor,
     data: &mut PgRow,
-) -> Result<Vec<M2mWrite>, DbError> {
-    extract_m2m_writes_with_names(table, data).map(|(writes, _)| writes)
-}
-
-pub(super) fn extract_m2m_writes_with_names(
-    table: &PgTableDescriptor,
-    data: &mut PgRow,
 ) -> Result<(Vec<M2mWrite>, Vec<String>), DbError> {
     let mut writes = Vec::new();
     let mut names = Vec::new();
@@ -1698,7 +1691,7 @@ mod tests {
         let ids = ou_testkit::very_many_ids();
         let twice = [ids.as_slice(), &[ids[0].clone()]].concat();
         let mut patch = obj(json!({ "labels": twice }));
-        let (writes, _) = extract_m2m_writes_with_names(monitor, &mut patch)?;
+        let (writes, _) = extract_m2m_writes(monitor, &mut patch)?;
         assert_eq!(writes[0].target_ids.len(), ids.len());
         Ok(())
     }

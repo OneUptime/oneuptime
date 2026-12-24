@@ -350,7 +350,7 @@ impl PgService {
     ) -> Result<Vec<Uuid>, DbError> {
         let props = &update_by.props;
         let mut patch = update_by.data.clone();
-        let (m2m_replacements, m2m_prop_names) = extract_m2m_writes_with_names(table, &mut patch)?;
+        let (m2m_replacements, m2m_prop_names) = extract_m2m_writes(table, &mut patch)?;
         // Snapshot caller/hook-written scalar columns BEFORE attribution stamps and encryption
         // so `getChangedColumns` compares against decrypted pre-update stored values (#14146).
         let written_scalars = patch.clone();

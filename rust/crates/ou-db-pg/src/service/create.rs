@@ -32,6 +32,8 @@ struct AfterCreateInsert<'a> {
     hooks: Option<&'a dyn ModelHooks>,
     on_create: &'a mut OnCreate,
     persisted: PgRow,
+    /// The lists it was made with, as a read answers them.
+    lists: PgRow,
     record_id_uuid: Uuid,
     is_owned_by_creator_first: bool,
     props: &'a InteractionProps,
@@ -438,7 +440,19 @@ impl PgService {
         // Extract M2M relation arrays before scalar INSERT, and encrypt & hash sensitive
         // columns prior to storage
         let mut stored_row = on_create.create_by.data.clone();
-        let m2m_writes = extract_m2m_writes(table, &mut stored_row)?;
+        let (m2m_writes, list_names) = extract_m2m_writes(table, &mut stored_row)?;
+        let lists = list_names.into_iter().zip(&m2m_writes);
+        let lists: PgRow = lists
+            .map(|(name, list)| {
+                (
+                    name,
+                    list.target_ids
+                        .iter()
+                        .map(|id| json!({ "_id": id }))
+                        .collect(),
+                )
+            })
+            .collect();
         self.protect_write_columns(table, &mut stored_row, false)?;
         normalize_bytea_for_wire(table, &mut stored_row);
         if self.executor.enforces_required_fields() {
@@ -498,6 +512,7 @@ impl PgService {
             hooks,
             on_create,
             persisted,
+            lists,
             record_id_uuid: record_id,
             is_owned_by_creator_first,
             props: &props,
@@ -599,6 +614,7 @@ impl PgService {
             hooks,
             on_create,
             mut persisted,
+            lists,
             record_id_uuid,
             is_owned_by_creator_first,
             props,
@@ -683,6 +699,9 @@ impl PgService {
         boxed(|| self.emit_realtime(table, DatabaseRequestType::Create, &record_id, tenant_id))
             .await;
 
+        for (name, list) in lists {
+            persisted.entry(name).or_insert(list);
+        }
         Ok(CreateResult {
             record: persisted,
             fields_left_out: std::mem::take(&mut on_create.create_by.fields_left_out),
