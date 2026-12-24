@@ -52,6 +52,10 @@ pub const RUN_NOBODY_NOTIFIED_FIX: &str = "This policy's owners should add respo
 /// A run that paged nobody, as runs wrote it before
 /// (`LEGACY_ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE`).
 const LEGACY_RUN_NOBODY_NOTIFIED_MESSAGE: &str = "Execution completed, but no one was notified. Every escalation rule in this policy reached no one - usually because the on-call schedules it targets had nobody on call.";
+/// How a run, or a person's page, that names no incident, alert or episode ends
+/// (`ON_CALL_PAGE_NAMES_NO_RECORD_MESSAGE`).
+pub const PAGE_NAMES_NO_RECORD_MESSAGE: &str =
+    "Execution completed because this page names no incident, alert or episode.";
 /// How a run that stopped because its record was handled says so
 /// (`ON_CALL_POLICY_RUN_RECORD_HANDLED_MESSAGE_START`): "Execution completed because incident
 /// is acknowledged or resolved."

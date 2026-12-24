@@ -10,6 +10,7 @@ mod busy_push_service_pg;
 mod call_transcript_providers;
 mod call_transcripts_pg;
 mod calls_to_schedules_pg;
+mod chat_pages_pg;
 mod concurrency_locks_pg;
 mod dashboard_feeds_notes_deletes_pg;
 mod epic_14394_oncall_regressions;

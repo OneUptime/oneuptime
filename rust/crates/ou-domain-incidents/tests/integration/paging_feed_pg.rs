@@ -40,7 +40,7 @@ use ou_domain_incidents::custom_channel_actions::{
     CUSTOM_CHANNEL_NOT_A_CHANNEL_PAGE_MESSAGE,
 };
 use ou_domain_incidents::escalation::{
-    DirectPageAbout, DirectPageNotPaged, DirectPageNotPagedReason, DirectPageRequest,
+    DirectPageAbout, DirectPageAsk, DirectPageNotPaged, DirectPageNotPagedReason, DirectPageRequest,
     DirectPageRun, DirectPageTargets, DirectPageWorkflow, EscalationEngine, StartExecutionRequest,
     TriggeredRecordKind,
 };
@@ -1459,6 +1459,7 @@ impl World {
                 },
                 title: "API Outage".to_string(),
                 targets,
+                asked: DirectPageAsk::default(),
                 workflow: Some(DirectPageWorkflow {
                     id: WORKFLOW.to_string(),
                     name: "Escalate outages".to_string(),
@@ -1756,6 +1757,7 @@ async fn a_page_that_could_not_be_written_is_reported_and_its_run_says_why() -> 
             },
             title: "Gone".to_string(),
             targets: users(&[GRACE]),
+            asked: DirectPageAsk::default(),
             workflow: None,
             is_observer_page: false,
         })

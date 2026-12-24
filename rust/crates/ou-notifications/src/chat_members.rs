@@ -783,8 +783,28 @@ pub async fn count_readable(
 }
 
 /// The `table_name` rows matching `query` the member may read in their project, with `select`,
-/// in `sort` order, at most `limit`; a read they are refused finds none (`findReadable`).
+/// in `sort` order, at most `limit`; a read they are refused, or that failed, finds none
+/// (`findReadable`).
 pub async fn find_readable(
+    service: &PgService,
+    member: &ChatMember,
+    table_name: &str,
+    query: Map<String, Value>,
+    select: &Map<String, Value>,
+    sort: &Map<String, Value>,
+    limit: u32,
+) -> Vec<Map<String, Value>> {
+    try_find_readable(service, member, table_name, query, select, sort, limit)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(error = %error, table = table_name, "Could not list what a chat member may read.");
+            Vec::new()
+        })
+}
+
+/// [`find_readable`], for an answer that must not take a read that failed for one that found
+/// nothing.
+pub(crate) async fn try_find_readable(
     service: &PgService,
     member: &ChatMember,
     table_name: &str,
@@ -792,12 +812,11 @@ pub async fn find_readable(
     select: &Map<String, Value>,
     sort: &Map<String, Value>,
     limit: u32,
-) -> Vec<Map<String, Value>> {
-    let Some(table) = find_table(table_name) else {
-        return Vec::new();
-    };
+) -> Result<Vec<Map<String, Value>>, DbError> {
+    let table = find_table(table_name)
+        .ok_or_else(|| DbError::Database(format!("{table_name} is not in the schema")))?;
     query.insert("projectId".to_owned(), json!(member.project_id.to_string()));
-    match service
+    let found = service
         .find_by(
             table,
             query,
@@ -808,14 +827,11 @@ pub async fn find_readable(
             &member.props,
             false,
         )
-        .await
-    {
-        Ok(found) => found.rows,
-        Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => Vec::new(),
-        Err(error) => {
-            tracing::warn!(error = %error, table = table_name, "Could not list what a chat member may read.");
-            Vec::new()
-        }
+        .await;
+    match found {
+        Ok(found) => Ok(found.rows),
+        Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => Ok(Vec::new()),
+        Err(error) => Err(error),
     }
 }
 

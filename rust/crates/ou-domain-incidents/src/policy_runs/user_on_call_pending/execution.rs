@@ -1,6 +1,7 @@
 //! Per-log execution, merged-page settlement, rule evaluation, and zero-rule fallback.
 
 use super::*;
+use crate::paging_feed::run_text::PAGE_NAMES_NO_RECORD_MESSAGE;
 
 async fn complete_pending_log(
     deps: &UserOnCallPendingDeps<'_>,
@@ -100,7 +101,7 @@ async fn resolve_active_record(
         complete_pending_log(
             deps,
             ctx,
-            "Execution completed because this page names no incident, alert or episode.",
+            PAGE_NAMES_NO_RECORD_MESSAGE,
             false,
             report,
         )

@@ -29,6 +29,8 @@ use crate::chat_members::{
     member_in_workspace, read_as_member, ChatMember, ChatRecordKind, ChatRefusal, ChatWorkspace,
     TRY_AGAIN_MESSAGE,
 };
+use crate::chat_pages::ChatPages;
+use crate::email_templates::ONEUPTIME_PRODUCT_NAME;
 use crate::playbook_approval::{
     read_press_value, slack_ticked_fields, target_field, ApprovalAnswer, ApprovalPress,
     ApproveSomeForm, PressOutcome, PressedIn, REJECT, SUBMIT_APPROVE_SOME,
@@ -69,6 +71,30 @@ pub const CHAT_AI_NOT_AVAILABLE: &str = "OneUptime AI does not answer questions 
 pub(super) fn database_of(state: &NotificationRouterState) -> Option<(&PgPool, &PgService)> {
     let store = state.data_store.as_deref()?;
     Some((store.pg_pool()?, store.pg_service()?.as_ref()))
+}
+
+/// Paging from a chat as `member`; none without a database.
+pub(super) fn chat_pages_of<'a>(
+    state: &'a NotificationRouterState,
+    member: &'a ChatMember,
+    workspace: WorkspaceType,
+) -> Option<ChatPages<'a>> {
+    let (pool, service) = database_of(state)?;
+    let dashboard_url = state.broken_notice.dashboard_url.as_deref();
+    Some(ChatPages {
+        pool,
+        service,
+        products: state.server_products.as_ref(),
+        member,
+        workspace,
+        product_name: state
+            .product_name
+            .as_deref()
+            .unwrap_or(ONEUPTIME_PRODUCT_NAME),
+        base_url: dashboard_url
+            .and_then(|url| url.trim_end_matches('/').strip_suffix("/dashboard")),
+        on_call: &state.on_call_pages,
+    })
 }
 
 /// The bot token of `project_id`'s connection to `workspace_type`, else the server's own.
@@ -646,7 +672,14 @@ pub(super) async fn remediation_approval_submitted(
             };
             if let Some(token) = bot_token {
                 let _ = slack
-                    .chat_post_ephemeral(&token, channel_id, slack_user_id, &markdown, None)
+                    .chat_post_ephemeral(
+                        &token,
+                        channel_id,
+                        slack_user_id,
+                        &markdown,
+                        None,
+                        meta.thread_ts.as_deref(),
+                    )
                     .await;
             }
         }

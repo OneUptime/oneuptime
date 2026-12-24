@@ -190,6 +190,9 @@ pub struct NotificationRouterState {
     /// The incidents domain's on-call duty, once the server fills it: whom an incoming call to
     /// an on-call schedule rings.
     pub on_call_duty: crate::on_call_duty::OnCallDutyRelay,
+    /// The incidents domain's pages, once the server fills it: what "page @nawaz" in a chat
+    /// pages people with.
+    pub on_call_pages: crate::on_call_pages::OnCallPagesRelay,
     /// Relays on-call run endings written directly by notification keypad stores into
     /// `ou-domain-incidents`' record feed (`OnCallDutyPolicyExecutionLogService.addRunStatusToFeed`).
     pub run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay,
@@ -385,6 +388,7 @@ impl NotificationRouterState {
             data_store: None,
             keypad_answers: crate::on_call_answers::OnCallKeypadAnswersRelay::default(),
             on_call_duty: crate::on_call_duty::OnCallDutyRelay::default(),
+            on_call_pages: crate::on_call_pages::OnCallPagesRelay::default(),
             run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay::default(),
             server_aws_trusted_principal_arn: None,
             gateway_client: None,

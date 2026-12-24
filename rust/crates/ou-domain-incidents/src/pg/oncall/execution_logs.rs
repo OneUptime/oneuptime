@@ -92,11 +92,15 @@ impl PgOnCallStore {
     /// paging (`pagingStartsAt`), and the workflow whose step started it - written once, as
     /// the run is created (`onCreatePermitted`).
     ///
+    /// Who `asked` for a direct page is written as the run is created too, with what they wrote
+    /// to the people it pages (`triggeredByUserId`, `pageMessage`).
+    ///
     /// The status it had is read in the same statement, so the record's feed hears once of a
     /// run that waited starting to page, and of how a run ended (`onUpdateSuccess`).
     pub(super) async fn upsert_execution_log_impl(
         &self,
         log: ExecutionLogRecord,
+        asked: &DirectPageAsk,
     ) -> Result<(), DomainError> {
         let is_test_page = log.is_test_page || log.record_kind == TriggeredRecordKind::TestPage;
         let triggered = triggered_by_column(log.record_kind).filter(|_| !is_test_page);
@@ -116,9 +120,9 @@ impl PgOnCallStore {
                    "acknowledgedAt", "createdAt", "testPageRecordKind", "pageMessage",
                    "createdByUserId", "testPageWalksEscalation", "isObserverPage",
                    "triggeredByWorkflowId", "triggeredByWorkflowName", "testPageSeverityId",
-                   "version", "createdByActorType", "updatedAt"{column})
+                   "triggeredByUserId", "version", "createdByActorType", "updatedAt"{column})
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                   $19, $20, $21, $22, $23, $24, 1, '{SYSTEM_ACTOR}', now(){value})
+                   $19, $20, $21, $22, $23, $24, $25, 1, '{SYSTEM_ACTOR}', now(){value})
                ON CONFLICT ("_id") DO UPDATE SET
                    "status" = CASE
                        WHEN "OnCallDutyPolicyExecutionLog"."acknowledgedAt" IS NOT NULL THEN "OnCallDutyPolicyExecutionLog"."status"
@@ -157,6 +161,12 @@ impl PgOnCallStore {
         } else {
             None
         };
+        // A test page's title is kept as its message: it has no record that has one.
+        let page_message = if is_test_page {
+            Some(log.trigger_title.as_str())
+        } else {
+            asked.message.as_deref()
+        };
         let query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id_to_write(&log.id)?)
             .bind(id_to_write(&log.project_id)?)
@@ -180,7 +190,7 @@ impl PgOnCallStore {
             .bind(log.acknowledged_at)
             .bind(log.created_at)
             .bind(test_page_record_kind)
-            .bind(is_test_page.then(|| fit(&log.trigger_title, 500)))
+            .bind(page_message.map(|message| fit(message, 500)))
             .bind(optional_id(Some(&log.record_id))?)
             .bind(optional_id(log.started_by_user_id.as_deref())?)
             .bind(log.walks_escalation)
@@ -193,7 +203,8 @@ impl PgOnCallStore {
                     .filter(|name| !name.is_empty())
                     .map(|name| fit(name, 100)),
             )
-            .bind(test_page_severity_id);
+            .bind(test_page_severity_id)
+            .bind(optional_id(asked.user_id.as_deref())?);
         let written = query.fetch_one(&self.pool).await.map_err(failed)?;
         let status_before = written
             .try_get::<Option<String>, _>("statusBefore")

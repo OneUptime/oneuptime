@@ -19,6 +19,7 @@ use axum::{Json, Router};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::props::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, OnCallRunReader, PlaybookApproval, PlaybookApprovalRendered,
@@ -38,12 +39,12 @@ use ou_domain_incidents::call_transcripts::{
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::on_their_way;
-use ou_domain_incidents::policy_runs::run_message::{
-    runs_of_record, RunMessageConfig, RunMessageRefresher,
-};
+use ou_domain_incidents::paging_feed::PagingFeed;
+use ou_domain_incidents::record_on_call::FollowUpPaging;
 use ou_domain_incidents::state::{NotificationDispatcher, ReferenceAiDraftProvider};
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
@@ -66,7 +67,7 @@ use ou_workers::executors::monitor_status_follow_up::{
     follow_up_status_changes, MONITOR_STATUS_CHANGE_FOLLOW_UP_JOB,
 };
 use ou_workers::queues::QueueName;
-use ou_workers::{ExecutorDeps, PgQueueBackend, RecordOnCallPolicyStarter};
+use ou_workers::{ExecutorDeps, PgQueueBackend};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool};
@@ -318,35 +319,6 @@ impl WorkspaceMessaging for InviteTrackingRelay {
         self.inner
             .refresh_kept_message_blocks(project_id, message_key, blocks)
             .await;
-    }
-}
-
-/// What the follow-up job of a new record asks the on-call domain, as the app answers it; no
-/// policy starts here.
-struct OnCallRuns {
-    pool: PgPool,
-    messages: RunMessageRefresher,
-}
-
-#[async_trait]
-impl RecordOnCallPolicyStarter for OnCallRuns {
-    async fn start_policies_for_record(
-        &self,
-        _record_type: &str,
-        _project_id: Uuid,
-        _record_id: Uuid,
-    ) -> Result<(), String> {
-        Ok(())
-    }
-
-    async fn draw_runs_of_record(&self, record_type: &str, record_id: Uuid) -> Result<(), String> {
-        let runs = runs_of_record(&self.pool, record_type, record_id)
-            .await
-            .map_err(|error| error.to_string())?;
-        for run in runs {
-            self.messages.refresh(run);
-        }
-        Ok(())
     }
 }
 
@@ -760,21 +732,28 @@ impl World {
     /// The worker's stores, posting through the relay as the app wires it.
     fn executor_deps(&self) -> ExecutorDeps {
         let cache = Arc::new(LocalCacheBackend::new(1_000));
-        let messages = RunMessageConfig {
-            messaging: Some(Arc::new(self.relay.clone()) as Arc<dyn WorkspaceMessaging>),
-            dashboard_url: DashboardUrl::new(true, "ou.test"),
-        };
-        let runs = OnCallRuns {
-            pool: self.pool.clone(),
-            messages: RunMessageRefresher::new(self.pool.clone(), messages),
-        };
+        let dashboard_url = DashboardUrl::new(true, "ou.test");
+        let chats: Arc<dyn WorkspaceMessaging> = Arc::new(self.relay.clone());
+        let feed = PagingFeed::new(
+            self.pool.clone(),
+            Arc::clone(&self.service),
+            dashboard_url.clone(),
+        );
+        let runs = OnCallRunFeedRelay::default();
+        runs.fill(Arc::new(feed.with_workspace_messaging(Arc::clone(&chats))));
+        let paging = FollowUpPaging::new(
+            self.pool.clone(),
+            Arc::clone(&self.service),
+            RecordFeeds::new(dashboard_url, Arc::clone(&chats)),
+            runs,
+        );
         ExecutorDeps::new(self.pool.clone(), Arc::clone(&self.service), cache)
             .with_env(EnvSource::from_pairs([
                 ("HOST", "ou.test"),
                 ("HTTP_PROTOCOL", "https"),
             ]))
-            .with_on_call_policy_starter(Arc::new(runs))
-            .with_workspace_messaging(Arc::new(self.relay.clone()) as Arc<dyn WorkspaceMessaging>)
+            .with_on_call_policy_starter(Arc::new(paging))
+            .with_workspace_messaging(chats)
     }
 
     /// Runs the queued follow-up jobs of the monitor's status changes, oldest first, as the

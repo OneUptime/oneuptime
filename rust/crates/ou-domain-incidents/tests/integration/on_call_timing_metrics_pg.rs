@@ -36,7 +36,7 @@ use ou_delivery_ledger::timing::{
     self, PageStartMoment, PAGE_START_CACHE_NAMESPACE, RUN_PAGE_START_CACHE_NAMESPACE,
 };
 use ou_domain_incidents::escalation::{
-    DirectPageAbout, DirectPageRequest, DirectPageTargets, EscalationEngine, StartExecutionRequest,
+    DirectPageAbout, DirectPageAsk, DirectPageRequest, DirectPageTargets, EscalationEngine, StartExecutionRequest,
     TriggeredRecordKind,
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
@@ -733,6 +733,7 @@ async fn held_run_page_again_and_direct_page_record_page_started_time_to_send() 
                 team_ids: Vec::new(),
                 schedule_ids: Vec::new(),
             },
+            asked: DirectPageAsk::default(),
             workflow: None,
             is_observer_page: false,
         })

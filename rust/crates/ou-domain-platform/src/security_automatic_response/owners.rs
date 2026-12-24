@@ -10,7 +10,7 @@
 
 use ou_db_pg::project_people::{users_holding, ProjectPerson, PROJECT_OWNER};
 use ou_db_pg::{find_table, InteractionProps, PgService};
-use ou_domain_incidents::escalation::{DirectPageAbout, DirectPageRequest, DirectPageTargets};
+use ou_domain_incidents::escalation::{DirectPageAbout, DirectPageAsk, DirectPageRequest, DirectPageTargets};
 use ou_domain_incidents::policy_runs::jobs::paging_engine;
 use ou_markdown::email::render_email_markdown;
 use ou_notifications::email_log::EmailAbout;
@@ -85,6 +85,7 @@ pub async fn page(
             user_ids: owners.iter().map(|owner| owner.id.to_string()).collect(),
             ..DirectPageTargets::default()
         },
+        asked: DirectPageAsk::default(),
         workflow: None,
         is_observer_page: false,
     };

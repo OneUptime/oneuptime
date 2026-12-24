@@ -32,6 +32,7 @@ use ou_domain_platform::state::PlatformDomainState;
 use ou_domain_platform::status_page_subscribers::NewSubscriberMessages;
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::{DashboardUrl, ScheduleRosterRefresher};
+use ou_notifications::on_call_pages::OnCallPages;
 use ou_telemetry::inventory;
 
 use super::ai_and_analytics::{
@@ -279,6 +280,10 @@ impl SharedWiring {
             Arc::clone(&self.incidents.state.oncall_store),
             Arc::clone(&self.incidents.state.clock),
         )));
+        // Somebody who pages people from a chat pages them as any other page does.
+        database
+            .on_call_pages()
+            .fill(Arc::clone(&self.incidents.on_call_pages) as Arc<dyn OnCallPages>);
         // A deleted call takes back through it what was posted of its transcript.
         database.set_call_transcripts(self.incidents.call_transcripts.clone());
         // A status page subscriber the team creates is sent its confirmation or welcome, as a

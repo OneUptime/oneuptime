@@ -34,9 +34,11 @@ use ou_db_pg::InteractionProps;
 use ou_domain_core::hooks::PublicNoteApproverReconciler;
 use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_domain_incidents::call_transcripts::CallTranscripts;
+use ou_domain_incidents::escalation::EscalationEngine;
 use ou_domain_incidents::incidents_api::{
     read_ai_outcome_records, read_ai_outcomes, AiOutcomeRecordsRequest,
 };
+use ou_domain_incidents::on_call_page::{DomainOnCallPages, OnCallPager};
 use ou_domain_incidents::paging_feed::PagingFeed;
 use ou_domain_incidents::pg::{
     PgIncidentsStore, PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment,
@@ -108,6 +110,8 @@ pub(crate) struct IncidentsParts {
     pub(crate) run_starter: Arc<RunStarter>,
     /// The work on incidents' call transcripts.
     pub(crate) call_transcripts: CallTranscripts,
+    /// What pages people for somebody who asks for it in a chat.
+    pub(crate) on_call_pages: Arc<DomainOnCallPages>,
 }
 
 /// Works out who is on call in a schedule again and tells whoever that puts on call, as a save
@@ -280,6 +284,18 @@ pub(crate) fn build_state(parts: WiringParts<'_>, ai_service: Arc<AiService>) ->
         datastores.cache_backend(),
         Arc::clone(&oncall_store) as Arc<dyn OnCallStore>,
         Arc::clone(&dispatcher) as Arc<dyn NotificationDispatcher>,
+        run_messages.clone(),
+    ));
+    let on_call_pages = Arc::new(DomainOnCallPages::new(
+        OnCallPager::new(
+            pool.clone(),
+            database.service(),
+            Arc::new(EscalationEngine::new(
+                Arc::clone(&oncall_store) as Arc<dyn OnCallStore>,
+                Arc::clone(&dispatcher) as Arc<dyn NotificationDispatcher>,
+                Arc::new(SystemClock),
+            )),
+        ),
         run_messages,
     ));
     let ai_drafts = Arc::new(
@@ -340,6 +356,7 @@ pub(crate) fn build_state(parts: WiringParts<'_>, ai_service: Arc<AiService>) ->
         undelivered_levels,
         run_starter,
         call_transcripts: transcripts_of_calls,
+        on_call_pages,
     }
 }
 
