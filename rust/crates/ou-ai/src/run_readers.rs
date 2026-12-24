@@ -16,6 +16,7 @@ use crate::code_reads::installed_repository_readers;
 use crate::code_task::RepositoryReaders;
 use crate::command_reach::CommandReach;
 use crate::evidence_for_viewer::ViewerScopedToolExecutor;
+use crate::run_shared::RunShared;
 use crate::toolbox::ClickHouseQueryClient;
 use ou_code_host::allowance::{CodeRepositoryAllowance, EVERY_CODE_REPOSITORY};
 use ou_db_pg::read_audience_reader::{
@@ -147,16 +148,19 @@ impl RunReaders {
         Arc::new(self.executor())
     }
 
-    /// The same tools, and read-only commands on what `reach` holds, counted as the run's.
-    pub(crate) fn tools_with_commands(
+    /// The tools of the run `run_id`: the same, and read-only commands on what `reach` holds,
+    /// counted as the run's. They share `run_shared` with its other tools.
+    pub(crate) fn tools_of_run(
         &self,
         run_id: Uuid,
-        reach: Arc<CommandReach>,
+        reach: CommandReach,
+        run_shared: Arc<RunShared>,
     ) -> Arc<dyn ObservabilityToolExecutor> {
         Arc::new(
             self.executor()
                 .with_ai_run_id(Some(run_id))
-                .with_command_reach(reach),
+                .with_command_reach(Arc::new(reach))
+                .with_run_shared(run_shared),
         )
     }
 

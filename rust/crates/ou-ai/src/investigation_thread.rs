@@ -901,6 +901,7 @@ fn thread_instructions(
     }
 
     if has_cluster_access || has_infrastructure_access {
+        lines.push(crate::run_shared::READ_ON_IN_OUTPUTS.to_string());
         lines.push(
             "- Commands here are read-only. When the fix is a change on the infrastructure (restart, scale, roll back, …), give the exact command and what it will change, and tell the responders it can be applied from the cluster's AI remediation (or by them) — never claim you changed infrastructure.".to_string(),
         );

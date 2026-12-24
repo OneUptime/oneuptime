@@ -51,6 +51,7 @@ use crate::project_llm_backend::{
     completion_response_of, llm_error_of, ProjectLlmBackend, ProjectLlmCallContext,
 };
 use crate::run_limits::AiRunLimitsSource;
+use crate::run_shared::{offer_reader, RunShared};
 use crate::service::{ProjectLlm, PROJECT_AI_CREDITS_USED_UP_MESSAGE};
 use crate::tool_answers::redact_tool_answer;
 use crate::tool_frame::{fit_to_frame, frame};
@@ -416,6 +417,7 @@ impl ChatAiAnswerer for LiveChatAiAnswerer {
                     project_id,
                     may_use_servers(&request.props),
                     McpPurpose::ChatApp(app),
+                    None,
                 )
                 .await
             }
@@ -424,6 +426,7 @@ impl ChatAiAnswerer for LiveChatAiAnswerer {
         if mcp.toolkit.is_some() {
             offered_tools.extend([LIST_MCP_TOOLS.to_owned(), CALL_MCP_TOOL.to_owned()]);
         }
+        offer_reader(&mut offered_tools);
 
         let mut system_prompt = build_system_prompt(&PromptInputs {
             now: Utc::now(),
@@ -674,7 +677,7 @@ impl ObservabilityToolExecutor for ChatOpsTools {
         let framed = {
             let mut list = self.citations.lock();
             let citation_id = format!("C{}", list.len() + 1);
-            let (fitted, _) = fit_to_frame(&redacted.text, &citation_id, row_count);
+            let (fitted, _) = fit_to_frame(tool_name, &redacted.text, &citation_id, row_count);
             list.push((
                 citation_id.clone(),
                 ChatAiCitation {
@@ -694,6 +697,10 @@ impl ObservabilityToolExecutor for ChatOpsTools {
             error_message: None,
             details: None,
         })
+    }
+
+    fn run_shared(&self) -> Option<&Arc<RunShared>> {
+        self.mcp.as_ref().map(|mcp| mcp.run_shared())
     }
 }
 
