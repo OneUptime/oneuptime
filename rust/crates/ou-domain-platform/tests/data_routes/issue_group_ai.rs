@@ -166,7 +166,7 @@ async fn start_mock_gitlab(
 }
 
 /// Inserts a `CodeRepositoryConnection` + `CodeRepository` pointing at a mock GitLab server.
-async fn insert_gitlab_repo(
+pub(crate) async fn insert_gitlab_repo(
     platform: &Platform,
     host_url: &str,
     repo_name: &str,

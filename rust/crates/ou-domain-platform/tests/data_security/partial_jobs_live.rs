@@ -1,4 +1,4 @@
-//! Real-service integration tests for the 3 completed `Partial` Data Security AI jobs:
+//! Real-service integration tests for the completed `Partial` Data Security AI jobs:
 //! 1. `DataSecurity:AiEvaluateIssue`:
 //!    - proposes proven scrub rule (`ScrubTelemetry`) against live ClickHouse rows (Suggest mode)
 //!      and creates `LogScrubRule` immediately + sends containment notice email in `Act` mode
@@ -13,6 +13,7 @@
 //!    - `propose_for_groups` creates `FixIssueGroupInCode` & `FixIssueGroupInCloud` proposals +
 //!      issue timelines
 //!    - `prove_for_project` verifies applied group fixes and stamps `verifiedAt` once issues resolve
+//! 4. `DataSecurity:DraftRecords`: the code that declares a store is among the facts of its drafts
 
 use crate::support::{Harness, TestResult};
 use async_trait::async_trait;
@@ -966,5 +967,62 @@ async fn ai_evaluate_issue_falls_back_to_ai_scrub_rule_writer_and_caches_proven_
         "expected cached scrub rule writer result on second run"
     );
 
+    Ok(())
+}
+
+/// 4. `DataSecurity:DraftRecords`: the day's drafts know the code that declares a store.
+#[tokio::test]
+async fn the_days_drafts_of_records_know_the_code_that_declares_a_store() -> TestResult {
+    let files = BTreeMap::from([("stores/patient-files.tf".to_string(), String::new())]);
+    let gitlab = Arc::new(MockGitLabState {
+        repos: HashMap::from([("606".to_string(), files)]),
+        hits: Mutex::new(Vec::new()),
+    });
+    let (gitlab_url, gitlab_handle) = start_mock_gitlab(gitlab).await?;
+    let Some(h) = Harness::start().await? else {
+        gitlab_handle.abort();
+        return Ok(());
+    };
+    insert_gitlab_repo(&h, &gitlab_url, "infra", "606").await?;
+    let store_id = Uuid::new_v4();
+    h.run(&[
+        r#"UPDATE "Project" SET "enableAi" = true, "enableAutomaticDataSecurityAi" = true
+           WHERE "_id" = '{project}'"#,
+        &format!(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                   "provider", "family", "cloudTags", "dataCategories")
+               VALUES ('{store_id}', 1, '{{project}}', 'patient-files', 's3:patient-files',
+                   'AWS S3 Bucket', 'aws', 'Object storage', '{{"terraform": "true"}}',
+                   '["Health"]')"#
+        ),
+    ])
+    .await?;
+
+    let answer = r#"{"purpose": {"text": "Holds the files of patients.", "facts": ["F1"]}}"#;
+    let llm = FeatureLlm::new(&[("AI Data Security Record Draft", answer)]);
+    let code_tasks = h.code_tasks(Some(Arc::new(LocalCodeHostTransport)));
+    h.ai_job_with(
+        "DataSecurity:DraftRecords",
+        json!({ "projectId": h.project.to_string() }),
+        Arc::clone(&llm) as Arc<dyn ProjectLlm>,
+        Some(code_tasks),
+        None,
+    )
+    .await?;
+    gitlab_handle.abort();
+
+    assert_eq!(llm.calls().len(), 1);
+    let kept = h
+        .read(&format!(
+            r#"SELECT "recordDrafts" FROM "DataStore" WHERE "_id" = '{store_id}'"#
+        ))
+        .await?;
+    let facts = kept[0]["recordDrafts"]["facts"]
+        .as_array()
+        .ok_or("drafts without facts")?;
+    let code: Vec<&Value> = facts.iter().filter(|f| f["key"] == "store:code").collect();
+    assert_eq!(code.len(), 1, "{facts:?}");
+    assert_eq!(code[0]["repository"], "acme/infra");
+    assert_eq!(code[0]["paths"], json!(["stores/patient-files.tf"]));
     Ok(())
 }

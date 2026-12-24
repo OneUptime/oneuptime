@@ -26,6 +26,7 @@ use crate::data_security::record_of_processing::RecordFieldStatus;
 use crate::data_security::record_reader::{RecordReader, RecordRow};
 use crate::data_security::store_change_access::{assert_may_change, may_change};
 use chrono::{DateTime, Utc};
+use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::ProjectLlm;
 use ou_database_agent::js::is_js_uuid;
 use ou_db_ch::ClickHouseClient;
@@ -155,6 +156,8 @@ pub struct ImpactAssessmentDesk<'a> {
     pub clickhouse: Option<&'a ClickHouseClient>,
     /// Dashboard URL (for user links in timeline).
     pub dashboard: &'a DashboardUrl,
+    /// Reads the connected repositories for the code that declares the store.
+    pub code_tasks: Option<&'a CodeTaskApiState>,
     /// Project id.
     pub project_id: Uuid,
     /// Now.
@@ -228,6 +231,7 @@ async fn read_context(
     .map_err(|e| DbError::Database(e.to_string()))?;
     let dossier = read_impact_assessment_dossier(
         desk.pool,
+        desk.code_tasks,
         desk.project_id,
         &store,
         record_entries_of(&row),

@@ -408,6 +408,7 @@ impl DataSecurityAiExecutor {
                 let outcome = run_record_drafts_for_project(
                     &self.deps,
                     self.llm.as_ref(),
+                    self.code_tasks.as_deref(),
                     project_id,
                     Utc::now(),
                 )
