@@ -6,7 +6,9 @@ use super::*;
 use crate::direct_http::{
     DirectError, DirectFuture, DirectRequest, DirectResponse, DirectTransport, FailureKind, Trust,
 };
-use crate::resource_ai::{evaluate_resource_argv, tokenize_resource_command};
+use crate::resource_ai::{
+    evaluate_resource_argv, tokenize_resource_command, MAX_RESOURCE_OUTPUT_BYTES,
+};
 use crate::test_support::serve_https;
 use axum::{Json, Router};
 use http::header::{HeaderMap, HeaderValue, CONTENT_TYPE, LOCATION};
