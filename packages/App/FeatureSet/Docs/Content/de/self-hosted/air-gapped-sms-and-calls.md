@@ -124,6 +124,9 @@ callProvider:
 > [!NOTE]
 > Jeder Anruf belegt zwei Ports des Audiobereichs, der Standardbereich (10000 bis 10200) reicht also für 101 Anrufe gleichzeitig. Werden mehr Personen auf einmal angerufen, wartet der nächste Anruf bis zu einer Minute auf einen Port. Danach nutzt er einen beliebigen anderen freien Port, und eine Firewall, die nur den Bereich durchlässt, kann den Anruf stumm lassen. Den Bereich erweitern Sie mit `sipVoiceGateway.rtp.portMin` und `sipVoiceGateway.rtp.portMax` oder mit `SIP_RTP_PORT_MIN` und `SIP_RTP_PORT_MAX` in `config.env`.
 
+> [!IMPORTANT]
+> Nur Ihre PBX muss die Audioports (10000 bis 10200) erreichen. Lassen Sie diese in Ihrer Firewall nur für die Adresse der PBX durch, und für die Adressen Ihrer Telefone, wenn die PBX sie ihren Ton direkt senden lässt (Direct Media). Das Gateway nimmt Ton und Tasten nur von der Adresse an, die die PBX für einen Anruf nennt. Hinter einer Adressübersetzung (NAT) lernt es die wirkliche Adresse einmal, zu Beginn des Anrufs. Verwirft es etwas anderes, steht das einmal pro Anruf in seinem Protokoll. Wenn Ihre PBX den Ton verschlüsseln kann, setzen Sie `SIP_SRTP_MODE=required` in `config.env` oder `sipVoiceGateway.sip.srtpMode: required`.
+
 ### Neuronale Offline-Piper-Stimmen installieren
 
 Das Container-Image enthält sowohl die neuronale **Piper ONNX**-TTS-Binärdatei (`piper`) als auch **eSpeak-NG** ohne Downloads zur Laufzeit, sodass Sprachanrufe sofort offline funktionieren. Um von eSpeak-NG auf natürliche mehrsprachige neuronale Stimmen (z. B. Französisch `fr_FR`, Deutsch `de_DE` oder Englisch `en_US`) umzustellen, legen Sie zusammengehörige `.onnx`- und `.onnx.json`-Dateien in `/voices` ab:
