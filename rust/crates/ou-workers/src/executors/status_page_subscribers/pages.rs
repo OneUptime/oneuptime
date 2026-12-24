@@ -9,6 +9,7 @@ use super::{
 };
 use crate::executors::support::ExecutorDeps;
 use ou_db_pg::DbError;
+use ou_model_hooks::subscriber_templates::{custom_field_key, placeholder_names};
 use ou_notifications::email_service::{EmailSendError, MailService};
 use ou_notifications::email_settings::EmailServer;
 use ou_notifications::subscriber_messages::{
@@ -16,7 +17,7 @@ use ou_notifications::subscriber_messages::{
 };
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 /// What stands under a page's emails when it has no words of its own for it.
@@ -67,6 +68,24 @@ pub(super) struct PageTemplate {
     /// Of an email, when it names one.
     pub(super) subject: Option<String>,
     pub(super) body: String,
+}
+
+impl PageTemplate {
+    /// The incident's custom fields that its body places, by their keys.
+    pub(super) fn fields_in_body(&self) -> BTreeSet<String> {
+        Self::fields_in(&[Some(&self.body)])
+    }
+
+    /// Those that its subject or its body places.
+    pub(super) fn placed_fields(&self) -> BTreeSet<String> {
+        Self::fields_in(&[self.subject.as_deref(), Some(&self.body)])
+    }
+
+    fn fields_in(texts: &[Option<&str>]) -> BTreeSet<String> {
+        let names = placeholder_names(texts);
+        let keys = names.iter().filter_map(|name| custom_field_key(name));
+        keys.map(str::to_owned).collect()
+    }
 }
 
 /// A page's own templates for one event.

@@ -202,7 +202,7 @@ impl IncidentCustomFields {
         translator: &ServerTranslator,
     ) {
         for field in &self.0 {
-            let key = field.variable_key.as_ref().unwrap_or(&field.name);
+            let key = field.key();
             if !key.is_empty() {
                 let written = field.written(timezones, translator).unwrap_or_default();
                 values.set_custom_field(key, written.value);
@@ -260,6 +260,18 @@ impl WrittenValue {
 }
 
 impl IncidentCustomField {
+    /// What a page's own template places the field by.
+    pub(crate) fn key(&self) -> &str {
+        self.variable_key.as_ref().unwrap_or(&self.name)
+    }
+
+    /// The Markdown a Rich text field holds: the only values that can show a picture.
+    pub(crate) fn rich_text(&self) -> Option<&str> {
+        let is_rich = self.field_type.as_deref() == Some("Markdown");
+        let text = self.value.as_ref()?.as_str()?;
+        (is_rich && !text.is_empty()).then_some(text)
+    }
+
     /// The field's value (`formatValue`): its Yes or No and its dates in `translator`'s
     /// language, a date and time in each of the page's `timezones`. `None` for no value.
     fn written(&self, timezones: &[String], translator: &ServerTranslator) -> Option<WrittenValue> {
