@@ -23,9 +23,9 @@ use super::connection_rules::{
 use super::openstack_clouds::{CLOUD_FEED, UPDATED_EVENT};
 use super::openstack_settings::{
     endpoint_key, is_endpoint_interface, normalize_auth_url, read_credential, rebind_refusal,
-    Credential, CredentialBinding, CredentialNames, MAX_CREDENTIAL_FIELD_LENGTH, MAX_REGIONS,
-    MAX_REGION_NAME_LENGTH, MAX_SECRET_LENGTH, MAX_TRUSTED_CERTIFICATES, PROBE,
-    SECRET_AGAIN_MESSAGE,
+    Credential, CredentialBinding, CredentialNames, DEFAULT_ENDPOINT_INTERFACE,
+    MAX_CREDENTIAL_FIELD_LENGTH, MAX_REGIONS, MAX_REGION_NAME_LENGTH, MAX_SECRET_LENGTH,
+    MAX_TRUSTED_CERTIFICATES, PROBE, SECRET_AGAIN_MESSAGE,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -197,6 +197,72 @@ impl Connection {
             Some(&self.fingerprints),
         );
         rebind_refusal(&entered_for, &next, None)
+    }
+}
+
+/// Which of a cloud's checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckKind {
+    Api,
+    Lifecycle,
+}
+
+/// Where a probe runs a check of a cloud, and whose credential it takes there.
+#[derive(Debug)]
+pub struct CheckRun<'a> {
+    pub auth_url: String,
+    pub endpoint_interface: &'a str,
+    /// Empty for every region that the cloud has.
+    pub regions: Value,
+    pub trusted_certificate_fingerprints: Value,
+    /// It logs in with the check's own credential, not with the cloud's.
+    pub is_own_credential: bool,
+}
+
+impl<'a> CheckRun<'a> {
+    /// How `check` runs as it and its cloud are saved now, or in a sentence for its page why it
+    /// does not. This has to be asked whenever a check is handed to its probe: the address, the
+    /// probe and the certificates it was saved for can be the cloud's, and change with the cloud.
+    pub fn of(kind: CheckKind, check: &'a PgRow, cloud: &'a PgRow) -> Result<Self, &'static str> {
+        let connection = Connection::of(check, cloud);
+        let Some(auth_url) = connection.auth_url.clone() else {
+            return Err("Give these checks Keystone's address and a credential: this cloud no longer has a probe that collects it.");
+        };
+        let is_own_credential = is_true(check, "isCredentialSet");
+        if is_own_credential {
+            if let Some(refusal) = connection.binding_refusal(check.get("credentialBinding")) {
+                return Err(refusal);
+            }
+        } else if kind == CheckKind::Lifecycle {
+            return Err("Give the lifecycle check a credential of its own.");
+        } else if !connection.is_clouds_own
+            || connection.probe != id_in(cloud, "collectionProbeId")
+            || !is_true(cloud, "isCredentialSet")
+        {
+            return Err("Give these checks a credential: the one this cloud is collected with is gone, or goes through another probe.");
+        }
+        if kind == CheckKind::Lifecycle && words_in(check.get("lifecycleProjectName")).is_empty() {
+            return Err("Say which project the lifecycle check has to itself.");
+        }
+        let (connected_by, regions) = if connection.is_clouds_own {
+            (cloud, "collectionRegions")
+        } else {
+            (check, "regions")
+        };
+        let endpoint_interface = connected_by
+            .get("endpointInterface")
+            .filter(|interface| is_endpoint_interface(interface))
+            .and_then(Value::as_str);
+        let regions = connected_by
+            .get(regions)
+            .filter(|regions| regions.is_array());
+        Ok(Self {
+            auth_url,
+            endpoint_interface: endpoint_interface.unwrap_or(DEFAULT_ENDPOINT_INTERFACE),
+            regions: regions.cloned().unwrap_or_else(|| json!([])),
+            trusted_certificate_fingerprints: connection.fingerprints,
+            is_own_credential,
+        })
     }
 }
 
@@ -905,6 +971,103 @@ mod tests {
             Some(refuse("Enter the credential again: a saved credential is only sent to the Keystone it was entered for."))
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_check_runs_with_a_credential_that_was_entered_for_where_it_connects() {
+        const MOVED: &str = "Enter the credential again: a saved credential is only sent to the Keystone it was entered for.";
+        const GONE: &str = "Give these checks a credential: the one this cloud is collected with is gone, or goes through another probe.";
+        const NO_ADDRESS: &str = "Give these checks Keystone's address and a credential: this cloud no longer has a probe that collects it.";
+        let run = |kind, check: &Value, of_the_cloud: Value| {
+            let mut cloud = collected();
+            cloud.extend(row(of_the_cloud));
+            let check = row(check.clone());
+            let run = CheckRun::of(kind, &check, &cloud)?;
+            let connection = json!([
+                run.auth_url,
+                run.endpoint_interface,
+                run.regions,
+                run.trusted_certificate_fingerprints,
+            ]);
+            Ok::<_, &'static str>((run.is_own_credential, connection))
+        };
+        let clouds = |more: Value| {
+            let cloud = json!({ "endpointInterface": "internal", "collectionRegions": ["One"] });
+            Value::Object(row(cloud).into_iter().chain(row(more)).collect())
+        };
+        let at_the_clouds = json!(["https://keystone.example.com:5000", "internal", ["One"], []]);
+        let other = ["AB"; 32].join(":");
+
+        // One with a credential of its own, at the cloud's address. What else it has saved of a
+        // connection is of an address that it no longer has.
+        let own = json!({
+            "isCredentialSet": true,
+            "credentialBinding": { "endpointKey": "keystone.example.com:5000", "probeId": "p1", "trustedCertificateFingerprints": [] },
+            "lifecycleProjectName": "canary",
+            "endpointInterface": "admin",
+            "regions": ["Two"],
+            "trustedCertificateFingerprints": [other],
+        });
+        for kind in [CheckKind::Api, CheckKind::Lifecycle] {
+            let expected = Ok((true, at_the_clouds.clone()));
+            assert_eq!(run(kind, &own, clouds(json!({}))), expected);
+            for (change, refusal) in [
+                (json!({ "authUrl": "https://elsewhere.example.com" }), MOVED),
+                (json!({ "collectionProbeId": "P2" }), "Enter the credential again: a saved credential is only sent through the probe it was entered for."),
+                (json!({ "trustedCertificateFingerprints": [other] }), "Enter the credential again: a saved credential is only sent to the certificates that were trusted when it was entered."),
+                (json!({ "collectionMethod": "Agent" }), NO_ADDRESS),
+            ] {
+                assert_eq!(run(kind, &own, clouds(change)), Err(refusal));
+            }
+            let mut unbound = row(own.clone());
+            unbound.remove("credentialBinding");
+            assert_eq!(
+                run(kind, &Value::Object(unbound), clouds(json!({}))),
+                Err("Enter the credential again: nothing says where it was entered for.")
+            );
+        }
+
+        // One without: the cloud's goes where it goes already, and never to a check that writes.
+        let without = json!({ "lifecycleProjectName": "canary" });
+        assert_eq!(
+            run(CheckKind::Api, &without, clouds(json!({}))),
+            Ok((false, at_the_clouds))
+        );
+        for (check, cloud) in [
+            (
+                json!({ "authUrl": "https://keystone.example.com:5000" }),
+                json!({}),
+            ),
+            (json!({ "probeId": "P2" }), json!({})),
+            (json!({}), json!({ "isCredentialSet": false })),
+        ] {
+            assert_eq!(run(CheckKind::Api, &check, cloud), Err(GONE), "{check}");
+        }
+        assert_eq!(
+            run(CheckKind::Lifecycle, &without, json!({})),
+            Err("Give the lifecycle check a credential of its own.")
+        );
+        let mut no_project = row(own.clone());
+        no_project.remove("lifecycleProjectName");
+        assert_eq!(
+            run(CheckKind::Lifecycle, &Value::Object(no_project), json!({})),
+            Err("Say which project the lifecycle check has to itself.")
+        );
+
+        // One with an address of its own takes all of its connection from there.
+        let mut elsewhere = row(own);
+        elsewhere.insert("authUrl".to_string(), json!("https://outside.example.com"));
+        elsewhere.insert(
+            "credentialBinding".to_string(),
+            json!({ "endpointKey": "outside.example.com:443", "probeId": "p1", "trustedCertificateFingerprints": [other] }),
+        );
+        assert_eq!(
+            run(CheckKind::Api, &Value::Object(elsewhere), clouds(json!({}))),
+            Ok((
+                true,
+                json!(["https://outside.example.com", "admin", ["Two"], [other]])
+            ))
+        );
     }
 
     #[test]
