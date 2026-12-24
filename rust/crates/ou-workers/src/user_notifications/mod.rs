@@ -309,6 +309,10 @@ pub struct NotificationAbout {
     /// Custom notification channel identity (`notification.custom_channel.id` and `.name`) for
     /// custom-channel pages and notifications.
     pub custom_channel: Option<CustomChannelIdentity>,
+    /// The message holds a secret, as the code that proves whose a number is: an SMS, a call, a
+    /// WhatsApp or Telegram message is then logged without its text, and a gateway told not to
+    /// log it either (Node's `isSensitive`).
+    pub is_sensitive: bool,
 }
 
 impl NotificationAbout {

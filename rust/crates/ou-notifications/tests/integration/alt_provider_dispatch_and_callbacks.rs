@@ -12,6 +12,7 @@ use axum::http::{header, Request, StatusCode};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::Utc;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient};
@@ -24,6 +25,7 @@ use ou_notifications::router::{
     AltProviderCallbackSecrets, NewCallLog, NewSmsLog, NotificationDataStore,
     NotificationRouterState, PgNotificationDataStore, SinchVoiceAppSecret,
 };
+use ou_notifications::secret_messages::{keep_call_words, CALL_NOT_LOGGED};
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::{
@@ -1206,5 +1208,76 @@ async fn live_pg_global_config_and_workspace_tokens_supply_bot_credentials_witho
         Some("Bearer teams-db-bot-token")
     );
 
+    Ok(())
+}
+
+/// A call that holds a code is not logged, so Plivo is given the words kept beside the log, and
+/// never the sentence the log has in their place (#16926).
+#[tokio::test]
+async fn plivo_says_the_words_of_a_call_that_is_not_logged() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let project_id = seed_project(&pool).await?;
+    let cache = Arc::new(LocalCacheBackend::new(16));
+    let app = keyed_router(Arc::new(
+        NotificationRouterState {
+            twilio_public_base_url: "https://oneuptime.example.com".to_owned(),
+            alt_callback_secrets: AltProviderCallbackSecrets {
+                plivo_auth_tokens: vec!["plivo-token".to_owned()],
+                ..AltProviderCallbackSecrets::default()
+            },
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(
+            pool.clone(),
+            service,
+            Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),
+        ),
+    ));
+
+    for (is_kept, spoken) in [
+        (true, "Your code is 4 8 2 9 1 3"),
+        (false, "OneUptime alert notification."),
+    ] {
+        let call = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "CallLog" ("_id", "projectId", "toNumber", "callData", "status",
+                   "statusCallbackToken", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, '+15551234567', $3, 'Calling', 'call-token', NOW(), NOW(), 1)"#,
+        )
+        .bind(call)
+        .bind(project_id)
+        .bind(json!({ "message": CALL_NOT_LOGGED }))
+        .execute(&pool)
+        .await?;
+        if is_kept {
+            let words = json!({ "message": spoken, "language": "en" });
+            keep_call_words(cache.as_ref(), call, &words).await?;
+        }
+        let path = format!("/call/plivo-answer/{call}/call-token");
+        let signature = sign_plivo_v3(
+            "POST",
+            &format!("https://oneuptime.example.com{path}"),
+            &BTreeMap::new(),
+            "nonce",
+            "plivo-token",
+        );
+        let answer = send(
+            &app,
+            Request::builder()
+                .method("POST")
+                .uri(&path)
+                .header("x-plivo-signature-v3", &signature)
+                .header("x-plivo-signature-v3-nonce", "nonce")
+                .body(Body::empty())?,
+        )
+        .await?;
+        assert_eq!(answer.status, StatusCode::OK);
+        let xml = answer.text();
+        assert!(xml.contains(&format!(">{spoken}</Speak>")), "{xml}");
+    }
     Ok(())
 }

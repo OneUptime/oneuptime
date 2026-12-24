@@ -596,6 +596,7 @@ fn build_alt_config_from_maps(
         smpp,
         snpp,
         webhook_secret: None,
+        is_sensitive: false,
     })
 }
 

@@ -17,6 +17,7 @@ use ou_notifications::push_support::{
     deactivate_gone_push_device, enqueue_pending_expo_push_receipts, push_failure_reason,
     push_provider, send_push_to_device, DevicePushMessage, PendingExpoPushReceipt,
 };
+use ou_notifications::secret_messages::MESSAGE_NOT_LOGGED;
 use ou_notifications::sending_health::{
     record_server_sending_outcome, ServerSendingChannel, ServerSendingOutcome,
 };
@@ -673,6 +674,11 @@ impl ChannelDispatcher {
         let Some(project_id) = about.project_id else {
             return Ok(Uuid::nil());
         };
+        let message_text = if about.is_sensitive {
+            MESSAGE_NOT_LOGGED
+        } else {
+            message_text
+        };
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "WhatsAppLog" (
@@ -1037,6 +1043,11 @@ impl ChannelDispatcher {
         } = *entry;
         let Some(project_id) = about.project_id else {
             return Ok(Uuid::nil());
+        };
+        let message_text = if about.is_sensitive {
+            MESSAGE_NOT_LOGGED
+        } else {
+            message_text
         };
         let id = Uuid::new_v4();
         sqlx::query(

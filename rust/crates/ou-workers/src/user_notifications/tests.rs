@@ -30,6 +30,8 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use tokio::net::TcpListener;
 
+mod secret_messages;
+
 #[derive(Debug, Default)]
 struct MockMailTransport {
     sent: Arc<Mutex<Vec<(String, String)>>>,

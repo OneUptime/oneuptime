@@ -166,6 +166,9 @@ pub struct AlternativeProviderConfig {
     /// What the webhooks the provider sends about these messages are checked with. No request to
     /// the provider is made with it.
     pub webhook_secret: Option<String>,
+    /// The message holds a secret, which a Call & SMS Gateway is told, so that it does not log
+    /// it either.
+    pub is_sensitive: bool,
 }
 
 impl Default for AlternativeProviderConfig {
@@ -193,6 +196,7 @@ impl Default for AlternativeProviderConfig {
             smpp: SmppSettings::default(),
             snpp: SnppSettings::default(),
             webhook_secret: None,
+            is_sensitive: false,
         }
     }
 }
@@ -1355,7 +1359,7 @@ impl AlternativeTelephonyDispatcher {
             sent_at: Utc::now(),
             to: Some(to.to_owned()),
             message,
-            is_sensitive: false,
+            is_sensitive: cfg.is_sensitive,
             project: None,
             actions: None,
             in_language: None,

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::project_messaging::{PaidMessagingChannel, SendHeld};
+use crate::secret_messages::MESSAGE_NOT_LOGGED;
 use crate::voice_sms::{
     build_call_and_sms_gateway_payload, build_twiml_for_call, AlternativeProviderConfig,
     CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayPayloadInput, ProviderDispatchResult,
@@ -107,9 +108,6 @@ fn sms_log_of(
     }
 }
 
-/// What Node's `TelegramService` and `WhatsAppService` log instead of a sensitive message.
-const SENSITIVE_MESSAGE_PLACEHOLDER: &str = "This message is sensitive and is not logged";
-
 /// The `TelegramLog` or `WhatsAppLog` row of a message a send route was posted, with what the
 /// body says it is about: `text` as logged (the placeholder for a sensitive one).
 pub(super) fn message_log_of(
@@ -130,7 +128,7 @@ pub(super) fn message_log_of(
         to: to.to_owned(),
         from: None,
         message_text: if is_sensitive {
-            SENSITIVE_MESSAGE_PLACEHOLDER.to_owned()
+            MESSAGE_NOT_LOGGED.to_owned()
         } else {
             text.to_owned()
         },
