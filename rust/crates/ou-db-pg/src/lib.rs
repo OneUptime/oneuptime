@@ -52,6 +52,7 @@ pub mod read_audience;
 pub mod read_audience_reader;
 pub mod read_narrowing;
 pub mod read_replica;
+mod record_actor;
 pub mod record_privacy;
 pub mod rehash_on_use;
 mod related_columns;
@@ -177,6 +178,7 @@ pub use read_replica::{
     MarkingRealtimeEmitter, ReadReplicaFallbacks, ReadReplicaRouter, ReadReplicaRouting,
     ReadReplicaStats, ReplicaReads, LISTS_FROM_REPLICA_TABLES,
 };
+pub use record_actor::{RecordActor, RecordActorType, LAST_MODIFIED_COLUMNS};
 pub use rehash_on_use::RehashOnUse;
 pub use service::{
     bind_sqlx_params, can_emit_workflow_for_record, compile_list_lock, compile_list_write,

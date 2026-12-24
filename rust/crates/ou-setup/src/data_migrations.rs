@@ -40,7 +40,10 @@ pub const DATA_MIGRATION_LOCK_WAIT: Duration = Duration::from_secs(5 * 60);
 /// this server stored wrongly, run after the Node release's by the domain runner. A new database
 /// is made with them recorded. Each is named with a `:`, as the records of the workers' one-time
 /// jobs are: a database without them is not taken for one an older release left half migrated.
-pub const REPAIRS: [&str; 1] = ["Repair:SecurityEventsKeptAsLongAsTheirProject"];
+pub const REPAIRS: [&str; 2] = [
+    "Repair:SecurityEventsKeptAsLongAsTheirProject",
+    "Repair:RecordsSayWhichKeyOrAssistantMadeThem",
+];
 
 /// What a `MigratedBy` record's name starts with (`MIGRATED_BY_RECORD_PREFIX`).
 const MIGRATED_BY_RECORD_PREFIX: &str = "MigratedBy:";

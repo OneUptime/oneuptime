@@ -783,13 +783,13 @@ pub(super) async fn connect_with_sign_in(
                    "_id", "version", "projectId", "name", "provider",
                    "config", "secrets", "authMethod",
                    "connectedAccount", "connectedAccountId",
-                   "createdByUserId", "createdByActorType", "createdByActorId",
+                   "createdByUserId", "createdByActorType",
                    "createdAt", "updatedAt"
                ) VALUES (
                    $1, 1, $2, $3, $4,
                    '{}'::jsonb, $5, 'OAuth',
                    $6, $7,
-                   $8, 'User', $8,
+                   $8, 'User',
                    NOW(), NOW()
                )"#,
         )

@@ -474,7 +474,7 @@ pub struct AuditLogEntry {
     pub action: String,
     /// Target record UUID.
     pub item_id: String,
-    /// Actor attribution (`User`, `APIKey`, etc.).
+    /// Actor attribution (`User`, `ApiKey`, etc.).
     pub actor_type: String,
     /// Optional actor UUID.
     pub actor_id: Option<String>,

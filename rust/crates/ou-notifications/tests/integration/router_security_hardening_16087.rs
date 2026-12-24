@@ -458,7 +458,8 @@ async fn phone_number_purchase_ignores_caller_voice_url_enforces_policy_labels_a
         "caller-supplied voiceUrl must be completely ignored in favor of server-derived voice URL"
     );
 
-    // Verify OnBehalfOf actor attribution was persisted on `IncomingCallPolicyPhoneNumber`.
+    // The number says that a person had it made, as Node's does: a person has no actor ID, and
+    // nobody has changed the number since.
     let actor_row = sqlx::query(
         r#"SELECT "createdByActorType", "createdByActorId", "lastModifiedByUserId"
            FROM "IncomingCallPolicyPhoneNumber"
@@ -473,13 +474,10 @@ async fn phone_number_purchase_ignores_caller_voice_url_enforces_policy_labels_a
             .as_deref(),
         Some("User")
     );
-    assert_eq!(
-        actor_row.get::<Option<Uuid>, _>("createdByActorId"),
-        Some(label_a_user_id)
-    );
+    assert_eq!(actor_row.get::<Option<Uuid>, _>("createdByActorId"), None);
     assert_eq!(
         actor_row.get::<Option<Uuid>, _>("lastModifiedByUserId"),
-        Some(label_a_user_id)
+        None
     );
 
     // Label-A member CAN release Policy A's number.

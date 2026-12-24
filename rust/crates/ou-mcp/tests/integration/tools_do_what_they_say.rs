@@ -705,6 +705,7 @@ fn state() -> (Arc<McpState>, Arc<InMemoryMcpBackend>) {
         RW_KEY,
         ApiKeyIdentity {
             project_id: Some(PROJECT.to_string()),
+            key_id: None,
             key_name: "RW Key".to_string(),
             permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,

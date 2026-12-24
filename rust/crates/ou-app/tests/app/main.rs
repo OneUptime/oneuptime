@@ -39,6 +39,7 @@ mod probes;
 mod process_settings;
 mod public_pages;
 mod realtime;
+mod record_actors_repaired;
 mod remediation_jobs;
 mod role_wiring;
 mod security_events;

@@ -32,7 +32,7 @@ use ou_db_pg::session_audit::{
 };
 use ou_db_pg::{
     find_table, AuditEmitter, AuditEvent, AuditUpdate, InteractionProps, PgHookRegistry, PgService,
-    PgServiceConfig, SignInSettingsClearedAudit, SqlxPgExecutor,
+    PgServiceConfig, SignInSettingsClearedAudit, SqlxPgExecutor, UserType,
 };
 use ou_ee::governance::{
     build_pg_admin_health_router, build_pg_audit_export_router, build_pg_backup_router,
@@ -4225,6 +4225,81 @@ async fn no_change_and_no_sign_in_waits_for_clickhouse() -> TestResult {
             by_alice("SignOut", "Unknown device", "101"),
         ]
     );
+    Ok(())
+}
+
+/// An entry says who made the change in the words the dashboard's filters ask for (#16976): an API
+/// key and an assistant's connection by their ID and name, the assistant's with the person it acted
+/// for, a workflow and a server admin as what they are.
+#[tokio::test]
+async fn an_entry_names_the_api_key_the_assistant_or_the_workflow_behind_the_change() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(clickhouse::fresh_audit_clickhouse().await?);
+    let license = make_license_provider(true, false)?;
+    let recorder = PgAuditLogRecorder::new(pool.clone(), ch.clone(), license, true);
+    let service = audited_service(&pool, recorder)?;
+    let project = insert_audited_project(&pool, "Enterprise", true).await?;
+    let (alice, by_alice) = insert_alice(&pool, project).await?;
+    let [key, connection, workflow] = [(); 3].map(|()| Uuid::new_v4().to_string());
+    let callers = [
+        (
+            InteractionProps::for_api_key(project.to_string(), &key, Some("Deploys")),
+            json!({ "userType": "API", "apiKeyId": key, "apiKeyName": "Deploys" }),
+        ),
+        (
+            InteractionProps {
+                mcp_oauth_grant_id: Some(connection.clone()),
+                mcp_client_name: Some("Claude".to_string()),
+                ..by_alice.clone()
+            },
+            json!({
+                "userType": "User",
+                "userName": "Alice",
+                "mcpOAuthGrantId": connection,
+                "mcpClientName": "Claude",
+            }),
+        ),
+        (
+            InteractionProps {
+                user_type: UserType::Workflow,
+                workflow_id: Some(workflow.clone()),
+                workflow_name: Some("Nightly".to_string()),
+                ..InteractionProps::public()
+            },
+            json!({ "userType": "Workflow", "workflowId": workflow, "workflowName": "Nightly" }),
+        ),
+        (
+            InteractionProps::master_admin(Some(alice)),
+            json!({ "userType": "MasterAdmin", "userName": "Alice" }),
+        ),
+        (by_alice, json!({ "userType": "User", "userName": "Alice" })),
+    ];
+    let labels = find_table("Label").ok_or("no labels")?;
+    for (index, (caller, _)) in callers.iter().enumerate() {
+        let row = json!({
+            "projectId": project.to_string(),
+            "name": format!("Label {index}"),
+            "color": "#0000ff",
+        });
+        let row = serde_json::from_value(row)?;
+        let caller = caller.on_behalf_of();
+        service.create(labels, row, &caller, vec![]).await?;
+    }
+
+    let entries: Vec<Map<String, Value>> = ch
+        .query_json_rows(&format!(
+            "SELECT userType, userName, apiKeyId, apiKeyName, mcpOAuthGrantId, mcpClientName,
+                    workflowId, workflowName
+             FROM {AUDIT_LOG_CH_TABLE} ORDER BY resourceName"
+        ))
+        .await?;
+    let said: Vec<Value> = entries
+        .into_iter()
+        .map(|entry| entry.into_iter().filter(|(_, value)| !value.is_null()))
+        .map(|named| Value::Object(named.collect()))
+        .collect();
+    assert_eq!(said, callers.map(|(_, says)| says));
     Ok(())
 }
 

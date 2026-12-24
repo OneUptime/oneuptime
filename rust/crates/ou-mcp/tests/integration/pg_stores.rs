@@ -29,6 +29,10 @@ use ou_db_pg::{
     PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
+use ou_domain_incidents::hooks::{
+    register_model_hooks as register_incident_hooks, IncidentsHookDeps,
+};
+use ou_jobs::PgJobQueue;
 use ou_mcp::{
     build_router, ApiKeyVerifier, AuthorizeParams, CimdResolver, ClientAuthMethod, ClientMetadata,
     LiveAccessChecker, McpApiClient, McpApiResponse, McpAuditEntry, McpAuditStore, McpCatalog,
@@ -1582,12 +1586,17 @@ async fn seed_api_key(
 
 /// The MCP server on `pool`.
 fn mcp_server(pool: &PgPool) -> axum::Router {
+    mcp_server_writing_through(test_pg_service(pool), pool)
+}
+
+/// The MCP server on `pool`, whose tools read and write through `service`.
+fn mcp_server_writing_through(service: Arc<PgService>, pool: &PgPool) -> axum::Router {
     let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
         pool.clone(),
         PgAuthSettings::default(),
         "mcp-test-signing-key".to_owned(),
     ));
-    let backend = PgMcpBackend::with_auth_resolver(test_pg_service(pool), Arc::clone(&resolver))
+    let backend = PgMcpBackend::with_auth_resolver(service, Arc::clone(&resolver))
         .with_dashboard_base_url("https://oneuptime.test/dashboard");
     let config = McpOAuthConfig::new("https", "oneuptime.test", "mcp-test-signing-key");
     let base = McpState::new(config, WritePolicy::default());
@@ -1607,6 +1616,17 @@ async fn call_tool(
     tool: &str,
     arguments: Value,
 ) -> Result<Value, Box<dyn std::error::Error>> {
+    call_tool_as(app, (HEADER_X_API_KEY, key), tool, arguments).await
+}
+
+/// What the caller `credential` - a header and its value - names is answered when it calls `tool`
+/// over `POST /mcp`.
+async fn call_tool_as(
+    app: &axum::Router,
+    credential: (&str, &str),
+    tool: &str,
+    arguments: Value,
+) -> Result<Value, Box<dyn std::error::Error>> {
     let call = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -1618,7 +1638,7 @@ async fn call_tool(
         .uri("/mcp")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, "application/json")
-        .header(HEADER_X_API_KEY, key)
+        .header(credential.0, credential.1)
         .body(Body::from(call.to_string()))?;
     let answer = app.clone().oneshot(request).await?;
     assert_eq!(answer.status(), StatusCode::OK);
@@ -1888,6 +1908,16 @@ impl SsoProject {
         client: &str,
         cookies: &str,
     ) -> Result<Result<String, Value>, Box<dyn std::error::Error>> {
+        self.connect_to(client, cookies, McpOAuthScope::Read).await
+    }
+
+    /// The same, for a client that asked to `access` the project, and is given that.
+    async fn connect_to(
+        &self,
+        client: &str,
+        cookies: &str,
+        access: McpOAuthScope,
+    ) -> Result<Result<String, Value>, Box<dyn std::error::Error>> {
         let (state, app) = self.server();
         let verifier = "v".repeat(64);
         let ticket = McpOAuthAuthorizationRequest {
@@ -1898,12 +1928,17 @@ impl SsoProject {
             redirect_uri: SSO_REDIRECT_URI.to_owned(),
             code_challenge: Pkce::compute_challenge(&verifier),
             state: None,
-            scopes: vec![McpOAuthScope::Read],
+            scopes: vec![access],
             resource: state.oauth.config.resource(),
         }
         .to_ticket(SSO_SIGNING_KEY, Utc::now())
         .ok_or("the request is too large to carry")?;
-        let approve = json!({ "request": ticket, "projectId": self.project, "access": "read" });
+        let access = if access == McpOAuthScope::Write {
+            "write"
+        } else {
+            "read"
+        };
+        let approve = json!({ "request": ticket, "projectId": self.project, "access": access });
         let approval = Request::builder()
             .method("POST")
             .uri("/mcp/oauth/consent/approve")
@@ -2323,6 +2358,141 @@ async fn pg_what_a_person_is_always_asked_is_refused_an_agent() -> TestResult {
         assert_ne!(done["isError"], true, "{tool} {done}");
     }
     assert_eq!(state().await?, json!(["prod", [], "Disabled", false, true]));
+    Ok(())
+}
+
+/// Whom a record names: what kind of caller, the key's or the connection's ID, and the person.
+type By = (Option<String>, Option<Uuid>, Option<Uuid>);
+
+/// A record an agent makes or changes says which API key it came with or, signed in for a person,
+/// which connection it was, and the person; and so does the entry in an incident's feed.
+#[tokio::test]
+async fn pg_what_an_agent_writes_says_which_key_or_connection_wrote_it() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let scene = SsoProject::seed(pool.clone()).await?;
+    let project = scene.project;
+    let key = seed_api_key(&pool, project, &[("ProjectOwner", None, false)]).await?;
+    let key_id: Uuid = sqlx::query_scalar(r#"SELECT _id FROM "ApiKey" WHERE "apiKey" = $1"#)
+        .bind(&key)
+        .fetch_one(&pool)
+        .await?;
+    let client = scene.client().await?;
+    let token = scene
+        .connect_to(&client, &scene.sso_cookie()?, McpOAuthScope::Write)
+        .await?
+        .map_err(|body| body.to_string())?;
+    let connection: Uuid =
+        sqlx::query_scalar(r#"SELECT _id FROM "McpOAuthGrant" WHERE "clientId" = $1"#)
+            .bind(&client)
+            .fetch_one(&pool)
+            .await?;
+    let bearer = format!("Bearer {token}");
+    let by_key: By = (Some("ApiKey".to_owned()), Some(key_id), None);
+    let by_client: By = (
+        Some("McpClient".to_owned()),
+        Some(connection),
+        Some(scene.member),
+    );
+
+    let (_, app) = scene.server();
+    let agents = [
+        ("Keyed", (HEADER_X_API_KEY, key.as_str()), &by_key),
+        (
+            "Connected",
+            (header::AUTHORIZATION.as_str(), bearer.as_str()),
+            &by_client,
+        ),
+    ];
+    for (name, credential, _) in &agents {
+        let label = json!({ "name": name, "color": "#2563eb" });
+        let made = call_tool_as(&app, *credential, "create_label", label).await?;
+        assert_ne!(made["isError"], true, "{made}");
+    }
+    let made_by = |name: &'static str| {
+        sqlx::query_as::<_, By>(
+            r#"SELECT "createdByActorType", "createdByActorId", "createdByUserId"
+               FROM "Label" WHERE name = $1"#,
+        )
+        .bind(name)
+        .fetch_one(&pool)
+    };
+    let changed_by = |name: &'static str| {
+        sqlx::query_as::<_, By>(
+            r#"SELECT "lastModifiedByActorType", "lastModifiedByActorId", "lastModifiedByUserId"
+               FROM "Label" WHERE name = $1"#,
+        )
+        .bind(name)
+        .fetch_one(&pool)
+    };
+    for (name, _, by) in agents {
+        assert_eq!(made_by(name).await?, *by);
+        assert_eq!(changed_by(name).await?, (None, None, None));
+    }
+    // Each changes what the other made.
+    let labels: Vec<(String, Uuid)> = sqlx::query_as(r#"SELECT name, _id FROM "Label""#)
+        .fetch_all(&pool)
+        .await?;
+    for (name, credential, by) in agents {
+        for (other, label) in labels.iter().filter(|(other, _)| other != name) {
+            let change = json!({ "id": label, "data": { "description": format!("By {name}") } });
+            let changed = call_tool_as(&app, credential, "update_label", change).await?;
+            assert_ne!(changed["isError"], true, "{changed}");
+            let said = sqlx::query_as::<_, By>(
+                r#"SELECT "lastModifiedByActorType", "lastModifiedByActorId", "lastModifiedByUserId"
+                   FROM "Label" WHERE name = $1 AND "lastModifiedAt" IS NOT NULL"#,
+            )
+            .bind(other);
+            assert_eq!(said.fetch_one(&pool).await?, *by);
+        }
+    }
+
+    // An incident acknowledged with the key: its feed says the key did it.
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let mut hooks = PgHookRegistry::new();
+    let deps = IncidentsHookDeps::default().with_postgres(pool.clone());
+    register_incident_hooks(&mut hooks, &deps)?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ));
+    let app = mcp_server_writing_through(service, &pool);
+    let mut states = Vec::new();
+    for (name, order, flag) in [
+        ("Identified", 1, "isCreatedState"),
+        ("Acknowledged", 2, "isAcknowledgedState"),
+        ("Resolved", 3, "isResolvedState"),
+    ] {
+        states.push(seed_list_row(&pool, "IncidentState", project, name, order, Some(flag)).await?);
+    }
+    let severity = seed_list_row(&pool, "IncidentSeverity", project, "Major", 1, None).await?;
+    let incident = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident" (_id, version, "projectId", title, slug, "currentIncidentStateId",
+             "incidentSeverityId")
+           VALUES ($1, 1, $2, 'Checkout is down', $1::text, $3, $4)"#,
+    )
+    .bind(incident)
+    .bind(project)
+    .bind(states.first())
+    .bind(severity)
+    .execute(&pool)
+    .await?;
+    let id = json!({ "incidentId": incident });
+    let done = call_tool(&app, &key, "acknowledge_incident", id).await?;
+    assert_ne!(done["isError"], true, "{done}");
+    let named: Vec<(Option<Uuid>, Option<String>, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "apiKeyId", "apiKeyName", "userId" FROM "IncidentFeed"
+           WHERE "incidentId" = $1 AND "incidentFeedEventType" = 'IncidentStateChanged'"#,
+    )
+    .bind(incident)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(named, [(Some(key_id), Some("Deploys".to_owned()), None)]);
     Ok(())
 }
 

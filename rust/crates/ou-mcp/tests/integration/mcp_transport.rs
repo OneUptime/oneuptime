@@ -61,6 +61,7 @@ fn app_with(oauth_disabled: bool, policy: WritePolicy) -> (Arc<McpState>, Router
         "rw-key",
         ApiKeyIdentity {
             project_id: Some("proj-1".to_string()),
+            key_id: None,
             key_name: "RW Key".to_string(),
             permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,
@@ -71,6 +72,7 @@ fn app_with(oauth_disabled: bool, policy: WritePolicy) -> (Arc<McpState>, Router
         "ro-key",
         ApiKeyIdentity {
             project_id: Some("proj-1".to_string()),
+            key_id: None,
             key_name: "RO Key".to_string(),
             permissions: vec![UserPermission::allow("ProjectMember")],
             can_write: false,

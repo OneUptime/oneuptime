@@ -1042,11 +1042,11 @@ impl PgOnCallStore {
             r#"INSERT INTO "{timeline_table}" (
                    "_id", "projectId", "{record_fk_col}", "{timeline_state_col}",
                    "createdByUserId", "startsAt", "isOwnerNotified",
-                   "version", "createdByActorType", "createdByActorId", "createdAt", "updatedAt"
+                   "version", "createdByActorType", "createdAt", "updatedAt"
                ) VALUES (
                    $1, $2, $3, $4,
                    $5, $6, FALSE,
-                   1, 'User', $5, now(), now()
+                   1, 'User', now(), now()
                )"#
         );
         sqlx::query(sqlx::AssertSqlSafe(insert_tl_sql))
