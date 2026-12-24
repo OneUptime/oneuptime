@@ -2448,7 +2448,7 @@ frontend has them at no path at all, its finops agent's Service does. The
 chart cannot see which while it renders (it reads no cluster objects: under
 helm template, Argo CD or a dry run there are none to read), and relabeling
 cannot weigh one Service against another. The agent reads the engine, so it
-finds the endpoint (agents/KubernetesCostAgent/EngineMetrics.ts) and serves
+finds the endpoint (ou-agent, k8s_cost/price_metrics.rs) and serves
 it at /scrape-targets, which the job reads through http_sd.
 
 With the bundled engine, that is what keeps the dashboard's prices those of

@@ -12,7 +12,7 @@
 # oneuptime.k8s.pod_logs, filter/pod-logs-opt-out drops those records right
 # after it, before batch, so they never leave the node, and transform removes
 # the attribute from every log and metric it is left on. The API log tailer
-# skips the same pods (agents/KubernetesLogTailer/Tests/PodLogsOptOut.test.js).
+# skips the same pods (ou-agent, k8s_logs).
 suite: pod logs opt out per pod with an annotation
 release:
   name: oneuptime-agent
