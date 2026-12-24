@@ -87,7 +87,7 @@ Almindelige porte:
 | `27017` | MongoDB |
 
 > [!NOTE]
-> Mange hostingudbydere blokerer udgående SMTP. På en sonde, der ikke kan sende ping, og det er sådan en sonde opdager, at den kører hos sådan en udbyder, tæller et tjek af port `25`, der får timeout, som online. For pålideligt at tjekke port `25` på en mailserver kører du monitoren på en [brugerdefineret sonde](/docs/probe/custom-probe), der må forbinde til den.
+> Mange hostingudbydere blokerer udgående SMTP, og bag sådan en blokering ser enhver mailserver ud til at være nede. Når et tjek af port `25` på en offentlig adresse får timeout på en sonde, der ikke kan sende ping, prøver sonden derfor mailserverne hos Google, Microsoft og Apple. Tjekket tæller kun som online, hvis heller ingen af dem svarer, og sonden ikke har nået nogen offentlig mailserver, siden den startede. For pålideligt at tjekke port `25` på en mailserver kører du monitoren på en [brugerdefineret sonde](/docs/probe/custom-probe), der må forbinde til den.
 
 ## Forbindelsestider
 

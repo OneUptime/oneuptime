@@ -87,7 +87,7 @@ Puertos habituales:
 | `27017` | MongoDB |
 
 > [!NOTE]
-> Muchos proveedores de hosting bloquean el SMTP saliente. En una sonda que no puede enviar pings, que es como una sonda nota que se ejecuta en un proveedor así, una comprobación del puerto `25` que agota el tiempo de espera cuenta como en línea. Para comprobar de forma fiable el puerto `25` de un servidor de correo, ejecute el monitor en una [sonda personalizada](/docs/probe/custom-probe) que tenga permiso para conectarse a él.
+> Muchos proveedores de hosting bloquean el SMTP saliente, y detrás de un bloqueo así cualquier servidor de correo parece caído. Por eso, cuando una comprobación del puerto `25` de una dirección pública agota el tiempo de espera en una sonda que no puede enviar pings, la sonda prueba con los servidores de correo de Google, Microsoft y Apple. La comprobación cuenta como en línea solo si tampoco responde ninguno de ellos y la sonda no ha llegado a ningún servidor de correo público desde que arrancó. Para comprobar de forma fiable el puerto `25` de un servidor de correo, ejecute el monitor en una [sonda personalizada](/docs/probe/custom-probe) que tenga permiso para conectarse a él.
 
 ## Tiempos de conexión
 

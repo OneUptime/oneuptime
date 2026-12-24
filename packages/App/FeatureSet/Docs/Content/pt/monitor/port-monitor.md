@@ -87,7 +87,7 @@ Portas comuns:
 | `27017` | MongoDB |
 
 > [!NOTE]
-> Muitos provedores de hospedagem bloqueiam o SMTP de saída. Em uma sonda que não consegue enviar pings, que é como uma sonda percebe que roda em um provedor assim, uma verificação da porta `25` que excede o tempo limite conta como online. Para verificar a porta `25` de um servidor de e-mail de forma confiável, execute o monitor em uma [sonda personalizada](/docs/probe/custom-probe) com permissão para se conectar a ela.
+> Muitos provedores de hospedagem bloqueiam o SMTP de saída e, atrás de um bloqueio assim, todo servidor de e-mail parece fora do ar. Por isso, quando uma verificação da porta `25` de um endereço público excede o tempo limite em uma sonda que não consegue enviar pings, a sonda tenta os servidores de e-mail do Google, da Microsoft e da Apple. A verificação só conta como online se nenhum deles responder também e a sonda não tiver alcançado nenhum servidor de e-mail público desde que foi iniciada. Para verificar a porta `25` de um servidor de e-mail de forma confiável, execute o monitor em uma [sonda personalizada](/docs/probe/custom-probe) com permissão para se conectar a ela.
 
 ## Tempos de conexão
 
