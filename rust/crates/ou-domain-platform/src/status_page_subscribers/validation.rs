@@ -246,6 +246,33 @@ impl SubscriberContact {
         }
     }
 
+    /// The contact that `column` of a subscriber holds, or none for any other column.
+    pub(super) fn of_column(column: &str, text: &str) -> Option<Self> {
+        let (url, workspace) = (text.to_string(), None);
+        Some(match column {
+            "subscriberEmail" => Self::Email(url),
+            "subscriberPhone" => Self::Phone(url),
+            "slackIncomingWebhookUrl" => Self::Slack { url, workspace },
+            "microsoftTeamsIncomingWebhookUrl" => Self::Teams { url, workspace },
+            "subscriberWebhook" => Self::Webhook(url),
+            _ => return None,
+        })
+    }
+
+    /// What a new subscription is told on this contact, if anything (Node's
+    /// `getContactsMessagedOnCreate`): the link that confirms it, while an email address or a
+    /// phone number is to confirm it; else that it is subscribed, when it `is_told`.
+    pub(super) fn first_message(
+        &self,
+        is_confirmed: bool,
+        is_told: bool,
+    ) -> Option<SubscriberNotificationKind> {
+        if !is_confirmed && matches!(self, Self::Email(_) | Self::Phone(_)) {
+            return Some(SubscriberNotificationKind::Confirmation);
+        }
+        is_told.then_some(SubscriberNotificationKind::Subscribed)
+    }
+
     /// The contacts `sub` is reached at.
     pub(super) fn all_of(sub: &StatusPageSubscriberFull) -> Vec<Self> {
         let slack = |url| Self::Slack {
@@ -798,10 +825,7 @@ pub(super) async fn enforce_subscriber_rate_limit(
     let contact_ttl = limits
         .contact_window_secs
         .saturating_mul(RATE_LIMIT_TTL_MULTIPLIER);
-    let contact_key = format!(
-        "pubmsg:rl:{kind_str}:k:{}:{contact_window_index}",
-        contact.key_hash()
-    );
+    let contact_key = kind.count_of(contact, contact_window_index);
     let contact_spec = FixedCounterSpec {
         scope: SubscriberRateLimitScope::Contact,
         key: contact_key.clone(),

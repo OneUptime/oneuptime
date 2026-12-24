@@ -12,8 +12,8 @@ use ou_db_pg::{
     SqlxPgExecutor, UpdateBy, UserPermission,
 };
 use ou_model_hooks::{
-    register_model_hooks, InvitationCount, InvitationDecision, ModelHookDeps,
-    PrivateUserInvitation, PrivateUserInvitations, PrivateUserInvitationsRelay,
+    register_model_hooks, AddedSubscriber, CountedMessages, InvitationCount, InvitationDecision,
+    ModelHookDeps, PrivateUserInvitation, PrivateUserInvitations, PrivateUserInvitationsRelay,
     PrivateUserResource, StatusPageSubscriberMessages, StatusPageSubscriberMessagesRelay,
 };
 use serde_json::{json, Map, Value};
@@ -1883,6 +1883,12 @@ struct HandedSubscribers(parking_lot::Mutex<Vec<String>>);
 
 #[async_trait::async_trait]
 impl StatusPageSubscriberMessages for HandedSubscribers {
+    async fn count_messages(&self, _: AddedSubscriber<'_>) -> Result<CountedMessages, DbError> {
+        Ok(CountedMessages::default())
+    }
+
+    async fn give_back(&self, _: CountedMessages) {}
+
     async fn subscriber_created(&self, subscriber_id: &str) {
         self.0.lock().push(subscriber_id.to_string());
     }

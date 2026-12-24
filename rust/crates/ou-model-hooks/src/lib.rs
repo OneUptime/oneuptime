@@ -162,7 +162,10 @@ pub use private_user_invitations::{
     PrivateUserInvitationsRelay, PrivateUserResource,
 };
 use std::sync::Arc;
-pub use subscriber_messages::{StatusPageSubscriberMessages, StatusPageSubscriberMessagesRelay};
+pub use subscriber_messages::{
+    AddedSubscriber, CountedMessages, StatusPageSubscriberMessages,
+    StatusPageSubscriberMessagesRelay,
+};
 pub use webhook_addresses::WebhookAddresses;
 
 fn cloud_account_and_platform_hooks(
