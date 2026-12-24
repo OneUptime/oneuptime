@@ -15,8 +15,9 @@ use ou_model_hooks::telemetry_source_map::inflate_source_map_brotli;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use thiserror::Error;
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 /// Maximum stack frames accepted in a single resolve-stack-trace request
@@ -50,6 +51,10 @@ pub fn max_bytes_per_resolve_of(value: Option<&str>) -> usize {
         .filter(|bytes| *bytes > 0)
         .unwrap_or(DEFAULT_MAX_BYTES_PER_RESOLVE)
 }
+
+/// Held while a map is read: a process reads one at a time, however many resolves are under way
+/// (`SourceMapCache`). Read, a map takes several times the room its text does.
+static READING: Mutex<()> = Mutex::const_new(());
 
 /// Lines of context shown on each side of the resolved line (`SNIPPET_CONTEXT_LINES`).
 const SNIPPET_CONTEXT_LINES: usize = 3;
@@ -313,6 +318,8 @@ pub fn score_bundle_match(bundle_path: &str, frame_file: &str) -> usize {
 
 #[derive(Debug, Clone, Copy)]
 struct MappingSegment {
+    /// 0-based.
+    gen_line: u32,
     gen_col: u32,
     source_idx: Option<u32>,
     orig_line: u32,
@@ -328,8 +335,8 @@ pub struct ParsedSourceMap {
     sources: Vec<String>,
     sources_content: Vec<Option<String>>,
     names: Vec<String>,
-    /// 0-based generated line -> sorted segments on that line.
-    lines: Vec<Vec<MappingSegment>>,
+    /// By generated line and column.
+    segments: Vec<MappingSegment>,
 }
 
 fn base64_vlq_digit(byte: u8) -> Option<u32> {
@@ -372,91 +379,88 @@ fn parse_mappings_into(
     col_offset: u32,
     source_offset: u32,
     name_offset: u32,
-    lines_out: &mut Vec<Vec<MappingSegment>>,
+    segments: &mut Vec<MappingSegment>,
 ) {
-    let mut gen_line = line_offset;
     let mut prev_src: i64 = 0;
     let mut prev_orig_line: i64 = 0;
     let mut prev_orig_col: i64 = 0;
     let mut prev_name: i64 = 0;
 
-    for raw_line in mappings.split(';') {
-        if !raw_line.is_empty() {
-            if lines_out.len() <= gen_line {
-                lines_out.resize_with(gen_line + 1, Vec::new);
+    for (index, raw_line) in mappings.split(';').enumerate() {
+        // A stack trace names no line further down.
+        let Some(gen_line) = line_offset
+            .checked_add(index)
+            .and_then(|line| u32::try_from(line).ok())
+        else {
+            break;
+        };
+        let mut prev_gen_col: i64 = 0;
+        let base_col = if index == 0 { col_offset } else { 0 };
+        for raw_seg in raw_line.split(',') {
+            if raw_seg.is_empty() {
+                continue;
             }
-            let mut prev_gen_col: i64 = 0;
-            let base_col = if gen_line == line_offset {
-                col_offset
-            } else {
-                0
+            let bytes = raw_seg.as_bytes();
+            let mut pos = 0;
+            let Some(d_gen_col) = decode_vlq_i64(bytes, &mut pos) else {
+                continue;
             };
-            for raw_seg in raw_line.split(',') {
-                if raw_seg.is_empty() {
-                    continue;
-                }
-                let bytes = raw_seg.as_bytes();
-                let mut pos = 0;
-                let Some(d_gen_col) = decode_vlq_i64(bytes, &mut pos) else {
-                    continue;
-                };
-                prev_gen_col += d_gen_col;
-                let gen_col = u32::try_from(prev_gen_col.max(0))
-                    .unwrap_or(0)
-                    .saturating_add(base_col);
+            prev_gen_col = prev_gen_col.saturating_add(d_gen_col);
+            let gen_col = u32::try_from(prev_gen_col.max(0))
+                .unwrap_or(0)
+                .saturating_add(base_col);
 
-                if pos >= bytes.len() {
-                    lines_out[gen_line].push(MappingSegment {
-                        gen_col,
-                        source_idx: None,
-                        orig_line: 0,
-                        orig_col: 0,
-                        name_idx: None,
-                    });
-                    continue;
-                }
+            if pos >= bytes.len() {
+                segments.push(MappingSegment {
+                    gen_line,
+                    gen_col,
+                    source_idx: None,
+                    orig_line: 0,
+                    orig_col: 0,
+                    name_idx: None,
+                });
+                continue;
+            }
 
-                let (Some(d_src), Some(d_orig_line), Some(d_orig_col)) = (
-                    decode_vlq_i64(bytes, &mut pos),
-                    decode_vlq_i64(bytes, &mut pos),
-                    decode_vlq_i64(bytes, &mut pos),
-                ) else {
-                    continue;
-                };
-                prev_src += d_src;
-                prev_orig_line += d_orig_line;
-                prev_orig_col += d_orig_col;
+            let (Some(d_src), Some(d_orig_line), Some(d_orig_col)) = (
+                decode_vlq_i64(bytes, &mut pos),
+                decode_vlq_i64(bytes, &mut pos),
+                decode_vlq_i64(bytes, &mut pos),
+            ) else {
+                continue;
+            };
+            prev_src = prev_src.saturating_add(d_src);
+            prev_orig_line = prev_orig_line.saturating_add(d_orig_line);
+            prev_orig_col = prev_orig_col.saturating_add(d_orig_col);
 
-                let name_idx = if pos < bytes.len() {
-                    if let Some(d_name) = decode_vlq_i64(bytes, &mut pos) {
-                        prev_name += d_name;
-                        u32::try_from(prev_name)
-                            .ok()
-                            .map(|n| n.saturating_add(name_offset))
-                    } else {
-                        None
-                    }
+            let name_idx = if pos < bytes.len() {
+                if let Some(d_name) = decode_vlq_i64(bytes, &mut pos) {
+                    prev_name = prev_name.saturating_add(d_name);
+                    u32::try_from(prev_name)
+                        .ok()
+                        .map(|n| n.saturating_add(name_offset))
                 } else {
                     None
-                };
+                }
+            } else {
+                None
+            };
 
-                let source_idx = u32::try_from(prev_src)
-                    .ok()
-                    .map(|s| s.saturating_add(source_offset));
-                let orig_line = u32::try_from(prev_orig_line.max(0)).unwrap_or(0);
-                let orig_col = u32::try_from(prev_orig_col.max(0)).unwrap_or(0);
+            let source_idx = u32::try_from(prev_src)
+                .ok()
+                .map(|s| s.saturating_add(source_offset));
+            let orig_line = u32::try_from(prev_orig_line.max(0)).unwrap_or(0);
+            let orig_col = u32::try_from(prev_orig_col.max(0)).unwrap_or(0);
 
-                lines_out[gen_line].push(MappingSegment {
-                    gen_col,
-                    source_idx,
-                    orig_line,
-                    orig_col,
-                    name_idx,
-                });
-            }
-            lines_out[gen_line].sort_by_key(|s| s.gen_col);
+            segments.push(MappingSegment {
+                gen_line,
+                gen_col,
+                source_idx,
+                orig_line,
+                orig_col,
+                name_idx,
+            });
         }
-        gen_line += 1;
     }
 }
 
@@ -483,7 +487,7 @@ pub fn parse_source_map(bundle_path: &str, content: &str) -> Option<ParsedSource
     let mut sources: Vec<String> = Vec::new();
     let mut sources_content: Vec<Option<String>> = Vec::new();
     let mut names: Vec<String> = Vec::new();
-    let mut lines: Vec<Vec<MappingSegment>> = Vec::new();
+    let mut segments: Vec<MappingSegment> = Vec::new();
 
     if let Some(sections) = obj.get("sections").and_then(Value::as_array) {
         for section in sections {
@@ -514,7 +518,7 @@ pub fn parse_source_map(bundle_path: &str, content: &str) -> Option<ParsedSource
                 &mut sources,
                 &mut sources_content,
                 &mut names,
-                &mut lines,
+                &mut segments,
             );
         }
     } else if obj.get("mappings").and_then(Value::as_str).is_some() {
@@ -527,18 +531,19 @@ pub fn parse_source_map(bundle_path: &str, content: &str) -> Option<ParsedSource
             &mut sources,
             &mut sources_content,
             &mut names,
-            &mut lines,
+            &mut segments,
         );
     } else {
         return None;
     }
 
+    segments.sort_by_key(|segment| (segment.gen_line, segment.gen_col));
     Some(ParsedSourceMap {
         normalized_path: normalize_path(bundle_path),
         sources,
         sources_content,
         names,
-        lines,
+        segments,
     })
 }
 
@@ -552,7 +557,7 @@ fn ingest_map_object(
     sources: &mut Vec<String>,
     sources_content: &mut Vec<Option<String>>,
     names: &mut Vec<String>,
-    lines: &mut Vec<Vec<MappingSegment>>,
+    segments: &mut Vec<MappingSegment>,
 ) {
     let source_root = map_obj
         .get("sourceRoot")
@@ -561,12 +566,12 @@ fn ingest_map_object(
     let raw_sources = map_obj
         .get("sources")
         .and_then(Value::as_array)
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
     let raw_contents = map_obj
         .get("sourcesContent")
         .and_then(Value::as_array)
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
     for (idx, s) in raw_sources.iter().enumerate() {
         let src = s.as_str().unwrap_or("");
@@ -589,35 +594,34 @@ fn ingest_map_object(
             col_offset,
             source_offset,
             name_offset,
-            lines,
+            segments,
         );
     }
 }
 
 fn extract_source_snippet(content: &str, highlight_line_1based: u32) -> Option<SourceCodeSnippet> {
-    if highlight_line_1based == 0 {
-        return None;
-    }
-    let all_lines: Vec<&str> = content.split('\n').collect();
     let idx = (highlight_line_1based as usize).checked_sub(1)?;
-    if idx >= all_lines.len() {
-        return None;
-    }
     let start_idx = idx.saturating_sub(SNIPPET_CONTEXT_LINES);
-    let end_idx = (idx + SNIPPET_CONTEXT_LINES + 1).min(all_lines.len());
-    let lines: Vec<String> = all_lines[start_idx..end_idx]
-        .iter()
+    let lines: Vec<String> = content
+        .split('\n')
+        .skip(start_idx)
+        .take(idx - start_idx + 1 + SNIPPET_CONTEXT_LINES)
         .map(|line| {
             let line = line.trim_end_matches('\r');
             // UTF-16 units, as Node measures a string.
-            if line.encode_utf16().count() > MAX_SNIPPET_LINE_LENGTH {
-                let kept: Vec<u16> = line.encode_utf16().take(MAX_SNIPPET_LINE_LENGTH).collect();
+            let mut units = line.encode_utf16();
+            let kept: Vec<u16> = units.by_ref().take(MAX_SNIPPET_LINE_LENGTH).collect();
+            if units.next().is_some() {
                 format!("{}…", String::from_utf16_lossy(&kept))
             } else {
                 line.to_string()
             }
         })
         .collect();
+    // The source ends before the line.
+    if lines.len() <= idx - start_idx {
+        return None;
+    }
     Some(SourceCodeSnippet {
         start_line: (start_idx + 1) as u32,
         lines,
@@ -638,12 +642,16 @@ impl ParsedSourceMap {
         if !can_resolve(frame) {
             return None;
         }
-        let gen_line_idx = (frame.line_number as usize).checked_sub(1)?;
-        let segs = self.lines.get(gen_line_idx)?;
+        let gen_line = frame.line_number.checked_sub(1)?;
         let target_col = frame.column_number.unwrap_or(1).saturating_sub(1);
         // Greatest lower bound on `gen_col <= target_col`: none before the line's first mapping.
-        let pos = segs.partition_point(|s| s.gen_col <= target_col);
-        let seg = segs.get(pos.checked_sub(1)?)?;
+        let after = self
+            .segments
+            .partition_point(|s| (s.gen_line, s.gen_col) <= (gen_line, target_col));
+        let seg = self.segments.get(after.checked_sub(1)?)?;
+        if seg.gen_line != gen_line {
+            return None;
+        }
         let src_idx = seg.source_idx? as usize;
         let source = self.sources.get(src_idx)?;
         if source.is_empty() {
@@ -692,22 +700,30 @@ pub fn resolve_frames_with_maps(
             results.push(ResolvedStackFrame::unresolved(frame));
             continue;
         }
-        // The map whose path shares the most with the frame's file, the first of those that
-        // share as much (`SourceMapResolver.pickBundle`).
-        let mut best_map: Option<&ParsedSourceMap> = None;
-        let mut best_score = 0;
-        for map in maps {
-            let score = score_bundle_match(&map.normalized_path, &frame.file_name);
-            if score > best_score {
-                best_score = score;
-                best_map = Some(map);
-            }
-        }
-
-        let resolved = best_map.and_then(|m| m.resolve_frame(frame));
+        let resolved = pick_map(frame, maps.iter().map(|map| map.normalized_path.as_str()))
+            .and_then(|picked| maps[picked].resolve_frame(frame));
         results.push(resolved.unwrap_or_else(|| ResolvedStackFrame::unresolved(frame)));
     }
     results
+}
+
+/// Which of the maps of bundles at `normalized_paths` `frame` resolves through: the one whose
+/// path shares the most with the frame's file, the first of those that share as much
+/// (`SourceMapResolver.pickBundle`).
+fn pick_map<'a>(
+    frame: &MinifiedStackFrame,
+    normalized_paths: impl Iterator<Item = &'a str>,
+) -> Option<usize> {
+    let mut picked = None;
+    let mut best_score = 0;
+    for (index, path) in normalized_paths.enumerate() {
+        let score = score_bundle_match(path, &frame.file_name);
+        if score > best_score {
+            best_score = score;
+            picked = Some(index);
+        }
+    }
+    picked
 }
 
 // ============================================================================
@@ -922,6 +938,7 @@ pub async fn resolve_frames_for_service(
         .filter_map(|meta| {
             let best_score = frames
                 .iter()
+                .take(MAX_FRAMES_TO_RESOLVE)
                 .map(|f| score_bundle_match(&meta.normalized_path, &f.file_name))
                 .max()
                 .unwrap_or(0);
@@ -949,32 +966,7 @@ pub async fn resolve_frames_for_service(
         selected.push(meta);
     }
 
-    let mut parsed_maps: Vec<ParsedSourceMap> = Vec::with_capacity(selected.len());
-    let mut by_hash_cache: HashMap<String, String> = HashMap::new();
-    for SourceMapRowMeta { map, .. } in selected {
-        let kept = map
-            .content_hash
-            .as_ref()
-            .and_then(|hash| by_hash_cache.get(hash));
-        let content = match kept {
-            Some(content) => content.clone(),
-            None => {
-                let Some(content) = map.read(pool).await else {
-                    continue;
-                };
-                if let Some(hash) = &map.content_hash {
-                    by_hash_cache.insert(hash.clone(), content.clone());
-                }
-                content
-            }
-        };
-        match parse_source_map(&map.bundle_path, &content) {
-            Some(parsed) => parsed_maps.push(parsed),
-            None => map.say_it_cannot_be_read("its JSON is not a source map"),
-        }
-    }
-
-    let resolved_frames = resolve_frames_with_maps(frames, &parsed_maps);
+    let resolved_frames = resolve_through_maps(pool, frames, &selected).await;
     let resolved_count = resolved_frames.iter().filter(|f| f.resolved).count();
 
     ResolveStackTraceResult {
@@ -983,6 +975,62 @@ pub async fn resolve_frames_for_service(
         source_map_count,
         source_maps_skipped_for_size: skipped_for_size,
     }
+}
+
+/// `frames` resolved through the stored `maps`, each through the one picked for it
+/// (`TelemetrySourceMapService.resolveThroughMaps`). A map is read only for the frames that
+/// resolve through it, and is let go of before the next one is read.
+async fn resolve_through_maps(
+    pool: &PgPool,
+    frames: &[MinifiedStackFrame],
+    maps: &[&SourceMapRowMeta],
+) -> Vec<ResolvedStackFrame> {
+    let mut resolved: Vec<_> = frames.iter().map(ResolvedStackFrame::unresolved).collect();
+    // The frames each map resolves, by their place in the stack.
+    let mut places = vec![Vec::new(); maps.len()];
+    for (place, frame) in frames.iter().enumerate().take(MAX_FRAMES_TO_RESOLVE) {
+        let paths = maps.iter().map(|map| map.normalized_path.as_str());
+        if let Some(picked) = pick_map(frame, paths).filter(|_| can_resolve(frame)) {
+            places[picked].push(place);
+        }
+    }
+    for (SourceMapRowMeta { map, .. }, places) in maps.iter().zip(places) {
+        if places.is_empty() {
+            continue;
+        }
+        let own = places.iter().map(|place| frames[*place].clone()).collect();
+        let Some(answers) = resolve_through(pool, own, map).await else {
+            continue;
+        };
+        for (place, answer) in places.into_iter().zip(answers) {
+            resolved[place] = answer;
+        }
+    }
+    resolved
+}
+
+/// `frames` resolved through the stored `map`. None when it cannot be read, which is logged.
+async fn resolve_through(
+    pool: &PgPool,
+    frames: Vec<MinifiedStackFrame>,
+    map: &StoredSourceMap,
+) -> Option<Vec<ResolvedStackFrame>> {
+    let reading = READING.lock().await;
+    let content = map.read(pool).await?;
+    let bundle_path = map.bundle_path.clone();
+    let resolved = tokio::task::spawn_blocking(move || {
+        // Kept until the map is let go of, also when nobody waits for its frames any more.
+        let _reading = reading;
+        parse_source_map(&bundle_path, &content)
+            .map(|parsed| resolve_frames_with_maps(&frames, &[parsed]))
+    });
+    let problem = match resolved.await {
+        Ok(Some(resolved)) => return Some(resolved),
+        Ok(None) => "its JSON is not a source map".to_string(),
+        Err(err) => err.to_string(),
+    };
+    map.say_it_cannot_be_read(&problem);
+    None
 }
 
 #[cfg(test)]
@@ -1335,6 +1383,55 @@ mod tests {
                 .map(|snippet| snippet.highlight_line),
             Some(6)
         );
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_section_is_read_wherever_it_starts() -> Result<(), Box<dyn std::error::Error>> {
+        let sections = [0, 1_000_000]
+            .map(|line| json!({ "offset": { "line": line, "column": 0 }, "map": fixture_map() }));
+        let map = json!({ "version": 3, "sections": sections });
+        let before = ou_testkit::most_memory_kb()?;
+        let maps = [parsed("main.abc123.js", &map)?];
+        let took = ou_testkit::most_memory_kb()? - before;
+        assert!(took < 8_000, "{took} kB");
+
+        for line in [1, 1_000_001] {
+            let resolved = resolve_one(frame("main.abc123.js", line, Some(46)), &maps)?;
+            assert_eq!(resolved.original_line_number, Some(6), "{line}");
+        }
+        // The lines between the sections, and those after the last, have no mapping.
+        for line in [2, 1_000_000, 1_000_002, u32::MAX] {
+            let resolved = resolve_one(frame("main.abc123.js", line, Some(46)), &maps)?;
+            assert!(!resolved.resolved, "{line}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_snippet_ends_where_its_source_does() -> Result<(), String> {
+        // Line 7 of `src/a.ts`.
+        let snippet_of = |source: &str| {
+            let map = parsed(
+                "app.min.js",
+                &json!({
+                    "version": 3,
+                    "sources": ["src/a.ts"],
+                    "sourcesContent": [source],
+                    "names": [],
+                    "mappings": "AAMA",
+                }),
+            )?;
+            Ok::<_, String>(resolve_one(frame("app.min.js", 1, None), &[map])?.source_code_snippet)
+        };
+        let snippet = snippet_of("1\n2\n3\n4\n5\n6\n7\n8")?.ok_or("a snippet")?;
+        assert_eq!((snippet.start_line, snippet.highlight_line), (4, 7));
+        assert_eq!(snippet.lines, ["4", "5", "6", "7", "8"]);
+        let last = snippet_of("1\n2\n3\n4\n5\n6\n")?.ok_or("a snippet")?;
+        assert_eq!(last.lines, ["4", "5", "6", ""]);
+        // Its source has no such line.
+        assert_eq!(snippet_of("1\n2\n3\n4\n5\n6")?, None);
         Ok(())
     }
 

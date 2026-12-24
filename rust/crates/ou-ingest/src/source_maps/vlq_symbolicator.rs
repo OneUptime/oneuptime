@@ -99,6 +99,7 @@ pub struct SourceMapBundle {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MappingSegment {
+    generated_line: u32, // 0-based
     generated_col: u32,
     source_idx: Option<u32>,
     original_line: u32, // 0-based
@@ -113,8 +114,8 @@ pub struct SourceMapIndex {
     resolved_sources: Vec<String>,
     sources_content: Vec<Option<String>>,
     names: Vec<String>,
-    /// Zero-based generated line -> sorted segments by `generated_col`.
-    lines: Vec<Vec<MappingSegment>>,
+    /// By `generated_line` and `generated_col`.
+    segments: Vec<MappingSegment>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -185,12 +186,12 @@ impl SourceMapIndex {
             resolved_sources: Vec::new(),
             sources_content: Vec::new(),
             names: Vec::new(),
-            lines: Vec::new(),
+            segments: Vec::new(),
         };
         index.append_map(&raw, 0, 0)?;
-        for line in &mut index.lines {
-            line.sort_by_key(|seg| seg.generated_col);
-        }
+        index
+            .segments
+            .sort_by_key(|seg| (seg.generated_line, seg.generated_col));
         Ok(index)
     }
 
@@ -250,10 +251,13 @@ impl SourceMapIndex {
         let mut prev_name: i64 = 0;
 
         for (rel_line_idx, line_str) in mappings.split(';').enumerate() {
-            let gen_line = line_offset as usize + rel_line_idx;
-            if gen_line >= self.lines.len() {
-                self.lines.resize_with(gen_line + 1, Vec::new);
-            }
+            // A stack trace names no line further down.
+            let Some(generated_line) = u32::try_from(rel_line_idx)
+                .ok()
+                .and_then(|line| line_offset.checked_add(line))
+            else {
+                break;
+            };
             if line_str.is_empty() {
                 continue;
             }
@@ -292,7 +296,8 @@ impl SourceMapIndex {
                         None
                     };
 
-                    self.lines[gen_line].push(MappingSegment {
+                    self.segments.push(MappingSegment {
+                        generated_line,
                         generated_col,
                         source_idx,
                         original_line,
@@ -301,7 +306,8 @@ impl SourceMapIndex {
                     });
                 } else {
                     // 1-field unmapped segment
-                    self.lines[gen_line].push(MappingSegment {
+                    self.segments.push(MappingSegment {
+                        generated_line,
                         generated_col,
                         source_idx: None,
                         original_line: 0,
@@ -322,18 +328,16 @@ impl SourceMapIndex {
         if line == 0 {
             return None;
         }
-        let line_idx = (line - 1) as usize;
-        let segments = self.lines.get(line_idx)?;
-        if segments.is_empty() {
-            return None;
-        }
+        let generated_line = line - 1;
 
         // Binary search Greatest Lower Bound: rightmost segment with generated_col <= column.
-        let upper = segments.partition_point(|seg| seg.generated_col <= column);
-        if upper == 0 {
+        let upper = self.segments.partition_point(|seg| {
+            (seg.generated_line, seg.generated_col) <= (generated_line, column)
+        });
+        let seg = self.segments.get(upper.checked_sub(1)?)?;
+        if seg.generated_line != generated_line {
             return None;
         }
-        let seg = segments[upper - 1];
         let src_idx = usize::try_from(seg.source_idx?).ok()?;
         let source = self
             .resolved_sources
