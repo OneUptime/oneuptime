@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{CronOptions, HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::queues::QueueName;
@@ -16,7 +16,9 @@ use crate::engine::{
     admit_workflow_run, EnqueuedWorkflowRun, RunJob, TimeoutJobsSweeper, WorkflowEngine,
 };
 use crate::run_queue::WORKFLOW_RUN_JOB_NAME;
-use crate::scheduler::{WorkflowScheduler, WORKFLOW_SCHEDULE_JOB_NAME, WORKFLOW_TIMEOUT_JOB_NAME};
+use crate::scheduler::{
+    truncate_to_minute, WorkflowScheduler, WORKFLOW_SCHEDULE_JOB_NAME, WORKFLOW_TIMEOUT_JOB_NAME,
+};
 use crate::types::{
     ExecuteWorkflowRequest, ResumeState, WorkflowError, WorkflowRunAs, DEFAULT_WORKFLOW_TIMEOUT_MS,
 };
@@ -359,12 +361,12 @@ impl WorkerJobHandler for WorkflowScheduleTickHandler {
                 "Workflow:RunScheduledWorkflows deadline passed before tick started".to_owned(),
             ));
         }
-        let report = WorkflowScheduler::tick(
-            self.engine.store.as_ref(),
-            self.engine.queue.as_ref(),
-            Utc::now(),
-        )
-        .await
+        let (store, queue) = (self.engine.store.as_ref(), self.engine.queue.as_ref());
+        let now = Utc::now();
+        let report = match late_since(&ctx.payload, now) {
+            Some(due_at) => WorkflowScheduler::tick_late(store, queue, due_at, now).await,
+            None => WorkflowScheduler::tick(store, queue, now).await,
+        }
         .map_err(|err| HandlerError::Failed(err.to_string()))?;
         if report.enqueued > 0 || report.failed > 0 || report.refused_by_plan > 0 {
             tracing::info!(
@@ -386,10 +388,20 @@ impl WorkerJobHandler for WorkflowScheduleTickHandler {
     }
 }
 
+/// When the tick of `payload` was due, if that was another minute than `now`, or the scheduler
+/// queued it late.
+fn late_since(payload: &Value, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let due_at = payload.get("dueAt").and_then(Value::as_str)?;
+    let due_at = DateTime::parse_from_rfc3339(due_at).ok()?.to_utc();
+    let is_late = payload.get("isLate").and_then(Value::as_bool) == Some(true);
+    (is_late || truncate_to_minute(due_at) < truncate_to_minute(now)).then_some(due_at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::engine::{PgWorkflowQueue, QueuedWorkflowJob};
+    use chrono::TimeDelta;
     use serde_json::json;
 
     /// What a server queues for a run that a Node.js release had left waiting, as `ou-workers`
@@ -413,6 +425,24 @@ mod tests {
             Some("0a5a4bd1-0d0e-4b4e-9f3a-1f00000000d1")
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_tick_is_late_when_its_minute_has_passed_or_the_scheduler_says_so() {
+        let due_at = DateTime::from_timestamp(1_797_330_900, 0).unwrap_or_default();
+        let tick = |is_late: bool| {
+            let mut payload = json!({ "dueAt": due_at.to_rfc3339() });
+            if is_late {
+                payload["isLate"] = json!(true);
+            }
+            payload
+        };
+        let soon = due_at + TimeDelta::seconds(3);
+        assert_eq!(late_since(&tick(false), soon), None);
+        assert_eq!(late_since(&tick(true), soon), Some(due_at));
+        let a_minute_on = due_at + TimeDelta::seconds(61);
+        assert_eq!(late_since(&tick(false), a_minute_on), Some(due_at));
+        assert_eq!(late_since(&json!({}), a_minute_on), None);
     }
 
     #[test]

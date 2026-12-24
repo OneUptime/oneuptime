@@ -86,6 +86,7 @@ use ou_monitor::telemetry_monitor::{
 use ou_runbook::{PgRunbookServerState, RunbookJobExecutor, ServerSecurityConfig};
 use ou_runtime::StartupGate;
 use ou_security::{CacheRateLimitStore, RateLimitStore};
+use ou_workers::bullmq_cutover::NodeWorkers;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, JobDictionary, WorkerJobContext};
 use ou_workers::execution::{JobDeadline, PgCronLeaseStore, ScheduledJobRunRecorder};
@@ -691,19 +692,29 @@ pub(crate) async fn start_with(
         None => Arc::new(PgRunRecorder::new(pool.clone())),
     };
     let queue = Arc::new(queue);
-    let runtime = Arc::new(WorkerRuntime::new(
-        config,
-        Arc::clone(&queue) as Arc<dyn WorkerQueueBackend>,
-        Arc::new(PgCronLeaseStore::new(pool.clone())),
-        Arc::clone(&cache),
-        Arc::new(PgProcessRegistry::new(pool.clone())),
-        run_recorder,
-        Arc::new(OwnerNotificationDispatcher::new(
-            all_owner_notification_jobs(),
-            Arc::new(PgOwnerProbeRunner::new(pool.clone())),
-            Arc::new(ServerProductsGate(server_products.clone())),
-        )),
-    ));
+    let runtime = Arc::new(
+        WorkerRuntime::new(
+            config,
+            Arc::clone(&queue) as Arc<dyn WorkerQueueBackend>,
+            Arc::new(PgCronLeaseStore::new(pool.clone())),
+            Arc::clone(&cache),
+            Arc::new(PgProcessRegistry::new(pool.clone())),
+            run_recorder,
+            Arc::new(OwnerNotificationDispatcher::new(
+                all_owner_notification_jobs(),
+                Arc::new(PgOwnerProbeRunner::new(pool.clone())),
+                Arc::new(ServerProductsGate(server_products.clone())),
+            )),
+        )
+        .after(
+            composition
+                .datastores
+                .cache
+                .as_deref()
+                .cloned()
+                .map(NodeWorkers::on),
+        ),
+    );
 
     let monitors = build_monitor_stack(MonitorStackInputs {
         composition,

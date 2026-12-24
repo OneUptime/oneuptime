@@ -17,6 +17,7 @@ import ProcessHealthUtil, {
   PROCESS_FINDING_IDS,
   PROCESS_LOG_FIXES,
   PROCESS_MEMORY_FIXES,
+  PROCESS_MIXED_VERSIONS_BESIDE_NODE_WORDS,
   PROCESS_MIXED_VERSIONS_FIXES,
   PROCESS_MIXED_VERSIONS_WORDS,
   PROCESS_RESTARTING_WORDS,
@@ -1079,6 +1080,23 @@ describe("processes on different versions", () => {
     expect(finding!.sentence).toContain(
       "18.3.2: worker (oneuptime-worker-1); 18.4.0: app (oneuptime-app-1)",
     );
+  });
+
+  test("beside servers of a Node.js release it says who runs the scheduled jobs", () => {
+    const [spec] = specsOf(
+      fleetOf({
+        views: [
+          view({ ...APP, version: "18.8.0", startedAt: at(12) }),
+          view({ ...WORKER, version: "18.7.6", startedAt: at(3 * 24 * 60) }),
+        ],
+      }),
+    );
+
+    expect(spec!.words).toBe(PROCESS_MIXED_VERSIONS_BESIDE_NODE_WORDS);
+    expect(spec!.values).toEqual({
+      versions:
+        "18.7.6: worker (oneuptime-worker-1); 18.8.0: app (oneuptime-app-1)",
+    });
   });
 
   test("a rolling upgrade that completes in 5 minutes says nothing, while it runs or after", () => {

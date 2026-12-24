@@ -80,16 +80,18 @@ const ENQUEUE_DUE_RUN_SQL: &str = r#"INSERT INTO "ou_jobs" ("queue", "payload", 
    ON CONFLICT DO NOTHING"#;
 
 /// Queues the run due at `due_at` once, however many servers ask and however
-/// late: `false` means that there is, or was, a run of that time.
+/// late: `false` means that there is, or was, a run of that time. One that
+/// `is_late` says so to its job.
 pub(crate) async fn enqueue_due_run(
     pool: &PgPool,
     queue: QueueName,
     job_name: &str,
     due_at: DateTime<Utc>,
+    is_late: bool,
 ) -> Result<bool, WorkerError> {
     let queued = sqlx::query(ENQUEUE_DUE_RUN_SQL)
         .bind(queue.as_str())
-        .bind(due_run_payload(job_name, due_at))
+        .bind(due_run_payload(job_name, due_at, is_late))
         .bind(queue.policy().retry.max_attempts.max(1))
         .bind(due_run_key(job_name, due_at))
         .bind(due_at)

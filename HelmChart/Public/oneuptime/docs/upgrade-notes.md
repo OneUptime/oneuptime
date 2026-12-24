@@ -119,10 +119,9 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   requests 0.25 CPUs and 1 GiB less, on `large` 1 CPU and 16 GiB, and on
   `petabyte` 2 CPUs and 32 GiB.
 - **Unreleased (after 18.7.0)** — **When you upgrade from 18.7 or older, let its
-  workers empty their queues first, and never run them beside the new ones.**
-  Those releases ran on Node.js and kept their jobs in Valkey (BullMQ);
-  OneUptime now keeps them in PostgreSQL. This shows whether the queues are
-  empty:
+  workers empty their queues first.** Those releases ran on Node.js and kept
+  their jobs in Valkey (BullMQ); OneUptime now keeps them in PostgreSQL. This
+  shows whether the queues are empty:
 
   ```bash
   kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli EVAL 'local left = {} for _, meta in ipairs(redis.call("KEYS", "bull:*:meta")) do local q = meta:sub(1, -5) local jobs = redis.call("LLEN", q.."wait") + redis.call("LLEN", q.."active") + redis.call("LLEN", q.."paused") + redis.call("ZCARD", q.."prioritized") + redis.call("ZCARD", q.."delayed") - redis.call("ZCARD", q.."repeat") if jobs > 0 then left[#left + 1] = q:sub(6, -2).." "..jobs end end return left' 0
@@ -132,11 +131,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   are empty. With `scale: medium` or more, `highAvailability` or
   `valkey.queue.enabled`, ask `my-oneuptime-valkey-queue-0` instead; with a
   Valkey of your own, run `valkey-cli` against it. As soon as it lists nothing,
-  run `helm upgrade`, with `deployment.updateStrategy.type: Recreate` for this
-  upgrade only: each Deployment then stops its old pods before it starts new
-  ones. A rolling update runs workers of both releases side by side for a while,
-  which do each scheduled job twice, and send emails, pages and notifications
-  twice.
+  run `helm upgrade`.
 
   The new release finishes by itself what was still to be done for the
   incidents, alerts, episodes and maintenance events of the day before, such as
@@ -144,6 +139,18 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   `<release>-valkey`, or in the Valkey `externalValkey.host` names. Jobs left in
   any other queue, or in a queue Valkey (`<release>-valkey-queue`, or your own
   in `externalValkey.queue`), are not run.
+
+  While `helm upgrade` replaces the pods one by one, servers of both releases
+  run. A new server that finds Node.js workers in Valkey leaves the scheduled
+  jobs to them, so none runs twice, and takes them over within seconds once
+  those have stopped. It logs both. After 15 minutes it no longer waits: where a
+  rollout is stuck for longer, each scheduled workflow runs twice until the old
+  pods are gone, and OneUptime Health names them ("Mixed versions"). The chart's
+  notes print the command that lists the pods. Where the queues have a Valkey
+  outside the chart to themselves (`externalValkey.queue.host`), the new servers
+  do not see the old ones: set `deployment.updateStrategy.type: Recreate` for
+  this upgrade only. Each Deployment then stops its old pods before it starts
+  new ones, and OneUptime is away meanwhile.
 - **Unreleased (after 18.7.0)** — **The `nodeMaxHeapMb` values are gone.**
   OneUptime's services run no Node.js any more, so the chart sets
   `NODE_MAX_HEAP_MB` on no pod, the 16 GiB pods of `petabyte` included, and

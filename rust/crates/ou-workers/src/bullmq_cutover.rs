@@ -11,11 +11,13 @@
 //!   reason by `Workflow:TimeoutJobs`.
 //!
 //! Where it does not find the queues, it says so and what to do, here and in OneUptime Health.
+//! While servers of that release still run, the scheduled jobs are theirs ([`NodeWorkers`]).
 
 #[cfg(test)]
 mod handover_tests;
 mod jobs;
 pub(crate) mod kept_creates;
+mod node_workers;
 mod taking;
 mod unfinished;
 
@@ -28,6 +30,7 @@ use chrono::{DateTime, Utc};
 use fred::clients::Client;
 use fred::interfaces::LuaInterface;
 use jobs::{carry, Carried};
+pub use node_workers::NodeWorkers;
 use ou_db_pg::node_takeover::{queues_unread_since, taken_over_at, NODE_QUEUES_READ};
 use ou_jobs::EnqueueJob;
 use std::collections::HashSet;

@@ -15,7 +15,9 @@
 //!   says ([`crate::queue_clock`]). A run is keyed by its job and due time, so
 //!   however many replicas queue it there is one; one whose time passed as it
 //!   was being queued is queued for at once, unless there was one. A run that
-//!   falls due while no worker runs is run once, late, as BullMQ runs it.
+//!   falls due while no worker runs is run once, late, as BullMQ runs it. While
+//!   workers of a Node release still run beside this server, it leaves the
+//!   schedules to them ([`NodeWorkers`](crate::bullmq_cutover::NodeWorkers)).
 //! - **Queues.** Each queue is worked with its concurrency, and each job it
 //!   runs holds a lease as long as the queue's lock (BullMQ's
 //!   `lockDuration`), renewed every half of it. The queue's worker waits for
@@ -1026,6 +1028,16 @@ impl WorkerRuntime {
                 })
             })
             .collect();
+        if let Some(node) = &self.node_workers {
+            let since = self.queue_clock.ask(self.queue_backend.as_ref()).await;
+            let have_stopped = tokio::select! {
+                have_stopped = node.stopped() => have_stopped,
+                _ = stop.changed() => return Vec::new(),
+            };
+            if let Some(since) = since.filter(|_| have_stopped) {
+                self.queue_late_runs(&schedules, since, &counts).await;
+            }
+        }
         let mut times_set_back = self.queue_clock.times_set_back();
         loop {
             if stop.borrow().is_some() {
@@ -1124,6 +1136,42 @@ impl WorkerRuntime {
                     self.queue_run_after(&mut schedules, claimed, &counts).await;
                 }
                 _ = stop.changed() => return Vec::new(),
+            }
+        }
+    }
+
+    /// Queues, of each of `schedules` that runs every minute, the run that fell due first after
+    /// `since`, while this server left them to Node's workers: those take no more jobs for as
+    /// long as they finish the last ones. A schedule with fewer runs may have had its run there.
+    async fn queue_late_runs(&self, schedules: &[Schedule], since: DateTime<Utc>, counts: &Counts) {
+        let Some(now) = self.queue_clock.ask(self.queue_backend.as_ref()).await else {
+            return;
+        };
+        for schedule in schedules {
+            let Some(due) = schedule.expr.next_after(since).filter(|due| *due <= now) else {
+                continue;
+            };
+            if schedule
+                .expr
+                .interval_seconds()
+                .is_none_or(|every| every > 60)
+            {
+                continue;
+            }
+            match self
+                .queue_backend
+                .enqueue_late_run(schedule.queue, &schedule.job_name, due)
+                .await
+            {
+                Ok(queued) => {
+                    counts
+                        .runs_queued
+                        .fetch_add(u64::from(queued), Ordering::SeqCst);
+                }
+                Err(err) => tracing::error!(
+                    "Could not queue the run of {} that was due at {due}: {err}",
+                    schedule.job_name
+                ),
             }
         }
     }
@@ -1335,13 +1383,17 @@ fn say_queue_error(queue: QueueName, err: &WorkerError) {
 }
 
 /// The payload of scheduled job `job_name`'s run due at `due_at`.
-pub(crate) fn due_run_payload(job_name: &str, due_at: DateTime<Utc>) -> Value {
-    json!({
+pub(crate) fn due_run_payload(job_name: &str, due_at: DateTime<Utc>, is_late: bool) -> Value {
+    let mut payload = json!({
         "jobName": job_name,
         "isScheduledRun": true,
         "dueAt": due_at.to_rfc3339(),
         "data": {},
-    })
+    });
+    if is_late {
+        payload["isLate"] = json!(true);
+    }
+    payload
 }
 
 /// The name of the job `payload` runs.

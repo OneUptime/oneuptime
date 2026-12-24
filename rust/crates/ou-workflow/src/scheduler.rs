@@ -59,7 +59,29 @@ impl WorkflowScheduler {
         queue: &dyn WorkflowQueue,
         now: DateTime<Utc>,
     ) -> Result<ScheduleTickReport, WorkflowError> {
-        let minute = truncate_to_minute(now);
+        Self::tick_since(store, queue, now, now, false).await
+    }
+
+    /// Runs late, `now`, the tick that was due at `due_at`: each workflow that fell due since, as
+    /// no server took the tick in time, runs once, as BullMQ ran a late job once. One that has
+    /// run since it fell due is left out: a server of a Node release may have run it, as this one
+    /// started beside it (#17073).
+    pub async fn tick_late(
+        store: &dyn WorkflowStore,
+        queue: &dyn WorkflowQueue,
+        due_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<ScheduleTickReport, WorkflowError> {
+        Self::tick_since(store, queue, due_at, now, true).await
+    }
+
+    async fn tick_since(
+        store: &dyn WorkflowStore,
+        queue: &dyn WorkflowQueue,
+        since: DateTime<Utc>,
+        now: DateTime<Utc>,
+        is_late: bool,
+    ) -> Result<ScheduleTickReport, WorkflowError> {
         let workflows = store.list_scheduled_workflows().await?;
         let mut report = ScheduleTickReport {
             evaluated: workflows.len(),
@@ -90,16 +112,19 @@ impl WorkflowScheduler {
                     continue;
                 }
             };
-            let seconds: Vec<i64> = (0..60)
-                .filter(|second| cron.matches(minute + Duration::seconds(*second)))
-                .collect();
-            if seconds.is_empty() {
+            let mut due = Due::since(&cron, since, now);
+            if is_late {
+                if let Some(last) = due.last {
+                    if has_run_since(store, &wf.id, last).await? {
+                        due.last = None;
+                    }
+                }
+            }
+            if due.last.is_none() && due.to_come.is_empty() {
                 continue;
             }
             report.due += 1;
-            if let Err(err) =
-                start_due_runs(store, queue, &wf.id, (minute, &seconds), now, &mut report).await
-            {
+            if let Err(err) = start_due_runs(store, queue, &wf.id, &due, now, &mut report).await {
                 tracing::warn!(
                     workflow_id = %wf.id,
                     %err,
@@ -137,37 +162,34 @@ impl WorkflowScheduler {
     }
 }
 
-/// Starts the runs of the workflow `workflow_id` due at `seconds` of `minute`: at once where the
-/// second has come - one run, however many have, as a late job of Node's ran once - and each
-/// other one at its second. Such a run is let in, and gets its log row, when it starts.
+/// Starts the runs of the workflow `workflow_id` that are `due`: at once for the last time that
+/// has come, and at its second for each to come, which is let in, and gets its log row, when it
+/// starts.
 async fn start_due_runs(
     store: &dyn WorkflowStore,
     queue: &dyn WorkflowQueue,
     workflow_id: &str,
-    (minute, seconds): (DateTime<Utc>, &[i64]),
+    due: &Due,
     now: DateTime<Utc>,
     report: &mut ScheduleTickReport,
 ) -> Result<(), WorkflowError> {
-    let key = format!(
-        "workflow-schedule:{workflow_id}:{}",
-        minute.timestamp() / 60
-    );
-    let wait_for = |second: i64| (minute + Duration::seconds(second) - now).num_milliseconds();
-    let (come, to_come): (Vec<i64>, Vec<i64>) =
-        seconds.iter().partition(|second| wait_for(**second) <= 0);
-    if !come.is_empty() {
+    let key = |due_at: DateTime<Utc>| {
+        let minute = due_at.timestamp() / 60;
+        format!("workflow-schedule:{workflow_id}:{minute}")
+    };
+    if let Some(last) = due.last {
         let run = scheduled_run(workflow_id);
-        match enqueue_workflow_run(store, queue, run, Some(key.clone())).await? {
+        match enqueue_workflow_run(store, queue, run, Some(key(last))).await? {
             EnqueuedWorkflowRun::Scheduled { .. } => report.enqueued += 1,
             EnqueuedWorkflowRun::RefusedByPlan { .. } => report.refused_by_plan += 1,
         }
     }
-    for second in to_come {
+    for due_at in &due.to_come {
         queue
             .enqueue(QueuedWorkflowJob {
                 request: scheduled_run(workflow_id),
-                delay_ms: u64::try_from(wait_for(second)).unwrap_or_default(),
-                idempotency_key: Some(format!("{key}:{second}")),
+                delay_ms: u64::try_from((*due_at - now).num_milliseconds()).unwrap_or_default(),
+                idempotency_key: Some(format!("{}:{}", key(*due_at), due_at.second())),
                 is_resume: false,
             })
             .await?;
@@ -243,6 +265,56 @@ pub(crate) async fn tell_if_not_scheduled(
         })
         .await?;
     Ok(true)
+}
+
+/// When the runs of one workflow start in a tick.
+struct Due {
+    /// The last time it fell due from the minute the tick was due in until now. That run starts
+    /// at once, one for however many times: Node ran a late job once.
+    last: Option<DateTime<Utc>>,
+    /// The seconds of this minute that are still to come.
+    to_come: Vec<DateTime<Utc>>,
+}
+
+impl Due {
+    fn since(cron: &CronExpression, since: DateTime<Utc>, now: DateTime<Utc>) -> Self {
+        let named = |minute| seconds_named(cron, minute);
+        let mut minute = truncate_to_minute(now);
+        let (come, to_come): (Vec<_>, Vec<_>) = named(minute).partition(|second| *second <= now);
+        let mut last = come.last().copied();
+        let since = truncate_to_minute(since);
+        // Whether it did at all, so that a schedule that did not is not sought minute by minute.
+        let fell_due = |since| cron.next_after(since).is_some_and(|due| due <= now);
+        if last.is_none() && since < minute && fell_due(since - Duration::seconds(1)) {
+            while last.is_none() && minute > since {
+                minute -= Duration::minutes(1);
+                last = named(minute).last();
+            }
+        }
+        Self { last, to_come }
+    }
+}
+
+/// The seconds of `minute` that `cron` names.
+fn seconds_named(
+    cron: &CronExpression,
+    minute: DateTime<Utc>,
+) -> impl Iterator<Item = DateTime<Utc>> + '_ {
+    (0..60)
+        .map(move |second| minute + Duration::seconds(second))
+        .filter(|second| cron.matches(*second))
+}
+
+/// Whether a run of the workflow was queued since it fell due at `due_at`.
+async fn has_run_since(
+    store: &dyn WorkflowStore,
+    workflow_id: &str,
+    due_at: DateTime<Utc>,
+) -> Result<bool, WorkflowError> {
+    // The clock that stamps a run may be behind this server's.
+    let since = due_at - Duration::seconds(5);
+    let runs = store.list_logs_for_workflow(workflow_id, 1).await?;
+    Ok(runs.iter().any(|run| run.created_at >= since))
 }
 
 /// Truncates `dt` down to the start of its UTC minute (zero seconds and nanoseconds).
@@ -460,6 +532,63 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    /// A time of the day the tests tick on.
+    fn at(hour: u32, minute: u32, second: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 15, hour, minute, second)
+            .single()
+            .unwrap_or_default()
+    }
+
+    /// Two hours in which nobody ticked: a server that was off, or that left the schedules to a
+    /// Node server until that stopped.
+    #[tokio::test]
+    async fn a_late_tick_runs_once_what_fell_due_meanwhile_and_has_not_run(
+    ) -> Result<(), WorkflowError> {
+        let store = InMemoryWorkflowStore::default();
+        let queue = InMemoryWorkflowQueue::default();
+        // Node's server ran the first at nine, and the second at ten the day before, both a
+        // second early by the database's clock.
+        for (id, schedule, ran_at) in [
+            ("at-nine", "0 9 * * *", at(9, 0, 0)),
+            ("at-ten", "0 10 * * *", at(10, 0, 0) - Duration::days(1)),
+        ] {
+            store.upsert_workflow(scheduled_wf(id, schedule, true, false));
+            WorkflowScheduler::tick(&store, &queue, ran_at).await?;
+            if let Some(mut run) = store.list_logs_for_workflow(id, 1).await?.pop() {
+                run.created_at = ran_at - Duration::seconds(1);
+                store.save_log(run).await?;
+            }
+        }
+        store.upsert_workflow(scheduled_wf("every-minute", "* * * * *", true, false));
+        store.upsert_workflow(scheduled_wf("at-eleven", "0 11 * * *", true, false));
+        // Schedules with seconds: one that fell due once, and one that does so again this minute.
+        store.upsert_workflow(scheduled_wf("at-a-second", "30 0 10 * * *", true, false));
+        store.upsert_workflow(scheduled_wf("by-seconds", "*/20 * * * * *", true, false));
+
+        let report =
+            WorkflowScheduler::tick_late(&store, &queue, at(8, 30, 0), at(10, 30, 20)).await?;
+        assert_eq!((report.due, report.enqueued), (4, 5));
+        let queued = |id: &str, due_at: DateTime<Utc>| {
+            let key = format!("workflow-schedule:{id}:{}", due_at.timestamp() / 60);
+            queue
+                .queued_jobs()
+                .iter()
+                .any(|job| job.idempotency_key.as_ref() == Some(&key))
+        };
+        assert!(queued("every-minute", at(10, 30, 0)));
+        assert!(queued("at-ten", at(10, 0, 0)));
+        assert!(queued("at-a-second", at(10, 0, 30)));
+        assert!(queued("by-seconds", at(10, 30, 20)));
+        let to_come: Vec<u64> = queue
+            .queued_jobs()
+            .iter()
+            .filter(|job| job.delay_ms > 0)
+            .map(|job| job.delay_ms)
+            .collect();
+        assert_eq!(to_come, [20_000]);
         Ok(())
     }
 
