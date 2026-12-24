@@ -266,6 +266,35 @@ impl Scene {
         Ok(id)
     }
 
+    /// The address a status page's user signs in with, while they are one.
+    async fn address_of_reader(&self, reader: Uuid) -> TestResult<Option<String>> {
+        Ok(
+            sqlx::query_scalar(r#"SELECT email FROM "StatusPagePrivateUser" WHERE _id = $1"#)
+                .bind(reader)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Puts the project on `plan`.
+    async fn on_plan(&self, plan: &str) -> TestResult {
+        sqlx::query(r#"UPDATE "Project" SET "planName" = $2 WHERE _id = $1"#)
+            .bind(self.project)
+            .bind(plan)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Whether the status page's connection takes people off the page.
+    async fn page_removes(&self, removes: bool) -> TestResult {
+        sqlx::query(r#"UPDATE "StatusPageSCIM" SET "autoDeprovisionUsers" = $1"#)
+            .bind(removes)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// The names of the groups `query` lists, and how many there are of them.
     async fn groups(&self, query: &str) -> TestResult<(Vec<String>, i64)> {
         let (status, listed) = self
@@ -1262,16 +1291,7 @@ async fn the_log_says_what_was_done_to_a_status_pages_user() -> TestResult {
 
     let patch = |operations: Value| Some(json!({ "Operations": operations }));
     let address = json!([{ "op": "replace", "path": "userName", "value": "new@acme.test" }]);
-    let removes = |is_on: bool| {
-        let pool = &scene.pool;
-        async move {
-            sqlx::query(r#"UPDATE "StatusPageSCIM" SET "autoDeprovisionUsers" = $1"#)
-                .bind(is_on)
-                .execute(pool)
-                .await
-        }
-    };
-    removes(false).await?;
+    scene.page_removes(false).await?;
     for (method, uri, body, expected) in [
         (
             Method::POST,
@@ -1304,7 +1324,7 @@ async fn the_log_says_what_was_done_to_a_status_pages_user() -> TestResult {
         assert_eq!(status, "Success");
         assert_eq!(steps(&details), [expected]);
     }
-    removes(true).await?;
+    scene.page_removes(true).await?;
     let (code, _) = scene.ask_at(Method::DELETE, &path, None).await?;
     assert_eq!(code, StatusCode::NO_CONTENT);
     let (_, _, details) = scene.logged("StatusPageSCIMLog").await?;
@@ -1854,6 +1874,104 @@ async fn below_the_plan_a_status_page_reader_is_still_taken_out() -> TestResult 
             .fetch_one(&scene.pool)
             .await?;
     assert_eq!(left, 0);
+    Ok(())
+}
+
+/// Below the plan SCIM needs, a request about a status page's user that changes nothing is answered
+/// as before: Okta sends the whole person again with every small change in its directory. One with
+/// another address is refused, unless it takes them off the page.
+#[tokio::test]
+async fn below_the_plan_a_request_that_changes_nothing_of_a_reader_is_answered() -> TestResult {
+    let setup = Setup {
+        is_hosted: true,
+        plan: "Free",
+        ..Setup::default()
+    };
+    let Some(scene) = Scene::new(setup).await? else {
+        return Ok(());
+    };
+    let (page, connection) = scene.status_page().await?;
+    let reader = scene.reader(page, "reader@acme.test").await?;
+    let path = format!("{connection}/Users/{reader}");
+    let whole = |address: &str, active: Value| json!({ "userName": address, "active": active });
+    let patch = |operations: Value| json!({ "Operations": operations });
+    let other = json!([{ "op": "replace", "path": "userName", "value": "other@acme.test" }]);
+    // Neither says whether the user is active.
+    let unread = json!([
+        { "op": "replace", "path": "a".repeat(257), "value": false },
+        { "op": "replace", "path": "active", "value": "maybe" },
+    ]);
+    let (is_answered, is_refused) = (StatusCode::OK, StatusCode::PAYMENT_REQUIRED);
+    for (method, body, expected) in [
+        (
+            Method::PUT,
+            whole("reader@acme.test", json!(true)),
+            is_answered,
+        ),
+        (
+            Method::PUT,
+            whole("Reader@ACME.test", json!("true")),
+            is_answered,
+        ),
+        (Method::PATCH, patch(switched(true)), is_answered),
+        (Method::PATCH, patch(unread), is_answered),
+        (
+            Method::PUT,
+            whole("other@acme.test", json!(true)),
+            is_refused,
+        ),
+        (Method::PATCH, patch(other), is_refused),
+    ] {
+        let (status, answer) = scene.ask_at(method, &path, Some(body)).await?;
+        assert_eq!(status, expected, "{answer}");
+        if status == is_answered {
+            let user = (&answer["userName"], &answer["active"]);
+            assert_eq!(user, (&json!("reader@acme.test"), &json!(true)));
+        }
+    }
+
+    // Where the connection removes nobody, another address with `active: false` is a change like
+    // any other: refused below the plan, and done on it.
+    scene.page_removes(false).await?;
+    let moved = whole("other@acme.test", json!(false));
+    for (plan, expected, address) in [
+        ("Free", is_refused, "reader@acme.test"),
+        ("Scale", is_answered, "other@acme.test"),
+    ] {
+        scene.on_plan(plan).await?;
+        let (status, answer) = scene
+            .ask_at(Method::PUT, &path, Some(moved.clone()))
+            .await?;
+        assert_eq!(status, expected, "{answer}");
+        let has = scene.address_of_reader(reader).await?;
+        assert_eq!(has.as_deref(), Some(address));
+    }
+
+    // Of a Bulk request, below the plan, only one of deletes is run.
+    scene.on_plan("Free").await?;
+    scene.page_removes(true).await?;
+    let bulk = |method: &str| {
+        json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:BulkRequest"],
+            "Operations": [{
+                "method": method, "path": format!("/Users/{}", Uuid::new_v4()),
+                "data": { "active": false },
+            }],
+        })
+    };
+    let uri = format!("{connection}/Bulk");
+    for (method, expected) in [("PATCH", is_refused), ("delete", is_answered)] {
+        let (status, answer) = scene.ask_at(Method::POST, &uri, Some(bulk(method))).await?;
+        assert_eq!(status, expected, "{answer}");
+    }
+    let out = whole("third@acme.test", json!("false"));
+    let (status, answer) = scene.ask_at(Method::PUT, &path, Some(out)).await?;
+    assert_eq!(
+        (status, &answer["active"]),
+        (is_answered, &json!(false)),
+        "{answer}"
+    );
+    assert_eq!(scene.address_of_reader(reader).await?, None);
     Ok(())
 }
 
