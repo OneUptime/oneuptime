@@ -274,6 +274,16 @@ pub(super) fn read_intune_client_id(value: &str) -> Result<String, &'static str>
     }
 }
 
+/// `describeTenant`: a tenant outside Microsoft's worldwide cloud says which one it is in.
+pub fn intune_tenant_title(tenant: &str, cloud: &str) -> String {
+    match cloud {
+        "gcc" => format!("{tenant} (Microsoft 365 GCC)"),
+        "usgov" => format!("{tenant} (Microsoft 365 GCC High)"),
+        "dod" => format!("{tenant} (Microsoft 365 DoD)"),
+        _ => tenant.to_string(),
+    }
+}
+
 /// `getIntuneCloudHosts`: an unknown cloud is the worldwide one.
 fn intune_hosts(cloud: &str) -> IntuneHosts {
     let (login, graph) = match cloud {

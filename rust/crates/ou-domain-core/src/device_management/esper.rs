@@ -110,6 +110,10 @@ fn esper_time(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+/// A key whose user is in no enterprise reads no devices.
+pub(crate) const NO_ENTERPRISE: &str =
+    "Esper answered, but did not say which enterprise the API key's user belongs to.";
+
 /// `EsperConnector.testConnection`: verifies the API key's enterprise and reads the first page
 /// of devices to report the importable device count and role.
 pub(crate) async fn probe_connection(api: &mut Api) -> Result<(Option<u64>, Option<String>), Stop> {
@@ -119,10 +123,7 @@ pub(crate) async fn probe_connection(api: &mut Api) -> Result<(Option<u64>, Opti
     if !is_id(&enterprise_id) {
         return Err(Failure {
             status: Some(user.status),
-            ..Failure::new(
-                FailureKind::Other,
-                "Esper answered, but did not say which enterprise the API key's user belongs to.",
-            )
+            ..Failure::new(FailureKind::Other, NO_ENTERPRISE)
         }
         .into());
     }
@@ -155,10 +156,7 @@ pub async fn read_fleet(api: &mut Api, check_in_since: DateTime<Utc>) -> Result<
     if !is_id(&enterprise_id) {
         return Err(Failure {
             status: Some(user.status),
-            ..Failure::new(
-                FailureKind::Other,
-                "Esper answered, but did not say which enterprise the API key's user belongs to.",
-            )
+            ..Failure::new(FailureKind::Other, NO_ENTERPRISE)
         }
         .into());
     }
