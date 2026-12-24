@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, HeaderValue, Request, StatusCode};
 use ou_cache::ValkeyCacheBackend;
+use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::ClickHouseClient;
 use ou_domain_platform::security_connections::SecurityConnections;
 use ou_ingest::auth::{
@@ -105,7 +106,7 @@ impl AcceptedBatchRoutes {
                 status: StatusCode::INTERNAL_SERVER_ERROR,
                 said: error.to_string(),
             })?;
-        let Ok(answer) = secondary::router(state).oneshot(request).await;
+        let Ok(answer) = of_kept_rows(secondary::router(state).oneshot(request)).await;
         let status = answer.status();
         if status.is_success() {
             return Ok(());

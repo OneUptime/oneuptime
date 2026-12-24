@@ -117,7 +117,7 @@ pub use crate::executors::support::{
     RecordOnCallPolicyStarter, TelemetryImporter,
 };
 pub use crate::process_registry::PgProcessRegistry;
-pub use crate::run_history::{PgRunRecorder, ValkeyRunRecorder};
+pub use crate::run_history::PgRunRecorder;
 
 /// Registers `ou-workers`' executors on `registry`: one per domain of the
 /// core catalog (plus dedicated per-job overrides), reading and writing

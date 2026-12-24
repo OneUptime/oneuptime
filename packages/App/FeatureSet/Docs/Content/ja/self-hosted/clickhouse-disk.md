@@ -105,7 +105,7 @@ OneUptime がテレメトリを保持する ClickHouse のテーブルはすべ�
 
 | 検出事項 | 意味 |
 | --- | --- |
-| **ClickHouse が挿入を拒否** | 直近 10 分間に ClickHouse がテレメトリを拒否し、その理由を示しています: `NOT_ENOUGH_SPACE` (ディスクがいっぱい)、`TABLE_IS_READ_ONLY`、`KEEPER_EXCEPTION` または `NO_ZOOKEEPER` (Keeper)、`AUTHENTICATION_FAILED` (OneUptime の ClickHouse のパスワードを受け付けなくなった)。そのテレメトリは保存されませんでした。 |
+| **ClickHouse が挿入を拒否** | 直近 10 分間に ClickHouse がテレメトリを拒否し、その理由を示しています: `NOT_ENOUGH_SPACE` (ディスクがいっぱい)、`TABLE_IS_READ_ONLY`、`KEEPER_EXCEPTION` または `NO_ZOOKEEPER` (Keeper)、`AUTHENTICATION_FAILED` (OneUptime の ClickHouse のパスワードを受け付けなくなった)。そのテレメトリを OneUptime が保持していて ClickHouse が受け入れ次第保存するのか、それとも保存されなかったのかも示します。 |
 | **ClickHouse の読み取り専用テーブル** | ClickHouse が読み取り専用にしているテーブルを、名前で示します。 |
 | **ClickHouse の Keeper** | ClickHouse が Keeper に接続できません。 |
 | **ClickHouse の分散挿入** | ClickHouse がシャードのために保持していて、転送できなかったテレメトリを、そのテーブルとともに示します。 |

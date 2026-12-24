@@ -12,10 +12,8 @@
 //! executors, Enterprise worker jobs (when running Enterprise), and the local
 //! `ServerAlerts:Standby` 1-minute failover timer.
 //!
-//! Scheduled run history is recorded in Valkey (`ValkeyRunRecorder`) in HA mode
-//! so OneUptime Health reads one history across replicas, or in PostgreSQL
-//! (`PgRunRecorder`, `ou_scheduled_job_runs`) in single-node zero-Valkey mode
-//! so run history survives restarts and remains readable by OneUptime Health.
+//! How the runs of scheduled jobs end is recorded in PostgreSQL
+//! (`PgRunRecorder`, `ou_scheduled_job_runs`), for OneUptime Health.
 //! They are worked until the server begins to shut down (the binary turns the
 //! runtime's gate to `ShuttingDown`); then no job is taken, and the running
 //! ones are drained for as long as the process lives.
@@ -88,17 +86,16 @@ use ou_runtime::StartupGate;
 use ou_security::{CacheRateLimitStore, RateLimitStore};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, JobDictionary, WorkerJobContext};
-use ou_workers::execution::{JobDeadline, PgCronLeaseStore, ScheduledJobRunRecorder};
+use ou_workers::execution::{JobDeadline, PgCronLeaseStore};
 use ou_workers::owner_dispatch::{
     all_owner_notification_jobs, OwnerNotificationDispatcher, OwnerProductGate, PgOwnerProbeRunner,
 };
 use ou_workers::queues::QueueName;
-use ou_workers::scheduled_job_records::{PgRegisteredJobRecords, RegisteredJobRecords};
+use ou_workers::scheduled_job_records::PgRegisteredJobRecords;
 use ou_workers::{
     register_executors, register_queue_consumers, BrandingSource, CacheServerAlertsCheckStore,
     DriverSettings, ExecutorDeps, OneUptimeBranding, PgProcessRegistry, PgQueueBackend,
-    PgRunRecorder, ValkeyRunRecorder, WorkerConfig, WorkerError, WorkerQueueBackend,
-    WorkerRunReport, WorkerRuntime,
+    PgRunRecorder, WorkerConfig, WorkerError, WorkerQueueBackend, WorkerRunReport, WorkerRuntime,
 };
 use ou_workflow::WorkflowJobExecutor;
 use serde_json::json;
@@ -653,7 +650,7 @@ async fn register_ai_and_code_executors(
 /// not run, all 5 background queue consumers, `ou-monitor`'s
 /// `MonitorIngest` / `TelemetryMonitorEvaluation` consumers and
 /// `IncomingRequestMonitor:CheckHeartbeat`, `Workflow` / `Runbook` executors,
-/// `ValkeyRunRecorder` (or `PgRunRecorder` in single-node mode), the
+/// `PgRunRecorder`, the
 /// local `ServerAlerts:Standby` timer, the boot gate, and the driver. What they
 /// share with the server's other parts is `shared`.
 pub(crate) async fn start_with(
@@ -686,10 +683,6 @@ pub(crate) async fn start_with(
     let cache: Arc<dyn CacheBackend> = composition.datastores.cache_backend();
     // Monitors are judged and the admins alerted while Valkey is away too.
     let lock: Arc<dyn DistributedLock> = composition.datastores.lock_while_away_too();
-    let run_recorder: Arc<dyn ScheduledJobRunRecorder> = match &composition.datastores.cache {
-        Some(valkey) => Arc::new(ValkeyRunRecorder::new(valkey.client().clone())),
-        None => Arc::new(PgRunRecorder::new(pool.clone())),
-    };
     let queue = Arc::new(queue);
     let runtime = Arc::new(WorkerRuntime::new(
         config,
@@ -697,7 +690,7 @@ pub(crate) async fn start_with(
         Arc::new(PgCronLeaseStore::new(pool.clone())),
         Arc::clone(&cache),
         Arc::new(PgProcessRegistry::new(pool.clone())),
-        run_recorder,
+        Arc::new(PgRunRecorder::new(pool.clone())),
         Arc::new(OwnerNotificationDispatcher::new(
             all_owner_notification_jobs(),
             Arc::new(PgOwnerProbeRunner::new(pool.clone())),
@@ -739,7 +732,7 @@ pub(crate) async fn start_with(
     let deps = executor_deps_watching(
         composition,
         announces,
-        scheduled_job_records(&runtime, &composition.datastores),
+        Some(scheduled_job_records(&runtime, &composition.datastores)),
     );
     let external_mcp =
         crate::features::external_mcp_access(env, &composition.datastores, &composition.database);
@@ -913,23 +906,16 @@ pub(crate) async fn start_with(
     Ok(BackgroundJobs { runtime, driver })
 }
 
-/// The scheduled jobs `runtime` registers, with the records their runs leave
-/// in Valkey (HA mode) or PostgreSQL (`ou_scheduled_job_runs`, single-node
-/// zero-Valkey mode), for OneUptime Health.
+/// The scheduled jobs `runtime` registers, with the records their runs leave,
+/// for OneUptime Health.
 pub fn scheduled_job_records(
     runtime: &WorkerRuntime,
     datastores: &Datastores,
-) -> Option<Arc<dyn ScheduledJobsSource>> {
-    match &datastores.cache {
-        Some(valkey) => Some(Arc::new(RegisteredJobRecords::new(
-            Arc::clone(runtime.dictionary()),
-            Arc::clone(valkey),
-        ))),
-        None => Some(Arc::new(PgRegisteredJobRecords::new(
-            Arc::clone(runtime.dictionary()),
-            datastores.postgres.clone(),
-        ))),
-    }
+) -> Arc<dyn ScheduledJobsSource> {
+    Arc::new(PgRegisteredJobRecords::new(
+        Arc::clone(runtime.dictionary()),
+        datastores.postgres.clone(),
+    ))
 }
 
 /// What the ported jobs' executors read and write through: `composition`'s

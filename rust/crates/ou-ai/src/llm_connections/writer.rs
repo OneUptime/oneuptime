@@ -21,6 +21,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Duration, Utc};
+use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::rollup::key_for_service;
 use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, QuerySettings, Statement,
@@ -623,9 +624,10 @@ pub async fn write(
         }
         // Acknowledged once written, not once buffered: the next read must find these points
         // in the stored sums, or it would write them again.
-        stores
+        let written = stores
             .clickhouse
-            .insert_json_each_row_bytes(METRIC_TABLE, &bytes)
+            .insert_json_each_row_bytes(METRIC_TABLE, &bytes);
+        of_kept_rows(written)
             .await
             .map_err(|error| format!("The usage could not be written: {error}"))?;
     }

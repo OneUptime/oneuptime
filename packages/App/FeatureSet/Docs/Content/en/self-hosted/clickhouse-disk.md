@@ -105,7 +105,7 @@ Every ClickHouse table OneUptime keeps telemetry in is replicated, and ClickHous
 
 | Finding | What it means |
 | --- | --- |
-| **ClickHouse refused inserts** | In the last 10 minutes ClickHouse refused telemetry, and says why: `NOT_ENOUGH_SPACE` (a full disk), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` or `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (it no longer takes OneUptime's ClickHouse password). That telemetry was not saved. |
+| **ClickHouse refused inserts** | In the last 10 minutes ClickHouse refused telemetry, and says why: `NOT_ENOUGH_SPACE` (a full disk), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` or `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (it no longer takes OneUptime's ClickHouse password). It also says whether OneUptime has kept that telemetry, to save it once ClickHouse takes it, or whether it was not saved. |
 | **ClickHouse read-only tables** | The tables ClickHouse holds read-only, by name. |
 | **ClickHouse Keeper** | ClickHouse cannot reach Keeper. |
 | **ClickHouse distributed inserts** | Telemetry ClickHouse holds for its shards and could not send on, with the table. |

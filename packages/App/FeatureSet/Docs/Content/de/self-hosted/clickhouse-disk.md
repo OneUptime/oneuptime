@@ -105,7 +105,7 @@ Jede ClickHouse-Tabelle, in der OneUptime Telemetrie speichert, ist repliziert, 
 
 | Befund | Was er bedeutet |
 | --- | --- |
-| **Von ClickHouse abgewiesene Einfügungen** | In den letzten 10 Minuten hat ClickHouse Telemetrie abgewiesen und nennt den Grund: `NOT_ENOUGH_SPACE` (ein voller Datenträger), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` oder `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (es akzeptiert das ClickHouse-Passwort von OneUptime nicht mehr). Diese Telemetrie wurde nicht gespeichert. |
+| **Von ClickHouse abgewiesene Einfügungen** | In den letzten 10 Minuten hat ClickHouse Telemetrie abgewiesen und nennt den Grund: `NOT_ENOUGH_SPACE` (ein voller Datenträger), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` oder `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (es akzeptiert das ClickHouse-Passwort von OneUptime nicht mehr). Dort steht auch, ob OneUptime diese Telemetrie aufbewahrt und speichert, sobald ClickHouse sie annimmt, oder ob sie nicht gespeichert wurde. |
 | **Schreibgeschützte ClickHouse-Tabellen** | Die Tabellen, die ClickHouse schreibgeschützt hält, mit ihren Namen. |
 | **ClickHouse Keeper** | ClickHouse kann Keeper nicht erreichen. |
 | **Verteilte Einfügungen in ClickHouse** | Telemetrie, die ClickHouse für seine Shards zurückhält und nicht weitersenden konnte, mit der Tabelle. |

@@ -105,7 +105,7 @@ clickhouseCapacity:
 
 | Находка | Что это значит |
 | --- | --- |
-| **ClickHouse отклонил вставки** | За последние 10 минут ClickHouse отклонил телеметрию и называет причину: `NOT_ENOUGH_SPACE` (диск заполнен), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` или `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (он больше не принимает пароль OneUptime к ClickHouse). Эта телеметрия не сохранена. |
+| **ClickHouse отклонил вставки** | За последние 10 минут ClickHouse отклонил телеметрию и называет причину: `NOT_ENOUGH_SPACE` (диск заполнен), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` или `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (он больше не принимает пароль OneUptime к ClickHouse). Там же сказано, держит ли OneUptime эту телеметрию у себя, чтобы сохранить её, как только ClickHouse её примет, или она не сохранена. |
 | **Таблицы ClickHouse только для чтения** | Таблицы, которые ClickHouse держит в режиме только для чтения, по именам. |
 | **ClickHouse Keeper** | ClickHouse не может связаться с Keeper. |
 | **Распределённые вставки ClickHouse** | Телеметрия, которую ClickHouse держит для своих шардов и не смог переслать дальше, с указанием таблицы. |

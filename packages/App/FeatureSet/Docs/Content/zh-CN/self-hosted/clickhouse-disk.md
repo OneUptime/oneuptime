@@ -105,7 +105,7 @@ OneUptime 保存遥测数据的每个 ClickHouse 表都是复制表，由 ClickH
 
 | 发现 | 含义 |
 | --- | --- |
-| **ClickHouse 拒绝的插入** | 在过去 10 分钟内 ClickHouse 拒绝了遥测数据，并说明原因：`NOT_ENOUGH_SPACE`（磁盘已满）、`TABLE_IS_READ_ONLY`、`KEEPER_EXCEPTION` 或 `NO_ZOOKEEPER`（Keeper）、`AUTHENTICATION_FAILED`（它不再接受 OneUptime 的 ClickHouse 密码）。这些遥测数据没有被保存。 |
+| **ClickHouse 拒绝的插入** | 在过去 10 分钟内 ClickHouse 拒绝了遥测数据，并说明原因：`NOT_ENOUGH_SPACE`（磁盘已满）、`TABLE_IS_READ_ONLY`、`KEEPER_EXCEPTION` 或 `NO_ZOOKEEPER`（Keeper）、`AUTHENTICATION_FAILED`（它不再接受 OneUptime 的 ClickHouse 密码）。它还会说明这些遥测数据是由 OneUptime 保留着、待 ClickHouse 接受后保存，还是没有被保存。 |
 | **ClickHouse 只读表** | ClickHouse 以只读方式保留的表，按名称列出。 |
 | **ClickHouse Keeper** | ClickHouse 无法连接到 Keeper。 |
 | **ClickHouse 分布式插入** | ClickHouse 为其分片保留、但无法继续发送的遥测数据，以及对应的表。 |

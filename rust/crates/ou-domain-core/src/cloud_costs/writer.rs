@@ -26,6 +26,7 @@ use super::records::{CostRecord, Window, CLOUD_COST_DEFAULT_CURRENCY};
 use crate::cloud_budgets::costs::{is_usd, CostBasis};
 use crate::cloud_budgets::words::to_day;
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
+use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{
     format_clickhouse_datetime, generate_time_ordered_id, ChParamType, ClickHouseClient,
     ClickHouseInsertSettings, ParamOptions, QuerySettings, Statement, TimeoutOverflowMode,
@@ -751,8 +752,10 @@ pub async fn write(
             wait_for_async_insert: true,
             ..ClickHouseInsertSettings::default()
         };
-        client
-            .insert_json_each_row_bytes_with_settings(COST_TABLE, body.as_bytes(), &settings)
+        // The next read finds the same differences when they are not stored.
+        let written =
+            client.insert_json_each_row_bytes_with_settings(COST_TABLE, body.as_bytes(), &settings);
+        of_kept_rows(written)
             .await
             .map_err(|err| format!("The costs could not be written: {err}"))?;
     }

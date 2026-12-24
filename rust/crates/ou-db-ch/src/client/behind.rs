@@ -14,6 +14,7 @@
 
 use super::wal_flush::{ndjson_rows, InsertedParts};
 use super::{ClickHouseClient, ClickHouseError};
+use crate::insert_refusals;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -119,6 +120,8 @@ impl RowsBehind {
         let bytes = kept.bytes.saturating_add(rows.len());
         if bytes > self.limits.most_waiting {
             kept.leave_out(ndjson_rows(&rows));
+            drop(kept);
+            insert_refusals::rows_left_out(table);
             return false;
         }
         kept.bytes = bytes;
