@@ -1005,7 +1005,8 @@ pub(super) fn aggregate_monitor_statuses<'a>(
 }
 
 /// Computes the aggregated `MonitorStatus` for every `StatusPageGroup` on a page
-/// (`StatusPageGroupStatusAggregationUtil.computeGroupStatuses`, `A4-T3-03`).
+/// (`StatusPageGroupStatusAggregationUtil.computeGroupStatuses`, `A4-T3-03`). A monitor without
+/// one of the project's statuses counts as `missing_status`, or not at all without it.
 pub(super) fn compute_group_statuses_for_page<'a>(
     resource_groups: &'a [NodeRow],
     resources: &'a [NodeRow],
@@ -1013,6 +1014,7 @@ pub(super) fn compute_group_statuses_for_page<'a>(
     status_by_id: &HashMap<Uuid, &'a NodeRow>,
     group_current_status_uuid: &HashMap<Uuid, Uuid>,
     not_monitored_set: &HashSet<&str>,
+    missing_status: Option<&'a NodeRow>,
 ) -> HashMap<Uuid, Option<&'a NodeRow>> {
     let mut memo: HashMap<Uuid, Option<&'a NodeRow>> = HashMap::new();
     if monitor_statuses.is_empty() || resource_groups.is_empty() {
@@ -1045,13 +1047,15 @@ pub(super) fn compute_group_statuses_for_page<'a>(
     }
 
     let resolve_res_status = |res: &NodeRow| -> Option<&'a NodeRow> {
-        let sid = related(res, "monitor")
-            .and_then(|mon| id(mon, "currentMonitorStatusId"))
-            .or_else(|| {
-                id(res, "monitorGroupId")
-                    .and_then(|gid| group_current_status_uuid.get(&gid).copied())
-            })?;
-        status_by_id.get(&sid).copied()
+        let status_of = |sid: Uuid| status_by_id.get(&sid).copied();
+        match related(res, "monitor") {
+            Some(monitor) => id(monitor, "currentMonitorStatusId")
+                .and_then(status_of)
+                .or(missing_status),
+            None => id(res, "monitorGroupId")
+                .and_then(|gid| group_current_status_uuid.get(&gid).copied())
+                .and_then(status_of),
+        }
     };
 
     let mut direct_by_group: HashMap<Uuid, Vec<&'a NodeRow>> = HashMap::new();
@@ -1206,6 +1210,7 @@ pub(super) fn compute_overall_status_for_page<'a>(
         status_by_id,
         group_current_status_uuid,
         not_monitored_set,
+        None,
     );
     for root_gid in root_group_ids {
         if let Some(Some(group_status)) = group_statuses.get(&root_gid) {
