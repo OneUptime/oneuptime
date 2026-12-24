@@ -12,6 +12,9 @@
 //! `CloudCostRecommendation` rows with `source = "OneUptime"`,
 //! `recommendationId = "oneuptime-rightsize:<cloudResourceId>"`, and structured `evidence`,
 //! counted right alongside the cloud recommender's rows in `CloudAccount.savingsSummary`.
+//!
+//! The resources are taken a page at a time until none is left ([`RightSizingRun`]). A run whose
+//! time is over says how many it left, and the next one goes on behind the last it sized.
 
 pub(super) use super::lane::resource_key;
 pub(super) use super::records::CLOUD_COST_DEFAULT_CURRENCY;
@@ -32,6 +35,7 @@ pub(super) use ou_model_hooks::js;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::{PgPool, Row};
 pub(super) use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+pub(super) use std::time::Instant;
 pub(super) use uuid::Uuid;
 
 mod runner;
@@ -68,8 +72,9 @@ pub const CLOUD_RIGHT_SIZING_MAX_STEPS_DOWN: usize = 2;
 pub const CLOUD_DAYS_IN_AVERAGE_MONTH: f64 = 365.25 / 12.0;
 /// Prefix of OneUptime right-sizing recommendation IDs (`CLOUD_RIGHT_SIZING_RECOMMENDATION_PREFIX`).
 pub const CLOUD_RIGHT_SIZING_RECOMMENDATION_PREFIX: &str = "oneuptime-rightsize:";
-/// Maximum resources sized per connection per day (`CLOUD_RIGHT_SIZING_MAX_RESOURCES`).
-pub const CLOUD_RIGHT_SIZING_MAX_RESOURCES: usize = 2000;
+/// How many of a connection's resources are read, judged and kept at a time
+/// (`CLOUD_RIGHT_SIZING_MAX_RESOURCES`): the next ones follow until none is left.
+pub const CLOUD_RIGHT_SIZING_RESOURCES_PER_PAGE: usize = 2000;
 /// Maximum attributes grouped by in one ClickHouse read (`CLOUD_RIGHT_SIZING_MAX_GROUP_KEYS`).
 pub const CLOUD_RIGHT_SIZING_MAX_GROUP_KEYS: usize = 10;
 /// Maximum linked hosts per host-memory ClickHouse read (`CLOUD_RIGHT_SIZING_HOSTS_PER_READ`).

@@ -14,8 +14,8 @@ use ou_security::log_parsers::js::{js_len, js_prefix};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The most alerts one case closes in one product, so one case cannot flood it
-/// (`SOURCE_ALERTS_PER_CLOSE_LIMIT`).
+/// How many alerts of a case one job closes in a product, so that one case does not flood it
+/// (`SOURCE_ALERTS_PER_CLOSE_LIMIT`). The next job goes on with the rest.
 pub const SOURCE_ALERTS_PER_CLOSE_LIMIT: usize = 200;
 /// The comment a product's alert is closed with, at most this long, in JavaScript's characters
 /// (`SOURCE_ALERT_COMMENT_MAX_LENGTH`).

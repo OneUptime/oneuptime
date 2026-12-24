@@ -57,11 +57,13 @@ pub async fn reconcile_project(
     only_due: bool,
 ) -> Result<PassResult, String> {
     let found = find_all_destinations(deps, project_id, now).await;
-    let blocks = load_active_blocks(&deps.pool, project_id, now).await?;
+    let blocks = load_active_blocks(&deps.pool, project_id, now, deps.rows_per_page).await?;
     let active_ids: HashSet<Uuid> = blocks.iter().map(|b| b.id).collect();
     let active_vec: Vec<Uuid> = active_ids.iter().copied().collect();
 
-    let rows = find_enforcements_for_reconcile(&deps.pool, project_id, &active_vec).await?;
+    let rows =
+        find_enforcements_for_reconcile(&deps.pool, project_id, &active_vec, deps.rows_per_page)
+            .await?;
     let dest_confirmations = find_destination_confirmations(&deps.pool, project_id).await?;
 
     let ended_ids: Vec<Uuid> = rows

@@ -643,8 +643,12 @@ async fn enqueue_insight_triage(
 const MAX_AGE_DAYS: i64 = 7;
 /// How many triages of an insight may fail before only a person starts another.
 const MAX_FAILED_TRIAGES: i64 = 3;
-/// How many insights one look reads (`TELEMETRY_AI_MAX_PROBLEMS_PER_SWEEP`).
-const MAX_INSIGHTS_PER_LOOK: i64 = 50;
+/// How many insights one statement reads.
+const INSIGHTS_PER_PAGE: i64 = 50;
+/// How many triages that started by themselves a project may have on their way at a time
+/// (`TELEMETRY_AI_MAX_PROBLEMS_PER_SWEEP`); the others follow as those end. An insight that needs
+/// none now, or may have none, takes none of the places.
+const MAX_TRIAGES_ON_THEIR_WAY: i64 = 50;
 
 /// The service an insight was found in, of a row that has it as `serviceId`, `serviceName` and
 /// `labelIds`.
@@ -706,28 +710,43 @@ pub(crate) async fn code_repositories_of_triage(
     })
 }
 
-/// Starts the triages the project's open insights wait for, the most severe first
-/// (`resweepUntriagedInsights`, `TelemetryAiRouting.sweepLane`). How many were queued.
-/// - What a product's own AI works on is triaged once, while it is still found, as the rules
-///   of the product say: all of it with no rule set up, else what a matching rule
-///   investigates, after the rule's wait.
-/// - What AI Insights works on is triaged until three triages failed.
-pub async fn start_waiting_triages(
-    starter: &InvestigationStarter<'_>,
+/// The insights of the project `$1`, not older than `$2`, that no triage has finished.
+const UNTRIAGED: &str = r#"i."projectId" = $1 AND i.status IN ('ActionRequired', 'FixOpened')
+              AND i."triageCompletedAt" IS NULL AND i."createdAt" >= $2 AND i."deletedAt" IS NULL"#;
+
+/// How many insights no triage has finished, and how many of them have one on its way.
+async fn count_untriaged(
+    pool: &PgPool,
     project_id: Uuid,
-) -> Result<u64, sqlx::Error> {
-    let pool = starter.pool;
-    let Some(switches) = Switches::load(pool, project_id).await? else {
-        return Ok(0);
-    };
-    if !switches.is_on("enableAi")? {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let mut waiting = sqlx::query(
+    now: DateTime<Utc>,
+) -> Result<(i64, i64), sqlx::Error> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*), COUNT(*) FILTER (WHERE r.status::text <> ALL($3))
+             FROM "AIInsight" i
+             LEFT JOIN "AIRun" r ON r."_id" = i."triageAiRunId" AND r."deletedAt" IS NULL
+            WHERE {UNTRIAGED}"#
+    )))
+    .bind(project_id)
+    .bind(now - Duration::days(MAX_AGE_DAYS))
+    .bind(&TERMINAL_RUN_STATUSES[..])
+    .fetch_one(pool)
+    .await
+}
+
+/// A page of them, the most severe first, after the first `offset`.
+async fn untriaged_insights(
+    pool: &PgPool,
+    project_id: Uuid,
+    now: DateTime<Utc>,
+    offset: i64,
+) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT i."_id", i."insightType", i."telemetryServiceId", i."firstSeenAt", i."lastSeenAt",
                   i."fingerprint", i."title", i."severity", i."occurrenceCount", i."evidence",
                   i."triageAiRunId" IS NOT NULL AS "isStarted", i."fixAiRunId" IS NOT NULL AS "hasFix",
+                  EXISTS (SELECT 1 FROM "AIRun" r
+                    WHERE r."_id" = i."triageAiRunId" AND r."deletedAt" IS NULL
+                      AND r.status::text <> ALL($5)) AS "isOnItsWay",
                   (SELECT COUNT(*) FROM "AIRun" r
                     WHERE r."triggeredByAiInsightId" = i."_id" AND r."runType" = 'Investigation'
                       AND r.status IN ('Error', 'Cancelled', 'Stale')) AS "failed",
@@ -735,19 +754,23 @@ pub async fn start_waiting_triages(
                   ARRAY(SELECT "labelId" FROM "ServiceLabel" WHERE "serviceId" = s."_id") AS "labelIds"
              FROM "AIInsight" i
              LEFT JOIN "Service" s ON s."_id" = i."telemetryServiceId" AND s."projectId" = $1
-            WHERE i."projectId" = $1 AND i.status IN ('ActionRequired', 'FixOpened')
-              AND i."triageCompletedAt" IS NULL AND i."createdAt" >= $2 AND i."deletedAt" IS NULL
+            WHERE {UNTRIAGED}
             ORDER BY array_position(ARRAY['Critical', 'High', 'Medium', 'Low'], i.severity::text) NULLS LAST,
                      i."occurrenceCount" DESC, i."lastSeenAt" DESC, i."_id"
-            LIMIT $3"#,
-    )
+            LIMIT $3 OFFSET $4"#
+    )))
     .bind(project_id)
     .bind(now - Duration::days(MAX_AGE_DAYS))
-    .bind(MAX_INSIGHTS_PER_LOOK)
+    .bind(INSIGHTS_PER_PAGE)
+    .bind(offset)
+    .bind(&TERMINAL_RUN_STATUSES[..])
     .fetch_all(pool)
-    .await?;
-    // Rank untriaged insights by persisted business & user impact priority before queueing.
-    waiting.sort_by(|a, b| {
+    .await
+}
+
+/// Untriaged insights by their persisted business and user impact: in this order they are queued.
+fn rank_by_impact(insights: &mut [sqlx::postgres::PgRow]) {
+    insights.sort_by(|a, b| {
         let score_of = |row: &sqlx::postgres::PgRow| {
             let id = row.try_get::<Uuid, _>("_id").ok().map(|u| u.to_string());
             let fp = row
@@ -784,64 +807,111 @@ pub async fn start_waiting_triages(
         };
         compare_impact_priority(&score_of(a), &score_of(b))
     });
+}
+
+/// Starts the triages the project's open insights wait for, the most severe first
+/// (`resweepUntriagedInsights`, `TelemetryAiRouting.sweepLane`). How many were queued.
+/// - What a product's own AI works on is triaged once, while it is still found, as the rules
+///   of the product say: all of it with no rule set up, else what a matching rule
+///   investigates, after the rule's wait.
+/// - What AI Insights works on is triaged until three triages failed.
+pub async fn start_waiting_triages(
+    starter: &InvestigationStarter<'_>,
+    project_id: Uuid,
+) -> Result<u64, sqlx::Error> {
+    let pool = starter.pool;
+    let Some(switches) = Switches::load(pool, project_id).await? else {
+        return Ok(0);
+    };
+    if !switches.is_on("enableAi")? {
+        return Ok(0);
+    }
+    let now = Utc::now();
     let mut rules: HashMap<&'static str, Vec<TelemetryRule>> = HashMap::new();
+    let (untriaged, on_their_way) = count_untriaged(pool, project_id, now).await?;
+    let mut places = (MAX_TRIAGES_ON_THEIR_WAY - on_their_way).max(0);
     let mut queued = 0;
-    for insight in waiting {
-        let insight_id: Uuid = insight.try_get("_id")?;
-        let evidence: Option<Value> = insight.try_get("evidence")?;
-        // Correlated secondary siblings defer automatic triage to the episode primary.
-        if is_duplicate_fix_suppressed(evidence.as_ref()) {
-            continue;
-        }
-        let insight_type: String = insight.try_get("insightType")?;
-        let llm_provider_id = match switches.who_works_on(&insight_type)? {
-            WorkedOnBy::Nobody => continue,
-            WorkedOnBy::AiInsights => {
-                if insight.try_get::<i64, _>("failed")? >= MAX_FAILED_TRIAGES {
-                    continue;
-                }
-                None
-            }
-            WorkedOnBy::Product(product) => {
-                let last_seen: DateTime<Utc> = insight.try_get("lastSeenAt")?;
-                let is_found = now - last_seen <= Duration::minutes(2 * product.scan_every_minutes);
-                if insight.try_get::<bool, _>("isStarted")? || !is_found {
-                    continue;
-                }
-                let rules = match rules.entry(product.trigger) {
-                    Entry::Occupied(read) => read.into_mut(),
-                    Entry::Vacant(unread) => {
-                        unread.insert(telemetry_rules(pool, project_id, product.trigger).await?)
-                    }
-                };
-                let service = service_of(&insight)?;
-                let Some(work) =
-                    telemetry_work(rules, &service, switches.is_fix_on(&insight_type)?)
-                else {
-                    continue;
-                };
-                let first_seen: DateTime<Utc> = insight.try_get("firstSeenAt")?;
-                let is_waiting = now - first_seen < Duration::minutes(i64::from(work.wait_minutes));
-                // A pull request the rules open on their own that waits for the verdict has
-                // the problem investigated, whatever the rules say of investigating it.
-                let needs_verdict = work.fix == RuleFix::WithoutAsking
-                    && !insight.try_get::<bool, _>("hasFix")?
-                    && FixVerdict::of(&insight_type, false, None) != FixVerdict::NotNeeded;
-                if !(work.investigate || needs_verdict) || is_waiting {
-                    continue;
-                }
-                work.llm_provider_id
-            }
-        };
-        match enqueue_insight_triage(starter, insight_id, llm_provider_id).await? {
-            Ok(_) => queued += 1,
-            // What stops one for the project stops the next one too.
-            Err(refusal) if refusal != INSIGHT_TRIAGE_RUNNING => {
-                tracing::debug!(%project_id, %insight_id, "AI insights: no triage was started: {}", refusal.message);
+    let mut looked_at = 0;
+    while places > 0 {
+        let mut page = untriaged_insights(pool, project_id, now, looked_at).await?;
+        let is_last = (page.len() as i64) < INSIGHTS_PER_PAGE;
+        rank_by_impact(&mut page);
+        for insight in page {
+            if places == 0 {
                 break;
             }
-            Err(_) => {}
+            looked_at += 1;
+            let insight_id: Uuid = insight.try_get("_id")?;
+            if insight.try_get::<bool, _>("isOnItsWay")? {
+                continue;
+            }
+            let evidence: Option<Value> = insight.try_get("evidence")?;
+            // Correlated secondary siblings defer automatic triage to the episode primary.
+            if is_duplicate_fix_suppressed(evidence.as_ref()) {
+                continue;
+            }
+            let insight_type: String = insight.try_get("insightType")?;
+            let llm_provider_id = match switches.who_works_on(&insight_type)? {
+                WorkedOnBy::Nobody => continue,
+                WorkedOnBy::AiInsights => {
+                    if insight.try_get::<i64, _>("failed")? >= MAX_FAILED_TRIAGES {
+                        continue;
+                    }
+                    None
+                }
+                WorkedOnBy::Product(product) => {
+                    let last_seen: DateTime<Utc> = insight.try_get("lastSeenAt")?;
+                    let is_found =
+                        now - last_seen <= Duration::minutes(2 * product.scan_every_minutes);
+                    if insight.try_get::<bool, _>("isStarted")? || !is_found {
+                        continue;
+                    }
+                    let rules = match rules.entry(product.trigger) {
+                        Entry::Occupied(read) => read.into_mut(),
+                        Entry::Vacant(unread) => {
+                            unread.insert(telemetry_rules(pool, project_id, product.trigger).await?)
+                        }
+                    };
+                    let service = service_of(&insight)?;
+                    let Some(work) =
+                        telemetry_work(rules, &service, switches.is_fix_on(&insight_type)?)
+                    else {
+                        continue;
+                    };
+                    let first_seen: DateTime<Utc> = insight.try_get("firstSeenAt")?;
+                    let is_waiting =
+                        now - first_seen < Duration::minutes(i64::from(work.wait_minutes));
+                    // A pull request the rules open on their own that waits for the verdict has
+                    // the problem investigated, whatever the rules say of investigating it.
+                    let needs_verdict = work.fix == RuleFix::WithoutAsking
+                        && !insight.try_get::<bool, _>("hasFix")?
+                        && FixVerdict::of(&insight_type, false, None) != FixVerdict::NotNeeded;
+                    if !(work.investigate || needs_verdict) || is_waiting {
+                        continue;
+                    }
+                    work.llm_provider_id
+                }
+            };
+            match enqueue_insight_triage(starter, insight_id, llm_provider_id).await? {
+                Ok(_) => {
+                    queued += 1;
+                    places -= 1;
+                }
+                // What stops one for the project stops the next one too.
+                Err(refusal) if refusal != INSIGHT_TRIAGE_RUNNING => {
+                    tracing::debug!(%project_id, %insight_id, "AI insights: no triage was started: {}", refusal.message);
+                    return Ok(queued);
+                }
+                Err(_) => {}
+            }
         }
+        if is_last && places > 0 {
+            return Ok(queued);
+        }
+    }
+    let left = untriaged - looked_at;
+    if left > 0 {
+        tracing::info!(%project_id, left, "AI insights: as many triages are on their way as a project may have at a time; a later look comes to the insights that are left");
     }
     Ok(queued)
 }
