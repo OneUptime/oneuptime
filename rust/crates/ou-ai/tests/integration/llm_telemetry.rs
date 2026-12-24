@@ -18,8 +18,12 @@ use ou_ai::{
     StopReason, TelemetryAttributeValue, LLM_CALL_CONTENT_LIMITS,
 };
 use ou_db_pg::DbError;
+use ou_runtime::own_telemetry::{
+    own_telemetry_collector, OtlpAttributeValue, OtlpSpanRecord, OtlpSpanStatus,
+};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
+use tracing::Instrument;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -306,6 +310,102 @@ fn request_response_failure_attributes_and_bounded_json_match_node() -> TestResu
         .as_str()
         .is_some_and(|s| s.contains("more characters not recorded]")));
 
+    Ok(())
+}
+
+/// What the calls cost is read from their spans, so each is sent, whatever share of the traces is.
+/// It holds what was said only where that is asked for.
+#[tokio::test]
+async fn a_call_to_a_model_is_a_span_that_is_always_sent() -> TestResult {
+    let collector = own_telemetry_collector();
+    collector.configure(false, true, false, 0.0);
+    let tee = collector.tee_subscriber(tracing::Dispatch::none());
+    let _traces = tracing::subscriber::set_default(tee);
+
+    let store = Arc::new(InMemoryAiStore::new());
+    let ai = ProjectAiRow {
+        enable_ai: true,
+        ..ProjectAiRow::default()
+    };
+    let project = InMemoryProject {
+        ai,
+        ..InMemoryProject::default()
+    };
+    store.put_project(PROJECT, project);
+    store.put_provider(LlmProviderRecord {
+        id: Uuid::new_v4(),
+        name: Some("Global OpenAI".to_string()),
+        llm_type: Some("OpenAI".to_string()),
+        model_name: Some("gpt-5".to_string()),
+        is_global_llm: true,
+        ..LlmProviderRecord::default()
+    });
+    let model = Arc::new(ScriptedModel::default());
+    let ask = |records_content: bool| {
+        let usage = AiUsage::new(
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            AiDailyUsageCounter::without_valkey(),
+            false,
+        );
+        let billing = AiBilling::new(store.clone(), RechargeGuard::without_valkey(), false, None);
+        let (projects, providers, logs) = (store.clone(), store.clone(), store.clone());
+        let service = AiService::new(projects, providers, logs, usage, billing, model.clone())
+            .with_capture_message_content(records_content);
+        let question = vec![LLMMessage::user("What broke?")];
+        let asked = AiLogRequest::new(PROJECT, "Ask AI", question);
+        // In a request whose own trace is not sent.
+        let request = tracing::info_span!("request");
+        async move { service.execute_with_logging(asked).await }.instrument(request)
+    };
+    let says = |span: &OtlpSpanRecord, key: &str, value: OtlpAttributeValue| {
+        span.attributes.contains(&(key.to_string(), value))
+    };
+    for records_content in [true, false] {
+        model.push(Ok(LLMCompletionResponse {
+            content: "The disk was full.".to_string(),
+            tool_calls: None,
+            stop_reason: Some(StopReason::Stop),
+            usage: Some(LLMUsage {
+                prompt_tokens: 1_000,
+                completion_tokens: 200,
+                total_tokens: 1_200,
+                cached_input_tokens: None,
+                cache_creation_tokens: None,
+            }),
+            model_name: Some("gpt-5".to_string()),
+            reasoning: None,
+        }));
+        ask(records_content).await?;
+        let spans = collector.drain_spans(100);
+        let [call] = spans.as_slice() else {
+            return Err(format!("not the call alone: {spans:?}").into());
+        };
+        assert_eq!((call.name.as_str(), call.kind), ("chat gpt-5", 3));
+        assert_eq!(call.status, OtlpSpanStatus::Ok);
+        assert!(says(call, "gen_ai.request.model", "gpt-5".into()));
+        assert!(says(call, "gen_ai.usage.input_tokens", 1_000.into()));
+        let reasons = OtlpAttributeValue::Array(vec!["stop".into()]);
+        assert!(says(call, "gen_ai.response.finish_reasons", reasons));
+        for key in ["gen_ai.input.messages", "gen_ai.output.messages"] {
+            let is_there = call.attributes.iter().any(|(name, _)| name == key);
+            assert_eq!(is_there, records_content, "{key}");
+        }
+    }
+
+    model.push(Err(LlmError::ProviderHttp {
+        status: 429,
+        message: "OpenAI API error: rate limit".to_string(),
+        provider_message: "rate limit".to_string(),
+        hint: None,
+    }));
+    assert!(ask(false).await.is_err());
+    let spans = collector.drain_spans(100);
+    assert_eq!(spans.len(), 1);
+    assert!(says(&spans[0], "error.type", "429".into()));
+    assert!(matches!(spans[0].status, OtlpSpanStatus::Error(_)));
+    assert_eq!(spans[0].events[0].name, "exception");
     Ok(())
 }
 
