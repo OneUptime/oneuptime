@@ -100,7 +100,7 @@ flowchart TB
 6. På din egen Runner bygger og tester kodeagenten sin ændring, sådan som repositoriets `AGENTS.md` siger, før noget committes, og retter det, der fejler (se [Kontrol før pull requesten](#kontrol-før-pull-requesten)).
 7. Runneren committer, pusher branchen, åbner pull requesten (for en anmodning kun, når den ændrede kode) og sletter arbejdsområdet.
 
-Siden, opgaven blev startet fra, viser dens status live. Alle opgaver står i deres repositorie under **Produkter → Kode**: opgavens side er dens samtale, og hver turs **Log** har en linje for hver fil, Runneren læste eller skrev, og hver kommando, den kørte.
+Siden, opgaven blev startet fra, viser dens status live. Alle opgaver står i deres repositorie under **Produkter → Kode**: opgavens side er dens samtale, og hver turs **Log** har en linje for hvert LLM-kald, hver fil, Runneren læste eller skrev, og hver kommando, den kørte.
 
 En kørsel foretager så mange LLM-kald og forespørgsler på produktionstelemetri, som arbejdet kræver, inden for sin tidsgrænse: 120 minutter, medmindre projektet sætter sin egen. Projektet kan holde hver kørsel til mindre i **Grænser pr. kørsel**, under **Yderligere indstillinger** på **Projektindstillinger → AI → AI-funktioner**; en kørsel, der når en grænse, afslutter med et resumé af arbejdet indtil da. En Runner fra før denne udgivelse stopper stadig en kørsel ved 40 LLM-kald og 100.000 output-tokens: opgradér den for at fjerne dem. Rettelseskørsler tæller også med i projektets daglige AI-grænser, når projektet sætter dem.
 
@@ -382,7 +382,11 @@ Opgaven fejler og siger, hvilken server der afviste de loginoplysninger, OneUpti
 
 ## Privatliv
 
-Klonen af dit repositorie ligger i et arbejdsområde i Runnerens container og slettes, når kørslen slutter, uanset om den lykkedes eller ej. Runneren har aldrig din LLM-udbyders API-nøgle: OneUptime-serveren foretager LLM-kaldene for den og kører også forespørgslerne til produktionstelemetrien. OneUptime beholder ikke dit repositorie og træner ikke på din kode. Opgavens log beholder de første 300 tegn af hvert trins output, så du kan kontrollere, hvad Runneren gjorde, og det kan indeholde kodestykker. Kør en selvhostet Runner med din egen LLM-udbyder (lokal Ollama inklusive), og din kode forlader aldrig din infrastruktur.
+Klonen af dit repositorie ligger i et arbejdsområde i Runnerens container og slettes, når kørslen slutter, uanset om den lykkedes eller ej. Runneren har aldrig din LLM-udbyders API-nøgle: OneUptime-serveren foretager LLM-kaldene for den og kører også forespørgslerne til produktionstelemetrien. OneUptime beholder ikke dit repositorie og træner ikke på din kode.
+
+For at du kan kontrollere, hvad AI gjorde, gemmer hver turs **Log** stykker af din kode: hver besked, der blev sendt til modellen, hvad modellen svarede, og hvad hvert værktøj fik og returnerede. Den gemmer op til 20.000 tegn af hver og op til 10.000 af det, et værktøj fik. Kun Project Owners og Project Admins kan læse den tekst. Alle andre, der kan åbne opgaven, ser hvert trin uden den, og AI-logs indeholder den aldrig. Loggen slettes sammen med sin opgave: 90 dage efter opgavens seneste besked, medmindre administratoren af en selvhostet installation vælger en anden tid. [Dataopbevaring](/docs/telemetry/data-retention) fortæller, hvad der gemmes længere.
+
+Host selv OneUptime, Runneren og modellen (for eksempel med Ollama), og din kode forlader aldrig din infrastruktur.
 
 ## Næste trin
 

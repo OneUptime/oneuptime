@@ -272,7 +272,20 @@ async fn covers_all_code_task_reads_queries_on_live_postgres() -> TestResult {
     let shown = runs.shown_pull_requests(&[task_id]).await?;
     assert_eq!(shown[&task_id].id, open_pr_id);
 
-    // events & events_from.
+    // events & events_from: the model calls of a long turn, which only its Log shows, leave its
+    // steps in view.
+    sqlx::query(
+        r#"INSERT INTO "AIRunEvent" ("_id", "version", "projectId", "aiRunId", "sequence",
+               "eventType", "createdAt")
+           SELECT gen_random_uuid(), 1, $1, $2, "number", 'LlmCallCompleted', $3
+           FROM generate_series(4, 3 + $4::int) AS "number""#,
+    )
+    .bind(project_id)
+    .bind(reply1_id)
+    .bind(base + Duration::minutes(14))
+    .bind(i32::try_from(MAX_STEPS_PER_TURN)?)
+    .execute(&pool)
+    .await?;
     let by_run = runs.events(&[reply1_id]).await?;
     assert_eq!(by_run[&reply1_id].len(), 3);
     let tail_events = runs.events_from(reply1_id, 2, 10).await?;
