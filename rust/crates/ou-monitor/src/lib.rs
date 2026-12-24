@@ -91,6 +91,7 @@ pub mod snmp_tables;
 pub mod snmp_transceivers;
 pub mod snmp_trap_queue;
 pub mod snmp_trap_routing;
+mod step_metrics;
 mod stored_check;
 pub mod syslog_device_matcher;
 pub mod telemetry_monitor;

@@ -56,6 +56,7 @@ import {
   XcpNgTelemetryUtil,
 } from "../../Types/XcpNg/XcpNgTelemetry";
 import MetricQueryServices from "../Metrics/MetricQueryServices";
+import getStoredMetricName from "../Metrics/StoredMetricName";
 import { canonicalizeEntityValue } from "../Telemetry/EntityKey";
 
 /*
@@ -913,7 +914,8 @@ export default class MonitorStepMetricQueries {
       settings: input.settings,
       queryConfig: input.queryConfig,
       ownAttributes: getOwnAttributes(input.queryConfig),
-      metricName: typeof metricName === "string" ? metricName : "",
+      metricName:
+        typeof metricName === "string" ? getStoredMetricName(metricName) : "",
     });
   }
 
@@ -937,8 +939,9 @@ export default class MonitorStepMetricQueries {
 
   /*
    * The step's queries, each as its monitor reads it, index for index: a
-   * query with the attribute filters the worker reads it with in place of
-   * its own, and for the services it reads it for (none: every service).
+   * query with its metric by the name it is stored under, with the attribute
+   * filters the worker reads it with in place of its own, and for the
+   * services it reads it for (none: every service).
    * The queries are the settings' own unless others are given;
    * what is not a query is handed back as it is, so the list lines up with
    * the one it was made from.
@@ -983,7 +986,7 @@ export default class MonitorStepMetricQueries {
          */
         return MetricQueryServices.withServiceIds(
           MonitorStepMetricQueries.withAttributes(
-            queryConfig,
+            MonitorStepMetricQueries.withStoredMetricName(queryConfig),
             MonitorStepMetricQueries.getReadAttributes({
               monitorType: input.monitorType,
               settings: settings,
@@ -1100,6 +1103,32 @@ export default class MonitorStepMetricQueries {
       startDate: new Date(0),
       endDate: new Date(windowInMs > 0 ? windowInMs : 60 * 1000),
     });
+  }
+
+  // The query with its metric by the name it is stored under.
+  private static withStoredMetricName(
+    queryConfig: MetricQueryConfigData,
+  ): MetricQueryConfigData {
+    const metricName: unknown =
+      queryConfig.metricQueryData?.filterData?.metricName;
+
+    if (
+      typeof metricName !== "string" ||
+      metricName === getStoredMetricName(metricName)
+    ) {
+      return queryConfig;
+    }
+
+    return {
+      ...queryConfig,
+      metricQueryData: {
+        ...queryConfig.metricQueryData,
+        filterData: {
+          ...queryConfig.metricQueryData.filterData,
+          metricName: getStoredMetricName(metricName),
+        },
+      },
+    };
   }
 
   /*
