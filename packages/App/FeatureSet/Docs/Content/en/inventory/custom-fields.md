@@ -91,7 +91,7 @@ Custom field columns start hidden: turn them on from the column picker. They can
 
 ## Notes and limits
 
-- Values are stored on each item under the field's name. Renaming a field does not move the values already stored under the old name. Incident custom fields are the exception: renaming one moves its values (see [Renaming a field](/docs/incidents/settings#renaming-a-field)).
+- Values are stored on each item under the field's name. Renaming a field moves its values to the new name on every item (see [Renaming a field](/docs/incidents/settings#renaming-a-field)).
 - A dropdown's options can be added, renamed, dragged into a new order and taken out after items have values. Renaming an option moves it on every item that has it; an option taken out stays on the items that have it, shown as no longer an option, unless you pick another for them (see [Changing a dropdown's options](/docs/incidents/settings#changing-a-dropdowns-options)).
 - Nothing makes a value unique. Two items can carry the same serial number, and nothing stops you.
 - Dates are stored as ISO-8601 UTC timestamps and shown in your own time zone.

@@ -490,6 +490,9 @@ impl PgService {
                     patch: row_stored_patch.clone(),
                     m2m_replacements: m2m_replacements.clone(),
                     list_changes: update_by.list_changes.clone(),
+                    writes: (update_by.writes.iter())
+                        .map(|writes| (id, Arc::clone(writes)))
+                        .collect(),
                     props: props.clone(),
                 })
                 .await;
@@ -1426,6 +1429,7 @@ impl PgService {
                 patch,
                 m2m_replacements: Default::default(),
                 list_changes: None,
+                writes: Vec::new(),
                 props,
             })
             .await?;

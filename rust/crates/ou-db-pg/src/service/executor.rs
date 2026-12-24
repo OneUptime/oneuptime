@@ -15,6 +15,7 @@ use crate::query_timeout::{CancelOnTimeoutPool, TimedTransaction};
 use crate::read_replica::ReplicaReads;
 use crate::record_memory::{bytes_of, RecordMemory};
 use crate::rule_emptied_limits;
+use crate::writes_with_record::WritesWithRecord;
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::TryStreamExt as _;
@@ -159,6 +160,9 @@ pub struct UpdateExecRequest {
     pub m2m_replacements: Vec<M2mWrite>,
     /// Incremental M2M diffs from `addToList` / `removeFromList`.
     pub list_changes: Option<ListChanges>,
+    /// What else changes in the same transaction, each with the row of that id. The in-memory
+    /// executor has no transaction, and leaves it.
+    pub writes: Vec<(Uuid, Arc<dyn WritesWithRecord>)>,
     /// Caller props.
     pub props: InteractionProps,
 }
@@ -788,6 +792,61 @@ impl LockedList for SqlxLockedList {
     }
 }
 
+/// `columns` of the row `id` as they are stored, or nothing where there is no such row. With
+/// `is_held`, nobody else changes the row before the transaction ends.
+async fn stored_columns(
+    tx: &mut TimedTransaction,
+    table: &'static PgTableDescriptor,
+    id: Uuid,
+    columns: &[&str],
+    is_held: bool,
+) -> Result<Option<PgRow>, DbError> {
+    let columns = columns
+        .iter()
+        .map(|column| quote_ident(column))
+        .collect::<Result<Vec<_>, _>>()?
+        .join(", ");
+    let read = format!(
+        "SELECT row_to_json(r)::text AS _row FROM \
+         (SELECT {columns} FROM {} WHERE \"_id\" = $1{}) AS r",
+        quote_table_ident(table.table_name)?,
+        if is_held { " FOR NO KEY UPDATE" } else { "" },
+    );
+    let row = tx
+        .run(move |conn| {
+            Box::pin(async move {
+                sqlx::query(compiled_sql(&read))
+                    .bind(id)
+                    .fetch_optional(conn)
+                    .await
+            })
+        })
+        .await
+        .map_err(database_error)?;
+    match row.as_ref().map(row_json).transpose()? {
+        Some(Value::Object(row)) => Ok(Some(row)),
+        _ => Ok(None),
+    }
+}
+
+/// Writes what goes with the row `id`, which `tx` found as `before` and has changed since.
+async fn write_with_record(
+    tx: &mut TimedTransaction,
+    table: &'static PgTableDescriptor,
+    id: Uuid,
+    writes: &Arc<dyn WritesWithRecord>,
+    before: Option<PgRow>,
+) -> Result<(), DbError> {
+    let after = stored_columns(tx, table, id, writes.columns(), false).await?;
+    let (Some(before), Some(after)) = (before, after) else {
+        return Ok(());
+    };
+    let writes = Arc::clone(writes);
+    tx.run(move |conn| Box::pin(async move { Ok(writes.write(conn, &before, &after).await) }))
+        .await
+        .map_err(database_error)?
+}
+
 /// The row `row_to_json` wrote as text in `_row`: read however deep a column of it nests, so
 /// one row never keeps the rest of its list from being read.
 fn row_json(row: &sqlx::postgres::PgRow) -> Result<Value, DbError> {
@@ -913,7 +972,8 @@ impl PgExecutor for SqlxPgExecutor {
 
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
         let changes = req.list_changes.iter().flatten();
-        if req.m2m_replacements.is_empty() && changes.clone().next().is_none() {
+        let changes_no_list = req.m2m_replacements.is_empty() && changes.clone().next().is_none();
+        if changes_no_list && req.writes.is_empty() {
             let sql_owned = req.compiled.sql.clone();
             let params_owned = req.compiled.params.clone();
             let started = std::time::Instant::now();
@@ -936,8 +996,13 @@ impl PgExecutor for SqlxPgExecutor {
         // The rows and their lists are written together: the update names the rows it wrote
         // (`compile_update` aliases the table `t0`), and each list of theirs is then replaced
         // whole, or has entries added and taken off, in the same transaction (Node: TypeORM's
-        // save of the relation, and `updateRowWithListEntries`).
+        // save of the relation, and `updateRowWithListEntries`). So is what goes with a row.
         let mut tx = self.primary.begin().await.map_err(database_error)?;
+        let mut rows_before = Vec::with_capacity(req.writes.len());
+        for (id, writes) in &req.writes {
+            rows_before
+                .push(stored_columns(&mut tx, req.table, *id, writes.columns(), true).await?);
+        }
         let returning = format!("{} RETURNING t0.\"_id\"", req.compiled.sql);
         let params_owned = req.compiled.params.clone();
         let started = std::time::Instant::now();
@@ -1025,6 +1090,11 @@ impl PgExecutor for SqlxPgExecutor {
             })
             .await
             .map_err(join_table_refusal(join_table))?;
+        }
+        if !ids.is_empty() {
+            for ((id, writes), before) in req.writes.iter().zip(rows_before) {
+                write_with_record(&mut tx, req.table, *id, writes, before).await?;
+            }
         }
         tx.commit().await.map_err(database_error)?;
         Ok(ids.len() as u64)
