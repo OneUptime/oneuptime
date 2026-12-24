@@ -13,6 +13,7 @@
 //! - `CappedCount` (`LIMIT upTo + 1`), `CountByGroup` (`1..=3` cols, max `1000` groups, `hasMore`)
 //! - `RetiredColumns` query/select/sort handling and soft-delete `"deletedAt" IS NULL` default
 
+use crate::empty_values::falls_back_to_its_default;
 use crate::metadata::{
     find_column, find_relation, is_count_by_group_column, is_retired_column, list_order_spec,
     target_table_of, ListOrderSpec,
@@ -1281,6 +1282,10 @@ pub fn compile_update_with_row_sql(
             continue;
         }
         let qcol = quote_ident(col.name)?;
+        if falls_back_to_its_default(col) && unwrap_typed_wire_scalar(val)?.is_null() {
+            sets.push(format!("{qcol} = DEFAULT"));
+            continue;
+        }
         let p = bind_column_value(col, val, &mut binder)?;
         sets.push(format!("{qcol} = {p}"));
     }

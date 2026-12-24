@@ -34,9 +34,9 @@ export interface StatusPageMonitorRule {
   monitorNamePattern?: string | null;
   name?: string;
   projectId?: string;
-  showCurrentStatus?: boolean | null;
-  showStatusHistoryChart?: boolean | null;
-  showUptimePercent?: boolean | null;
+  showCurrentStatus?: boolean;
+  showStatusHistoryChart?: boolean;
+  showUptimePercent?: boolean;
   statusPageGroupId?: string | null;
   statusPageId?: string;
   updatedAt?: Date | null;
@@ -139,9 +139,9 @@ export const StatusPageMonitorRuleDescriptor: DatabaseModelDescriptor<
     monitorNamePattern: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    showCurrentStatus: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    showStatusHistoryChart: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    showUptimePercent: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    showCurrentStatus: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    showStatusHistoryChart: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    showUptimePercent: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     statusPageGroupId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     statusPageId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

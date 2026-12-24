@@ -2718,7 +2718,8 @@ async fn sending_health_and_all_model_hooks_pg() -> TestResult {
             obj(json!({
                 "projectId": proj_id,
                 "name": "Bad Repeat",
-                "repeatPolicyIfNoOneAnswersTimes": 9
+                "repeatPolicyIfNoOneAnswers": true,
+                "repeatPolicyIfNoOneAnswersTimes": 0
             })),
             &InteractionProps::root(),
             Vec::new(),
@@ -2787,7 +2788,7 @@ async fn sending_health_and_all_model_hooks_pg() -> TestResult {
     .bind(format!("s-{}", sched_id.simple()))
     .execute(&pool)
     .await?;
-    // Neither user nor schedule -> rejected; both -> rejected; user only -> ok; update adding schedule -> rejected!
+    // Neither user nor schedule -> rejected; both -> rejected; user only -> ok; an update naming both -> rejected.
     assert!(service
         .create(
             icp_er,
@@ -2823,7 +2824,7 @@ async fn sending_health_and_all_model_hooks_pg() -> TestResult {
             icp_er,
             UpdateBy::new(
                 obj(json!({ "_id": er_id })),
-                obj(json!({ "onCallDutyPolicyScheduleId": sched_id })),
+                obj(json!({ "userId": owner_id, "onCallDutyPolicyScheduleId": sched_id })),
                 InteractionProps::root(),
             ),
         )
