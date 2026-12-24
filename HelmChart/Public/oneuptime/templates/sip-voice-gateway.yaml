@@ -54,6 +54,7 @@ spec:
         app.kubernetes.io/component: sip-voice-gateway
         appname: oneuptime
     spec:
+      terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $gw.terminationGracePeriodSeconds "Default" 90) }}
       {{- if $rtp.hostNetwork }}
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet

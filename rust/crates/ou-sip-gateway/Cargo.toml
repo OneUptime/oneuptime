@@ -26,6 +26,8 @@ ou-config.workspace = true
 # What SIP over TLS and the callbacks trust: the web PKI's roots and the file
 # NODE_EXTRA_CA_CERTS names, as every Rust service trusts them.
 ou-http-kit.workspace = true
+# What a caller hears while OneUptime does not answer, in the call's language.
+ou-i18n.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
@@ -37,7 +39,7 @@ subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
-tokio-util.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 uuid.workspace = true
 

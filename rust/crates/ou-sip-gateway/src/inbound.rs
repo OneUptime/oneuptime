@@ -8,22 +8,29 @@
 //! responder when one does not answer), and hangs up with BYE or CANCEL.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
+use chrono::{SecondsFormat, Utc};
+use ou_i18n::ServerTranslator;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+use tokio::time::{sleep, timeout, Instant};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use ou_config::js::is_whitespace;
 
-use crate::callbacks::{post_signed, read_bounded_response_text, MAX_WEBHOOK_RESPONSE_BYTES};
+use crate::calls::{CallInProgress, CallsInProgress};
 use crate::client::{
     random_branch, random_tag, BridgeStatus, SipBridgeLegInput, SipBridgeLegResult, SipClient,
 };
@@ -40,6 +47,7 @@ use crate::sip_message::{
 use crate::srtp::{SipSrtpMode, SrtpContext};
 use crate::transport::{detect_local_ip, SipEndpointConfig};
 use crate::tts::TtsEngine;
+use crate::webhook::{NoAnswer, Patience, Question, Report, Reports};
 use crate::GatewayError;
 
 /// `SIP_LISTEN_TRANSPORT`.
@@ -97,13 +105,10 @@ pub enum InboundCallAction {
 }
 
 /// The steps of a webhook's answer (`parseActionArray`): a JSON array of
-/// `say`, `dial` and `hangup` objects; anything else is no steps.
-pub fn parse_action_array(raw_text: &str) -> Vec<InboundCallAction> {
-    if ou_config::js::trim(raw_text).is_empty() {
-        return Vec::new();
-    }
+/// `say`, `dial` and `hangup` objects. `None` for anything else.
+pub(crate) fn parse_action_array(raw_text: &str) -> Option<Vec<InboundCallAction>> {
     let Ok(Value::Array(items)) = serde_json::from_str::<Value>(raw_text) else {
-        return Vec::new();
+        return None;
     };
     let string = |item: &serde_json::Map<String, Value>, key: &str| {
         item.get(key).and_then(Value::as_str).map(str::to_string)
@@ -142,7 +147,7 @@ pub fn parse_action_array(raw_text: &str) -> Vec<InboundCallAction> {
             _ => {}
         }
     }
-    actions
+    Some(actions)
 }
 
 /// The user part of a SIP URI or header (`extractSipUser`): what is between
@@ -293,6 +298,12 @@ fn build_negotiated_sdp_answer(
 
 const MAX_ACTION_ROUNDS: u32 = 25;
 
+/// What the caller hears while OneUptime does not answer, and when it still does not. The
+/// server's locales word both in the call's language (`IncomingCallMessages.ts`).
+const HOLD_THE_LINE: &str = "Please hold the line.";
+const CANNOT_BE_PUT_THROUGH: &str =
+    "Your call cannot be put through right now. Please try again later.";
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     match mutex.lock() {
         Ok(guard) => guard,
@@ -367,9 +378,23 @@ struct ActiveInboundDialog {
     cseq: AtomicU64,
 }
 
+impl ActiveInboundDialog {
+    /// Whether the call is over: the caller hung up, or the gateway stopped.
+    fn has_ended(&self) -> bool {
+        self.remote_ended.load(Ordering::SeqCst) || self.abort.is_cancelled()
+    }
+}
+
 struct InboundInner {
     config: SipInboundServerConfig,
+    patience: Patience,
     allowed_ips: HashSet<String>,
+    calls: CallsInProgress,
+    /// The calls OneUptime did not hear of.
+    reports: Arc<Reports>,
+    reports_task: Mutex<Option<JoinHandle<()>>>,
+    /// The language each called number was last answered in, as OneUptime said.
+    languages: Mutex<HashMap<String, String>>,
     udp_socket: Mutex<Option<Arc<UdpSocket>>>,
     udp_task: Mutex<Option<JoinHandle<()>>>,
     tcp_task: Mutex<Option<JoinHandle<()>>>,
@@ -407,6 +432,24 @@ impl std::fmt::Debug for SipInboundServer {
     }
 }
 
+/// What OneUptime is told later about a call, because it did not answer then.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ToldLater<'a, T: Serialize> {
+    #[serde(flatten)]
+    about: &'a T,
+    /// When it did not say what to do with the call: nobody else was called.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    missed_at: Option<String>,
+    /// When the call ended, which needed nothing more of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ended_at: Option<String>,
+}
+
+fn time_now() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
 /// What the Incoming Call Policy webhook is told of a new call.
 #[derive(Serialize)]
 struct IncomingCallPayload<'a> {
@@ -429,6 +472,11 @@ struct DialStatusPayload<'a> {
 
 impl SipInboundServer {
     pub fn new(config: SipInboundServerConfig) -> Self {
+        Self::with_patience(config, Patience::default())
+    }
+
+    /// One whose calls wait for OneUptime as `patience` says.
+    pub fn with_patience(config: SipInboundServerConfig, patience: Patience) -> Self {
         let allowed_ips = config
             .allowed_ips
             .iter()
@@ -438,7 +486,12 @@ impl SipInboundServer {
         Self {
             inner: Arc::new(InboundInner {
                 config,
+                patience,
                 allowed_ips,
+                calls: CallsInProgress::default(),
+                reports: Arc::default(),
+                reports_task: Mutex::new(None),
+                languages: Mutex::new(HashMap::new()),
                 udp_socket: Mutex::new(None),
                 udp_task: Mutex::new(None),
                 tcp_task: Mutex::new(None),
@@ -538,19 +591,51 @@ impl SipInboundServer {
             *lock(&self.inner.tcp_task) = Some(task);
         }
 
+        let (reports, pause) = (
+            Arc::clone(&self.inner.reports),
+            self.inner.patience.reports_every,
+        );
+        let task = tokio::spawn(async move { reports.deliver(pause).await });
+        *lock(&self.inner.reports_task) = Some(task);
+
         Ok((self.udp_port(), self.tcp_port()))
+    }
+
+    /// Takes no new call from now on, lets those in progress come to their end for up to
+    /// `within`, and stops.
+    pub async fn finish(&self, within: Duration) {
+        let left = self.inner.calls.finish(within).await;
+        if left > 0 {
+            tracing::warn!(
+                "The gateway stops with {left} inbound calls or reports of missed calls in progress"
+            );
+        }
+        self.stop().await;
     }
 
     /// Ends every call and stops listening (`stop`).
     pub async fn stop(&self) {
+        self.inner.calls.take_no_more();
         let dialogs: Vec<Arc<ActiveInboundDialog>> = lock(&self.inner.dialogs)
             .drain()
             .map(|(_, dialog)| dialog)
             .collect();
         for dialog in dialogs {
-            dialog.remote_ended.store(true, Ordering::SeqCst);
+            // A caller who is still there is told that the call is over.
+            if !dialog.remote_ended.swap(true, Ordering::SeqCst) {
+                self.inner.send_caller_bye(&dialog).await;
+            }
             dialog.abort.cancel();
             dialog.rtp.close();
+        }
+        if let Some(task) = lock(&self.inner.reports_task).take() {
+            task.abort();
+        }
+        for report in self.inner.reports.give_up() {
+            tracing::error!(
+                "Inbound call {}: OneUptime does not hear of this missed call, because the gateway stops",
+                report.call_id
+            );
         }
         let connections: Vec<Arc<TcpConnection>> = lock(&self.inner.tcp_connections)
             .drain()
@@ -577,8 +662,70 @@ impl Drop for SipInboundServer {
         if let Some(task) = lock(&self.inner.tcp_task).take() {
             task.abort();
         }
+        if let Some(task) = lock(&self.inner.reports_task).take() {
+            task.abort();
+        }
     }
 }
+
+/// A SIP request, and where its answers go.
+struct SipRequest {
+    via: String,
+    from: String,
+    to: String,
+    call_id: String,
+    cseq: String,
+    sender: PacketSender,
+}
+
+impl SipRequest {
+    fn of(msg: &SipMessage, method: &str, sender: PacketSender) -> Self {
+        let header = |name: &str| msg.header(name).filter(|value| !value.is_empty());
+        let text = |name: &str| header(name).unwrap_or_default().to_string();
+        Self {
+            via: text("via"),
+            from: text("from"),
+            to: text("to"),
+            call_id: header("call-id").map_or_else(|| Uuid::new_v4().to_string(), str::to_string),
+            cseq: header("cseq").map_or_else(|| format!("1 {method}"), str::to_string),
+            sender,
+        }
+    }
+
+    /// Its To, with a tag of the gateway's.
+    fn tagged_to(&self) -> String {
+        format!("{};tag={}", self.to, random_tag())
+    }
+
+    async fn answer(
+        &self,
+        (code, reason): (u16, &str),
+        to: &str,
+        extra: &[(&str, &str)],
+        body: Option<&str>,
+    ) {
+        let mut headers = vec![
+            ("Via", self.via.as_str()),
+            ("From", self.from.as_str()),
+            ("To", to),
+            ("Call-ID", self.call_id.as_str()),
+            ("CSeq", self.cseq.as_str()),
+        ];
+        headers.extend_from_slice(extra);
+        let answer = serialize_sip_response(code, reason, &headers, body);
+        self.sender.send(&answer).await;
+    }
+
+    /// Answers with `status` and nothing more.
+    async fn refuse(&self, status: (u16, &str)) {
+        self.answer(status, &self.tagged_to(), &[], None).await;
+    }
+}
+
+const NOT_ACCEPTABLE_HERE: (u16, &str) = (488, "Not Acceptable Here");
+/// Without a Retry-After: the PBX would not ask again before that time, also once a new gateway
+/// answers.
+const SERVICE_UNAVAILABLE: (u16, &str) = (503, "Service Unavailable");
 
 impl InboundInner {
     fn accept_tcp(self: &Arc<Self>, stream: tokio::net::TcpStream, peer: SocketAddr) {
@@ -659,90 +806,57 @@ impl InboundInner {
         let Some(method) = msg.method.clone() else {
             return;
         };
-        let via = msg.header("via").unwrap_or_default().to_string();
-        let from = msg.header("from").unwrap_or_default().to_string();
-        let to = msg.header("to").unwrap_or_default().to_string();
-        let call_id = msg
-            .header("call-id")
-            .filter(|id| !id.is_empty())
-            .map_or_else(|| Uuid::new_v4().to_string(), str::to_string);
-        let cseq = msg
-            .header("cseq")
-            .filter(|cseq| !cseq.is_empty())
-            .map_or_else(|| format!("1 {method}"), str::to_string);
-        let tagged_to = || format!("{to};tag={}", random_tag());
-
-        let respond = |code: u16,
-                       reason: &'static str,
-                       to_value: String,
-                       extra: Vec<(&'static str, String)>,
-                       body: Option<String>| {
-            let mut headers: Vec<(&str, String)> = vec![
-                ("Via", via.clone()),
-                ("From", from.clone()),
-                ("To", to_value),
-                ("Call-ID", call_id.clone()),
-                ("CSeq", cseq.clone()),
-            ];
-            headers.extend(extra);
-            let borrowed: Vec<(&str, &str)> = headers
-                .iter()
-                .map(|(name, value)| (*name, value.as_str()))
-                .collect();
-            serialize_sip_response(code, reason, &borrowed, body.as_deref())
-        };
-
+        let request = SipRequest::of(&msg, &method, sender);
         if !self.is_peer_allowed(&peer_ip) {
-            sender
-                .send(&respond(403, "Forbidden", tagged_to(), Vec::new(), None))
-                .await;
+            request.refuse((403, "Forbidden")).await;
             return;
         }
 
         match method.as_str() {
+            // A PBX that asks sends its calls elsewhere while the gateway stops.
+            "OPTIONS" if self.calls.are_ending() => request.refuse(SERVICE_UNAVAILABLE).await,
             "OPTIONS" => {
-                let allow = vec![("Allow", "INVITE, ACK, BYE, CANCEL, OPTIONS".to_string())];
-                sender
-                    .send(&respond(200, "OK", tagged_to(), allow, None))
+                let allow = [("Allow", "INVITE, ACK, BYE, CANCEL, OPTIONS")];
+                request
+                    .answer((200, "OK"), &request.tagged_to(), &allow, None)
                     .await;
-                return;
             }
-            "ACK" => return,
+            "ACK" => {}
             "BYE" | "CANCEL" => {
-                let existing = lock(&self.dialogs).get(&call_id).cloned();
+                let existing = lock(&self.dialogs).get(&request.call_id).cloned();
                 if let Some(existing) = existing.as_ref() {
                     existing.remote_ended.store(true, Ordering::SeqCst);
                     existing.rtp.stop_playback();
                     existing.abort.cancel();
                 }
-                let to_value = existing
+                let to = existing
                     .as_ref()
-                    .map_or_else(|| to.clone(), |dialog| dialog.to_header_with_tag.clone());
-                sender
-                    .send(&respond(200, "OK", to_value, Vec::new(), None))
-                    .await;
-                return;
+                    .map_or(request.to.as_str(), |dialog| &dialog.to_header_with_tag);
+                request.answer((200, "OK"), to, &[], None).await;
             }
-            "INVITE" => {}
-            _ => {
-                sender
-                    .send(&respond(
-                        405,
-                        "Method Not Allowed",
-                        tagged_to(),
-                        Vec::new(),
-                        None,
-                    ))
+            "INVITE" => {
+                self.take_call(&msg, request, &peer_ip, transport, local_sip_port)
                     .await;
-                return;
             }
+            _ => request.refuse((405, "Method Not Allowed")).await,
         }
+    }
 
+    /// Answers an INVITE, and runs the called number's policy on the call.
+    async fn take_call(
+        self: Arc<Self>,
+        msg: &SipMessage,
+        request: SipRequest,
+        peer_ip: &str,
+        transport: &'static str,
+        local_sip_port: u16,
+    ) {
+        let (from, to, call_id) = (&request.from, &request.to, &request.call_id);
         // Atomically reserve `call_id` before any `await` so a concurrent UDP INVITE
         // retransmit cannot spawn a duplicate RTP session or webhook.
         let _invite_reservation = {
             let dialogs = lock(&self.dialogs);
-            if dialogs.contains_key(&call_id) {
+            if dialogs.contains_key(call_id) {
                 return;
             }
             let mut in_progress = lock(&self.in_progress_invites);
@@ -754,22 +868,16 @@ impl InboundInner {
                 call_id: call_id.clone(),
             }
         };
+        let Some(call) = self.calls.begin() else {
+            request.refuse(SERVICE_UNAVAILABLE).await;
+            return;
+        };
 
         // 1. 100 Trying.
-        sender
-            .send(&respond(100, "Trying", to.clone(), Vec::new(), None))
-            .await;
+        request.answer((100, "Trying"), to, &[], None).await;
 
         let Ok(sdp_offer) = parse_sdp_answer(&msg.body) else {
-            sender
-                .send(&respond(
-                    488,
-                    "Not Acceptable Here",
-                    tagged_to(),
-                    Vec::new(),
-                    None,
-                ))
-                .await;
+            request.refuse(NOT_ACCEPTABLE_HERE).await;
             return;
         };
 
@@ -808,21 +916,13 @@ impl InboundInner {
             (mode, None) => mode == SipSrtpMode::Required || offer_requires_srtp,
         };
         if not_acceptable {
-            sender
-                .send(&respond(
-                    488,
-                    "Not Acceptable Here",
-                    tagged_to(),
-                    Vec::new(),
-                    None,
-                ))
-                .await;
+            request.refuse(NOT_ACCEPTABLE_HERE).await;
             return;
         }
 
         let local_ip = match self.config.local_ip.as_deref().filter(|ip| !ip.is_empty()) {
             Some(ip) => ip.to_string(),
-            None => detect_local_ip(&peer_ip).await,
+            None => detect_local_ip(peer_ip).await,
         };
         let to_with_tag = if to.contains(";tag=") {
             to.clone()
@@ -843,15 +943,7 @@ impl InboundInner {
             Ok(port) => port,
             Err(error) => {
                 tracing::warn!("Inbound call {call_id}: no RTP port could be opened: {error}");
-                sender
-                    .send(&respond(
-                        503,
-                        "Service Unavailable",
-                        tagged_to(),
-                        Vec::new(),
-                        None,
-                    ))
-                    .await;
+                request.refuse(SERVICE_UNAVAILABLE).await;
                 return;
             }
         };
@@ -867,7 +959,7 @@ impl InboundInner {
         )
         .await;
 
-        let caller_user = Some(extract_sip_user(&from))
+        let caller_user = Some(extract_sip_user(from))
             .filter(|user| !user.is_empty())
             .unwrap_or_else(|| "unknown".to_string());
         let called_user = [msg.request_uri.as_deref().unwrap_or_default(), to.as_str()]
@@ -889,7 +981,7 @@ impl InboundInner {
             via_transport: transport,
             local_ip: local_ip.clone(),
             local_sip_port,
-            sender: sender.clone(),
+            sender: request.sender.clone(),
             rtp,
             abort: CancellationToken::new(),
             remote_ended: AtomicBool::new(false),
@@ -898,14 +990,8 @@ impl InboundInner {
         lock(&self.dialogs).insert(call_id.clone(), Arc::clone(&dialog));
 
         // 2. 180 Ringing, then 200 OK with the SDP answer.
-        sender
-            .send(&respond(
-                180,
-                "Ringing",
-                to_with_tag.clone(),
-                Vec::new(),
-                None,
-            ))
+        request
+            .answer((180, "Ringing"), &to_with_tag, &[], None)
             .await;
         let sdp_answer = build_negotiated_sdp_answer(
             &local_ip,
@@ -913,21 +999,13 @@ impl InboundInner {
             &sdp_offer,
             local_answer_crypto.as_ref(),
         );
-        let ok_headers = vec![
-            (
-                "Contact",
-                format!("<sip:{called_user}@{local_ip}:{local_sip_port}>"),
-            ),
-            ("Content-Type", "application/sdp".to_string()),
+        let contact = format!("<sip:{called_user}@{local_ip}:{local_sip_port}>");
+        let ok_headers = [
+            ("Contact", contact.as_str()),
+            ("Content-Type", "application/sdp"),
         ];
-        sender
-            .send(&respond(
-                200,
-                "OK",
-                to_with_tag,
-                ok_headers,
-                Some(sdp_answer),
-            ))
+        request
+            .answer((200, "OK"), &to_with_tag, &ok_headers, Some(&sdp_answer))
             .await;
 
         // 3. The Incoming Call Policy, and what it says to do.
@@ -936,28 +1014,180 @@ impl InboundInner {
             dialog,
             caller_user,
             called_user,
+            call,
         ));
     }
 
-    async fn post_signed_webhook(
-        &self,
-        url: &str,
-        payload: &impl Serialize,
-    ) -> Vec<InboundCallAction> {
-        let Ok(raw_body) = serde_json::to_string(payload) else {
-            return vec![InboundCallAction::Hangup];
-        };
-        let Some(response) =
-            post_signed(url, raw_body, self.config.gateway_secret.as_deref()).await
-        else {
-            return vec![InboundCallAction::Hangup];
-        };
-        if !response.status().is_success() {
-            return vec![InboundCallAction::Hangup];
+    fn question(&self, url: &str, about: &impl Serialize) -> Option<Question> {
+        Some(Question {
+            url: url.to_string(),
+            raw_body: serde_json::to_string(about).ok()?,
+            secret: self.config.gateway_secret.clone(),
+        })
+    }
+
+    /// Says `text` to the caller, who may hang up meanwhile.
+    async fn say(&self, dialog: &ActiveInboundDialog, text: &str, language: Option<&str>) {
+        let pcm = self
+            .config
+            .tts
+            .synthesize_to_pcm16_mono8k(text, language)
+            .await;
+        if !dialog.has_ended() {
+            let _ = dialog
+                .rtp
+                .stream_pcm16_audio(&pcm, self.config.frame_interval_ms)
+                .await;
         }
-        match read_bounded_response_text(response, MAX_WEBHOOK_RESPONSE_BYTES).await {
-            Some(text) => parse_action_array(&text),
-            None => vec![InboundCallAction::Hangup],
+    }
+
+    /// The language a call to this number is spoken in before OneUptime has named one: the last
+    /// one it named, else that of the voice there is.
+    fn language_of(&self, called_number: &str) -> String {
+        let named = lock(&self.languages).get(called_number).cloned();
+        named
+            .or_else(|| self.config.tts.voice_language())
+            .unwrap_or_else(|| "en".to_string())
+    }
+
+    /// Asks the caller to hold the line while OneUptime does not answer `asking`. `None` when they
+    /// hung up.
+    async fn hold_the_line<T>(
+        &self,
+        dialog: &ActiveInboundDialog,
+        language: &str,
+        unanswered: &Notify,
+        asking: impl Future<Output = T>,
+    ) -> Option<T> {
+        let mut asking = pin!(asking);
+        tokio::select! {
+            answer = &mut asking => return Some(answer),
+            () = unanswered.notified() => {}
+            () = sleep(self.patience.quiet_for) => {}
+        }
+        let words = ServerTranslator::plain(Some(language)).translate_text(HOLD_THE_LINE);
+        loop {
+            // A sentence that has begun is said to its end.
+            let mut said = pin!(self.say(dialog, &words, Some(language)));
+            let mut answer = None;
+            loop {
+                tokio::select! {
+                    () = dialog.abort.cancelled() => return answer,
+                    () = &mut said => break,
+                    given = &mut asking, if answer.is_none() => answer = Some(given),
+                }
+            }
+            if answer.is_some() {
+                return answer;
+            }
+            tokio::select! {
+                () = dialog.abort.cancelled() => return None,
+                answer = &mut asking => return Some(answer),
+                () = sleep(self.patience.says_again_after) => {}
+            }
+        }
+    }
+
+    /// Asks OneUptime what to do with the call, for as long as the gateway's patience lasts. When
+    /// it does not say, the caller hears that the call cannot be put through now, and OneUptime
+    /// hears of the missed call once it answers again.
+    async fn ask_for_steps(
+        &self,
+        dialog: &ActiveInboundDialog,
+        url: &str,
+        about: &impl Serialize,
+        language: &str,
+    ) -> Vec<InboundCallAction> {
+        let hang_up = vec![InboundCallAction::Hangup];
+        let asked_at = time_now();
+        let Some(question) = self.question(url, about) else {
+            return hang_up;
+        };
+        let unanswered = Notify::new();
+        let asking = question.ask(&self.patience, &unanswered);
+        let answer = self
+            .hold_the_line(dialog, language, &unanswered, asking)
+            .await;
+
+        let call_id = &dialog.call_id;
+        let is_missed = match &answer {
+            Some(Ok(steps)) => return steps.clone(),
+            Some(Err(refused)) if refused.is_refusal => {
+                tracing::error!(
+                    "Inbound call {call_id} could not be put through: OneUptime refused to say what to do with it: {}",
+                    refused.why
+                );
+                false
+            }
+            Some(Err(no_answer)) => {
+                tracing::error!(
+                    "Inbound call {call_id} could not be put through: OneUptime did not say for {} seconds what to do with it: {}. OneUptime hears of the missed call once it answers",
+                    self.patience.asks_for.as_secs(),
+                    no_answer.why
+                );
+                true
+            }
+            None => {
+                tracing::error!(
+                    "Inbound call {call_id} was not put through: the caller hung up while OneUptime did not say what to do with it. OneUptime hears of the missed call once it answers"
+                );
+                true
+            }
+        };
+        if is_missed {
+            let missed = ToldLater {
+                about,
+                missed_at: Some(asked_at),
+                ended_at: None,
+            };
+            self.report(dialog, self.question(url, &missed));
+        }
+        if answer.is_some() {
+            let words =
+                ServerTranslator::plain(Some(language)).translate_text(CANNOT_BE_PUT_THROUGH);
+            self.say(dialog, &words, Some(language)).await;
+        }
+        hang_up
+    }
+
+    /// Tells OneUptime how a call ended that needs nothing more of it: now, or once it answers.
+    async fn tell_of_the_end(
+        &self,
+        dialog: &ActiveInboundDialog,
+        url: &str,
+        ended: &DialStatusPayload<'_>,
+    ) -> Vec<InboundCallAction> {
+        let later = ToldLater {
+            about: ended,
+            missed_at: None,
+            ended_at: Some(time_now()),
+        };
+        let Some(question) = self.question(url, ended) else {
+            return vec![InboundCallAction::Hangup];
+        };
+        match timeout(self.patience.quiet_for, question.ask_once()).await {
+            Ok(Ok(steps)) => return steps,
+            Ok(Err(NoAnswer {
+                why,
+                is_refusal: true,
+            })) => tracing::error!(
+                "Inbound call {}: OneUptime refused to hear how it ended: {why}",
+                dialog.call_id
+            ),
+            _ => self.report(dialog, self.question(url, &later)),
+        }
+        vec![InboundCallAction::Hangup]
+    }
+
+    /// Has OneUptime told of the call once it answers again.
+    fn report(&self, dialog: &ActiveInboundDialog, question: Option<Question>) {
+        if let Some(question) = question {
+            self.reports.add(Report {
+                call_id: dialog.call_id.clone(),
+                question,
+                since: Instant::now(),
+                _call: self.calls.go_on(),
+            });
         }
     }
 
@@ -966,19 +1196,19 @@ impl InboundInner {
         dialog: Arc<ActiveInboundDialog>,
         caller_number: String,
         called_number: String,
+        _call: CallInProgress,
     ) {
+        let mut language = self.language_of(&called_number);
+        let came_in = IncomingCallPayload {
+            call_id: &dialog.call_id,
+            from: &caller_number,
+            to: &called_number,
+        };
+        let policy_url = &self.config.incoming_call_webhook_url;
         let mut actions = self
-            .post_signed_webhook(
-                &self.config.incoming_call_webhook_url,
-                &IncomingCallPayload {
-                    call_id: &dialog.call_id,
-                    from: &caller_number,
-                    to: &called_number,
-                },
-            )
+            .ask_for_steps(&dialog, policy_url, &came_in, &language)
             .await;
 
-        let ended = |dialog: &ActiveInboundDialog| dialog.remote_ended.load(Ordering::SeqCst);
         let mut round = 0;
         while !actions.is_empty() && round < MAX_ACTION_ROUNDS {
             round += 1;
@@ -986,23 +1216,20 @@ impl InboundInner {
             let mut should_hangup = false;
 
             for step in &actions {
-                if ended(&dialog) || dialog.abort.is_cancelled() {
+                if dialog.has_ended() {
                     should_hangup = true;
                     break;
                 }
                 match step {
-                    InboundCallAction::Say { text, language } => {
-                        let pcm = self
-                            .config
-                            .tts
-                            .synthesize_to_pcm16_mono8k(text, language.as_deref())
-                            .await;
-                        if !ended(&dialog) {
-                            let _ = dialog
-                                .rtp
-                                .stream_pcm16_audio(&pcm, self.config.frame_interval_ms)
-                                .await;
+                    InboundCallAction::Say {
+                        text,
+                        language: named,
+                    } => {
+                        if let Some(named) = named {
+                            language.clone_from(named);
+                            lock(&self.languages).insert(called_number.clone(), named.clone());
                         }
+                        self.say(&dialog, text, named.as_deref()).await;
                     }
                     InboundCallAction::Dial {
                         to,
@@ -1013,19 +1240,22 @@ impl InboundInner {
                         let result = self
                             .execute_dial_action(&dialog, to, from.as_deref(), *timeout_seconds)
                             .await;
+                        let ended = DialStatusPayload {
+                            call_id: &dialog.call_id,
+                            status: result.status,
+                            duration: result.duration_seconds,
+                            caller_hung_up: result.caller_hung_up || dialog.has_ended(),
+                        };
+                        let is_over =
+                            ended.caller_hung_up || result.status == BridgeStatus::Completed;
                         match status_callback_url {
+                            Some(url) if is_over => {
+                                next_round_actions =
+                                    self.tell_of_the_end(&dialog, url, &ended).await;
+                            }
                             Some(url) => {
-                                next_round_actions = self
-                                    .post_signed_webhook(
-                                        url,
-                                        &DialStatusPayload {
-                                            call_id: &dialog.call_id,
-                                            status: result.status,
-                                            duration: result.duration_seconds,
-                                            caller_hung_up: result.caller_hung_up || ended(&dialog),
-                                        },
-                                    )
-                                    .await;
+                                next_round_actions =
+                                    self.ask_for_steps(&dialog, url, &ended, &language).await;
                             }
                             None => should_hangup = true,
                         }
@@ -1038,13 +1268,13 @@ impl InboundInner {
                 }
             }
 
-            if should_hangup || ended(&dialog) {
+            if should_hangup || dialog.has_ended() {
                 break;
             }
             actions = next_round_actions;
         }
 
-        if !ended(&dialog) {
+        if !dialog.has_ended() {
             self.send_caller_bye(&dialog).await;
         }
         lock(&self.dialogs).remove(&dialog.call_id);
@@ -1150,7 +1380,7 @@ mod tests {
             parse_action_array(
                 r#"[{"action":"SAY","text":"hi","language":"en"},{"action":"dial","to":"+1","timeoutSeconds":5},{"action":"hangup"},{"action":"say"},[1],"x",{"action":["dial"],"to":"2"}]"#
             ),
-            vec![
+            Some(vec![
                 InboundCallAction::Say {
                     text: "hi".to_string(),
                     language: Some("en".to_string())
@@ -1168,10 +1398,11 @@ mod tests {
                     timeout_seconds: None,
                     status_callback_url: None
                 },
-            ]
+            ])
         );
-        assert!(parse_action_array("<Response/>").is_empty());
-        assert!(parse_action_array("{}").is_empty());
-        assert!(parse_action_array("  ").is_empty());
+        assert_eq!(parse_action_array("[]"), Some(Vec::new()));
+        for no_steps in ["<Response/>", "{}", "  ", "", r#"[{"action":"say""#] {
+            assert_eq!(parse_action_array(no_steps), None, "{no_steps}");
+        }
     }
 }

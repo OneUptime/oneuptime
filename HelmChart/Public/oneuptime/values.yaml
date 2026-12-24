@@ -5019,6 +5019,9 @@ sipVoiceGateway:
     # to http://<release>-app:3002/notification/incoming-call/voice inside the cluster.
     webhookUrl: ""
   resources:
+  # Graceful shutdown window (seconds). A gateway that is stopped takes no new
+  # call, and lets those in progress go on for up to 60 seconds.
+  terminationGracePeriodSeconds: 90
   nodeSelector: {}
   affinity: {}
   tolerations: []

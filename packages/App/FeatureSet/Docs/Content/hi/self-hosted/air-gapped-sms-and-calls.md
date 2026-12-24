@@ -174,6 +174,14 @@ sipVoiceGateway:
 
 Docker Compose के लिए `config.env` में `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300`, और वैकल्पिक रूप से `SIP_AUTH_USERNAME` तथा `SIP_PUBLIC_HOST` सेट करें। लाइव पंजीकरण स्थिति (`disabled`, `registering`, `registered`, `failed`), समाप्ति समय, और अवनत स्वास्थ्य `GET /healthz` तथा `POST /test` पर रिपोर्ट किए जाते हैं, और शटडाउन के समय गेटवे `Expires: 0` के साथ सुचारु डी-रजिस्ट्रेशन भेजता है।
 
+### When OneUptime Does Not Answer the Gateway
+
+While OneUptime restarts, for example during an upgrade, the gateway asks it again for half a minute. The caller hears that they should hold the line, and is put through once OneUptime answers.
+
+When it does not answer in that time, the caller hears that the call cannot be put through and that they should try again later. The gateway reports the call once OneUptime answers again, for up to a day, and the policy's owners are told of the missed call. A gateway that is itself restarted before that loses the report: only its log then names the call.
+
+A gateway that is stopped takes no new calls and lets those in progress go on for up to a minute. Docker Compose and the Helm chart give it 90 seconds. In Kubernetes, `sipVoiceGateway.terminationGracePeriodSeconds` changes that time.
+
 ### एन्क्रिप्टेड वॉइस मीडिया (SDES-SRTP)
 
 TLS पर SIP (`transport: tls`) के साथ-साथ SIP वॉइस गेटवे **RFC 3711 / RFC 4568 SDES-SRTP** (`AES_CM_128_HMAC_SHA1_80` और `AES_CM_128_HMAC_SHA1_32`) का समर्थन करता है, जिससे आउटबाउंड कॉल और इनबाउंड B2BUA ब्रिज दोनों में G.711 वॉइस ऑडियो तथा RFC 4733 DTMF अंकों को एंड-टू-एंड एन्क्रिप्ट किया जाता है:

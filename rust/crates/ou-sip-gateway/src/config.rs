@@ -4,6 +4,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ou_config::EnvSource;
 
@@ -200,9 +201,14 @@ impl GatewaySettings {
     }
 }
 
+/// For how long a gateway that is stopped lets the calls in progress go on. Docker Compose and the
+/// Helm chart wait longer than that before they kill it.
+const CALLS_GO_ON_FOR: Duration = Duration::from_secs(60);
+
 /// Starts the gateway as `env` says, and runs it until SIGTERM or SIGINT:
 /// the inbound SIP server when `INCOMING_CALL_WEBHOOK_URL` is set, the
 /// trunk's registration when `SIP_REGISTER_ENABLED` is, and the control API.
+/// Once stopped it takes no new call, and lets those in progress come to their end.
 pub async fn run(env: &EnvSource) -> Result<(), GatewayError> {
     run_until(env, wait_for_shutdown_signal()).await
 }
@@ -279,18 +285,26 @@ async fn run_until(
     println!("OneUptime SIP Voice Gateway listening on port {bound_port}");
 
     shutdown.await;
+    println!(
+        "OneUptime SIP Voice Gateway is stopping: it takes no new calls, and those in progress go on for up to {} seconds",
+        CALLS_GO_ON_FOR.as_secs()
+    );
 
     let stop_registrar = async {
         if let Some(registrar) = registrar.as_ref() {
             registrar.stop().await;
         }
     };
-    let stop_inbound = async {
+    let finish_inbound = async {
         if let Some(inbound) = inbound.as_ref() {
-            inbound.stop().await;
+            inbound.finish(CALLS_GO_ON_FOR).await;
         }
     };
-    tokio::join!(stop_registrar, server.stop(), stop_inbound);
+    tokio::join!(
+        stop_registrar,
+        server.finish(CALLS_GO_ON_FOR),
+        finish_inbound
+    );
     Ok(())
 }
 

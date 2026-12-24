@@ -2,25 +2,58 @@
 
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use chrono::Utc;
+use chrono::{DateTime, TimeDelta, Utc};
 use ou_db_pg::DbError;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use uuid::Uuid;
 
+use super::call::Call;
 use super::formats::{is_bare_digits, with_leading_plus};
+use super::patience::Patience;
 use super::webhook_auth::Webhook;
 use super::*;
-use crate::missed_calls::{NO_ONE_IS_AVAILABLE, POLICY_IS_DISABLED};
+use crate::missed_calls::POLICY_IS_DISABLED;
 use crate::router::alt_callbacks::provider_kind_of;
 use crate::router::stores::ProjectCallSmsConfigRecord;
 use crate::router::{parse_form_params, twilio_webhook_urls, NotificationRouterState};
 
 fn plain_status(status: StatusCode, body: &'static str) -> Response {
     (status, body).into_response()
+}
+
+/// Why the next steps of a call are not worked out.
+enum Stopped {
+    /// There are none: this is the answer.
+    With(Response),
+    /// The database did not answer for as long as a caller can wait.
+    Database(DbError),
+}
+
+impl From<DbError> for Stopped {
+    fn from(error: DbError) -> Self {
+        Self::Database(error)
+    }
+}
+
+fn refused(status: StatusCode, body: &'static str) -> Stopped {
+    Stopped::With(plain_status(status, body))
+}
+
+fn answer_to(steps: Result<Response, Stopped>) -> Response {
+    match steps {
+        Ok(answer) | Err(Stopped::With(answer)) => answer,
+        Err(Stopped::Database(error)) => {
+            tracing::error!(
+                "A phone call could not be put through, because the database did not answer: {error}"
+            );
+            plain_status(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
+        }
+    }
 }
 
 pub(super) fn first_param<'a>(
@@ -38,47 +71,6 @@ pub(super) fn first_param<'a>(
         }
     }
     None
-}
-
-/// Gap-safe rule ordering matching Node's `getIncomingCallRulesToTry`:
-/// skips already-dialled rule and every rule before it in `(order ASC, createdAt ASC)`.
-fn rules_after<'a>(
-    rules: &'a [IncomingCallEscalationRuleRecord],
-    dialled_rule_id: Option<&str>,
-    dialled_order: Option<i32>,
-) -> Vec<&'a IncomingCallEscalationRuleRecord> {
-    if let Some(id) = dialled_rule_id {
-        if let Some(idx) = rules.iter().position(|r| r.id.eq_ignore_ascii_case(id)) {
-            return rules[idx + 1..].iter().collect();
-        }
-    }
-    if let Some(order) = dialled_order {
-        return rules.iter().filter(|r| r.order > order).collect();
-    }
-    rules.iter().collect()
-}
-
-async fn next_rule_with_responder(
-    store: &dyn IncomingCallStore,
-    policy_id: &str,
-    project_id: &str,
-    dialled_rule_id: Option<&str>,
-    dialled_order: Option<i32>,
-) -> Result<Option<(IncomingCallEscalationRuleRecord, IncomingCallResponder)>, DbError> {
-    let rules = store.list_escalation_rules(policy_id).await?;
-    for rule in rules_after(&rules, dialled_rule_id, dialled_order) {
-        if let Some(responder) = store.resolve_responder_for_rule(project_id, rule).await? {
-            return Ok(Some((rule.clone(), responder)));
-        }
-    }
-    Ok(None)
-}
-
-fn dial_status_callback_url(public_base: &str, call_log_id: &str, item_id: &str) -> String {
-    format!(
-        "{}/notification/incoming-call/dial-status/{call_log_id}/{item_id}",
-        public_base.trim_end_matches('/')
-    )
 }
 
 /// Extracted incoming call webhook fields normalized across Twilio/Plivo (form-encoded),
@@ -224,22 +216,18 @@ const DIALLED_CALL: Unusable = Unusable {
 async fn config_that_signed(
     webhook: &Webhook<'_>,
     store: &dyn IncomingCallStore,
+    patience: Patience,
     config_id: Option<&str>,
     unusable: &Unusable,
-) -> Result<ProjectCallSmsConfigRecord, Response> {
+) -> Result<ProjectCallSmsConfigRecord, Stopped> {
     let Some(config_id) = config_id else {
-        return Err(plain_status(StatusCode::BAD_REQUEST, unusable.not_named));
+        return Err(refused(StatusCode::BAD_REQUEST, unusable.not_named));
     };
-    let config = match store.find_call_sms_config(config_id).await {
-        Ok(Some(config)) => config,
-        Ok(None) => return Err(plain_status(StatusCode::BAD_REQUEST, unusable.not_found)),
-        Err(e) => {
-            tracing::error!("Failed to load call/SMS config {config_id} for incoming call: {e}");
-            return Err(plain_status(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Internal Server Error",
-            ));
-        }
+    let config = patience
+        .again(|| store.find_call_sms_config(config_id))
+        .await?;
+    let Some(config) = config else {
+        return Err(refused(StatusCode::BAD_REQUEST, unusable.not_found));
     };
     if let Err(reason) = webhook.check(&config, Utc::now().timestamp()) {
         tracing::warn!(
@@ -248,27 +236,32 @@ async fn config_that_signed(
             provider = ?provider_kind_of(&config),
             "Incoming call webhook refused: {reason}"
         );
-        return Err(plain_status(StatusCode::FORBIDDEN, "Forbidden"));
+        return Err(refused(StatusCode::FORBIDDEN, "Forbidden"));
     }
     Ok(config)
 }
 
-/// Writes `patch` to a call's log. When that fails the caller is served all the same, and the
-/// server's log says what the call's own does not.
-async fn write_call_log(
-    store: &dyn IncomingCallStore,
-    call_log_id: &str,
-    patch: &IncomingCallLogPatch,
-) {
-    if let Err(error) = store.update_call_log(call_log_id, patch).await {
-        tracing::error!(
-            call_log_id,
-            status = patch.status.as_deref(),
-            has_ended = patch.ended_at.is_some(),
-            %error,
-            "What became of an incoming call could not be written to its log. When it reached nobody, its policy's owners are not told."
-        );
+/// For how long after the end of a call its provider may still ask about it, because the answer
+/// did not arrive.
+const ASKS_AGAIN_FOR: TimeDelta = TimeDelta::minutes(2);
+/// For how long the SIP voice gateway tells of a call OneUptime did not answer for: a day, and a
+/// little more.
+const REPORTS_FOR: TimeDelta = TimeDelta::hours(25);
+
+/// The time `field` of what the SIP voice gateway tells OneUptime later, because it did not answer
+/// then. A clock that is wrong is not believed.
+fn time_of(
+    answer: &IncomingCallAnswerFormat,
+    body: &[u8],
+    field: &str,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    if !matches!(answer, IncomingCallAnswerFormat::SipGatewayActions { .. }) {
+        return None;
     }
+    let report: Value = serde_json::from_slice(body).ok()?;
+    let time = DateTime::parse_from_rfc3339(report.get(field)?.as_str()?).ok()?;
+    Some(time.to_utc().clamp(now - REPORTS_FOR, now))
 }
 
 /// `POST /incoming-call/voice` — handles a new incoming phone call routed by policy.
@@ -278,47 +271,54 @@ pub(crate) async fn handle_incoming_call_voice(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let params = parse_form_params(&body);
-    let fields = extract_incoming_call_fields(&body, &params);
+    answer_to(new_call(state, &uri, &headers, &body).await)
+}
+
+async fn new_call(
+    state: Arc<NotificationRouterState>,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Response, Stopped> {
+    let params = parse_form_params(body);
+    let fields = extract_incoming_call_fields(body, &params);
     let Some(called_phone) = fields.called_phone.as_deref() else {
-        return plain_status(StatusCode::BAD_REQUEST, "Bad Request");
+        return Err(refused(StatusCode::BAD_REQUEST, "Bad Request"));
     };
     let caller_phone = fields.caller_phone.unwrap_or_else(|| "unknown".to_owned());
-    let provider_call_id = fields.provider_call_id.unwrap_or_default();
 
-    let Some(store) = &state.incoming_call_store else {
-        return plain_status(StatusCode::BAD_REQUEST, "Configuration error");
+    let Some(store) = state.incoming_call_store.clone() else {
+        return Err(refused(StatusCode::BAD_REQUEST, "Configuration error"));
     };
+    let patience = Patience::from_now();
 
     // Vonage and Plivo name the number called by its digits alone, without the `+` it was
     // bought and is kept with: the policy is found by either.
     let mut routing_phone = called_phone.to_owned();
-    let mut found = store.find_policy_by_phone(called_phone).await;
-    if matches!(found, Ok(None)) && is_bare_digits(called_phone) {
+    let mut found = patience
+        .again(|| store.find_policy_by_phone(called_phone))
+        .await?;
+    if found.is_none() && is_bare_digits(called_phone) {
         routing_phone = with_leading_plus(called_phone);
-        found = store.find_policy_by_phone(&routing_phone).await;
+        found = patience
+            .again(|| store.find_policy_by_phone(&routing_phone))
+            .await?;
     }
-    let (policy, config_id) = match found {
-        Ok(Some(found)) => found,
-        Ok(None) => return plain_status(StatusCode::NOT_FOUND, "Policy not found"),
-        Err(e) => {
-            tracing::error!("Incoming call policy lookup failed: {e}");
-            return plain_status(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
-        }
+    let Some((policy, config_id)) = found else {
+        return Err(refused(StatusCode::NOT_FOUND, "Policy not found"));
     };
 
-    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
+    let urls = twilio_webhook_urls(&state.twilio_public_base_url, headers, uri);
     let webhook = Webhook {
-        headers: &headers,
+        headers,
         urls: &urls,
         params: &params,
-        body: &body,
+        body,
     };
-    let answer =
-        match config_that_signed(&webhook, store.as_ref(), config_id.as_deref(), &NEW_CALL).await {
-            Ok(config) => IncomingCallAnswerFormat::of(&config),
-            Err(refusal) => return refusal,
-        };
+    let config_id = config_id.as_deref();
+    let config =
+        config_that_signed(&webhook, store.as_ref(), patience, config_id, &NEW_CALL).await?;
+    let answer = IncomingCallAnswerFormat::of(&config);
     // The caller's number with its `+`, as Node logged Vonage's and Plivo's
     // (`parseIncomingCallWebhook`).
     let caller_phone = if answer.names_numbers_without_plus() && caller_phone != "unknown" {
@@ -327,125 +327,49 @@ pub(crate) async fn handle_incoming_call_voice(
         caller_phone
     };
 
-    let call_log = match store
-        .create_call_log(&NewIncomingCallLog {
-            project_id: policy.project_id.clone(),
-            incoming_call_policy_id: policy.id.clone(),
-            caller_phone_number: caller_phone,
-            routing_phone_number: routing_phone.clone(),
-            call_provider_call_id: provider_call_id,
-        })
-        .await
-    {
-        Ok(log) => log,
-        Err(e) => {
-            tracing::error!("Failed to create IncomingCallLog: {e}");
-            return plain_status(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
-        }
+    let now = Utc::now();
+    let missed_at = time_of(&answer, body, "missedAt", now);
+    let asked_for = if missed_at.is_some() {
+        REPORTS_FOR
+    } else {
+        ASKS_AGAIN_FOR
     };
-
-    if !policy.is_enabled {
-        write_call_log(
-            store.as_ref(),
-            &call_log.id,
-            &IncomingCallLogPatch {
+    let new_log = NewIncomingCallLog {
+        id: Uuid::new_v4(),
+        project_id: policy.project_id.clone(),
+        incoming_call_policy_id: policy.id.clone(),
+        caller_phone_number: caller_phone,
+        routing_phone_number: routing_phone,
+        call_provider_call_id: fields.provider_call_id.unwrap_or_default(),
+        started_at: missed_at.unwrap_or(now),
+        same_call_ended_after: now - asked_for,
+    };
+    let log = patience
+        .again(|| store.find_or_create_call_log(&new_log))
+        .await?;
+    let call = Call {
+        state,
+        store,
+        patience,
+        answer,
+        policy,
+        log,
+    };
+    if call.log.ended_at.is_none() {
+        if !call.policy.is_enabled {
+            call.end(IncomingCallLogPatch {
                 status: Some("Failed".to_owned()),
                 status_message: Some(POLICY_IS_DISABLED.to_owned()),
-                ended_at: Some(Utc::now()),
+                ended_at: Some(missed_at.unwrap_or(now)),
                 ..IncomingCallLogPatch::default()
-            },
-        )
-        .await;
-        let policy_off = answer.spoken(
-            None,
-            INCOMING_CALL_POLICY_OFF_MESSAGE,
-            policy.greeting_language.as_deref(),
-        );
-        return answer.hangup(Some(&policy_off), policy.greeting_language.as_deref());
-    }
-
-    let first =
-        match next_rule_with_responder(store.as_ref(), &policy.id, &policy.project_id, None, None)
-            .await
-        {
-            Ok(res) => res,
-            Err(e) => {
-                tracing::error!("Failed to resolve incoming call escalation rule: {e}");
-                return plain_status(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
-            }
-        };
-
-    let Some((first_rule, responder)) = first else {
-        write_call_log(
-            store.as_ref(),
-            &call_log.id,
-            &IncomingCallLogPatch {
-                status: Some("Failed".to_owned()),
-                status_message: Some(NO_ONE_IS_AVAILABLE.to_owned()),
-                ended_at: Some(Utc::now()),
-                ..IncomingCallLogPatch::default()
-            },
-        )
-        .await;
-        let msg = answer.spoken(
-            policy.no_one_available_message.as_deref(),
-            DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
-            policy.greeting_language.as_deref(),
-        );
-        return answer.hangup(Some(&msg), policy.greeting_language.as_deref());
-    };
-
-    if first_rule.order != 1 {
-        write_call_log(
-            store.as_ref(),
-            &call_log.id,
-            &IncomingCallLogPatch {
-                current_escalation_rule_order: Some(first_rule.order),
-                ..IncomingCallLogPatch::default()
-            },
-        )
-        .await;
-    }
-
-    let item = match store
-        .create_call_log_item(&NewIncomingCallLogItem {
-            project_id: policy.project_id.clone(),
-            incoming_call_log_id: call_log.id.clone(),
-            incoming_call_policy_id: policy.id.clone(),
-            incoming_call_policy_escalation_rule_id: first_rule.id.clone(),
-            user_id: responder.user_id.clone(),
-            user_phone_number: responder.phone_number.clone(),
-        })
-        .await
-    {
-        Ok(item) => item,
-        Err(e) => {
-            tracing::error!("Failed to create IncomingCallLogItem: {e}");
-            return plain_status(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
+            })
+            .await?;
+        } else if let Some(missed_at) = missed_at {
+            let why = "OneUptime could not be reached when the call came in.";
+            return Ok(call.was_missed(missed_at, why).await?);
         }
-    };
-
-    let greeting = answer.spoken(
-        policy.greeting_message.as_deref(),
-        DEFAULT_INCOMING_CALL_GREETING_MESSAGE,
-        policy.greeting_language.as_deref(),
-    );
-    let callback_url =
-        dial_status_callback_url(&state.twilio_public_base_url, &call_log.id, &item.id);
-    let from_number = call_log
-        .routing_phone_number
-        .as_deref()
-        .unwrap_or(&routing_phone);
-    let ring_seconds = incoming_call_ring_seconds(first_rule.escalate_after_seconds);
-
-    answer.greeting_and_dial(
-        &greeting,
-        &responder.phone_number,
-        from_number,
-        ring_seconds,
-        &callback_url,
-        policy.greeting_language.as_deref(),
-    )
+    }
+    Ok(call.begin().await?)
 }
 
 #[derive(Debug, Deserialize)]
@@ -465,15 +389,15 @@ pub(crate) async fn handle_incoming_call_dial_status_path(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    handle_incoming_call_dial_status_inner(
+    let steps = dialled_call(
         state,
         &call_log_id,
         &call_log_item_id,
-        uri,
-        headers,
-        body,
-    )
-    .await
+        &uri,
+        &headers,
+        &body,
+    );
+    answer_to(steps.await)
 }
 
 /// `POST /incoming-call/dial-status?callLogId=...&callLogItemId=...` query-parameter variant.
@@ -487,122 +411,102 @@ pub(crate) async fn handle_incoming_call_dial_status_query(
     let (Some(call_log_id), Some(call_log_item_id)) = (q.call_log_id, q.call_log_item_id) else {
         return plain_status(StatusCode::BAD_REQUEST, "Invalid webhook URL");
     };
-    handle_incoming_call_dial_status_inner(
+    let steps = dialled_call(
         state,
         &call_log_id,
         &call_log_item_id,
-        uri,
-        headers,
-        body,
-    )
-    .await
+        &uri,
+        &headers,
+        &body,
+    );
+    answer_to(steps.await)
 }
 
-async fn handle_incoming_call_dial_status_inner(
+async fn dialled_call(
     state: Arc<NotificationRouterState>,
     call_log_id: &str,
     call_log_item_id: &str,
-    uri: axum::http::Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let Some(store) = &state.incoming_call_store else {
-        return plain_status(StatusCode::BAD_REQUEST, "Configuration error");
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Response, Stopped> {
+    let Some(store) = state.incoming_call_store.clone() else {
+        return Err(refused(StatusCode::BAD_REQUEST, "Configuration error"));
     };
+    let patience = Patience::from_now();
 
-    let call_log = match store.find_call_log_by_id(call_log_id).await {
-        Ok(Some(log)) => log,
-        Ok(None) => return plain_status(StatusCode::NOT_FOUND, "Call log not found"),
-        Err(e) => {
-            tracing::error!("Failed to load IncomingCallLog: {e}");
-            return plain_status(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
-        }
+    let log = patience
+        .again(|| store.find_call_log_by_id(call_log_id))
+        .await?;
+    let Some(log) = log else {
+        return Err(refused(StatusCode::NOT_FOUND, "Call log not found"));
     };
-
-    let policy = match store
-        .find_policy_by_id(&call_log.incoming_call_policy_id)
-        .await
-    {
-        Ok(Some(p)) => p,
-        Ok(None) => return plain_status(StatusCode::BAD_REQUEST, "Configuration error"),
-        Err(e) => {
-            tracing::error!("Failed to load IncomingCallPolicy: {e}");
-            return plain_status(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
-        }
+    let policy = patience
+        .again(|| store.find_policy_by_id(&log.incoming_call_policy_id))
+        .await?;
+    let Some(policy) = policy else {
+        return Err(refused(StatusCode::BAD_REQUEST, "Configuration error"));
     };
+    let config_id = patience
+        .again(|| store.find_phone_config_id(&policy.id, log.routing_phone_number.as_deref()))
+        .await?
+        .or_else(|| policy.project_call_sms_config_id.clone());
 
-    let config_id = match store
-        .find_phone_config_id(&policy.id, call_log.routing_phone_number.as_deref())
-        .await
-    {
-        Ok(Some(id)) => Some(id),
-        Ok(None) => policy.project_call_sms_config_id.clone(),
-        Err(e) => {
-            tracing::error!("Failed to resolve phone config for dial-status: {e}");
-            return plain_status(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
-        }
-    };
-
-    let params = parse_form_params(&body);
-    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
+    let params = parse_form_params(body);
+    let urls = twilio_webhook_urls(&state.twilio_public_base_url, headers, uri);
     let webhook = Webhook {
-        headers: &headers,
+        headers,
         urls: &urls,
         params: &params,
-        body: &body,
+        body,
     };
-    let answer = match config_that_signed(
-        &webhook,
-        store.as_ref(),
-        config_id.as_deref(),
-        &DIALLED_CALL,
-    )
-    .await
-    {
-        Ok(config) => IncomingCallAnswerFormat::of(&config),
-        Err(refusal) => return refusal,
-    };
-
-    let item = match store.find_call_log_item_by_id(call_log_item_id).await {
-        Ok(Some(it)) => it,
-        Ok(None) => return answer.hangup(None, None),
-        Err(e) => {
-            tracing::error!("Failed to load IncomingCallLogItem: {e}");
-            return plain_status(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
-        }
+    let config_id = config_id.as_deref();
+    let config =
+        config_that_signed(&webhook, store.as_ref(), patience, config_id, &DIALLED_CALL).await?;
+    let call = Call {
+        state,
+        store,
+        patience,
+        answer: IncomingCallAnswerFormat::of(&config),
+        policy,
+        log,
     };
 
-    if !item.incoming_call_log_id.eq_ignore_ascii_case(&call_log.id) {
-        return plain_status(
+    let item = patience
+        .again(|| call.store.find_call_log_item_by_id(call_log_item_id))
+        .await?;
+    let Some(item) = item else {
+        return Ok(call.hang_up());
+    };
+    if !item.incoming_call_log_id.eq_ignore_ascii_case(&call.log.id) {
+        return Err(refused(
             StatusCode::BAD_REQUEST,
             "Call log item does not belong to this call log",
-        );
+        ));
     }
 
     // Idempotency: if the call already ended, do not dial anyone again.
-    if call_log.ended_at.is_some() {
-        return answer.hangup(None, None);
+    if call.log.ended_at.is_some() {
+        return Ok(call.last_words());
     }
 
-    let result = match &answer {
+    let result = match &call.answer {
         // Vonage and Plivo report the dialled call in words of their own
         // (`parseDialStatusWebhook`); a Vonage event of a call still ringing ends nothing.
         IncomingCallAnswerFormat::VonageNcco | IncomingCallAnswerFormat::PlivoXml { .. } => {
-            match answer.dial_result(&body, &params) {
+            match call.answer.dial_result(body, &params) {
                 Some(result) => result,
-                None => return answer.hangup(None, None),
+                None => return Ok(call.hang_up()),
             }
         }
         IncomingCallAnswerFormat::Twiml { .. }
         | IncomingCallAnswerFormat::Texml { .. }
         | IncomingCallAnswerFormat::SipGatewayActions { .. } => {
-            twilio_or_gateway_dial_result(&answer, &body, &params)
+            twilio_or_gateway_dial_result(&call.answer, body, &params)
         }
     };
-    let dial_duration_secs = result.duration_secs.unwrap_or(0);
     let is_answered = result.status == "completed";
     let caller_hung_up = !is_answered && result.caller_hung_up;
-
     let attempt_status = if is_answered {
         "Connected"
     } else if caller_hung_up {
@@ -616,134 +520,40 @@ async fn handle_incoming_call_dial_status_inner(
     };
 
     let now = Utc::now();
+    let missed_at = time_of(&call.answer, body, "missedAt", now);
+    let ended_at = time_of(&call.answer, body, "endedAt", now)
+        .or(missed_at)
+        .unwrap_or(now);
     let attempt = IncomingCallLogItemPatch {
         status: Some(attempt_status.to_owned()),
-        dial_duration_in_seconds: Some(dial_duration_secs),
+        dial_duration_in_seconds: Some(result.duration_secs.unwrap_or(0)),
         is_answered: Some(is_answered),
-        ended_at: Some(now),
+        ended_at: Some(ended_at),
     };
-    if let Err(error) = store.update_call_log_item(&item.id, &attempt).await {
-        tracing::error!(
-            call_log_id = %call_log.id,
-            attempt = %item.id,
-            status = attempt_status,
-            %error,
-            "How ringing somebody ended could not be written to an incoming call's log"
-        );
-    }
+    patience
+        .again(|| call.store.update_call_log_item(&item.id, &attempt))
+        .await?;
 
-    if is_answered {
-        write_call_log(
-            store.as_ref(),
-            &call_log.id,
-            &IncomingCallLogPatch {
-                status: Some("Completed".to_owned()),
-                answered_by_user_id: item.user_id.clone(),
-                ended_at: Some(now),
-                ..IncomingCallLogPatch::default()
-            },
-        )
-        .await;
-        return answer.hangup(None, None);
-    }
-
-    if caller_hung_up {
-        write_call_log(
-            store.as_ref(),
-            &call_log.id,
-            &IncomingCallLogPatch {
-                status: Some("CallerHungUp".to_owned()),
-                ended_at: Some(now),
-                ..IncomingCallLogPatch::default()
-            },
-        )
-        .await;
-        return answer.hangup(None, None);
-    }
-
-    // Advance to the next escalation rule with an available responder.
-    if let Ok(Some((next_rule, next_responder))) = next_rule_with_responder(
-        store.as_ref(),
-        &policy.id,
-        &policy.project_id,
-        item.incoming_call_policy_escalation_rule_id.as_deref(),
-        Some(call_log.current_escalation_rule_order),
-    )
-    .await
-    {
-        write_call_log(
-            store.as_ref(),
-            &call_log.id,
-            &IncomingCallLogPatch {
-                current_escalation_rule_order: Some(next_rule.order),
-                status: Some("Escalated".to_owned()),
-                ..IncomingCallLogPatch::default()
-            },
-        )
-        .await;
-        return dial_next_responder(
-            &answer,
-            store.as_ref(),
-            &state.twilio_public_base_url,
-            &policy,
-            &call_log,
-            &next_rule,
-            &next_responder,
-        )
-        .await;
-    }
-
-    // Repeat policy from first available rule if repeats remain.
-    let repeats_allowed = incoming_call_policy_repeats_allowed(
-        policy.repeat_policy_if_no_one_answers,
-        policy.repeat_policy_if_no_one_answers_times,
-    );
-    if call_log.repeat_count < repeats_allowed {
-        if let Ok(Some((repeat_rule, repeat_responder))) =
-            next_rule_with_responder(store.as_ref(), &policy.id, &policy.project_id, None, None)
-                .await
-        {
-            write_call_log(
-                store.as_ref(),
-                &call_log.id,
-                &IncomingCallLogPatch {
-                    current_escalation_rule_order: Some(repeat_rule.order),
-                    repeat_count: Some(call_log.repeat_count + 1),
-                    status: Some("Escalated".to_owned()),
-                    ..IncomingCallLogPatch::default()
-                },
-            )
-            .await;
-            return dial_next_responder(
-                &answer,
-                store.as_ref(),
-                &state.twilio_public_base_url,
-                &policy,
-                &call_log,
-                &repeat_rule,
-                &repeat_responder,
-            )
-            .await;
-        }
-    }
-
-    // Nobody answered and no repeats left.
-    write_call_log(
-        store.as_ref(),
-        &call_log.id,
-        &IncomingCallLogPatch {
-            status: Some("NoAnswer".to_owned()),
-            ended_at: Some(now),
+    if is_answered || caller_hung_up {
+        let status = if is_answered {
+            "Completed"
+        } else {
+            "CallerHungUp"
+        };
+        call.end(IncomingCallLogPatch {
+            status: Some(status.to_owned()),
+            answered_by_user_id: item.user_id.filter(|_| is_answered),
+            ended_at: Some(ended_at),
             ..IncomingCallLogPatch::default()
-        },
-    )
-    .await;
-    let no_answer_msg = answer.spoken(
-        policy.no_answer_message.as_deref(),
-        DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE,
-        policy.greeting_language.as_deref(),
-    );
-    answer.hangup(Some(&no_answer_msg), policy.greeting_language.as_deref())
+        })
+        .await?;
+        return Ok(call.hang_up());
+    }
+    if let Some(missed_at) = missed_at {
+        let why = "OneUptime could not be reached when the next person was to be called.";
+        return Ok(call.was_missed(missed_at, why).await?);
+    }
+    Ok(call.hand_on(&item).await?)
 }
 
 /// The dialled responder's call as Twilio (`DialCallStatus`, `CallStatus`) or the SIP voice
@@ -780,53 +590,4 @@ fn twilio_or_gateway_dial_result(
             || gateway_says_caller_hung_up,
         duration_secs: fields.dial_duration_secs,
     }
-}
-
-async fn dial_next_responder(
-    answer: &IncomingCallAnswerFormat,
-    store: &dyn IncomingCallStore,
-    public_base: &str,
-    policy: &IncomingCallPolicyRecord,
-    call_log: &IncomingCallLogRecord,
-    rule: &IncomingCallEscalationRuleRecord,
-    responder: &IncomingCallResponder,
-) -> Response {
-    let next_item = match store
-        .create_call_log_item(&NewIncomingCallLogItem {
-            project_id: policy.project_id.clone(),
-            incoming_call_log_id: call_log.id.clone(),
-            incoming_call_policy_id: policy.id.clone(),
-            incoming_call_policy_escalation_rule_id: rule.id.clone(),
-            user_id: responder.user_id.clone(),
-            user_phone_number: responder.phone_number.clone(),
-        })
-        .await
-    {
-        Ok(item) => item,
-        Err(e) => {
-            tracing::error!("Failed to create escalation IncomingCallLogItem: {e}");
-            return plain_status(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
-        }
-    };
-    let callback_url = dial_status_callback_url(public_base, &call_log.id, &next_item.id);
-    let from_number = call_log
-        .routing_phone_number
-        .as_deref()
-        .or(policy.routing_phone_number.as_deref())
-        .unwrap_or("");
-    let ring_seconds = incoming_call_ring_seconds(rule.escalate_after_seconds);
-
-    let next_engineer = answer.spoken(
-        None,
-        INCOMING_CALL_NEXT_ENGINEER_MESSAGE,
-        policy.greeting_language.as_deref(),
-    );
-    answer.greeting_and_dial(
-        &next_engineer,
-        &responder.phone_number,
-        from_number,
-        ring_seconds,
-        &callback_url,
-        policy.greeting_language.as_deref(),
-    )
 }

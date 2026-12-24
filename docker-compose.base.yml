@@ -918,7 +918,9 @@ services:
     profiles:
       - sip-voice-gateway
     restart: always
-    stop_grace_period: 30s
+    # Once stopped it takes no new call, and lets those in progress go on for up
+    # to a minute.
+    stop_grace_period: 90s
     networks:
       - oneuptime
     environment:

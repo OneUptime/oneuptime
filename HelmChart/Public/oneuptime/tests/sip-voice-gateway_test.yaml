@@ -118,6 +118,31 @@ tests:
           value: 3500
         documentIndex: 1
 
+  # A gateway that is stopped lets the calls in progress go on for up to 60
+  # seconds (CALLS_GO_ON_FOR in rust/crates/ou-sip-gateway/src/config.rs).
+  - it: lets the calls in progress go on before Kubernetes kills the gateway
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 90
+        documentIndex: 0
+
+  - it: takes another stop time for the gateway, zero included
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+      sipVoiceGateway.terminationGracePeriodSeconds: 0
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 0
+        documentIndex: 0
+
   - it: supports existingSecret for SIP Voice Gateway credentials
     templates:
       - templates/sip-voice-gateway.yaml
