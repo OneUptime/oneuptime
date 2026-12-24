@@ -32,7 +32,8 @@ use crate::public_note_approval::{
     PUBLIC_NOTE_REJECT_REASON_FIELD, SUBMIT_REJECT_PUBLIC_NOTE,
 };
 use crate::remediation_approval::{
-    build_remediation_approval_modal, is_remediation_action, SUBMIT_APPROVE_REMEDIATION,
+    build_remediation_approval_modal, decode_slack_modal_metadata, encode_slack_modal_metadata,
+    is_remediation_action, SUBMIT_APPROVE_REMEDIATION,
 };
 use crate::router::{json_error, parse_form_params, NotificationRouterState};
 use crate::slack::{build_slack_blocks, markdown_to_slack_mrkdwn, SlackBlockInput, SlackClient};
@@ -531,15 +532,17 @@ async fn submit_new_incident_modal(
 async fn submit_reject_public_note_modal(
     state: &NotificationRouterState,
     pool: &PgPool,
-    service: &PgService,
     workspace: ChatWorkspace<'_>,
     slack_user_id: &str,
     payload: &Value,
+    slack: &SlackClient,
 ) -> Response {
-    let signed_value = payload
-        .pointer("/view/private_metadata")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let opened = decode_slack_modal_metadata(
+        payload
+            .pointer("/view/private_metadata")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    );
     let reason = payload
         .pointer("/view/state/values/reason/reason/value")
         .and_then(Value::as_str);
@@ -556,38 +559,38 @@ async fn submit_reject_public_note_modal(
     let pressed = press_public_note_approval(
         state,
         pool,
-        service,
         PublicNoteApprovalPress {
             workspace,
             chat_user_id: slack_user_id,
             action_id: SUBMIT_REJECT_PUBLIC_NOTE,
-            signed_value,
+            signed_value: &opened.action_value,
             reject_reason: reason,
         },
     )
     .await;
-    let msg = match pressed {
-        PublicNoteApprovalPressed::Answer(msg) => msg,
-        PublicNoteApprovalPressed::OpenRejectForm { .. } => "Rejected public note.".to_owned(),
-    };
-    if let Some(url) = payload.get("response_url").and_then(Value::as_str) {
-        let slack = slack_client_for_state(state);
-        let _ = slack
-            .post_response_url(
-                url,
-                &json!({
-                    "response_type": "ephemeral",
-                    "replace_original": false,
-                    "text": msg
-                }),
+    if let (PublicNoteApprovalPressed::Answer(answer), Some(channel_id)) =
+        (pressed, opened.channel_id.as_deref())
+    {
+        if let Some(token) = slack_bot_token_for_workspace(pool, state, workspace).await {
+            let text = slack_answer(&answer);
+            let blocks = build_slack_blocks(
+                &[SlackBlockInput::Markdown(answer.into_string())],
+                &HashMap::new(),
+                false,
             )
-            .await;
+            .blocks;
+            if let Err(error) = slack
+                .chat_post_ephemeral(&token, channel_id, slack_user_id, &text, Some(&blocks))
+                .await
+            {
+                tracing::warn!(
+                    %error,
+                    "Could not tell in Slack what a public note's rejection came to."
+                );
+            }
+        }
     }
-    (
-        StatusCode::OK,
-        Json(json!({ "response_action": "clear", "message": msg })),
-    )
-        .into_response()
+    (StatusCode::OK, Json(json!({ "response_action": "clear" }))).into_response()
 }
 
 /// A submitted Add Note form: the note saved on its record as the member who submitted it,
@@ -797,7 +800,6 @@ async fn handle_single_slack_action(ctx: &SlackActionContext<'_>, act: &Value) -
         return match press_public_note_approval(
             ctx.state,
             ctx.pool,
-            ctx.service,
             PublicNoteApprovalPress {
                 workspace: ctx.workspace,
                 chat_user_id: ctx.slack_user_id,
@@ -808,7 +810,7 @@ async fn handle_single_slack_action(ctx: &SlackActionContext<'_>, act: &Value) -
         )
         .await
         {
-            PublicNoteApprovalPressed::Answer(answer) => Some(answer),
+            PublicNoteApprovalPressed::Answer(answer) => Some(slack_answer(&answer)),
             PublicNoteApprovalPressed::OpenRejectForm {
                 project_id,
                 signed_value,
@@ -817,10 +819,15 @@ async fn handle_single_slack_action(ctx: &SlackActionContext<'_>, act: &Value) -
                     ctx.trigger_id,
                     bot_token_of(ctx.state, project_id, "Slack").await,
                 ) {
-                    let view = build_slack_reject_public_note_modal(&signed_value);
+                    let channel_id = ctx.payload.pointer("/channel/id").and_then(Value::as_str);
+                    let view = build_slack_reject_public_note_modal(&encode_slack_modal_metadata(
+                        &signed_value,
+                        channel_id,
+                        None,
+                    ));
                     let _ = ctx.slack.views_open(&bot_token, trigger, &view).await;
                 }
-                Some("Opened reject public note dialog.".to_owned())
+                None
             }
         };
     }
@@ -982,10 +989,10 @@ pub(crate) async fn handle_slack_actions(
             return submit_reject_public_note_modal(
                 &state,
                 pool,
-                service,
                 workspace,
                 slack_user_id,
                 &payload,
+                &slack,
             )
             .await;
         }

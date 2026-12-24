@@ -4,6 +4,123 @@ use super::*;
 // `PublicNoteApprovalRoutes`
 // ============================================================================
 
+/// `PublicNoteApprovalEventType`: the notes of incidents and their episodes, and those of
+/// maintenance events, are approved by steps of their own.
+const INCIDENT: &str = "Incident";
+const MAINTENANCE: &str = "ScheduledMaintenance";
+
+/// Runs SQL in the test's database.
+async fn execute(sql: String) -> TestResult {
+    let pool = ou_domain_incidents::testing::pool().ok_or("no database")?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&pool)
+        .await?;
+    Ok(())
+}
+
+/// The id of `PROJ`'s approval step at place `order` for the notes of `event_type`.
+fn step_id(event_type: &str, order: u32) -> String {
+    let start = if event_type == INCIDENT { "57" } else { "58" };
+    format!("{start}000000-0000-4000-8000-{order:012}")
+}
+
+/// Has these steps approve `PROJ`'s notes of `event_type`: the place, the name, the people and
+/// the teams of each.
+async fn approve_by(event_type: &str, steps: &[(u32, &str, &[&str], &[&str])]) -> TestResult {
+    for (order, name, people, teams) in steps {
+        let step = step_id(event_type, *order);
+        let mut sql = format!(
+            r#"INSERT INTO "PublicNoteApprovalStep" ("_id", "version", "projectId", "eventType", "name", "order")
+               VALUES ('{step}', 1, '{PROJ}', '{event_type}', '{name}', {order});"#
+        );
+        for (table, column, approvers) in [("User", "userId", people), ("Team", "teamId", teams)] {
+            for approver in *approvers {
+                sql.push_str(&format!(
+                    r#"INSERT INTO "PublicNoteApprovalStep{table}" ("publicNoteApprovalStepId", "{column}")
+                       VALUES ('{step}', '{approver}');"#
+                ));
+            }
+        }
+        execute(sql).await?;
+    }
+    Ok(())
+}
+
+/// Puts these people on `TEAM_1`; they accepted the invitation.
+async fn join_team_1(people: &[&str]) -> TestResult {
+    for user in people {
+        execute(format!(
+            r#"INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               VALUES (1, '{PROJ}', '{TEAM_1}', '{user}', TRUE)"#
+        ))
+        .await?;
+    }
+    Ok(())
+}
+
+/// Whether `PROJ` asks for its public notes to be approved.
+pub(super) async fn ask_for_approval(is_asked_for: bool) -> TestResult {
+    execute(format!(
+        r#"UPDATE "Project" SET "requireApprovalForIncidentPublicNotes" = {is_asked_for},
+               "requireApprovalForScheduledMaintenancePublicNotes" = {is_asked_for}
+           WHERE "_id" = '{PROJ}'"#
+    ))
+    .await
+}
+
+/// Has a note of an incident, or the edit of one that is on status pages, `status` in a round
+/// that names nobody as its sender, with the approvals `given` in it: a step and who approved it.
+async fn put_in_a_round(note_id: &str, status: &str, given: &[(u32, &str)]) -> TestResult {
+    let approvals: Vec<Value> = given
+        .iter()
+        .map(|(order, user)| {
+            json!({ "stepId": step_id(INCIDENT, *order), "userId": user, "at": "2026-01-05T09:30:00.000Z" })
+        })
+        .collect();
+    let round = json!({ "submittedAt": "2026-01-05T09:00:00.000Z", "approvals": approvals });
+    let before = json!({ "status": "Approved", "round": first_round() });
+    execute(format!(
+        r#"UPDATE "IncidentPublicNote" SET "approvalStatus" = '{status}',
+               "approval" = '{round}'::jsonb || jsonb_build_object('isEdit', "isPublished")
+                   || CASE WHEN "isPublished" THEN jsonb_build_object('before', '{before}'::jsonb)
+                           ELSE '{{}}'::jsonb END
+           WHERE "_id" = '{note_id}'"#
+    ))
+    .await
+}
+
+/// The round a published note was approved in before an edit of it was sent.
+fn first_round() -> Value {
+    json!({ "submittedAt": "2026-01-04T09:00:00.000Z", "isEdit": false, "approvals": [] })
+}
+
+/// How a note's approval stands, as its row keeps it.
+async fn approval_of(
+    table: &str,
+    note_id: &str,
+) -> Result<(Option<String>, Value), Box<dyn Error>> {
+    let pool = ou_domain_incidents::testing::pool().ok_or("no database")?;
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "approvalStatus", COALESCE("approval", 'null'::jsonb) FROM "{table}" WHERE "_id" = $1::uuid"#
+    )))
+    .bind(note_id)
+    .fetch_one(&pool)
+    .await?)
+}
+
+/// The summary of `note_id`'s approval that `caller` reads (`approval/notes`).
+async fn summary_for(w: &World, caller: &Caller, note_id: &str) -> Result<Value, Box<dyn Error>> {
+    let (status, body) = w
+        .post(
+            "/incident-public-note/approval/notes",
+            caller,
+            json!({ "noteIds": [note_id] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(body["notes"][0].clone())
+}
+
 const NOT_A_PERSON: &str =
     "Only a signed-in person can approve or reject a public note: approvers are people.";
 
@@ -91,7 +208,7 @@ async fn approval_routes_check_the_caller_before_reading_the_request() -> TestRe
 /// episode notes, Scheduled Maintenance for maintenance notes. Before anything else, so an
 /// API key is told the product is off, not that it is not a person.
 async fn approval_decisions_wait_while_the_product_is_off() -> TestResult {
-    let w = World::new().await?;
+    let w = World::approving().await?;
     let key = w.api_key(KEY_1, &["ProjectOwner"], false)?;
     w.state
         .server_disabled_products
@@ -150,27 +267,22 @@ async fn approval_decisions_wait_while_the_product_is_off() -> TestResult {
 /// Each action answers `PublicNoteApprovalOutcome`: the note, where it stands
 /// (`PublicNoteApprovalState`) and whether it is on status pages.
 async fn approval_actions_answer_where_the_note_stands() -> TestResult {
-    let w = World::new().await?;
+    let w = World::approving().await?;
     let kind = NoteKind::IncidentPublicNote;
     w.store.upsert_incident(incident(INC_1)).await?;
-    w.store
-        .upsert_approval_policy(
-            kind,
-            approval_steps(&[(1, "Comms", &[OWNER], &[]), (2, "Legal", &[MEMBER], &[])]),
-        )
-        .await?;
+    approve_by(
+        INCIDENT,
+        &[(1, "Comms", &[OWNER], &[]), (2, "Legal", &[MEMBER], &[])],
+    )
+    .await?;
     let mut draft = note(NOTE_1, kind, INC_1);
     draft.is_published = false;
     w.store.upsert_note(draft).await?;
-    w.store
-        .upsert_approval_request(waiting_request(NOTE_1, kind, 1))
-        .await?;
+    put_in_a_round(NOTE_1, WAITING, &[]).await?;
     let mut edited = note(NOTE_2, kind, INC_1);
     edited.pending_edit_note = Some("We fixed it.".to_string());
     w.store.upsert_note(edited).await?;
-    w.store
-        .upsert_approval_request(waiting_request(NOTE_2, kind, 1))
-        .await?;
+    put_in_a_round(NOTE_2, WAITING, &[]).await?;
     let owner = w.owner()?;
     let legal = w.sign_in(MEMBER, &["ProjectMember"])?;
     let stands = |note_id: &str, state: &str, is_published: bool| {
@@ -235,6 +347,11 @@ async fn approval_actions_answer_where_the_note_stands() -> TestResult {
     Ok(())
 }
 
+/// `PublicNoteApprovalStatus`.
+const WAITING: &str = "WaitingForApproval";
+const REJECTED: &str = "Rejected";
+const APPROVED: &str = "Approved";
+
 const NOT_WAITING: &str = "This public note is not waiting for approval.";
 const NO_STEPS: &str = "Nobody can approve this public note: no approvers are set up. A Project Admin can add them in Settings > Public Note Approval.";
 const APPROVED_EARLIER_STEP: &str =
@@ -250,29 +367,21 @@ fn not_an_approver(step_label: &str) -> String {
 /// read, and a note they cannot see - another project's, missing, or of an incident private
 /// to others - is "Public note not found.".
 async fn deciding_reads_the_note_with_the_callers_permissions() -> TestResult {
-    let w = World::new().await?;
+    let w = World::approving().await?;
     let kind = NoteKind::IncidentPublicNote;
     w.store.upsert_incident(incident(INC_1)).await?;
     let mut secret = incident(INC_2);
     secret.privacy = private_to(&[OWNER], &[]);
     w.store.upsert_incident(secret).await?;
     let everyone: &[&str] = &[OWNER, MEMBER, LIMITED];
-    for kind in [
-        kind,
-        NoteKind::IncidentEpisodePublicNote,
-        NoteKind::ScheduledMaintenancePublicNote,
-    ] {
-        w.store
-            .upsert_approval_policy(kind, approval_steps(&[(1, "Comms", everyone, &[])]))
-            .await?;
+    for event_type in [INCIDENT, MAINTENANCE] {
+        approve_by(event_type, &[(1, "Comms", everyone, &[])]).await?;
     }
     for (note_id, parent) in [(NOTE_1, INC_1), (NOTE_2, INC_2)] {
         let mut draft = note(note_id, kind, parent);
         draft.is_published = false;
         w.store.upsert_note(draft).await?;
-        w.store
-            .upsert_approval_request(waiting_request(note_id, kind, 1))
-            .await?;
+        put_in_a_round(note_id, WAITING, &[]).await?;
     }
     let mut elsewhere = note(NOTE_3, kind, INC_1);
     elsewhere.project_id = OTHER_PROJ.to_string();
@@ -333,12 +442,10 @@ const SENT_BY_YOU: &str =
 /// its author, or who sent it again after a rejection - may not approve or reject it, even
 /// when they are an approver, so no note reaches status pages on its sender's word alone.
 async fn nobody_decides_a_public_note_they_sent_for_approval() -> TestResult {
-    let w = World::new().await?;
+    let w = World::approving().await?;
     let kind = NoteKind::IncidentPublicNote;
     w.store.upsert_incident(incident(INC_1)).await?;
-    w.store
-        .upsert_approval_policy(kind, approval_steps(&[(1, "Comms", &[OWNER, MEMBER], &[])]))
-        .await?;
+    approve_by(INCIDENT, &[(1, "Comms", &[OWNER, MEMBER], &[])]).await?;
     let owner = w.owner()?;
     let member = w.sign_in(MEMBER, &["ProjectMember"])?;
     // The owner wrote the note; it waits, never asked about yet.
@@ -357,34 +464,30 @@ async fn nobody_decides_a_public_note_they_sent_for_approval() -> TestResult {
             SENT_BY_YOU,
         );
     }
-    assert!(w.store.get_approval_request(kind, NOTE_1).await?.is_none());
-    let summary = |caller| {
-        let w = &w;
-        async move {
-            let (_, body) = w
-                .post(
-                    "/incident-public-note/approval/notes",
-                    caller,
-                    json!({ "noteIds": [NOTE_1] }),
-                )
-                .await?;
-            Ok::<_, Box<dyn Error>>(body["notes"][0]["canCallerDecide"].clone())
-        }
-    };
-    assert_eq!(summary(&owner).await?, json!(false));
-    assert_eq!(summary(&member).await?, json!(true));
+    assert_eq!(
+        approval_of("IncidentPublicNote", NOTE_1).await?,
+        (None, Value::Null)
+    );
+    let summary = summary_for(&w, &owner, NOTE_1).await?;
+    assert_eq!(
+        (&summary["canApprove"], &summary["canReject"]),
+        (&json!(false), &json!(false))
+    );
+    assert_eq!(summary["decisionRefusal"], SENT_BY_YOU);
+    let summary = summary_for(&w, &member, NOTE_1).await?;
+    assert_eq!(
+        (&summary["canApprove"], &summary["canReject"]),
+        (&json!(true), &json!(true))
+    );
 
-    // Another approver rejects it; the request keeps who sent it.
+    // Another approver rejects it; its round keeps who sent it.
     let (status, body) = w
         .post(&uri("reject"), &member, json!({ "reason": "Say when." }))
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let request = w
-        .store
-        .get_approval_request(kind, NOTE_1)
-        .await?
-        .ok_or("request")?;
-    assert_eq!(request.submitted_by_user_id.as_deref(), Some(OWNER));
+    let (status, round) = approval_of("IncidentPublicNote", NOTE_1).await?;
+    assert_eq!(status.as_deref(), Some(REJECTED));
+    assert_eq!(round["submittedByUserId"], OWNER);
 
     // Sent again by the member, it is the member's to wait on: the owner decides it now.
     let (status, body) = w.post(&uri("resubmit"), &member, json!({})).await?;
@@ -408,24 +511,22 @@ async fn nobody_decides_a_public_note_they_sent_for_approval() -> TestResult {
 /// earlier step in this round; rejecting takes a reason. The steps are the project's steps as
 /// they are now, whether approval is switched on or not.
 async fn deciding_takes_an_approver_of_the_step_the_note_waits_for() -> TestResult {
-    let w = World::new().await?;
+    let w = World::approving().await?;
     let kind = NoteKind::IncidentPublicNote;
     w.store.upsert_incident(incident(INC_1)).await?;
-    w.store
-        .upsert_approval_policy(
-            kind,
-            approval_steps(&[(2, "  ", &[], &[TEAM_1]), (1, "Comms", &[OWNER], &[])]),
-        )
-        .await?;
+    approve_by(
+        INCIDENT,
+        &[(2, "  ", &[], &[TEAM_1]), (1, "Comms", &[OWNER], &[])],
+    )
+    .await?;
+    join_team_1(&[OWNER, LIMITED]).await?;
     let mut draft = note(NOTE_1, kind, INC_1);
     draft.is_published = false;
     w.store.upsert_note(draft).await?;
-    w.store
-        .upsert_approval_request(waiting_request(NOTE_1, kind, 1))
-        .await?;
-    let owner = w.sign_in_to(OWNER, PROJ, allow(OWNER_PERMS), &[TEAM_1])?;
+    put_in_a_round(NOTE_1, WAITING, &[]).await?;
+    let owner = w.owner()?;
     let member = w.sign_in(MEMBER, &["ProjectMember"])?;
-    let teammate = w.sign_in_to(LIMITED, PROJ, allow(&["ProjectMember"]), &[TEAM_1])?;
+    let teammate = w.sign_in(LIMITED, &["ProjectMember"])?;
     let master_admin = w.master_admin()?;
     let uri = |action: &str| format!("/incident-public-note/{NOTE_1}/{action}");
 
@@ -455,23 +556,17 @@ async fn deciding_takes_an_approver_of_the_step_the_note_waits_for() -> TestResu
         )
         .await?;
     assert_eq!(status, StatusCode::OK);
-    let request = w
-        .store
-        .get_approval_request(kind, NOTE_1)
-        .await?
-        .ok_or("request")?;
-    assert_eq!(request.current_step_order, 2);
-    let approval = request.step_records.last().ok_or("approval")?;
+    let (status, round) = approval_of("IncidentPublicNote", NOTE_1).await?;
+    assert_eq!(status.as_deref(), Some(WAITING));
+    let given = &round["approvals"][0];
     assert_eq!(
-        (
-            approval.order,
-            approval.status.as_str(),
-            approval.decided_by_user_id.as_deref(),
-            approval.text.as_deref(),
-            approval.decided_at
-        ),
-        (1, "Approved", Some(OWNER), Some("Looks right"), Some(t0()))
+        given,
+        &json!({
+            "stepId": step_id(INCIDENT, 1), "stepName": "Comms", "userId": OWNER,
+            "at": given["at"], "comment": "Looks right",
+        })
     );
+    assert!(given["at"].is_string(), "{round}");
 
     // The owner is in the team step 2 names, but approved step 1.
     assert_refused(
@@ -484,30 +579,19 @@ async fn deciding_takes_an_approver_of_the_step_the_note_waits_for() -> TestResu
         StatusCode::BAD_REQUEST,
         &not_an_approver("step 2"),
     );
-    let notes = w
-        .post(
-            "/incident-public-note/approval/notes",
-            &owner,
-            json!({ "noteIds": [NOTE_1] }),
-        )
-        .await?;
-    assert_eq!(notes.1["notes"][0]["canCallerDecide"], json!(false));
-    let notes = w
-        .post(
-            "/incident-public-note/approval/notes",
-            &teammate,
-            json!({ "noteIds": [NOTE_1] }),
-        )
-        .await?;
-    assert_eq!(notes.1["notes"][0]["canCallerDecide"], json!(true));
-    let notes = w
-        .post(
-            "/incident-public-note/approval/notes",
-            &master_admin,
-            json!({ "noteIds": [NOTE_1] }),
-        )
-        .await?;
-    assert_eq!(notes.1["notes"][0]["canCallerDecide"], json!(false));
+    for (caller, can_approve, can_reject) in [
+        (&owner, false, true),
+        (&teammate, true, true),
+        (&master_admin, false, false),
+    ] {
+        let summary = summary_for(&w, caller, NOTE_1).await?;
+        assert_eq!(summary["step"]["number"], 2, "{summary}");
+        assert_eq!(
+            (&summary["canApprove"], &summary["canReject"]),
+            (&json!(can_approve), &json!(can_reject)),
+            "{summary}"
+        );
+    }
 
     // An earlier approver may still reject. The reason is kept to 2000 JavaScript
     // characters: the emoji JavaScript would cut in half is left out.
@@ -516,17 +600,12 @@ async fn deciding_takes_an_approver_of_the_step_the_note_waits_for() -> TestResu
         .post(&uri("reject"), &owner, json!({ "reason": long_reason }))
         .await?;
     assert_eq!(status, StatusCode::OK);
-    let request = w
-        .store
-        .get_approval_request(kind, NOTE_1)
-        .await?
-        .ok_or("request")?;
-    let rejection = request.step_records.last().ok_or("rejection")?;
-    assert_eq!(
-        (rejection.order, rejection.status.as_str()),
-        (2, "Rejected")
-    );
-    assert_eq!(rejection.text.as_deref(), Some("x".repeat(1999).as_str()));
+    let (status, round) = approval_of("IncidentPublicNote", NOTE_1).await?;
+    assert_eq!(status.as_deref(), Some(REJECTED));
+    let rejection = &round["rejection"];
+    assert_eq!(rejection["stepId"], step_id(INCIDENT, 2).as_str());
+    assert_eq!(rejection["userId"], OWNER);
+    assert_eq!(rejection["reason"], "x".repeat(1999).as_str());
     assert_refused(
         &w.post(&uri("approve"), &owner, json!({})).await?,
         StatusCode::BAD_REQUEST,
@@ -564,39 +643,24 @@ async fn deciding_takes_an_approver_of_the_step_the_note_waits_for() -> TestResu
     Ok(())
 }
 
-/// A step's approval of a note in its round.
-fn approved_by(order: u32, user_id: &str) -> PublicNoteApprovalStepRecord {
-    PublicNoteApprovalStepRecord {
-        step_id: None,
-        order,
-        status: "Approved".to_string(),
-        decided_by_user_id: Some(user_id.to_string()),
-        text: None,
-        decided_at: Some(Utc::now()),
-    }
-}
-
 /// Every step there is approved the edit, and the one it waited for was taken out: it waits for
 /// the last step, asked again, and its approval publishes the edit.
-#[tokio::test]
 async fn an_edit_waiting_past_the_last_step_is_asked_the_last_step_again() -> TestResult {
-    let w = World::new().await?;
+    let w = World::approving().await?;
     let kind = NoteKind::IncidentPublicNote;
     w.store.upsert_incident(incident(INC_1)).await?;
-    w.store
-        .upsert_approval_policy(
-            kind,
-            approval_steps(&[(2, "  ", &[], &[TEAM_1]), (1, "Comms", &[OWNER], &[])]),
-        )
-        .await?;
+    approve_by(
+        INCIDENT,
+        &[(2, "  ", &[], &[TEAM_1]), (1, "Comms", &[OWNER], &[])],
+    )
+    .await?;
+    join_team_1(&[LIMITED]).await?;
     let member = w.sign_in(MEMBER, &["ProjectMember"])?;
-    let teammate = w.sign_in_to(LIMITED, PROJ, allow(&["ProjectMember"]), &[TEAM_1])?;
+    let teammate = w.sign_in(LIMITED, &["ProjectMember"])?;
     let mut edited = note(NOTE_2, kind, INC_1);
     edited.pending_edit_note = Some("Fixed.".to_string());
     w.store.upsert_note(edited).await?;
-    let mut waiting = waiting_request(NOTE_2, kind, 7);
-    waiting.step_records = vec![approved_by(1, OWNER), approved_by(2, ADMIN)];
-    w.store.upsert_approval_request(waiting).await?;
+    put_in_a_round(NOTE_2, WAITING, &[(1, OWNER), (2, ADMIN)]).await?;
     let answer = w
         .post(
             &format!("/incident-public-note/{NOTE_2}/approve"),
@@ -627,11 +691,8 @@ async fn an_edit_waiting_past_the_last_step_is_asked_the_last_step_again() -> Te
 /// A kind of note with no steps waits for nobody; a single step is "the approval step", by
 /// its name when it has one; a note never asked about waits for the first step; and the
 /// steps decide even once approval is switched off.
-// In memory only: Node keeps no switch for approval apart from its steps, so a policy
-// switched off is one with no steps, which nobody approves by.
-#[tokio::test]
 async fn deciding_names_the_step_as_node_does() -> TestResult {
-    let w = World::new().await?;
+    let w = World::approving().await?;
     let owner = w.owner()?;
     let member = w.sign_in(MEMBER, &["ProjectMember"])?;
     w.store
@@ -647,6 +708,8 @@ async fn deciding_names_the_step_as_node_does() -> TestResult {
         draft.created_by_user_id = Some(MEMBER.to_string());
         w.store.upsert_note(draft).await?;
     }
+    // The maintenance event the note names is there.
+    execute(r#"UPDATE "ScheduledMaintenance" SET "deletedAt" = NULL"#.to_string()).await?;
     let episode_note = format!("/incident-episode-public-note/{NOTE_1}/approve");
     let maintenance_note = format!("/scheduled-maintenance-public-note/{NOTE_1}/approve");
     assert_refused(
@@ -655,17 +718,9 @@ async fn deciding_names_the_step_as_node_does() -> TestResult {
         NO_STEPS,
     );
 
-    let mut switched_off = approval_steps(&[(1, "", &[OWNER], &[])]);
-    switched_off.is_enabled = false;
-    w.store
-        .upsert_approval_policy(NoteKind::IncidentEpisodePublicNote, switched_off)
-        .await?;
-    w.store
-        .upsert_approval_policy(
-            NoteKind::ScheduledMaintenancePublicNote,
-            approval_steps(&[(1, "Sign-off", &[OWNER], &[])]),
-        )
-        .await?;
+    approve_by(INCIDENT, &[(1, "", &[OWNER], &[])]).await?;
+    approve_by(MAINTENANCE, &[(1, "Sign-off", &[OWNER], &[])]).await?;
+    ask_for_approval(false).await?;
     assert_refused(
         &w.post(&episode_note, &member, json!({})).await?,
         StatusCode::BAD_REQUEST,
@@ -677,26 +732,24 @@ async fn deciding_names_the_step_as_node_does() -> TestResult {
         &not_an_approver("the approval step \"Sign-off\""),
     );
 
-    for (uri, kind) in [
-        (&episode_note, NoteKind::IncidentEpisodePublicNote),
-        (&maintenance_note, NoteKind::ScheduledMaintenancePublicNote),
+    for (uri, table) in [
+        (&episode_note, "IncidentEpisodePublicNote"),
+        (&maintenance_note, "ScheduledMaintenancePublicNote"),
     ] {
         let (status, body) = w.post(uri, &owner, json!({})).await?;
         assert_eq!(
             (status, body["state"].clone()),
             (StatusCode::OK, json!("Published"))
         );
-        let request = w
-            .store
-            .get_approval_request(kind, NOTE_1)
-            .await?
-            .ok_or("request")?;
-        assert_eq!(request.status, PublicNoteApprovalStatus::Approved);
-        assert_eq!(request.step_records.len(), 1);
+        let (status, round) = approval_of(table, NOTE_1).await?;
+        assert_eq!(status.as_deref(), Some(APPROVED));
+        assert_eq!(round["approvals"].as_array().map(Vec::len), Some(1));
     }
     Ok(())
 }
 
+/// Whoever edits a note reads it as well: an update names its project, which takes that.
+const NOTE_EDITOR: [&str; 2] = ["EditIncidentPublicNote", "ReadIncidentPublicNote"];
 const STILL_WAITING: &str = "This public note is already waiting for approval.";
 const NO_EDIT_WAITING: &str = "This public note has no edit waiting for approval.";
 
@@ -705,22 +758,18 @@ const NO_EDIT_WAITING: &str = "This public note has no edit waiting for approval
 /// on the kind of note, are refused as an update is; a note they cannot see is
 /// `getUnwrittenByIdError`'s "Incident Public Note not found.".
 async fn sending_again_and_withdrawing_take_who_may_edit_the_note() -> TestResult {
-    let w = World::new().await?;
+    let w = World::approving().await?;
     let kind = NoteKind::IncidentPublicNote;
     w.store.upsert_incident(incident(INC_1)).await?;
     let mut secret = incident(INC_2);
     secret.privacy = private_to(&[OWNER], &[]);
     w.store.upsert_incident(secret).await?;
-    w.store
-        .upsert_approval_policy(kind, approval_steps(&[(1, "Comms", &[OWNER], &[])]))
-        .await?;
+    approve_by(INCIDENT, &[(1, "Comms", &[OWNER], &[])]).await?;
     for (note_id, parent) in [(NOTE_1, INC_1), (NOTE_2, INC_2)] {
         let mut rejected = note(note_id, kind, parent);
         rejected.is_published = false;
         w.store.upsert_note(rejected).await?;
-        let mut request = waiting_request(note_id, kind, 1);
-        request.status = PublicNoteApprovalStatus::Rejected;
-        w.store.upsert_approval_request(request).await?;
+        put_in_a_round(note_id, REJECTED, &[]).await?;
     }
     let viewer = w.sign_in(MEMBER, &["IncidentViewer", "ScheduledMaintenanceViewer"])?;
     let read_only = w.api_key(KEY_1, &["ProjectOwner"], true)?;
@@ -736,7 +785,7 @@ async fn sending_again_and_withdrawing_take_who_may_edit_the_note() -> TestResul
         }
     }
 
-    let editor = w.sign_in(MEMBER, &["EditIncidentPublicNote"])?;
+    let editor = w.sign_in(MEMBER, &NOTE_EDITOR)?;
     let owner = w.owner()?;
     for (base, name) in [
         ("/incident-public-note", "Incident Public Note"),
@@ -774,14 +823,8 @@ async fn sending_again_and_withdrawing_take_who_may_edit_the_note() -> TestResul
         StatusCode::NOT_FOUND,
         "Incident Public Note not found.",
     );
-    assert_eq!(
-        w.store
-            .get_approval_request(kind, NOTE_2)
-            .await?
-            .ok_or("request")?
-            .status,
-        PublicNoteApprovalStatus::Rejected
-    );
+    let (status, _) = approval_of("IncidentPublicNote", NOTE_2).await?;
+    assert_eq!(status.as_deref(), Some(REJECTED));
 
     let (status, body) = w
         .post(
@@ -800,39 +843,33 @@ async fn sending_again_and_withdrawing_take_who_may_edit_the_note() -> TestResul
 /// What may be sent again or withdrawn (`PublicNoteApprovalEngine.resubmit`,
 /// `discardEdit`): a published note is "not waiting"; only a rejected note (or edit) is sent
 /// again, one that waits "is already waiting"; only a published note's waiting or rejected
-/// edit is withdrawn, which leaves the note as it was approved.
+/// edit is withdrawn, which leaves the note as it was approved; and once no approval is asked
+/// for, a note sent again is published.
 async fn sending_again_and_withdrawing_follow_where_the_note_stands() -> TestResult {
-    let w = World::new().await?;
+    let w = World::approving().await?;
     let kind = NoteKind::IncidentPublicNote;
     w.store.upsert_incident(incident(INC_1)).await?;
-    w.store
-        .upsert_approval_policy(
-            kind,
-            approval_steps(&[(3, "Comms", &[OWNER], &[]), (5, "Legal", &[OWNER], &[])]),
-        )
-        .await?;
+    approve_by(
+        INCIDENT,
+        &[(3, "Comms", &[OWNER], &[]), (5, "Legal", &[OWNER], &[])],
+    )
+    .await?;
     // NOTE_1: a new note that waits; NOTE_2: a published note whose edit was rejected after
     // step 3 approved it; NOTE_3: a published note; NOTE_4: a rejected new note.
     let mut waiting = note(NOTE_1, kind, INC_1);
     waiting.is_published = false;
     w.store.upsert_note(waiting).await?;
-    w.store
-        .upsert_approval_request(waiting_request(NOTE_1, kind, 3))
-        .await?;
+    put_in_a_round(NOTE_1, WAITING, &[]).await?;
     let mut edited = note(NOTE_2, kind, INC_1);
     edited.pending_edit_note = Some("We fixed it.".to_string());
     w.store.upsert_note(edited).await?;
-    let mut edit_rejected = waiting_request(NOTE_2, kind, 5);
-    edit_rejected.status = PublicNoteApprovalStatus::Rejected;
-    w.store.upsert_approval_request(edit_rejected).await?;
+    put_in_a_round(NOTE_2, REJECTED, &[(3, OWNER)]).await?;
     w.store.upsert_note(note(NOTE_3, kind, INC_1)).await?;
     let mut rejected = note(NOTE_4, kind, INC_1);
     rejected.is_published = false;
     w.store.upsert_note(rejected).await?;
-    let mut rejection = waiting_request(NOTE_4, kind, 5);
-    rejection.status = PublicNoteApprovalStatus::Rejected;
-    w.store.upsert_approval_request(rejection).await?;
-    let editor = w.sign_in(MEMBER, &["EditIncidentPublicNote"])?;
+    put_in_a_round(NOTE_4, REJECTED, &[(3, OWNER)]).await?;
+    let editor = w.sign_in(MEMBER, &NOTE_EDITOR)?;
     let uri = |note_id: &str, action: &str| format!("/incident-public-note/{note_id}/{action}");
 
     assert_refused(
@@ -860,14 +897,13 @@ async fn sending_again_and_withdrawing_follow_where_the_note_stands() -> TestRes
         (status, body["state"].clone()),
         (StatusCode::OK, json!("EditWaitingForApproval"))
     );
-    let request = w
-        .store
-        .get_approval_request(kind, NOTE_2)
-        .await?
-        .ok_or("request")?;
+    let (status, round) = approval_of("IncidentPublicNote", NOTE_2).await?;
+    assert_eq!(status.as_deref(), Some(WAITING));
+    assert_eq!(round["approvals"], json!([]));
+    let step = summary_for(&w, &w.owner()?, NOTE_2).await?["step"].clone();
     assert_eq!(
-        (request.status, request.current_step_order),
-        (PublicNoteApprovalStatus::PendingApproval, 3)
+        (&step["number"], &step["name"]),
+        (&json!(1), &json!("Comms"))
     );
     let (status, body) = w
         .post(&uri(NOTE_2, "discard-edit"), &editor, json!({}))
@@ -886,36 +922,28 @@ async fn sending_again_and_withdrawing_follow_where_the_note_stands() -> TestRes
         ),
         ("We are investigating.", None, true)
     );
+    // Its approval is again the one it had before the edit was sent.
     assert_eq!(
-        w.store
-            .get_approval_request(kind, NOTE_2)
-            .await?
-            .ok_or("request")?
-            .status,
-        PublicNoteApprovalStatus::Approved
+        approval_of("IncidentPublicNote", NOTE_2).await?,
+        (Some(APPROVED.to_string()), first_round())
     );
 
-    // Node publishes a note sent again once approval is switched off; this port refuses it
-    // and changes nothing.
-    let mut switched_off = approval_steps(&[(3, "Comms", &[OWNER], &[])]);
-    switched_off.is_enabled = false;
-    w.store.upsert_approval_policy(kind, switched_off).await?;
+    // Whoever may post a note publishes it once no approval is asked for. Nobody approved it
+    // then, whatever a step said to it before.
+    ask_for_approval(false).await?;
     assert_eq!(
-        w.post(&uri(NOTE_4, "resubmit"), &editor, json!({}))
-            .await?
-            .0,
-        StatusCode::BAD_REQUEST
+        w.post(&uri(NOTE_4, "resubmit"), &editor, json!({})).await?,
+        (
+            StatusCode::OK,
+            json!({ "noteId": NOTE_4, "state": "Published", "isPublished": true })
+        )
     );
     assert_eq!(
-        w.store
-            .get_approval_request(kind, NOTE_4)
-            .await?
-            .ok_or("request")?
-            .status,
-        PublicNoteApprovalStatus::Rejected
+        approval_of("IncidentPublicNote", NOTE_4).await?,
+        (None, Value::Null)
     );
     assert!(
-        !w.store
+        w.store
             .get_note(kind, NOTE_4)
             .await?
             .ok_or("note")?
@@ -929,7 +957,7 @@ async fn sending_again_and_withdrawing_follow_where_the_note_stands() -> TestRes
 /// note stands (`approval/notes`, `describeNotes` reading the notes with the caller's props:
 /// none asked about is no read, and only notes they may read are told).
 async fn approval_reads_take_the_permission_to_read_the_notes() -> TestResult {
-    let w = World::new().await?;
+    let w = World::approving().await?;
     let kind = NoteKind::IncidentPublicNote;
     w.store.upsert_incident(incident(INC_1)).await?;
     let mut secret = incident(INC_2);
@@ -953,10 +981,7 @@ async fn approval_reads_take_the_permission_to_read_the_notes() -> TestResult {
             )
             .await?;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            body,
-            json!({ "projectId": PROJ, "isEnabled": false, "steps": [] })
-        );
+        assert_eq!(body, json!({ "isRequired": true, "steps": [] }));
         let answer = w
             .post(
                 &format!("{base}/approval/policy"),
@@ -1012,23 +1037,134 @@ async fn approval_reads_take_the_permission_to_read_the_notes() -> TestResult {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body,
-        json!({ "notes": [{ "noteId": NOTE_1, "status": null, "currentStepOrder": null, "isPublished": true, "hasPendingEdit": false, "canCallerDecide": false }] })
+        json!({ "notes": [{ "noteId": NOTE_1, "state": "Published", "isEdit": true, "approvals": [], "canApprove": false, "canReject": false }] })
     );
     let (_, body) = w
         .post("/incident-public-note/approval/notes", &w.owner()?, asked)
         .await?;
-    assert_eq!(ids_of_notes(&body), vec![NOTE_1, NOTE_2]);
+    let mut told = ids_of_notes(&body);
+    told.sort();
+    assert_eq!(told, vec![NOTE_1, NOTE_2]);
     Ok(())
 }
 
-ou_domain_incidents::twin_tests!(
-    approval_routes_check_the_caller_before_reading_the_request,
+/// `PublicNoteApprovalRoutes.readNoteIds`: a list of at most 100 IDs, each text that is an ID
+/// with nothing around it; each note is asked about once.
+async fn approval_summaries_read_note_ids_as_node_does() -> TestResult {
+    let w = World::approving().await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    w.store
+        .upsert_note(note(NOTE_1, NoteKind::IncidentPublicNote, INC_1))
+        .await?;
+    let owner = w.owner()?;
+    let uri = "/incident-public-note/approval/notes";
+    let not_a_list = "noteIds must be a list of note IDs.";
+
+    for asked in [
+        json!({}),
+        json!({ "noteIds": NOTE_1 }),
+        json!({ "noteIds": [NOTE_1, 7] }),
+        json!({ "noteIds": [format!(" {NOTE_1}")] }),
+        json!({ "noteIds": [NOTE_1.replace('-', "")] }),
+        json!([NOTE_1]),
+    ] {
+        assert_refused(
+            &w.post(uri, &owner, asked).await?,
+            StatusCode::BAD_REQUEST,
+            not_a_list,
+        );
+    }
+    let too_many: Vec<String> = (0..101)
+        .map(|n| format!("b0000000-0000-4000-8000-{n:012}"))
+        .collect();
+    assert_refused(
+        &w.post(uri, &owner, json!({ "noteIds": too_many })).await?,
+        StatusCode::BAD_REQUEST,
+        "Ask about at most 100 notes at a time.",
+    );
+    let twice = json!({ "noteIds": [NOTE_1, NOTE_1.to_uppercase(), NOTE_1] });
+    let (status, body) = w.post(uri, &owner, twice).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids_of_notes(&body), vec![NOTE_1.to_string()]);
+    Ok(())
+}
+
+/// A note of a private incident episode is there for those the episode is private to - its
+/// owners, and the members of its teams - and for nobody else, whoever its step names.
+async fn a_note_of_a_private_episode_is_there_only_for_those_it_is_private_to() -> TestResult {
+    let w = World::approving().await?;
+    let mut secret = episode(EP_1, EpisodeKind::Incident);
+    secret.privacy = private_to(&[OWNER], &[TEAM_1]);
+    w.store.upsert_episode(secret).await?;
+    approve_by(INCIDENT, &[(1, "Comms", &[MEMBER, LIMITED], &[])]).await?;
+    join_team_1(&[LIMITED]).await?;
+    let mut draft = note(NOTE_1, NoteKind::IncidentEpisodePublicNote, EP_1);
+    draft.is_published = false;
+    w.store.upsert_note(draft).await?;
+    let perms = &["ProjectMember", "EditIncidentEpisode"];
+    let member = w.sign_in(MEMBER, perms)?;
+    let teammate = w.sign_in_to(LIMITED, PROJ, allow(perms), &[TEAM_1])?;
+
+    let approve = format!("/incident-episode-public-note/{NOTE_1}/approve");
+    let answer = w.post(&approve, &member, json!({})).await?;
+    assert_refused(&answer, StatusCode::NOT_FOUND, "Public note not found.");
+    let (status, body) = w.post(&approve, &teammate, json!({})).await?;
+    assert_eq!(
+        (status, body["state"].clone()),
+        (StatusCode::OK, json!("Published"))
+    );
+    Ok(())
+}
+
+/// A public note whose incident is gone is read as the privacy filter on its incident reads
+/// it: not there, but for a caller who sees every private record.
+async fn a_public_note_of_a_gone_incident_is_not_there() -> TestResult {
+    let w = World::approving().await?;
+    let kind = NoteKind::IncidentPublicNote;
+    approve_by(INCIDENT, &[(1, "Comms", &[MEMBER, LIMITED], &[])]).await?;
+    let mut draft = note(NOTE_1, kind, INC_1);
+    draft.is_published = false;
+    w.store.upsert_note(draft).await?;
+    let approve = format!("/incident-public-note/{NOTE_1}/approve");
+    let member = w.sign_in(MEMBER, &["ProjectMember"])?;
+    let answer = w.post(&approve, &member, json!({})).await?;
+    assert_refused(&answer, StatusCode::NOT_FOUND, "Public note not found.");
+    let admin = w.sign_in(LIMITED, &["ProjectAdmin"])?;
+    let (status, body) = w.post(&approve, &admin, json!({})).await?;
+    assert_eq!(
+        (status, body["state"].clone()),
+        (StatusCode::OK, json!("Published"))
+    );
+    Ok(())
+}
+
+ou_domain_incidents::twin_tests!(approval_routes_check_the_caller_before_reading_the_request);
+
+/// Makes `name::postgres` of each test `name`: approval is over Node's tables alone. The people
+/// it asks are asked in the background, on threads of their own (`public_note_approvers_pg`).
+macro_rules! postgres_tests {
+    ($($name:ident),+ $(,)?) => {$(
+        mod $name {
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn postgres() -> ou_domain_incidents::testing::TwinResult {
+                ou_domain_incidents::testing::postgres(super::$name()).await
+            }
+        }
+    )+};
+}
+
+postgres_tests!(
     approval_decisions_wait_while_the_product_is_off,
     approval_actions_answer_where_the_note_stands,
     deciding_reads_the_note_with_the_callers_permissions,
     nobody_decides_a_public_note_they_sent_for_approval,
     deciding_takes_an_approver_of_the_step_the_note_waits_for,
+    an_edit_waiting_past_the_last_step_is_asked_the_last_step_again,
+    deciding_names_the_step_as_node_does,
     sending_again_and_withdrawing_take_who_may_edit_the_note,
     sending_again_and_withdrawing_follow_where_the_note_stands,
     approval_reads_take_the_permission_to_read_the_notes,
+    approval_summaries_read_note_ids_as_node_does,
+    a_note_of_a_private_episode_is_there_only_for_those_it_is_private_to,
+    a_public_note_of_a_gone_incident_is_not_there,
 );

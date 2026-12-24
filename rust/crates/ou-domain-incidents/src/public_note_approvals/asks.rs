@@ -126,8 +126,27 @@ impl Ask<'_> {
         ] {
             vars.insert(name.to_string(), Value::String(value));
         }
+        let subject = format!("Approval needed: public note on {label} - {title}");
         let push_title = format!("Approval needed: {label}");
         let push_body = format!("{what} on {label} ({title}) is waiting for your approval.");
+        // Where a message has no buttons, the note is a link away.
+        let mut without_buttons = match chat {
+            Some(chat) => chat.blocks.clone(),
+            None => vec![PostBlock::Markdown(
+                FeedMarkdown::builder()
+                    .lit("🔔 **")
+                    .text(&subject)
+                    .lit("**\n\n")
+                    .text(&push_body)
+                    .build()
+                    .into_string(),
+            )],
+        };
+        without_buttons.push(PostBlock::LinkButton {
+            title: VIEW_IN_ONEUPTIME.to_string(),
+            action_id: OPEN_IN_ONEUPTIME.to_string(),
+            url: notes_url.clone(),
+        });
         OwnerPush::generic(&push_title, &push_body, Some(notes_url))
             .with_tag("public-note-approval-requested")
             .with_require_interaction(true)
@@ -139,7 +158,7 @@ impl Ask<'_> {
             event_type: EVENT_REQUESTED.to_string(),
             channels,
             email_envelope: EmailEnvelope {
-                subject: format!("Approval needed: public note on {label} - {title}"),
+                subject,
                 // A title is a person's text: never read as template syntax.
                 is_subject_literal: true,
                 template_type: Some("PublicNoteApprovalRequested.hbs".to_string()),
@@ -157,15 +176,7 @@ impl Ask<'_> {
             push_url: Some(notes_url.clone()),
             whatsapp: None,
             telegram_html: None,
-            workspace_markdown: chat.map(|chat| {
-                let mut blocks = chat.blocks.clone();
-                blocks.push(PostBlock::LinkButton {
-                    title: VIEW_IN_ONEUPTIME.to_string(),
-                    action_id: OPEN_IN_ONEUPTIME.to_string(),
-                    url: notes_url.clone(),
-                });
-                markdown_of(&blocks)
-            }),
+            workspace_markdown: Some(markdown_of(&without_buttons)),
             about: NotificationAbout {
                 project_id: Some(note.project_id),
                 user_id: Some(user_id),
@@ -649,7 +660,10 @@ mod tests {
         );
         assert_eq!(request.about.incident_id, Some(Uuid::from_u128(3)));
         assert_eq!(request.about.scheduled_maintenance_id, None);
-        assert_eq!(request.workspace_markdown, None);
+        assert_eq!(
+            request.workspace_markdown.as_deref(),
+            Some("🔔 **Approval needed: public note on Incident INC-42 - Check\\*out is down**\n\nA public note on Incident INC-42 (Check\\*out is down) is waiting for your approval.\n\n[View in OneUptime](https://app.example.com/i/3/public-notes)")
+        );
 
         // Of an edit nobody sent, to somebody on a team the step names.
         let edit = note(true);

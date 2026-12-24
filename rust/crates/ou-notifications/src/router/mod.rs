@@ -276,6 +276,10 @@ pub struct NotificationRouterState {
     /// product's own decision, as the member who pressed. Without it a press is answered that it
     /// could not be checked.
     pub playbook_approvals: Option<Arc<dyn crate::playbook_approval::PlaybookApprovalPresses>>,
+    /// What decides a press of a public note's Approve or Reject: what its page decides with.
+    /// Without it a press is answered to try again.
+    pub public_note_approvals:
+        Option<Arc<dyn crate::public_note_approval::PublicNoteApprovalPresses>>,
     /// What decides a press of a proposed AI fix's Review and approve, Approve and run, or
     /// Dismiss in Slack and Microsoft Teams (`WorkspaceRemediationActions`, `#15545`).
     pub remediation_approvals:
@@ -341,6 +345,10 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("teams_app", &self.teams_app)
             .field("has_token_signing_key", &self.token_signing_key.is_some())
             .field("has_playbook_approvals", &self.playbook_approvals.is_some())
+            .field(
+                "has_public_note_approvals",
+                &self.public_note_approvals.is_some(),
+            )
             .field(
                 "has_remediation_approvals",
                 &self.remediation_approvals.is_some(),
@@ -444,6 +452,7 @@ impl NotificationRouterState {
             bot_verifier: None,
             token_signing_key: None,
             playbook_approvals: None,
+            public_note_approvals: None,
             remediation_approvals: None,
             chat_ai: None,
             product_name: None,

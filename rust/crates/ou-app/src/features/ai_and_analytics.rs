@@ -685,6 +685,7 @@ fn approval_inbox_parts(
             WiringParts::of(context),
             Arc::clone(&shared.ai.ai_service),
         ),
+        public_note_asks: shared.incidents.public_note_asks().clone(),
         products,
         workspace_messaging: Arc::new(context.database.workspace_messaging()),
         dashboard_url: Some(context.config.base_url().to_owned()),

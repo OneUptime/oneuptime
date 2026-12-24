@@ -553,8 +553,6 @@ pub struct IncidentsDomainState {
     pub timeline_engine: Arc<crate::state_timeline::StateTimelineEngine>,
     /// Episode grouping engine (priority rules + HMAC + lock + waiting buffer + flapping).
     pub grouping_engine: Arc<crate::grouping::EpisodeGroupingEngine>,
-    /// Public note approval engine.
-    pub approval_engine: Arc<crate::postmortem::PublicNoteApprovalEngine>,
     /// Escalation execution & merged-page engine.
     pub escalation_engine: Arc<crate::escalation::EscalationEngine>,
     /// The products switched off on this server, by key (`ServerProducts`, read by
@@ -690,10 +688,6 @@ impl IncidentsDomainState {
             secret.clone(),
             Arc::clone(&clock),
         ));
-        let approval_engine = Arc::new(crate::postmortem::PublicNoteApprovalEngine::new(
-            Arc::clone(&incidents_store),
-            Arc::clone(&clock),
-        ));
         let escalation_engine = Arc::new(
             crate::escalation::EscalationEngine::new(
                 Arc::clone(&oncall_store),
@@ -718,7 +712,6 @@ impl IncidentsDomainState {
             clock,
             timeline_engine,
             grouping_engine,
-            approval_engine,
             escalation_engine,
             server_disabled_products: RwLock::new(HashSet::new()),
             server_products: RwLock::new(None),
