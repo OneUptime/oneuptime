@@ -317,6 +317,11 @@ impl Mailbox {
         self.sent.lock().clone()
     }
 
+    /// Forgets the emails that were sent so far.
+    pub(crate) fn empty(&self) {
+        self.sent.lock().clear();
+    }
+
     /// How many messages the mail service was handed and has not answered yet.
     pub(crate) fn in_hand(&self) -> usize {
         self.in_hand.load(Ordering::SeqCst)

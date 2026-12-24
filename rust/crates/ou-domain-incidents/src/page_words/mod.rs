@@ -2,12 +2,14 @@
 //! reaches them and what they can do (`Types/OnCallDutyPolicy/OnCallPageWords.ts`,
 //! `OnCallPersonPage.ts`, `OnCallObserverPage.ts`, `OnCallAcknowledgementTimeout.ts`). Its push
 //! message is here, its email in [`email`], its message in a chat in [`chat`], its text message in
-//! [`sms`], its call in [`call`].
+//! [`sms`], its call in [`call`]. A page that only tests how somebody is reached has words of its
+//! own ([`test_page`]).
 
 pub(crate) mod call;
 pub(crate) mod chat;
 pub(crate) mod email;
 pub(crate) mod sms;
+pub(crate) mod test_page;
 
 use crate::policy_runs::execute_pending::PendingRecordKind;
 use ou_i18n::{fill_placeholders, isolate_value_for_reader, ServerTranslator};

@@ -111,6 +111,7 @@ mod subscribers_of_public_notes_pg;
 mod teams_commands_pg;
 mod teams_pages_pg;
 mod teams_world;
+mod test_page_words_pg;
 mod two_at_once_pg;
 mod undelivered_levels_pg;
 mod unreadable_rows_pg;

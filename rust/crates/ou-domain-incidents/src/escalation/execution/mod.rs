@@ -12,8 +12,7 @@ struct PrepareExecutionLogOptions {
     is_observer_page: bool,
     hold_mode: RuleHoldMode,
     first_status: FirstStatus,
-    test_page_record_kind: Option<String>,
-    test_page_severity_id: Option<String>,
+    test: Option<TestRun>,
 }
 
 /// How a run is moved on from where it is.
@@ -194,8 +193,7 @@ impl EscalationEngine {
             is_observer_page,
             hold_mode,
             first_status,
-            test_page_record_kind,
-            test_page_severity_id,
+            test,
         } = options;
         let raw_now = self.clock.now();
         // Truncate to milliseconds so `lastEscalationRuleExecutedAt` stored in Postgres matches
@@ -241,6 +239,16 @@ impl EscalationEngine {
             }
         };
 
+        // Its first messages tell what it tests and who sent it.
+        let test = test.filter(|_| req.is_test_page);
+        let (test_page_record_kind, test_page_severity_id, started_by_user_id) = match test {
+            Some(test) => (
+                Some(test.record_kind),
+                test.severity_id,
+                test.sent_by_user_id,
+            ),
+            None => (req.is_test_page.then(|| "Incident".to_string()), None, None),
+        };
         let log = ExecutionLogRecord {
             id: Uuid::new_v4().to_string(),
             project_id: req.project_id.to_lowercase(),
@@ -262,17 +270,9 @@ impl EscalationEngine {
             created_at: now,
             passed_on_user_ids: Vec::new(),
             is_test_page: req.is_test_page,
-            test_page_record_kind: if req.is_test_page {
-                Some(test_page_record_kind.unwrap_or_else(|| "Incident".to_string()))
-            } else {
-                None
-            },
-            test_page_severity_id: if req.is_test_page {
-                test_page_severity_id
-            } else {
-                None
-            },
-            started_by_user_id: None,
+            test_page_record_kind,
+            test_page_severity_id,
+            started_by_user_id,
             walks_escalation: req.is_test_page && walks_escalation && hold_until.is_none(),
             is_observer_page,
             triggered_by_workflow_id: None,
@@ -310,8 +310,7 @@ impl EscalationEngine {
                     is_observer_page,
                     hold_mode: RuleHoldMode::InspectPolicyRules,
                     first_status: FirstStatus::Scheduled,
-                    test_page_record_kind: None,
-                    test_page_severity_id: None,
+                    test: None,
                 },
             )
             .await?;
@@ -335,8 +334,7 @@ impl EscalationEngine {
                     is_observer_page,
                     hold_mode: RuleHoldMode::Explicit(hold_until),
                     first_status: FirstStatus::Scheduled,
-                    test_page_record_kind: None,
-                    test_page_severity_id: None,
+                    test: None,
                 },
             )
             .await?;
@@ -367,27 +365,20 @@ impl EscalationEngine {
         walks_escalation: bool,
         is_observer_page: bool,
     ) -> Result<(ExecutionLogRecord, AdvanceOutcome), DomainError> {
-        self.start_execution_internal(req, walks_escalation, is_observer_page, None, None)
+        self.start_execution_internal(req, walks_escalation, is_observer_page, None)
             .await
     }
 
-    /// Starts a policy test execution carrying explicit `test_page_record_kind` (`"Incident"` or
-    /// `"Alert"`) and optional `test_page_severity_id` (`OnCallDutyPolicyExecutionLogService.startPolicyTest`).
+    /// Starts a run that only tests a policy
+    /// (`OnCallDutyPolicyExecutionLogService.startPolicyTest`).
     pub async fn start_test_execution_with_options(
         &self,
         req: StartExecutionRequest,
         walks_escalation: bool,
-        test_page_record_kind: Option<String>,
-        test_page_severity_id: Option<String>,
+        test: TestRun,
     ) -> Result<(ExecutionLogRecord, AdvanceOutcome), DomainError> {
-        self.start_execution_internal(
-            req,
-            walks_escalation,
-            false,
-            test_page_record_kind,
-            test_page_severity_id,
-        )
-        .await
+        self.start_execution_internal(req, walks_escalation, false, Some(test))
+            .await
     }
 
     async fn start_execution_internal(
@@ -395,8 +386,7 @@ impl EscalationEngine {
         req: StartExecutionRequest,
         walks_escalation: bool,
         is_observer_page: bool,
-        test_page_record_kind: Option<String>,
-        test_page_severity_id: Option<String>,
+        test: Option<TestRun>,
     ) -> Result<(ExecutionLogRecord, AdvanceOutcome), DomainError> {
         let (mut log, hold_until) = self
             .prepare_execution_log(
@@ -406,8 +396,7 @@ impl EscalationEngine {
                     is_observer_page,
                     hold_mode: RuleHoldMode::InspectPolicyRules,
                     first_status: FirstStatus::Started,
-                    test_page_record_kind,
-                    test_page_severity_id,
+                    test,
                 },
             )
             .await?;

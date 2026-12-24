@@ -25,32 +25,24 @@ struct OwnMessage {
     description: String,
 }
 
-/// The call of a test page, or of a page about no record: in English alone.
+/// The call of a page about no record: in English alone.
 fn call_about_no_record(ctx: &MethodDeliveryContext<'_>) -> PageCall {
     let project = &ctx.content.project_name;
     let title = ctx.clean_title;
-    let (what, question, answered) = if ctx.page.is_test_page {
+    let (question, answered) = if ctx.content.is_observer_page {
         (
-            "a test on-call page",
-            "Press 1 to acknowledge this test page.",
-            "Thank you. This test page has been acknowledged. Good bye.",
-        )
-    } else if ctx.content.is_observer_page {
-        (
-            "an on-call page",
             "Press 1 to mark this page as seen.",
             "Thank you. This page has been marked as seen. Good bye.",
         )
     } else {
         (
-            "an on-call page",
             "Press 1 to acknowledge, or press 2 to escalate.",
             "Thank you. This page has been acknowledged. Good bye.",
         )
     };
     PageCall {
         sentences: vec![CallSentence {
-            text: format!("This is {what} from OneUptime for project {project}. {title}."),
+            text: format!("This is an on-call page from OneUptime for project {project}. {title}."),
             is_repeated: true,
             ..CallSentence::default()
         }],
@@ -128,8 +120,13 @@ impl LiveNotificationDispatcher {
             signing_key: ctx.signing_key,
             now: ctx.now,
         };
+        let language = match (ctx.test, ctx.facts) {
+            (Some(test), _) => test.language(),
+            (None, Some(facts)) => facts.language(),
+            (None, None) => DEFAULT_LANGUAGE,
+        };
         let words = CallWords {
-            language: ctx.facts.map_or(DEFAULT_LANGUAGE, PageFacts::language),
+            language,
             write: &|translator, voice| {
                 let message = CallMessage {
                     template: &own.template,
@@ -138,9 +135,10 @@ impl LiveNotificationDispatcher {
                     resources: &own.resources,
                     description: &own.description,
                 };
-                let call = match ctx.facts {
-                    Some(facts) => facts.call(ctx.content, translator, &message),
-                    None => call_about_no_record(ctx),
+                let call = match (ctx.test, ctx.facts) {
+                    (Some(test), _) => test.words_in(translator, ctx.content).call(),
+                    (None, Some(facts)) => facts.call(ctx.content, translator, &message),
+                    (None, None) => call_about_no_record(ctx),
                 };
                 answered_by.a_key_on(call, voice)
             },
