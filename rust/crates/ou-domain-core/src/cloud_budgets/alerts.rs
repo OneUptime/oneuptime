@@ -3,7 +3,7 @@
 //! policies are paged and its feed is written by the alert's hooks - and resolved by a state
 //! timeline entry of the project's resolved state.
 
-use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow};
+use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
 use ou_model_hooks::state_order;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
@@ -214,7 +214,8 @@ pub async fn resolve_alert(
     root_cause: &str,
     noun: &str,
 ) {
-    if let Err(err) = try_resolve_alert(deps, project_id, alert_id, root_cause).await {
+    let resolved = try_resolve_alert(&deps.service, &deps.pool, project_id, alert_id, root_cause);
+    if let Err(err) = resolved.await {
         tracing::error!(
             alert_id = %alert_id,
             "A {noun} alert {alert_id} could not be resolved: {err}"
@@ -222,13 +223,15 @@ pub async fn resolve_alert(
     }
 }
 
-async fn try_resolve_alert(
-    deps: &ExecutorDeps,
+/// [`resolve_alert`], for a caller that comes back to what failed.
+pub(crate) async fn try_resolve_alert(
+    service: &PgService,
+    pool: &PgPool,
     project_id: Uuid,
     alert_id: Uuid,
     root_cause: &str,
 ) -> Result<(), DbError> {
-    let Some(resolved) = alert_states(&deps.pool, project_id).await?.resolved else {
+    let Some(resolved) = alert_states(pool, project_id).await?.resolved else {
         return Err(DbError::BadData(
             "No resolved state found for the project".to_string(),
         ));
@@ -240,8 +243,7 @@ async fn try_resolve_alert(
     data.insert("projectId".to_string(), json!(project_id.to_string()));
     data.insert("alertStateId".to_string(), json!(resolved.to_string()));
     data.insert("rootCause".to_string(), json!(root_cause));
-    match deps
-        .service
+    match service
         .create_with(table, CreateBy::new(data, InteractionProps::root()))
         .await
     {
