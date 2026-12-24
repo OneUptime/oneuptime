@@ -158,7 +158,7 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 Kubernetes の Deployment では `enableServiceLinks: false` も設定します。設定しないと、Kubernetes は namespace 内のすべての Service について変数をプローブに渡し、`redis`、`database`、`clickhouse` という名前の Service があると、`REDIS_PORT=tcp://10.96.12.7:6379` のような値が OneUptime の設定の名前で渡されます。プローブはそれを無視し、ログにそう記録します。Kubernetes は、`/status/live` が応答しなくなるとプローブを再起動し、`/status/ready` が OneUptime に接続したと答えた時点で準備完了と見なします。
 
-この方法では、合成モニター以外のすべての種類のモニターが動きます。合成モニターには、プローブの隣で動く `browser-runner` が必要です。インストールスクリプトはこれも起動します。[合成モニターを実行する](#run-synthetic-monitors) を参照してください。
+この方法では、合成モニター以外のすべての種類のモニターが動きます。合成モニターには、プローブの隣で動く `browser-runner` が必要です。インストールスクリプトはこれも起動します。[合成モニターを実行する](#合成モニターを実行する) を参照してください。
 
 ### 接続を確認する
 
@@ -331,7 +331,7 @@ SNMP トラップの UDP 162 のような 1024 未満のポートで受信する
 
 stable チャネルに従うサーバーのプローブは、代わりに最新の stable リリースである `oneuptime/probe:stable` を実行できます: [リリースチャネル](/docs/installation/upgrading#リリースチャネル) を参照してください。
 
-プローブの隣で動く [`browser-runner`](#run-synthetic-monitors) は、同じリリースのものです。`oneuptime/browser-runner` をプローブと一緒に、同じ方法で更新してください。`update.sh` は両方を更新します。
+プローブの隣で動く [`browser-runner`](#合成モニターを実行する) は、同じリリースのものです。`oneuptime/browser-runner` をプローブと一緒に、同じ方法で更新してください。`update.sh` は両方を更新します。
 
 :::tabs
 @tab Docker
@@ -375,7 +375,7 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{P
 
 プローブが送るすべてのリクエストには、プローブの ID とキー、動かしているリリース、できることが含まれます。また毎分、自身が認識しているアドレスと、前回のチェックイン以降に起きた問題を添えてチェックインします。チェックの結果と、警告やエラーの内容のほかに、ネットワークについての情報は送られません。
 
-Each request also names the probe and its release in the `User-Agent` header, such as `OneUptime-Probe/19.0.0`. A firewall in front of a self-hosted OneUptime can let probes through by that name: see [Let probes, agents and the CLI through a firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+各リクエストは `User-Agent` ヘッダーで、`OneUptime-Probe/19.0.0` のようにプローブとそのリリースも名乗ります。セルフホストの OneUptime の手前にあるファイアウォールは、この名前でプローブを通せます。[プローブ、エージェント、CLI にファイアウォールを通過させる](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall) を参照してください。
 
 | フィールド | 送信 | OneUptime の使い方 |
 | --- | --- | --- |
@@ -575,7 +575,7 @@ Docker Engine 27 以降は、ネットワーク用の IPv6 サブネットを選
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | 失敗したモニターチェックの最初の試行の後の再試行回数。ステップが独自の回数を設定していないときに使われ、最大 4 回の試行になります。 `0` で再試行をオフにします。 |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | 1 つのモニターをチェックする期限。それまでに終わらなかったチェックは失敗になり、モニターは次のサイクルで再びチェックされます。合成スクリプトのタイムアウトを上げるとデフォルトも伸びるので、スクリプトが途中で切られることはありません。 |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | 合成モニターのスクリプトのタイムアウト (ミリ秒)。 |
-| `PROBE_BROWSER_RUNNER_URL` | なし | プローブの `browser-runner` が応答する場所。例: `http://127.0.0.1:4100`。これがないと、プローブは合成モニターを実行しません。[合成モニターを実行する](#run-synthetic-monitors) を参照してください。 |
+| `PROBE_BROWSER_RUNNER_URL` | なし | プローブの `browser-runner` が応答する場所。例: `http://127.0.0.1:4100`。これがないと、プローブは合成モニターを実行しません。[合成モニターを実行する](#合成モニターを実行する) を参照してください。 |
 | `PROBE_BROWSER_RUNNER_KEY_FILE` | なし | `browser-runner` がキーを書き込むファイル。プローブはチェックのたびにこのキーを送ります。 |
 | `PROBE_BROWSER_RUNNER_KEY` | なし | キーそのもの。フォルダーを共有しないプローブと `browser-runner` で使います。両方に同じキーを設定してください。 |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | `browser-runner` の設定です。そちらで `true` にすると、合成モニターの Chromium を専用のサンドボックス内で実行します。そのコンテナーが、Playwright のものなど、サンドボックスを許可する seccomp プロファイルで動いている場合にだけオンにしてください。そのようなプロファイルがないと Chromium は起動できません。オフの間は、`browser-runner` が起動時に警告をログに出します。 |

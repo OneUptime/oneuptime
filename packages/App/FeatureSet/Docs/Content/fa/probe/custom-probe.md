@@ -158,7 +158,7 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 Deployment در Kubernetes همچنین `enableServiceLinks: false` را تنظیم می‌کند. در غیر این صورت Kubernetes برای هر Service در namespace پراب یک متغیر به آن می‌دهد، و Serviceی به نام `redis`، `database` یا `clickhouse` مقداری مانند `REDIS_PORT=tcp://10.96.12.7:6379` را با نام یکی از تنظیمات OneUptime به آن می‌دهد: پراب آن را نادیده می‌گیرد و این را در لاگش می‌گوید. Kubernetes وقتی `/status/live` دیگر پاسخ ندهد پراب را دوباره راه‌اندازی می‌کند، و وقتی `/status/ready` بگوید به OneUptime وصل شده است آن را آماده به شمار می‌آورد.
 
-این روش همهٔ انواع مانیتور را به‌جز سینتتیک‌ها اجرا می‌کند. برای آن‌ها پراب به یک `browser-runner` در کنار خود نیاز دارد که اسکریپت نصب آن را هم راه می‌اندازد: [اجرای مانیتورهای سینتتیک](#run-synthetic-monitors) را ببینید.
+این روش همهٔ انواع مانیتور را به‌جز سینتتیک‌ها اجرا می‌کند. برای آن‌ها پراب به یک `browser-runner` در کنار خود نیاز دارد که اسکریپت نصب آن را هم راه می‌اندازد: [اجرای مانیتورهای سینتتیک](#اجرای-مانیتورهای-سینتتیک) را ببینید.
 
 ### بررسی اتصال
 
@@ -331,7 +331,7 @@ volumes:
 
 پراب سروری که کانال پایدار را دنبال می‌کند می‌تواند به‌جای آن `oneuptime/probe:stable`، تازه‌ترین نسخهٔ پایدار، را اجرا کند: [کانال‌های انتشار](/docs/installation/upgrading#کانالهای-انتشار) را ببینید.
 
-کانتینر [`browser-runner`](#run-synthetic-monitors) کنار یک پراب از همان نسخه است: `oneuptime/browser-runner` را همراه پراب و به همان روش به‌روز کنید. `update.sh` هر دو را به‌روز می‌کند.
+کانتینر [`browser-runner`](#اجرای-مانیتورهای-سینتتیک) کنار یک پراب از همان نسخه است: `oneuptime/browser-runner` را همراه پراب و به همان روش به‌روز کنید. `update.sh` هر دو را به‌روز می‌کند.
 
 :::tabs
 @tab Docker
@@ -375,7 +375,7 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{P
 
 هر درخواست پراب شناسه و کلیدش، نسخه‌ای که اجرا می‌کند و کارهایی که از آن برمی‌آید را با خود دارد، و دقیقه‌ای یک بار با نشانی‌هایی که خودش را با آن‌ها می‌شناسد و آنچه از آخرین اعلام حضورش روی آن درست پیش نرفته است اعلام حضور می‌کند. جز نتیجهٔ بررسی‌هایش و آنچه هشدارها و خطاهایش می‌گویند، چیز دیگری دربارهٔ شبکهٔ شما فرستاده نمی‌شود.
 
-Each request also names the probe and its release in the `User-Agent` header, such as `OneUptime-Probe/19.0.0`. A firewall in front of a self-hosted OneUptime can let probes through by that name: see [Let probes, agents and the CLI through a firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+هر درخواست پراب و نسخهٔ آن را هم در هدر `User-Agent` نام می‌برد، مانند `OneUptime-Probe/19.0.0`. دیوار آتشی جلوی یک OneUptime خودمیزبان می‌تواند پراب‌ها را با همین نام عبور دهد: [عبور دادن پراب‌ها، عامل‌ها و CLI از دیوار آتش](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall) را ببینید.
 
 | فیلد | زمان ارسال | OneUptime با آن چه می‌کند |
 | --- | --- | --- |
@@ -575,7 +575,7 @@ Docker Engine ۲۷ و نسخه‌های بعدی یک زیرشبکهٔ IPv6 بر
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | تلاش‌های دوباره پس از نخستین تلاش یک بررسی ناموفق، وقتی یک گام شمار خودش را تعیین نکند، یعنی تا ۴ تلاش. `0` تلاش دوباره را خاموش می‌کند. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | مهلت بررسی یک مانیتور. بررسی‌ای که تا آن زمان تمام نشده باشد ناموفق است، و مانیتور در دور بعد دوباره بررسی می‌شود. وقتی مهلت اسکریپت‌های Synthetic بالا برود، پیش‌فرض هم بزرگ‌تر می‌شود تا هیچ اسکریپتی نیمه‌کاره قطع نشود. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | مهلت اسکریپت‌های مانیتور Synthetic، به میلی‌ثانیه. |
-| `PROBE_BROWSER_RUNNER_URL` | ندارد | نشانی‌ای که `browser-runner` پراب در آن پاسخ می‌دهد، مانند `http://127.0.0.1:4100`. بدون آن، پراب هیچ مانیتور سینتتیکی اجرا نمی‌کند. [اجرای مانیتورهای سینتتیک](#run-synthetic-monitors) را ببینید. |
+| `PROBE_BROWSER_RUNNER_URL` | ندارد | نشانی‌ای که `browser-runner` پراب در آن پاسخ می‌دهد، مانند `http://127.0.0.1:4100`. بدون آن، پراب هیچ مانیتور سینتتیکی اجرا نمی‌کند. [اجرای مانیتورهای سینتتیک](#اجرای-مانیتورهای-سینتتیک) را ببینید. |
 | `PROBE_BROWSER_RUNNER_KEY_FILE` | ندارد | فایلی که `browser-runner` کلید خود را در آن می‌نویسد. پراب این کلید را با هر بررسی می‌فرستد. |
 | `PROBE_BROWSER_RUNNER_KEY` | ندارد | خود کلید، برای یک پراب و یک `browser-runner` که پوشهٔ مشترکی ندارند: روی هر دو یک کلید بگذارید. |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | تنظیمی برای `browser-runner`: آن را همان‌جا روی `true` بگذارید تا Chromium در مانیتورهای Synthetic درون سندباکس خودش اجرا شود. فقط وقتی روشنش کنید که کانتینر آن با یک پروفایل seccomp اجرا می‌شود که سندباکس را مجاز می‌کند، مانند پروفایل Playwright: بدون آن، Chromium نمی‌تواند شروع شود. تا وقتی خاموش است، `browser-runner` هنگام شروع یک هشدار در لاگ می‌نویسد. |

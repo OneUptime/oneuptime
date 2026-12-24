@@ -158,7 +158,7 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 Kubernetes Deployment는 `enableServiceLinks: false`도 설정합니다. 그렇지 않으면 Kubernetes가 네임스페이스의 모든 Service마다 프로브에 변수를 주는데, `redis`, `database`, `clickhouse`라는 Service가 있으면 OneUptime 설정과 같은 이름으로 `REDIS_PORT=tcp://10.96.12.7:6379` 같은 값을 줍니다. 프로브는 이를 무시하고 로그에 그렇다고 남깁니다. Kubernetes는 `/status/live`가 응답하지 않으면 프로브를 다시 시작하고, `/status/ready`가 OneUptime에 연결되었다고 알리면 준비된 것으로 봅니다.
 
-이 방법은 합성 모니터를 제외한 모든 종류의 모니터를 실행합니다. 합성 모니터에는 프로브 옆에 `browser-runner`가 필요하며, 설치 스크립트는 이것도 함께 시작합니다. [합성 모니터 실행](#run-synthetic-monitors)을 참고하세요.
+이 방법은 합성 모니터를 제외한 모든 종류의 모니터를 실행합니다. 합성 모니터에는 프로브 옆에 `browser-runner`가 필요하며, 설치 스크립트는 이것도 함께 시작합니다. [합성 모니터 실행](#합성-모니터-실행)을 참고하세요.
 
 ### 연결 확인
 
@@ -331,7 +331,7 @@ SNMP 트랩용 UDP 162처럼 1024보다 낮은 포트의 수신기에는 같은 
 
 안정 채널을 따르는 서버의 프로브는 대신 최신 안정 릴리스인 `oneuptime/probe:stable`을 실행할 수 있습니다. [릴리스 채널](/docs/installation/upgrading#릴리스-채널)을 참고하세요.
 
-프로브 옆의 [`browser-runner`](#run-synthetic-monitors)는 같은 릴리스에서 나옵니다. `oneuptime/browser-runner`를 프로브와 함께 같은 방법으로 업데이트하세요. `update.sh`는 둘 다 업데이트합니다.
+프로브 옆의 [`browser-runner`](#합성-모니터-실행)는 같은 릴리스에서 나옵니다. `oneuptime/browser-runner`를 프로브와 함께 같은 방법으로 업데이트하세요. `update.sh`는 둘 다 업데이트합니다.
 
 :::tabs
 @tab Docker
@@ -375,7 +375,7 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{P
 
 프로브가 보내는 모든 요청에는 ID와 키, 실행 중인 릴리스, 할 수 있는 작업이 담기며, 1분에 한 번 체크인할 때는 프로브가 아는 자신의 주소와 마지막 체크인 이후 프로브에서 잘못된 것을 보냅니다. 검사 결과와 경고 및 오류의 내용 말고는 네트워크에 대한 어떤 것도 보내지 않습니다.
 
-Each request also names the probe and its release in the `User-Agent` header, such as `OneUptime-Probe/19.0.0`. A firewall in front of a self-hosted OneUptime can let probes through by that name: see [Let probes, agents and the CLI through a firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+각 요청은 `User-Agent` 헤더에 `OneUptime-Probe/19.0.0`처럼 프로브와 그 릴리스도 밝힙니다. 셀프 호스팅 OneUptime 앞의 방화벽은 이 이름으로 프로브를 통과시킬 수 있습니다. [프로브, 에이전트, CLI를 방화벽에서 통과시키기](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall)를 참조하세요.
 
 | 필드 | 전송 시점 | OneUptime이 하는 일 |
 | --- | --- | --- |
@@ -575,7 +575,7 @@ Docker Engine 27 이상은 네트워크에 쓸 IPv6 서브넷을 고르고, 프�
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | 실패한 모니터 확인의 첫 시도 뒤 재시도 횟수로, 단계가 자체 횟수를 정하지 않을 때 쓰이며 최대 4번 시도합니다. `0`이면 재시도를 끕니다. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | 모니터 하나를 확인하는 기한입니다. 그때까지 끝나지 않은 확인은 실패한 것이며, 모니터는 다음 주기에 다시 확인합니다. 합성 스크립트 제한 시간을 늘리면 기본값도 늘어나므로 스크립트가 중간에 끊기지 않습니다. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | 합성 모니터 스크립트의 제한 시간(밀리초). |
-| `PROBE_BROWSER_RUNNER_URL` | 없음 | 프로브의 `browser-runner`가 응답하는 위치입니다. 예: `http://127.0.0.1:4100`. 이 값이 없으면 프로브는 합성 모니터를 실행하지 않습니다. [합성 모니터 실행](#run-synthetic-monitors)을 참고하세요. |
+| `PROBE_BROWSER_RUNNER_URL` | 없음 | 프로브의 `browser-runner`가 응답하는 위치입니다. 예: `http://127.0.0.1:4100`. 이 값이 없으면 프로브는 합성 모니터를 실행하지 않습니다. [합성 모니터 실행](#합성-모니터-실행)을 참고하세요. |
 | `PROBE_BROWSER_RUNNER_KEY_FILE` | 없음 | `browser-runner`가 키를 쓰는 파일입니다. 프로브는 검사마다 이 키를 보냅니다. |
 | `PROBE_BROWSER_RUNNER_KEY` | 없음 | 폴더를 공유하지 않는 프로브와 `browser-runner`를 위한 키 자체입니다. 양쪽에 같은 키를 설정하세요. |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | `browser-runner`의 설정입니다. 거기서 `true`로 설정하면 합성 모니터의 Chromium을 자체 샌드박스 안에서 실행합니다. 그 컨테이너가 Playwright의 프로필처럼 샌드박스를 허용하는 seccomp 프로필로 실행될 때만 켜세요. 그런 프로필이 없으면 Chromium이 시작되지 않습니다. 꺼져 있는 동안에는 `browser-runner`가 시작할 때 경고를 로그에 남깁니다. |
