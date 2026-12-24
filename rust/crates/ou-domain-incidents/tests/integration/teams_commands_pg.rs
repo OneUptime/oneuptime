@@ -12,8 +12,8 @@ use crate::on_call_world::{
     Kind, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, EVE, FAY, PROJECT,
 };
 use crate::teams_world::{
-    buttons, field, offers, said, Place, Teams, GROUP_CHAT, OPS, ORGANIZATION, OWN_CHAT, PLATFORM,
-    WAR_ROOM,
+    buttons, field, offers, said, told, Place, Teams, GROUP_CHAT, OPS, ORGANIZATION, OWN_CHAT,
+    PLATFORM, WAR_ROOM,
 };
 
 impl OnCallWorld {
@@ -59,14 +59,6 @@ impl OnCallWorld {
         }
         Ok(())
     }
-}
-
-/// What a card says without its first word, the mention of whoever is answered.
-fn told(card: &Value) -> String {
-    let said = said(card);
-    said.strip_prefix("<at>Somebody</at> ")
-        .unwrap_or(&said)
-        .to_string()
 }
 
 /// A moment as a card writes one, for Teams to show on each reader's clock.
@@ -467,6 +459,24 @@ async fn what_is_open_is_listed() -> TestResult {
         told(&refused),
         "You do not have permission to see the alerts in this project. Ask a Project Admin for access to them."
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_product_that_is_switched_off_says_so() -> TestResult {
+    let teams = ou_testkit::or_skip!(Teams::on_a_server_with("incidents").await?);
+    for (typed, product) in [
+        ("oncall", "On-Call"),
+        ("page", "On-Call"),
+        ("maintenance", "Scheduled Maintenance"),
+        ("show active alerts", "Alerts"),
+    ] {
+        let card = teams.ask(ADA, OPS, typed).await?;
+        let off = format!("{product} is switched off on this server. A server admin can switch");
+        assert!(told(&card).starts_with(&off), "{typed}: {card}");
+    }
+    let card = teams.ask(ADA, OPS, "show active incidents").await?;
+    assert_eq!(told(&card), "✅ No open incidents.");
     Ok(())
 }
 
