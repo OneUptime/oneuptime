@@ -129,10 +129,9 @@ pub fn is_behind_a_proxy() -> bool {
 /// `no_proxy` is the child's `NO_PROXY`.
 pub async fn run_behind_a_proxy(test: &str, no_proxy: &str) -> Result<Vec<String>, TestError> {
     let proxy = TcpListener::bind("127.0.0.1:0").await?;
-    // The HTTP client takes four numbers for an address and `127.1` for a name to look up, which
-    // the system finds without asking a DNS server. `localhost` is left to the tests' targets.
+    // `localhost` is a name to look up that needs no DNS server.
     let address = OsString::from(format!(
-        "http://us%40er:p%40ss%3Aword@127.1:{}",
+        "http://us%40er:p%40ss%3Aword@localhost:{}",
         proxy.local_addr()?.port()
     ));
     let asked = Arc::new(Mutex::new(Vec::new()));

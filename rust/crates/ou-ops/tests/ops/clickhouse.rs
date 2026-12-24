@@ -2,10 +2,15 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::future::IntoFuture;
 
+use axum::routing::any;
+use axum::Router;
+use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
 use ou_ops::clickhouse::*;
 use ou_ops::runner::Finished;
 use ou_ops::settings::{Environment, Settings};
+use tokio::net::TcpListener;
 
 use crate::common::{closed_port, Terminal, TestResult};
 use crate::world::{failed, ok, Overrides, World, DDL};
@@ -227,5 +232,27 @@ async fn clickhouse_answers_over_http() -> TestResult {
     };
     assert!(closed.query(&world, "SELECT 1").await.is_err());
     assert!(server.execute("SELECT 1").await?.starts_with('1'));
+    Ok(())
+}
+
+/// ClickHouse is the install's own service: the outbound proxy never sees what is exported, nor
+/// the password (#17203). The test runs itself again as a child process behind a proxy.
+#[tokio::test]
+async fn clickhouse_over_http_is_asked_past_the_outbound_proxy() -> Result<(), TestError> {
+    if is_behind_a_proxy() {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let ch = ClickHouse::Http {
+            url: format!("http://{}", listener.local_addr()?),
+            user: "u".into(),
+            password: "p".into(),
+        };
+        let app = Router::new().fallback(any(|| async { "1\n" }));
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let answer = ch.query(&World::with(&[]), "SELECT 1").await;
+        assert_eq!(answer, Ok("1\n".to_string()));
+        return Ok(());
+    }
+    let test = "clickhouse::clickhouse_over_http_is_asked_past_the_outbound_proxy";
+    assert_eq!(run_behind_a_proxy(test, "").await?, Vec::<String>::new());
     Ok(())
 }

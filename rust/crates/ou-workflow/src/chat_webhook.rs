@@ -12,7 +12,7 @@ use bytes::Bytes;
 use http::header::{ACCEPT, CONTENT_TYPE, USER_AGENT};
 use http::{HeaderMap, HeaderValue, Method};
 use ou_http_kit::{
-    BoundedResponse, CertificateCheck, NameMismatch, PinnedRequest, PinnedRequestError,
+    not_sent, BoundedResponse, CertificateCheck, NameMismatch, PinnedRequest, PinnedRequestError,
     RetryConfig, SsrfPolicy, TlsOptions, Unanswered,
 };
 use serde_json::Value;
@@ -60,13 +60,41 @@ pub(crate) struct WebhookPost<'a> {
     pub(crate) time: Duration,
     /// How much of the answer is read.
     pub(crate) max_response_bytes: usize,
+    /// Whether the message goes past the outbound proxy.
+    pub(crate) is_direct: bool,
+}
+
+/// Why a message got no answer.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NoAnswer {
+    /// It never left for its server: why, in words that say what to do.
+    NotSent(String),
+    /// The code of what went wrong, "" where it has no name (see [`failure_code`]).
+    Failed(String),
+}
+
+impl NoAnswer {
+    /// Why a request to `url` failed with `error`.
+    pub(crate) fn of(error: &PinnedRequestError, url: &Url) -> Self {
+        match not_sent(error, url) {
+            Some(words) => Self::NotSent(words),
+            None => Self::Failed(failure_code(error).to_string()),
+        }
+    }
+
+    /// Why `system` gave no answer to a message sent to it within `time`.
+    pub(crate) fn words(&self, system: &str, time: Duration) -> String {
+        match self {
+            Self::NotSent(words) => words.clone(),
+            Self::Failed(code) => not_reached(system, code, time),
+        }
+    }
 }
 
 impl WebhookPost<'_> {
-    /// Posts the message once, as JSON: the answer, or the code of why there is none ("" where
-    /// it has no name). It goes only to the approved addresses: no redirect is followed, and no
-    /// proxy is used, which would look the name up again and choose an address of its own.
-    pub(crate) async fn send(self) -> Result<BoundedResponse, String> {
+    /// Posts the message once, as JSON: the answer, or why there is none. It goes only to the
+    /// approved addresses, or through the outbound proxy: no redirect is followed.
+    pub(crate) async fn send(self) -> Result<BoundedResponse, NoAnswer> {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
@@ -90,16 +118,18 @@ impl WebhookPost<'_> {
             tls_options: TlsOptions::default(),
         };
         let asked_at = Instant::now();
-        request
-            .send_direct(self.policy, &config)
-            .await
-            .map_err(|error| {
-                if asked_at.elapsed() >= self.time {
-                    NOT_IN_TIME.to_string()
-                } else {
-                    failure_code(&error).to_string()
-                }
-            })
+        let answer = if self.is_direct {
+            request.send_direct(self.policy, &config).await
+        } else {
+            request.send(self.policy, &config).await
+        };
+        answer.map_err(|error| {
+            if asked_at.elapsed() >= self.time {
+                NoAnswer::Failed(NOT_IN_TIME.to_string())
+            } else {
+                NoAnswer::of(&error, self.url)
+            }
+        })
     }
 }
 
@@ -122,6 +152,7 @@ pub(crate) fn failure_code(error: &PinnedRequestError) -> &str {
             .first()
             .map_or("", |attempt| code_of_attempt(attempt)),
         Unanswered::Other(words) => code_in_words(words),
+        Unanswered::NotSent(_) => "",
     }
 }
 
@@ -153,8 +184,8 @@ pub(crate) fn seconds(time: Duration) -> u128 {
     ((time.as_millis() + 500) / 1000).max(1)
 }
 
-/// Why `system`'s webhook gave no answer to a message sent to it within `time`.
-pub(crate) fn not_reached(system: &str, code: &str, time: Duration) -> String {
+/// [`NoAnswer::words`] of a request that failed with `code`.
+fn not_reached(system: &str, code: &str, time: Duration) -> String {
     match code {
         code if is_not_in_time(code) => format!(
             "{system} did not answer within {} seconds, so the message may not have been sent.",
@@ -371,7 +402,12 @@ mod tests {
                 "ETIMEDOUT",
             ),
             (other(&format!("{asked}something new")), ""),
-            (other("Invalid TLS servername"), ""),
+            (
+                PinnedRequestError::Unanswered {
+                    reason: Unanswered::NotSent("Invalid TLS servername".to_string()),
+                },
+                "",
+            ),
             (
                 PinnedRequestError::Unanswered {
                     reason: Unanswered::Aggregate(vec![
@@ -419,5 +455,36 @@ mod tests {
                 "Could not reach Discord.",
             ]
         );
+    }
+
+    #[test]
+    fn a_message_the_outbound_proxy_held_back_says_so() -> TestResult {
+        let url = Url::parse(SLACK)?;
+        let tunnel = "error sending request: client error (Connect): tunnel error: ";
+        let time = Duration::from_secs(15);
+        let said = [
+            Unanswered::Other(format!("{tunnel}unsuccessful")),
+            Unanswered::Other(format!("{tunnel}proxy authorization required")),
+            Unanswered::Other(format!(
+                "{tunnel}failed to create underlying connection: dns error"
+            )),
+            Unanswered::NotSent("The outbound proxy cannot be used.".to_string()),
+            Unanswered::HungUp,
+        ]
+        .map(|reason| {
+            let error = PinnedRequestError::Unanswered { reason };
+            NoAnswer::of(&error, &url).words("Slack", time)
+        });
+        assert_eq!(
+            said,
+            [
+                "The outbound proxy did not open a connection to hooks.slack.com:443, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.",
+                "The outbound proxy answered 407 Proxy Authentication Required: it did not take OneUptime's user name and password, so the request to hooks.slack.com:443 was not sent. Ask whoever runs this OneUptime server to check the user name and password in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY.",
+                "The outbound proxy could not be reached, so the request to hooks.slack.com:443 was not sent. Ask whoever runs this OneUptime server to check the proxy set in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY.",
+                "The outbound proxy cannot be used.",
+                "Could not reach Slack (ECONNRESET).",
+            ]
+        );
+        Ok(())
     }
 }

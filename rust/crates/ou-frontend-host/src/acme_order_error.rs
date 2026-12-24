@@ -342,7 +342,7 @@ fn status_reason(status: u16) -> String {
 /// or password it holds.
 fn proxy_of(proxy: &ProxyConfig, url: &str) -> Option<String> {
     let url = Url::parse(url).ok()?;
-    let proxy = Url::parse(proxy.proxy_for(&url)?).ok()?;
+    let proxy = proxy.proxy_for(&url).ok()??;
     let host = proxy.host_str()?;
     Some(match proxy.port() {
         Some(port) => format!("{host}:{port}"),

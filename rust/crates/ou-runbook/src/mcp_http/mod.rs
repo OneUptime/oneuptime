@@ -196,11 +196,11 @@ impl<'a> Egress<'a> {
                 reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),
                 |builder, tls| builder.use_preconfigured_tls(tls),
             );
-        builder = match self
-            .proxies
-            .proxy_for(url)
-            .and_then(|proxy| reqwest::Proxy::all(proxy).ok())
-        {
+        let proxy = self.proxies.proxy_for(url).map_err(|problem| {
+            let words = format!("Could not reach the server: {problem}");
+            McpError::new(FailureKind::Unreachable, words)
+        })?;
+        builder = match proxy.and_then(|proxy| reqwest::Proxy::all(proxy).ok()) {
             Some(proxy) => builder.proxy(proxy),
             None if is_name => pinned_client_direct(builder, &host, addresses),
             None => builder.no_proxy(),

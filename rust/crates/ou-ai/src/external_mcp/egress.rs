@@ -21,61 +21,25 @@ use ou_http_kit::{
 use super::error::{FailureKind, McpError};
 use crate::llm::{DnsLookup, SystemDnsLookup};
 
-/// Resolves the outbound proxy for `url`, failing closed when a proxy is configured for the
-/// request's scheme and `url` is not bypassed by `NO_PROXY` / local-host rules, yet the
-/// configured proxy URL is invalid or rejected by `reqwest` (#16413).
+/// The outbound proxy a request to `url` goes through. One that is set and cannot be used fails
+/// the request (#16413).
 fn resolve_reqwest_proxy(
     proxies: &ProxyConfig,
     url: &reqwest::Url,
 ) -> Result<Option<reqwest::Proxy>, McpError> {
-    if let Some(proxy_url) = proxies.proxy_for(url) {
-        let proxy = reqwest::Proxy::all(proxy_url).map_err(|err| {
-            McpError::new(
-                FailureKind::Unreachable,
-                format!(
-                    "OneUptime could not use the configured outbound proxy for the {}: {err}",
-                    TARGET_LABEL.to_lowercase()
-                ),
-            )
-        })?;
-        return Ok(Some(proxy));
-    }
-
-    let raw_configured = match url.scheme() {
-        "https" => proxies
-            .https_proxy
-            .as_deref()
-            .or(proxies.all_proxy.as_deref()),
-        "http" => proxies
-            .http_proxy
-            .as_deref()
-            .or(proxies.all_proxy.as_deref()),
-        _ => None,
+    let unusable = |problem: &dyn fmt::Display| {
+        McpError::new(
+            FailureKind::Unreachable,
+            format!("Could not reach the server: {problem}"),
+        )
     };
-    if let Some(raw) = raw_configured.map(str::trim).filter(|s| !s.is_empty()) {
-        // Ask `ProxyConfig` with a valid sentinel URL whether `url` would be proxied (i.e. not
-        // bypassed by loopback/own-service/`NO_PROXY`). If so, the configured proxy URL itself
-        // was rejected as malformed or an unsupported scheme -> fail closed!
-        let probe = ProxyConfig {
-            http_proxy: Some("http://proxy-probe.invalid:8080".to_string()),
-            https_proxy: Some("http://proxy-probe.invalid:8080".to_string()),
-            all_proxy: None,
-            no_proxy: proxies.no_proxy.clone(),
-            own_service_hosts: proxies.own_service_hosts.clone(),
-            cluster_domain: proxies.cluster_domain.clone(),
-        };
-        if probe.proxy_for(url).is_some() {
-            return Err(McpError::new(
-                FailureKind::Unreachable,
-                format!(
-                    "OneUptime could not use the configured outbound proxy for the {}: invalid proxy URL ({raw}).",
-                    TARGET_LABEL.to_lowercase()
-                ),
-            ));
-        }
-    }
-
-    Ok(None)
+    let proxy = proxies
+        .proxy_for(url)
+        .map_err(|problem| unusable(&problem))?;
+    proxy
+        .map(reqwest::Proxy::all)
+        .transpose()
+        .map_err(|error| unusable(&error))
 }
 
 /// What the egress check calls the server (`GuardedMcpHttpTransport`'s `targetLabel`).
