@@ -62,7 +62,7 @@ pub(super) fn build_agreed_verdict(
             .unwrap_or_else(|| "Multi-probe agreement met criteria.".to_string());
         MetCriteria {
             criteria_id: cid.clone(),
-            root_cause: rc,
+            root_cause: with_agreeing_probes(&rc, &agreement.agreed_probe_names),
             criteria: lookup_criteria(cid),
         }
     });
@@ -79,10 +79,12 @@ pub(super) fn build_agreed_verdict(
                     .clone()
                     .filter(|s| !s.is_empty())
                     .or_else(|| agreement.agreed_root_cause.clone())
+                    .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| "Multi-probe agreement met status criteria.".to_string());
+                let probes = &agreement.status_agreement.agreed_probe_names;
                 MetCriteria {
                     criteria_id: scid.clone(),
-                    root_cause: src,
+                    root_cause: with_agreeing_probes(&src, probes),
                     criteria: lookup_criteria(scid),
                 }
             })
@@ -98,6 +100,16 @@ pub(super) fn build_agreed_verdict(
         undecided_criteria_ids: reporting_verdict.undecided_criteria_ids.clone(),
         ..StepVerdict::default()
     }
+}
+
+/// A root cause that several probes agree on, with their names below it.
+fn with_agreeing_probes(root_cause: &str, probes: &[String]) -> String {
+    if probes.is_empty() {
+        return root_cause.to_string();
+    }
+    let names: Vec<MarkdownArg<'_>> = probes.iter().map(|name| MarkdownArg::Text(name)).collect();
+    let names = FeedMarkdown::join(&names, ", ");
+    format!("{root_cause}\n**Probes in Agreement**: {names}\n")
 }
 
 pub(super) fn step_position(steps: &Value, current_step: &Map<String, Value>) -> (usize, usize) {
@@ -669,6 +681,16 @@ mod helpers_unit_tests {
     }
 
     #[test]
+    fn a_root_cause_names_the_probes_that_agree_on_it() {
+        let probes = ["Frankfurt", "Ohio *2*", "Ohio [3]"].map(str::to_string);
+        assert_eq!(
+            with_agreeing_probes("**Request Details**\n- Port: 443", &probes),
+            "**Request Details**\n- Port: 443\n**Probes in Agreement**: Frankfurt, Ohio \\*2\\*, Ohio \\[3\\]\n"
+        );
+        assert_eq!(with_agreeing_probes("found", &[]), "found");
+    }
+
+    #[test]
     fn agreed_verdict_and_evaluation_details_cover_fallback_branches() {
         assert!(is_sent_from_outside(INCOMING_REQUEST));
         assert!(is_sent_from_outside(monitor_type::INCOMING_EMAIL));
@@ -718,12 +740,19 @@ mod helpers_unit_tests {
                 agreement_count: 2,
                 agreed_criteria_id: Some("c2".to_string()),
                 agreed_root_cause: Some(String::new()),
-                agreed_probe_names: vec!["P1".to_string(), "P2".to_string()],
+                agreed_probe_names: vec!["P1".to_string()],
             },
         };
         let v = build_agreed_verdict(&json!({}), &rep, &ag);
-        assert!(v.first_met.is_some());
-        assert!(v.status_met.is_some());
+        let root_cause = |met: Option<&MetCriteria>| met.map(|met| met.root_cause.clone());
+        assert_eq!(
+            root_cause(v.first_met.as_ref()).as_deref(),
+            Some("Multi-probe agreement met criteria.\n**Probes in Agreement**: P1, P2\n")
+        );
+        assert_eq!(
+            root_cause(v.status_met.as_ref()).as_deref(),
+            Some("Multi-probe agreement met status criteria.\n**Probes in Agreement**: P1\n")
+        );
 
         let ag_no_status = ProbeAgreementResult {
             status_agreement: VerdictAgreement {
