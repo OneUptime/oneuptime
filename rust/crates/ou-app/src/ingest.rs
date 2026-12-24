@@ -74,7 +74,7 @@ use ou_ingest::replay_valkey::{
 use ou_ingest::rum_metrics::{IngestRumMetricStore, RumMetrics};
 use ou_ingest::secondary::{self, ThreatStamps};
 pub use ou_ingest::secondary::{MqttBroker, MqttTcpConfig, MqttTcpServerHandle};
-use ou_ingest::secondary_stores::DataPipelineFirstSeen;
+use ou_ingest::secondary_stores::{DataPipelineFirstSeen, PgSecondaryFeedStore};
 use ou_ingest::session_replay::{
     self, SessionReplayChunkStorage, SessionReplaySettings, SessionReplayState,
 };
@@ -1130,9 +1130,13 @@ fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
             .env
             .get_non_empty("VERCEL_MARKETPLACE_CLIENT_SECRET"),
     )
-    .with_data_pipeline_first_seen(Arc::new(DataPipelineOwnerRules::new(
-        context.database.service(),
-    )))
+    .with_feed_store(Arc::new(
+        PgSecondaryFeedStore::new(context.datastores.postgres.clone())
+            .with_data_pipeline_first_seen(Arc::new(DataPipelineOwnerRules::new(
+                context.database.service(),
+            )))
+            .with_database_service(context.database.service()),
+    ))
     .with_kubernetes_costs(KubernetesCostTable::new(
         &context.datastores.clickhouse,
         ou_cache::redis_semaphore::Semaphore::from_backend(context.datastores.cache.as_deref()),

@@ -846,17 +846,10 @@ impl TelemetryState {
         }
     }
 
-    /// Hands each data pipeline the PostgreSQL specialized-feed store records for the first
-    /// time to `first_seen` - the project's data pipeline owner rules, in production.
-    pub fn with_data_pipeline_first_seen(
-        mut self,
-        first_seen: Arc<dyn crate::secondary_stores::DataPipelineFirstSeen>,
-    ) -> Self {
-        if let Some(pool) = self.pg_pool.clone() {
-            self.feed_store = Some(Arc::new(
-                PgSecondaryFeedStore::new(pool).with_data_pipeline_first_seen(first_seen),
-            ));
-        }
+    /// Keeps what the specialized feeds send in `store`: in production one that writes through
+    /// the app's database service.
+    pub fn with_feed_store(mut self, store: Arc<dyn SecondaryFeedStore>) -> Self {
+        self.feed_store = Some(store);
         self
     }
 
