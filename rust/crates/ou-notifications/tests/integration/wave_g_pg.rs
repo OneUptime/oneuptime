@@ -914,6 +914,7 @@ impl NotificationDataStore for FaultyCallbackStore {
             project_id: Some("p1".to_owned()),
             provider_type: None,
             status: Some("Calling".to_owned()),
+            status_message: None,
             status_callback_token: Some("cb-tok-1".to_owned()),
             user_on_call_log_timeline_id: Some("tl-1".to_owned()),
             from_number: Some("+14155550100".to_owned()),
