@@ -896,12 +896,75 @@ pub fn is_server_owned_on_update(table: &PgTableDescriptor, col: &PgColumnDescri
         || SYSTEM_SERVER_OWNED_COLUMNS.contains(&col.name)
 }
 
-/// Returns `true` if `table` declares at least one Markdown column (eligible for `/:id/markdown-files`).
-pub fn has_markdown_columns(table: &PgTableDescriptor) -> bool {
-    table
-        .columns()
+/// The column a record keeps the values of its custom fields in, by each field's name.
+pub const CUSTOM_FIELDS_COLUMN: &str = "customFields";
+
+/// Each kind of record that holds custom fields (Node's `CUSTOM_FIELD_RECORD_KINDS`): its name in
+/// the address of a file such a field holds, the table of its records, and the table that defines
+/// the fields. A template holds values for the fields of what it creates.
+pub const CUSTOM_FIELD_RECORD_KINDS: [(&str, &str, &str); 14] = [
+    ("incident", "Incident", "IncidentCustomField"),
+    (
+        "incident-template",
+        "IncidentTemplate",
+        "IncidentCustomField",
+    ),
+    ("alert", "Alert", "AlertCustomField"),
+    ("monitor", "Monitor", "MonitorCustomField"),
+    ("monitor-template", "MonitorTemplate", "MonitorCustomField"),
+    (
+        "scheduled-maintenance",
+        "ScheduledMaintenance",
+        "ScheduledMaintenanceCustomField",
+    ),
+    (
+        "scheduled-maintenance-template",
+        "ScheduledMaintenanceTemplate",
+        "ScheduledMaintenanceCustomField",
+    ),
+    ("status-page", "StatusPage", "StatusPageCustomField"),
+    (
+        "on-call-duty-policy",
+        "OnCallDutyPolicy",
+        "OnCallDutyPolicyCustomField",
+    ),
+    ("team", "Team", "TeamCustomField"),
+    ("team-member", "ProjectUserProfile", "TeamMemberCustomField"),
+    (
+        "inventory-item",
+        "InventoryItem",
+        "InventoryItemCustomField",
+    ),
+    ("security-case", "SecurityCase", "SecurityCaseCustomField"),
+    ("service", "Service", "ServiceCustomField"),
+];
+
+/// The table that defines the custom fields of `table`'s records, where they hold any.
+pub fn custom_field_definition_table(table: &PgTableDescriptor) -> Option<&'static str> {
+    CUSTOM_FIELD_RECORD_KINDS
         .iter()
-        .any(|c| c.column_type == Some("Markdown"))
+        .find(|(_, records, _)| *records == table.table_name)
+        .map(|(_, _, definitions)| *definitions)
+}
+
+/// The columns of `table` that hold Markdown, in the order the model declares them.
+pub fn markdown_columns(table: &PgTableDescriptor) -> Vec<&'static str> {
+    let is_markdown = |name: &&'static str| {
+        find_column(table, name).is_some_and(|column| column.column_type == Some("Markdown"))
+    };
+    table
+        .field_order()
+        .iter()
+        .copied()
+        .filter(is_markdown)
+        .collect()
+}
+
+/// Whether the records of `table` can show pictures in Markdown (Node's `canShowMarkdownFiles`):
+/// records of a project with a Markdown column, or with custom fields, any of which may be one.
+pub fn can_show_markdown_files(table: &PgTableDescriptor) -> bool {
+    table.tenant_column.is_some()
+        && (custom_field_definition_table(table).is_some() || !markdown_columns(table).is_empty())
 }
 
 /// Returns all `many-to-many` relation property names declared on `table` (eligible for `ListChanges`).
