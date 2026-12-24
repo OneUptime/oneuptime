@@ -562,7 +562,7 @@ The request says `Content-Type: application/json` but its body is not a JSON obj
 
 ## Self-hosted notes
 
-A monitor that groups by a payload field keeps each request in Valkey until its turn comes. On a self-hosted installation, three settings bound that. With Docker Compose, set them in `config.env`; with Helm, under `incomingRequests` in the chart's values, which gives the app and worker pods the same ones:
+A monitor that groups by a payload field keeps each request in Valkey until its turn comes, or in PostgreSQL on a server without Valkey. On a self-hosted installation, three settings bound that. With Docker Compose, set them in `config.env`; with Helm, under `incomingRequests` in the chart's values, which gives the app and worker pods the same ones:
 
 | Setting | Helm value | Default | Range | What it bounds |
 | --- | --- | --- | --- | --- |

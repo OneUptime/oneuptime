@@ -562,7 +562,7 @@ Het verzoek zegt `Content-Type: application/json`, maar de body is geen JSON-obj
 
 ## Opmerkingen voor zelfhosting
 
-Een monitor die groepeert op een veld van de payload houdt elk verzoek in Valkey tot het aan de beurt is. Op een zelf gehoste installatie begrenzen drie instellingen dat. Met Docker Compose zet u ze in `config.env`; met Helm onder `incomingRequests` in de waarden van de chart, die de app- en workerpods dezelfde geeft:
+Een monitor die groepeert op een veld van de payload houdt elk verzoek in Valkey tot het aan de beurt is, of in PostgreSQL op een server zonder Valkey. Op een zelf gehoste installatie begrenzen drie instellingen dat. Met Docker Compose zet u ze in `config.env`; met Helm onder `incomingRequests` in de waarden van de chart, die de app- en workerpods dezelfde geeft:
 
 | Instelling | Helm-waarde | Standaard | Bereik | Wat het begrenst |
 | --- | --- | --- | --- | --- |

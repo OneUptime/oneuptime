@@ -318,11 +318,9 @@ async fn js_expression_formula_per_series_and_valkey_incoming_stores() -> TestRe
     };
     let mem_recv = IncomingRequestReceivedAtStore::in_memory();
     let mem_latest = IncomingRequestLatestPayloadStore::in_memory();
-    let mem_pend = IncomingRequestPendingStore::in_memory(limits);
-    let _ = format!("{mem_recv:?} {mem_latest:?} {mem_pend:?}");
+    let _ = format!("{mem_recv:?} {mem_latest:?}");
 
     let sk_mem = format!("cov-m5-mem-{}", Uuid::new_v4().simple());
-    let sk_mem_hash = IncomingRequestPendingStore::get_secret_key_hash(&sk_mem);
     let _ = mem_recv.track(Some(&sk_mem), monday_noon).await;
     mem_recv
         .advance_if_tracked(&sk_mem, monday_noon + ChronoDuration::seconds(10))
@@ -338,31 +336,6 @@ async fn js_expression_formula_per_series_and_valkey_incoming_stores() -> TestRe
         .await?;
     assert!(mem_latest.get_latest(&sk_mem).await?.is_some());
     assert!(mem_latest.clear_if_unchanged(&sk_mem, "req-1").await);
-
-    let _ = mem_pend
-        .push(&sk_mem, "r1", &json!({ "n": 1 }), None)
-        .await?;
-    let _ = mem_pend
-        .push(&sk_mem, "r2", &json!({ "n": 2 }), None)
-        .await?;
-    let _ = mem_pend
-        .push(&sk_mem, "r3", &json!({ "n": 3 }), None)
-        .await?;
-    let pushed4 = mem_pend
-        .push(&sk_mem, "r4", &json!({ "big": "x".repeat(300) }), None)
-        .await?;
-    assert!(pushed4.skipped >= 1);
-    assert!(mem_pend.peek_newest(&sk_mem_hash).await?.is_some());
-    assert!(mem_pend.peek_oldest(&sk_mem_hash).await?.is_some());
-    let _ = mem_pend.count_failure(&sk_mem_hash, "r1").await?;
-    let _ = mem_pend.skip_after_failures(&sk_mem_hash, "r1").await?;
-    let skipped_mem = mem_pend.get_skipped(&sk_mem_hash).await?;
-    assert!(skipped_mem.has_any());
-    let _ = mem_pend
-        .acknowledge_skipped(&sk_mem_hash, &skipped_mem)
-        .await;
-    let _ = mem_pend.remove_through(&sk_mem_hash, "r4").await?;
-    let _ = mem_pend.has_pending(&sk_mem_hash).await?;
 
     // Live Valkey backend if OU_TEST_VALKEY_URL is set
     if let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? {
