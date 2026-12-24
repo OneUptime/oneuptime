@@ -3,6 +3,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_config::js_json::{JsObject, JsValue};
 use ou_db_pg::trial_features::{TrialFeatureGate, TrialHeldBackFeature};
 use ou_db_pg::DbError;
 use ou_runtime::app_metrics::automation::{
@@ -83,7 +84,7 @@ pub(crate) fn request(workflow_id: &str) -> ExecuteWorkflowRequest {
     ExecuteWorkflowRequest {
         workflow_id: workflow_id.to_string(),
         workflow_log_id: None,
-        data: json!({}),
+        data: json!({}).into(),
         is_test_run: false,
         is_dry_run: false,
         call_chain: Vec::new(),
@@ -106,7 +107,7 @@ pub(crate) fn log_record(id: &str, workflow_id: &str, status: WorkflowStatus) ->
         workflow_status: status,
         logs: String::new(),
         step_trace: Vec::new(),
-        trigger_values: json!({}),
+        trigger_values: json!({}).into(),
         resume_data: None,
         resume_at: None,
         created_at: now,
@@ -281,7 +282,7 @@ struct NoChildren;
 
 #[async_trait]
 impl ChildWorkflowInvoker for NoChildren {
-    async fn invoke_child(&self, _id: &str, _payload: Value) -> Result<(), WorkflowError> {
+    async fn invoke_child(&self, _id: &str, _payload: JsValue) -> Result<(), WorkflowError> {
         Err(WorkflowError::BadData(
             "no child workflows here".to_string(),
         ))
@@ -416,7 +417,7 @@ async fn runs_that_end_early_say_why_as_node_does() -> TestResult {
         logs: &mut logs,
     };
     let refused = ComponentRegistry::default()
-        .execute("no-such-step", &Map::new(), &mut ctx)
+        .execute("no-such-step", &JsObject::new(), &mut ctx)
         .await
         .map_err(|err| err.to_string());
     assert_eq!(
@@ -1134,7 +1135,7 @@ async fn a_triggers_values_are_never_read_as_templates() -> TestResult {
         json!("text"),
     ] {
         let mut run = request("wf");
-        run.data = data;
+        run.data = data.into();
         let log = engine.execute(run).await?;
         logged.push((log.workflow_status, log.logs));
     }
@@ -1223,8 +1224,8 @@ async fn pinned_step_outputs_are_read_as_node_reads_them() -> TestResult {
         run.run_only_component_id = only.map(str::to_string);
         // Only an object is taken as a step's outputs.
         run.pinned_step_outputs = BTreeMap::from([
-            ("up".to_string(), json!({ "name": "Ada" })),
-            ("list".to_string(), json!(["x"])),
+            ("up".to_string(), json!({ "name": "Ada" }).into()),
+            ("list".to_string(), json!(["x"]).into()),
         ]);
         let log = engine.execute(run).await?;
         logged.push((log.workflow_status, log.logs));
@@ -1524,7 +1525,7 @@ async fn a_run_keeps_what_it_started_with_as_node_does() -> TestResult {
         (json!({ "a": 1 }), Some("t")),
     ] {
         let mut run = request("wf");
-        run.data = data;
+        run.data = data.into();
         run.run_only_component_id = only.map(str::to_string);
         let log = engine.execute(run).await?;
         kept.push(log.trigger_values.as_object().map(|values| values.len()));
@@ -1690,8 +1691,8 @@ async fn a_resumed_run_still_reads_a_step_taken_out_while_it_slept() -> TestResu
         pending_stack: VecDeque::from(["l".to_string()]),
         executed_components: vec!["t".to_string(), "gone".to_string()],
         component_return_values: BTreeMap::from([
-            ("t".to_string(), json!({})),
-            ("gone".to_string(), json!({ "a": 1 })),
+            ("t".to_string(), json!({}).into()),
+            ("gone".to_string(), json!({ "a": 1 }).into()),
         ]),
         ..ResumeState::default()
     })

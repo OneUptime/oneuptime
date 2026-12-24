@@ -251,7 +251,7 @@ fn waiting_with(state: Value) -> WorkflowLogRecord {
         workflow_status: WorkflowStatus::Waiting,
         logs: "Before the wait.".to_string(),
         step_trace: Vec::new(),
-        trigger_values: json!({}),
+        trigger_values: json!({}).into(),
         resume_data: Some(state),
         resume_at: Some(now),
         created_at: now,

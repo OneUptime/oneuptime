@@ -234,7 +234,7 @@ impl Server {
         );
         let ask = RunByHandAsk {
             workflow_id: workflow.to_string(),
-            data: json!({}),
+            data: json!({}).into(),
             is_dry_run: false,
             fail_on_unresolved_references: false,
         };

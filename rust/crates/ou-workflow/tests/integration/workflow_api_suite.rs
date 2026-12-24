@@ -233,7 +233,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
                 finished_at: now,
                 stored: None,
             }],
-            trigger_values: json!({ "replay": 99 }),
+            trigger_values: json!({ "replay": 99 }).into(),
             resume_data: None,
             resume_at: None,
             created_at: now,
@@ -882,7 +882,7 @@ async fn a_run_started_by_an_email_has_every_value_and_nobodys_address(
     // Somebody who tries the workflow out types a few of the values, into a run of its own.
     let by_hand = ExecuteWorkflowRequest {
         workflow_log_id: None,
-        data: json!({ "from": "Vendor <Alerts@Vendor.example>", "subject": 42 }),
+        data: json!({ "from": "Vendor <Alerts@Vendor.example>", "subject": 42 }).into(),
         ..job.request.clone()
     };
     for (request, logged) in [

@@ -14,6 +14,7 @@ use axum::routing::post;
 use axum::Router;
 use base64::Engine as _;
 use chrono::Utc;
+use ou_config::js_json::JsValue;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_sandbox::{DnsLookup, SandboxError, SandboxRunner};
 use ou_workflow::principal::RunPrincipal;
@@ -53,7 +54,7 @@ impl ChildWorkflowInvoker for NoChildren {
     async fn invoke_child(
         &self,
         target_workflow_id: &str,
-        _payload: Value,
+        _payload: JsValue,
     ) -> Result<(), WorkflowError> {
         Err(WorkflowError::NotFound(format!(
             "No child {target_workflow_id}"

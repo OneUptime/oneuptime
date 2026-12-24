@@ -8,6 +8,7 @@ use axum::{
     Router,
 };
 use http_body_util::BodyExt as _;
+use ou_config::js_json::{JsObject, JsValue};
 use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
@@ -1404,7 +1405,7 @@ fn run_log(
         workflow_status: ou_workflow::WorkflowStatus::Success,
         logs: String::new(),
         step_trace: Vec::new(),
-        trigger_values,
+        trigger_values: trigger_values.into(),
         resume_data: None,
         resume_at: None,
         created_at: now,
@@ -2522,7 +2523,10 @@ async fn record_events_start_workflows_as_node_does() -> TestResult {
     assert_eq!(create.json()?, serde_json::json!({ "status": "Triggered" }));
     let mut jobs = f.queue.queued_jobs();
     jobs.sort_by(|a, b| a.request.workflow_id.cmp(&b.request.workflow_id));
-    let data: Vec<Value> = jobs.iter().map(|job| job.request.data.clone()).collect();
+    let data: Vec<Value> = jobs
+        .iter()
+        .map(|job| job.request.data.clone().into())
+        .collect();
     assert_eq!(
         data,
         vec![
@@ -2547,7 +2551,7 @@ async fn record_events_start_workflows_as_node_does() -> TestResult {
         .queued_jobs()
         .into_iter()
         .filter(|job| job.request.workflow_id == "k-either")
-        .map(|job| job.request.data)
+        .map(|job| job.request.data.into())
         .collect();
     assert_eq!(
         either,
@@ -2800,14 +2804,13 @@ async fn near_handshakes_start_the_workflow() -> TestResult {
     assert!(f.queue.queued_jobs().is_empty());
 
     // A body the parsers left as nothing at all is an empty one.
-    let mut query = Map::new();
-    query.insert("validationToken".to_string(), Value::from("ok"));
+    let query = JsObject::from([("validationToken", "ok".into())]);
     assert_eq!(
         ou_workflow::recognize_webhook_handshake(
             &Method::POST,
             &HeaderMap::new(),
             &query,
-            &Value::Null
+            &JsValue::Null
         ),
         Some(ou_workflow::WebhookHandshakeAnswer::Text("ok".to_string()))
     );
@@ -2817,7 +2820,7 @@ async fn near_handshakes_start_the_workflow() -> TestResult {
             &Method::PUT,
             &HeaderMap::new(),
             &query,
-            &Value::Null
+            &JsValue::Null
         ),
         None
     );
