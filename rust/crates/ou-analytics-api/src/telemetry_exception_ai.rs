@@ -270,7 +270,7 @@ impl AiRouteError {
 }
 
 /// An answer in Node's error shape; `Retry-After` in whole seconds, when it says one.
-fn wire(answer: WireErrorResponse) -> Response {
+pub(crate) fn wire(answer: WireErrorResponse) -> Response {
     let status = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let retry_after = answer
         .retry_after
