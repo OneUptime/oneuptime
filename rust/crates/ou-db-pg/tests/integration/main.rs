@@ -33,6 +33,7 @@ mod lists_by_entry;
 mod lists_of_names;
 mod migrations_before_applying;
 mod migrations_live;
+mod migrations_over_rows;
 mod model_hooks;
 mod model_hooks_live;
 mod monitor_metric_retention;
