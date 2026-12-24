@@ -21,7 +21,7 @@ use ou_auth::router::{
     EmailVerificationTokenRecord, IdentityStore, PrivateResourceConfig, PrivateResourceKind,
     PrivateUserRecord, SessionRenewal, UserRecord,
 };
-use ou_auth::{AuthConfig, HttpProtocol};
+use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use ou_db_pg::{AccessChange, AccessChangeAnnouncer};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -87,6 +87,50 @@ fn tokens_are_hashed_as_node_hashes_them() -> TestResult {
         PasswordHash::hash(PASSWORD, SALT, SECRET)?,
         NODE_PASSWORD_HASH
     );
+    Ok(())
+}
+
+/// A name longer than an account takes, such as one an identity provider
+/// gives, is refused with what to change, and not as a server that is down.
+#[tokio::test]
+async fn a_name_too_long_for_an_account_is_refused_as_such() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = store(&pool);
+    node_writes_ada(&pool).await?;
+    let ada = store
+        .find_user_by_id(ADA)
+        .await?
+        .ok_or("Ada's account is not found")?;
+    let named = |name: String| UserRecord {
+        name,
+        ..ada.clone()
+    };
+    let new = |name: String| UserRecord {
+        id: Uuid::new_v4().to_string(),
+        email: "grace@example.com".to_string(),
+        ..named(name)
+    };
+    let too_long = "é".repeat(51);
+    let refusal = Some("name length cannot be more than 50 characters".to_string());
+    let said = |refused: Option<AuthError>| refused.map(|refused| refused.to_string());
+    let made = store.create_user_with_attribution(new(too_long.clone()), None);
+    assert_eq!(said(made.await.err()), refusal);
+    assert_eq!(
+        said(store.upsert_user(new(too_long.clone())).await.err()),
+        refusal
+    );
+    let changed = named(too_long);
+    assert_eq!(said(store.update_user(&ada, &changed).await.err()), refusal);
+
+    let fits = "é".repeat(50);
+    store.update_user(&ada, &named(fits.clone())).await?;
+    let made = store
+        .create_user_with_attribution(new(fits.clone()), None)
+        .await?;
+    for id in [ADA, &made.id] {
+        let name = store.find_user_by_id(id).await?.map(|user| user.name);
+        assert_eq!(name.as_ref(), Some(&fits));
+    }
     Ok(())
 }
 
