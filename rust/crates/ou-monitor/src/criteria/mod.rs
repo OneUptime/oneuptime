@@ -55,6 +55,7 @@ use crate::record_text::REQUEST_BODY_TEXT;
 use chrono::{DateTime, Utc};
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_network_events::snmp_trap::noted_trap_interface;
+use serde::de::IgnoredAny;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -304,10 +305,9 @@ fn body_contains(monitor_type: &str, body: &str, wanted: &str) -> bool {
     if monitor_type != monitor_type::API || !wanted.contains(['"', '\\']) {
         return false;
     }
-    let is_text = !matches!(
-        serde_json::from_str(body),
-        Ok(Value::Object(_) | Value::Array(_))
-    );
+    let start = body.trim_start_matches([' ', '\t', '\n', '\r']);
+    let is_text =
+        !start.starts_with(['{', '[']) || serde_json::from_str::<IgnoredAny>(body).is_err();
     is_text && json!({ "data": body }).to_string().contains(wanted)
 }
 

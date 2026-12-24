@@ -116,13 +116,15 @@ async fn js_expression_formula_per_series_and_valkey_incoming_stores() -> TestRe
             "requestHeaders": { "x-a": "1" },
             "requestQuery": { "q": "2" }
         }),
+        "{{requestBody.k}} == 'v'",
     );
     let _ = describe_met_expression("{{requestBody.k}} == 'v'", &smap, true);
     let _ = build_expression_storage_map(
         "Incoming Email",
         &json!({ "emailSubject": "Hi", "emailBody": "Body" }),
+        "{{emailSubject}} == 'Hi'",
     );
-    let _ = build_expression_storage_map("Website", &json!({ "responseCode": 200 }));
+    let _ = build_expression_storage_map("Website", &json!({ "responseCode": 200 }), "1 > 0");
 
     // --- metric_formula: constants, scientific notation, grouped label alignment ---
     let const_pts = evaluate_metric_formula("1.5e-2 + 2E+3 - 10", &[], &ZeroFill::default())?;
