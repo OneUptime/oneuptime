@@ -238,7 +238,7 @@ async fn a_new_pipeline_gets_the_owners_its_project_s_matching_rules_name() -> T
         Uuid::parse_str(PROJECT)?,
         Uuid::parse_str(&pipeline)?,
     )
-    .await;
+    .await?;
     assert_eq!(
         owners(&pool, "DataPipelineOwnerUser", "userId", &pipeline).await?,
         vec![(ADA.to_string(), false), (BO.to_string(), true)]
@@ -277,7 +277,7 @@ async fn a_project_without_rules_gives_its_pipelines_no_owner() -> TestResult {
         Uuid::parse_str(PROJECT)?,
         Uuid::parse_str(&pipeline)?,
     )
-    .await;
+    .await?;
     assert_eq!(
         owners(&pool, "DataPipelineOwnerUser", "userId", &pipeline).await?,
         Vec::new()

@@ -192,7 +192,8 @@ impl PageRules {
     }
 
     /// Settles whether each rule of its project puts the record `record_id` on its page, or
-    /// takes it off.
+    /// takes it off. One rule that fails does not stop the others, and is the answer once they
+    /// are done.
     pub async fn sync_record(
         &self,
         service: &PgService,
@@ -221,6 +222,7 @@ impl PageRules {
         let rules = rows(service, self.table, query, &self.rule_select()).await?;
         let record = [record];
         let mut changes = Vec::new();
+        let mut all_synced = Ok(());
         // Off every page first, then on: a rule that still matches what another lets go must
         // find it gone, whatever order the rules come in.
         for (part, matches) in [(Part::Off(&record_id), false), (Part::On, true)] {
@@ -232,17 +234,19 @@ impl PageRules {
                 match self.write(service, rule, matched, part, by).await {
                     Ok(changed) if changed.is_empty() => {}
                     Ok(changed) => changes.push(changed),
-                    // One rule failing does not stop the others.
-                    Err(error) => tracing::error!(
-                        "{} {} could not be synced for {} {record_id}: {error}",
-                        self.called,
-                        id_of(rule, "_id").unwrap_or_default(),
-                        self.record_table,
-                    ),
+                    Err(error) => {
+                        tracing::error!(
+                            "{} {} could not be synced for {} {record_id}: {error}",
+                            self.called,
+                            id_of(rule, "_id").unwrap_or_default(),
+                            self.record_table,
+                        );
+                        all_synced = all_synced.and(Err(error));
+                    }
                 }
             }
         }
-        Ok(changes)
+        all_synced.map(|()| changes)
     }
 
     /// [`Self::sync_rule`] after a save, which it never fails.
