@@ -1,16 +1,18 @@
 //! Recording rules expression parser and ClickHouse evaluator.
 
+use super::recording_rule_window::{newest_minute_end, RecordingRuleWindow};
 use super::*;
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use futures::future::join_all;
 use ou_config::EnvSource;
 use ou_db_ch::{
     format_clickhouse_datetime, ChParamType, ParamOptions, QuerySettings, Statement,
     TimeoutOverflowMode,
 };
+use ou_db_pg::relation_id;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -300,12 +302,15 @@ pub(super) fn validate_recording_rule_definition(
                     .get("valueAttribute")
                     .and_then(Value::as_str)
                     .map(str::trim)
-                    .filter(|s| is_safe_attr_key(s));
+                    .filter(|key| !key.is_empty());
                 if value_attr.is_none() {
                     return Err(format!(
                         "log recording rule aggregationType {agg_type} requires a valid valueAttribute"
                     ));
                 }
+            }
+            if let Some(problem) = normalized.get("filter").and_then(log_filter_problem) {
+                return Err(problem.to_string());
             }
         }
         RecordingRuleSource::Metrics | RecordingRuleSource::Traces => {
@@ -314,7 +319,13 @@ pub(super) fn validate_recording_rule_definition(
                 .and_then(Value::as_array)
                 .filter(|arr| !arr.is_empty() && arr.iter().any(Value::is_object))
                 .ok_or_else(|| "recording rule definition has no sources".to_string())?;
-            let _ = sources;
+            if matches!(source, RecordingRuleSource::Metrics)
+                && sources
+                    .iter()
+                    .any(|source| text_in(source, "metricName").is_none())
+            {
+                return Err("recording rule source has no metric name".to_string());
+            }
             let expression = normalized
                 .get("expression")
                 .and_then(Value::as_str)
@@ -385,12 +396,60 @@ fn build_derived_metric_row(
     row
 }
 
-pub(super) fn is_safe_attr_key(key: &str) -> bool {
-    !key.is_empty()
-        && key.len() <= 256
-        && key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-'))
+/// The text or the number `source` holds under `name`, trimmed; `None` when it holds none.
+fn text_in(source: &Value, name: &str) -> Option<String> {
+    let text = match source.get(name)? {
+        Value::String(text) => text.trim().to_string(),
+        Value::Number(number) => number.to_string(),
+        _ => return None,
+    };
+    (!text.is_empty()).then_some(text)
+}
+
+/// What a filter lists under `name`.
+fn listed_in<'a>(filter: &'a Value, name: &str) -> impl Iterator<Item = &'a Value> {
+    let listed = filter.get(name).and_then(Value::as_array);
+    listed.into_iter().flatten()
+}
+
+/// What is wrong with the filter of a log rule. Such a rule is not computed: without a part of
+/// its filter it would count logs that it was told to leave out.
+fn log_filter_problem(filter: &Value) -> Option<&'static str> {
+    if listed_in(filter, "telemetryServiceIds").any(|id| relation_id::read(id).is_none()) {
+        return Some("a telemetry service of its filter has no id");
+    }
+    let half_filled =
+        |row: &Value| text_in(row, "key").is_some() != text_in(row, "value").is_some();
+    if listed_in(filter, "attributeFilters").any(half_filled) {
+        return Some("an attribute of its filter has no name or no value");
+    }
+    None
+}
+
+/// Whether a rule may write one series for each value of the attribute `key`. Those OneUptime
+/// writes on a derived metric itself are left out.
+fn is_grouped_by(key: &str) -> bool {
+    !key.is_empty() && !key.starts_with("oneuptime.derived.")
+}
+
+/// The attributes a trace rule's source is held to: those it lists, then the one of a rule from
+/// before there was a list, each key once (Node's `getSourceAttributeFilters`).
+pub(super) fn trace_attribute_filters(source: &Value) -> Vec<(String, String)> {
+    let listed = listed_in(source, "filterAttributes")
+        .map(|filter| (text_in(filter, "key"), text_in(filter, "value")));
+    let single = (
+        text_in(source, "filterAttributeKey"),
+        text_in(source, "filterAttributeValue"),
+    );
+    let mut filters: Vec<(String, String)> = Vec::new();
+    for filter in listed.chain([single]) {
+        if let (Some(key), Some(value)) = filter {
+            if filters.iter().all(|(taken, _)| *taken != key) {
+                filters.push((key, value));
+            }
+        }
+    }
+    filters
 }
 
 pub(super) fn ch_metric_agg_expr(agg_type: &str) -> &'static str {
@@ -581,7 +640,7 @@ pub(super) async fn evaluate_log_recording_rule(
         .and_then(|d| d.get("valueAttribute"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| is_safe_attr_key(s));
+        .filter(|key| !key.is_empty());
     let unit = def
         .and_then(|d| d.get("unit"))
         .and_then(Value::as_str)
@@ -595,7 +654,7 @@ pub(super) async fn evaluate_log_recording_rule(
             arr.iter()
                 .filter_map(Value::as_str)
                 .map(str::trim)
-                .filter(|k| is_safe_attr_key(k) && !k.starts_with("oneuptime.derived."))
+                .filter(|key| is_grouped_by(key))
                 .take(5)
                 .map(ToString::to_string)
                 .collect()
@@ -604,25 +663,18 @@ pub(super) async fn evaluate_log_recording_rule(
 
     let mut conditions = rule_window(project_id, "time", window_start, window_end);
 
-    if let Some(filter) = def.and_then(|d| d.get("filter")).and_then(Value::as_object) {
-        let texts_of = |name: &str| -> Vec<String> {
-            filter
-                .get(name)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .take(100)
-                .map(ToString::to_string)
-                .collect()
-        };
-        for (column, field) in [
-            ("primaryEntityId", "telemetryServiceIds"),
-            ("severityText", "severityTexts"),
-        ] {
-            let values = texts_of(field);
+    if let Some(filter) = def.and_then(|d| d.get("filter")) {
+        let services: Vec<String> = listed_in(filter, "telemetryServiceIds")
+            .filter_map(relation_id::read)
+            .map(|id| id.trim().to_lowercase())
+            .collect();
+        let severities: Vec<String> = listed_in(filter, "severityTexts")
+            .filter_map(Value::as_str)
+            .map(|severity| severity.trim().to_string())
+            .collect();
+        for (column, mut values) in [("primaryEntityId", services), ("severityText", severities)] {
+            values.retain(|value| !value.is_empty());
+            values.truncate(100);
             if !values.is_empty() {
                 let mut part = Statement::from_sql(format!("{column} IN "));
                 part.push_text_in_list(&values, false);
@@ -641,17 +693,9 @@ pub(super) async fn evaluate_log_recording_rule(
                 ") > 0",
             ));
         }
-        if let Some(attr_filters) = filter.get("attributeFilters").and_then(Value::as_array) {
-            for af in attr_filters.iter().take(10) {
-                if let Some(obj) = af.as_object() {
-                    let k = obj.get("key").and_then(Value::as_str).map(str::trim);
-                    let v = obj.get("value").and_then(Value::as_str);
-                    if let (Some(key), Some(val)) = (k, v) {
-                        if is_safe_attr_key(key) {
-                            conditions.push(attribute_is_case_insensitive(key, val));
-                        }
-                    }
-                }
+        for row in listed_in(filter, "attributeFilters") {
+            if let (Some(key), Some(value)) = (text_in(row, "key"), text_in(row, "value")) {
+                conditions.push(attribute_is_case_insensitive(&key, &value));
             }
         }
     }
@@ -844,7 +888,7 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
         .and_then(|d| d.get("groupByAttribute"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|k| is_safe_attr_key(k) && !k.starts_with("oneuptime.derived."))
+        .filter(|key| is_grouped_by(key))
         .map(ToString::to_string);
     let unit = def
         .and_then(|d| d.get("unit"))
@@ -883,20 +927,6 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
             .unwrap_or("A")
             .to_string();
 
-        let filter_attribute = match (
-            src_obj
-                .get("filterAttributeKey")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|k| is_safe_attr_key(k)),
-            src_obj
-                .get("filterAttributeValue")
-                .and_then(Value::as_str)
-                .filter(|v| !v.is_empty()),
-        ) {
-            (Some(key), Some(value)) => Some((key, value)),
-            _ => None,
-        };
         let (table, time_column, agg_type, aggregate, conditions) =
             if matches!(source_kind, RecordingRuleSource::Metrics) {
                 let metric_name = src_obj
@@ -909,11 +939,13 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
                     .and_then(Value::as_str)
                     .unwrap_or("Sum");
                 let mut conditions = rule_window(project_id, "time", window_start, window_end);
-                if !metric_name.is_empty() {
-                    conditions.push(bound_text("name = ", metric_name, ""));
-                }
-                if let Some((key, value)) = filter_attribute {
-                    conditions.push(attribute_is(key, value));
+                conditions.push(bound_text("name = ", metric_name, ""));
+                let value = src_obj
+                    .get("filterAttributeValue")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty());
+                if let (Some(key), Some(value)) = (text_in(src, "filterAttributeKey"), value) {
+                    conditions.push(attribute_is(&key, value));
                 }
                 (
                     "MetricItemV3",
@@ -950,25 +982,8 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
                 {
                     conditions.push(bound_text("kind = ", kind, ""));
                 }
-                let mut seen_attr_keys = HashSet::new();
-                let listed = src_obj
-                    .get("filterAttributes")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .take(10)
-                    .filter_map(|entry| {
-                        let key = entry
-                            .get("key")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|k| is_safe_attr_key(k))?;
-                        Some((key, entry.get("value").and_then(Value::as_str)?))
-                    });
-                for (key, value) in listed.chain(filter_attribute) {
-                    if seen_attr_keys.insert(key) {
-                        conditions.push(attribute_is_case_insensitive(key, value));
-                    }
+                for (key, value) in trace_attribute_filters(src) {
+                    conditions.push(attribute_is_case_insensitive(&key, &value));
                 }
                 ("SpanItemV3", "startTime", agg_type, agg_expr, conditions)
             };
@@ -1100,8 +1115,9 @@ pub fn recording_rule_concurrency_from_env(env: &EnvSource) -> usize {
 
 /// Evaluates enabled Log/Metric/Trace recording rules over 1-minute ClickHouse
 /// windows, keyset-paginating past `BATCH_LIMIT` so large deployments never
-/// starve rules past #500, claiming `computedUntil` via CAS (capped at 60m
-/// catch-up), writing derived `MetricItemV3` rows with valid `retentionDate`,
+/// starve rules past #500, claiming the minutes that are due at `now`
+/// ([`RecordingRuleWindow`]) in `computedUntil` via CAS, writing derived
+/// `MetricItemV3` rows with valid `retentionDate`,
 /// registering output metric names in `"MetricType"`, and rolling back
 /// `computedUntil` via CAS on failure. Rules are evaluated in parallel chunks
 /// sized by `RECORDING_RULE_CONCURRENCY` (default `8`, `#14693`), stopping
@@ -1110,12 +1126,11 @@ pub(super) async fn compute_recording_rules(
     deps: &ExecutorDeps,
     source: RecordingRuleSource,
     deadline: &JobDeadline,
+    now: DateTime<Utc>,
 ) -> Result<u64, HandlerError> {
     if deadline.has_passed() || deps.clickhouse.is_none() {
         return Ok(0);
     }
-    let now = Utc::now();
-    let window_end = DateTime::from_timestamp((now.timestamp() / 60) * 60, 0).unwrap_or(now);
     let table = source.pg_table();
     let concurrency = recording_rule_concurrency_from_env(&deps.env);
 
@@ -1138,7 +1153,7 @@ pub(super) async fn compute_recording_rules(
             break;
         }
         let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
-            .bind(window_end)
+            .bind(newest_minute_end(now))
             .bind(BATCH_LIMIT)
             .bind(after_id)
             .fetch_all(&deps.pool)
@@ -1178,7 +1193,7 @@ pub(super) async fn compute_recording_rules(
                             prev_until: *prev_until,
                             def: def.as_ref(),
                         },
-                        window_end,
+                        now,
                     )
                 },
             ))
@@ -1235,7 +1250,7 @@ async fn rollback_recording_rule_watermark(
 pub(super) async fn compute_single_recording_rule(
     deps: &ExecutorDeps,
     rule: RecordingRuleJobRow<'_>,
-    window_end: DateTime<Utc>,
+    now: DateTime<Utc>,
 ) -> Result<bool, HandlerError> {
     let RecordingRuleJobRow {
         source,
@@ -1246,13 +1261,10 @@ pub(super) async fn compute_single_recording_rule(
         prev_until,
         def,
     } = rule;
-    let min_start = window_end - ChronoDuration::minutes(RECORDING_RULE_MAX_CATCHUP_MINUTES);
-    let window_start = prev_until
-        .map(|p| p.max(min_start))
-        .unwrap_or_else(|| window_end - ChronoDuration::minutes(1));
-    if window_start >= window_end {
+    let Some(window) = RecordingRuleWindow::at(now, prev_until) else {
         return Ok(false);
-    }
+    };
+    let (window_start, window_end) = (window.start, window.end);
 
     // Never advance computedUntil when ClickHouse is unavailable, the output
     // metric name is blank, or the rule definition cannot be parsed/validated.
@@ -1275,6 +1287,16 @@ pub(super) async fn compute_single_recording_rule(
             return Ok(false);
         }
     };
+
+    if window.skipped_minutes > 0 {
+        tracing::warn!(
+            rule_id = %rule_id,
+            table,
+            skipped_minutes = window.skipped_minutes,
+            before = %window_start,
+            "Recording rule has minutes that are too old to be computed: they stay empty"
+        );
+    }
 
     // CAS claim computedUntil -> window_end.
     let claim_sql = format!(
@@ -1370,6 +1392,7 @@ pub(super) async fn compute_single_recording_rule(
 mod tests {
     use super::*;
     use crate::test_helpers::{seed_row, test_deps};
+    use chrono::Duration as ChronoDuration;
 
     #[test]
     fn definition_unwrapping_percentiles_zero_fill_and_row_shape_match_node() {
@@ -1467,7 +1490,7 @@ mod tests {
         let pid_str = project_id.to_string();
 
         let now = Utc::now();
-        let w_end = DateTime::from_timestamp((now.timestamp() / 60) * 60, 0).unwrap_or(now);
+        let w_end = newest_minute_end(now);
         let bucket_ts = w_end - ChronoDuration::minutes(1);
         let bucket_time_str = bucket_ts.format("%Y-%m-%d %H:%M:%S.000").to_string();
         let retention_str = (now + ChronoDuration::days(15))
@@ -1651,7 +1674,8 @@ mod tests {
             compute_recording_rules(
                 &deps_no_ch,
                 RecordingRuleSource::Metrics,
-                &JobDeadline::none()
+                &JobDeadline::none(),
+                now
             )
             .await?,
             0
@@ -1669,20 +1693,16 @@ mod tests {
 
         // Now run with live ClickHouse.
         let deps = test_deps(pool.clone()).with_clickhouse(ch.clone());
-        assert_eq!(
-            compute_recording_rules(&deps, RecordingRuleSource::Metrics, &JobDeadline::none())
-                .await?,
-            1
-        );
-        assert_eq!(
-            compute_recording_rules(&deps, RecordingRuleSource::Traces, &JobDeadline::none())
-                .await?,
-            1
-        );
-        assert_eq!(
-            compute_recording_rules(&deps, RecordingRuleSource::Logs, &JobDeadline::none()).await?,
-            1
-        );
+        for source in [
+            RecordingRuleSource::Metrics,
+            RecordingRuleSource::Traces,
+            RecordingRuleSource::Logs,
+        ] {
+            assert_eq!(
+                compute_recording_rules(&deps, source, &JobDeadline::none(), now).await?,
+                1
+            );
+        }
 
         // Corrupt rule watermark stayed NULL (not claimed).
         let bad_until: Option<DateTime<Utc>> = sqlx::query_scalar(
@@ -1834,9 +1854,13 @@ mod tests {
             .execute(&pool)
             .await?;
 
-        let paged_processed =
-            compute_recording_rules(&deps, RecordingRuleSource::Metrics, &JobDeadline::none())
-                .await?;
+        let paged_processed = compute_recording_rules(
+            &deps,
+            RecordingRuleSource::Metrics,
+            &JobDeadline::none(),
+            now,
+        )
+        .await?;
         assert!(
             paged_processed >= 505,
             "expected all 505 rules processed across pages (past LIMIT 500), got {paged_processed}"

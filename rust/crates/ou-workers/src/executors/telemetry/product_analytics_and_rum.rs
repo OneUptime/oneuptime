@@ -5,6 +5,7 @@ use crate::cron::HandlerError;
 use crate::execution::{CronRunReport, JobDeadline};
 use crate::executors::support::{failed, ExecutorDeps};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, Utc};
+use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, SettingValue, Statement};
 use serde::Deserialize;
@@ -477,27 +478,25 @@ pub(super) fn resolve_sealed_reason(
     }
 }
 
+/// Where the notes about a recording are kept for a while: Valkey, or this server's own cache
+/// where there is no Valkey, as the ingest keeps them (`CacheReplayValkey`).
+pub(super) fn replay_notes(deps: &ExecutorDeps) -> &dyn CacheBackend {
+    match &deps.valkey {
+        Some(valkey) => valkey.as_ref(),
+        None => deps.cache.as_ref(),
+    }
+}
+
 /// The seal reason the ingest gate left for the session
-/// (`replay:seal:<projectId>:<sessionId>`, `readSealHint`). Best effort: no
-/// Valkey, or a failed read, is no hint.
+/// (`replay:seal:<projectId>:<sessionId>`, `readSealHint`). Best effort: a failed read is no
+/// hint.
 pub(super) async fn seal_hint(
     deps: &ExecutorDeps,
     project_id: &str,
     session_id: &str,
 ) -> Option<String> {
-    let client = deps
-        .valkey
-        .as_ref()
-        .map(|valkey| valkey.client())
-        .filter(|client| fred::interfaces::ClientLike::is_connected(*client))?;
-    let hint: Option<String> = fred::interfaces::ClientLike::custom(
-        client,
-        fred::types::CustomCommand::new_static("GET", fred::types::ClusterHash::FirstKey, false),
-        vec![format!("replay:seal:{project_id}:{session_id}")],
-    )
-    .await
-    .ok()
-    .flatten();
+    let key = format!("replay:seal:{project_id}:{session_id}");
+    let hint = replay_notes(deps).get(&key).await.ok().flatten();
     hint.filter(|hint| !hint.is_empty())
 }
 

@@ -59,9 +59,10 @@ async fn rule(
         .await
 }
 
-/// A time in the last whole minute, the one a new rule computes first.
+/// A time in the last minute that ended half a minute ago or more, the one a new rule computes
+/// first.
 fn last_minute() -> DateTime<Utc> {
-    let minute = Utc::now().timestamp() / 60 * 60;
+    let minute = (Utc::now().timestamp() - 30) / 60 * 60;
     DateTime::from_timestamp(minute, 0).unwrap_or_default() - Duration::seconds(30)
 }
 
@@ -173,11 +174,19 @@ async fn a_metric_rule_reads_the_metric_it_names_in_its_own_project() -> TestRes
             json!({ "name": "cpu", "value": 7000.0, "attributes": { "host": "a" } }),
         ),
     ];
-    // A metric may be named with any character: each rule below reads the one it names.
-    for (index, name) in QUOTED.iter().enumerate() {
+    // A metric, an attribute and its value may be named with any character: each rule below reads
+    // what it names.
+    for (index, name) in QUOTED.into_iter().enumerate() {
         rows.push((
             own,
-            json!({ "name": name, "value": 10.0 + index as f64, "attributes": { "host": name } }),
+            json!({ "name": name, "value": 10.0 + index as f64, "attributes": {} }),
+        ));
+        rows.push((
+            own,
+            json!({
+                "name": "disk", "value": 20.0 + index as f64,
+                "attributes": { "host": name, (name): "a" },
+            }),
         ));
     }
     stored(&ch, "MetricItemV3", &["time"], target_at, &rows).await?;
@@ -208,20 +217,19 @@ async fn a_metric_rule_reads_the_metric_it_names_in_its_own_project() -> TestRes
             own,
             &format!("out_value_{index}"),
             &source(json!({
-                "alias": "A", "metricName": "", "aggregationType": "Sum",
+                "alias": "A", "metricName": "disk", "aggregationType": "Sum",
                 "filterAttributeKey": "host", "filterAttributeValue": name,
             })),
             target_at,
         )
         .await?;
-        // A key no attribute can have is left out of the query, as before.
         rule(
             &pool,
             "MetricRecordingRule",
             own,
             &format!("out_key_{index}"),
             &source(json!({
-                "alias": "A", "metricName": "cpu", "aggregationType": "Sum",
+                "alias": "A", "metricName": "disk", "aggregationType": "Sum",
                 "filterAttributeKey": name, "filterAttributeValue": "a",
             })),
             target_at,
@@ -232,12 +240,9 @@ async fn a_metric_rule_reads_the_metric_it_names_in_its_own_project() -> TestRes
     run(&deps, METRIC_RULES).await?;
 
     let mut expected = Vec::new();
-    for index in 0..QUOTED.len() {
-        expected.push((format!("out_key_{index}"), 3.0));
-    }
-    for prefix in ["out_name", "out_value"] {
+    for (prefix, first) in [("out_key", 20.0), ("out_name", 10.0), ("out_value", 20.0)] {
         for index in 0..QUOTED.len() {
-            expected.push((format!("{prefix}_{index}"), 10.0 + index as f64));
+            expected.push((format!("{prefix}_{index}"), first + index as f64));
         }
     }
     expected.push(("out_plain".to_string(), 3.0));
@@ -262,9 +267,10 @@ async fn log_and_trace_rules_compare_what_they_filter_by() -> TestResult {
     let other = project(&pool, "other").await?;
     let target_at = last_minute();
 
+    // Ids are stored in lower case, and a rule's are compared so.
     let log = |body: &str, severity: &str| {
         json!({
-            "body": body, "severityText": severity, "primaryEntityId": body,
+            "body": body, "severityText": severity, "primaryEntityId": body.to_lowercase(),
             "attributes": { "user": body, "ms": "5" },
         })
     };

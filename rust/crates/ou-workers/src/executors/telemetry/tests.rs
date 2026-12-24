@@ -23,6 +23,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+mod rule_minutes;
+
 #[test]
 fn recording_rule_expression_evaluates_precedence_parens_unary_and_guards() {
     let vars = HashMap::from([
@@ -219,8 +221,6 @@ fn recording_rule_concurrency_defaults_to_8_and_enforces_min_1() {
         vec!["a".to_string(), "b".to_string(), "c".to_string()]
     );
     assert_eq!(text_array(Some(&json!(["x", 1, "y"]))), vec!["x", "y"]);
-    assert!(is_safe_attr_key("http.method"));
-    assert!(!is_safe_attr_key("bad;drop"));
     assert_eq!(ch_metric_agg_expr("Avg"), "toFloat64(avg(value))");
     assert_eq!(ch_metric_agg_expr("Count"), "toFloat64(count())");
     assert_eq!(ch_metric_agg_expr("Min"), "toFloat64(min(value))");
@@ -615,7 +615,8 @@ async fn live_pg_ch_valkey_telemetry_executor_covers_exceptions_recording_rules_
         compute_recording_rules(
             &bad_ch_deps,
             RecordingRuleSource::Logs,
-            &JobDeadline::none()
+            &JobDeadline::none(),
+            Utc::now()
         )
         .await?,
         0
@@ -960,7 +961,7 @@ async fn live_pg_ch_valkey_telemetry_executor_covers_exceptions_recording_rules_
     let expired_dl = JobDeadline::none();
     expired_dl.end(crate::execution::DeadlineReason::Timeout("expired".into()));
     assert_eq!(
-        compute_recording_rules(&deps, RecordingRuleSource::Logs, &expired_dl).await?,
+        compute_recording_rules(&deps, RecordingRuleSource::Logs, &expired_dl, now).await?,
         0
     );
     // Rollback path when ClickHouse query fails against unreachable CH!
@@ -2028,5 +2029,29 @@ async fn a4_t4_07_is_session_erased_falls_back_to_local_cache_on_zero_valkey_ins
         .await?;
     assert!(product_analytics_and_rum::is_session_erased(&deps, "proj-a", "sess-2").await?);
     assert!(!product_analytics_and_rum::is_session_erased(&deps, "proj-a", "sess-3").await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_without_valkey_reads_the_notes_it_keeps_about_a_recording(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+    let deps = test_deps(pool);
+    assert!(deps.valkey.is_none());
+
+    // The ingest writes down here that it cut the recording off for a spent budget.
+    assert_eq!(seal_hint(&deps, "shop", "session-1").await, None);
+    let kept_for = std::time::Duration::from_secs(60);
+    deps.cache
+        .set("replay:seal:shop:session-1", "budget".to_string(), kept_for)
+        .await?;
+    let hint = seal_hint(&deps, "shop", "session-1").await;
+    assert_eq!(hint.as_deref(), Some("budget"));
+
+    // A recording that is no longer kept is put back to its own retention once, not every hour.
+    assert!(!was_session_recently_reverted(&deps, "shop", "session-1").await);
+    mark_session_reverted(&deps, "shop", "session-1").await;
+    assert!(was_session_recently_reverted(&deps, "shop", "session-1").await);
+    assert!(!was_session_recently_reverted(&deps, "shop", "session-2").await);
     Ok(())
 }
