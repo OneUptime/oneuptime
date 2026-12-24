@@ -60,6 +60,7 @@ use crate::datastores::Datastores;
 use crate::edition::Edition;
 use crate::enterprise::EnterpriseContext;
 use crate::frontend::FrontendHost;
+use crate::valkey_copy::ValkeyCopy;
 use crate::written_behind::{WrittenBehind, HANDED_ON_WITHIN};
 use crate::{auth, http, ingest, keys, realtime, workers, AppFiles};
 
@@ -181,6 +182,8 @@ struct BackgroundHandles {
     written_behind: Option<WrittenBehind>,
     /// The copy of what a server without Valkey counts, written last.
     cache_copy: Option<CacheCopy>,
+    /// The copy of what a server with a Valkey counts there.
+    valkey_copy: Option<ValkeyCopy>,
 }
 
 impl Drop for BackgroundHandles {
@@ -255,17 +258,16 @@ impl Composition {
         tracing::info!(tables = ?hooked, "the models' hooks are registered");
         workers::ensure_queue(&self.datastores.postgres).await?;
         self.started
+            .cache_copy
+            .get_or_init(|| self.go_on_counting())
+            .await;
+        self.started
             .left_in_valkey
             .get_or_init(|| async {
                 if let Some(left) = self.datastores.left_in_valkey.clone() {
                     tokio::spawn(left.finish(self.gate.clone()));
                 }
             })
-            .await;
-        self.datastores.take_over_copied_values(&self.env).await;
-        self.started
-            .cache_copy
-            .get_or_init(|| self.go_on_counting())
             .await;
         self.started
             .custom_roles_synced
@@ -625,14 +627,23 @@ impl Composition {
         drain_handles(&self.started.background, budget).await
     }
 
-    /// Without Valkey, goes on with what the process before this one counted, and copies what
-    /// this one counts (#17579).
+    /// Goes on with what was counted before this process, in another cache too, and copies what is
+    /// counted now (#17579, #18704).
     async fn go_on_counting(&self) {
+        let gate = self.gate.clone();
+        let stop = async move { gate.wait_for_shutdown().await };
+        let valkey_copy = self.datastores.valkey_copy(&self.env);
         if let Some(copy) = self.datastores.cache_copy(&self.env) {
+            if let Some(left_running) = valkey_copy {
+                left_running.write_for_a_server_without_it().await;
+            }
             copy.take_back().await;
             self.started.background.lock().await.cache_copy = Some(copy.clone());
-            let gate = self.gate.clone();
-            tokio::spawn(copy.keep_up(async move { gate.wait_for_shutdown().await }));
+            tokio::spawn(copy.keep_up(stop));
+        } else if let Some(copy) = valkey_copy {
+            copy.take_back().await;
+            self.started.background.lock().await.valkey_copy = Some(copy.clone());
+            tokio::spawn(copy.keep_up(stop));
         }
     }
 
@@ -982,7 +993,7 @@ async fn drain_handles(
     budget: Duration,
 ) -> BackgroundDrainReport {
     let mut report = BackgroundDrainReport::default();
-    let (worker_driver, otlp_shutdown, otlp_tasks, written_behind, cache_copy) = {
+    let (worker_driver, otlp_shutdown, otlp_tasks, written_behind, cache_copy, valkey_copy) = {
         let mut bg = background.lock().await;
         if let Some(refresh) = bg.log_level_refresh.take() {
             refresh.abort();
@@ -993,6 +1004,7 @@ async fn drain_handles(
             std::mem::take(&mut bg.otlp_tasks),
             bg.written_behind.take(),
             bg.cache_copy.take(),
+            bg.valkey_copy.take(),
         )
     };
     // Handing on what ClickHouse does not take comes last, and needs its time even when the rest
@@ -1128,8 +1140,11 @@ async fn drain_handles(
         }
     }
 
-    // Nothing is sent any more: what a server without Valkey counted of it is complete.
+    // Nothing is sent any more: what this server counted of it is complete.
     if let Some(copy) = cache_copy {
+        copy.write_the_last().await;
+    }
+    if let Some(copy) = valkey_copy {
         copy.write_the_last().await;
     }
 

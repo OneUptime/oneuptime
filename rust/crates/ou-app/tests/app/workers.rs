@@ -221,7 +221,7 @@ async fn run_check_heartbeat(pool: &PgPool) -> TestResult {
 }
 
 /// The port of a way to the test's Valkey, and whether it is open: closed, Valkey has stopped.
-async fn way_to_valkey(services: &Services) -> TestResult<(String, watch::Sender<bool>)> {
+pub async fn way_to_valkey(services: &Services) -> TestResult<(String, watch::Sender<bool>)> {
     let setting = |name: &str| {
         let pair = services.pairs.iter().find(|(known, _)| known == name);
         pair.map(|(_, value)| value.clone()).ok_or("no Valkey")

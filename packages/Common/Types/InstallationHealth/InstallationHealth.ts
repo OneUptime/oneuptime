@@ -4759,6 +4759,13 @@ export interface InstallationHealthAnswer {
    */
   areScheduledBackupsOn?: boolean | null | undefined;
   /*
+   * What only the Valkey of the release before this server may still hold,
+   * "values" and "queues" (#18704): `npm run update` and `npm start` turn it
+   * off once that is nothing. Null when it could not be read; left out by an
+   * older server.
+   */
+  leftInValkey?: Array<string> | null | undefined;
+  /*
    * A proof this installation answers at its custom-domain-readiness
    * address (CustomDomainServerReadiness): `npm run doctor` asks HOST for
    * it from outside the containers, to tell this OneUptime from another

@@ -631,7 +631,11 @@ describe("npm start runs it", () => {
         "set ONEUPTIME_HTTP_PORT=127.0.0.1:8080 and STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443 in config.env",
       );
       expect(recorded).toContain("compose up --remove-orphans -d");
-      expect(recorded[recorded.length - 1]).toBe("status-check");
+      // After it only which services config.env turns off (StopTurnedOffServices.js --after-start).
+      expect(recorded.slice(-2)).toEqual([
+        "status-check",
+        "compose config --format json",
+      ]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
