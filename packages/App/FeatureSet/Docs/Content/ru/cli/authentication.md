@@ -224,8 +224,8 @@ oneuptime whoami --check
 `Error: Request failed to https://...` означает, что CLI не смогла достучаться до OneUptime по этому адресу. Проверьте URL командой `oneuptime whoami`: это адрес, по которому вы открываете OneUptime, с `https://`, например `https://oneuptime.com`.
 :::
 
-:::details The address answered, but not as OneUptime does
-`Error: https://... answered with a web page, not as OneUptime does.` means that something else answered the command: another web site, or a proxy in front of OneUptime that asks for a sign-in first. OneUptime never saw the command, so nothing was saved, changed or deleted, and the exit code is `1`. Check the URL with `oneuptime whoami`. If a proxy asks for a sign-in, let the CLI's requests through without one: the key in them says who sent them.
+:::details Адрес ответил, но не так, как отвечает OneUptime
+`Error: https://... answered with a web page, not as OneUptime does.` означает, что на команду ответило что-то другое: другой веб-сайт или прокси перед OneUptime, который сначала требует войти. OneUptime не видел эту команду, поэтому ничего не было сохранено, изменено или удалено, а код выхода — `1`. Проверьте URL командой `oneuptime whoami`. Если прокси требует войти, пропускайте запросы CLI без входа: ключ в них говорит, кто их отправил.
 :::
 
 :::details Сертификат сервера не принят

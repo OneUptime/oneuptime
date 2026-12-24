@@ -224,8 +224,8 @@ OneUptime Cloud에서 프로젝트가 **Growth** 플랜보다 낮아서 API 키�
 `Error: Request failed to https://...`는 CLI가 그 주소에서 OneUptime에 닿지 못했다는 뜻입니다. `oneuptime whoami`로 URL을 확인하세요. OneUptime을 여는 주소에 `https://`를 붙인 것입니다(예: `https://oneuptime.com`).
 :::
 
-:::details The address answered, but not as OneUptime does
-`Error: https://... answered with a web page, not as OneUptime does.` means that something else answered the command: another web site, or a proxy in front of OneUptime that asks for a sign-in first. OneUptime never saw the command, so nothing was saved, changed or deleted, and the exit code is `1`. Check the URL with `oneuptime whoami`. If a proxy asks for a sign-in, let the CLI's requests through without one: the key in them says who sent them.
+:::details 주소는 응답했지만 OneUptime의 응답이 아닌 경우
+`Error: https://... answered with a web page, not as OneUptime does.`는 다른 무언가가 명령에 응답했다는 뜻입니다. 다른 웹사이트이거나, OneUptime 앞에서 먼저 로그인을 요구하는 프록시입니다. OneUptime은 명령을 받지 못했으므로 저장되거나 변경되거나 삭제된 것이 없으며, 종료 코드는 `1`입니다. `oneuptime whoami`로 URL을 확인하세요. 프록시가 로그인을 요구한다면 CLI의 요청은 로그인 없이 통과시키세요. 요청에 담긴 키가 누가 보냈는지 말해 줍니다.
 :::
 
 :::details 서버의 인증서가 받아들여지지 않음
