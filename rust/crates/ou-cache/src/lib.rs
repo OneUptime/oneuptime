@@ -19,7 +19,7 @@ pub mod testing;
 mod tests;
 mod valkey_backend;
 
-pub use copies::{CopiedKey, CopiedValue, WholeValue};
+pub use copies::{CopiedKey, CopiedValue, WholeValue, FOR_GOOD};
 /// What a script answers, as Valkey gives it.
 pub use fred::types::Value as ScriptAnswer;
 pub use kept_outside::KeptStore;

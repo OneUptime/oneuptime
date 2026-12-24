@@ -4,10 +4,10 @@
 //!   in PostgreSQL alone, before anything goes on, on every server: a Valkey is empty again after
 //!   a restart that keeps nothing on disk, and may evict what it holds (#18722).
 //! - [`copied_keys_start`]: what changes too often for that. A server without Valkey copies it
-//!   every ten seconds, so one that is killed loses the last seconds of it.
-//!
-//! All else such a server holds is written down when it stops as it should, and is lost when it is
-//! killed ([`CacheCopy`](crate::cache_copy::CacheCopy)).
+//!   every ten seconds, so one that is killed loses the last seconds of it, and all else it holds:
+//!   that is written down only when it stops as it should
+//!   ([`CacheCopy`](crate::cache_copy::CacheCopy)). Of a Valkey it is copied every minute, and all
+//!   else goes with the Valkey ([`ValkeyCopy`](crate::valkey_copy::ValkeyCopy)).
 
 use ou_admin::delivery_ledger::LEDGER_KEYS_START;
 use ou_admin::process_registry::PROCESS_REGISTRY_KEYS;

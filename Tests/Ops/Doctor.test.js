@@ -5915,13 +5915,13 @@ describe("after npm start", () => {
   test("npm start ends with the doctor's quiet run, after the status check", () => {
     const steps = ROOT_PACKAGE.scripts.start.split(" && ");
 
-    expect(steps[steps.length - 1]).toBe(
-      "node ./Scripts/Install/Doctor.js --after-start",
-    );
-    // Its full run when the check fails (#12806).
-    expect(steps[steps.length - 2]).toBe(
+    expect(steps.slice(-3)).toEqual([
+      // Its full run when the check fails (#12806).
       "sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check",
-    );
+      // The bundled Valkey goes once OneUptime runs without it (#18704).
+      "node ./Scripts/Install/StopTurnedOffServices.js --after-start",
+      "node ./Scripts/Install/Doctor.js --after-start",
+    ]);
     expect(ROOT_PACKAGE.scripts.doctor).toBe(
       "node ./Scripts/Install/Doctor.js",
     );
