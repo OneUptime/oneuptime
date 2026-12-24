@@ -1253,6 +1253,7 @@
   "People without an account": "Pessoas sem conta",
   "Get one on their first sign-in": "Ganham uma no primeiro login",
   "They join the projects attached to this provider. With none attached, they must be invited first.": "Elas entram nos projetos anexados a este provedor. Se não houver nenhum anexado, precisam ser convidadas primeiro.",
+  "OneUptime's probes on the internet do not run discovery scans. Pick one of your own probes, on the network you want to scan.": "As sondas da OneUptime na internet não executam varreduras de descoberta. Escolha uma das suas próprias sondas, na rede que você quer varrer.",
   "Must be invited first": "Precisam ser convidadas primeiro",
   "They are turned away until someone invites them to a project.": "Elas são recusadas até que alguém as convide para um projeto.",
   "Connection": "Conexão",

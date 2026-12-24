@@ -1486,6 +1486,22 @@ async fn retry_probe_collection(
     Ok(true)
 }
 
+/// Whether a probe serves every project, not one: a global probe, or one of no project.
+fn is_shared_probe(is_global: Option<bool>, probe_project: Option<Uuid>) -> bool {
+    is_global == Some(true) || probe_project.is_none()
+}
+
+/// Whether a probe is one that OneUptime hosts, in a network that projects which do not trust
+/// each other share: a shared probe of a server that bills its projects. On a self-hosted server
+/// the shared probes are its owner's.
+pub(crate) fn is_hosted_probe(
+    is_global: Option<bool>,
+    probe_project: Option<Uuid>,
+    billing_enabled: bool,
+) -> bool {
+    billing_enabled && is_shared_probe(is_global, probe_project)
+}
+
 /// Why a host may not be collected through a probe
 /// (`HostCollectionSettings.getProbeRefusal`): a shared probe never gets
 /// host credentials on OneUptime Cloud, and a project's own probe has to be
@@ -1496,10 +1512,10 @@ pub fn probe_refusal(
     project_id: Uuid,
     billing_enabled: bool,
 ) -> Option<&'static str> {
-    if is_global == Some(true) || probe_project.is_none() {
-        return billing_enabled.then_some(SHARED_PROBE_REFUSAL);
+    if is_hosted_probe(is_global, probe_project, billing_enabled) {
+        return Some(SHARED_PROBE_REFUSAL);
     }
-    (probe_project != Some(project_id))
+    (!is_shared_probe(is_global, probe_project) && probe_project != Some(project_id))
         .then_some("This probe belongs to another project. Pick one of this project's probes.")
 }
 
