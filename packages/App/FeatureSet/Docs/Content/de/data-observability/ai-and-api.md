@@ -47,6 +47,19 @@ Beide funktionieren mit einer schreibgeschützten Anmeldung und antworten als di
 
 Tabellen, Prüfungen, Abgleiche, Pipelines, Datenprodukte, BI-Verbindungen und Warehouse-Jobs sind außerdem gewöhnliche Ressourcen der [API](/docs/api-reference/api-reference), die Sie mit einem API-Schlüssel mit den passenden Berechtigungen lesen und ändern, und des MCP-Servers und der Workflows. Wenn Sie dort eine Prüfung, einen Abgleich oder ein Datenprodukt speichern, entsteht wie beim Speichern im Dashboard auch, was dazugehört: ein Monitor, die beiden Prüfungen eines Abgleichs, das SLO eines Datenprodukts, mit den Berechtigungen dessen, der speichert. Eine Power-BI-Verbindung mit aktiviertem **Alert on Failed Refreshes** erhält ihren Monitor auf dieselbe Weise. Kann etwas davon nicht angelegt werden, wird der Datensatz trotzdem gespeichert: Die Antwort trägt den Grund im Header `X-OneUptime-Write-Warning`, und ein Workflow schreibt ihn in sein Protokoll.
 
+## Workflows
+
+**Datenprüfung**, **Pipeline**, **Datenprodukt** und **Abgleich** sind Workflow-Auslöser, jeweils mit **Beim Erstellen**, **Beim Aktualisieren**, **Beim Erstellen oder Aktualisieren** und **Beim Löschen**. Wählen Sie sie im Panel **Auslöser hinzufügen** unter **OneUptime-Ressourcen**.
+
+- **Datenprüfung → Beim Aktualisieren**, mit **Integrität** unter **Beobachtete Felder**, läuft, wenn eine Prüfung neu fehlschlägt, sich nicht mehr ausführen lässt oder wieder bestanden wird.
+- **Pipeline → Beim Aktualisieren**, mit **Zustand der letzten Ausführung** unter **Beobachtete Felder**, läuft, wenn ein Lauf beginnt und wenn er endet. Beobachten Sie **Schutzschalter gestoppt am**, um zu erfahren, dass der Schutzschalter die Pipeline gestoppt hat oder sie wieder laufen lässt.
+- **Datenprodukt → Beim Aktualisieren**, mit **Status** unter **Beobachtete Felder**, läuft, wenn ein Datenprodukt verspätet oder wieder pünktlich ist.
+- **Abgleich → Beim Aktualisieren**, mit **Status** unter **Beobachtete Felder**, läuft, wenn zwei Tabellen auseinanderdriften oder wieder übereinstimmen.
+
+OneUptime sieht sich Ihre Daten immer wieder an. Was sich bei jedem Lauf ändert, startet nur einen Workflow, der genau dieses Feld beobachtet: wann eine Prüfung zuletzt lief, was sie gelesen hat und wie das ausging, Zustand, Anzahl, Zeiten und Dauer der Läufe einer Pipeline, wie alt die Daten eines Datenprodukts sind und wann das zuletzt geprüft wurde, und die Werte, die ein Abgleich verglichen hat. Ein Workflow ohne **Beobachtete Felder** läuft bei jeder anderen Änderung und wenn ein Lauf einer Pipeline nach einem erfolgreichen fehlschlägt oder nach einem fehlgeschlagenen gelingt.
+
+Siehe [Workflow-Auslöser](/docs/workflows/triggers) für die Felder, die jeder Auslöser weitergibt.
+
 ## Metriken
 
 Jede Zahl, die Data Observability führt, ist eine Metrik, die Sie darstellen, auf ein Dashboard setzen oder für Warnungen nutzen können: `oneuptime.data.table.*` für jede Tabelle, `oneuptime.data.check.value` für jede Prüfung, `oneuptime.data.reconciliation.*` für jeden Abgleich, `oneuptime.data.pipeline.*` für jede Pipeline und `oneuptime.data.product.*` für jedes Datenprodukt. Sie sind die eigenen Betriebsdaten von OneUptime und werden nicht als Telemetrie abgerechnet.

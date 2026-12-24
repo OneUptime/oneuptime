@@ -27,7 +27,7 @@ use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use ou_wire::{hold_bytes, read_stored_json};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
@@ -568,7 +568,7 @@ impl RecordReader {
     /// Makes each record as its row arrives, so the records are held once. The read ends where
     /// they take more than their room: with an error after which the connection is closed, and
     /// PostgreSQL works no further on the rest.
-    async fn read(self, conn: &mut sqlx::PgConnection) -> Result<Vec<PgRow>, sqlx::Error> {
+    async fn read(self, conn: &mut PgConnection) -> Result<Vec<PgRow>, sqlx::Error> {
         let query = bind_sqlx_params(sqlx::query(compiled_sql(&self.sql)), &self.params);
         let mut rows = query.fetch(conn);
         let mut records = Vec::new();
@@ -959,28 +959,57 @@ async fn stored_columns(
     columns: &[&str],
     is_held: bool,
 ) -> Result<Option<PgRow>, DbError> {
+    let read = read_of_stored(table, columns, is_held)?;
+    let row = tx.run(move |conn| Box::pin(async move { read_stored(conn, &read, id).await }));
+    stored_row(table, row.await.map_err(database_error)?)
+}
+
+/// [`stored_columns`], over the connection of a transaction that its writer began itself.
+pub(super) async fn stored_columns_on(
+    conn: &mut PgConnection,
+    table: &'static PgTableDescriptor,
+    id: Uuid,
+    columns: &[&str],
+    is_held: bool,
+) -> Result<Option<PgRow>, DbError> {
+    let read = read_of_stored(table, columns, is_held)?;
+    let row = read_stored(conn, &read, id).await;
+    stored_row(table, row.map_err(database_error)?)
+}
+
+fn read_of_stored(
+    table: &PgTableDescriptor,
+    columns: &[&str],
+    is_held: bool,
+) -> Result<String, DbError> {
     let columns = columns
         .iter()
         .map(|column| quote_ident(column))
         .collect::<Result<Vec<_>, _>>()?
         .join(", ");
-    let read = format!(
+    Ok(format!(
         "SELECT row_to_json(r)::text AS _row FROM \
          (SELECT {columns} FROM {} WHERE \"_id\" = $1{}) AS r",
         quote_table_ident(table.table_name)?,
         if is_held { " FOR NO KEY UPDATE" } else { "" },
-    );
-    let row = tx
-        .run(move |conn| {
-            Box::pin(async move {
-                sqlx::query(compiled_sql(&read))
-                    .bind(id)
-                    .fetch_optional(conn)
-                    .await
-            })
-        })
+    ))
+}
+
+async fn read_stored(
+    conn: &mut PgConnection,
+    read: &str,
+    id: Uuid,
+) -> Result<Option<sqlx::postgres::PgRow>, sqlx::Error> {
+    sqlx::query(compiled_sql(read))
+        .bind(id)
+        .fetch_optional(conn)
         .await
-        .map_err(database_error)?;
+}
+
+fn stored_row(
+    table: &'static PgTableDescriptor,
+    row: Option<sqlx::postgres::PgRow>,
+) -> Result<Option<PgRow>, DbError> {
     match row.as_ref().map(row_json).transpose()? {
         Some(Value::Object(mut row)) => {
             decode_bytea_row(table, &mut row);

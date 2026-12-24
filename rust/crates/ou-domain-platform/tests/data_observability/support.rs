@@ -7,9 +7,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_database_agent::rows::CheckValue;
 use ou_domain_platform::data_observability::metric_rows::{
     MetricDefinition, MetricRowsWriter, MetricWriteError,
 };
+use ou_domain_platform::data_observability::table_health::DataCheckRunResult;
 use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -153,6 +155,53 @@ pub async fn data_check(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// A table named `orders` of `store_id`, a monitor that is not told anything yet, and a daily
+/// check of the one that the other alerts on.
+pub async fn daily_check(
+    pool: &PgPool,
+    project_id: Uuid,
+    store_id: Uuid,
+) -> Result<Uuid, sqlx::Error> {
+    let [asset, check, monitor, status] = [(); 4].map(|()| Uuid::new_v4());
+    data_asset(pool, project_id, store_id, asset, None).await?;
+    data_check(pool, project_id, asset, check).await?;
+    for statement in [
+        format!(
+            r##"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color",
+                                             "priority")
+                VALUES ('{status}', 1, '{project_id}', 'Up', 'up', '#00ff00', 1)"##
+        ),
+        format!(
+            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType",
+                                      "currentMonitorStatusId")
+               VALUES ('{monitor}', 1, '{project_id}', 'Orders', 'orders', 'Metrics', '{status}')"#
+        ),
+        format!(
+            r#"UPDATE "DataCheck"
+               SET "dataStoreId" = '{store_id}', "monitorId" = '{monitor}',
+                   "intervalInMinutes" = 1440, "isEnabled" = true
+               WHERE "_id" = '{check}'"#
+        ),
+    ] {
+        run(pool, &statement).await?;
+    }
+    Ok(check)
+}
+
+/// What the check `check` read: `value`.
+pub fn check_read(check: Uuid, value: f64) -> DataCheckRunResult {
+    DataCheckRunResult {
+        check_id: check.to_string(),
+        values: vec![CheckValue {
+            segment: None,
+            value,
+        }],
+        error: None,
+        failing_rows: None,
+        restarted_after: None,
+    }
 }
 
 /// What a writer was handed: each insert's rows, and each catalog listing.

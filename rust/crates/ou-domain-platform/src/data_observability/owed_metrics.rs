@@ -23,8 +23,9 @@ use super::reconciliation_compare::DATA_RECONCILIATION_METRICS;
 use crate::security_data_hooks::common::worker_job;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_db_pg::data_check_health::refresh_checks;
+use ou_db_pg::data_check_health::{refresh_checks, run_of_check};
 use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::write_found;
 use ou_jobs::PgJobQueue;
 use ou_wire::storable_json;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -195,7 +196,7 @@ impl OwedMetrics {
         }
         if let Some(check) = &self.check {
             check
-                .has_its_value(pool)
+                .has_its_value(pool, self.project_id)
                 .await
                 .map_err(|error| error.to_string())?;
             refresh_checks(pool, &[check.id], Some(self.project_id)).await;
@@ -206,8 +207,8 @@ impl OwedMetrics {
 
 impl WaitingCheck {
     /// Says of the check's run that it ran, unless it ran again since.
-    async fn has_its_value(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
-        sqlx::query(
+    async fn has_its_value(&self, pool: &PgPool, project_id: Uuid) -> Result<(), sqlx::Error> {
+        let statement = sqlx::query(
             r#"UPDATE "DataCheck"
                SET "lastRunStatus" = $3, "lastRunMessage" = $4, "updatedAt" = NOW()
                WHERE "_id" = $1 AND "lastRunAt" = $2 AND "lastRunStatus" = $5"#,
@@ -216,10 +217,9 @@ impl WaitingCheck {
         .bind(self.ran_at)
         .bind(RUN_STATUS_RAN)
         .bind(&self.message)
-        .bind(RUN_STATUS_FAILED)
-        .execute(pool)
-        .await
-        .map(|_| ())
+        .bind(RUN_STATUS_FAILED);
+        write_found(pool, run_of_check(project_id, self.id), statement).await?;
+        Ok(())
     }
 }
 

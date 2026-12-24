@@ -6,14 +6,15 @@ workflows of each write made through it. A write made around it, with plain SQL,
 unless its writer says what it wrote, by one of the shared calls of
 `rust/crates/ou-db-pg/src/service/direct_writes.rs`: `announce_insert`, `announce_update`,
 `announce_upsert`, `announce_delete`, or `announce_bookkeeping` for what only the workflows that
-watch it should hear; or it makes an update inside `make_update`, which tells of it. Forgetting it
-leaves the workflow enabled and silent, and nobody is told.
+watch it should hear; or it makes an update by `make_update`, or by `write_found` of `found_out.rs`
+beside it, which tell of it, or between the two reads of a `FoundOut`. Forgetting it leaves the
+workflow enabled and silent, and nobody is told.
 
 This check reads the production Rust of both editions for plain `INSERT`, `UPDATE` and `DELETE`
 statements on the tables workflows can wait for (`enableWorkflow` in the schema). It fails on one
 
 - that is not followed, in the same function, by the shared call for it, or by a call of a
-  function of the crate that makes it, and is no part of `make_update`;
+  function of the crate that makes it, and is no part of `make_update` or `write_found`;
 - and is not on the list of the writes that need none,
   `rust/scripts/writes_that_start_no_workflow.txt`.
 
@@ -78,9 +79,15 @@ SHARED_CALLS: Dict[str, Tuple[str, ...]] = {
     "announce_bookkeeping": (UPDATE,),
     "start_workflows_watching": (UPDATE,),
     "make_update": (UPDATE,),
+    "write_found": (UPDATE,),
+    "read_after": (UPDATE,),
 }
-# This one tells of the update it is given to make, and says in `OwnUpdate` of which table.
-MAKES_THE_WRITE = "make_update"
+# These tell of the update they are given to make.
+MAKES_THE_WRITE = frozenset({"make_update", "write_found"})
+# This one, of a `FoundOut`, tells of the updates before it. Others have functions of its name.
+READS_IT_AFTERWARDS = "read_after"
+FOUND_OUT = "FoundOut::"
+# Their table stands in an `OwnUpdate` or a `FoundRow`.
 MADE_TABLE_RE = re.compile(r'\btable_name:\s*"([A-Za-z]+)"')
 
 TOKEN_RE = re.compile(
@@ -239,10 +246,11 @@ class Source:
         for match in CALL_RE.finditer(self.code, start, end):
             name = match.group(1)
             ops = SHARED_CALLS.get(name)
-            if not ops:
+            is_read = name == READS_IT_AFTERWARDS
+            if not ops or (is_read and FOUND_OUT not in self.code[start:end]):
                 continue
-            if name == MAKES_THE_WRITE:
-                at = self._call_end(match.end() - 1)
+            if is_read or name in MAKES_THE_WRITE:
+                at = match.start() if is_read else self._call_end(match.end() - 1)
                 named = set(MADE_TABLE_RE.findall(self.text, start, end))
                 table = named.pop() if len(named) == 1 else None
             else:
@@ -463,7 +471,8 @@ def run_check(root: pathlib.Path) -> int:
         print(
             "\nAfter the write is committed, call announce_insert, announce_update, "
             "announce_upsert, announce_delete\nor announce_bookkeeping (rust/crates/ou-db-pg/src/"
-            "service/direct_writes.rs). When Node starts no workflow\nfor the write either, add it to "
+            "service/direct_writes.rs). Where the row may hold already\nwhat is written, make it by "
+            "write_found (found_out.rs beside it). When no workflow should hear of it, add it\nto "
             f"{LIST_PATH} with the reason:\n--unlisted prints the entries to "
             "complete.",
             file=sys.stderr,
@@ -560,6 +569,28 @@ def run_self_test() -> int:
                 f" make_update(s, p, change, move |conn| Box::pin(async {{ {update} }})).await; }}",
                 'fn d() { let sql = format!(r#"UPDATE "{table}" SET "x" = 1"#);'
                 " make_update(s, p, change, move |conn| run(conn, sql)).await; }",
+            ],
+            [("b", UPDATE, "Service"), ("c", UPDATE, "Service")],
+        ),
+        (
+            "an update of what was found out, given to its call or built before it",
+            [
+                'fn a() { let row = FoundRow { table_name: "Service", id };'
+                f" let statement = {update} write_found(pool, row, statement).await; }}",
+                f"fn b() {{ write_found(pool, run_of(id), {update}).await; }}",
+                'fn c() { let row = FoundRow { table_name: "Label", id };'
+                f" let statement = {update} write_found(pool, row, statement).await; }}",
+                f"fn d() {{ write_found(pool, run_of(id), statement).await; {update} {insert} }}",
+            ],
+            [("c", UPDATE, "Service"), ("d", UPDATE, "Service"), ("d", INSERT, "Service")],
+        ),
+        (
+            "an update between the two reads of what was found out",
+            [
+                "fn a() { let mut found = FoundOut::about(run_of(id)).await;"
+                f" found.read_before(&mut tx).await?; {update} found.read_after(&mut tx).await?; }}",
+                f"fn b() {{ let found = FoundOut::about(row).await; found.read_after(c); {update} }}",
+                f"fn c() {{ let row = read_before(id); {update} read_after(id); }}",
             ],
             [("b", UPDATE, "Service"), ("c", UPDATE, "Service")],
         ),

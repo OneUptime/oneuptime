@@ -2160,6 +2160,7 @@ async fn pipeline_feeds_learn_schedules_clear_circuit_breaker_and_emit_metrics()
             ]
         }
     });
+    let told = ou_db_pg::testing::ToldWorkflows::install(&pool);
     let r_dbt_fail = app
         .clone()
         .oneshot(
@@ -2230,6 +2231,17 @@ async fn pipeline_feeds_learn_schedules_clear_circuit_breaker_and_emit_metrics()
     .await?;
     assert_eq!(check_status.as_deref(), Some("Passed"));
     assert!(buffer.rows_for_table("MetricItemV3").len() > before_dbt);
+    // The workflows that wait for the check are told that it fails, and that it passes again.
+    let news: Vec<Value> = (told.news("DataCheck").into_iter())
+        .map(|(_, changed)| changed)
+        .collect();
+    assert_eq!(
+        news,
+        [
+            json!({ "health": "Failing", "healthRank": 0 }),
+            json!({ "health": "Passing", "healthRank": 2 })
+        ]
+    );
     Ok(())
 }
 

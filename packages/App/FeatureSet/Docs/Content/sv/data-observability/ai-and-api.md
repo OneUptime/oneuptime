@@ -46,6 +46,19 @@ Båda fungerar med en inloggning med enbart läsbehörighet, och svarar som den 
 
 Tabeller, kontroller, avstämningar, pipelines, dataprodukter, BI-anslutningar och lagerjobb är också vanliga resurser i [API:t](/docs/api-reference/api-reference), som läses och ändras med en API-nyckel som har motsvarande behörigheter, och i MCP-servern och arbetsflöden. När en kontroll, en avstämning eller en dataprodukt sparas där skapas också det som hör till, som när den sparas i instrumentpanelen: en monitor, avstämningens två kontroller, dataproduktens SLO, med behörigheterna hos den som sparar. En Power BI-anslutning med **Alert on Failed Refreshes** påslaget får sin monitor på samma sätt. Kan något av det inte skapas sparas posten ändå: svaret har orsaken i headern `X-OneUptime-Write-Warning`, och ett arbetsflöde skriver den i sin logg.
 
+## Arbetsflöden
+
+**Datakontroll**, **Pipeline**, **Dataprodukt** och **Avstämning** är utlösare för arbetsflöden, var och en med **Vid skapande**, **Vid uppdatering**, **Vid skapande eller uppdatering** och **Vid borttagning**. Välj dem i panelen **Lägg till utlösare**, under **OneUptime-resurser**.
+
+- **Datakontroll → Vid uppdatering**, med **Hälsa** under **Fält att bevaka**, körs när en kontroll börjar misslyckas, inte längre kan köras eller godkänns igen.
+- **Pipeline → Vid uppdatering**, med **Tillstånd för senaste körning** under **Fält att bevaka**, körs när en körning startar och när den slutar. Bevaka **Kretsbrytare stoppade** för att få veta att kretsbrytaren har stoppat pipelinen, eller låter den köra igen.
+- **Dataprodukt → Vid uppdatering**, med **Status** under **Fält att bevaka**, körs när en dataprodukt är sen, eller är i tid igen.
+- **Avstämning → Vid uppdatering**, med **Status** under **Fält att bevaka**, körs när två tabeller glider isär, eller stämmer överens igen.
+
+OneUptime går igenom dina data om och om igen. Det som ändras vid varje körning startar bara ett arbetsflöde som bevakar just det fältet: när en kontroll senast kördes, vad den läste och hur det gick, tillståndet, antalet, tiderna och längden på en pipelines körningar, hur gamla en dataprodukts data är och när det senast kontrollerades, och de värden som en avstämning jämförde. Ett arbetsflöde utan **Fält att bevaka** körs för alla andra ändringar, och när en pipelines körning misslyckas efter en som slutfördes, eller slutförs efter en som misslyckades.
+
+Se [Utlösare för arbetsflöden](/docs/workflows/triggers) för de fält som varje utlösare skickar vidare.
+
 ## Mätvärden
 
 Varje tal som Dataobserverbarhet sparar är ett mätvärde som du kan visa i ett diagram, lägga på en instrumentpanel eller larma på: `oneuptime.data.table.*` för varje tabell, `oneuptime.data.check.value` för varje kontroll, `oneuptime.data.reconciliation.*` för varje avstämning, `oneuptime.data.pipeline.*` för varje pipeline och `oneuptime.data.product.*` för varje dataprodukt. De är OneUptimes egna driftdata och debiteras inte som telemetri.

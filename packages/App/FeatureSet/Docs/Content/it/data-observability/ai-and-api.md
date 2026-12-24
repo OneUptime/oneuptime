@@ -47,6 +47,19 @@ Funzionano entrambi con un accesso di sola lettura, e rispondono come la persona
 
 Tabelle, controlli, riconciliazioni, pipeline, prodotti di dati, connessioni BI e job del warehouse sono anche normali risorse dell'[API](/docs/api-reference/api-reference), che si leggono e si modificano con una chiave API che abbia le autorizzazioni corrispondenti, e del server MCP e dei flussi di lavoro. Salvare lì un controllo, una riconciliazione o un prodotto di dati crea anche ciò che gli appartiene, come quando lo si salva nella dashboard: un monitor, i due controlli di una riconciliazione, lo SLO di un prodotto di dati, con le autorizzazioni di chi salva. Una connessione Power BI con **Alert on Failed Refreshes** attivo riceve il suo monitor allo stesso modo. Se qualcosa non può essere creato, il record viene salvato comunque: la risposta ne riporta il motivo nell'intestazione `X-OneUptime-Write-Warning`, e un flusso di lavoro lo scrive nel suo log.
 
+## Flussi di lavoro
+
+**Controllo dei dati**, **Pipeline**, **Prodotto di dati** e **Riconciliazione** sono trigger dei flussi di lavoro, ciascuno con **Alla creazione**, **All'aggiornamento**, **Alla creazione o all'aggiornamento** e **All'eliminazione**. Sceglili nel pannello **Aggiungi trigger**, sotto **Risorse OneUptime**.
+
+- **Controllo dei dati → All'aggiornamento**, con **Integrità** in **Campi da osservare**, viene eseguito quando un controllo inizia a fallire, non può più essere eseguito o torna in regola.
+- **Pipeline → All'aggiornamento**, con **Condizione dell'ultima esecuzione** in **Campi da osservare**, viene eseguito quando un'esecuzione parte e quando finisce. Osserva **Circuit breaker fermato il** per sapere che il circuit breaker ha fermato la pipeline, o che la lascia ripartire.
+- **Prodotto di dati → All'aggiornamento**, con **Stato** in **Campi da osservare**, viene eseguito quando un prodotto di dati è in ritardo, o di nuovo in orario.
+- **Riconciliazione → All'aggiornamento**, con **Stato** in **Campi da osservare**, viene eseguito quando due tabelle divergono, o coincidono di nuovo.
+
+OneUptime esamina i tuoi dati di continuo. Ciò che cambia a ogni esecuzione avvia solo un flusso di lavoro che osserva proprio quel campo: quando un controllo è stato eseguito l'ultima volta, che cosa ha letto e com'è andata, la condizione, il numero, gli orari e la durata delle esecuzioni di una pipeline, quanto sono vecchi i dati di un prodotto di dati e quando è stato verificato l'ultima volta, e i valori confrontati da una riconciliazione. Un flusso di lavoro senza **Campi da osservare** viene eseguito per ogni altra modifica, e quando un'esecuzione di una pipeline fallisce dopo una completata, o si completa dopo una fallita.
+
+Vedi [Trigger dei flussi di lavoro](/docs/workflows/triggers) per i campi che passa ogni trigger.
+
 ## Metriche
 
 Ogni numero che Osservabilità dei dati conserva è una metrica che puoi rappresentare in un grafico, mettere in una dashboard o usare per gli avvisi: `oneuptime.data.table.*` per ogni tabella, `oneuptime.data.check.value` per ogni controllo, `oneuptime.data.reconciliation.*` per ogni riconciliazione, `oneuptime.data.pipeline.*` per ogni pipeline e `oneuptime.data.product.*` per ogni prodotto di dati. Sono dati operativi propri di OneUptime e non vengono fatturati come telemetria.

@@ -47,6 +47,19 @@ Ambas funcionan con un inicio de sesión de solo lectura y responden como la per
 
 Las tablas, comprobaciones, conciliaciones, pipelines, productos de datos, conexiones de BI y trabajos del almacén de datos son también recursos normales de la [API](/docs/api-reference/api-reference), que se leen y modifican con una clave de API que tenga los permisos correspondientes, y del servidor MCP y de los flujos de trabajo. Guardar allí una comprobación, una conciliación o un producto de datos crea también lo que le corresponde, igual que al guardarlo en el panel: un monitor, las dos comprobaciones de una conciliación, el SLO de un producto de datos, con los permisos de quien lo guarda. Una conexión de Power BI con **Alert on Failed Refreshes** activado recibe su monitor de la misma manera. Si algo no se puede crear, el registro se guarda igualmente: la respuesta lleva el motivo en la cabecera `X-OneUptime-Write-Warning`, y un flujo de trabajo lo escribe en su registro.
 
+## Workflows
+
+**Comprobación de datos**, **Canalización**, **Producto de datos** y **Conciliación** son desencadenantes de workflows, cada uno con **Al crear**, **Al actualizar**, **Al crear o actualizar** y **Al eliminar**. Elígelos en el panel **Añadir desencadenante**, en **Recursos de OneUptime**.
+
+- **Comprobación de datos → Al actualizar**, con **Salud** en **Campos que vigilar**, se ejecuta cuando una comprobación empieza a fallar, ya no puede ejecutarse o vuelve a cumplirse.
+- **Canalización → Al actualizar**, con **Situación de la última ejecución** en **Campos que vigilar**, se ejecuta cuando empieza una ejecución y cuando termina. Vigila **Disyuntor detenido el** para saber que el disyuntor ha detenido el pipeline, o que deja que vuelva a ejecutarse.
+- **Producto de datos → Al actualizar**, con **Estado** en **Campos que vigilar**, se ejecuta cuando un producto de datos va con retraso, o vuelve a estar a tiempo.
+- **Conciliación → Al actualizar**, con **Estado** en **Campos que vigilar**, se ejecuta cuando dos tablas se desvían, o vuelven a coincidir.
+
+OneUptime revisa tus datos una y otra vez. Lo que cambia en cada ejecución inicia solo un workflow que vigila justo ese campo: cuándo se ejecutó una comprobación por última vez, qué leyó y cómo fue, la situación, el número, las horas y la duración de las ejecuciones de un pipeline, qué antigüedad tienen los datos de un producto de datos y cuándo se comprobó por última vez, y los valores que comparó una conciliación. Un workflow sin **Campos que vigilar** se ejecuta con cualquier otro cambio, y cuando una ejecución de un pipeline falla después de una que se completó, o se completa después de una que falló.
+
+Consulta [Desencadenantes de workflows](/docs/workflows/triggers) para ver los campos que pasa cada desencadenante.
+
 ## Métricas
 
 Cada número que guarda Observabilidad de datos es una métrica que puedes graficar, poner en un panel o usar para crear alertas: `oneuptime.data.table.*` para cada tabla, `oneuptime.data.check.value` para cada comprobación, `oneuptime.data.reconciliation.*` para cada conciliación, `oneuptime.data.pipeline.*` para cada pipeline y `oneuptime.data.product.*` para cada producto de datos. Son datos operativos propios de OneUptime y no se facturan como telemetría.

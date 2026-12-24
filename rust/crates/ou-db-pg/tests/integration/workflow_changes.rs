@@ -4,7 +4,8 @@
 
 use async_trait::async_trait;
 use ou_db_pg::{
-    find_table, make_update, DbError, InteractionProps, OwnUpdate, PgService, PgServiceConfig,
+    find_table, install_server_service, make_update, write_found, DbError, FoundRow,
+    InteractionProps, OwnUpdate, PgService, PgServiceConfig, RecordingRealtimeEmitter,
     SqlxPgExecutor, WorkflowChange, WorkflowTriggerEmitter, WorkflowTriggerEvent,
     WORKFLOWS_OF_CHANGE_JOB,
 };
@@ -60,6 +61,8 @@ struct World {
     pool: PgPool,
     service: PgService,
     workflows: Arc<Workflows>,
+    /// What the pages open on a record are told.
+    pages: Arc<RecordingRealtimeEmitter>,
     labels: &'static PgTableDescriptor,
 }
 
@@ -72,10 +75,12 @@ impl World {
         .execute(&pool)
         .await?;
         let workflows = Arc::new(Workflows::default());
+        let pages = Arc::new(RecordingRealtimeEmitter::default());
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig {
                 workflow_emitter: Some(workflows.clone()),
+                realtime_emitter: Some(pages.clone()),
                 ..PgServiceConfig::default()
             },
         );
@@ -83,6 +88,7 @@ impl World {
             pool,
             service,
             workflows,
+            pages,
             labels: find_table("Label").ok_or("Label")?,
         })
     }
@@ -318,5 +324,85 @@ async fn an_update_with_a_statement_of_its_own_is_told_of_too() -> TestResult {
         return Err(format!("one job, not {waiting:?}").into());
     };
     assert_eq!(told(change).2, json!({ "name": "Staging" }));
+    Ok(())
+}
+
+/// Writes what OneUptime found out about a label: whether it is in use is its name, and when that
+/// was looked at last, its description.
+async fn find(world: &World, label: Uuid, use_of_it: &str, at: &str) -> Result<bool, sqlx::Error> {
+    let row = FoundRow {
+        table_name: "Label",
+        id: label,
+        project_id: ACME,
+        news: &["name"],
+        moves_with_every_pass: &["description"],
+    };
+    let statement = sqlx::query(r#"UPDATE "Label" SET name = $2, description = $3 WHERE _id = $1"#)
+        .bind(label)
+        .bind(use_of_it)
+        .bind(at);
+    write_found(&world.pool, row, statement).await
+}
+
+/// What OneUptime found out about a row is told by what its statement changed there. Where that is
+/// only what moves with every pass, it is bookkeeping, and the pages open on the row hear nothing.
+#[tokio::test]
+async fn what_oneuptime_found_out_is_told_when_it_is_new() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::new(pool).await?;
+    install_server_service(Arc::new(world.service.clone()));
+    let label = world.label("Unused").await?;
+
+    for (use_of_it, at) in [("Used", "9:00"), ("Used", "10:00"), ("Used", "10:00")] {
+        assert!(find(&world, label, use_of_it, at).await?);
+    }
+    let started = world.workflows.take();
+    let expected = [
+        (json!({ "name": "Used", "description": "9:00" }), false),
+        (json!({ "description": "10:00" }), true),
+    ];
+    assert_eq!(started.len(), expected.len(), "{started:?}");
+    for (change, (changed, is_bookkeeping)) in started.iter().zip(expected) {
+        let update = ("on-update".to_string(), label.to_string(), changed);
+        assert_eq!(told(change), update);
+        assert_eq!(change.event.tenant_id, Some(ACME.to_string()));
+        assert_eq!(change.event.heard_only_where_watched, is_bookkeeping);
+    }
+    assert_eq!(world.pages.events().len(), 1);
+    assert_eq!(world.waiting().await?, NONE);
+
+    // A label that is gone is not written.
+    assert!(!find(&world, Uuid::new_v4(), "Used", "11:00").await?);
+    assert_eq!(world.workflows.take(), NONE);
+    Ok(())
+}
+
+/// What was found out and the job that starts its workflows are written together, or neither is.
+/// Where none waits, no job is.
+#[tokio::test]
+async fn what_oneuptime_found_out_is_written_with_the_job_of_its_workflows() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::new(pool).await?;
+    install_server_service(Arc::new(world.service.clone()));
+    let label = world.label("Unused").await?;
+
+    world.workflows.is_away.store(true, Ordering::SeqCst);
+    assert!(find(&world, label, "Used", "9:00").await?);
+    let waiting = world.waiting().await?;
+    let changed = json!({ "name": "Used", "description": "9:00" });
+    let update = ("on-update".to_string(), label.to_string(), changed);
+    assert_eq!(waiting.iter().map(told).collect::<Vec<_>>(), [update]);
+
+    sqlx::query(r#"ALTER TABLE "ou_jobs" ADD CONSTRAINT "takes_none" CHECK (FALSE) NOT VALID"#)
+        .execute(&world.pool)
+        .await?;
+    let refused = find(&world, label, "Unused", "10:00").await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(world.name_of(label).await?, "Used");
+
+    let is_nobody_waiting = &world.workflows.is_nobody_waiting;
+    is_nobody_waiting.store(true, Ordering::SeqCst);
+    assert!(find(&world, label, "Unused", "10:00").await?);
+    assert_eq!(world.name_of(label).await?, "Unused");
     Ok(())
 }

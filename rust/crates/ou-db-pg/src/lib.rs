@@ -18,6 +18,7 @@ pub mod creator_owner;
 mod criteria_switch;
 pub mod custom_field_files;
 pub mod data_check_health;
+pub mod data_pipeline_runs;
 pub mod data_store_kinds;
 pub mod deleted_resource_limits;
 pub mod disk_full_writes;
@@ -221,6 +222,7 @@ pub use record_actor::{RecordActor, RecordActorType, LAST_MODIFIED_COLUMNS};
 pub use rehash_on_use::RehashOnUse;
 pub use related_columns::{is_read_through_a_relation, is_sorted_by_through_a_relation};
 pub use service::direct_writes::{make_update, OwnUpdate};
+pub use service::found_out::{write_found, FoundOut, FoundRow};
 pub use service::RecordChange;
 pub use service::{
     bind_sqlx_params, can_emit_workflow_for_record, compile_list_lock, compile_list_write,

@@ -6,6 +6,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
+use ou_db_pg::testing::ToldWorkflows;
 use ou_ingest::auth::{
     BasicJwtOidcVerifier, InMemoryTelemetryKeyStore, MemoryIngestBuffer, SheddingController,
     TelemetryKeyPolicy, TelemetryState,
@@ -241,6 +242,50 @@ async fn an_event_that_cannot_be_recorded_costs_only_itself() -> TestResult {
     assert_eq!(failures(), before + 1);
     let jobs = ["a_failed", "b_failed", "not_now", "y_later", "z_last"];
     assert_eq!(runs(&pool, project).await?, jobs.map(named));
+    Ok(())
+}
+
+/// Every run takes its pipeline from running to complete, which starts only a workflow that
+/// watches the state. That a run ends in another way than the one before it is news, and so is
+/// that one lifts the circuit breaker's stop.
+#[tokio::test]
+async fn a_pipeline_s_workflows_hear_of_a_run_that_ends_otherwise() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = insert_project(&pool, false).await?;
+    let (app, _) = server(&pool, project);
+    let told = ToldWorkflows::install(&pool);
+    let run = async |ends: &str, minutes_ago: i64| -> TestResult {
+        let id = Uuid::new_v4();
+        for (kind, seconds_ago) in [("START", minutes_ago * 60), (ends, minutes_ago * 60 - 30)] {
+            let (status, answer) = send(&app, &event("load_orders", kind, id, seconds_ago)).await?;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+        }
+        Ok(())
+    };
+    for (ends, minutes_ago) in [
+        ("COMPLETE", 60),
+        ("COMPLETE", 50),
+        ("FAIL", 40),
+        ("ABORT", 30),
+        ("COMPLETE", 20),
+    ] {
+        run(ends, minutes_ago).await?;
+    }
+    let news = told.news("DataPipeline");
+    let ended: Vec<&Value> = news.iter().map(|(_, new)| &new["lastRunState"]).collect();
+    assert_eq!(ended, ["FAIL", "COMPLETE"], "{news:?}");
+    let states = (told.columns_updated("DataPipeline").iter())
+        .filter(|column| *column == "lastRunState")
+        .count();
+    assert_eq!(states, 10, "as each run starts, and as it ends");
+
+    let stop = r#"UPDATE "DataPipeline"
+                  SET "circuitBreakerStoppedAt" = now() - interval '10 minutes'"#;
+    sqlx::query(stop).execute(&pool).await?;
+    run("COMPLETE", 5).await?;
+    let news = told.news("DataPipeline").split_off(2);
+    assert_eq!(news.len(), 1, "{news:?}");
+    assert_eq!(news[0].1.get("circuitBreakerStoppedAt"), Some(&Value::Null));
     Ok(())
 }
 

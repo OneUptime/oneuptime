@@ -47,6 +47,19 @@ Beide werken met een alleen-lezen aanmelding, en antwoorden als de persoon of AP
 
 Tabellen, controles, reconciliaties, pipelines, dataproducten, BI-koppelingen en warehousetaken zijn ook gewone resources van de [API](/docs/api-reference/api-reference), die je leest en wijzigt met een API-sleutel die de bijbehorende machtigingen heeft, en van de MCP-server en workflows. Wie daar een controle, een reconciliatie of een dataproduct opslaat, maakt net als in het dashboard ook wat erbij hoort: een monitor, de twee controles van een reconciliatie, de SLO van een dataproduct, met de machtigingen van wie opslaat. Een Power BI-koppeling met **Alert on Failed Refreshes** aan krijgt haar monitor op dezelfde manier. Kan iets daarvan niet worden gemaakt, dan wordt het record toch opgeslagen: het antwoord geeft de reden in de header `X-OneUptime-Write-Warning`, en een workflow schrijft die in zijn log.
 
+## Workflows
+
+**Datacontrole**, **Pipeline**, **Dataproduct** en **Reconciliatie** zijn workflowtriggers, elk met **Bij aanmaken**, **Bij bijwerken**, **Bij aanmaken of bijwerken** en **Bij verwijderen**. Kies ze in het paneel **Trigger toevoegen**, onder **OneUptime-resources**.
+
+- **Datacontrole → Bij bijwerken**, met **Gezondheid** onder **Velden om te volgen**, draait wanneer een controle begint te mislukken, niet meer kan worden uitgevoerd of weer voldoet.
+- **Pipeline → Bij bijwerken**, met **Toestand van laatste uitvoering** onder **Velden om te volgen**, draait wanneer een uitvoering start en wanneer ze eindigt. Volg **Circuit breaker gestopt op** om te horen dat de circuit breaker de pipeline heeft gestopt, of haar weer laat draaien.
+- **Dataproduct → Bij bijwerken**, met **Status** onder **Velden om te volgen**, draait wanneer een dataproduct te laat is, of weer op tijd.
+- **Reconciliatie → Bij bijwerken**, met **Status** onder **Velden om te volgen**, draait wanneer twee tabellen uit elkaar lopen, of weer overeenkomen.
+
+OneUptime bekijkt je data steeds opnieuw. Wat bij elke uitvoering verandert, start alleen een workflow die precies dat veld volgt: wanneer een controle voor het laatst is uitgevoerd, wat ze las en hoe dat ging, de toestand, het aantal, de tijden en de duur van de uitvoeringen van een pipeline, hoe oud de data van een dataproduct is en wanneer dat voor het laatst is gecontroleerd, en de waarden die een reconciliatie heeft vergeleken. Een workflow zonder **Velden om te volgen** draait bij elke andere wijziging, en wanneer een uitvoering van een pipeline mislukt na een die voltooid werd, of voltooid wordt na een die mislukte.
+
+Zie [Workflowtriggers](/docs/workflows/triggers) voor de velden die elke trigger doorgeeft.
+
 ## Metrieken
 
 Elk getal dat Data-observability bijhoudt, is een metriek die je in een grafiek kunt zetten, op een dashboard kunt plaatsen of waarop je kunt waarschuwen: `oneuptime.data.table.*` voor elke tabel, `oneuptime.data.check.value` voor elke controle, `oneuptime.data.reconciliation.*` voor elke reconciliatie, `oneuptime.data.pipeline.*` voor elke pipeline en `oneuptime.data.product.*` voor elk dataproduct. Het zijn de eigen operationele gegevens van OneUptime, en ze worden niet als telemetrie gefactureerd.

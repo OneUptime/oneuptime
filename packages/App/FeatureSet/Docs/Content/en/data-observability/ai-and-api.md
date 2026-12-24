@@ -47,6 +47,19 @@ Both work with a read-only sign-in, and answer as the person or API key that sig
 
 Tables, checks, reconciliations, pipelines, data products, BI connections and warehouse jobs are also ordinary resources of the [API](/docs/api-reference/api-reference), read and changed with an API key that has the matching permissions, and of the MCP server and workflows. Saving a check, a reconciliation or a data product there also makes what goes with it, as saving it in the Dashboard does: a monitor, the two checks of a reconciliation, the SLO of a data product. They are made with the permissions of whoever saves it. A Power BI connection with **Alert on Failed Refreshes** on gets its monitor the same way. When one cannot be made, the record is saved all the same: the answer carries the reason in an `X-OneUptime-Write-Warning` header, and a workflow writes it into its log.
 
+## Workflows
+
+**Data Check**, **Data Pipeline**, **Data Product** and **Data Reconciliation** are workflow triggers, each with **On Create**, **On Update**, **On Create or Update** and **On Delete**. Pick them in the **Add Trigger** panel, under **OneUptime resources**.
+
+- **Data Check → On Update**, with **Health** under **Fields to watch**, runs when a check starts to fail, cannot run any more or passes again.
+- **Data Pipeline → On Update**, with **Last Run State** under **Fields to watch**, runs as each run starts and as it ends. Watch **Circuit Breaker Stopped At** to hear that the circuit breaker stopped the pipeline, or lets it run again.
+- **Data Product → On Update**, with **Status** under **Fields to watch**, runs when a data product is late, or on time again.
+- **Data Reconciliation → On Update**, with **Status** under **Fields to watch**, runs when two tables drift apart, or agree again.
+
+OneUptime looks at your data again and again. What moves with every run starts only a workflow that watches that very field: when a check last ran, what it read and how that went, the state, the number, the times and the durations of a pipeline's runs, how old a data product's data is and when that was last checked, and the values a reconciliation compared. A workflow without **Fields to watch** runs for every other change, and when a pipeline's run fails after one that completed, or completes after one that failed.
+
+See [Workflow Triggers](/docs/workflows/triggers) for the fields each trigger passes on.
+
 ## Metrics
 
 Every number Data Observability keeps is a metric you can chart, put on a dashboard or alert on: `oneuptime.data.table.*` for each table, `oneuptime.data.check.value` for each check, `oneuptime.data.reconciliation.*` for each reconciliation, `oneuptime.data.pipeline.*` for each pipeline and `oneuptime.data.product.*` for each data product. They are OneUptime's own operational data and are not billed as telemetry.

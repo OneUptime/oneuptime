@@ -2,11 +2,10 @@
 //! read, a reconciliation that drifted and a pipeline's run that failed.
 
 use crate::support::{
-    at, data_asset, data_check, data_store, database, project, run, RecordingWriter, TestResult,
+    at, check_read, daily_check, data_store, database, project, run, RecordingWriter, TestResult,
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
-use ou_database_agent::rows::CheckValue;
 use ou_database_agent::work::{DatabaseAgentDataObservabilityPosture, DatabaseAgentEngine};
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
@@ -217,20 +216,6 @@ fn texts<const N: usize>(values: [Option<&str>; N]) -> [Option<String>; N] {
     values.map(|value| value.map(str::to_string))
 }
 
-/// What a check read.
-fn read(check: Uuid, value: f64) -> DataCheckRunResult {
-    DataCheckRunResult {
-        check_id: check.to_string(),
-        values: vec![CheckValue {
-            segment: None,
-            value,
-        }],
-        error: None,
-        failing_rows: None,
-        restarted_after: None,
-    }
-}
-
 #[tokio::test]
 async fn what_changed_in_a_table_is_told_once_clickhouse_is_back() -> TestResult {
     for read_by in [ReadBy::ThisServer, ReadBy::ItsAgent] {
@@ -285,37 +270,6 @@ async fn what_changed_in_a_table_is_told_once_clickhouse_is_back() -> TestResult
     Ok(())
 }
 
-/// A table named `orders`, a monitor that is not told anything yet, and a daily check of the one
-/// that the other alerts on.
-async fn daily_check(watched: &Watched) -> TestResult<Uuid> {
-    let [asset, check, monitor, status] = [(); 4].map(|()| Uuid::new_v4());
-    let (pool, project) = (&watched.pool, watched.project);
-    data_asset(pool, project, watched.store, asset, None).await?;
-    data_check(pool, project, asset, check).await?;
-    for statement in [
-        format!(
-            r##"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color",
-                                             "priority")
-                VALUES ('{status}', 1, '{project}', 'Up', 'up', '#00ff00', 1)"##
-        ),
-        format!(
-            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType",
-                                      "currentMonitorStatusId")
-               VALUES ('{monitor}', 1, '{project}', 'Orders', 'orders', 'Metrics', '{status}')"#
-        ),
-        format!(
-            r#"UPDATE "DataCheck"
-               SET "dataStoreId" = '{store}', "monitorId" = '{monitor}', "intervalInMinutes" = 1440,
-                   "isEnabled" = true
-               WHERE "_id" = '{check}'"#,
-            store = watched.store
-        ),
-    ] {
-        run(pool, &statement).await?;
-    }
-    Ok(check)
-}
-
 const NOT_STORED: &str = "The check read its value, but OneUptime could not store it yet, so no alert has seen it. OneUptime tries again every few minutes.";
 
 #[tokio::test]
@@ -323,7 +277,7 @@ async fn a_checks_value_reaches_its_alert_within_minutes() -> TestResult {
     let Some(watched) = watched().await? else {
         return Ok(());
     };
-    let check = daily_check(&watched).await?;
+    let check = daily_check(&watched.pool, watched.project, watched.store).await?;
     let ran_at = Utc::now();
     let record = async |result: DataCheckRunResult, at: DateTime<Utc>| {
         record_check_results(
@@ -336,7 +290,7 @@ async fn a_checks_value_reaches_its_alert_within_minutes() -> TestResult {
         .await
     };
     watched.clickhouse_refuses(true);
-    assert_eq!(record(read(check, 42.0), ran_at).await?, 0);
+    assert_eq!(record(check_read(check, 42.0), ran_at).await?, 0);
     let waiting = texts([
         Some("Failed"),
         Some(NOT_STORED),
@@ -414,7 +368,10 @@ async fn a_drift_reaches_its_alert_within_minutes() -> TestResult {
     let Some(watched) = watched().await? else {
         return Ok(());
     };
-    let (source, target) = (daily_check(&watched).await?, Uuid::new_v4());
+    let (source, target) = (
+        daily_check(&watched.pool, watched.project, watched.store).await?,
+        Uuid::new_v4(),
+    );
     let reconciliation = Uuid::new_v4();
     let read_at = "2026-11-04T09:58:00Z";
     for statement in [

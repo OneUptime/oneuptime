@@ -47,6 +47,19 @@ Elas funcionam com um login somente leitura e respondem como a pessoa ou a chave
 
 Tabelas, verificações, reconciliações, pipelines, produtos de dados, conexões de BI e jobs de warehouse também são recursos comuns da [API](/docs/api-reference/api-reference), lidos e alterados com uma chave de API que tenha as permissões correspondentes, e do servidor MCP e dos workflows. Salvar ali uma verificação, uma reconciliação ou um produto de dados cria também o que faz parte dele, como ao salvar no painel: um monitor, as duas verificações de uma reconciliação, o SLO de um produto de dados, com as permissões de quem salva. Uma conexão do Power BI com **Alert on Failed Refreshes** ativado recebe o seu monitor da mesma forma. Se algo não puder ser criado, o registro é salvo mesmo assim: a resposta traz o motivo no cabeçalho `X-OneUptime-Write-Warning`, e um workflow o escreve no log.
 
+## Fluxos de trabalho
+
+**Verificação de dados**, **Pipeline**, **Produto de dados** e **Reconciliação** são gatilhos de fluxo de trabalho, cada um com **Ao criar**, **Ao atualizar**, **Ao criar ou atualizar** e **Ao excluir**. Escolha-os no painel **Adicionar gatilho**, em **Recursos do OneUptime**.
+
+- **Verificação de dados → Ao atualizar**, com **Integridade** em **Campos a observar**, roda quando uma verificação começa a falhar, não consegue mais ser executada ou volta a passar.
+- **Pipeline → Ao atualizar**, com **Estado da última execução** em **Campos a observar**, roda quando uma execução começa e quando termina. Observe **Disjuntor parado em** para saber que o disjuntor parou o pipeline, ou que o deixa rodar de novo.
+- **Produto de dados → Ao atualizar**, com **Status** em **Campos a observar**, roda quando um produto de dados está atrasado, ou volta a estar no prazo.
+- **Reconciliação → Ao atualizar**, com **Status** em **Campos a observar**, roda quando duas tabelas divergem, ou voltam a bater.
+
+O OneUptime examina os seus dados repetidamente. O que muda a cada execução inicia apenas um fluxo de trabalho que observa exatamente aquele campo: quando uma verificação rodou pela última vez, o que ela leu e como foi, o estado, o número, os horários e a duração das execuções de um pipeline, a idade dos dados de um produto de dados e quando isso foi verificado pela última vez, e os valores que uma reconciliação comparou. Um fluxo de trabalho sem **Campos a observar** roda para qualquer outra alteração, e quando uma execução de um pipeline falha depois de uma concluída, ou é concluída depois de uma que falhou.
+
+Veja [Gatilhos de fluxo de trabalho](/docs/workflows/triggers) para os campos que cada gatilho repassa.
+
 ## Métricas
 
 Cada número que a Observabilidade de dados guarda é uma métrica que você pode colocar em um gráfico ou em um dashboard, ou usar para criar alertas: `oneuptime.data.table.*` para cada tabela, `oneuptime.data.check.value` para cada verificação, `oneuptime.data.reconciliation.*` para cada reconciliação, `oneuptime.data.pipeline.*` para cada pipeline e `oneuptime.data.product.*` para cada produto de dados. Elas são dados operacionais do próprio OneUptime e não são cobradas como telemetria.

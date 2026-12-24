@@ -47,6 +47,19 @@ Ils fonctionnent avec une connexion en lecture seule, et répondent au nom de la
 
 Les tables, contrôles, rapprochements, pipelines, produits de données, connexions BI et tâches d'entrepôt sont aussi des ressources ordinaires de l'[API](/docs/api-reference/api-reference), lues et modifiées avec une clé API qui dispose des autorisations correspondantes, ainsi que du serveur MCP et des flux de travail. Y enregistrer un contrôle, un rapprochement ou un produit de données crée aussi ce qui va avec, comme dans le tableau de bord : un moniteur, les deux contrôles d'un rapprochement, le SLO d'un produit de données, avec les autorisations de la personne qui enregistre. Une connexion Power BI avec **Alert on Failed Refreshes** activé reçoit son moniteur de la même façon. Si l'un d'eux ne peut pas être créé, l'enregistrement est conservé quand même : la réponse en donne la raison dans l'en-tête `X-OneUptime-Write-Warning`, et un flux de travail l'écrit dans son journal.
 
+## Flux de travail
+
+**Vérification des données**, **Pipeline**, **Produit de données** et **Rapprochement** sont des déclencheurs de flux de travail, chacun avec **À la création**, **À la mise à jour**, **À la création ou à la mise à jour** et **À la suppression**. Choisissez-les dans le panneau **Ajouter un déclencheur**, sous **Ressources OneUptime**.
+
+- **Vérification des données → À la mise à jour**, avec **Santé** sous **Champs à surveiller**, s'exécute quand un contrôle commence à échouer, ne peut plus s'exécuter ou réussit de nouveau.
+- **Pipeline → À la mise à jour**, avec **État de la dernière exécution** sous **Champs à surveiller**, s'exécute quand une exécution démarre et quand elle se termine. Surveillez **Disjoncteur arrêté le** pour savoir que le disjoncteur a arrêté le pipeline, ou qu'il le laisse de nouveau s'exécuter.
+- **Produit de données → À la mise à jour**, avec **Statut** sous **Champs à surveiller**, s'exécute quand un produit de données est en retard, ou de nouveau à l'heure.
+- **Rapprochement → À la mise à jour**, avec **Statut** sous **Champs à surveiller**, s'exécute quand deux tables divergent, ou concordent de nouveau.
+
+OneUptime examine vos données encore et encore. Ce qui change à chaque exécution ne déclenche qu'un flux de travail qui surveille précisément ce champ : quand un contrôle s'est exécuté pour la dernière fois, ce qu'il a lu et comment cela s'est passé, l'état, le nombre, les heures et la durée des exécutions d'un pipeline, l'âge des données d'un produit de données et quand il a été vérifié pour la dernière fois, et les valeurs qu'un rapprochement a comparées. Un flux de travail sans **Champs à surveiller** s'exécute pour toute autre modification, et quand une exécution d'un pipeline échoue après une exécution terminée, ou se termine après une exécution en échec.
+
+Voir [Déclencheurs de flux de travail](/docs/workflows/triggers) pour les champs que transmet chaque déclencheur.
+
 ## Métriques
 
 Chaque nombre que conserve Observabilité des données est une métrique que vous pouvez tracer, placer sur un tableau de bord ou utiliser pour déclencher une alerte : `oneuptime.data.table.*` pour chaque table, `oneuptime.data.check.value` pour chaque contrôle, `oneuptime.data.reconciliation.*` pour chaque rapprochement, `oneuptime.data.pipeline.*` pour chaque pipeline et `oneuptime.data.product.*` pour chaque produit de données. Ce sont des données opérationnelles propres à OneUptime, qui ne sont pas facturées comme de la télémétrie.

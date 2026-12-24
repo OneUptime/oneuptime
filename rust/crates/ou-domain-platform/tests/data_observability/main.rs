@@ -17,6 +17,9 @@ mod probe_stores;
 mod product;
 mod reconciliation;
 mod staging_agents_and_jobs;
+#[path = "../common/started_workflows.rs"]
+mod started_workflows;
 mod support;
 mod table_usage;
 mod watched_tables;
+mod workflows;
