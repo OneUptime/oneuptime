@@ -149,6 +149,7 @@ mod wave8_hooks_delivery_rules_pg;
 mod wave9_rules_sla_privacy_overrides_pause_pg;
 mod welcome_checklist_pg;
 mod what_a_save_changed_pg;
+mod which_project_pg;
 mod who_is_paged_pg;
 mod who_is_told_maintenance_and_chat_pg;
 mod who_is_told_pg;

@@ -16,16 +16,16 @@ use crate::on_call_world::{
 
 /// What an installation makes its Slack app from.
 const MANIFEST: &str = include_str!("../../../ou-domain-platform/src/slack_app_manifest.json");
-const WAR_ROOM: &str = "C0WARROOM";
+pub(crate) const WAR_ROOM: &str = "C0WARROOM";
 
 impl Form {
-    fn field(&self, name: &str) -> TestResult<&Value> {
+    pub(crate) fn field(&self, name: &str) -> TestResult<&Value> {
         let field = self.fields().find(|field| field["block_id"] == name);
         Ok(field.ok_or_else(|| format!("no {name} in {}", self.0))?)
     }
 
     /// The titles of what a field offers.
-    fn choices(&self, name: &str) -> TestResult<Vec<&str>> {
+    pub(crate) fn choices(&self, name: &str) -> TestResult<Vec<&str>> {
         let choices = self.field(name)?.pointer("/element/options");
         let choices = choices.and_then(Value::as_array).into_iter().flatten();
         Ok(choices
@@ -34,17 +34,17 @@ impl Form {
     }
 
     /// What is written in a field as the form opens.
-    fn written_in(&self, name: &str) -> TestResult<&Value> {
+    pub(crate) fn written_in(&self, name: &str) -> TestResult<&Value> {
         Ok(&self.field(name)?["element"]["initial_value"])
     }
 
-    fn title(&self) -> &str {
+    pub(crate) fn title(&self) -> &str {
         self.0["title"]["text"].as_str().unwrap_or_default()
     }
 
     /// The form as Slack sends it once `account` filled in `fields`, by name: a text, a moment,
     /// the title of a choice or of several, or what a search found. The rest is left as it was.
-    fn filled_in(&self, account: &str, fields: &Value) -> TestResult<Value> {
+    pub(crate) fn filled_in(&self, account: &str, fields: &Value) -> TestResult<Value> {
         let mut values = Map::new();
         for field in self.fields() {
             let name = field["block_id"].as_str().ok_or("a field with no name")?;
@@ -83,7 +83,7 @@ impl Form {
 }
 
 /// The buttons of a message, of a window or of the Home tab.
-fn buttons(shown: &Value) -> Vec<&Value> {
+pub(crate) fn buttons(shown: &Value) -> Vec<&Value> {
     let blocks = shown["blocks"].as_array().into_iter().flatten();
     blocks
         .filter(|block| block["type"] == "actions")
@@ -93,7 +93,7 @@ fn buttons(shown: &Value) -> Vec<&Value> {
 }
 
 /// What they say.
-fn titles(shown: &Value) -> Vec<&str> {
+pub(crate) fn titles(shown: &Value) -> Vec<&str> {
     let buttons = buttons(shown).into_iter();
     buttons
         .filter_map(|button| button.pointer("/text/text")?.as_str())
@@ -101,7 +101,7 @@ fn titles(shown: &Value) -> Vec<&str> {
 }
 
 /// `account` picks a shortcut of the app's.
-fn shortcut(account: &str, callback_id: &Value) -> Value {
+pub(crate) fn shortcut(account: &str, callback_id: &Value) -> Value {
     json!({
         "type": "shortcut",
         "team": { "id": WORKSPACE },
@@ -111,8 +111,8 @@ fn shortcut(account: &str, callback_id: &Value) -> Value {
     })
 }
 
-/// `account` presses a button of their Home tab.
-fn press_on(home: &Value, account: &str, button: &Value) -> Value {
+/// `account` presses a button of their Home tab, or of a window.
+pub(crate) fn press_on(home: &Value, account: &str, button: &Value) -> Value {
     json!({
         "type": "block_actions",
         "team": { "id": WORKSPACE },
@@ -126,7 +126,7 @@ fn press_on(home: &Value, account: &str, button: &Value) -> Value {
 
 impl Chat {
     /// Sends what somebody pressed, picked or filled in. What Slack does with the answer.
-    async fn interacts(&self, payload: &Value) -> TestResult<Value> {
+    pub(crate) async fn interacts(&self, payload: &Value) -> TestResult<Value> {
         self.posts("/api/slack/interactive", payload).await
     }
 
@@ -140,7 +140,7 @@ impl Chat {
     }
 
     /// Something happened in Slack.
-    async fn event(&self, event: &Value) -> TestResult {
+    pub(crate) async fn event(&self, event: &Value) -> TestResult {
         let event = json!({ "type": "event_callback", "team_id": WORKSPACE, "event": event });
         self.sends("/api/slack/events", "application/json", event.to_string())
             .await?;
@@ -148,7 +148,7 @@ impl Chat {
     }
 
     /// What whoever `asked` is shown at the request's own address.
-    async fn answer_to<A>(&self, asked: A) -> TestResult<Value>
+    pub(crate) async fn answer_to<A>(&self, asked: A) -> TestResult<Value>
     where
         A: Future<Output = TestResult<Value>>,
     {
@@ -159,7 +159,7 @@ impl Chat {
     }
 
     /// The window that opens for whoever `asked`.
-    async fn window_for<A>(&self, asked: A) -> TestResult<Form>
+    pub(crate) async fn window_for<A>(&self, asked: A) -> TestResult<Form>
     where
         A: Future<Output = TestResult<Value>>,
     {
@@ -169,7 +169,7 @@ impl Chat {
     }
 
     /// `account` presses the button that says `title` on a message in `channel`.
-    async fn press(
+    pub(crate) async fn press(
         &self,
         account: &str,
         channel: &str,
@@ -194,7 +194,7 @@ impl Chat {
     }
 
     /// The Home tab of `account`, as it is drawn when they open it.
-    async fn home_of(&self, account: &str) -> TestResult<Value> {
+    pub(crate) async fn home_of(&self, account: &str) -> TestResult<Value> {
         let count = self.slack.sent("views.publish").len() + 1;
         let opened = json!({
             "type": "app_home_opened", "user": account, "channel": "D0", "tab": "home",
@@ -207,7 +207,7 @@ impl Chat {
     }
 
     /// The message in `channel` that starts with `start`, once it is there.
-    async fn message(&self, channel: &str, start: &str) -> TestResult<String> {
+    pub(crate) async fn message(&self, channel: &str, start: &str) -> TestResult<String> {
         until(&format!("{start} in {channel}"), || async {
             let mut shown = self.slack.shown_in(channel).into_iter();
             Ok(shown.find(|message| message.starts_with(start)))
@@ -218,7 +218,7 @@ impl Chat {
 
 impl OnCallWorld {
     /// The record called `title`, once it is there.
-    async fn record_called(&self, table: &str, title: &str) -> TestResult<Uuid> {
+    pub(crate) async fn record_called(&self, table: &str, title: &str) -> TestResult<Uuid> {
         until(&format!("the {table} {title}"), || async {
             let find = format!(r#"SELECT "_id" FROM "{table}" WHERE "title" = $1"#);
             let id = sqlx::query_scalar(sqlx::AssertSqlSafe(find)).bind(title);
@@ -245,12 +245,12 @@ impl OnCallWorld {
 }
 
 /// A channel as a record keeps the ones it posts to.
-fn channel_of_record(channel: &str) -> Value {
+pub(crate) fn channel_of_record(channel: &str) -> Value {
     json!({ "id": channel, "name": "its-channel", "workspaceType": "Slack" })
 }
 
 /// What closes a form that was sent.
-fn closed() -> Value {
+pub(crate) fn closed() -> Value {
     json!({ "response_action": "clear" })
 }
 
@@ -593,7 +593,7 @@ async fn who_is_on_call_is_told_in_slack() -> TestResult {
 /// The commands whose product is switched off on the server say so. The others go on.
 #[tokio::test]
 async fn a_command_of_a_product_that_is_switched_off_says_so() -> TestResult {
-    let chat = ou_testkit::or_skip!(Chat::on_a_server_with("incidents").await?);
+    let chat = ou_testkit::or_skip!(Chat::on_a_server_with("incidents", None).await?);
     for (typed, product) in [
         ("oncall", "On-Call"),
         ("page", "On-Call"),
@@ -811,7 +811,9 @@ async fn the_app_says_hello_once() -> TestResult {
 async fn who_is_not_connected_is_asked_to_connect_in_slack() -> TestResult {
     let chat = ou_testkit::or_skip!(Chat::new().await?);
     let prompt = |purpose: &str, again: &str| {
-        format!("🔗 Connect your Slack account to {purpose}. Once you're connected, {again} again.")
+        format!(
+            "🔗 Connect your Slack account to {purpose}. It takes one click. Then {again} again."
+        )
     };
     for (typed, purpose, again) in [
         (

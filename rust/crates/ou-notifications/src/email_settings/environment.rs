@@ -149,7 +149,7 @@ pub(crate) fn listed(names: &[&str]) -> String {
 }
 
 /// `a, b or c` (`eitherOf`).
-pub(super) fn either_of(names: &[&str]) -> String {
+pub(crate) fn either_of(names: &[&str]) -> String {
     joined(names, "or")
 }
 
