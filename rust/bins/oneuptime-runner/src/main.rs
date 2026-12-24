@@ -279,7 +279,7 @@ fn start() -> Result<(EnvSource, watch::Receiver<bool>), String> {
 }
 
 fn main() -> ExitCode {
-    ou_runtime::faults::stop_on_panic();
+    ou_runtime::start_program();
     // A global Runner's JavaScript step, in a process of its own: it reads none of the Runner's
     // settings, and answers on its standard output alone.
     #[cfg(unix)]
@@ -290,7 +290,6 @@ fn main() -> ExitCode {
     {
         return run_javascript_step();
     }
-    ou_runtime::open_files::raise_limit();
     match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime.block_on(run_runner()),
         Err(err) => {

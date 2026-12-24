@@ -32,6 +32,7 @@ ou-kubectl-policy.workspace = true
 ou-mcp = { version = "18.8.0", path = "../ou-mcp" }
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-runbook.workspace = true
+ou-runtime.workspace = true
 parking_lot.workspace = true
 regex-automata.workspace = true
 serde.workspace = true
@@ -48,4 +49,5 @@ uuid.workspace = true
 [dev-dependencies]
 axum.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true

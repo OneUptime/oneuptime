@@ -2987,6 +2987,7 @@ version = "18.8.0"
 dependencies = [
  "ou-cli",
  "ou-config",
+ "ou-runtime",
  "tokio",
 ]
 
@@ -3265,6 +3266,7 @@ dependencies = [
  "ou-mcp",
  "ou-model-hooks",
  "ou-runbook",
+ "ou-runtime",
  "ou-testkit",
  "parking_lot",
  "regex-automata",
@@ -4690,6 +4692,7 @@ dependencies = [
  "ou-postgres-relay",
  "ou-runtime",
  "ou-sandbox",
+ "ou-testkit",
  "parking_lot",
  "percent-encoding",
  "quick-xml",
@@ -4833,6 +4836,7 @@ dependencies = [
  "ou-wire",
  "parking_lot",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",
@@ -5133,6 +5137,7 @@ dependencies = [
  "sqlx",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "url",
  "uuid",
