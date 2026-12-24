@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 
 use ou_db_pg::read_audience_reader::read_readable_ids;
 use ou_db_pg::DbError;
+use ou_model_hooks::resource_ai_access::readiness::{AGENT_NOT_CONNECTED, CONNECTION_MISSING};
 use uuid::Uuid;
 
 use super::{Reads, Subject};
@@ -23,9 +24,6 @@ use crate::auto_remediation::target_access::{
 /// What turns a round without a human into a proposal
 /// (`UNATTENDED_ROUND_BECOMES_PROPOSAL_SUMMARY`).
 const UNATTENDED_BECOMES_PROPOSAL: &str = "an unattended run becomes a proposal when the hourly per-cluster circuit breaker trips or another unattended round already holds the cluster";
-
-/// The gap of a resource whose agent was never connected.
-const AGENT_MISSING: &str = "agent_missing";
 
 /// What the model is told of the clusters, or of the other infrastructure.
 #[derive(Debug)]
@@ -156,7 +154,7 @@ fn reasons(gaps: &[AiAccessGap]) -> String {
 }
 
 /// `ClusterAccessContext.buildContextSection`.
-fn cluster_section(statuses: &[ClusterAiAccessStatus]) -> String {
+pub(crate) fn cluster_section(statuses: &[ClusterAiAccessStatus]) -> String {
     let mut text = "\n\n# Cluster access".to_string();
     for status in statuses {
         let _ = write!(
@@ -229,41 +227,47 @@ fn cluster_instructions(statuses: &[ClusterAiAccessStatus]) -> String {
     lines.join("\n")
 }
 
-/// `Docker host "web-1"`: a resource where it starts a line.
-fn describe(status: &ResourceAiAccessStatus) -> String {
+/// `Docker host "web-1"`: a resource where it starts a line (`describeResource`).
+pub(crate) fn describe_resource(status: &ResourceAiAccessStatus) -> String {
     let kind = status.resource_type.display_name();
     format!("{kind} \"{}\"", status.resource_name)
 }
 
 /// `ResourceAccessContext.buildContextSection`.
-fn resource_section(statuses: &[ResourceAiAccessStatus]) -> String {
+pub(crate) fn resource_section(statuses: &[ResourceAiAccessStatus]) -> String {
     let mut text = "\n\n# Infrastructure access".to_string();
     for status in statuses {
         let _ = write!(
             text,
             "\n- {} (resourceId: {}): ",
-            describe(status),
+            describe_resource(status),
             status.resource_id
         );
         let kind = status.resource_type;
         if status.is_investigation_ready {
+            let through = if kind.is_cloud() {
+                "LIVE READ access via run_infrastructure_command, through its read-only cloud connection and without an agent".to_string()
+            } else {
+                let agent = kind.agent_display_name();
+                format!("READ access via run_infrastructure_command through its {agent}")
+            };
             let _ = write!(
                 text,
-                "READ access via run_infrastructure_command through its {} (programs: {}). Remediation: {}.",
-                kind.agent_display_name(),
+                "{through} (programs: {}). Remediation: {}.",
                 kind.to_policy_type().info().programs.join(", "),
                 resource_remediation(status)
             );
             continue;
         }
-        // Where no agent is what stops it, it says what to install.
-        let missing = first_reason(status).filter(|gap| gap.code == AGENT_MISSING);
-        let install = missing.map(|gap| format!(" {}", gap.next_step));
+        // Where something is to be set up first, it says how.
+        let missing = first_reason(status)
+            .filter(|gap| [AGENT_NOT_CONNECTED, CONNECTION_MISSING].contains(&gap.code));
+        let set_up = missing.map(|gap| format!(" {}", gap.next_step));
         let _ = write!(
             text,
             "NO direct access — {}.{} Investigate with OneUptime telemetry only.",
             reasons(&status.gaps),
-            install.unwrap_or_default()
+            set_up.unwrap_or_default()
         );
     }
     text
@@ -288,24 +292,44 @@ fn resource_remediation(status: &ResourceAiAccessStatus) -> String {
     mode.to_string()
 }
 
-/// `ResourceAccessContext.buildPersonaAddendum`.
+/// `ResourceAccessContext.buildPersonaAddendum`. Node's text spoke of a cloud account's agent,
+/// which none of its reads needs: the accounts have a paragraph of their own.
 fn resource_instructions(statuses: &[ResourceAiAccessStatus]) -> String {
     let mut lines: Vec<String> = Vec::new();
-    let of = |is_ready: bool| {
-        let all = statuses.iter();
-        all.filter(move |status| status.is_investigation_ready == is_ready)
+    let ready = |is_cloud: bool| {
+        let named: Vec<String> = statuses
+            .iter()
+            .filter(|status| status.is_investigation_ready)
+            .filter(|status| status.resource_type.is_cloud() == is_cloud)
+            .map(describe_resource)
+            .collect();
+        named.join(", ")
     };
-    let ready: Vec<String> = of(true).map(describe).collect();
-    if !ready.is_empty() {
-        lines.push(format!("This signal is linked to infrastructure resource(s) OneUptime AI can inspect directly through their AI agents: {}. Use run_infrastructure_command for READ-ONLY inspection the way an on-call engineer would open a terminal on the box: list and inspect the failing containers or services and read their recent logs, check the resource's health, capacity and recent events. Each call runs ONE command (an argv — no shell, no pipes or redirects, no sudo) with the programs the tool lists for that resource. Prefer direct inspection over guessing from metrics when the two disagree. Every command that ran is cited like any other tool result; a command that could not run comes back as an error, is not evidence, and must never be described as inspected. A resource's agent can itself be down: if run_infrastructure_command says an agent did not pick up a command, that resource is unreachable for the rest of this investigation — do not run commands on it again, continue with OneUptime telemetry, and say so in your report. Anything that changes a resource is refused, and credential-looking values (passwords, tokens, keys, connection strings) are redacted from every output before you see it — never ask for them and never treat a redaction marker as a finding.", ready.join(", ")));
+    let (by_agents, clouds) = (ready(false), ready(true));
+    if !by_agents.is_empty() {
+        lines.push(format!("This signal is linked to infrastructure resource(s) OneUptime AI can inspect directly through their AI agents: {by_agents}. Use run_infrastructure_command for READ-ONLY inspection the way an on-call engineer would open a terminal on the box: list and inspect the failing containers or services and read their recent logs, check the resource's health, capacity and recent events. Each call runs ONE command (an argv — no shell, no pipes or redirects, no sudo) with the programs the tool lists for that resource. Prefer direct inspection over guessing from metrics when the two disagree. Every command that ran is cited like any other tool result; a command that could not run comes back as an error, is not evidence, and must never be described as inspected. A resource's agent can itself be down: if run_infrastructure_command says an agent did not pick up a command, that resource is unreachable for the rest of this investigation — do not run commands on it again, continue with OneUptime telemetry, and say so in your report. Anything that changes a resource is refused, and credential-looking values (passwords, tokens, keys, connection strings) are redacted from every output before you see it — never ask for them and never treat a redaction marker as a finding."));
     }
-    let not_ready: Vec<String> = of(false)
-        .map(|status| format!("{} ({})", describe(status), why_not(status)))
+    if !clouds.is_empty() {
+        lines.push(format!("This signal is linked to cloud account(s) OneUptime AI can read live: {clouds}. Use run_infrastructure_command for READ-ONLY inspection the way an on-call engineer would look in the cloud's own console: describe the failing resource as it is now, read what changed on it lately, the health of its targets, its quotas and its logs. Each call runs ONE operation of the cloud's catalog, as the tool lists them. OneUptime makes these reads itself, through the account's read-only cloud connection: they need no agent, so never report a missing Cloud AI agent as what kept you from looking. Prefer a live read over guessing from metrics when the two disagree. Every read that ran is cited like any other tool result; a read that could not run comes back as an error, is not evidence, and must never be described as inspected. Anything that changes the account is refused, and credential-looking values are redacted from every output before you see it: never ask for them and never treat a redaction marker as a finding."));
+    }
+    let not_ready: Vec<String> = statuses
+        .iter()
+        .filter(|status| !status.is_investigation_ready)
+        .map(|status| format!("{} ({})", describe_resource(status), why_not(status)))
         .collect();
     if !not_ready.is_empty() {
         lines.push(format!("This signal is linked to infrastructure resource(s) OneUptime AI CANNOT inspect directly: {}. Investigate them with OneUptime's own telemetry (metrics, logs, events, traces) and say plainly in your report that you could not inspect them directly. Do NOT invent command output.", not_ready.join(", ")));
     }
-    lines.push("Add a section **Infrastructure access** before Suggested next steps: one or two sentences on what you inspected directly on each linked resource (or that you could not — no AI agent connected, the agent not responding, or AI investigation turned off for it — and that the human should check the resource's AI agent page (AI → AI agent), where the agent's install snippet is).".to_string());
+    let of_agents = "no AI agent connected, the agent not responding, or AI investigation turned off for it — and that the human should check the resource's AI agent page (AI → AI agent), where the agent's install snippet is";
+    let is_cloud = |status: &ResourceAiAccessStatus| status.resource_type.is_cloud();
+    let why = if statuses.iter().all(is_cloud) {
+        "no cloud connection reads the account, or AI investigation turned off for it — and that the human should check Cloud → Connect, or the account's AI agent page (AI → AI agent)".to_string()
+    } else if statuses.iter().any(is_cloud) {
+        format!("{of_agents}; a cloud account needs its read-only connection for this, under Cloud → Connect, and no agent")
+    } else {
+        of_agents.to_string()
+    };
+    lines.push(format!("Add a section **Infrastructure access** before Suggested next steps: one or two sentences on what you inspected directly on each linked resource (or that you could not — {why})."));
     lines.join("\n")
 }
 
@@ -315,8 +339,8 @@ fn first_reason(status: &ResourceAiAccessStatus) -> Option<&AiAccessGap> {
     gaps.find(|gap| gap.blocks_investigation())
 }
 
-/// Why a resource cannot be looked at, as a clause: what stops it first, and what to install where
-/// that is a missing agent (`describeWhyNotReady`).
+/// Why a resource cannot be looked at, as a clause: what stops it first, and what to set up where
+/// that is a missing agent or connection (`describeWhyNotReady`).
 fn why_not(status: &ResourceAiAccessStatus) -> String {
     let Some(gap) = first_reason(status) else {
         return "not configured".to_string();
@@ -326,14 +350,17 @@ fn why_not(status: &ResourceAiAccessStatus) -> String {
         Some(first) => format!("{}{}", first.to_lowercase(), letters.as_str()),
         None => String::new(),
     };
-    if gap.code != AGENT_MISSING {
-        return title;
+    match gap.code {
+        AGENT_NOT_CONNECTED => format!(
+            "{title} — the operator should install the {} (see the {}'s AI agent page (AI → AI agent))",
+            status.resource_type.agent_display_name(),
+            status.resource_type.noun()
+        ),
+        CONNECTION_MISSING => {
+            format!("{title} — the operator should connect it under Cloud → Connect")
+        }
+        _ => title,
     }
-    format!(
-        "{title} — the operator should install the {} (see the {}'s AI agent page (AI → AI agent))",
-        status.resource_type.agent_display_name(),
-        status.resource_type.noun()
-    )
 }
 
 #[cfg(test)]

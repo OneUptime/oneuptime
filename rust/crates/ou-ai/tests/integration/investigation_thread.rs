@@ -921,6 +921,14 @@ async fn a_responder_asks_about_a_cluster_that_has_only_a_runner_in_it() -> Test
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let f = fixture(pool, Vec::new(), None, true).await?;
     let (prod, runner) = cluster_with_a_runner(&f.pool, f.project).await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentKubernetesCluster" ("incidentId", "kubernetesClusterId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(f.incident)
+    .bind(prod)
+    .execute(&f.pool)
+    .await?;
     play_agents(&f.pool, &[("%", prints(PODS))]).await?;
     let pods = json!({
         "clusterId": prod, "command": "kubectl get pods -n shop", "rationale": "Which restart"

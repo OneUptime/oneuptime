@@ -252,12 +252,18 @@ impl Round {
             .await?;
             sqlx::query(
                 r#"INSERT INTO "ResourceAiAgent" ("_id", version, "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt", posture)
-                   VALUES ($1, 1, $2, $3, $4, 'prod', 'connected', now(), '{"reachable":true,"allowWrites":true}'::jsonb)"#,
+                   VALUES ($1, 1, $2, $3, $4, 'prod', 'connected', now(), $5)"#,
             )
             .bind(target.agent_id)
             .bind(project)
             .bind(target.resource_type.as_str())
             .bind(target.resource_id)
+            .bind(json!({
+                "resourceType": target.resource_type.as_str(),
+                "resourceIdentifier": "prod",
+                "reachable": true,
+                "allowWrites": true,
+            }))
             .execute(&pool)
             .await?;
         }

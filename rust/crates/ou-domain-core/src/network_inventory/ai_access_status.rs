@@ -3,15 +3,17 @@
 //! (`#16545`, `#16548`).
 
 use super::ai_access_types::{
-    compute_ai_settings_source, is_in_cluster_posture_for_cluster, is_kubernetes_agent_runner_name,
-    normalize_allowlist, normalize_remediation_mode, parse_k8s_agent_posture,
-    parse_k8s_runner_posture, parse_resource_agent_posture, AiResourceKind,
-    AI_AGENT_ONLINE_WINDOW_MINUTES, K8S_AI_AGENT_AUTH_CACHE_PREFIX, KUBERNETES_AI_AGENT_COMPONENT,
-    KUBERNETES_AI_AGENT_DISPLAY_NAME, RESOURCE_AI_AGENT_AUTH_CACHE_PREFIX,
+    is_in_cluster_posture_for_cluster, is_kubernetes_agent_runner_name, normalize_allowlist,
+    normalize_remediation_mode, parse_k8s_agent_posture, parse_k8s_runner_posture,
+    parse_resource_agent_posture, AiResourceKind, K8S_AI_AGENT_AUTH_CACHE_PREFIX,
+    KUBERNETES_AI_AGENT_COMPONENT, KUBERNETES_AI_AGENT_DISPLAY_NAME,
+    RESOURCE_AI_AGENT_AUTH_CACHE_PREFIX,
 };
 use crate::state::CoreDomainState;
 use crate::DomainError;
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
+use ou_model_hooks::resource_ai_access::readiness;
+use ou_model_hooks::resource_ai_access::settings::{Place, SettingsSource};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::time::Duration as StdDuration;
@@ -254,29 +256,15 @@ fn k8s_gap(code: &str, title: &str, description: &str, next_step: &str, blocks: 
     })
 }
 
-fn resource_gap(
-    code: &str,
-    title: &str,
-    next_step: &str,
-    blocks_investigation: bool,
-    blocks_remediation: bool,
-) -> Value {
+/// A gap as the API sends it (`ResourceAiAccessGap`).
+fn resource_gap(gap: &readiness::Gap) -> Value {
     json!({
-        "code": code,
-        "title": title,
-        "nextStep": next_step,
-        "blocksInvestigation": blocks_investigation,
-        "blocksRemediation": blocks_remediation,
+        "code": gap.code,
+        "title": gap.title,
+        "nextStep": gap.next_step,
+        "blocksInvestigation": gap.blocks_investigation,
+        "blocksRemediation": gap.blocks_fixes,
     })
-}
-
-fn is_agent_row_online(
-    connection_status: &str,
-    last_alive: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-) -> bool {
-    let cutoff = now - Duration::minutes(AI_AGENT_ONLINE_WINDOW_MINUTES);
-    connection_status.eq_ignore_ascii_case("connected") && last_alive.is_some_and(|t| t >= cutoff)
 }
 
 fn k8s_agent_logs_command(pod_namespace: Option<&str>) -> String {
@@ -535,7 +523,7 @@ fn parse_k8s_agent_row(row: &sqlx::postgres::PgRow, now: DateTime<Utc>) -> Optio
     let ref_reason: Option<String> = row.try_get("lastRefusedRegistrationReason").ok().flatten();
     let raw_posture: Option<Value> = row.try_get("posture").ok().flatten();
     let posture = parse_k8s_agent_posture(raw_posture.as_ref());
-    let is_online = is_agent_row_online(conn_norm, last_alive, now);
+    let is_online = readiness::is_online(Some(conn_norm), last_alive, now);
     let mut summary = Map::new();
     summary.insert("id".to_string(), json!(id.to_string()));
     summary.insert("isOnline".to_string(), json!(is_online));
@@ -592,7 +580,7 @@ fn parse_k8s_runner_row(
         .unwrap_or(false);
     let host_info: Option<Value> = row.try_get("hostInfo").ok().flatten();
     let posture = parse_k8s_runner_posture(host_info.as_ref());
-    let is_online = is_agent_row_online(&conn, last_alive, now);
+    let is_online = readiness::is_online(Some(&conn), last_alive, now);
     let is_legacy_for_cluster = is_kubernetes_agent_runner_name(Some(&name))
         && is_in_cluster_posture_for_cluster(posture.as_ref(), cluster_identifier);
     Some(K8sRunnerInfo {
@@ -826,7 +814,8 @@ pub(super) async fn build_k8s_ai_access_status_pg(
     let access_method = target_eval.access_method;
     let transport_gap = target_eval.transport_gap;
 
-    let ai_settings_source = compute_ai_settings_source(
+    let ai_settings_source = SettingsSource::reported(
+        Place::KubernetesCluster,
         agent_info.as_ref().and_then(|a| a.posture.as_ref()),
         has_configured_at,
     );
@@ -834,7 +823,7 @@ pub(super) async fn build_k8s_ai_access_status_pg(
         &mut gaps,
         is_investigation_enabled,
         remediation_mode,
-        ai_settings_source != "oneuptime",
+        ai_settings_source.is_agent(),
         &gates,
     );
 
@@ -882,7 +871,10 @@ pub(super) async fn build_k8s_ai_access_status_pg(
         "isInvestigationEnabled".to_string(),
         json!(is_investigation_enabled),
     );
-    out.insert("aiSettingsSource".to_string(), json!(ai_settings_source));
+    out.insert(
+        "aiSettingsSource".to_string(),
+        json!(ai_settings_source.name()),
+    );
     out.insert(
         "isInvestigationReady".to_string(),
         json!(is_investigation_enabled && !blocks_investigation),
@@ -999,7 +991,8 @@ pub(super) async fn build_k8s_ai_access_status_mem(
 /// Loads the resource's AI-access metadata row from its PostgreSQL table.
 struct LoadedResourceRow {
     name: String,
-    identifier: String,
+    /// The name its collector reports.
+    identifier: Option<String>,
     is_investigation_enabled: bool,
     remediation_mode: &'static str,
     allowlist: Vec<String>,
@@ -1142,15 +1135,15 @@ async fn load_resource_row_pg(
         .ok()
         .flatten()
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| resource_id.to_string());
+        .filter(|s| !s.is_empty());
     let name = row
         .try_get::<Option<String>, _>("name")
         .ok()
         .flatten()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| ident.clone());
+        .or_else(|| ident.clone())
+        .unwrap_or_else(|| resource_id.to_string());
     let cloud_conn_id: Option<Uuid> = row.try_get("cloudConnectionId").ok().flatten();
     let is_investigation_enabled = row
         .try_get::<Option<bool>, _>("isAiInvestigationEnabled")
@@ -1216,378 +1209,129 @@ pub(super) async fn build_resource_ai_access_status_pg(
     .ok()
     .flatten();
 
-    let is_cloud = kind.is_cloud_account();
-    let agent_blocks_inv = !is_cloud;
-    let agent_name = kind.agent_display_name();
-    let noun = kind.sentence_name();
-    let page = format!("the {noun}'s AI agent page (AI → AI agent)");
-
-    let mut gaps: Vec<Value> = Vec::new();
-    let mut online_agent_id: Option<Uuid> = None;
-    let mut transport_gap: Option<(String, String)> = None;
-    let mut parsed_posture: Option<Value> = None;
-    let mut agent_resource_ident: Option<String> = None;
-
-    let agent_summary = if let Some(row) = agent_row {
-        let aid: Uuid = row
-            .try_get("_id")
-            .map_err(|e| DomainError::Internal(e.to_string()))?;
-        let conn_raw: String = row
-            .try_get::<Option<String>, _>("connectionStatus")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "disconnected".to_string());
-        let conn = if conn_raw.eq_ignore_ascii_case("connected") {
-            "connected"
-        } else {
-            "disconnected"
-        };
-        let last_alive: Option<DateTime<Utc>> = row.try_get("lastAliveAt").ok().flatten();
-        let last_reg: Option<DateTime<Utc>> = row.try_get("lastRegisteredAt").ok().flatten();
-        let agent_ver: Option<String> = row.try_get("agentVersion").ok().flatten();
-        let ref_at: Option<DateTime<Utc>> = row.try_get("lastRefusedRegistrationAt").ok().flatten();
-        let ref_reason: Option<String> =
-            row.try_get("lastRefusedRegistrationReason").ok().flatten();
-        let raw_posture: Option<Value> = row.try_get("posture").ok().flatten();
-        agent_resource_ident = row
-            .try_get::<Option<String>, _>("resourceIdentifier")
-            .ok()
-            .flatten()
-            .filter(|s| !s.trim().is_empty());
-        parsed_posture = parse_resource_agent_posture(raw_posture.as_ref());
-        let is_online = is_agent_row_online(conn, last_alive, now);
-        if is_online {
-            online_agent_id = Some(aid);
-        }
-
-        if !is_online {
-            let last_text = last_alive
-                .map(iso_ms)
-                .unwrap_or_else(|| "an unknown time".to_string());
-            let signed_off = if conn == "disconnected" {
-                " and then signed off (it was stopped, restarted or reset)"
-            } else {
-                ""
-            };
-            let title = format!("The {agent_name} is offline");
-            let next = format!(
-                "It last reported in at {last_text}{signed_off}. Check that its container is running and can reach your OneUptime URL (its logs say why it cannot)."
-            );
-            transport_gap = Some((title.clone(), next.clone()));
-            gaps.push(resource_gap(
-                "ai_agent_offline",
-                &title,
-                &next,
-                agent_blocks_inv,
-                true,
-            ));
-        } else {
-            let posture_ok = parsed_posture
-                .as_ref()
-                .and_then(|p| p.get("resourceType"))
-                .and_then(Value::as_str)
-                == Some(kind.as_str());
-            if !posture_ok {
-                let title =
-                    format!("The {agent_name} has not reported that it can reach this {noun}");
-                let next = format!(
-                    "Wait for its next report (within a minute), or reset the agent on {page}."
-                );
-                transport_gap = Some((title.clone(), next.clone()));
-                gaps.push(resource_gap(
-                    "ai_agent_unreachable_resource",
-                    &title,
-                    &next,
-                    agent_blocks_inv,
-                    true,
-                ));
-            } else if parsed_posture
-                .as_ref()
-                .and_then(|p| p.get("reachable"))
-                .and_then(Value::as_bool)
-                == Some(false)
-            {
-                let reach_err = parsed_posture
-                    .as_ref()
-                    .and_then(|p| p.get("reachError"))
-                    .and_then(Value::as_str)
-                    .map(|e| format!(": {e}"))
-                    .unwrap_or_default();
-                let title = format!("The {agent_name} cannot reach this {noun}");
-                let next = format!(
-                    "Its last check failed{reach_err}. Check {}, then use \"Test connection\" on {page}.",
-                    kind.reach_hint()
-                );
-                transport_gap = Some((title.clone(), next.clone()));
-                gaps.push(resource_gap(
-                    "ai_agent_unreachable_resource",
-                    &title,
-                    &next,
-                    agent_blocks_inv,
-                    true,
-                ));
-            }
-        }
-
-        json!({
-            "agentId": aid.to_string(),
-            "connectionStatus": conn,
-            "isOnline": is_online,
-            "agentVersion": agent_ver,
-            "lastAliveAt": last_alive.map(iso_ms),
-            "lastRegisteredAt": last_reg.map(iso_ms),
-            "posture": parsed_posture,
-            "lastRefusedRegistrationAt": ref_at.map(iso_ms),
-            "lastRefusedRegistrationReason": ref_reason,
-        })
-    } else {
-        let title = format!("No {agent_name} is connected");
-        let next = format!("Install the {agent_name} from {page}.");
-        transport_gap = Some((title.clone(), next.clone()));
-        gaps.push(resource_gap(
-            "ai_agent_not_connected",
-            &title,
-            &next,
-            agent_blocks_inv,
-            true,
-        ));
-        Value::Null
-    };
-
-    let ai_settings_source =
-        compute_ai_settings_source(parsed_posture.as_ref(), res.configured_at.is_some());
-    append_resource_policy_gaps(
-        &mut gaps,
-        &ResourcePolicyGapInput {
-            kind,
-            res: &res,
-            parsed_posture: parsed_posture.as_ref(),
-            has_agent: !agent_summary.is_null(),
-            agent_is_online: online_agent_id.is_some(),
-            ai_settings_source,
-            gates: &gates,
+    let agent = agent_row
+        .map(|row| LoadedResourceAgent::of(&row, now))
+        .transpose()?;
+    let resource = readiness::Resource {
+        kind: kind.policy_kind(),
+        id: resource_id,
+        identifier: res.identifier.as_deref(),
+        is_investigated: res.is_investigation_enabled,
+        is_fixed: res.remediation_mode != "Disabled",
+        is_configured: res.configured_at.is_some(),
+        has_cloud_connection: res.has_cloud_connection,
+        agent: agent.as_ref().map(|agent| readiness::Agent {
+            connection_status: Some(agent.connection_status),
+            last_alive_at: agent.last_alive_at,
+            posture: agent.posture.as_ref(),
+        }),
+        project: readiness::Project {
+            is_ai_enabled: gates.is_ai_enabled,
+            has_llm_provider: gates.has_llm_provider,
+            is_out_of_credits: gates.ai_balance_blocker.is_some(),
         },
-    );
-
-    let blocks_inv = gaps
+    };
+    let gaps = readiness::gaps(&resource, now);
+    // What a command waits for: the agent that would run it.
+    let transport_gap = gaps
         .iter()
-        .any(|g| g.get("blocksInvestigation").and_then(Value::as_bool) == Some(true));
-    let blocks_rem = gaps
-        .iter()
-        .any(|g| g.get("blocksRemediation").and_then(Value::as_bool) == Some(true));
-
+        .find(|gap| gap.is_the_agent())
+        .map(|gap| (gap.title.clone(), gap.next_step.clone()));
     let status_json = json!({
         "resourceType": kind.as_str(),
         "resourceId": resource_id.to_string(),
         "resourceName": res.name,
         "isAiInvestigationEnabled": res.is_investigation_enabled,
         "aiRemediationMode": res.remediation_mode,
-        "aiSettingsSource": ai_settings_source,
+        "aiSettingsSource": readiness::settings_source(&resource).name(),
         "aiCommandAllowlist": res.allowlist,
         "aiAccessConfiguredAt": res.configured_at.map(iso_ms),
         "aiAccessLastVerifiedAt": res.last_verified_at.map(iso_ms),
         "aiAccessLastError": res.last_error,
-        "agent": agent_summary,
-        "gaps": gaps,
-        "isInvestigationReady": res.is_investigation_enabled && !blocks_inv,
-        "isRemediationReady": res.remediation_mode != "Disabled" && !blocks_rem,
+        "agent": agent.as_ref().map_or(Value::Null, LoadedResourceAgent::summary),
+        "gaps": gaps.iter().map(resource_gap).collect::<Vec<_>>(),
+        "isInvestigationReady": !gaps.iter().any(|gap| gap.blocks_investigation),
+        "isRemediationReady": !gaps.iter().any(|gap| gap.blocks_fixes),
         "automaticRemediation": {
             "incidents": gates.auto_remediate_incidents,
             "alerts": gates.auto_remediate_alerts,
         },
     });
 
+    let online_agent_id = agent
+        .as_ref()
+        .filter(|agent| agent.is_online)
+        .map(|agent| agent.id);
+    let resource_identifier = agent
+        .and_then(|agent| agent.resource_identifier)
+        .or(res.identifier)
+        .unwrap_or_else(|| resource_id.to_string());
     Ok(Some(ResourceStatusOutput {
         json: status_json,
         resource_name: res.name,
-        resource_identifier: agent_resource_ident.unwrap_or(res.identifier),
+        resource_identifier,
         online_agent_id,
         transport_gap,
     }))
 }
 
-struct ResourcePolicyGapInput<'a> {
-    kind: AiResourceKind,
-    res: &'a LoadedResourceRow,
-    parsed_posture: Option<&'a Value>,
-    has_agent: bool,
-    agent_is_online: bool,
-    ai_settings_source: &'a str,
-    gates: &'a ProjectAiGates,
+/// The AI agent of a resource, as its row holds it.
+struct LoadedResourceAgent {
+    id: Uuid,
+    /// "connected" or "disconnected".
+    connection_status: &'static str,
+    is_online: bool,
+    last_alive_at: Option<DateTime<Utc>>,
+    last_registered_at: Option<DateTime<Utc>>,
+    agent_version: Option<String>,
+    refused_at: Option<DateTime<Utc>>,
+    refused_reason: Option<String>,
+    /// What it last reported, as it is stored.
+    posture: Option<Value>,
+    resource_identifier: Option<String>,
 }
 
-fn append_resource_policy_gaps(gaps: &mut Vec<Value>, input: &ResourcePolicyGapInput<'_>) {
-    let ResourcePolicyGapInput {
-        kind,
-        res,
-        parsed_posture,
-        has_agent,
-        agent_is_online,
-        ai_settings_source,
-        gates,
-    } = *input;
-    let is_cloud = kind.is_cloud_account();
-    let agent_name = kind.agent_display_name();
-    let noun = kind.sentence_name();
-    let page = format!("the {noun}'s AI agent page (AI → AI agent)");
-    let is_set_by_agent = ai_settings_source != "oneuptime";
-
-    if is_cloud && !res.has_cloud_connection {
-        gaps.push(resource_gap(
-            "cloud_connection_missing",
-            &format!("No cloud connection reads this {noun}"),
-            "Connect it under Cloud → Connect: investigations read the account live through its read-only connection.",
-            true,
-            false,
-        ));
-    }
-    if !res.is_investigation_enabled {
-        gaps.push(resource_gap(
-            "investigation_disabled",
-            &format!("AI investigation is turned off for this {noun}"),
-            &if is_set_by_agent {
-                format!(
-                    "Set ONEUPTIME_AI_INVESTIGATION=true where the {agent_name} runs and restart it; {page} shows how."
-                )
-            } else {
-                format!("Turn on AI investigation on {page}.")
-            },
-            true,
-            false,
-        ));
-    }
-    if res.remediation_mode == "Disabled" {
-        gaps.push(resource_gap(
-            "remediation_disabled",
-            &format!("AI fixes are turned off for this {noun}"),
-            &if is_set_by_agent {
-                format!(
-                    "Set ONEUPTIME_AI_FIXES to ask-for-approval, automatic or bypass-approval (and ONEUPTIME_AI_ALLOW_WRITES=true) where the {agent_name} runs and restart it; {page} shows how."
-                )
-            } else {
-                format!("Set \"Fixes\" to \"Ask for approval\", \"Automatic\" or \"Bypass approval\" on {page}.")
-            },
-            false,
-            true,
-        ));
-    } else if has_agent {
-        let allow_writes = parsed_posture
-            .and_then(|p| p.get("allowWrites"))
-            .and_then(Value::as_bool)
-            == Some(true);
-        if !allow_writes {
-            let next = parsed_posture
-                .and_then(|p| p.get("writesOffReason"))
-                .and_then(Value::as_str)
-                .map(|r| format!("{r} Then restart the {agent_name}."))
-                .unwrap_or_else(|| {
-                    format!(
-                        "Set ONEUPTIME_AI_ALLOW_WRITES=true on the {agent_name} and restart it (ONEUPTIME_AI_WRITE_TARGETS limits what it may change)."
-                    )
-                });
-            gaps.push(resource_gap(
-                "remediation_write_access_missing",
-                &format!("The {agent_name} is read-only"),
-                &next,
-                false,
-                true,
-            ));
-        } else if matches!(
-            kind,
-            AiResourceKind::OpenStackCloud | AiResourceKind::XcpNgPool
-        ) && parsed_posture
-            .and_then(|p| p.get("details"))
-            .and_then(|d| d.get("writeCredentialWorks"))
-            .and_then(Value::as_bool)
-            == Some(false)
-        {
-            let is_xcp = kind == AiResourceKind::XcpNgPool;
-            let problem = parsed_posture
-                .and_then(|p| p.get("details"))
-                .and_then(|d| d.get("writeCredentialProblem"))
-                .and_then(Value::as_str)
-                .unwrap_or(if is_xcp {
-                    "Xen Orchestra refused it. Make a new token for changes."
-                } else {
-                    "It did not log in. Make a new application credential for changes."
-                });
-            gaps.push(resource_gap(
-                "remediation_write_access_missing",
-                &format!(
-                    "The {agent_name}'s {} for changes does not work",
-                    if is_xcp { "token" } else { "credential" }
-                ),
-                problem,
-                false,
-                true,
-            ));
-        }
+impl LoadedResourceAgent {
+    fn of(row: &sqlx::postgres::PgRow, now: DateTime<Utc>) -> Result<Self, DomainError> {
+        let id = row
+            .try_get("_id")
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        let status: Option<String> = row.try_get("connectionStatus").ok().flatten();
+        let last_alive_at = row.try_get("lastAliveAt").ok().flatten();
+        let is_connected = status.is_some_and(|status| status.eq_ignore_ascii_case("connected"));
+        let connection_status = if is_connected {
+            "connected"
+        } else {
+            "disconnected"
+        };
+        let resource_identifier: Option<String> = row.try_get("resourceIdentifier").ok().flatten();
+        Ok(Self {
+            id,
+            connection_status,
+            is_online: readiness::is_online(Some(connection_status), last_alive_at, now),
+            last_alive_at,
+            last_registered_at: row.try_get("lastRegisteredAt").ok().flatten(),
+            agent_version: row.try_get("agentVersion").ok().flatten(),
+            refused_at: row.try_get("lastRefusedRegistrationAt").ok().flatten(),
+            refused_reason: row.try_get("lastRefusedRegistrationReason").ok().flatten(),
+            posture: row.try_get("posture").ok().flatten(),
+            resource_identifier: resource_identifier.filter(|name| !name.trim().is_empty()),
+        })
     }
 
-    if is_cloud && agent_is_online {
-        if let (Some((write_path_name, detail_key, _)), Some(posture)) =
-            (kind.cloud_write_path_meta(), parsed_posture)
-        {
-            let details = posture.get("details").and_then(Value::as_object);
-            let has_cloud_provider = details
-                .and_then(|d| d.get("cloudProvider"))
-                .and_then(Value::as_str)
-                .is_some();
-            let allow_writes = posture.get("allowWrites").and_then(Value::as_bool) == Some(true);
-            let reachable = posture.get("reachable").and_then(Value::as_bool) == Some(true);
-            let has_settings_problem = details
-                .and_then(|d| d.get("settingsProblem"))
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty());
-            let has_write_path = details
-                .and_then(|d| d.get(detail_key))
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty());
-            if has_cloud_provider
-                && allow_writes
-                && reachable
-                && !has_settings_problem
-                && !has_write_path
-            {
-                gaps.push(resource_gap(
-                    "cloud_agent_changes_as_itself",
-                    &format!("The {agent_name} makes its changes as the identity it reads with"),
-                    &format!(
-                        "Run its setup command again from Change on {page}: it gives the changes a {write_path_name} of their own, and leaves the agent's own identity with the reads alone."
-                    ),
-                    false,
-                    false,
-                ));
-            }
-        }
-    }
-
-    if !gates.is_ai_enabled {
-        gaps.push(resource_gap(
-            "ai_disabled_for_project",
-            "AI is disabled for this project",
-            "Enable AI under Project Settings → AI → AI Features.",
-            true,
-            true,
-        ));
-    }
-    if !gates.has_llm_provider {
-        gaps.push(resource_gap(
-            "llm_provider_missing",
-            "No LLM provider is configured",
-            "Add an LLM provider under Project Settings → AI → LLM Providers (or use OneUptime AI credits).",
-            true,
-            true,
-        ));
-    }
-    if gates.ai_balance_blocker.is_some() {
-        gaps.push(resource_gap(
-            "ai_balance_insufficient",
-            "The project is out of AI credits",
-            "Add AI credits or turn on auto-recharge under Project Settings → Billing → AI Balance.",
-            true,
-            true,
-        ));
+    /// The agent as the page shows it (`ResourceAiAgentSummary`).
+    fn summary(&self) -> Value {
+        json!({
+            "agentId": self.id.to_string(),
+            "connectionStatus": self.connection_status,
+            "isOnline": self.is_online,
+            "agentVersion": self.agent_version,
+            "lastAliveAt": self.last_alive_at.map(iso_ms),
+            "lastRegisteredAt": self.last_registered_at.map(iso_ms),
+            "posture": parse_resource_agent_posture(self.posture.as_ref()),
+            "lastRefusedRegistrationAt": self.refused_at.map(iso_ms),
+            "lastRefusedRegistrationReason": self.refused_reason,
+        })
     }
 }
 
@@ -1611,64 +1355,50 @@ pub(super) async fn build_resource_ai_access_status_mem(
                 .await?
         }
     };
-    let agent_blocks_inv = !kind.is_cloud_account();
-    let mut gaps = Vec::new();
-    let agent_summary = match agent {
-        Some(rec) => {
-            let conn = if rec.connected {
-                "connected"
-            } else {
-                "disconnected"
-            };
-            if !rec.connected {
-                gaps.push(resource_gap(
-                    "ai_agent_offline",
-                    &format!("The {} is offline", kind.agent_display_name()),
-                    "Check that its container is running.",
-                    agent_blocks_inv,
-                    true,
-                ));
-            }
-            json!({
-                "agentId": resource_id,
-                "connectionStatus": conn,
-                "isOnline": rec.connected,
-                "agentVersion": Value::Null,
-                "lastAliveAt": Value::Null,
-                "lastRegisteredAt": Value::Null,
-                "posture": Value::Null,
-                "lastRefusedRegistrationAt": Value::Null,
-                "lastRefusedRegistrationReason": Value::Null,
-            })
+    let now = Utc::now();
+    let connection_status = agent.map(|agent| {
+        if agent.connected {
+            "connected"
+        } else {
+            "disconnected"
         }
-        None => {
-            gaps.push(resource_gap(
-                "ai_agent_not_connected",
-                &format!("No {} is connected", kind.agent_display_name()),
-                &format!("Install the {}.", kind.agent_display_name()),
-                agent_blocks_inv,
-                true,
-            ));
-            Value::Null
-        }
-    };
-    gaps.push(resource_gap(
-        "investigation_disabled",
-        &format!(
-            "AI investigation is turned off for this {}",
-            kind.sentence_name()
-        ),
-        "Turn on AI investigation on the resource's AI agent page.",
-        true,
-        false,
-    ));
-    gaps.push(resource_gap(
-        "remediation_disabled",
-        &format!("AI fixes are turned off for this {}", kind.sentence_name()),
-        "Set Fixes on the resource's AI agent page.",
-        false,
-        true,
-    ));
+    });
+    let posture = json!({ "resourceType": kind.as_str(), "resourceIdentifier": resource_id });
+    let gaps = readiness::gaps(
+        &readiness::Resource {
+            kind: kind.policy_kind(),
+            id: Uuid::parse_str(resource_id).unwrap_or_default(),
+            identifier: None,
+            is_investigated: false,
+            is_fixed: false,
+            is_configured: false,
+            has_cloud_connection: true,
+            agent: connection_status.map(|status| readiness::Agent {
+                connection_status: Some(status),
+                last_alive_at: Some(now),
+                posture: Some(&posture),
+            }),
+            project: readiness::Project {
+                is_ai_enabled: true,
+                has_llm_provider: true,
+                is_out_of_credits: false,
+            },
+        },
+        now,
+    );
+    let agent_summary = connection_status.map_or(Value::Null, |status| {
+        json!({
+            "agentId": resource_id,
+            "connectionStatus": status,
+            "isOnline": status == "connected",
+            "agentVersion": Value::Null,
+            "lastAliveAt": Value::Null,
+            "lastRegisteredAt": Value::Null,
+            "posture": Value::Null,
+            "lastRefusedRegistrationAt": Value::Null,
+            "lastRefusedRegistrationReason": Value::Null,
+        })
+    });
     Ok(json!({
         "resourceType": kind.as_str(),
         "resourceId": resource_id,
@@ -1681,7 +1411,7 @@ pub(super) async fn build_resource_ai_access_status_mem(
         "aiAccessLastVerifiedAt": Value::Null,
         "aiAccessLastError": Value::Null,
         "agent": agent_summary,
-        "gaps": gaps,
+        "gaps": gaps.iter().map(resource_gap).collect::<Vec<_>>(),
         "isInvestigationReady": false,
         "isRemediationReady": false,
         "automaticRemediation": { "incidents": false, "alerts": false },

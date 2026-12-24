@@ -36,6 +36,7 @@ use crate::agentic::{
 use crate::ai_context::{AiContextActivity, AiContextRule};
 use crate::code_changes::seen::{version_fingerprints, VersionFingerprints};
 use crate::code_reads::CodeReadOutput;
+use crate::command_reach::{is_command_tool, CommandReach};
 use crate::external_mcp::toolkit::{
     servers_for_answer, AnswerMcpServers, ExternalMcpAccess, McpChanges, McpPurpose, McpRunToolkit,
 };
@@ -61,7 +62,7 @@ use crate::setup_actions::{
 use crate::tokens::{count, AiTokenUsageSum};
 use crate::tool_answers::redact_tool_answer;
 use crate::tool_frame::{fit_to_frame, frame};
-use crate::toolbox::TOOL_CREATES_NOT_WIRED_MESSAGE;
+use crate::toolbox::{PgClickHouseToolExecutor, ToolCallerContext, TOOL_CREATES_NOT_WIRED_MESSAGE};
 use crate::workflow_draft::seen::see_workflow;
 use crate::workflow_reads::{query_workflows, StepsShown, WorkflowReader, QUERY_WORKFLOWS};
 
@@ -170,7 +171,7 @@ impl std::fmt::Debug for ActionDeps {
 /// besides the conversation (`InvestigationThreadTurnContext`). Everyone who may read the
 /// incident or alert asks in it, so the turn reads everyone's messages, each question with who
 /// asked it, and its conversation is named after the record, never by a model.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct SharedThread {
     /// What the thread is about - the record, its investigation and how to work in the
     /// thread - after the system prompt; `None` when it could not be read, and the turn
@@ -179,6 +180,8 @@ pub struct SharedThread {
     /// The notes of the AI rules that investigate the record and match it, read after the
     /// project's.
     pub ai_context_rules: Vec<AiContextRule>,
+    /// What the record is linked to that the person asking may view, for their commands.
+    pub infrastructure: PageInfrastructureAccess,
 }
 
 /// One turn: who asked, in which conversation, and the rows it fills in.
@@ -390,14 +393,15 @@ impl Turn {
         latest_records_seen(combined)
     }
 
-    /// Resolves viewer-scoped page infrastructure command access for personal conversations
-    /// (`ChatAgentRunner.withPageInfrastructure`, `A4-T8-08`).
+    /// The infrastructure the turn may run read-only commands on, for the person asking: what a
+    /// personal conversation's page is about (`ChatAgentRunner.withPageInfrastructure`), or what
+    /// the record of a shared thread is linked to.
     async fn page_infrastructure(
         &self,
         page_context: Option<&PageContext>,
     ) -> PageInfrastructureAccess {
-        if self.request.shared_thread.is_some() {
-            return PageInfrastructureAccess::default();
+        if let Some(thread) = &self.request.shared_thread {
+            return thread.infrastructure.clone();
         }
         let (Some(pc), Some(actions)) = (page_context, self.deps.actions.as_ref()) else {
             return PageInfrastructureAccess::default();
@@ -410,6 +414,25 @@ impl Turn {
             pc,
         )
         .await
+    }
+
+    /// What runs the turn's commands: read-only ones, on what `reach` holds. A long output is read
+    /// on in with the turn's other tools.
+    fn commands(&self, reach: Arc<CommandReach>) -> Option<PgClickHouseToolExecutor> {
+        let actions = self.deps.actions.as_ref()?;
+        let caller = ToolCallerContext {
+            project_id: self.request.project_id,
+            user_id: Some(self.request.user_id),
+            ai_run_id: Some(self.request.ai_run_id),
+            allow_mutations: false,
+            shared_report_of: None,
+        };
+        let commands = PgClickHouseToolExecutor::new(actions.pool.clone(), None, caller)
+            .with_command_reach(reach);
+        Some(match self.deps.tools.run_shared() {
+            Some(shared) => commands.with_run_shared(Arc::clone(shared)),
+            None => commands,
+        })
     }
 
     /// The conversation, with what this answer has read and shown so far.
@@ -583,6 +606,8 @@ struct TurnTools {
     turn: Arc<Turn>,
     /// The project's MCP servers the person asking may use.
     mcp: Option<Arc<McpRunToolkit>>,
+    /// What runs the turn's read-only commands.
+    commands: Option<PgClickHouseToolExecutor>,
 }
 
 #[async_trait]
@@ -634,12 +659,19 @@ impl ObservabilityToolExecutor for TurnTools {
                 .filter(|_| McpRunToolkit::is_tool(tool_name))
             {
                 Some(mcp) => Ok(mcp.execute(tool_name, arguments).await),
-                None => {
-                    turn.deps
-                        .tools
-                        .execute_observability_tool(project_id, tool_name, arguments)
-                        .await
-                }
+                None => match &self.commands {
+                    Some(commands) if is_command_tool(tool_name) => {
+                        commands
+                            .execute_observability_tool(project_id, tool_name, arguments)
+                            .await
+                    }
+                    _ => {
+                        turn.deps
+                            .tools
+                            .execute_observability_tool(project_id, tool_name, arguments)
+                            .await
+                    }
+                },
             }
         };
         let duration_in_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1299,7 +1331,8 @@ async fn answer(turn: &Arc<Turn>) -> Result<TurnEnd, String> {
     )
     .await
     .map_err(|error| failure_text(&error))?;
-    run_loop(turn, messages, offered_tools, mcp.toolkit, None).await
+    let reach = page_infra.reach;
+    run_loop(turn, messages, offered_tools, mcp.toolkit, reach, None).await
 }
 
 /// The project's own MCP servers, for the person asking: their tools that only read, and what
@@ -1349,6 +1382,7 @@ async fn run_loop(
     messages: Vec<LLMMessage>,
     mut offered_tools: Vec<String>,
     mcp: Option<Arc<McpRunToolkit>>,
+    reach: Arc<CommandReach>,
     resumed: Option<ResumedUsage>,
 ) -> Result<TurnEnd, String> {
     let request = &turn.request;
@@ -1366,6 +1400,7 @@ async fn run_loop(
     step.temperature = Some(TEMPERATURE);
     step.enable_observability_toolbox = !offered_tools.is_empty();
     step.allowed_toolbox_tool_names = Some(offered_tools);
+    step.toolbox_definitions = reach.definitions();
     step.inject_observability_instructions = false;
     step.is_cancelled = Some(Arc::new(TurnCancellation {
         turn: Arc::clone(turn),
@@ -1397,6 +1432,7 @@ async fn run_loop(
         Arc::new(TurnTools {
             turn: Arc::clone(turn),
             mcp,
+            commands: turn.commands(reach),
         }),
     );
     // The project's limits per run, read as every run's are when it starts.
@@ -1666,6 +1702,7 @@ async fn resume(turn: &Arc<Turn>, decisions: &[ActionDecision]) -> Result<TurnEn
     let tools = TurnTools {
         turn: Arc::clone(turn),
         mcp: mcp.toolkit.clone(),
+        commands: None,
     };
     let cancellation = TurnCancellation {
         turn: Arc::clone(turn),
@@ -1726,6 +1763,7 @@ async fn resume(turn: &Arc<Turn>, decisions: &[ActionDecision]) -> Result<TurnEn
         messages,
         offered_tools,
         mcp.toolkit,
+        page_infra.reach,
         Some(paused.resumed),
     )
     .await

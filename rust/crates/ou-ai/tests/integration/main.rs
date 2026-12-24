@@ -58,6 +58,7 @@ mod investigation_recording;
 mod investigation_thread;
 mod investigations;
 mod issue_14463_parity;
+mod live_clouds;
 mod llm_adaptation;
 mod llm_and_governance;
 mod llm_answers;

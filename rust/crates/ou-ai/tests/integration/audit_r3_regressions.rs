@@ -1575,7 +1575,16 @@ async fn r3_t5_08_investigation_thread_prompt_and_viewer_scoped_command_tools() 
     .execute(&pool)
     .await?;
 
-    // Seed two connected Kubernetes clusters (one Allowed, one Hidden) and one connected Host (Allowed).
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType", "isGlobalLlm")
+           VALUES (gen_random_uuid(), 1, $1, 'Project OpenAI', 'proj-openai', 'OpenAI', FALSE)"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    // What the incident is linked to: two connected Kubernetes clusters (one Allowed, one
+    // Hidden) and one connected host (Allowed).
     sqlx::query(
         r#"INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "slug", "clusterIdentifier")
            VALUES ($1, 1, $3, 'prod-allowed', $4, $4),
@@ -1632,13 +1641,33 @@ async fn r3_t5_08_investigation_thread_prompt_and_viewer_scoped_command_tools() 
         r#"INSERT INTO "ResourceAiAgent" (
                "_id", "version", "projectId", "resourceType", "resourceId",
                "resourceIdentifier", "connectionStatus", "lastAliveAt", "posture"
-           ) VALUES ($1, 1, $2, 'Host', $3, 'web-host-1', 'connected', NOW(), '{"reachable":true}'::jsonb)"#,
+           ) VALUES ($1, 1, $2, 'Host', $3, 'web-host-1', 'connected', NOW(), $4)"#,
     )
     .bind(host_agent_id)
     .bind(project_id)
     .bind(host_allowed)
+    .bind(json!({
+        "resourceType": "Host",
+        "resourceIdentifier": format!("host-{}", host_allowed.simple()),
+        "reachable": true,
+    }))
     .execute(&pool)
     .await?;
+    for cluster in [cluster_allowed, cluster_hidden] {
+        sqlx::query(
+            r#"INSERT INTO "IncidentKubernetesCluster" ("incidentId", "kubernetesClusterId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(incident_id)
+        .bind(cluster)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(r#"INSERT INTO "IncidentHost" ("incidentId", "hostId") VALUES ($1, $2)"#)
+        .bind(incident_id)
+        .bind(host_allowed)
+        .execute(&pool)
+        .await?;
 
     #[derive(Debug, Default)]
     struct CapturingLlm {

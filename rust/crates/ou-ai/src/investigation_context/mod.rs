@@ -38,6 +38,7 @@ use sqlx::PgPool;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
+pub(crate) use self::access::{cluster_section, describe_resource, resource_section};
 use self::linked_infrastructure::{
     kubernetes_cluster, resources_of, select_resources, LinkedResource,
 };

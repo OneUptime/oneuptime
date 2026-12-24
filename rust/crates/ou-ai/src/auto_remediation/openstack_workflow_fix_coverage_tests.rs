@@ -248,7 +248,7 @@ async fn openstack_workflow_fix_proposer_covers_all_refusal_dedupe_brake_and_pro
     .bind(agent_id)
     .bind(project_id)
     .bind(cloud1)
-    .bind(json!({"allowWrites": false}))
+    .bind(json!({"resourceType": "OpenStackCloud", "resourceIdentifier": "prod-os-1", "allowWrites": false}))
     .execute(&pool)
     .await?;
     assert!(matches!(
@@ -258,7 +258,7 @@ async fn openstack_workflow_fix_proposer_covers_all_refusal_dedupe_brake_and_pro
 
     // 12. Enable writes on agent -> successful proposal on incident, then duplicate waiting returns was_already_waiting=true
     sqlx::query(r#"UPDATE "ResourceAiAgent" SET "posture" = $1 WHERE "_id" = $2"#)
-        .bind(json!({"allowWrites": true, "writeScope": "all"}))
+        .bind(json!({"resourceType": "OpenStackCloud", "resourceIdentifier": "prod-os-1", "allowWrites": true, "writeScope": "all"}))
         .bind(agent_id)
         .execute(&pool)
         .await?;

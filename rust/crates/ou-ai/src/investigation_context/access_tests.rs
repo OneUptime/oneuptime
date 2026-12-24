@@ -8,7 +8,8 @@ use serde::Deserialize;
 type Tested = Result<(), Box<dyn std::error::Error>>;
 
 /// One case `ClusterAccessContext` and `ResourceAccessContext` of Node's server at `9d77202ce4e`
-/// were given, and the texts they answered.
+/// were given, and the texts they answered. None has a cloud account: of these Node said that an
+/// agent reads them, and none does.
 #[derive(Debug, Deserialize)]
 struct Asked {
     name: String,
@@ -48,8 +49,8 @@ impl Target {
         self.gaps
             .iter()
             .map(|gap| AiAccessGap {
-                code: if gap.code == "ai_agent_not_connected" {
-                    AGENT_MISSING
+                code: if gap.code == AGENT_NOT_CONNECTED {
+                    AGENT_NOT_CONNECTED
                 } else {
                     "another"
                 },
@@ -144,50 +145,105 @@ fn the_model_is_told_what_it_can_look_at_as_node_told_it() -> Tested {
     Ok(())
 }
 
-/// Its agent is for the fixes of a cloud account: an investigation reads one through its
-/// connection, so that is what the operator is told to set up.
-#[test]
-fn a_cloud_account_no_connection_reads_is_said_to_need_one() -> Tested {
-    let gap = |code, title: &str, next_step: &str, blocks| AiAccessGap {
+/// A cloud account that is read live, or that no connection reads. Its agent, which is for the
+/// fixes alone, is not there.
+fn account(kind: AiResourceType, is_read: bool) -> ResourceAiAccessStatus {
+    let gap = |code, title: String, next_step: &str, blocks| AiAccessGap {
         code,
-        title: title.to_string(),
+        title,
         description: String::new(),
         next_step: next_step.to_string(),
         blocks,
     };
-    let target = Target {
-        kind: Some("AwsAccount".to_string()),
-        id: Uuid::nil(),
-        name: "production".to_string(),
-        runner: None,
-        is_ready: false,
-        fixes: "Disabled".to_string(),
-        can_fix: false,
-        gaps: Vec::new(),
-    };
-    let account = ResourceAiAccessStatus {
-        gaps: vec![
-            gap(
-                AGENT_MISSING,
-                "AWS AI agent is not connected",
-                "Install it.",
-                GapBlocks::Remediation,
-            ),
-            gap(
-                "cloud_connection_missing",
-                "No cloud connection reads this AWS account",
-                "Connect it.",
-                GapBlocks::Investigation,
-            ),
-        ],
-        ..target.resource()?
-    };
-    let told = of_resources(&[account]).ok_or("nothing is told of it")?;
-    for text in [&told.section, &told.instructions] {
-        assert!(text.contains("o cloud connection reads"), "{text}");
-        assert!(!text.contains("nstall it"), "{text}");
-        assert!(!text.contains("should install"), "{text}");
+    let mut gaps = vec![gap(
+        AGENT_NOT_CONNECTED,
+        "No Cloud AI agent is connected".to_string(),
+        "Install it.",
+        GapBlocks::Remediation,
+    )];
+    if !is_read {
+        gaps.push(gap(
+            CONNECTION_MISSING,
+            format!("No cloud connection reads this {}", kind.noun()),
+            "Connect it under Cloud → Connect.",
+            GapBlocks::Investigation,
+        ));
     }
+    ResourceAiAccessStatus {
+        resource_type: kind,
+        resource_id: Uuid::nil(),
+        resource_name: "production".to_string(),
+        is_ai_investigation_enabled: true,
+        ai_remediation_mode: TargetRemediationMode::RequireApproval,
+        ai_command_allowlist: Vec::new(),
+        agent: None,
+        gaps,
+        is_investigation_ready: is_read,
+        is_remediation_ready: false,
+    }
+}
+
+/// An investigation reads a connected account live on the server: nothing it is told asks for an
+/// agent, so its report does not either.
+#[test]
+fn a_connected_cloud_account_is_read_live_and_asks_for_no_agent() -> Tested {
+    for (kind, name) in [
+        (AiResourceType::AwsAccount, "AWS account"),
+        (AiResourceType::AzureSubscription, "Azure subscription"),
+        (AiResourceType::GoogleCloudProject, "Google Cloud project"),
+    ] {
+        let told = of_resources(&[account(kind, true)]).ok_or("nothing is told of it")?;
+        assert_eq!(told.section, format!("\n\n# Infrastructure access\n- {name} \"production\" (resourceId: {}): LIVE READ access via run_infrastructure_command, through its read-only cloud connection and without an agent (programs: cloud). Remediation: requires approval, but not ready.", Uuid::nil()));
+        let account =
+            format!("cloud account(s) OneUptime AI can read live: {name} \"production\".");
+        assert!(
+            told.instructions.contains(&account),
+            "{}",
+            told.instructions
+        );
+        for asks in [
+            "Install",
+            "install",
+            "no AI agent connected",
+            "not responding",
+        ] {
+            assert!(
+                !told.instructions.contains(asks),
+                "{asks}: {}",
+                told.instructions
+            );
+        }
+        assert!(told
+            .instructions
+            .contains("Add a section **Infrastructure access**"));
+    }
+    Ok(())
+}
+
+/// What an account lacks that no connection reads is the connection: that is what the operator is
+/// told to set up, beside the agent of a host.
+#[test]
+fn a_cloud_account_no_connection_reads_is_said_to_need_one() -> Tested {
+    let account = account(AiResourceType::AwsAccount, false);
+    let told = of_resources(std::slice::from_ref(&account)).ok_or("nothing is told of it")?;
+    assert!(told.section.ends_with("NO direct access — No cloud connection reads this AWS account. Connect it under Cloud → Connect. Investigate with OneUptime telemetry only."), "{}", told.section);
+    assert!(told.instructions.contains("AWS account \"production\" (no cloud connection reads this AWS account — the operator should connect it under Cloud → Connect)"), "{}", told.instructions);
+    for text in [&told.section, &told.instructions] {
+        assert!(!text.contains("nstall"), "{text}");
+    }
+
+    let host = ResourceAiAccessStatus {
+        resource_type: AiResourceType::Host,
+        resource_name: "db".to_string(),
+        gaps: Vec::new(),
+        is_investigation_ready: true,
+        ..account.clone()
+    };
+    let both = of_resources(&[account, host]).ok_or("nothing is told of them")?;
+    assert!(both
+        .instructions
+        .contains("through their AI agents: Host \"db\"."));
+    assert!(both.instructions.contains("a cloud account needs its read-only connection for this, under Cloud → Connect, and no agent"));
     Ok(())
 }
 
@@ -210,10 +266,8 @@ fn a_run_is_offered_only_the_commands_it_can_give() -> Tested {
             assert_eq!(reach.check_cluster(cluster.id).is_ok(), cluster.is_ready);
         }
         for resource in &case.resources {
-            assert_eq!(
-                reach.type_of_resource(resource.id).ok(),
-                (resource.is_ready).then_some(resource.kind.as_deref().unwrap_or_default())
-            );
+            let known = reach.type_of_resource(resource.id);
+            assert_eq!(known.is_ok(), resource.is_ready);
         }
         let named = case.clusters.iter().chain(&case.resources);
         let ready = named.filter(|target| target.is_ready).count();
