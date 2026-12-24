@@ -4,7 +4,12 @@
 use crate::anomalies::Project;
 use chrono::Duration as ChronoDuration;
 use ou_monitor::criteria_types::monitor_type;
+use ou_telemetry::exception::extract_exceptions_from_span;
+use ou_telemetry::otlp_codec::{
+    decode_traces_json, span_to_row, RowMaterializeContext, ScalarEntityKeys,
+};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::error::Error;
 use uuid::Uuid;
 
@@ -263,5 +268,100 @@ async fn a_check_that_cannot_read_what_it_judges_changes_nothing() -> TestResult
     let log = project.log_of_check(of_count, project.now).await?;
     assert_eq!(log["exceptionCount"], 1);
     assert_eq!(log.get("sessionCount"), None);
+    Ok(())
+}
+
+/// The rows of the exceptions in a span that a Python app sends: its SDK writes whether an
+/// exception left the span as the text of a boolean, `True` or `False`.
+fn of_a_python_span(
+    project: &Project,
+    service: Uuid,
+    escaped: &str,
+) -> Result<Vec<Value>, TestError> {
+    let at = project.now - ChronoDuration::minutes(2);
+    let nanos = at.timestamp_nanos_opt().unwrap_or_default().to_string();
+    let text = |key: &str, value: &str| json!({"key": key, "value": {"stringValue": value}});
+    let sent = json!({"resourceSpans": [{
+        "resource": {"attributes": [
+            text("telemetry.sdk.language", "python"),
+            text("service.name", "checkout"),
+        ]},
+        "scopeSpans": [{"spans": [{
+            "traceId": "0af7651916cd43dd8448eb211c80319c",
+            "spanId": "b7ad6b7169203331",
+            "name": "charge",
+            "kind": 1,
+            "startTimeUnixNano": nanos,
+            "endTimeUnixNano": nanos,
+            "status": {"code": 2, "message": "ValueError: no such card"},
+            "events": [{
+                "name": "exception",
+                "timeUnixNano": nanos,
+                "attributes": [
+                    text("exception.type", "ValueError"),
+                    text("exception.message", "no such card"),
+                    text("exception.escaped", escaped),
+                ],
+            }],
+        }]}],
+    }]});
+    let context = RowMaterializeContext {
+        project_id: project.seeded.project_id.to_string(),
+        primary_entity_id: service.to_string(),
+        primary_entity_type: "OpenTelemetry".to_string(),
+        entity_keys: Vec::new(),
+        scalar_entity_keys: ScalarEntityKeys::default(),
+        resource_stamps: BTreeMap::new(),
+        retention_days: 15,
+        now: project.now,
+    };
+    let mut rows = Vec::new();
+    for resource in &decode_traces_json(sent.to_string().as_bytes())?.resource_spans {
+        for scope in &resource.scope_spans {
+            for span in &scope.spans {
+                let resource = resource.resource.as_ref();
+                let row = span_to_row(span, resource, scope.scope.as_ref(), &context);
+                for exception in extract_exceptions_from_span(&row, None, "key", project.now, 15) {
+                    rows.push(serde_json::to_value(exception)?);
+                }
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// A monitor of unhandled exceptions counted none of a Python app's.
+#[tokio::test]
+async fn an_exception_that_nothing_caught_in_a_python_app_is_unhandled() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    for (escaped, unhandled) in [("True", 1), ("False", 0)] {
+        let service = Uuid::new_v4();
+        let rows = of_a_python_span(&project, service, escaped)?;
+        assert_eq!(rows.len(), 1);
+        let fingerprint = rows[0]["fingerprint"].as_str().unwrap_or_default();
+        keep(&project, (service, fingerprint), State::default(), None).await?;
+        project.insert("ExceptionItemV3", &rows).await?;
+        for (unhandled_only, expected) in [(false, 1), (true, unhandled)] {
+            let config = json!({
+                "telemetryServiceIds": [service],
+                "lastXSecondsOfExceptions": 300,
+                "unhandledOnly": unhandled_only,
+            });
+            let asked = is_above("Exception Count", 0);
+            let opened = project
+                .incidents_of(
+                    monitor_type::EXCEPTIONS,
+                    ("exceptionMonitor", config),
+                    asked,
+                )
+                .await?;
+            assert_eq!(
+                opened, expected,
+                "{escaped}, only unhandled: {unhandled_only}"
+            );
+        }
+    }
     Ok(())
 }
