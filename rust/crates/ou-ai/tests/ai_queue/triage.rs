@@ -496,6 +496,129 @@ async fn what_needs_no_triage_stands_in_front_of_no_other_and_fifty_run_at_a_tim
     Ok(())
 }
 
+/// A rule that names one service has a new finding there investigated in the next look, whatever
+/// else waits: the findings of other services, the others of an episode, and those whose
+/// investigation failed.
+#[tokio::test]
+async fn a_new_finding_a_rule_wants_is_triaged_behind_sixty_others() -> TestResult {
+    for others in ["another service's", "an episode's", "failed"] {
+        let f = ou_testkit::or_skip!(fixture().await?);
+        let payments = f.service("payments").await?;
+        let search = f.service("search").await?;
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationRule" (version, "projectId", name, "triggerEntityType", investigates, fixes, criteria)
+               VALUES (1, $1, 'Payments', 'Exception', TRUE, FALSE, $2)"#,
+        )
+        .bind(f.project)
+        .bind(json!({
+            "schemaVersion": 1,
+            "filterCondition": "All",
+            "filters": [
+                {"field": "services", "operator": "HasAnyOf", "value": [payments.to_string()]},
+            ],
+        }))
+        .execute(&f.pool)
+        .await?;
+        let service = Some(if others == "another service's" {
+            search
+        } else {
+            payments
+        });
+        for _ in 0..60 {
+            f.found(Found {
+                severity: "Critical",
+                service,
+                ..NEW_EXCEPTION
+            })
+            .await?;
+        }
+        match others {
+            "an episode's" => {
+                sqlx::query(r#"UPDATE "AIInsight" SET evidence = $1"#)
+                    .bind(json!({ "correlation": { "suppressDuplicateFixDispatch": true } }))
+                    .execute(&f.pool)
+                    .await?;
+            }
+            "failed" => {
+                assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 50);
+                sqlx::query(r#"UPDATE "AIRun" SET status = 'Error'"#)
+                    .execute(&f.pool)
+                    .await?;
+                assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 10);
+                sqlx::query(r#"UPDATE "AIRun" SET status = 'Error'"#)
+                    .execute(&f.pool)
+                    .await?;
+            }
+            _ => {}
+        }
+        let new = f
+            .found(Found {
+                service: Some(payments),
+                ..NEW_EXCEPTION
+            })
+            .await?;
+        assert_eq!(
+            start_waiting_triages(&f.starter(), f.project).await?,
+            1,
+            "{others}"
+        );
+        assert_eq!(f.triaged().await?, vec![new], "{others}");
+    }
+    Ok(())
+}
+
+/// Fifty triages of one product hold up those of no other, and what AI Insights finds has its
+/// first triage in the look that follows, however many are on their way.
+#[tokio::test]
+async fn each_product_has_its_own_share_of_the_triages() -> TestResult {
+    let f = ou_testkit::or_skip!(fixture().await?);
+    sqlx::query(
+        r#"UPDATE "Project" SET "enableLogInsights" = TRUE, "enableAiInsights" = TRUE WHERE "_id" = $1"#,
+    )
+    .bind(f.project)
+    .execute(&f.pool)
+    .await?;
+    let noisy = Found {
+        insight_type: "LogNoisyPattern",
+        severity: "Critical",
+        ..NEW_EXCEPTION
+    };
+    for _ in 0..60 {
+        f.found(noisy).await?;
+    }
+    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 50);
+    let exception = f.found(NEW_EXCEPTION).await?;
+    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 1);
+    assert!(f.triaged().await?.contains(&exception));
+
+    let spike = Found {
+        insight_type: "ErrorLogSpike",
+        ..NEW_EXCEPTION
+    };
+    for _ in 0..60 {
+        f.found(spike).await?;
+    }
+    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 60);
+    let new = f.found(spike).await?;
+    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 1);
+    assert!(f.triaged().await?.contains(&new));
+    // One that failed is tried again as places come free.
+    sqlx::query(r#"UPDATE "AIRun" SET status = 'Error' WHERE "triggeredByAiInsightId" = $1"#)
+        .bind(new)
+        .execute(&f.pool)
+        .await?;
+    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 0);
+    sqlx::query(r#"UPDATE "AIRun" SET status = 'Completed' WHERE status = 'Queued'"#)
+        .execute(&f.pool)
+        .await?;
+    sqlx::query(r#"UPDATE "AIInsight" SET "triageCompletedAt" = now() WHERE "_id" <> $1"#)
+        .bind(new)
+        .execute(&f.pool)
+        .await?;
+    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_pull_request_that_waits_for_its_verdict_has_its_problem_triaged() -> TestResult {
     let f = ou_testkit::or_skip!(fixture().await?);
