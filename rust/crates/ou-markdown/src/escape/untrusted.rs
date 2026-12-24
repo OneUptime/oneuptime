@@ -637,6 +637,40 @@ pub fn neutralize_untrusted_markdown(markdown: &str) -> String {
     neutralize_chat_control_sequences(&neutralize_markdown_images_and_diagrams(markdown))
 }
 
+/// Makes a value somebody outside OneUptime wrote harmless in Markdown that others put together: a
+/// response body in a description's template, a form's answer that becomes an incident's title
+/// (Node's `neutralizeUntrustedValue`). Wherever it lands, in a code span or beside other Markdown,
+/// it reads as it was written, and no chat mention, picture, link, diagram or HTML is found in it:
+/// the breaks it gets are invisible.
+///
+/// Linear-time (`O(n)`) and idempotent.
+pub fn neutralize_untrusted_value(value: &str) -> String {
+    let text = neutralize_chat_control_sequences(value);
+    let text = break_picture_and_link_openers(&text);
+    let mut text = break_open_angle_brackets(&break_diagram_words(&text));
+    if text.ends_with(']') {
+        text.push(WORD_JOINER);
+    }
+    text
+}
+
+/// Inserts [`WORD_JOINER`] into every `![`, and after every `]` that a link, a reference or a link
+/// definition would go on from.
+fn break_picture_and_link_openers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        out.push(ch);
+        if matches!(
+            (ch, chars.peek()),
+            ('!', Some('[')) | (']', Some('(' | '[' | ':'))
+        ) {
+            out.push(WORD_JOINER);
+        }
+    }
+    out
+}
+
 fn find_candidates(
     source: &str,
     lines: &[(usize, usize)],
