@@ -184,6 +184,8 @@ async fn seed_pg_project(pool: &PgPool, project_id: &str) -> TestResult {
 #[tokio::test]
 async fn session_replay_manifest_gaps_use_bounding_chunk_indexes_and_skip_leading_gap() -> TestResult
 {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed_pg_project(&pool, TEST_TENANT_ID).await?;
     let app_id = RUM_APP_1;
     let mock = MockClickHouse::start(move |req| {
         if req.contains("RumSessionChunkV1") {
@@ -250,7 +252,8 @@ async fn session_replay_manifest_gaps_use_bounding_chunk_indexes_and_skip_leadin
     })
     .await?;
 
-    let router = mock.router()?;
+    let state = (*mock.state()?).clone().with_pg_pool(pool);
+    let router = analytics_router(Arc::new(state));
     let (st, body) = send_json(
         &router,
         Method::POST,

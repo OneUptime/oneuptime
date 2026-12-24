@@ -1,10 +1,11 @@
 //! Session replay list and playback manifest endpoints.
 
 use super::access::{
-    ReplayApplication, ReplayReader, NO_SUCH_SESSION, SESSION_REPLAY_LIST_PERMISSIONS,
+    ReplayReader, NO_SUCH_SESSION, SESSION_REPLAY_LIST_PERMISSIONS,
     SESSION_REPLAY_PAYLOAD_PERMISSIONS,
 };
 use super::body::{read_object_id, read_optional_object_id, read_session_id};
+use super::view_log::record_view;
 use super::*;
 
 /// `POST /telemetry/rum/session-replay/list`: one application's sessions, for a reader who may
@@ -675,9 +676,8 @@ pub(crate) async fn rum_replay_manifest(
         .session_application(&state, &session_id, requested.as_deref())
         .await?;
 
-    // Write or reuse RumSessionReplayView audit row in PostgreSQL BEFORE reading the recording.
-    let view_id =
-        record_or_reuse_replay_view_audit(&state, &reader, &application, &session_id, &body).await;
+    // Before anything of the recording is read: a request that fails halfway has seen some of it.
+    let view_id = record_view(&state, &headers, &reader, &application, &session_id, &body).await?;
 
     let include_identity = reader.can_read_identity(&state, &application).await?;
     let mut hdr_stmt = build_session_header_projection_stmt(include_identity);
@@ -753,116 +753,13 @@ pub(crate) async fn rum_replay_manifest(
     Ok((
         StatusCode::OK,
         Json(json!({
-            "viewId": view_id,
+            "viewId": view_id.to_string(),
             "header": header_json,
             "tabs": summary.tabs,
             "isChunkIndexTruncated": is_truncated,
         })),
     )
         .into_response())
-}
-
-async fn record_or_reuse_replay_view_audit(
-    state: &AnalyticsApiState,
-    reader: &ReplayReader,
-    application: &ReplayApplication,
-    session_id: &str,
-    body: &Map<String, Value>,
-) -> Option<String> {
-    let (Some(pool), Ok(project_uuid), Ok(app_uuid)) = (
-        state.pg_pool(),
-        Uuid::parse_str(reader.project_id()),
-        Uuid::parse_str(&application.id),
-    ) else {
-        return None;
-    };
-
-    let is_refresh = body.get("isRefresh").and_then(Value::as_bool) == Some(true);
-    let refresh_view_uuid = if is_refresh {
-        read_optional_object_id(body, "viewId")
-            .ok()
-            .flatten()
-            .and_then(|s| Uuid::parse_str(&s).ok())
-    } else {
-        None
-    };
-    let caller_user_uuid = reader.user_id();
-
-    if let (Some(rv_uuid), Some(user_uuid)) = (refresh_view_uuid, caller_user_uuid) {
-        if let Ok(Some(row)) = sqlx::query(
-            r#"SELECT _id FROM "RumSessionReplayView"
-               WHERE _id = $1
-                 AND "projectId" = $2
-                 AND "rumApplicationId" = $3
-                 AND "sessionId" = $4
-                 AND "viewedByUserId" = $5
-                 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(rv_uuid)
-        .bind(project_uuid)
-        .bind(app_uuid)
-        .bind(session_id)
-        .bind(user_uuid)
-        .fetch_optional(pool)
-        .await
-        {
-            if let Ok(existing_id) = row.try_get::<Uuid, _>("_id") {
-                return Some(existing_id.to_string());
-            }
-        }
-    }
-
-    let new_view_id = Uuid::new_v4();
-    let access_reason = body
-        .get("accessReason")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().chars().take(500).collect::<String>())
-        .filter(|s| !s.is_empty());
-    let linked_incident_uuid = body
-        .get("linkedIncidentId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s.trim()).ok());
-    let linked_fp = body
-        .get("linkedExceptionFingerprint")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().chars().take(100).collect::<String>())
-        .filter(|s| !s.is_empty());
-    let actor_type = if caller_user_uuid.is_some() {
-        "User"
-    } else {
-        "System"
-    };
-    match sqlx::query(
-        r#"INSERT INTO "RumSessionReplayView" (
-               _id, version, "projectId", "rumApplicationId", "sessionId",
-               "viewedByUserId", "viewedAt", "secondsWatched",
-               "accessReason", "linkedIncidentId", "linkedExceptionFingerprint",
-               "createdByUserId", "createdByActorType"
-           ) VALUES ($1, 1, $2, $3, $4, $5, NOW(), 0, $6, $7, $8, $5, $9)"#,
-    )
-    .bind(new_view_id)
-    .bind(project_uuid)
-    .bind(app_uuid)
-    .bind(session_id)
-    .bind(caller_user_uuid)
-    .bind(access_reason)
-    .bind(linked_incident_uuid)
-    .bind(linked_fp)
-    .bind(actor_type)
-    .execute(pool)
-    .await
-    {
-        Ok(_) => Some(new_view_id.to_string()),
-        Err(err) => {
-            tracing::warn!(
-                error = %err,
-                session_id = %session_id,
-                "RumSessionReplayView audit insert failed"
-            );
-            None
-        }
-    }
 }
 
 struct ManifestChunkSummary {
