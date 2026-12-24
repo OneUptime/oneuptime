@@ -73,6 +73,16 @@ impl From<ChatRefusal> for NoMember {
     }
 }
 
+impl NoMember {
+    /// Whether they are to connect their account first.
+    pub(crate) fn is_not_connected(&self) -> bool {
+        matches!(
+            self,
+            Self::ConnectedInNone | Self::Refused(ChatRefusal::NotConnected, _)
+        )
+    }
+}
+
 /// The member `chat_user_id` acts as, in the project that what they asked for is for.
 pub(crate) async fn member_of_request(
     pool: &PgPool,

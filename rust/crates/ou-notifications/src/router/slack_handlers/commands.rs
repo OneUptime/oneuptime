@@ -235,8 +235,8 @@ pub(super) async fn act(
     let member = match member {
         Ok(member) => member,
         Err(nobody) => {
-            let waiting = Waiting::Asked(asked, means);
-            return refuse_or_ask(state, sender, nobody, waiting).await;
+            refuse_or_ask(state, sender, nobody, Waiting::Asked(asked, means)).await;
+            return;
         }
     };
     let Some(reader) = chat_reader_of(state, &member) else {

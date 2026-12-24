@@ -295,7 +295,8 @@ pub struct NotificationRouterState {
     pub cache: Option<Arc<dyn CacheBackend>>,
     /// The messages Microsoft Teams delivered, each answered once.
     pub seen_teams_messages: SeenDeliveries,
-    /// The people and channels in Slack that were said hello to.
+    /// The people and channels in Slack that were said hello to, and the messages that were
+    /// answered.
     pub seen_slack_events: SeenDeliveries,
     /// The calls Azure said were answered, each spoken to once.
     pub answered_azure_calls: SeenDeliveries,

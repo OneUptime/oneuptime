@@ -22,7 +22,7 @@ use crate::workspace_broken_state::integration_page;
 const WORKSPACE_CONNECT_REQUEST_PREFIX: &str = "workspace-connect-request-";
 
 /// Connect-button request lifetime in seconds (30 minutes, matching `WorkspaceConnectRequest.EXPIRES_IN_SECONDS`).
-const WORKSPACE_CONNECT_REQUEST_TTL_SECS: u64 = 30 * 60;
+pub(crate) const WORKSPACE_CONNECT_REQUEST_TTL_SECS: u64 = 30 * 60;
 
 /// Query parameter carrying the one-use Connect-button request token (`CONNECT_REQUEST_QUERY_PARAM`).
 pub const CONNECT_REQUEST_QUERY_PARAM: &str = "connect";
