@@ -5,13 +5,15 @@
 //! is judged before the "up" that followed it. The traps that a probe has from one address wait in
 //! a list of their own ([`ou_jobs::ListItems`]), and one job at a time works through it, on
 //! whichever server. A trap that could not be judged stays first until it was, or is given up
-//! ([`crate::tries`]).
+//! ([`crate::tries`]). So does one whose sender may be a device that was added by a DNS name for
+//! which nobody answered yet ([`crate::device_names`]).
 
+use crate::device_names::DeviceNames;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
 use crate::records::MessageKey;
 use crate::snmp_trap_routing::{
-    file_snmp_trap, judge_snmp_trap, lookup_device_tiers_by_probe_and_source, trap_of_device,
-    DeviceTiers, SnmpTrapHistory, TrapEvaluation,
+    file_snmp_trap, judge_snmp_trap, trap_of_device, SenderSearch, Senders, SnmpTrapHistory,
+    TrapEvaluation,
 };
 use crate::tries::wait_for_next_try;
 use async_trait::async_trait;
@@ -57,6 +59,15 @@ const BUSY_MONITOR_TRIED_AGAIN_AFTER: Duration = Duration::from_secs(1);
 /// How old a trap may be to wait for a busy monitor without that counting as a failure: in an
 /// outage one monitor may have the traps of many devices to judge, one after the other.
 const WAITS_FOR_BUSY_MONITOR: chrono::Duration = chrono::Duration::minutes(10);
+
+/// How long the devices found for a sender hold for its next traps while another device may be
+/// found as well, once somebody answers for its DNS name.
+const UNSURE_SENDERS_HOLD_FOR: Duration = Duration::from_secs(5);
+
+/// How soon, and how late, a trap is tried again that waits for the name of a device: each time
+/// after half as long as it waited already.
+const NAMES_ARE_TRIED_AGAIN_AFTER: [Duration; 2] =
+    [Duration::from_secs(2), Duration::from_secs(30)];
 
 /// The longest sender a list is named by.
 const MAX_SENDER_LENGTH: usize = 100;
@@ -147,6 +158,19 @@ fn key_of(item: &ListItem, by: &TrapEvaluation) -> MessageKey {
     MessageKey::of(&by.monitor_id.to_string(), &trap.to_string())
 }
 
+/// The devices at the address of a list's sender, read once for many of its traps.
+struct KnownSenders {
+    senders: Senders,
+    read_at: Instant,
+}
+
+impl KnownSenders {
+    /// Whether they hold for one more trap.
+    fn hold(&self) -> bool {
+        !self.senders.may_be_more || self.read_at.elapsed() < UNSURE_SENDERS_HOLD_FOR
+    }
+}
+
 /// Judges the traps that wait.
 #[derive(Clone)]
 pub struct WaitingSnmpTraps {
@@ -154,6 +178,7 @@ pub struct WaitingSnmpTraps {
     history: Option<SnmpTrapHistory>,
     evaluator: PgMonitorEvaluator,
     queue: PgJobQueue,
+    names: Arc<DeviceNames>,
 }
 
 impl fmt::Debug for WaitingSnmpTraps {
@@ -174,7 +199,13 @@ impl WaitingSnmpTraps {
             pool,
             history,
             evaluator,
+            names: DeviceNames::of_this_server(),
         }
+    }
+
+    /// The same, which finds the devices that were added by a DNS name as `names` says.
+    pub fn with_names(self, names: Arc<DeviceNames>) -> Self {
+        Self { names, ..self }
     }
 
     /// Has `runtime` judge the traps that wait, and those an earlier release queued.
@@ -198,7 +229,6 @@ impl WaitingSnmpTraps {
     /// left: at once when it worked long enough, or when the first of them is to be tried again.
     async fn judge(&self, list: &str) -> Result<(), JobError> {
         let until = Instant::now() + JOB_WORKS_FOR;
-        // The devices at the sender's address, read once for all of its traps.
         let mut senders = None;
         let mut wait = Duration::ZERO;
         for _ in 0..MAX_TRAPS_PER_JOB {
@@ -234,7 +264,7 @@ impl WaitingSnmpTraps {
     async fn judge_first(
         &self,
         item: ListItem,
-        senders: &mut Option<DeviceTiers>,
+        senders: &mut Option<KnownSenders>,
         until: Instant,
     ) -> Result<Option<Duration>, JobError> {
         let mut trap: WaitingTrap = match serde_json::from_value(item.payload.clone()) {
@@ -257,8 +287,9 @@ impl WaitingSnmpTraps {
         let evaluations = match trap.evaluations.take() {
             Some(evaluations) => evaluations,
             None => match self.file(&trap, senders).await {
-                Ok(evaluations) if evaluations.is_empty() => return self.done(&item).await,
-                Ok(evaluations) => {
+                Ok(None) => return self.wait_for_names(&item, &trap).await,
+                Ok(Some(evaluations)) if evaluations.is_empty() => return self.done(&item).await,
+                Ok(Some(evaluations)) => {
                     // Kept at once: a server that stops now leaves a trap that is filed.
                     trap.evaluations = Some(evaluations);
                     self.queue
@@ -280,33 +311,60 @@ impl WaitingSnmpTraps {
         Ok(Some(wait))
     }
 
-    /// Files a trap in the history and finds what it is to be judged by.
+    /// Files a trap in the history and finds what it is to be judged by. None, and it is not
+    /// filed, when no device is at its sender's address but one may be yet, by its DNS name.
     async fn file(
         &self,
         trap: &WaitingTrap,
-        senders: &mut Option<DeviceTiers>,
-    ) -> Result<Vec<WaitingEvaluation>, sqlx::Error> {
-        let senders = match senders {
-            Some(senders) => senders,
-            None => senders.insert(
-                lookup_device_tiers_by_probe_and_source(
-                    &self.pool,
-                    trap.probe_id,
-                    trap.text("sourceIpAddress"),
-                )
-                .await?,
-            ),
+        senders: &mut Option<KnownSenders>,
+    ) -> Result<Option<Vec<WaitingEvaluation>>, sqlx::Error> {
+        let known = match senders {
+            Some(known) if known.hold() => known,
+            _ => {
+                let names = Arc::clone(&self.names);
+                let search = SenderSearch::new(&self.pool, names, trap.probe_id);
+                senders.insert(KnownSenders {
+                    senders: search.at(trap.text("sourceIpAddress")).await?,
+                    read_at: Instant::now(),
+                })
+            }
         };
+        let Senders {
+            devices,
+            may_be_more,
+        } = &known.senders;
+        if *may_be_more && devices.is_empty() {
+            return Ok(None);
+        }
         let filed = file_snmp_trap(
             &self.pool,
             self.history.as_ref(),
             trap.probe_id,
-            senders,
+            devices,
             &trap.snmp_trap,
         )
         .await?;
         let waiting = |by| WaitingEvaluation { by, failures: 0 };
-        Ok(filed.evaluations.into_iter().map(waiting).collect())
+        Ok(Some(filed.evaluations.into_iter().map(waiting).collect()))
+    }
+
+    /// A trap whose sender may be a device with a DNS name that nobody answered for yet.
+    async fn wait_for_names(
+        &self,
+        item: &ListItem,
+        trap: &WaitingTrap,
+    ) -> Result<Option<Duration>, JobError> {
+        let waited = (Utc::now() - item.created_at).to_std().unwrap_or_default();
+        let [soonest, latest] = NAMES_ARE_TRIED_AGAIN_AFTER;
+        let wait = (waited / 2).clamp(soonest, latest);
+        tracing::debug!(
+            "{} waits {wait:?}: no device has the address, and the DNS name of one was not answered yet.",
+            trap.in_words(None)
+        );
+        self.queue
+            .try_again_in_list(item.id, &trap.payload(), 0, wait)
+            .await?;
+        Ok(Some(wait))
     }
 
     /// Judges a trap, which waits as `item`, by each of `evaluations`: what is left of them, and
