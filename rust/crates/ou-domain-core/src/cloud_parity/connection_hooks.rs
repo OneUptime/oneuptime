@@ -1859,10 +1859,16 @@ impl ModelHooks for VideoCallConnectionHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // Its settings and secrets mean nothing to another provider.
+        if update_by.data.contains_key("provider") {
+            return Err(DbError::BadData(
+                "The provider of a video call connection cannot be changed. Create a new connection instead."
+                    .to_string(),
+            ));
+        }
         let touches_cfg = update_by.data.contains_key("config");
         let touches_sec = update_by.data.contains_key("secrets");
-        let touches_prov = update_by.data.contains_key("provider");
-        if !touches_cfg && !touches_sec && !touches_prov {
+        if !touches_cfg && !touches_sec {
             return Ok(OnUpdate::new(update_by));
         }
         let Some((_, current)) =
@@ -1873,15 +1879,6 @@ impl ModelHooks for VideoCallConnectionHooks {
         };
         let stored_prov = row_str(&current, "provider").to_string();
         let stored_auth = row_str(&current, "authMethod").to_string();
-        if touches_prov {
-            let inc_prov = row_str(&update_by.data, "provider");
-            if !inc_prov.eq_ignore_ascii_case(&stored_prov) {
-                return Err(DbError::BadData(
-                    "The provider of a connection cannot be changed. Create a new connection instead."
-                        .to_string(),
-                ));
-            }
-        }
         if touches_sec && stored_auth.eq_ignore_ascii_case("oauth") && !update_by.props.is_root {
             return Err(DbError::BadData(
                 "The credentials of a connection made by signing in are kept by OneUptime."

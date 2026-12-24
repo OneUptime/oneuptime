@@ -2153,3 +2153,73 @@ async fn a4_t8_11_openstack_summary_reach_of_instance_left_out_labels_and_check_
 
     Ok(())
 }
+
+/// Where a site stands in the tree follows from the sites above it, and a connection stays with
+/// the provider its settings are for: a server admin changes neither.
+#[tokio::test]
+async fn a_server_admin_changes_neither_a_sites_place_nor_a_connections_provider() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let svc = production_composed_service(&pool, Arc::new(LocalCacheBackend::new(1_000)))?;
+    let (project_id, user_id) = seed_project_and_user(&pool, &svc).await?;
+    let root = InteractionProps::root();
+    let admin = InteractionProps::master_admin(Some(user_id));
+    let site = json!({ "projectId": project_id, "name": "HQ" });
+    let site = id_of(&create_row(&svc, "NetworkSite", site, &root).await?)?;
+    let connection = json!({
+        "projectId": project_id,
+        "name": "Calls",
+        "provider": "Zoom",
+        "authMethod": "oauth",
+        "config": {},
+        "secrets": { "accessToken": "a-token" },
+    });
+    let connection = id_of(&create_row(&svc, "VideoCallConnection", connection, &root).await?)?;
+
+    let place = "materializedPath and depth are managed by the Network Site hierarchy and cannot be updated directly.";
+    let provider = "The provider of a video call connection cannot be changed. Create a new connection instead.";
+    for (table, id, change, refusal) in [
+        (
+            "NetworkSite",
+            &site,
+            json!({ "materializedPath": "/elsewhere/" }),
+            place,
+        ),
+        (
+            "NetworkSite",
+            &site,
+            json!({ "name": "Head office", "depth": 4 }),
+            place,
+        ),
+        (
+            "VideoCallConnection",
+            &connection,
+            json!({ "name": "Meetings", "provider": "GoogleMeet" }),
+            provider,
+        ),
+    ] {
+        let change = UpdateBy::by_id(Uuid::parse_str(id)?, obj(change)?, admin.clone());
+        let answer = svc.update_by(find_table(table).ok_or(table)?, change).await;
+        assert!(
+            matches!(&answer, Err(DbError::BadData(words)) if words == refusal),
+            "{table}: {answer:?}"
+        );
+    }
+
+    let (path, depth, site_name): (String, i32, String) = sqlx::query_as(
+        r#"SELECT "materializedPath", "depth", "name" FROM "NetworkSite" WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&site)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        (path, depth, site_name),
+        (format!("/{site}/"), 0, "HQ".to_string())
+    );
+    let (provider, name): (String, String) =
+        sqlx::query_as(r#"SELECT "provider", "name" FROM "VideoCallConnection" WHERE "_id" = $1"#)
+            .bind(Uuid::parse_str(&connection)?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!((provider, name), ("Zoom".to_string(), "Calls".to_string()));
+    Ok(())
+}
