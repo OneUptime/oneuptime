@@ -7,7 +7,9 @@ use super::leaving_a_project_pg::{Person, Scene, Server, TestResult, SECRET};
 use async_trait::async_trait;
 use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Utc};
+use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::testing::Outage;
 use ou_db_pg::{
     AuditUpdate, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnDelete,
     PermissionRefreshRelay, PgHookRegistry, PgService, PgServiceConfig, RecordingAuditEmitter,
@@ -19,12 +21,17 @@ use ou_domain_core::hooks::{
 use ou_model_hooks::{ScheduleRosterRefresher, ScheduleRosterRefresherRelay};
 use ou_schema_ir::pg_tables;
 use ou_testkit::or_skip;
+use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
+use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 /// What was asked of [`Rosters`], and how things stood as it was asked.
@@ -218,6 +225,43 @@ impl World {
         let mut told = self.audit.updates();
         told.retain(|told| told.include_columns == ["tokenHint", "rotatedAt"]);
         told
+    }
+
+    /// Runs the jobs that went with a leaving and still wait, as the worker does: how many there
+    /// were.
+    async fn clean_up_later(&self) -> TestResult<usize> {
+        let name = "TeamMember:CleanUpAfterLeaving";
+        let pool = &self.scene.pool;
+        let cache = Arc::new(LocalCacheBackend::new(16));
+        let deps = ExecutorDeps::new(pool.clone(), Arc::clone(&self.records), cache);
+        let mut registry = DomainExecutorRegistry::ported_only();
+        ou_domain_core::register_executors(&mut registry, &deps);
+        let mut extra = registry.extra_jobs().iter().copied();
+        let spec = extra.find(|spec| spec.name == name).ok_or("no such job")?;
+        let waiting: Vec<Value> = sqlx::query_scalar(
+            r#"DELETE FROM "ou_jobs" WHERE "payload" ->> 'jobName' = $1 RETURNING "payload""#,
+        )
+        .bind(name)
+        .fetch_all(pool)
+        .await?;
+        for payload in &waiting {
+            let until = JobDeadline::none();
+            let ctx = WorkerJobContext::new(name, spec.queue, payload.clone(), until);
+            registry.resolve(spec).execute(spec, &ctx).await?;
+        }
+        Ok(waiting.len())
+    }
+
+    /// Gives the project a shared calendar that gets a new link when a member leaves.
+    async fn share_a_calendar(&self) -> TestResult {
+        let mut conn = self.scene.pool.acquire().await?;
+        unchecked(&mut conn, true).await?;
+        let calendar = json!({
+            "projectId": self.scene.project, "isEnabled": true, "rotateWhenMemberLeaves": true,
+            "tokenHash": "hash", "token": "the old link", "tokenHint": "link",
+        });
+        put(&mut conn, "ProjectOnCallCalendarFeed", calendar).await?;
+        unchecked(&mut conn, false).await
     }
 
     /// Makes `memberships` invitations that nobody has accepted yet.
@@ -517,6 +561,76 @@ async fn leaving_and_being_removed_leave_the_same_behind() -> TestResult {
         );
     }
     assert_eq!(rows_naming(&pool, stays.id).await?, had);
+    assert_eq!(world.clean_up_later().await?, 0, "all of it is done");
+    Ok(())
+}
+
+/// What the database did not let go at once goes with the job that went with the leaving. The new
+/// link of a shared calendar stays as it is then (#18860).
+#[tokio::test]
+async fn what_could_not_go_at_once_goes_later() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::start(pool.clone()).await?;
+    let members = world.scene.team("ProjectMember").await?;
+    let (leaver, memberships) = world.scene.person(false, &[members]).await?;
+    let records = world.give_everything(&[&leaver]).await?;
+    world.share_a_calendar().await?;
+
+    let stuck = [
+        "MonitorOwnerUser",
+        "OnCallDutyPolicyScheduleLayerUser",
+        "UserEmail",
+    ];
+    let outage = Outage::of_writes(&pool, &stuck).await?;
+    world.leave(&leaver, memberships[0]).await?;
+    outage.end(&pool).await?;
+    let mut left = left_of_a_leaver();
+    left.extend(stuck.map(|table| (table, 1)));
+    assert_eq!(rows_naming(&pool, leaver.id).await?, left);
+    assert_eq!(world.new_links().len(), 1);
+
+    assert_eq!(world.clean_up_later().await?, 1);
+    let left = rows_naming(&pool, leaver.id).await?;
+    assert_eq!(left, left_of_a_leaver());
+    assert_eq!(records.open_ones_naming(&pool, leaver.id).await?, 0);
+    assert_eq!(world.new_links().len(), 1);
+    Ok(())
+}
+
+/// A server that stops once somebody has left leaves what it did not get to to the job (#18860).
+#[tokio::test]
+async fn what_a_server_did_not_get_to_goes_later() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::start(pool.clone()).await?;
+    let members = world.scene.team("ProjectMember").await?;
+    let (leaver, memberships) = world.scene.person(false, &[members]).await?;
+    world.give_everything(&[&leaver]).await?;
+
+    let has_left = async {
+        loop {
+            let is_member: Result<bool, sqlx::Error> = sqlx::query_scalar(
+                r#"SELECT EXISTS (SELECT 1 FROM "TeamMember" WHERE "userId" = $1)"#,
+            )
+            .bind(leaver.id)
+            .fetch_one(&pool)
+            .await;
+            if matches!(is_member, Ok(false)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        left = world.leave(&leaver, memberships[0]) => {
+            return Err(format!("the server did not stop: {left:?}").into());
+        }
+        () = has_left => {}
+    }
+    assert_ne!(rows_naming(&pool, leaver.id).await?, left_of_a_leaver());
+    assert_eq!(world.clean_up_later().await?, 1);
+    let left = rows_naming(&pool, leaver.id).await?;
+    assert_eq!(left, left_of_a_leaver());
     Ok(())
 }
 
@@ -858,15 +972,7 @@ async fn the_last_two_memberships_deleted_at_once_are_cleaned_up_after_once() ->
     let (invited, invitations) = world.scene.person(false, &teams).await?;
     world.only_invited(&invitations).await?;
     world.give_everything(&[&member, &invited]).await?;
-    let mut conn = pool.acquire().await?;
-    unchecked(&mut conn, true).await?;
-    let calendar = json!({
-        "projectId": world.scene.project, "isEnabled": true, "rotateWhenMemberLeaves": true,
-        "tokenHash": "hash", "token": "the old link", "tokenHint": "link",
-    });
-    put(&mut conn, "ProjectOnCallCalendarFeed", calendar).await?;
-    unchecked(&mut conn, false).await?;
-    drop(conn);
+    world.share_a_calendar().await?;
     memberships_go_slowly(&pool).await?;
 
     for (who, person, theirs) in [
@@ -908,6 +1014,11 @@ async fn what_cannot_be_removed_keeps_nothing_else_from_going() -> TestResult {
     assert_eq!(
         rows_naming(&pool, leaver.id).await?,
         BTreeMap::from([("McpOAuthGrant", 1), ("UserEmail", 1)])
+    );
+    assert_eq!(
+        world.clean_up_later().await?,
+        0,
+        "it would be refused again"
     );
     Ok(())
 }

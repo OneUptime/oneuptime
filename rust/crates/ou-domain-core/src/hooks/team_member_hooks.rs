@@ -949,16 +949,9 @@ impl ModelHooks for TeamMemberHooks {
         for (user_id, project_id) in &people {
             self.refresh_permissions(user_id, project_id).await;
         }
-        for ((user_id, project_id), had_joined) in who_left.take() {
-            leave_project(
-                ctx.service,
-                &self.schedule_roster_refresher,
-                &user_id.to_string(),
-                &project_id.to_string(),
-                had_joined,
-            )
+        who_left
+            .clean_up(ctx.service, &self.schedule_roster_refresher)
             .await;
-        }
         // Whoever stays in the project hears which on-call policies no longer page them.
         if let Some(pool) = ctx.service.primary_pool() {
             for (project, leavers) in leavers_of_teams(&removed) {
