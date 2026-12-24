@@ -1,6 +1,7 @@
 //! Consolidated integration tests for `ou-domain-incidents` (#15509).
 
 mod ai_drafts_pg;
+mod ai_insights_names_pg;
 mod ai_outcomes_pg;
 mod alert_incident_rules_pg;
 mod alert_owner_rules_pg;

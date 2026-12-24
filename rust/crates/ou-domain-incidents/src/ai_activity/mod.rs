@@ -526,27 +526,27 @@ pub(super) fn classify_page_outcome(raw: &str) -> Option<&'static str> {
 }
 
 pub(super) fn problem_key_for_subject(subject: &ReadableSubject) -> (String, String) {
-    if let Some(first_monitor) = subject.monitor_ids.first() {
-        let title = if subject.title.trim().is_empty() {
-            format!("Monitor {first_monitor}")
-        } else {
-            subject.title.clone()
-        };
-        (format!("monitor:{first_monitor}"), title)
+    let title = subject.title.trim();
+    let key = match subject.monitor_ids.first() {
+        Some(first_monitor) => format!("monitor:{first_monitor}"),
+        None if title.is_empty() => format!("subject:{}", subject.id),
+        None => format!("title:{}", title.to_ascii_lowercase()),
+    };
+    let title = if title.is_empty() {
+        "Untitled".to_string()
     } else {
-        let normalized = subject.title.trim().to_ascii_lowercase();
-        let key = if normalized.is_empty() {
-            format!("subject:{}", subject.id)
-        } else {
-            format!("title:{normalized}")
-        };
-        let title = if subject.title.trim().is_empty() {
-            "Untitled".to_string()
-        } else {
-            subject.title.clone()
-        };
-        (key, title)
-    }
+        subject.title.clone()
+    };
+    (key, title)
+}
+
+/// A problem's key as it leaves the server (`toPublicProblemKey`): the same for the same problem,
+/// and without the monitor it is grouped by, which is not always the reader's to know.
+pub(super) fn public_problem_key(key: &str) -> String {
+    let hash = key.encode_utf16().fold(0x811c_9dc5_u32, |hash, unit| {
+        (hash ^ u32::from(unit)).wrapping_mul(0x0100_0193)
+    });
+    format!("problem-{hash:08x}")
 }
 
 pub(super) fn is_active_run_status(status: &str) -> bool {
