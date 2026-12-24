@@ -14,6 +14,7 @@ use flate2::read::GzDecoder;
 use parking_lot::Mutex;
 use std::error::Error;
 use std::io::Read;
+use tokio::sync::Notify;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -25,21 +26,26 @@ pub(crate) async fn told_of_job(
     job: &ResourceCommandJob,
     program: Option<&str>,
 ) -> Result<JobReport, Box<dyn Error>> {
-    let told = told_of_raw_job(
-        config,
-        env,
-        json!({
-            "jobId": job.job_id,
-            "origin": job.origin,
-            "stepId": "step-1",
-            "stepType": "ResourceCommand",
-            "timeoutInMs": job.timeout_in_ms,
-            "leaseExpiresAt": "2026-12-25T10:00:30.000Z",
-            "payload": job.payload,
-        }),
-        program,
-    )
-    .await?;
+    let agent = agent_of(config, env).starting(program);
+    told_by(&Arc::new(agent), job).await
+}
+
+/// What OneUptime is told of `job` by this agent.
+async fn told_by(
+    agent: &Arc<ResourceAgent>,
+    job: &ResourceCommandJob,
+) -> Result<JobReport, Box<dyn Error>> {
+    let kind = Arc::clone(agent) as Arc<dyn AiAgentKind>;
+    let job = json!({
+        "jobId": job.job_id,
+        "origin": job.origin,
+        "stepId": "step-1",
+        "stepType": "ResourceCommand",
+        "timeoutInMs": job.timeout_in_ms,
+        "leaseExpiresAt": "2026-12-25T10:00:30.000Z",
+        "payload": job.payload,
+    });
+    let told = told_of(kind, job).await?;
     let exit_code = told.get("exitCode").and_then(Value::as_i64);
     Ok(JobReport {
         success: told["success"] == json!(true),
@@ -56,10 +62,34 @@ async fn told_of_raw_job(
     job: Value,
     program: Option<&str>,
 ) -> Result<Value, Box<dyn Error>> {
+    told_of(Arc::new(agent_of(config, env).starting(program)), job).await
+}
+
+/// An agent of this configuration, which has not looked at its resource yet.
+fn agent_of(config: &ResourceAiConfig, env: &EnvSource) -> ResourceAgent {
     let nowhere = ResourceAiIngestClient::new("http://127.0.0.1:1", "key", Client::new());
-    let env = Arc::new(env.clone());
-    let agent = ResourceAgent::new(config.clone(), env, nowhere).starting(program);
-    told_of(Arc::new(agent), job).await
+    ResourceAgent::new(config.clone(), Arc::new(env.clone()), nowhere)
+}
+
+/// The job of `command`, a step of a fix, for the resource of this configuration.
+pub(crate) fn fix_job(
+    config: &ResourceAiConfig,
+    command: &str,
+) -> Result<ResourceCommandJob, String> {
+    let kind = config.resource_type.ok_or("an agent of nothing")?;
+    let argv = ou_resource_policy::tokenize_resource_command(command)?;
+    Ok(ResourceCommandJob {
+        job_id: "job-1".to_string(),
+        origin: "AiRemediation".to_string(),
+        timeout_in_ms: Some(5_000),
+        payload: json!({
+            "resourceType": kind.info().wire_name,
+            "resourceIdentifier": config.resource_identifier,
+            "program": argv.first(),
+            "args": argv.get(1..),
+            "tier": evaluate_resource_argv(kind, &argv).tier.as_str(),
+        }),
+    })
 }
 
 /// A job of an investigation for the host `web-01`.
@@ -177,6 +207,60 @@ async fn a_command_that_could_not_be_started_is_reported_as_one_that_never_ran()
         assert!(!reason.is_empty(), "{command}: {told:?}");
         assert_eq!(told, JobReport::never_started(reason), "{command}");
     }
+    Ok(())
+}
+
+/// An agent learns which service it runs in when it looks, which is after it was made. From then
+/// on it refuses a change to that service, and the change's dry run says the same: also while the
+/// look still waits for the agent's credentials.
+#[tokio::test]
+async fn an_aws_agent_never_changes_the_service_it_found_itself_in() -> TestResult {
+    let asked = Arc::new(Notify::new());
+    let answer = |State(asked): State<Arc<Notify>>, uri: Uri| async move {
+        if !uri.path().ends_with("/task") {
+            asked.notify_one();
+            std::future::pending::<()>().await;
+        }
+        axum::Json(json!({
+            "Cluster": "arn:aws:ecs:eu-west-1:123456789012:cluster/agents",
+            "TaskARN": "arn:aws:ecs:eu-west-1:123456789012:task/agents/0123456789abcdef",
+            "ServiceName": "ai-agent",
+        }))
+    };
+    let metadata = axum::Router::new()
+        .fallback(answer)
+        .with_state(Arc::clone(&asked));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, metadata).await });
+    let own = "arn:aws:ecs:eu-west-1:123456789012:service/agents/ai-agent";
+    let protects = format!("would change {own}, which the Cloud AI agent protects");
+    for (place, credentials) in [
+        ("without-credentials", String::new()),
+        ("still-looking", format!("{base}/credentials")),
+    ] {
+        let env = EnvSource::from_pairs([
+            ("ECS_CONTAINER_METADATA_URI_V4", format!("{base}/{place}")),
+            ("AWS_CONTAINER_CREDENTIALS_FULL_URI", credentials),
+            ("ONEUPTIME_AI_ALLOW_WRITES", "true".to_string()),
+        ]);
+        let mut config = ResourceAiConfig::from_env(&env, Some(AiResourceType::AwsAccount));
+        config.resource_identifier = "123456789012".to_string();
+        let agent = Arc::new(agent_of(&config, &env));
+        tokio::select! {
+            () = agent.look() => {}
+            () = asked.notified() => {}
+        }
+        let change = fix_job(&config, &format!("cloud restart-service {own}"))?;
+        let told = told_by(&agent, &change).await?;
+        let refusal = told.error_message.unwrap_or_default();
+        assert!(refusal.contains(&protects), "{place}: {refusal}");
+        let dry_run = fix_job(&config, &format!("cloud dry-run restart-service {own}"))?;
+        let verdict = told_by(&agent, &dry_run).await?.output;
+        assert!(verdict.contains("would-be-refused"), "{place}: {verdict}");
+        assert!(verdict.contains(&protects), "{place}: {verdict}");
+    }
+    server.abort();
     Ok(())
 }
 
