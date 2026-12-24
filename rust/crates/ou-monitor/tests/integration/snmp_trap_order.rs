@@ -3,7 +3,7 @@
 
 use crate::complete_monitoring::{seed_monitor, single_criteria_steps};
 use crate::logged::Logged;
-use crate::snmp_traps::{Network, TestError, TestResult};
+use crate::snmp_traps::{history_in, Network, TestError, TestResult};
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_cache::{CacheError, DistributedLock, LocalCacheBackend, LockLease};
@@ -486,7 +486,7 @@ async fn a_trap_that_cannot_be_judged_is_given_up_after_three_tries() -> TestRes
     let clickhouse = clickhouse.as_ref().map(|(_database, client)| client);
     let traps = WaitingSnmpTraps::new(
         network.pool.clone(),
-        clickhouse.cloned(),
+        clickhouse.map(|clickhouse| history_in(&network.pool, clickhouse)),
         network.evaluator.clone(),
     );
     let device = network.device("10.81.0.1").await?;

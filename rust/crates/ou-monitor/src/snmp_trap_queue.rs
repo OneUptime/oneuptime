@@ -9,12 +9,11 @@
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
 use crate::snmp_trap_routing::{
     file_snmp_trap, judge_snmp_trap, lookup_device_tiers_by_probe_and_source, trap_of_device,
-    DeviceTiers, TrapEvaluation,
+    DeviceTiers, SnmpTrapHistory, TrapEvaluation,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_config::js;
-use ou_db_ch::ClickHouseClient;
 use ou_jobs::{list_job, list_of_job, FirstInList, JobError, ListItem, ListItems, PgJobQueue};
 use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::queues::QueueName;
@@ -146,7 +145,7 @@ fn wait_after(failures: i32) -> Duration {
 #[derive(Clone)]
 pub struct WaitingSnmpTraps {
     pool: PgPool,
-    clickhouse: Option<ClickHouseClient>,
+    history: Option<SnmpTrapHistory>,
     evaluator: PgMonitorEvaluator,
     queue: PgJobQueue,
 }
@@ -158,16 +157,16 @@ impl fmt::Debug for WaitingSnmpTraps {
 }
 
 impl WaitingSnmpTraps {
-    /// Traps are filed in `clickhouse`, where there is one.
+    /// Traps are kept in `history`, unless this server takes no telemetry.
     pub fn new(
         pool: PgPool,
-        clickhouse: Option<ClickHouseClient>,
+        history: Option<SnmpTrapHistory>,
         evaluator: PgMonitorEvaluator,
     ) -> Self {
         Self {
             queue: PgJobQueue::new(pool.clone()),
             pool,
-            clickhouse,
+            history,
             evaluator,
         }
     }
@@ -291,10 +290,9 @@ impl WaitingSnmpTraps {
                 .await?,
             ),
         };
-        let clickhouse = self.clickhouse.as_ref();
         let filed = file_snmp_trap(
             &self.pool,
-            clickhouse,
+            self.history.as_ref(),
             trap.probe_id,
             senders,
             &trap.snmp_trap,

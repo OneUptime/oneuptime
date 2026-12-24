@@ -587,6 +587,7 @@ pub(super) async fn probe_syslog(
         let key = (log.project_id, log.service_name.clone());
         if !services.contains_key(&key) {
             let service = otlp
+                .service_resolver
                 .telemetry_service_from_name(&project_id, &log.service_name, now)
                 .await;
             if let Err(error) = &service {

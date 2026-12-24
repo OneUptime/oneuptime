@@ -1,7 +1,11 @@
 //! One-time repairs of what an earlier build of this server stored wrongly
 //! (`ou_setup::data_migrations::REPAIRS`). The Node release has none of them.
 
+use ou_db_ch::ClickHouseClient;
 use ou_domain_platform::security_event_rows::project_retention_days;
+use ou_model_hooks::DashboardUrl;
+use ou_monitor::snmp_trap_routing::SnmpTrapHistory;
+use ou_telemetry::named_logs::NamedLogFiler;
 use ou_workers::ExecutorDeps;
 use uuid::Uuid;
 
@@ -22,17 +26,50 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
         "Repair:SecurityEventsKeptAsLongAsTheirProject" => {
             Some(keep_security_events_as_long_as_their_project(deps).await)
         }
+        "Repair:SnmpTrapsFiledUnderTheirServices" => {
+            Some(file_snmp_traps_under_their_services(deps).await)
+        }
         _ => None,
     }
+}
+
+/// The ClickHouse the rows are in.
+fn clickhouse_of(deps: &ExecutorDeps) -> Result<&ClickHouseClient, String> {
+    deps.clickhouse.as_ref().ok_or_else(|| {
+        "this repair requires a ClickHouse connection, which was not provided".to_string()
+    })
+}
+
+/// The cluster its statements run on.
+fn cluster_of(deps: &ExecutorDeps) -> String {
+    deps.env
+        .get_non_empty("CLICKHOUSE_CLUSTER_NAME")
+        .unwrap_or_else(|| "oneuptime".to_string())
+}
+
+/// The logs of SNMP traps an earlier build kept under no service, with a severity of their own and
+/// for 15 days, become logs of the services named as the devices that sent them, kept as long as
+/// their projects keep such logs.
+async fn file_snmp_traps_under_their_services(deps: &ExecutorDeps) -> Result<(), String> {
+    let filer = NamedLogFiler::new(
+        deps.pool.clone(),
+        deps.valkey.clone(),
+        DashboardUrl::from_env(&deps.env),
+    );
+    let traps = SnmpTrapHistory::new(clickhouse_of(deps)?.clone(), filer)
+        .file_again(&deps.pool, &cluster_of(deps))
+        .await?;
+    tracing::info!(
+        traps,
+        "SNMP traps stored as logs of no service are logs of their devices' services now."
+    );
+    Ok(())
 }
 
 /// Security events an earlier build gave 30 days stay as long as their project keeps them, where
 /// that is longer.
 async fn keep_security_events_as_long_as_their_project(deps: &ExecutorDeps) -> Result<(), String> {
-    let clickhouse = deps
-        .clickhouse
-        .as_ref()
-        .ok_or("this repair requires a ClickHouse connection, which was not provided")?;
+    let clickhouse = clickhouse_of(deps)?;
     let database = clickhouse.database();
     let projects = clickhouse
         .execute(&format!(
@@ -49,10 +86,7 @@ async fn keep_security_events_as_long_as_their_project(deps: &ExecutorDeps) -> R
         }
     }
 
-    let cluster = deps
-        .env
-        .get_non_empty("CLICKHOUSE_CLUSTER_NAME")
-        .unwrap_or_else(|| "oneuptime".to_string());
+    let cluster = cluster_of(deps);
     for projects in kept_longer.chunks(PROJECTS_PER_STATEMENT) {
         let ids: Vec<String> = projects.iter().map(|(id, _)| format!("'{id}'")).collect();
         let days: Vec<String> = projects.iter().map(|(_, days)| days.to_string()).collect();
