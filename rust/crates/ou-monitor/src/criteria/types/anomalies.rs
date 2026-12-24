@@ -198,9 +198,8 @@ fn describe_data_point(
     window_days: u32,
     settings: &AnomalySettings,
 ) -> String {
-    let metric = meta.metric_name.as_deref().unwrap_or("Metric");
-    let unit = meta.legend_unit.as_deref().or(meta.native_unit.as_deref());
-    let written = |value: f64| with_unit(value, unit);
+    let metric = meta.name();
+    let written = |value: f64| meta.number_style(meta.unit()).write(value);
     let side = side_of(value - normal.mean);
     let samples = js_number(normal.sample_count);
     let sensitivity = settings.sensitivity.name();
@@ -370,25 +369,6 @@ fn side_of(distance: f64) -> &'static str {
         "above"
     } else {
         "below"
-    }
-}
-
-/// A value in a sentence, with its unit when that says something.
-fn with_unit(value: f64, unit: Option<&str>) -> String {
-    // Two digits of a fraction say how large it is, and two decimals of a larger number.
-    let decimals = if value == 0.0 || value.abs() >= 1.0 {
-        2
-    } else {
-        (1 - value.abs().log10().floor() as i32).clamp(2, 12) as usize
-    };
-    let written = format!("{value:.decimals$}").parse().map(js_number);
-    let written = written.unwrap_or_else(|_| js_number(value));
-    match unit.map(str::trim) {
-        // A dimensionless number, and a note of what is counted ("{requests}").
-        None | Some("" | "1") => written,
-        Some(note) if note.starts_with('{') => written,
-        Some("%") => format!("{written}%"),
-        Some(unit) => format!("{written} {unit}"),
     }
 }
 
