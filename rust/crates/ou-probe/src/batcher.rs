@@ -545,7 +545,7 @@ impl ProbeResponseBatcher {
 /// Returns `true` for transient errors that merit retry (`408`, `429`, `503`, `5xx`, transport).
 pub fn is_retryable_client_error(err: &ProbeClientError) -> bool {
     match err {
-        ProbeClientError::Transport(_) => true,
+        ProbeClientError::Transport(_) | ProbeClientError::NotDelivered(_) => true,
         ProbeClientError::HttpStatus { status, .. } => {
             *status == StatusCode::REQUEST_TIMEOUT
                 || *status == StatusCode::TOO_MANY_REQUESTS

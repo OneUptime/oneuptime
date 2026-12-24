@@ -16,8 +16,8 @@ use ou_ingest::auth::MemoryJobEnqueuer;
 use ou_ingest::probe_ingest::{
     self, ProbeIngestState, ProbeSchedulingLane, ProbeSchedulingLimiter,
     INVALID_REGISTER_PROBE_KEY_MESSAGE, MISSING_REGISTRATION_PROBE_KEY_MESSAGE,
-    REGISTRATION_DISABLED_MESSAGE, SHIPPED_PROBE_KEY_MESSAGE, WRONG_PROBE_ID_OR_KEY_MESSAGE,
-    WRONG_PROBE_KEYS_MESSAGE, WRONG_PROBE_REGISTRATION_KEYS_MESSAGE,
+    PROBE_NOT_LOOKED_UP_MESSAGE, REGISTRATION_DISABLED_MESSAGE, SHIPPED_PROBE_KEY_MESSAGE,
+    WRONG_PROBE_ID_OR_KEY_MESSAGE, WRONG_PROBE_KEYS_MESSAGE, WRONG_PROBE_REGISTRATION_KEYS_MESSAGE,
 };
 use ou_monitor::probe_store::PgProbeStore;
 use ou_probe::client::ProbeApiClient;
@@ -746,16 +746,18 @@ async fn answers_failures_as_nodes_error_handler_does() -> TestResult {
         )
     );
 
-    // With the database gone, the key check fails the same way.
+    // With the database gone, the probe is told to send its request again: it keeps the results,
+    // traps and messages in it until then (#17705).
     api.pool.close().await;
-    let (status, _, failed) = post(&api.router, "/alive", credentials.clone()).await?;
+    let (status, headers, failed) = post(&api.router, "/alive", credentials.clone()).await?;
     assert_eq!(
         (status, failed),
         (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({"error": UNEXPLAINED})
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"error": PROBE_NOT_LOOKED_UP_MESSAGE})
         )
     );
+    assert_eq!(headers["retry-after"], "5");
     let (status, _, failed) = post(
         &api.router,
         "/register",

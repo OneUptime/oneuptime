@@ -3,6 +3,8 @@
 
 use crate::wire::{NetworkFlowFormat, NetworkFlowRecord};
 use ou_config::oldest_key_map::OldestKeyMap;
+use std::time::Duration;
+use tokio::time::Instant;
 
 /// What the flows of one conversation have in common (`FlowAggregator.getKey`): who told of
 /// them, how it sampled, between whom they went, and through which interfaces.
@@ -44,6 +46,8 @@ pub(super) struct FlowAggregator {
     conversations: OldestKeyMap<Conversation, NetworkFlowRecord>,
     /// Conversations let go since [`Self::take_shed_count`] was last asked.
     shed: usize,
+    /// When the first flow came since the last flush.
+    opened_at: Option<Instant>,
 }
 
 impl FlowAggregator {
@@ -52,6 +56,7 @@ impl FlowAggregator {
             limit,
             conversations: OldestKeyMap::default(),
             shed: 0,
+            opened_at: None,
         }
     }
 
@@ -60,8 +65,14 @@ impl FlowAggregator {
         self.conversations.len()
     }
 
+    /// How long ago the first of them began to wait.
+    pub(super) fn age(&self) -> Duration {
+        self.opened_at.map_or(Duration::ZERO, |at| at.elapsed())
+    }
+
     /// Adds a flow to its conversation.
     pub(super) fn add(&mut self, flow: NetworkFlowRecord) {
+        self.opened_at.get_or_insert_with(Instant::now);
         let conversation = Conversation::of(&flow);
         let Some(sum) = self.conversations.get_mut(&conversation) else {
             self.conversations.insert(conversation, flow);
@@ -88,9 +99,13 @@ impl FlowAggregator {
 
     /// Takes up to `limit` conversations out, the oldest first.
     pub(super) fn drain(&mut self, limit: usize) -> Vec<NetworkFlowRecord> {
-        std::iter::from_fn(|| self.conversations.pop_oldest())
+        let drained = std::iter::from_fn(|| self.conversations.pop_oldest())
             .take(limit)
             .map(|(_, flow)| flow)
-            .collect()
+            .collect();
+        if self.conversations.is_empty() {
+            self.opened_at = None;
+        }
+        drained
     }
 }

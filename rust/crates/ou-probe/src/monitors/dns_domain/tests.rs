@@ -2,7 +2,7 @@ use super::domain_lookup::*;
 use super::*;
 use crate::monitors::website_api::GuardedHostResolver;
 use crate::test_support::{
-    dns_reply, joined, loopback_ssrf_policy, FakeDns, FakeResolver, DNS_FLAG_TC,
+    dns_reply, joined, loopback_ssrf_policy, saturated_listener, FakeDns, FakeResolver, DNS_FLAG_TC,
 };
 use async_trait::async_trait;
 use axum::{http::HeaderValue, response::IntoResponse, routing::get, Json, Router};
@@ -14,7 +14,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
 };
-use tokio::net::{TcpListener, TcpSocket};
+use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -573,16 +573,6 @@ async fn start_dns_tcp(
         addr,
         tokio::spawn(serve_dns_tcp(listener, respond, hold_open)),
     ))
-}
-
-/// A listener whose accept queue (backlog 0) is already full: Linux drops further SYNs,
-/// so a new connection attempt hangs until the caller gives up. Keep both values alive.
-async fn saturated_listener() -> std::io::Result<(TcpListener, TcpStream)> {
-    let socket = TcpSocket::new_v4()?;
-    socket.bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
-    let listener = socket.listen(0)?;
-    let queued = TcpStream::connect(listener.local_addr()?).await?;
-    Ok((listener, queued))
 }
 
 /// The link-local IPv6 server `ip`, reached through the loopback interface (index 1).

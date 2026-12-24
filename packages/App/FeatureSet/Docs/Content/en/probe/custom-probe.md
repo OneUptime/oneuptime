@@ -638,6 +638,8 @@ Inside a container, a port is reachable from other machines only with host netwo
 
 The syslog receiver forwards at most `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` messages a minute, `600` by default. Past that it still forwards the messages it reads as network events, up to as many again, drops the rest, and logs how many it dropped.
 
+While OneUptime cannot be reached, also when the probe starts before OneUptime does, the probe keeps the SNMP traps, syslog messages and flow records that come in, and sends them once OneUptime answers, the oldest first. It keeps up to 2,000 traps, 5,000 messages and 15,000 flow records, fewer when they are large; past that it drops the oldest and logs how many. They are only in the probe's memory, so restarting the probe loses them.
+
 `PROBE_NAME` and `PROBE_DESCRIPTION` are read only by probes that register themselves with `REGISTER_PROBE_KEY`, such as the probes a self-hosted installation runs for every project. A custom probe takes its name and description from the dashboard.
 
 ## Troubleshooting

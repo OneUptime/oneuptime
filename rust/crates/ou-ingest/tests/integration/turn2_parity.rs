@@ -35,7 +35,7 @@ use ou_ingest::monitor_ingest::{
     self, IncomingMonitorAtEdge, LookupError, MonitorIngestState, MonitorKeyLookup,
 };
 use ou_ingest::pg_key_store::PgTelemetryKeyStore;
-use ou_ingest::probe_ingest::{self, ProbeIngestState};
+use ou_ingest::probe_ingest::{self, ProbeIngestState, PROBE_NOT_LOOKED_UP_MESSAGE};
 use ou_ingest::secondary::{
     self, AzureEventHubsIngestError, AzureEventHubsProcessor, PUBSUB_OIDC_UNAVAILABLE_MESSAGE,
     PUBSUB_WRONG_KEY_MESSAGE, STREAM_NOT_ALLOWED_MESSAGE, WRONG_STREAM_TOKEN_MESSAGE,
@@ -1363,13 +1363,6 @@ async fn issue_14129_unexplained_500_attaches_validated_request_id_reference_acr
             body: "{}",
         },
         ErrorRefCase {
-            app: &probe_app,
-            method: Method::POST,
-            uri: "/alive",
-            extra_hdrs: &[],
-            body: r#"{"probeId":"11111111-1111-4111-8111-111111111111","probeKey":"k"}"#,
-        },
-        ErrorRefCase {
             app: &mon_app,
             method: Method::GET,
             uri: "/server-monitor/secret-key/verify/some-secret",
@@ -1428,5 +1421,15 @@ async fn issue_14129_unexplained_500_attaches_validated_request_id_reference_acr
         }
     }
 
+    // A probe that cannot be looked up is told to send its request again.
+    let credentials = r#"{"probeId":"11111111-1111-4111-8111-111111111111","probeKey":"k"}"#;
+    let req = Request::post("/alive").header("x-request-id", req_id);
+    let (st, headers, raw) = send(&probe_app, req.body(Body::from(credentials))?).await?;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(headers["retry-after"], "5");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&raw)?,
+        json!({ "error": PROBE_NOT_LOOKED_UP_MESSAGE, "reference": "deadbeef" })
+    );
     Ok(())
 }

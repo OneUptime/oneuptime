@@ -638,6 +638,8 @@ In een container is een poort vanaf andere machines alleen bereikbaar met hostne
 
 De syslog-ontvanger stuurt hoogstens `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` berichten per minuut door, standaard `600`. Daarboven stuurt hij nog steeds de berichten door die hij als netwerkgebeurtenis leest, tot nog eens zoveel, laat de rest vallen en logt hoeveel hij heeft laten vallen.
 
+Zolang OneUptime niet bereikbaar is, ook wanneer de sonde eerder start dan OneUptime, bewaart de sonde de SNMP-traps, syslog-berichten en flowrecords die binnenkomen, en stuurt ze door zodra OneUptime antwoordt, de oudste eerst. De sonde bewaart tot 2.000 traps, 5.000 berichten en 15.000 flowrecords, minder als ze groot zijn; daarboven laat ze de oudste vallen en logt ze hoeveel. Ze staan alleen in het geheugen van de sonde en gaan dus verloren wanneer de sonde opnieuw start.
+
 `PROBE_NAME` en `PROBE_DESCRIPTION` worden alleen gelezen door sondes die zich zelf registreren met `REGISTER_PROBE_KEY`, zoals de sondes die een zelf gehoste installatie voor elk project draait. Een aangepaste sonde neemt zijn naam en beschrijving over uit het dashboard.
 
 ## Probleemoplossing

@@ -638,6 +638,8 @@ In un container, una porta è raggiungibile da altre macchine solo con la rete d
 
 Il ricevitore syslog inoltra al massimo `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` messaggi al minuto, `600` per impostazione predefinita. Oltre questo limite continua a inoltrare i messaggi che legge come eventi di rete, fino ad altrettanti, scarta il resto e scrive nel log quanti ne ha scartati.
 
+Finché OneUptime non è raggiungibile, anche quando la sonda si avvia prima di OneUptime, la sonda conserva i trap SNMP, i messaggi syslog e i record di flusso che arrivano, e li invia appena OneUptime risponde, i più vecchi per primi. Conserva fino a 2.000 trap, 5.000 messaggi e 15.000 record di flusso, meno se sono grandi; oltre questo limite scarta i più vecchi e scrive nel log quanti. Sono solo nella memoria della sonda, quindi vanno persi quando la sonda si riavvia.
+
 `PROBE_NAME` e `PROBE_DESCRIPTION` vengono letti solo dalle sonde che si registrano da sole con `REGISTER_PROBE_KEY`, come le sonde che un'installazione self-hosted esegue per tutti i progetti. Una sonda personalizzata prende nome e descrizione dalla dashboard.
 
 ## Risoluzione dei problemi

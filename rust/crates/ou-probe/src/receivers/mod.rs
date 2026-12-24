@@ -10,7 +10,8 @@
 //! - they forward beside their receiving, so that a slow OneUptime costs no datagram
 //!   ([`receive_and_forward`]);
 //! - a forward that fails fast is sent again, within the 30 seconds one forward gets
-//!   ([`forward_with_retries`]), and one that is lost is logged;
+//!   ([`forward_with_retries`]);
+//! - `waiting`: what OneUptime does not take now is kept and goes when it does;
 //! - an IPv6 socket beside the IPv4 one on each port, where the host has IPv6 ([`bind_udp`],
 //!   [`bind_tcp`]);
 //! - `open_port`: ports below 1024, which the probe may not open itself;
@@ -24,9 +25,10 @@ mod recent_informs;
 pub mod snmp_trap;
 pub mod snmp_v3;
 pub mod syslog;
+mod waiting;
 
 use crate::batcher::is_retryable_client_error;
-use crate::client::ProbeClientError;
+use crate::client::{ProbeClientError, LONGEST_CONNECT};
 use open_port::{open_port, Transport};
 use parking_lot::Mutex;
 use rand::Rng;
@@ -45,6 +47,9 @@ pub const FORWARD_BUDGET: Duration = Duration::from_secs(30);
 
 /// How many times a forward that failed fast is sent again (`FLUSH_REQUEST_RETRIES`).
 pub const FORWARD_RETRIES: u32 = 2;
+
+/// How long a OneUptime that did not take a forward is left alone before the next one.
+const AWAY_PAUSE: Duration = Duration::from_secs(5);
 
 /// Unwraps IPv4-mapped IPv6 addresses (`::ffff:10.0.0.1` -> `"10.0.0.1"`).
 pub fn normalize_source_ip(ip: IpAddr) -> String {
@@ -199,10 +204,15 @@ impl std::fmt::Display for ForwardFailure {
     }
 }
 
-/// Whether a try ran out of the client's own time (`PROBE_API_REQUEST_TIMEOUT_IN_MS`), which
-/// reqwest reports as "operation timed out".
+/// Whether a try ran out of time, so that OneUptime may have what it sent: of the client's own
+/// (`PROBE_API_REQUEST_TIMEOUT_IN_MS`), which reqwest reports as "operation timed out", or of a
+/// proxy's before OneUptime.
 fn ran_out_of_time(error: &ProbeClientError) -> bool {
-    matches!(error, ProbeClientError::Transport(text) if text.contains("timed out"))
+    match error {
+        ProbeClientError::Transport(text) => text.contains("timed out"),
+        ProbeClientError::HttpStatus { status, .. } => matches!(status.as_u16(), 504 | 524),
+        _ => false,
+    }
 }
 
 /// How long to wait before the try after try `attempt` (0-based): the answer's `Retry-After`
@@ -228,8 +238,10 @@ fn retry_delay(attempt: u32, error: &ProbeClientError) -> Duration {
 /// - a try that fails fast, refused or answered 408, 429 or 5xx, is made again, twice at most
 ///   ([`retry_delay`]);
 /// - a refusal that sending again cannot change, a 4xx, is not;
-/// - no try starts that the 30 seconds cannot pay for, and a try that runs out of them, or out of
-///   the client's own time, is the last: OneUptime may have stored what it sent.
+/// - no try starts that the 30 seconds cannot pay for, the time it may take to connect included:
+///   cut off before it is connected, it would look like one that OneUptime did not answer;
+/// - a try that runs out of them, or out of the time of the client or a proxy, is the last:
+///   OneUptime may have stored what it sent.
 pub async fn forward_with_retries<T, F, Fut>(mut send: F) -> Result<T, ForwardFailure>
 where
     F: FnMut() -> Fut,
@@ -251,7 +263,7 @@ where
             return Err(ForwardFailure::Refused(error));
         }
         let wait = retry_delay(attempt, &error);
-        if started.elapsed() + wait >= FORWARD_BUDGET {
+        if started.elapsed() + wait + LONGEST_CONNECT >= FORWARD_BUDGET {
             return Err(ForwardFailure::Refused(error));
         }
         tokio::time::sleep(wait).await;
@@ -369,14 +381,16 @@ pub(crate) async fn recv_from_any(
 /// Runs `receive`, which ends when the receiver is to stop, and `forward` beside it: every
 /// `interval`, and at once when `batch_is_full` tells that a whole batch waits. A forward that
 /// OneUptime takes its time for keeps no datagram waiting on a socket, where the next ones would
-/// be lost. At the end the forward that runs is not cut off, and what is left is forwarded.
+/// be lost. `forward` answers whether OneUptime took what waited; if not, it is left alone for a
+/// while ([`AWAY_PAUSE`]), however much comes in. At the end the forward that runs is not cut off,
+/// and what is left is forwarded.
 pub(crate) async fn receive_and_forward<F>(
     receive: impl Future<Output = ()>,
     interval: Duration,
     batch_is_full: &Notify,
     forward: impl Fn() -> F,
 ) where
-    F: Future<Output = ()>,
+    F: Future<Output = bool>,
 {
     let received_all = Notify::new();
     let receiving = async {
@@ -393,7 +407,13 @@ pub(crate) async fn receive_and_forward<F>(
                 _ = tick.tick() => {}
                 () = batch_is_full.notified() => {}
             }
-            forward().await;
+            if forward().await {
+                continue;
+            }
+            tokio::select! {
+                () = received_all.notified() => break,
+                () = tokio::time::sleep(AWAY_PAUSE) => {}
+            }
         }
         forward().await;
     };
@@ -531,12 +551,34 @@ mod tests {
         receive_and_forward(receive, Duration::from_secs(60), &batch_is_full, || async {
             forwards.lock().push(started.elapsed().as_secs());
             tokio::time::sleep(Duration::from_secs(2)).await;
+            true
         })
         .await;
         assert_eq!(*received_until.lock(), Duration::from_secs(64));
         // After the interval, with the full batch, and what is left once that forward is through.
         assert_eq!(*forwards.lock(), [60, 63, 65]);
         assert_eq!(started.elapsed(), Duration::from_secs(67));
+    }
+
+    /// While OneUptime takes nothing it is asked every five seconds, however much comes in, and
+    /// once more at the end.
+    #[tokio::test(start_paused = true)]
+    async fn a_oneuptime_that_takes_nothing_is_left_alone_for_a_while() {
+        let started = tokio::time::Instant::now();
+        let batch_is_full = Notify::new();
+        let receive = async {
+            for _ in 0..200 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                batch_is_full.notify_one();
+            }
+        };
+        let forwards = Mutex::new(Vec::new());
+        receive_and_forward(receive, Duration::from_secs(1), &batch_is_full, || async {
+            forwards.lock().push(started.elapsed().as_millis());
+            false
+        })
+        .await;
+        assert_eq!(*forwards.lock(), [100, 5_100, 10_100, 15_100, 20_000]);
     }
 
     #[test]
@@ -663,6 +705,35 @@ mod tests {
         .await;
         assert_eq!(tries.len(), 1);
         assert!(matches!(outcome, Err(ForwardFailure::Refused(_))));
+    }
+
+    /// A proxy that did not hear from OneUptime in time says nothing of what OneUptime has.
+    #[tokio::test(start_paused = true)]
+    async fn a_try_that_ran_out_of_a_proxy_s_time_is_not_sent_again() -> io::Result<()> {
+        for status in [504, 524] {
+            let status = StatusCode::from_u16(status).map_err(io::Error::other)?;
+            let (outcome, tries) =
+                forward_over(vec![(Duration::ZERO, Err(answered(status, "", None)))]).await;
+            assert_eq!(tries.len(), 1, "{status}");
+            assert!(outcome.is_err());
+        }
+        Ok(())
+    }
+
+    /// A try that is cut off before it is connected would look like one without an answer. So none
+    /// starts without the time for both.
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_took_all_the_time_it_may_is_the_last_try() {
+        let (outcome, tries) = forward_over(vec![(
+            LONGEST_CONNECT,
+            Err(ProbeClientError::NotDelivered("operation timed out".into())),
+        )])
+        .await;
+        assert_eq!(tries.len(), 1);
+        assert!(matches!(
+            outcome,
+            Err(ForwardFailure::Refused(ProbeClientError::NotDelivered(_)))
+        ));
     }
 
     #[tokio::test(start_paused = true)]

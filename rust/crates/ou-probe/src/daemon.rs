@@ -1628,9 +1628,9 @@ mod tests {
     use crate::monitors::online_check::OnlineCheck;
     use crate::monitors::probe_egress::ReferenceSitesVerdict;
     use crate::monitors::snmp::{
-        encode_snmp_v3_priv_pdu_message, localize_snmp_v3_key, localize_snmp_v3_priv_key,
-        SnmpV3AuthProtocol, SnmpV3Pdu, SnmpV3PrivProtocol, SnmpV3SecurityContext, SnmpValue,
-        SnmpVarbind, PDU_TRAP_V2,
+        encode_snmp_v1_v2c_message, encode_snmp_v3_priv_pdu_message, localize_snmp_v3_key,
+        localize_snmp_v3_priv_key, SnmpError, SnmpV3AuthProtocol, SnmpV3Pdu, SnmpV3PrivProtocol,
+        SnmpV3SecurityContext, SnmpValue, SnmpVarbind, SnmpVersion, PDU_TRAP_V2,
     };
     use crate::receivers::snmp_trap::SNMP_TRAP_OID_VARBIND;
     use crate::test_support::{
@@ -2930,6 +2930,114 @@ mod tests {
         assert_eq!(report["isEnabled"], json!(false));
         assert_eq!(report["port"], Value::Null);
         assert_eq!(report["closedPorts"].as_array().map(Vec::len), Some(2));
+        Ok(())
+    }
+
+    fn link_down_trap() -> Result<Vec<u8>, SnmpError> {
+        let named = SnmpVarbind {
+            oid: SNMP_TRAP_OID_VARBIND.to_string(),
+            value: SnmpValue::ObjectIdentifier("1.3.6.1.6.3.1.1.5.3".to_string()),
+        };
+        encode_snmp_v1_v2c_message(SnmpVersion::V2c, "public", PDU_TRAP_V2, 1, 0, 0, &[named])
+    }
+
+    /// Issue #17705: in an update the probe of Docker Compose starts beside a OneUptime that is
+    /// not there yet. What the devices send it meanwhile is not lost.
+    #[tokio::test]
+    async fn a_trap_that_comes_before_the_probe_is_registered_is_passed_on() -> TestResult {
+        let Some(port) = crate::test_support::port_free_on_both_loopbacks() else {
+            eprintln!("skipped: this host has no IPv6 loopback");
+            return Ok(());
+        };
+        let is_there = Arc::new(AtomicBool::new(false));
+        let taken: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let answers = {
+            let (is_there, taken) = (Arc::clone(&is_there), Arc::clone(&taken));
+            move |Json(body): Json<Value>| {
+                let answer = if is_there.load(Ordering::SeqCst) {
+                    let traps = body["snmpTraps"].as_array().cloned();
+                    taken.lock().extend(traps.unwrap_or_default());
+                    Ok(Json(json!({})))
+                } else {
+                    Err(StatusCode::SERVICE_UNAVAILABLE)
+                };
+                async { answer }
+            }
+        };
+        let app = Router::new()
+            .route("/probe-ingest/alive", post(answers.clone()))
+            .route("/probe-ingest/probe/snmp-trap/batch", post(answers));
+        let mut cfg = daemon_config(&format!("http://{}", serve(app).await?), &[])?;
+        cfg.snmp_trap_receiver_enabled = true;
+        cfg.snmp_trap_receiver_port = port;
+        let exec = executor_asking(&cfg, Vec::new());
+        let daemon = ProbeDaemon::new(cfg)?
+            .with_executor(exec)
+            .with_registration_wait(|_, _, _| Duration::from_millis(20));
+        let receiver = Arc::clone(&daemon.snmp_trap_receiver);
+        let (runtime, shutdown) = runtime_and_shutdown();
+        let gate = runtime.gate().clone();
+        let (logs, _guard) = capture_logs();
+        let run = tokio::spawn(daemon.run_with_shutdown(runtime, shutdown.subscribe()));
+
+        let trap = link_down_trap()?;
+        let device = std::net::UdpSocket::bind("127.0.0.1:0")?;
+        wait_until(&|| {
+            // Nothing listens on the port in the first moments.
+            let _ = device.send_to(&trap, ("127.0.0.1", port));
+            receiver.buffered_count() > 0
+        })
+        .await?;
+        assert_eq!(logs.count("native Rust probe registered"), 0);
+        is_there.store(true, Ordering::SeqCst);
+        wait_until(&|| !taken.lock().is_empty()).await?;
+        assert_eq!(taken.lock()[0]["trapOid"], json!("1.3.6.1.6.3.1.1.5.3"));
+        shutdown.trigger(&gate);
+        joined(run).await??;
+        Ok(())
+    }
+
+    /// A trap opens incidents: it waits a second for others to go with it, where a syslog message
+    /// waits five.
+    #[tokio::test]
+    async fn a_trap_waits_only_a_moment() -> TestResult {
+        let port = crate::test_support::port_free_on_both_loopbacks;
+        let (Some(trap_port), Some(syslog_port)) = (port(), port()) else {
+            eprintln!("skipped: this host has no IPv6 loopback");
+            return Ok(());
+        };
+        let taken: Arc<Mutex<Vec<&str>>> = Arc::default();
+        let takes = |what: &'static str| {
+            let taken = Arc::clone(&taken);
+            post(move || {
+                taken.lock().push(what);
+                async { StatusCode::OK }
+            })
+        };
+        let app = Router::new()
+            .route("/probe-ingest/probe/snmp-trap/batch", takes("trap"))
+            .route("/probe-ingest/probe/syslog", takes("syslog message"));
+        let mut cfg = daemon_config(&format!("http://{}", serve(app).await?), &[])?;
+        cfg.snmp_trap_receiver_enabled = true;
+        cfg.snmp_trap_receiver_port = trap_port;
+        cfg.syslog_receiver_enabled = true;
+        cfg.syslog_receiver_port = syslog_port;
+        let daemon = ProbeDaemon::new(cfg)?;
+        let mut tasks = JoinSet::new();
+        let shutdown = ShutdownController::new();
+        daemon
+            .spawn_passive_receivers(&mut tasks, &shutdown.subscribe())
+            .await;
+
+        let device = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+        let message = b"<14>link down";
+        device.send_to(message, ("127.0.0.1", syslog_port)).await?;
+        let trap = link_down_trap()?;
+        device.send_to(&trap, ("127.0.0.1", trap_port)).await?;
+        wait_until(&|| taken.lock().len() == 2).await?;
+        assert_eq!(*taken.lock(), ["trap", "syslog message"]);
+        shutdown.trigger(&ou_runtime::StartupGate::new("OneUptime", "done"));
+        while tasks.join_next().await.is_some() {}
         Ok(())
     }
 

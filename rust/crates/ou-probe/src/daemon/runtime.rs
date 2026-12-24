@@ -56,6 +56,12 @@ impl ProbeDaemon {
 
         runtime_state.gate().open();
 
+        // Before the probe is registered: a device sends a trap once, also while the OneUptime
+        // that was started with this probe is not there yet.
+        if self.start_passive_receivers {
+            self.spawn_passive_receivers(&mut bg_tasks, &shutdown).await;
+        }
+
         let Some(probe_id) = self.register_until_answered(&readiness, &shutdown).await? else {
             while bg_tasks.join_next().await.is_some() {}
             return Ok(format!("stopped probe {local_control_addr}"));
@@ -115,6 +121,8 @@ impl ProbeDaemon {
         tasks: &mut JoinSet<()>,
         shutdown: &ShutdownSignal,
     ) {
+        // A trap opens incidents, so it waits only a moment for others to go with it.
+        const FLUSH_TRAPS_EVERY: Duration = Duration::from_secs(1);
         const FLUSH_EVERY: Duration = Duration::from_secs(5);
         let (config, closed) = (&self.config, &self.closed_ports);
         let port = |receiver, transport, port| ReceiverPort {
@@ -130,7 +138,7 @@ impl ProbeDaemon {
                 config.snmp_trap_receiver_port,
             );
             let receiver = (*self.snmp_trap_receiver).clone();
-            let run = |sockets, stop| receiver.run_on_sockets(sockets, FLUSH_EVERY, stop);
+            let run = |sockets, stop| receiver.run_on_sockets(sockets, FLUSH_TRAPS_EVERY, stop);
             closed
                 .listen(tasks, shutdown, config, port, bind_udp, run)
                 .await;
@@ -336,11 +344,6 @@ impl ProbeDaemon {
             }
             .with_current_subscriber(),
         );
-
-        // Optional passive receivers (non-fatal bind warnings matching Config.ts)
-        if self.start_passive_receivers {
-            self.spawn_passive_receivers(bg_tasks, shutdown).await;
-        }
 
         let daemon = self.clone();
         let stop_sig = shutdown.clone();
@@ -708,6 +711,7 @@ pub(super) fn alive_failure_reason(error: &ProbeClientError) -> String {
     match error {
         ProbeClientError::HttpStatus { status, .. } => format!("HTTP {}", status.as_u16()),
         ProbeClientError::Transport(text)
+        | ProbeClientError::NotDelivered(text)
         | ProbeClientError::Json(text)
         | ProbeClientError::Config(text) => text.clone(),
         ProbeClientError::Panicked(panicked) => panicked.to_string(),
