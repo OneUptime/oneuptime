@@ -720,7 +720,7 @@ async fn snmp_poll_pipeline_trap_routing_stale_sweep_and_flow_syslog_clickhouse(
             },
             "entityInfo": {
                 "manufacturer": "Cisco",
-                "modelName": "C9300-48P",
+                "model": "C9300-48P",
                 "serialNumber": "SN12345"
             },
             "oidResponses": [
