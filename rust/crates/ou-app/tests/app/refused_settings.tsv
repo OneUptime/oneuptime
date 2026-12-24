@@ -437,12 +437,12 @@ WorkflowLabelRule	criteria	"text"	update		Rule criteria must be an object.
 WorkflowLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
 WorkflowOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
 WorkflowOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
-WorkspaceNotificationSummary	(any create)		create		The summary has no channel to post in.	#17048 checks what a summary says and when it is sent
-WorkspaceNotificationSummary	channelNames	5	update		The summary has no channel to post in.	#17048 checks what a summary says and when it is sent
-WorkspaceNotificationSummary	channelNames	"text"	create		The summary has no items picked under What to Include.	#17048 checks what a summary says and when it is sent
-WorkspaceNotificationSummary	recurringInterval	"text"	update		recurringInterval is not a recurring interval. Send it as {"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}, with an interval type of Hour, Day, Week, Month or Year and a count of 1 or more.	#17048 checks what a summary says and when it is sent
-WorkspaceNotificationSummary	summaryItems	5	update		The summary has no items picked under What to Include.	#17048 checks what a summary says and when it is sent
-WorkspaceNotificationSummary	timezone	""	update		timezone is not a time zone. Send an IANA time zone name, such as "Europe/Berlin", "America/New_York" or "UTC". The summary goes out at the same time of day there all year.	#17048 checks what a summary says and when it is sent
+WorkspaceNotificationSummary	(any create)		create		The summary has no channel to post in.	
+WorkspaceNotificationSummary	channelNames	5	update		The summary has no channel to post in.	
+WorkspaceNotificationSummary	channelNames	"text"	create		The summary has no items picked under What to Include.	
+WorkspaceNotificationSummary	recurringInterval	"text"	update		recurringInterval is not a recurring interval. Send it as {"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}, with an interval type of Hour, Day, Week, Month or Year and a count of 1 or more.	
+WorkspaceNotificationSummary	summaryItems	5	update		The summary has no items picked under What to Include.	
+WorkspaceNotificationSummary	timezone	""	update		timezone is not a time zone. Send an IANA time zone name, such as "Europe/Berlin", "America/New_York" or "UTC". The summary goes out at the same time of day there all year.	
 XcpNgPool	collectionMethod	""	update		Collection method must be one of Agent, Probe.	
 XcpNgPoolLabelRule	criteria	"text"	update		Rule criteria must be an object.	
 XcpNgPoolLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
