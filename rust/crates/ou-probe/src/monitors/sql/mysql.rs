@@ -8,6 +8,7 @@ use crate::monitors::sql::{
 };
 use chrono::{NaiveDate, NaiveDateTime};
 use futures::TryStreamExt;
+use ou_database_agent::session::one_mysql_statement;
 use ou_http_kit::{behind_a_port, AnswerSize};
 use serde_json::Value;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
@@ -103,6 +104,12 @@ fn closed() -> DbError {
     DbError::new("Can't add new command when connection is in closed state")
 }
 
+/// Who wrote a statement: a person's runs once the server has taken it for one alone.
+enum Text<'a> {
+    Ours(&'a str),
+    OfAPerson(&'a str),
+}
+
 impl MySqlSession {
     /// Runs a statement (`runMySqlStatement`). A connection that does not answer within
     /// `timeout` is destroyed.
@@ -132,12 +139,13 @@ impl MySqlSession {
         limit: usize,
         timeout: Duration,
     ) -> Result<Vec<JsRow>, DbError> {
-        self.fetch_into(sql, limit, timeout, RowsRead::kept()).await
+        self.fetch_into(Text::Ours(sql), limit, timeout, RowsRead::kept())
+            .await
     }
 
     async fn fetch_into(
         &mut self,
-        sql: &str,
+        text: Text<'_>,
         limit: usize,
         timeout: Duration,
         mut rows: RowsRead,
@@ -145,7 +153,11 @@ impl MySqlSession {
         let connection = self.connection.as_mut().ok_or_else(closed)?;
         let size = &self.size;
         let read = async {
-            let mut stream = connection.fetch(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)));
+            let statement = match text {
+                Text::Ours(sql) => sqlx::raw_sql(sqlx::AssertSqlSafe(sql)),
+                Text::OfAPerson(sql) => one_mysql_statement(connection, sql).await?,
+            };
+            let mut stream = connection.fetch(statement);
             while let Some(row) = stream.try_next().await? {
                 size.row_is_read();
                 match rows.push(row.len(), || mysql_row(&row)) {
@@ -216,7 +228,7 @@ pub(crate) async fn run_query(
             .await?;
         session
             .fetch_into(
-                runnable_query(query),
+                Text::OfAPerson(runnable_query(query)),
                 max_rows + 1,
                 config.hard_statement_timeout(),
                 RowsRead::counted(),
@@ -312,6 +324,7 @@ fn mysql_date(date: NaiveDateTime) -> Value {
 mod tests {
     use super::*;
     use crate::monitors::sql::fakes::{self, script, Answer, FakeColumn};
+    use ou_testkit::TestMySqlDatabase;
     use serde_json::json;
 
     /// MySQL column types (`MYSQL_TYPE_…`) and flags.
@@ -423,9 +436,57 @@ mod tests {
                 "SET SESSION MAX_EXECUTION_TIME = 1000",
                 "SET SESSION SQL_SELECT_LIMIT = 3",
                 "START TRANSACTION READ ONLY",
+                "<prepare> select 1, name",
                 "select 1, name",
             ]
         );
+        Ok(())
+    }
+
+    /// The login may write.
+    #[tokio::test]
+    async fn a_real_server_runs_one_statement_and_writes_nothing(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for database in TestMySqlDatabase::on_each_server().await? {
+            database
+                .execute("CREATE TABLE orders (id INT, note VARCHAR(20), weight FLOAT)")
+                .await?;
+            database
+                .execute("INSERT INTO orders VALUES (1, 'a;b -- c', 7.12345)")
+                .await?;
+            let url = url::Url::parse(database.url())?;
+            let config = SqlConnectionConfig::from_json(
+                &json!({
+                    "databaseType": "MySQL",
+                    "host": url.host_str(),
+                    "port": url.port(),
+                    "databaseName": url.path().trim_start_matches('/'),
+                    "username": url.username(),
+                    "password": url.password(),
+                }),
+                15_000.0,
+            );
+            let mut order = JsRow::default();
+            order.insert("id", json!(1));
+            order.insert("note", json!("a;b -- c"));
+            order.insert("weight", json!(7.12345));
+            for sql in [
+                "select * from orders where note = 'a;b -- c' -- the first",
+                "/* Orders; all of them */ select * from `orders`;",
+                "# Orders\nselect * from orders where id = 1--0",
+            ] {
+                assert_eq!(run_query(&config, sql, 10).await, Ok(vec![order.clone()]));
+            }
+            // The server itself takes one statement alone.
+            for sql in [
+                "select 1; select 2",
+                "select 1; insert into orders (id) values (2)",
+            ] {
+                let error = run_query(&config, sql, 10).await.err();
+                assert_eq!(error.and_then(|error| error.number), Some(1064), "{sql}");
+            }
+            assert_eq!(database.number("SELECT COUNT(*) FROM orders").await?, 1);
+        }
         Ok(())
     }
 

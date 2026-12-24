@@ -80,11 +80,7 @@ pub fn validate_read_only_sql_for_dialect(
     if sql.trim().is_empty() {
         return Err("SQL query is required.".to_string());
     }
-    let stripped = strip_sql_comments_and_literals_for_dialect(
-        sql,
-        dialect,
-        "SQL query contains comments, quotes, or syntax that is not allowed in read-only data source queries.",
-    )?;
+    let stripped = strip_sql_comments_and_literals_for_dialect(sql, dialect)?;
     let without_trailing_semi = stripped.trim_end();
     let without_trailing_semi = without_trailing_semi
         .strip_suffix(';')

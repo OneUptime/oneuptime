@@ -494,8 +494,8 @@ pub enum SqlReadOnlyDialect {
     /// PostgreSQL and compatible engines (Redshift, CockroachDB): `--`, `/* */`,
     /// `'...'`/`"..."`, and `$tag$...$tag$` dollar-quoted strings (refused in custom checks).
     Postgres,
-    /// MySQL / MariaDB: `--` only starts a line comment when followed by whitespace, a control
-    /// character, or EOF; `#` starts a line comment; `/* */` (refusing `/*!`); `'...'`/`"..."`/`\`...\``.
+    /// MySQL / MariaDB: `--` only starts a line comment when followed by an ASCII blank or control
+    /// character, or EOF; `#` starts a line comment; `/* */`; `'...'`/`"..."`/`\`...\``.
     MySql,
     /// ClickHouse: `--` and `#` line comments, `/* */`, `'...'`/`"..."`/`\`...\``.
     ClickHouse,
@@ -636,6 +636,24 @@ const WRITE_REFUSAL: &str =
     "The query may only read: it holds a word that changes data or runs something.";
 const UNBALANCED_PARENS_REFUSAL: &str = "The query has unbalanced parentheses.";
 
+// What databases do not all read alike is refused, and says so.
+const ZERO_CHARACTER_REFUSAL: &str =
+    "Take the zero character (NUL) out of the query: databases read it in two ways.";
+const BACKSLASH_REFUSAL: &str = "Write a quote inside a text twice (''), not with a backslash \
+     before it: databases read a backslash in two ways.";
+const RUN_COMMENT_REFUSAL: &str = "Take out the comment that begins with /*! or /*M!: some \
+     databases run what is in it.";
+const NESTED_COMMENT_REFUSAL: &str =
+    "Take out the comment inside a comment: databases read it in two ways.";
+const COMMENT_START_REFUSAL: &str = "Begin a comment with -- and a blank: without the blank, or \
+     with # or //, databases read it in two ways.";
+const DOLLAR_QUOTE_REFUSAL: &str =
+    "Write a text between single quotes ('), not between dollar signs ($$).";
+const BRACKET_REFUSAL: &str = "Close every square bracket, and leave quotes and comments out of \
+     them: databases read those in two ways.";
+const OPEN_END_REFUSAL: &str =
+    "The query holds a quote, a square bracket or a comment that does not end.";
+
 /// A literal or quoted name's body, from the quote at `at`: where it ends, past its closing
 /// quote, or none when it never closes. A doubled quote is one quote of the body.
 fn skip_quoted(chars: &[char], at: usize, quote: char) -> Option<usize> {
@@ -653,23 +671,29 @@ fn skip_quoted(chars: &[char], at: usize, quote: char) -> Option<usize> {
     None
 }
 
-/// Skips a `/* ... */` block comment starting at `at`. Refuses `/*!` (MySQL conditional
-/// comments), nested `/*`, and unclosed block comments.
-fn skip_block_comment(chars: &[char], at: usize) -> Option<usize> {
-    if chars.get(at + 2) == Some(&'!') {
-        return None;
+/// Skips a `/* ... */` block comment starting at `at`. Refuses the comments that a database runs
+/// (`/*!` MySQL and MariaDB, `/*M!` MariaDB, `/*T!` TiDB), nested `/*`, and unclosed block
+/// comments.
+fn skip_block_comment(chars: &[char], at: usize) -> Result<usize, &'static str> {
+    let is_run = match chars.get(at + 2) {
+        Some('!') => true,
+        Some(letter) => letter.is_ascii_alphabetic() && chars.get(at + 3) == Some(&'!'),
+        None => false,
+    };
+    if is_run {
+        return Err(RUN_COMMENT_REFUSAL);
     }
     let mut i = at + 2;
     while i < chars.len() {
         if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-            return None;
+            return Err(NESTED_COMMENT_REFUSAL);
         }
         if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-            return Some(i + 2);
+            return Ok(i + 2);
         }
         i += 1;
     }
-    None
+    Err(OPEN_END_REFUSAL)
 }
 
 /// Skips a SQL Server `[...]` bracketed identifier starting at `at`. A doubled `]]` is an
@@ -777,14 +801,17 @@ pub fn has_balanced_parens(stripped_sql: &str) -> bool {
 /// Dialect-aware comment and literal blanker: blanks comments, string literals, and quoted
 /// identifiers in one pass using `dialect`'s lexing rules so comments inside quotes, quotes
 /// inside comments, or dialect-specific syntax (`#`, MySQL `--<non-ws>`, PostgreSQL `$tag$`,
-/// SQL Server `[...]`) cannot smuggle stacked statements or write keywords.
+/// SQL Server `[...]`) cannot smuggle stacked statements or write keywords. What cannot be read
+/// in one way alone is refused, with a sentence that says why.
 pub fn strip_sql_comments_and_literals_for_dialect(
     sql: &str,
     dialect: SqlReadOnlyDialect,
-    refusal: &str,
 ) -> Result<String, String> {
+    if sql.contains('\0') {
+        return Err(ZERO_CHARACTER_REFUSAL.to_string());
+    }
     if sql.contains("\\'") || sql.contains("\\\"") {
-        return Err(refusal.to_string());
+        return Err(BACKSLASH_REFUSAL.to_string());
     }
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len());
@@ -793,17 +820,18 @@ pub fn strip_sql_comments_and_literals_for_dialect(
         let ch = chars[i];
         let next = chars.get(i + 1).copied();
         if ch == '-' && next == Some('-') {
-            let after = chars.get(i + 2).copied();
-            let mysql_sep = after.is_none_or(|c| c.is_whitespace() || c.is_control());
+            let after = chars.get(i + 2);
+            let mysql_sep = after.is_none_or(|c| c.is_ascii_whitespace() || c.is_ascii_control());
             match dialect {
                 SqlReadOnlyDialect::MySql if !mysql_sep => {
-                    // In MySQL, `--` not followed by whitespace/control/EOF is not a comment.
+                    // In MySQL, `--` followed by anything but an ASCII blank or control character
+                    // is no comment.
                     out.push(ch);
                     i += 1;
                     continue;
                 }
                 SqlReadOnlyDialect::Generic if !mysql_sep => {
-                    return Err(refusal.to_string());
+                    return Err(COMMENT_START_REFUSAL.to_string());
                 }
                 _ => {
                     out.push(' ');
@@ -826,7 +854,7 @@ pub fn strip_sql_comments_and_literals_for_dialect(
                     continue;
                 }
                 SqlReadOnlyDialect::Generic => {
-                    return Err(refusal.to_string());
+                    return Err(COMMENT_START_REFUSAL.to_string());
                 }
                 SqlReadOnlyDialect::Postgres
                 | SqlReadOnlyDialect::MsSql
@@ -834,14 +862,11 @@ pub fn strip_sql_comments_and_literals_for_dialect(
             }
         }
         if ch == '/' && next == Some('/') && dialect == SqlReadOnlyDialect::Generic {
-            return Err(refusal.to_string());
+            return Err(COMMENT_START_REFUSAL.to_string());
         }
         if ch == '/' && next == Some('*') {
             out.push(' ');
-            match skip_block_comment(&chars, i) {
-                Some(end) => i = end,
-                None => return Err(refusal.to_string()),
-            }
+            i = skip_block_comment(&chars, i)?;
             continue;
         }
         if ch == '$'
@@ -851,7 +876,7 @@ pub fn strip_sql_comments_and_literals_for_dialect(
             )
             && is_dollar_quote_tag(&chars, i)
         {
-            return Err(refusal.to_string());
+            return Err(DOLLAR_QUOTE_REFUSAL.to_string());
         }
         if ch == '[' {
             match dialect {
@@ -860,12 +885,12 @@ pub fn strip_sql_comments_and_literals_for_dialect(
                     out.push(']');
                     match skip_mssql_bracket_identifier(&chars, i) {
                         Some(end) => i = end,
-                        None => return Err(refusal.to_string()),
+                        None => return Err(OPEN_END_REFUSAL.to_string()),
                     }
                     continue;
                 }
                 SqlReadOnlyDialect::Generic if generic_bracket_is_ambiguous(&chars, i) => {
-                    return Err(refusal.to_string());
+                    return Err(BRACKET_REFUSAL.to_string());
                 }
                 _ => {}
             }
@@ -875,7 +900,7 @@ pub fn strip_sql_comments_and_literals_for_dialect(
             out.push(ch);
             match skip_quoted(&chars, i, ch) {
                 Some(end) => i = end,
-                None => return Err(refusal.to_string()),
+                None => return Err(OPEN_END_REFUSAL.to_string()),
             }
             continue;
         }
@@ -883,14 +908,6 @@ pub fn strip_sql_comments_and_literals_for_dialect(
         i += 1;
     }
     Ok(out)
-}
-
-/// `stripAgentSqlCommentsAndLiterals`: one pass that blanks comments and string and identifier
-/// literals together under [`SqlReadOnlyDialect::Generic`], so quotes inside comments or comment
-/// openers inside strings cannot hide stacked statements or write keywords. What cannot be read
-/// safely is refused.
-pub fn strip_comments_and_literals(sql: &str, refusal: &str) -> Result<String, String> {
-    strip_sql_comments_and_literals_for_dialect(sql, SqlReadOnlyDialect::Generic, refusal)
 }
 
 /// Validates a custom read-only SQL query under `dialect`: one `SELECT` or `WITH` statement, no
@@ -909,8 +926,8 @@ pub fn check_custom_sql_for_dialect(
             "The query is longer than {DATABASE_AGENT_MAX_CUSTOM_SQL_LENGTH} characters."
         ));
     }
-    let stripped = strip_sql_comments_and_literals_for_dialect(sql, dialect, WRITE_REFUSAL)
-        .map_err(DatabaseAgentRefusal)?;
+    let stripped =
+        strip_sql_comments_and_literals_for_dialect(sql, dialect).map_err(DatabaseAgentRefusal)?;
     let without_strings = without_trailing_semicolon(&stripped);
     if without_strings.contains(';') {
         return refuse("The query must be one statement: nothing after a semicolon.");
@@ -1170,6 +1187,40 @@ pub fn freshness_refusal(
         _ => None,
     }
 }
+
+/// Texts with comments and quoted parts: each as it is written, what is left of it, and the number
+/// that MySQL and MariaDB answer (none: they refuse it).
+#[cfg(test)]
+pub(crate) const READ_AS_MYSQL: [(&str, &str, Option<i64>); 20] = [
+    ("SELECT 5 -- 3", "SELECT 5  ", Some(5)),
+    ("SELECT 5 -- 3\n+ 1", "SELECT 5  \n+ 1", Some(6)),
+    ("SELECT 5 -- 3\r+ 1", "SELECT 5  ", Some(5)),
+    ("SELECT 5 --\t3", "SELECT 5  ", Some(5)),
+    ("SELECT 5 --\u{b}3", "SELECT 5  ", Some(5)),
+    ("SELECT 5 --\u{1}3", "SELECT 5  ", Some(5)),
+    ("SELECT 5 --\u{7f}3", "SELECT 5  ", Some(5)),
+    ("SELECT 5 --\n+ 1", "SELECT 5  \n+ 1", Some(6)),
+    ("SELECT 5 --", "SELECT 5  ", Some(5)),
+    ("SELECT 5--3", "SELECT 5--3", Some(8)),
+    ("SELECT 5--\u{a0}3", "SELECT 5--\u{a0}3", None),
+    ("SELECT 5--\u{85}3", "SELECT 5--\u{85}3", None),
+    ("SELECT 5--\u{2003}3", "SELECT 5--\u{2003}3", None),
+    ("SELECT 5 # 3\n+ 1", "SELECT 5  \n+ 1", Some(6)),
+    ("SELECT 5 # 3\r+ 1", "SELECT 5  ", Some(5)),
+    ("SELECT 5 /* 3 */ + 1", "SELECT 5   + 1", Some(6)),
+    ("SELECT 5 /*/ 3 */ + 1", "SELECT 5   + 1", Some(6)),
+    ("SELECT 5 /* -- */ + 1 # */", "SELECT 5   + 1  ", Some(6)),
+    (
+        "SELECT LENGTH('-- it''s # /*')",
+        "SELECT LENGTH('')",
+        Some(12),
+    ),
+    (
+        "SELECT `a``b -- c` FROM (SELECT 5 AS `a``b -- c`) AS t",
+        "SELECT `` FROM (SELECT 5 AS ``) AS t",
+        Some(5),
+    ),
+];
 
 #[cfg(test)]
 mod tests {
@@ -1439,6 +1490,60 @@ mod tests {
     }
 
     #[test]
+    fn comments_and_quoted_text_are_read_as_mysql_reads_them() {
+        for (sql, left, _) in READ_AS_MYSQL {
+            assert_eq!(
+                strip_sql_comments_and_literals_for_dialect(sql, SqlReadOnlyDialect::MySql)
+                    .as_deref(),
+                Ok(left),
+                "{sql:?}"
+            );
+        }
+        // Two dashes begin a comment in every database with an ASCII blank after them alone.
+        for sql in ["SELECT 5--3", "SELECT 5--\u{a0}3", "SELECT 5--\u{85}3"] {
+            assert_eq!(
+                strip_sql_comments_and_literals_for_dialect(sql, SqlReadOnlyDialect::Generic),
+                Err(COMMENT_START_REFUSAL.to_string()),
+                "{sql:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_databases_read_in_two_ways_is_refused_and_says_so() {
+        use SqlReadOnlyDialect::{Generic, MsSql, MySql, Postgres};
+        for (dialect, sql, why) in [
+            (MySql, "SELECT 'it\\'s'", BACKSLASH_REFUSAL),
+            (MySql, "SELECT \"a\\\"b\"", BACKSLASH_REFUSAL),
+            (MySql, "SELECT 1 /*! + 1 */", RUN_COMMENT_REFUSAL),
+            (MySql, "SELECT 1 /*!50700 + 1 */", RUN_COMMENT_REFUSAL),
+            (MySql, "SELECT 1 /*M! + 1 */", RUN_COMMENT_REFUSAL),
+            (MySql, "SELECT 1 /*M!100600 + 1 */", RUN_COMMENT_REFUSAL),
+            (Generic, "SELECT 1 /*T! + 1 */", RUN_COMMENT_REFUSAL),
+            (MySql, "SELECT 1 /* a /* b */", NESTED_COMMENT_REFUSAL),
+            (MySql, "SELECT 1 /* a", OPEN_END_REFUSAL),
+            (MySql, "SELECT 'a", OPEN_END_REFUSAL),
+            (MySql, "SELECT `a", OPEN_END_REFUSAL),
+            (MsSql, "SELECT [a", OPEN_END_REFUSAL),
+            (MySql, "SELECT 1\0", ZERO_CHARACTER_REFUSAL),
+            (Generic, "SELECT 1 # one", COMMENT_START_REFUSAL),
+            (Generic, "SELECT 1 // one", COMMENT_START_REFUSAL),
+            (Postgres, "SELECT $$a$$", DOLLAR_QUOTE_REFUSAL),
+            (Generic, "SELECT [a'b]", BRACKET_REFUSAL),
+        ] {
+            assert_eq!(
+                check_custom_sql_for_dialect(sql, dialect),
+                Err(DatabaseAgentRefusal(why.to_string())),
+                "{sql:?}"
+            );
+        }
+        // A comment that says something loud is still a comment.
+        for sql in ["SELECT 1 /* ! */", "SELECT 1 /* Mind! */", "SELECT 1 /**/"] {
+            assert!(check_custom_sql_for_dialect(sql, MySql).is_ok(), "{sql:?}");
+        }
+    }
+
+    #[test]
     fn checks_are_judged_against_the_catalog_read() {
         let mut catalog = DatabaseAgentCatalog::new();
         catalog.insert(
@@ -1582,12 +1687,14 @@ mod tests {
         assert_eq!(freshness_refusal(&fresh_ok, &catalog), None);
 
         // Extra SQL dialect lexing edge cases (doubled quotes, block comments, dollar tags, brackets, too-long query).
-        assert!(strip_comments_and_literals("SELECT 'it''s' /* ok */ FROM t", "refused").is_ok());
-        assert!(strip_comments_and_literals("SELECT /* unclosed", "refused").is_err());
-        assert!(strip_comments_and_literals("SELECT [unclosed FROM t", "refused").is_err());
-        assert!(strip_comments_and_literals("SELECT ['unclosed] FROM t", "refused").is_err());
-        assert!(strip_comments_and_literals("SELECT [a -- b] FROM t", "refused").is_err());
-        assert!(strip_comments_and_literals("SELECT [a $tag$ b] FROM t", "refused").is_err());
+        let strip =
+            |sql| strip_sql_comments_and_literals_for_dialect(sql, SqlReadOnlyDialect::Generic);
+        assert!(strip("SELECT 'it''s' /* ok */ FROM t").is_ok());
+        assert!(strip("SELECT /* unclosed").is_err());
+        assert!(strip("SELECT [unclosed FROM t").is_err());
+        assert!(strip("SELECT ['unclosed] FROM t").is_err());
+        assert!(strip("SELECT [a -- b] FROM t").is_err());
+        assert!(strip("SELECT [a $tag$ b] FROM t").is_err());
         assert!(
             check_custom_sql_for_dialect("SELECT $ FROM t", SqlReadOnlyDialect::Postgres).is_ok()
         );
@@ -1634,9 +1741,7 @@ mod tests {
             SqlReadOnlyDialect::from(DatabaseAgentEngine::Mysql),
             SqlReadOnlyDialect::MySql
         );
-        assert!(
-            strip_comments_and_literals("SELECT /* outer /* inner */ */ 1", "refused").is_err()
-        );
+        assert!(strip("SELECT /* outer /* inner */ */ 1").is_err());
         Ok(())
     }
 }
