@@ -173,8 +173,8 @@ Hvert 15. minutt går OneUptime gjennom unntakene dine etter nye, etter dem som 
 
 | Funn | Når OneUptime registrerer det | Pull requesten |
 | --- | --- | --- |
-| **Nytt unntak** | Et unntak som ble sett for første gang i løpet av de siste 24 timene, og som allerede har skjedd 3 ganger eller mer. | Retter unntaket, eller håndterer det bedre. |
-| **Topp i unntak** | Et unntak som har skjedd 10 ganger eller mer i løpet av den siste timen, med 5 ganger eller mer sin timerate fra de 24 timene før. | Retter unntaket, eller håndterer det bedre. |
+| **Nytt unntak** | Et unntak som ble sett for første gang i løpet av de siste 48 timene, som har skjedd 3 ganger eller mer og fortsatt skjer. I en tjenestes første 24 timer, når ingen ennå kan si hvilke av feilene dens som er nye, kreves 50 eller mer. | Retter unntaket, eller håndterer det bedre. |
+| **Topp i unntak** | Et unntak som ble sett for første gang for mer enn 48 timer siden, og som har skjedd 10 ganger eller mer i løpet av den siste timen, med 5 ganger eller mer sin timerate fra de 24 timene før. | Retter unntaket, eller håndterer det bedre. |
 | **Manglende stack trace** | Unntakene en tjeneste registrerte det siste døgnet har ingen stack trace og har til sammen skjedd 20 ganger eller mer. | Får tjenesten til å registrere en stack trace med hvert unntak. |
 
 Pull requesten for et nytt eller økende unntak er unntakets egen AI-oppgave, den som siden **Fiks med AI** til unntaket starter, og den venter til OneUptime AI har undersøkt funnet. Finner den koden som har skylden (`code-fault`), retter pull requesten den, slik **Rett koden** gjør. Finner den en forventet feil (`user-error` eller `expected-denial`), håndterer pull requesten feilen bedre, slik **Håndter feilen bedre** gjør. Enhver annen konklusjon åpner ingen pull request av seg selv. Med **Arkiver forventede unntak** slått på arkiveres en forventet avvisning i stedet og får ingen pull request.

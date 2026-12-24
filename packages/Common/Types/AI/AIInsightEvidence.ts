@@ -109,22 +109,12 @@ export interface ExceptionStackTraceInsightEvidence {
   withStackTraceCount: number;
 }
 
-// Evidence for ErrorLogSpike insights.
+// Evidence for ErrorLogSpike insights: what the resource logged.
 export interface LogSpikeInsightEvidence {
   recentErrorCount: number;
   baselineHourlyAverage: number;
   spikeMultiplier: number;
   windowMinutes: number;
-  /*
-   * What logged the most errors. An entry that is no service - a host, a
-   * cluster, a web application - says its kind (the resource's table): it
-   * may be called like a service.
-   */
-  topServices: Array<{
-    serviceName: string;
-    count: number;
-    resourceType?: string | undefined;
-  }>;
 }
 
 // Evidence for TraceLatencyRegression insights.

@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use chrono::{DateTime, Utc};
 use ou_db_pg::find_table;
 use ou_db_pg::owned_scope::{owned_through, ABOUT_THE_PROJECT};
 use sqlx::postgres::PgRow;
@@ -51,6 +52,8 @@ pub struct Place {
     pub kind: String,
     /// What its lists and pages call it.
     pub name: String,
+    /// Since when OneUptime knows it: most resources are made by their first telemetry.
+    pub known_since: DateTime<Utc>,
 }
 
 impl Place {
@@ -93,6 +96,7 @@ pub async fn places(pool: &PgPool, project_id: Uuid, named: &[Uuid]) -> HashMap<
                 id: row.try_get("resource").ok()?,
                 kind: row.try_get("kind").ok()?,
                 name: row.try_get::<Option<String>, _>("name").ok()??,
+                known_since: row.try_get("since").ok()?,
             };
             (!place.name.is_empty()).then_some((place.id, place))
         })
@@ -169,22 +173,23 @@ fn resources_sql() -> String {
             let name = name_column(kind);
             format!(
                 r#"SELECT r."_id" AS "named", '{kind}' AS "kind", r."_id" AS "resource", NULL::uuid AS "store",
-                          CASE WHEN r."deletedAt" IS NULL THEN r."{name}"::text END AS "name"
+                          CASE WHEN r."deletedAt" IS NULL THEN r."{name}"::text END AS "name",
+                          r."createdAt" AS "since"
                      FROM "{kind}" r WHERE r."projectId" = $1 AND r."_id" = ANY($2)"#
             )
         })
         .collect();
     reads.push(format!(
-        r#"SELECT t."_id", '{TABLE}', t."_id", t."dataStoreId", t."name"::text
+        r#"SELECT t."_id", '{TABLE}', t."_id", t."dataStoreId", t."name"::text, t."createdAt"
              FROM "{TABLE}" t WHERE t."projectId" = $1 AND t."_id" = ANY($2)"#
     ));
     reads.push(format!(
-        r#"SELECT c."_id", '{TABLE}', t."_id", t."dataStoreId", t."name"::text
+        r#"SELECT c."_id", '{TABLE}', t."_id", t."dataStoreId", t."name"::text, t."createdAt"
              FROM "DataCheck" c JOIN "{TABLE}" t ON t."_id" = c."dataAssetId"
             WHERE c."projectId" = $1 AND c."_id" = ANY($2)"#
     ));
     reads.push(format!(
-        r#"SELECT d."resource_id", d."kind", d."resource_id", NULL::uuid, NULL::text
+        r#"SELECT d."resource_id", d."kind", d."resource_id", NULL::uuid, NULL::text, NULL::timestamptz
              FROM "ou_deleted_resources" d
             WHERE d."project_id" = $1 AND d."resource_id" = ANY($2) AND d."kind" <> '{TABLE}'"#
     ));
@@ -228,6 +233,7 @@ mod tests {
             id: Uuid::from_u128(1),
             kind: kind.to_string(),
             name: "checkout".to_string(),
+            known_since: DateTime::UNIX_EPOCH,
         };
         let (service, cluster) = (place("Service"), place("ProxmoxCluster"));
         assert_eq!(service.service_id(), Some(Uuid::from_u128(1)));

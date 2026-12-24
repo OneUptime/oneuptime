@@ -694,8 +694,8 @@ async fn the_server_s_ai_insight_scan_files_a_new_exception() -> TestResult {
     .await?;
     let service_id = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
-           VALUES ($1, 1, $2, 'checkout', $3)"#,
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "createdAt")
+           VALUES ($1, 1, $2, 'checkout', $3, NOW() - INTERVAL '30 days')"#,
     )
     .bind(service_id)
     .bind(project_id)

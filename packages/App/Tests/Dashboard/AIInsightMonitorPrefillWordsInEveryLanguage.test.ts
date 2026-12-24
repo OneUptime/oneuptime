@@ -114,7 +114,7 @@ function placeholdersOf(text: string): Array<string> {
 
 describe("an AI insight's monitor, in every language", () => {
   test("the prefill's sentences are read, every one of them an English key", () => {
-    expect(PREFILL_KEYS.length).toBeGreaterThanOrEqual(69);
+    expect(PREFILL_KEYS.length).toBeGreaterThanOrEqual(67);
     expect(
       PREFILL_KEYS.filter((key: string): boolean => {
         return ENGLISH[key] !== key;

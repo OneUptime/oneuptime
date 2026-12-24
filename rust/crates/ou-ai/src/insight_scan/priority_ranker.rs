@@ -247,21 +247,6 @@ pub fn extract_service_name(service_name: Option<&str>, evidence: Option<&Value>
     if !direct.is_empty() {
         return direct;
     }
-    if let Some(name) = evidence
-        .and_then(Value::as_object)
-        .and_then(|e| e.get("logSpike"))
-        .and_then(Value::as_object)
-        .and_then(|s| s.get("topServices"))
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(Value::as_object)
-        .and_then(|first| first.get("serviceName"))
-        .and_then(Value::as_str)
-        .map(|s| normalize_name(Some(s)))
-        .filter(|s| !s.is_empty())
-    {
-        return name;
-    }
     for path in [
         &["llmBadAnswer", "serviceName"][..],
         &["llmToolLoop", "serviceName"][..],

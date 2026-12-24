@@ -133,7 +133,7 @@ fn a_cluster_that_is_called_like_a_service_has_not_its_tier() {
             title: "More errors than usual in billing".to_string(),
             detail_markdown: String::new(),
             severity: "High",
-            evidence: json!({ "logSpike": { "topServices": [{ "serviceName": "billing" }] } }),
+            evidence: json!({ "llmBadAnswer": { "serviceName": "billing" } }),
             service_name: Some("billing".to_string()),
             resource_id,
             telemetry_service_id: None,
@@ -165,13 +165,6 @@ fn covers_extractors_occurrence_counts_and_direct_rum_signals() {
     assert_eq!(extract_service_id(None, None), "");
 
     assert_eq!(extract_service_name(Some("  Billing "), None), "billing");
-    assert_eq!(
-        extract_service_name(
-            None,
-            Some(&json!({"logSpike": {"topServices": [{"serviceName": "Checkout"}]}}))
-        ),
-        "checkout"
-    );
     assert_eq!(
         extract_service_name(
             None,

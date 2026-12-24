@@ -179,12 +179,12 @@ fn telemetry(project_id: Uuid, shop: Uuid, payroll: Uuid) -> (Vec<Value>, Vec<Va
             400,
         ));
     }
-    for index in 0..60 {
-        let start = now - Duration::minutes(50) + Duration::seconds(index * 30);
+    for index in 0..120 {
+        let start = now - Duration::minutes(50) + Duration::seconds(index * 20);
         let trace_id = format!("{:032x}", 20_000 + index);
-        let duration_ms = if index == 59 { 2500 } else { 2400 };
+        let duration_ms = if index == 119 { 2500 } else { 2400 };
         spans.push(span(&trace_id, None, "GET /orders", start, duration_ms));
-        if index == 59 {
+        if index == 119 {
             let parent = format!("root-{trace_id}");
             for load in 0..30 {
                 let start = start + Duration::milliseconds(10 + load * 80);
@@ -343,8 +343,11 @@ async fn an_insight_tells_what_everybody_who_reads_it_may_read() -> TestResult {
         assert_eq!(priority["dailyCostIncreaseUsd"], 600.0, "{priority}");
         assert_eq!(priority["connectedServiceCount"], 1, "{priority}");
     }
-    let spike = &find(&open, "ErrorLogSpike", "shop")?.evidence["logSpike"];
-    assert_eq!(spike["recentErrorCount"], 350);
+    // A spike is that of a service's own lines, whoever reads it.
+    for (service, lines) in [("shop", 200), ("payroll", 150)] {
+        let spike = &find(&open, "ErrorLogSpike", service)?.evidence["logSpike"];
+        assert_eq!(spike["recentErrorCount"], lines);
+    }
     let slow = find(&open, "TraceLatencyRegression", "shop")?;
     assert!(slow.text.contains("SELECT salary"), "{}", slow.text);
 
@@ -354,15 +357,8 @@ async fn an_insight_tells_what_everybody_who_reads_it_may_read() -> TestResult {
     for kind in KINDS {
         project.assert_tells_of_the_shop_alone(find(&narrowed, kind, "shop")?);
     }
-    let spike = &find(&narrowed, "ErrorLogSpike", "shop")?.evidence["logSpike"];
-    assert_eq!(spike["recentErrorCount"], 200);
-    assert_eq!(
-        spike["topServices"],
-        json!([{ "serviceName": "shop", "count": 200 }])
-    );
     // Whoever reads payroll's insights reads payroll, and the shop.
     let spike = find(&narrowed, "ErrorLogSpike", "payroll")?;
-    assert_eq!(spike.evidence["logSpike"]["recentErrorCount"], 350);
     assert!(spike.text.contains("shop"), "{}", spike.text);
 
     // The five are one episode still, with one of them leading its fix.
@@ -384,7 +380,19 @@ async fn what_was_written_before_leaves_the_others_out_once() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
     let project = Project::open(&pool, &clickhouse).await?;
-    let open = project.scan(5).await?;
+    project.scan(5).await?;
+    // A log spike named the services with the most lines then.
+    sqlx::query(
+        r#"UPDATE "AIInsight" SET "evidence" = jsonb_set("evidence", '{logSpike,topServices}', $1)
+            WHERE "insightType" = 'ErrorLogSpike'"#,
+    )
+    .bind(json!([
+        { "serviceName": "shop", "count": 200 },
+        { "serviceName": "payroll", "count": 150 },
+    ]))
+    .execute(&pool)
+    .await?;
+    let open = written(&pool, project.id).await?;
 
     // Where nobody is kept from anything, the insights stay as they are.
     sqlx::raw_sql(LEAVE_OTHERS_OUT).execute(&pool).await?;

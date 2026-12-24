@@ -173,8 +173,8 @@ Every 15 minutes OneUptime looks through your exceptions for new ones, ones that
 
 | Finding | When OneUptime files it | The pull request |
 | --- | --- | --- |
-| **New Exception** | An exception first seen in the last 24 hours that already happened 3 or more times. | Fixes the exception, or handles it better. |
-| **Exception Spike** | An exception that happened 10 or more times in the last hour, at 5 or more times its hourly rate over the 24 hours before. | Fixes the exception, or handles it better. |
+| **New Exception** | An exception first seen in the last 48 hours that happened 3 or more times and still happens. In a service's first 24 hours, when nobody can tell yet which of its errors are new, it takes 50 or more. | Fixes the exception, or handles it better. |
+| **Exception Spike** | An exception first seen more than 48 hours ago that happened 10 or more times in the last hour, at 5 or more times its hourly rate over the 24 hours before. | Fixes the exception, or handles it better. |
 | **Missing Stack Trace** | The exceptions a service recorded in the last day carry no stack trace, and together happened 20 or more times. | Makes the service record a stack trace with each exception. |
 
 A new or rising exception's pull request is the exception's own AI task, the one its **Fix with AI** page starts, and it waits for OneUptime AI to look into the finding. When it finds the code at fault (`code-fault`), the pull request fixes it, as **Fix the code** does. When it finds an expected error (`user-error` or `expected-denial`), the pull request handles the error better, as **Handle the error better** does. Any other verdict opens no pull request on its own. With **Archive exceptions that are expected** on, an expected denial is archived instead, and gets no pull request.

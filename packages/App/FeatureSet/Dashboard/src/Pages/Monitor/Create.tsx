@@ -121,6 +121,7 @@ import AIInsightType from "Common/Types/AI/AIInsightType";
 import {
   AI_INSIGHT_MONITOR_QUERY_PARAM,
   AIInsightMetricShape,
+  AIInsightMonitorContext,
   AIInsightMonitorInput,
   AIInsightMonitorSeedIds,
   buildAIInsightMonitorPrefill,
@@ -128,6 +129,7 @@ import {
 } from "../../Utils/AIInsightMonitorPrefill";
 import {
   AI_INSIGHT_MONITOR_SELECT,
+  fetchAIInsightEntityKey,
   fetchAIInsightMetricShape,
   fetchAIInsightMonitorSeedIds,
   toAIInsightMonitorInput,
@@ -1605,9 +1607,19 @@ const MonitorCreate: FunctionComponent<
           })
         : null;
 
-    const blocker: string | null = getAIInsightMonitorBlocker(input, {
+    // A service is watched by its id; a host or a cluster by its Inventory key.
+    const entityKey: string | null =
+      input.insightType === AIInsightType.ErrorLogSpike &&
+      !input.telemetryServiceId
+        ? await fetchAIInsightEntityKey(insight.resourceId)
+        : null;
+
+    const context: AIInsightMonitorContext = {
       metricShape: metricShape,
-    });
+      entityKey: entityKey,
+    };
+
+    const blocker: string | null = getAIInsightMonitorBlocker(input, context);
 
     if (blocker) {
       setError(blocker);
@@ -1633,7 +1645,7 @@ const MonitorCreate: FunctionComponent<
     const prefill: JSONObject | null = buildAIInsightMonitorPrefill({
       insight: input,
       seeds: seeds,
-      context: { metricShape: metricShape },
+      context: context,
     });
 
     if (prefill) {

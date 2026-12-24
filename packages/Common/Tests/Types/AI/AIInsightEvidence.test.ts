@@ -146,10 +146,6 @@ const logSpikeEvidence: LogSpikeInsightEvidence = {
   baselineHourlyAverage: 30,
   spikeMultiplier: 30,
   windowMinutes: 60,
-  topServices: [
-    { serviceName: "checkout", count: 700 },
-    { serviceName: "payments", count: 200 },
-  ],
 };
 
 const latencyEvidence: LatencyInsightEvidence = {
@@ -790,19 +786,6 @@ describe("AIInsightEvidence", () => {
     expect(Object.keys(restored.log!)).not.toContain("pattern");
     expect(restored.log?.error?.sampleMatches).toBe(18);
     expect(restored.log?.failedSampleSize).toBe(20);
-  });
-
-  test("log spike topServices preserves order", () => {
-    const restored: AIInsightEvidence = roundTrip({
-      logSpike: logSpikeEvidence,
-    });
-    expect(
-      restored.logSpike?.topServices.map(
-        (service: { serviceName: string; count: number }) => {
-          return service.serviceName;
-        },
-      ),
-    ).toEqual(["checkout", "payments"]);
   });
 
   test("deployRegression.response round-trips offending PRs, posted comments, rollback, and git revert metadata", () => {
