@@ -23,6 +23,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+mod rule_minutes;
+
 #[test]
 fn recording_rule_expression_evaluates_precedence_parens_unary_and_guards() {
     let vars = HashMap::from([
@@ -219,8 +221,6 @@ fn recording_rule_concurrency_defaults_to_8_and_enforces_min_1() {
         vec!["a".to_string(), "b".to_string(), "c".to_string()]
     );
     assert_eq!(text_array(Some(&json!(["x", 1, "y"]))), vec!["x", "y"]);
-    assert!(is_safe_attr_key("http.method"));
-    assert!(!is_safe_attr_key("bad;drop"));
     assert_eq!(ch_metric_agg_expr("Avg"), "toFloat64(avg(value))");
     assert_eq!(ch_metric_agg_expr("Count"), "toFloat64(count())");
     assert_eq!(ch_metric_agg_expr("Min"), "toFloat64(min(value))");
@@ -615,7 +615,8 @@ async fn live_pg_ch_valkey_telemetry_executor_covers_exceptions_recording_rules_
         compute_recording_rules(
             &bad_ch_deps,
             RecordingRuleSource::Logs,
-            &JobDeadline::none()
+            &JobDeadline::none(),
+            Utc::now()
         )
         .await?,
         0
@@ -960,7 +961,7 @@ async fn live_pg_ch_valkey_telemetry_executor_covers_exceptions_recording_rules_
     let expired_dl = JobDeadline::none();
     expired_dl.end(crate::execution::DeadlineReason::Timeout("expired".into()));
     assert_eq!(
-        compute_recording_rules(&deps, RecordingRuleSource::Logs, &expired_dl).await?,
+        compute_recording_rules(&deps, RecordingRuleSource::Logs, &expired_dl, now).await?,
         0
     );
     // Rollback path when ClickHouse query fails against unreachable CH!
