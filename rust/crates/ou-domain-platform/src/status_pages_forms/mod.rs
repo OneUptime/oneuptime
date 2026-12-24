@@ -7,6 +7,7 @@
 mod embedded_and_maintenance;
 mod follow_up_records;
 mod follow_up_reply;
+mod form_submission_automations;
 mod form_submit_and_follow_up;
 mod staff_follow_up;
 mod status_pages;
@@ -19,6 +20,8 @@ pub use follow_up_records::{
     FORM_FOLLOW_UP_RECORD_GONE_MESSAGE,
 };
 use follow_up_reply::*;
+pub use form_submission_automations::FormAutomations;
+use form_submission_automations::*;
 use form_submit_and_follow_up::*;
 use staff_follow_up::*;
 pub use status_pages::*;
