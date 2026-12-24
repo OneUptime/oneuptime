@@ -9,8 +9,10 @@
 //! - Enforces `MAX_OTLP_REQUEST_BYTES` (50 MiB wire) and
 //!   `MAX_DECOMPRESSED_OTLP_BODY_BYTES` (64 MiB decompressed) -> HTTP `413`.
 
-use flate2::read::{DeflateDecoder, MultiGzDecoder, ZlibDecoder};
+use flate2::bufread::GzDecoder;
+use flate2::read::{DeflateDecoder, ZlibDecoder};
 use http::{HeaderMap, StatusCode};
+use ou_security::http_guards::MAX_GZIP_STREAMS;
 use ruzstd::decoding::StreamingDecoder;
 use std::io::Read;
 use thiserror::Error;
@@ -341,13 +343,7 @@ pub fn decompress_payload_with_limit(
             if raw.is_empty() {
                 return Ok(Vec::new());
             }
-            let mut out = Vec::new();
-            read_bounded(
-                &mut MultiGzDecoder::new(raw),
-                &mut out,
-                max_decompressed_bytes,
-            )?;
-            Ok(out)
+            gunzip(raw, max_decompressed_bytes)
         }
         ContentEncoding::Deflate => {
             if raw.is_empty() {
@@ -372,6 +368,21 @@ pub fn decompress_payload_with_limit(
             decompress_zstd_frames(raw, max_decompressed_bytes, max_zstd_window_bytes)
         }
     }
+}
+
+/// Unpacks gzip, to `limit` bytes at most. It may be several streams, one after another: all are
+/// read, as zlib does, up to zeros that only fill it up.
+pub fn gunzip(packed: &[u8], limit: usize) -> Result<Vec<u8>, DecompressError> {
+    let (mut out, mut rest) = (Vec::new(), packed);
+    for _ in 0..MAX_GZIP_STREAMS {
+        let mut stream = GzDecoder::new(rest);
+        read_bounded(&mut stream, &mut out, limit)?;
+        rest = stream.into_inner();
+        if rest.first().is_none_or(|next| *next == 0) {
+            return Ok(out);
+        }
+    }
+    Err(DecompressError::DecompressedTooLarge { limit })
 }
 
 /// Undoes a zstd body as libzstd does under Node's `zlib.zstdDecompress`
