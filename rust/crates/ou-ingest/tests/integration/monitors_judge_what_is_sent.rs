@@ -4,7 +4,9 @@
 
 use async_trait::async_trait;
 use axum::body::Body;
+use axum::extract::RawQuery;
 use axum::http::{Method, Request, StatusCode};
+use axum::routing::get;
 use axum::Router;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
@@ -17,6 +19,7 @@ use ou_db_pg::{
     PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
 };
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_ingest::auth::{
     MemoryIngestBuffer, PgJobEnqueuer, TelemetryKeyPolicy, TelemetryState, INGEST_JOB_QUEUES,
 };
@@ -43,6 +46,8 @@ use ou_monitor::snmp_trap_routing::process_snmp_trap;
 use ou_monitor::telemetry_monitor::{
     IncomingEmailIngestJob, ServerMonitorIngestJob, TelemetryMonitorEvaluator,
 };
+use ou_probe::config::ProbeConfig;
+use ou_probe::monitors::MonitorExecutor;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
@@ -329,6 +334,20 @@ impl Project {
         Ok(id)
     }
 
+    /// Has the monitor checked by the probe.
+    async fn assign(&self, monitor: Uuid, probe: Uuid) -> TestResult {
+        sqlx::query(
+            r#"INSERT INTO "MonitorProbe" ("version", "projectId", "probeId", "monitorId", "isEnabled")
+               VALUES (1, $1, $2, $3, TRUE)"#,
+        )
+        .bind(self.id)
+        .bind(probe)
+        .bind(monitor)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// The routes probes and agents report to, queueing on the project's database. An incoming
     /// request is kept with the others of its monitor, or queued on its own (`is_kept`).
     async fn report_routes(&self, probe: Uuid, is_kept: bool) -> TestResult<Router> {
@@ -579,15 +598,7 @@ async fn reports_are_judged_whatever_characters_they_hold() -> TestResult {
         let website = project
             .monitor("Website", json!({}), is_offline.clone())
             .await?;
-        sqlx::query(
-            r#"INSERT INTO "MonitorProbe" ("version", "projectId", "probeId", "monitorId", "isEnabled")
-               VALUES (1, $1, $2, $3, TRUE)"#,
-        )
-        .bind(project.id)
-        .bind(probe)
-        .bind(website)
-        .execute(&pool)
-        .await?;
+        project.assign(website, probe).await?;
         websites.push(website);
     }
     let check = |website: usize, is_online: bool, body: &str| {
@@ -741,6 +752,85 @@ async fn reports_are_judged_whatever_characters_they_hold() -> TestResult {
     );
     assert_eq!(project.judge_reports().await?, 1);
     assert_eq!(project.incidents().await?, 6);
+    Ok(())
+}
+
+/// A health endpoint that breaks answers 200 with nothing in it, or with a number. The monitor that
+/// looks for "healthy" goes offline, from the probe's request to the incident (#17128).
+#[tokio::test]
+async fn an_api_that_answers_with_nothing_has_its_incident() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let project = Project::new(pool.clone()).await?;
+    let probe = project.probe().await?;
+    let app = project.report_routes(probe, true).await?;
+    let probe_id = probe.to_string();
+    let config = ProbeConfig::from_env(
+        &EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
+            ("PROBE_ID", probe_id.as_str()),
+            ("PROBE_KEY", "a-valid-random-key-for-the-test"),
+        ]),
+        None,
+    )?;
+    let checks = MonitorExecutor::from_config(&config).with_ssrf_policy(SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: AllowlistEntry::parse("127.0.0.1/32").into_iter().collect(),
+        ..SsrfPolicy::default()
+    });
+    // An endpoint that answers with what it is asked.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let echo = |RawQuery(answer): RawQuery| async move { answer.unwrap_or_default() };
+    let endpoint = Router::new().route("/", get(echo));
+    let server = tokio::spawn(async move { axum::serve(listener, endpoint).await });
+
+    let is_down = json!([{
+        "checkOn": "Response Body",
+        "filterType": "Not Contains",
+        "value": "healthy",
+    }]);
+    for (answer, incidents) in [("healthy", 0), ("", 1), ("0", 2), ("down", 3)] {
+        let url = json!({ "_type": "URL", "value": format!("http://{address}/?{answer}") });
+        let step = json!({ "monitorDestination": url, "requestType": "GET" });
+        let title = "The answer is '{{responseBody.data}}'";
+        let monitor = project
+            .monitor_titled("API", step, is_down.clone(), title)
+            .await?;
+        project.assign(monitor, probe).await?;
+        let steps: Value =
+            sqlx::query_scalar(r#"SELECT "monitorSteps" FROM "Monitor" WHERE "_id" = $1"#)
+                .bind(monitor)
+                .fetch_one(&pool)
+                .await?;
+        let monitor = json!({
+            "_id": monitor,
+            "projectId": project.id,
+            "monitorType": "API",
+            "monitorSteps": steps,
+        });
+        for check in checks.execute_monitor_json(&monitor, &probe_id).await {
+            let report = json!({
+                "probeId": probe,
+                "probeKey": "probe-key",
+                "probeMonitorResponse": check,
+            });
+            let uri = "/probe-ingest/probe/response/ingest";
+            let (status, _) = posted(&app, uri, report.to_string()).await?;
+            assert_eq!(status, StatusCode::OK);
+        }
+        assert_eq!(project.judge_reports().await?, 1);
+        assert_eq!(project.incidents().await?, incidents, "{answer}");
+    }
+    server.abort();
+    assert_eq!(
+        project.titles().await?,
+        [
+            "The answer is ''",
+            // A number has no field.
+            "The answer is '{{responseBody.data}}'",
+            "The answer is 'down'",
+        ]
+    );
     Ok(())
 }
 

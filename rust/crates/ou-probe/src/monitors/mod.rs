@@ -52,7 +52,9 @@ use crate::monitors::snmp::{poll_snmp_monitor, SnmpPollConfig};
 use crate::monitors::sql::js_truthy;
 use crate::monitors::sql::query::{execute_sql_query, SqlQueryConfig};
 use crate::monitors::ssl::{check_certificate_with_resolver, SslCheckRequest};
-use crate::monitors::status_page::{check_external_status_page, ExternalStatusPageConfig};
+use crate::monitors::status_page::{
+    check_external_status_page, ExternalStatusPageConfig, PageScope,
+};
 use crate::monitors::step_limits::{
     can_retry, resolve_retry_count, resolve_timeout, DEFAULT_REQUEST_TIMEOUT_MS,
     LOOKUP_REQUEST_TIMEOUT_MS, RETRY_PAUSE, SHORT_REQUEST_TIMEOUT_MS,
@@ -1570,6 +1572,7 @@ mod tests {
     use crate::wire::PingFallbackCause;
     use async_trait::async_trait;
     use axum::body::Bytes;
+    use axum::extract::RawQuery;
     use axum::http::{HeaderMap, Method as AxumMethod};
     use axum::routing::{any, get, post};
     use axum::{Json, Router};
@@ -1980,7 +1983,7 @@ mod tests {
             ("API", "/health", Some(health)),
             ("API", "/spaced", Some("{\"b\":1,\"a\":[\"\u{fffd}\"]}")),
             ("API", "/text", Some("one \"line\"\nand two")),
-            ("API", "/empty", Some("{}")),
+            ("API", "/empty", Some(r#"{"data":""}"#)),
             ("Website", "/spaced", Some(spaced)),
             ("Website", "/empty", None),
         ] {
@@ -1994,6 +1997,31 @@ mod tests {
             let body = res.response_body.as_ref().and_then(Value::as_str);
             assert_eq!(body, reported, "{kind} {path}");
         }
+        Ok(())
+    }
+
+    /// What an API answers with is reported as a text whatever it is: a server of before the
+    /// migration can judge nothing else, and "Not Contains" is met by an answer of nothing (#17128).
+    #[tokio::test]
+    async fn an_api_s_answer_is_reported_as_a_text_whatever_it_is() -> TestResult {
+        let echo = |RawQuery(answer): RawQuery| async move { answer.unwrap_or_default() };
+        let address = serve(Router::new().route("/", get(echo))).await?;
+        let exec = executor()?;
+        for (answer, reported) in [
+            ("", r#"{"data":""}"#),
+            ("0", "0"),
+            ("42", "42"),
+            ("true", "true"),
+            ("null", "null"),
+            ("healthy", "healthy"),
+        ] {
+            let step = json!({ "monitorDestination": format!("http://{address}/?{answer}") });
+            let res = run_step(&exec, "API", step).await?;
+            assert_eq!(res.response_body, Some(json!(reported)), "{answer}");
+        }
+        // Without an answer there is none to report.
+        let refused = json!({ "monitorDestination": "http://127.0.0.1:1/" });
+        assert_eq!(run_step(&exec, "API", refused).await?.response_body, None);
         Ok(())
     }
 
@@ -3343,6 +3371,48 @@ mod tests {
             .ok_or("missing status page response")?;
         assert_eq!(page.component_names, Some(vec!["API".to_string()]));
         assert_eq!(page.component_group_name.as_deref(), Some("Core"));
+        Ok(())
+    }
+
+    /// A monitor saved before it could watch several components has one filter: every component
+    /// whose name contains it (#17127).
+    #[tokio::test]
+    async fn an_old_monitor_watches_the_components_whose_names_contain_its_filter() -> TestResult {
+        let app = Router::new().route(
+            "/summary.json",
+            get(|| async {
+                Json(json!({
+                    "components": [
+                        { "id": "1", "name": "Git Operations", "status": "major_outage" },
+                        { "id": "2", "name": "Copilot", "status": "operational" }
+                    ],
+                    "incidents": [{ "name": "Copilot is slow", "components": [{ "id": "2" }] }]
+                }))
+            }),
+        );
+        let addr = serve(app).await?;
+        let res = run_step(
+            &executor()?,
+            "External Status Page",
+            json!({ "externalStatusPageMonitor": {
+                "statusPageUrl": format!("http://{addr}/summary.json"),
+                "provider": "Auto",
+                "componentName": "Operations",
+                "timeout": 10000,
+                "retries": 3
+            } }),
+        )
+        .await?;
+        let page = res
+            .external_status_page_response
+            .ok_or("missing status page response")?;
+        assert_eq!(page.component_names, Some(vec!["*Operations*".to_string()]));
+        assert_eq!(page.component_name.as_deref(), Some("Operations"));
+        assert_eq!(page.component_statuses.len(), 1);
+        assert_eq!(page.component_statuses[0].name, "Git Operations");
+        assert_eq!(page.overall_status, "major_outage");
+        assert_eq!(page.active_incident_count, 0);
+        assert_eq!(page.incidents_outside_scope_count, Some(1));
         Ok(())
     }
 

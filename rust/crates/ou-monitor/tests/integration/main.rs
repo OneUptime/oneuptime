@@ -1,6 +1,7 @@
 //! Consolidated integration tests for `ou-monitor` (#15509).
 
 mod anomalies;
+mod answered_bodies;
 mod attribute_filters;
 mod check_windows;
 mod claimed_monitor;

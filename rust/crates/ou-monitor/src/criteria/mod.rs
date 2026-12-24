@@ -267,14 +267,35 @@ fn number_at(response: &Value, pointer: &str) -> Option<f64> {
     response.pointer(pointer).and_then(Value::as_f64)
 }
 
-/// The response body as Node compares it: objects as JSON, nothing when empty.
-fn body_text(response: &Value) -> Option<String> {
-    match response.get("responseBody")? {
-        Value::String(text) => Some(text.clone()),
-        body @ (Value::Object(_) | Value::Array(_)) => Some(body.to_string()),
-        _ => None,
+/// The body a check was answered with, as text: its JSON where it is an object or a list. An API
+/// that answers with nothing has the empty text, so that "Not Contains" is met by it. There is no
+/// body where the check got no answer, or where a stored copy of it leaves the body out.
+fn body_text(monitor_type: &str, response: &Value) -> Option<String> {
+    let body = response.get("responseBody");
+    let text = body.map(js_string).unwrap_or_default();
+    let is_empty_answer = || {
+        monitor_type == monitor_type::API
+            && number_at(response, "/responseCode").is_some_and(|code| code != 0.0)
+            && !truthy(response.get("isResponseContentOmitted"))
+    };
+    (!text.is_empty() || is_empty_answer()).then_some(text)
+}
+
+/// Whether the body has `wanted` in it. The Node.js probe reported the text an API answers with as
+/// `{"data": "the text"}`, so a filter may have the text's quotation marks and line breaks the way
+/// that JSON writes them.
+fn body_contains(monitor_type: &str, body: &str, wanted: &str) -> bool {
+    if body.contains(wanted) {
+        return true;
     }
-    .filter(|text| !text.is_empty())
+    if monitor_type != monitor_type::API || !wanted.contains(['"', '\\']) {
+        return false;
+    }
+    let is_text = !matches!(
+        serde_json::from_str(body),
+        Ok(Value::Object(_) | Value::Array(_))
+    );
+    is_text && json!({ "data": body }).to_string().contains(wanted)
 }
 
 /// A response's header names or values, lowercased as Node reads them.
@@ -346,6 +367,7 @@ pub(crate) fn judged_on_the_check(filter: &Map<String, Value>) -> Result<(), Not
 /// One filter on a request monitor's check (`APIRequestCriteria`): the
 /// finding when met, `None` when not.
 pub fn judge_request_filter(
+    monitor_type: &str,
     response: &Value,
     filter: &Map<String, Value>,
 ) -> Result<Option<String>, NotJudged> {
@@ -395,10 +417,10 @@ pub fn judge_request_filter(
             convert_to_number(threshold),
             filter_type,
         ),
-        check_on::RESPONSE_BODY => body_text(response).and_then(|body| {
+        check_on::RESPONSE_BODY => body_text(monitor_type, response).and_then(|body| {
             let wanted = threshold.filter(|value| truthy(Some(value)))?;
-            let has = body.contains(&js_string(wanted));
             let text = js_string(wanted);
+            let has = body_contains(monitor_type, &body, &text);
             match filter_type {
                 filter_type::CONTAINS if has => Some(format!("Response body contains {text}.")),
                 filter_type::NOT_CONTAINS if !has => {
@@ -796,7 +818,7 @@ pub(crate) fn judge_filter_with_in_effect(
     criteria_already_in_effect: bool,
 ) -> Result<Option<String>, NotJudged> {
     if REQUEST_MONITOR_TYPES.contains(&monitor.monitor_type) {
-        return judge_request_filter(response, filter);
+        return judge_request_filter(monitor.monitor_type, response, filter);
     }
     if monitor.monitor_type == SSL_CERTIFICATE {
         return judge_certificate_filter(response, filter, monitor.now);
@@ -1626,7 +1648,7 @@ mod wave4_criteria_tests {
             "a JavaScript expression filter requires async sandbox evaluation".to_string(),
         );
         assert_eq!(
-            judge_request_filter(&json!({}), filter),
+            judge_request_filter(monitor_type::API, &json!({}), filter),
             Err(expected.clone())
         );
         assert_eq!(

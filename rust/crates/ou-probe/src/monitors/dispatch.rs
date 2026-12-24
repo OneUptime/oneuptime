@@ -102,8 +102,10 @@ impl MonitorExecutor {
             return None;
         }
         if out.is_online {
-            // As Node reports an empty answer: "Not Contains" is met by it.
-            out.response_body.get_or_insert_with(|| "{}".to_string());
+            // An empty answer as Node reports it: "Not Contains" is met by it, and
+            // `{{responseBody.data}}` is an empty text.
+            let empty = || r#"{"data":""}"#.to_string();
+            out.response_body.get_or_insert_with(empty);
         }
         apply_http_outcome(resp, out);
         Some(())
@@ -686,16 +688,6 @@ impl MonitorExecutor {
             .get("provider")
             .and_then(|v| serde_json::from_value::<ExternalStatusPageProviderType>(v.clone()).ok())
             .unwrap_or(ExternalStatusPageProviderType::Auto);
-        let component_names: Vec<String> = cfg
-            .get("componentNames")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToString::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
         let page_retries = resolve_retry_count(
             ctx.step,
             cfg.get("retries"),
@@ -706,11 +698,7 @@ impl MonitorExecutor {
             &ExternalStatusPageConfig {
                 url,
                 provider,
-                component_group_name: cfg
-                    .get("componentGroupName")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string),
-                component_names,
+                scope: PageScope::of_step(cfg),
                 timeout: resolve_timeout(ctx.step, cfg.get("timeout"), LOOKUP_REQUEST_TIMEOUT_MS),
                 ssrf_policy: self.ssrf_policy.clone(),
                 trusted_cas: self.trusted_cas.clone(),
