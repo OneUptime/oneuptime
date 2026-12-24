@@ -560,6 +560,70 @@ async fn an_alert_episode_a_rule_opens() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_record_that_joins_an_episode_starts_the_workflows_of_both() -> TestResult {
+    on_a_deep_stack(records_that_join_an_episode)
+}
+
+/// Each incident and alert a rule puts in an episode starts the workflows that wait for its
+/// change, and the episode's when that raised its severity.
+async fn records_that_join_an_episode() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    let workflows = Arc::new(RecordingWorkflowEmitter::default());
+    let service = service(&pool, &workflows, &Arc::default())?;
+    let changes_of = |table: &str, column: &str| -> Vec<(String, Value)> {
+        (workflows.events().into_iter())
+            .filter(|event| event.table_name == table && event.trigger == "on-update")
+            .filter_map(|event| Some((event.record_id, event.data.get(column)?.clone())))
+            .collect()
+    };
+    for (record, rule, severe) in [
+        ("Incident", INCIDENT_RULE, INCIDENT_SEVERITY),
+        ("Alert", ALERT_RULE, ALERT_SEVERITY),
+    ] {
+        let kind = record.to_lowercase();
+        let (episode_column, severity_column) =
+            (format!("{kind}EpisodeId"), format!("{kind}SeverityId"));
+        seed_rule(
+            &pool,
+            &format!("{record}GroupingRule"),
+            rule,
+            &format!("{kind}GroupingRuleId"),
+        )
+        .await?;
+        let minor: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{record}Severity" ("version", "projectId", "name", "slug", "color", "order")
+               VALUES (1, '{PROJECT}', 'Minor', 'minor', '#00ff00', 2) RETURNING "_id"::text"#
+        )))
+        .fetch_one(&pool)
+        .await?;
+        let mut records = Vec::new();
+        for severity in [&minor, severe, &minor] {
+            let data = json!({
+                "projectId": PROJECT, "title": "Checkout down", (severity_column.as_str()): severity,
+            });
+            records.push(create(&service, record, data).await?);
+        }
+        let episode: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id"::text FROM "{record}Episode""#
+        )))
+        .fetch_one(&pool)
+        .await?;
+        let joined: Vec<_> = (records.into_iter())
+            .map(|record| (record, json!(episode)))
+            .collect();
+        assert_eq!(changes_of(record, &episode_column), joined);
+        assert_eq!(
+            changes_of(&format!("{record}Episode"), &severity_column),
+            [(episode, json!(severe))]
+        );
+    }
+    Ok(())
+}
+
 const INCIDENT_RESOLVED: &str = "55555555-5555-4555-8555-555555555561";
 const ALERT_RESOLVED: &str = "55555555-5555-4555-8555-555555555563";
 
