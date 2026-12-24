@@ -1,0 +1,755 @@
+{
+  "Ceph": {
+    "bytes": [
+      "ceph_cluster_total_bytes",
+      "ceph_cluster_total_used_bytes",
+      "ceph_osd_stat_bytes",
+      "ceph_osd_stat_bytes_used",
+      "ceph_pool_max_avail",
+      "ceph_pool_rd_bytes",
+      "ceph_pool_stored",
+      "ceph_pool_wr_bytes"
+    ],
+    "ms": [
+      "ceph_osd_apply_latency_ms",
+      "ceph_osd_commit_latency_ms"
+    ],
+    "ops": [
+      "ceph_pool_rd",
+      "ceph_pool_wr"
+    ]
+  },
+  "Docker": {
+    "%": [
+      "container.cpu.utilization",
+      "container.memory.percent"
+    ],
+    "bytes": [
+      "container.blockio.io_service_bytes_recursive",
+      "container.memory.usage.limit",
+      "container.memory.usage.total",
+      "container.network.io.usage.rx_bytes",
+      "container.network.io.usage.tx_bytes"
+    ],
+    "ns": [
+      "container.cpu.throttling_data.throttled_time",
+      "container.cpu.usage.total"
+    ],
+    "seconds": [
+      "container.uptime"
+    ]
+  },
+  "Docker Swarm": {
+    "%": [
+      "container.cpu.utilization",
+      "container.memory.percent"
+    ],
+    "bytes": [
+      "container.memory.usage.total",
+      "container.network.io.usage.rx_bytes",
+      "container.network.io.usage.tx_bytes"
+    ],
+    "seconds": [
+      "container.uptime"
+    ]
+  },
+  "Host": {
+    "1": [
+      "process.cpu.utilization",
+      "system.cpu.utilization",
+      "system.filesystem.utilization",
+      "system.memory.utilization"
+    ],
+    "bytes": [
+      "system.filesystem.usage",
+      "system.memory.usage",
+      "system.network.io"
+    ]
+  },
+  "IoT Device": {
+    "1": [
+      "iot_cpu_usage_ratio"
+    ],
+    "%": [
+      "iot_battery_percent"
+    ],
+    "bytes": [
+      "iot_memory_usage_bytes"
+    ],
+    "dBm": [
+      "iot_signal_strength_dbm"
+    ],
+    "s": [
+      "iot_uptime_seconds"
+    ],
+    "°C": [
+      "iot_temperature_celsius"
+    ]
+  },
+  "Kubernetes": {
+    "1": [
+      "k8s.pod.cpu_limit_utilization",
+      "k8s.pod.memory_limit_utilization"
+    ],
+    "%": [
+      "oneuptime.kubernetes.cost.efficiency"
+    ],
+    "USD": [
+      "oneuptime.kubernetes.cost.idle",
+      "oneuptime.kubernetes.cost.total",
+      "oneuptime.kubernetes.cost.workload"
+    ],
+    "bytes": [
+      "container.filesystem.available",
+      "container.filesystem.capacity",
+      "k8s.container.memory_limit",
+      "k8s.container.memory_request",
+      "k8s.node.allocatable_memory",
+      "k8s.node.filesystem.available",
+      "k8s.node.filesystem.capacity",
+      "k8s.node.filesystem.usage",
+      "k8s.node.memory.usage",
+      "k8s.node.memory.working_set",
+      "k8s.pod.filesystem.usage",
+      "k8s.pod.memory.usage",
+      "k8s.pod.network.io",
+      "k8s.volume.available",
+      "k8s.volume.capacity"
+    ],
+    "cores": [
+      "k8s.container.cpu_limit",
+      "k8s.container.cpu_request",
+      "k8s.node.allocatable_cpu",
+      "k8s.node.cpu.utilization",
+      "k8s.pod.cpu.utilization"
+    ]
+  },
+  "OpenStack": {
+    "1": [
+      "openstack_placement_resource_allocation_ratio"
+    ],
+    "%": [
+      "openstack.hypervisor.instances.cpu.utilization",
+      "openstack.hypervisor.instances.memory.utilization",
+      "openstack.instance.cpu.contention",
+      "openstack.instance.cpu.utilization"
+    ],
+    "By": [
+      "openstack.hypervisor.instances.memory.resident",
+      "openstack.instance.memory.resident",
+      "openstack.instance.memory.usage"
+    ],
+    "By/s": [
+      "openstack.instance.disk.read.rate",
+      "openstack.instance.disk.write.rate",
+      "openstack.instance.network.receive.rate",
+      "openstack.instance.network.transmit.rate",
+      "openstack_loadbalancer_listener_stats_bytes_in_per_second",
+      "openstack_loadbalancer_listener_stats_bytes_out_per_second",
+      "openstack_loadbalancer_stats_bytes_in_per_second",
+      "openstack_loadbalancer_stats_bytes_out_per_second"
+    ],
+    "GiB": [
+      "openstack_cinder_backup_gb",
+      "openstack_cinder_limits_backup_max_gb",
+      "openstack_cinder_limits_backup_used_gb",
+      "openstack_cinder_limits_volume_max_gb",
+      "openstack_cinder_limits_volume_used_gb",
+      "openstack_cinder_pool_capacity_free_gb",
+      "openstack_cinder_pool_capacity_total_gb",
+      "openstack_cinder_snapshot_gb",
+      "openstack_cinder_volume_gb",
+      "openstack_cinder_volume_type_quota_gigabytes",
+      "openstack_nova_server_local_gb",
+      "openstack_sharev2_share_gb",
+      "openstack_trove_instance_volume_size_gb",
+      "openstack_trove_instance_volume_used_gb"
+    ],
+    "MiB": [
+      "openstack_nova_limits_memory_max",
+      "openstack_nova_limits_memory_used",
+      "openstack_nova_quota_ram"
+    ],
+    "bytes": [
+      "openstack_glance_image_bytes",
+      "openstack_nova_free_disk_bytes",
+      "openstack_nova_local_storage_available_bytes",
+      "openstack_nova_local_storage_used_bytes",
+      "openstack_nova_memory_available_bytes",
+      "openstack_nova_memory_used_bytes",
+      "openstack_nova_quota_injected_file_content_bytes",
+      "openstack_nova_quota_injected_file_path_bytes",
+      "openstack_object_store_bytes"
+    ],
+    "d": [
+      "openstack_capacity_days_until_full",
+      "openstack_check_certificate_expiry_days"
+    ],
+    "ms": [
+      "openstack.instance.disk.read.latency",
+      "openstack.instance.disk.write.latency"
+    ],
+    "s": [
+      "openstack_check_api_duration_seconds",
+      "openstack_check_lifecycle_run_age_seconds",
+      "openstack_check_lifecycle_run_duration_seconds",
+      "openstack_check_lifecycle_step_duration_seconds",
+      "openstack_check_token_duration_seconds",
+      "openstack_object_store_recon_oldest_replication_seconds",
+      "openstack_object_store_recon_replication_age_seconds"
+    ],
+    "seconds": [
+      "openstack_glance_image_created_at",
+      "openstack_ironic_node_provision_updated_at",
+      "openstack_ironic_node_updated_at"
+    ],
+    "{connection}": [
+      "openstack_loadbalancer_listener_stats_active_connections",
+      "openstack_loadbalancer_stats_active_connections"
+    ],
+    "{connection}/s": [
+      "openstack_loadbalancer_listener_stats_connections_per_second",
+      "openstack_loadbalancer_stats_connections_per_second"
+    ],
+    "{cpu}": [
+      "openstack.hypervisor.instances.cpu.usage",
+      "openstack.instance.cpu.usage"
+    ],
+    "{instance}": [
+      "openstack.hypervisor.instances.reporting"
+    ],
+    "{operation}/s": [
+      "openstack.instance.disk.read.operations",
+      "openstack.instance.disk.write.operations"
+    ],
+    "{request}/s": [
+      "openstack_loadbalancer_listener_stats_request_errors_per_second",
+      "openstack_loadbalancer_stats_request_errors_per_second"
+    ]
+  },
+  "Podman": {
+    "%": [
+      "container.cpu.utilization",
+      "container.memory.percent"
+    ],
+    "bytes": [
+      "container.blockio.io_service_bytes_recursive",
+      "container.memory.usage.limit",
+      "container.memory.usage.total",
+      "container.network.io.usage.rx_bytes",
+      "container.network.io.usage.tx_bytes"
+    ],
+    "ns": [
+      "container.cpu.throttling_data.throttled_time",
+      "container.cpu.usage.total"
+    ],
+    "seconds": [
+      "container.uptime"
+    ]
+  },
+  "Proxmox": {
+    "1": [
+      "pve_cpu_usage_ratio"
+    ],
+    "bytes": [
+      "pve_disk_read_bytes",
+      "pve_disk_size_bytes",
+      "pve_disk_usage_bytes",
+      "pve_disk_write_bytes",
+      "pve_memory_size_bytes",
+      "pve_memory_usage_bytes",
+      "pve_network_receive_bytes",
+      "pve_network_transmit_bytes"
+    ],
+    "cores": [
+      "pve_cpu_usage_limit"
+    ],
+    "seconds": [
+      "pve_replication_duration_seconds",
+      "pve_replication_last_sync_timestamp_seconds",
+      "pve_replication_last_try_timestamp_seconds",
+      "pve_replication_next_sync_timestamp_seconds",
+      "pve_uptime_seconds"
+    ]
+  },
+  "Storage Array": {
+    "1": [
+      "hpenimble_array_compression_ratio",
+      "hpenimble_array_data_reduction_ratio",
+      "hpenimble_array_dedupe_ratio",
+      "hpenimble_volume_data_reduction_ratio",
+      "hpewsapi_array_compaction_ratio",
+      "hpewsapi_array_data_reduction_ratio",
+      "powermax_array_data_reduction_ratio",
+      "powerstore_cap_last_data_reduction",
+      "powerstore_cap_last_efficiency_ratio",
+      "purefa_array_space_data_reduction_ratio",
+      "purefa_volume_space_data_reduction_ratio",
+      "purefb_array_space_data_reduction_ratio"
+    ],
+    "%": [
+      "hpenimble_array_capacity_used_percent",
+      "hpenimble_pool_capacity_used_percent",
+      "hpewsapi_array_capacity_used_percent",
+      "hpewsapi_array_cpu_busy_percent",
+      "hpewsapi_cpg_capacity_used_percent",
+      "hpewsapi_node_cpu_busy_percent",
+      "hpewsapi_port_busy_percent",
+      "netapp_aggr_inode_used_percent",
+      "netapp_aggr_space_used_percent",
+      "netapp_fcp_util_percent",
+      "netapp_lun_size_used_percent",
+      "netapp_nic_util_percent",
+      "netapp_node_avg_processor_busy",
+      "netapp_volume_inode_used_percent",
+      "netapp_volume_sis_total_saved_percent",
+      "netapp_volume_size_used_percent",
+      "powermax_array_backend_busy_percent",
+      "powermax_array_cache_hit_percent",
+      "powermax_array_capacity_used_percent",
+      "powermax_array_frontend_busy_percent",
+      "powermax_array_srdf_busy_percent",
+      "powermax_array_write_pending_percent",
+      "powermax_director_busy_percent",
+      "powermax_port_busy_percent",
+      "powermax_srp_capacity_used_percent",
+      "powermax_storage_group_host_io_limit_exceeded_percent",
+      "powerscale_cluster_cpu_busy_percent",
+      "powerscale_ifs_used_percent",
+      "powerscale_node_cpu_busy_percent",
+      "powerscale_quota_used_percent",
+      "powerstore_cap_physical_used_percent",
+      "powerstore_filesystem_logical_used_percent",
+      "powerstore_perf_avg_io_workload_cpu_utilization",
+      "powerstore_wear_metrics_by_drive",
+      "purefa_array_space_utilization",
+      "purefb_array_space_utilization"
+    ],
+    "bytes": [
+      "hpenimble_array_capacity_free_bytes",
+      "hpenimble_array_capacity_total_bytes",
+      "hpenimble_array_capacity_used_bytes",
+      "hpenimble_array_snapshot_used_bytes",
+      "hpenimble_pool_capacity_total_bytes",
+      "hpenimble_pool_capacity_used_bytes",
+      "hpenimble_volume_capacity_bytes",
+      "hpenimble_volume_snapshot_used_bytes",
+      "hpenimble_volume_used_bytes",
+      "hpewsapi_array_capacity_failed_bytes",
+      "hpewsapi_array_capacity_free_bytes",
+      "hpewsapi_array_capacity_total_bytes",
+      "hpewsapi_array_capacity_used_bytes",
+      "hpewsapi_cpg_capacity_total_bytes",
+      "hpewsapi_cpg_capacity_used_bytes",
+      "hpewsapi_volume_used_bytes",
+      "netapp_aggr_logical_used_wo_snapshots_flexclones",
+      "netapp_aggr_physical_used_wo_snapshots_flexclones",
+      "netapp_aggr_space_available",
+      "netapp_aggr_space_total",
+      "netapp_aggr_space_used",
+      "netapp_lun_size",
+      "netapp_lun_size_used",
+      "netapp_snapmirror_last_transfer_size",
+      "netapp_volume_size_available",
+      "netapp_volume_size_total",
+      "netapp_volume_size_used",
+      "netapp_volume_snapshots_size_used",
+      "powermax_array_capacity_subscribed_bytes",
+      "powermax_array_capacity_usable_bytes",
+      "powermax_array_capacity_used_bytes",
+      "powermax_srp_capacity_used_bytes",
+      "powermax_storage_group_used_bytes",
+      "powermax_volume_used_bytes",
+      "powerscale_drive_size_bytes",
+      "powerscale_ifs_available_bytes",
+      "powerscale_ifs_total_bytes",
+      "powerscale_ifs_used_bytes",
+      "powerscale_quota_usage_bytes",
+      "powerstore_cap_last_logical_provisioned",
+      "powerstore_cap_last_logical_used",
+      "powerstore_cap_last_physical_total",
+      "powerstore_cap_last_physical_used",
+      "powerstore_filesystem_logical_provisioned",
+      "powerstore_filesystem_logical_used",
+      "powerstore_volume_logical_used",
+      "powerstore_volume_size",
+      "powerstore_volumegroup_logical_provisioned",
+      "powerstore_volumegroup_logical_used",
+      "purefa_array_performance_average_bytes",
+      "purefa_array_space_bytes",
+      "purefa_drive_capacity_bytes",
+      "purefa_volume_space_bytes",
+      "purefb_array_space_bytes",
+      "purefb_buckets_space_bytes",
+      "purefb_file_systems_space_bytes"
+    ],
+    "bytes/s": [
+      "hpenimble_array_read_throughput_bytes",
+      "hpenimble_array_write_throughput_bytes",
+      "hpenimble_volume_read_throughput_bytes",
+      "hpenimble_volume_write_throughput_bytes",
+      "hpewsapi_array_read_throughput_bytes",
+      "hpewsapi_array_write_throughput_bytes",
+      "hpewsapi_port_read_throughput_bytes",
+      "hpewsapi_port_write_throughput_bytes",
+      "hpewsapi_volume_read_throughput_bytes",
+      "hpewsapi_volume_write_throughput_bytes",
+      "netapp_cluster_read_data",
+      "netapp_cluster_write_data",
+      "netapp_fcp_read_data",
+      "netapp_fcp_write_data",
+      "netapp_lun_read_data",
+      "netapp_lun_write_data",
+      "netapp_nic_rx_bytes",
+      "netapp_nic_tx_bytes",
+      "netapp_svm_vol_read_data",
+      "netapp_svm_vol_write_data",
+      "netapp_volume_read_data",
+      "netapp_volume_write_data",
+      "powermax_array_read_throughput_bytes",
+      "powermax_array_write_throughput_bytes",
+      "powermax_port_read_throughput_bytes",
+      "powermax_srdf_group_throughput_bytes",
+      "powermax_storage_group_realtime_throughput_bytes",
+      "powermax_storage_group_throughput_bytes",
+      "powerscale_cluster_ifs_read_bytes_per_second",
+      "powerscale_cluster_ifs_write_bytes_per_second",
+      "powerscale_cluster_network_in_bytes_per_second",
+      "powerscale_cluster_network_out_bytes_per_second",
+      "powerscale_node_ifs_read_bytes_per_second",
+      "powerscale_node_ifs_write_bytes_per_second",
+      "powerscale_protocol_in_bytes_per_second",
+      "powerscale_protocol_out_bytes_per_second",
+      "powerstore_metricEthPort_avg_bytes_rx_ps",
+      "powerstore_metricEthPort_avg_bytes_tx_ps",
+      "powerstore_metricFcPort_avg_total_bandwidth",
+      "powerstore_metricVolume_avg_read_bandwidth",
+      "powerstore_metricVolume_avg_write_bandwidth",
+      "powerstore_perf_avg_read_bandwidth",
+      "powerstore_perf_avg_write_bandwidth",
+      "purefa_array_performance_bandwidth_bytes",
+      "purefa_pod_performance_replication_bandwidth_bytes",
+      "purefa_volume_performance_bandwidth_bytes",
+      "purefb_array_performance_bandwidth_bytes"
+    ],
+    "errors/s": [
+      "powerstore_metricEthPort_avg_pkt_rx_crc_error_ps",
+      "powerstore_metricFcPort_avg_invalid_crc_count_ps",
+      "powerstore_metricFcPort_avg_link_failure_count_ps",
+      "purefa_network_interface_performance_errors"
+    ],
+    "mW": [
+      "powermax_port_rx_power_milliwatts"
+    ],
+    "ms": [
+      "purefa_pod_replica_links_lag_average_msec",
+      "purefa_pod_replica_links_lag_max_msec"
+    ],
+    "ops": [
+      "purefa_array_performance_queue_depth_ops"
+    ],
+    "ops/s": [
+      "hpenimble_array_read_iops",
+      "hpenimble_array_write_iops",
+      "hpenimble_volume_read_iops",
+      "hpenimble_volume_write_iops",
+      "hpewsapi_array_read_iops",
+      "hpewsapi_array_write_iops",
+      "hpewsapi_port_iops",
+      "hpewsapi_volume_read_iops",
+      "hpewsapi_volume_write_iops",
+      "netapp_aggr_read_ops",
+      "netapp_aggr_write_ops",
+      "netapp_cluster_read_ops",
+      "netapp_cluster_total_ops",
+      "netapp_cluster_write_ops",
+      "netapp_lun_read_ops",
+      "netapp_lun_write_ops",
+      "netapp_svm_vol_read_ops",
+      "netapp_svm_vol_write_ops",
+      "netapp_volume_read_ops",
+      "netapp_volume_write_ops",
+      "powermax_array_read_iops",
+      "powermax_array_write_iops",
+      "powermax_storage_group_iops",
+      "powermax_storage_group_realtime_iops",
+      "powermax_volume_iops",
+      "powerscale_drive_operations_per_second",
+      "powerscale_protocol_operations_per_second",
+      "powerstore_metricFcPort_avg_total_iops",
+      "powerstore_metricFilesystem_avg_read_iops",
+      "powerstore_metricFilesystem_avg_write_iops",
+      "powerstore_metricNas_avg_total_iops",
+      "powerstore_metricVg_avg_total_iops",
+      "powerstore_metricVolume_avg_read_iops",
+      "powerstore_metricVolume_avg_write_iops",
+      "powerstore_perf_avg_read_iops",
+      "powerstore_perf_avg_write_iops",
+      "purefa_array_performance_throughput_iops",
+      "purefa_host_performance_throughput_iops",
+      "purefa_volume_performance_throughput_iops",
+      "purefb_array_performance_throughput_iops"
+    ],
+    "rpm": [
+      "powerscale_fan_speed_rpm"
+    ],
+    "s": [
+      "netapp_node_uptime",
+      "netapp_snapmirror_lag_time",
+      "netapp_snapmirror_last_transfer_duration",
+      "netapp_snapmirror_schedule_seconds",
+      "powermax_srdf_group_lag_seconds"
+    ],
+    "score": [
+      "powermax_array_health_score"
+    ],
+    "°C": [
+      "hpenimble_controller_temperature_celsius",
+      "hpenimble_disk_temperature_celsius",
+      "hpewsapi_disk_temperature_celsius",
+      "netapp_shelf_temperature_reading",
+      "powerscale_temperature_celsius",
+      "purefa_hw_component_temperature_celsius"
+    ],
+    "µs": [
+      "hpenimble_array_latency_usec",
+      "hpenimble_volume_read_latency_usec",
+      "hpenimble_volume_write_latency_usec",
+      "hpewsapi_array_latency_usec",
+      "hpewsapi_volume_read_latency_usec",
+      "hpewsapi_volume_write_latency_usec",
+      "netapp_aggr_read_latency",
+      "netapp_aggr_write_latency",
+      "netapp_cluster_read_latency",
+      "netapp_cluster_write_latency",
+      "netapp_lun_avg_read_latency",
+      "netapp_lun_avg_write_latency",
+      "netapp_svm_vol_read_latency",
+      "netapp_svm_vol_write_latency",
+      "netapp_volume_read_latency",
+      "netapp_volume_write_latency",
+      "powermax_array_response_time_usec",
+      "powermax_srdf_group_response_time_usec",
+      "powermax_srp_response_time_usec",
+      "powermax_storage_group_read_response_time_usec",
+      "powermax_storage_group_realtime_read_response_time_usec",
+      "powermax_storage_group_realtime_write_response_time_usec",
+      "powermax_storage_group_response_time_usec",
+      "powermax_storage_group_write_response_time_usec",
+      "powermax_volume_response_time_usec",
+      "powerscale_protocol_latency_max_microseconds",
+      "powerscale_protocol_latency_microseconds",
+      "powerstore_metricFcPort_avg_read_latency",
+      "powerstore_metricFcPort_avg_write_latency",
+      "powerstore_metricFilesystem_avg_read_latency",
+      "powerstore_metricFilesystem_avg_write_latency",
+      "powerstore_metricNas_avg_read_latency",
+      "powerstore_metricNas_avg_write_latency",
+      "powerstore_metricVg_avg_read_latency",
+      "powerstore_metricVg_avg_write_latency",
+      "powerstore_metricVolume_avg_read_latency",
+      "powerstore_metricVolume_avg_write_latency",
+      "powerstore_perf_avg_read_latency",
+      "powerstore_perf_avg_write_latency",
+      "purefa_array_performance_latency_usec",
+      "purefa_host_performance_latency_usec",
+      "purefa_pod_performance_latency_usec",
+      "purefa_volume_performance_latency_usec",
+      "purefb_array_performance_latency_usec",
+      "purefb_buckets_performance_latency_usec",
+      "purefb_file_systems_performance_latency_usec"
+    ]
+  },
+  "VMware": {
+    "%": [
+      "vcenter.datastore.disk.utilization",
+      "vcenter.host.cpu.utilization",
+      "vcenter.host.memory.utilization",
+      "vcenter.host.vsan.cache.hit_rate",
+      "vcenter.vm.cpu.readiness",
+      "vcenter.vm.cpu.time",
+      "vcenter.vm.cpu.utilization",
+      "vcenter.vm.disk.utilization",
+      "vcenter.vm.memory.utilization"
+    ],
+    "By": [
+      "vcenter.cluster.memory.effective",
+      "vcenter.cluster.memory.limit",
+      "vcenter.datacenter.disk.space",
+      "vcenter.datacenter.memory.limit",
+      "vcenter.datastore.disk.usage",
+      "vcenter.vm.disk.usage"
+    ],
+    "By/s": [
+      "oneuptime.vmware.resource_pool.memory.swap_in.rate",
+      "oneuptime.vmware.resource_pool.memory.swap_out.rate",
+      "oneuptime.vmware.vm.memory.swap_in.rate",
+      "oneuptime.vmware.vm.memory.swap_out.rate",
+      "vcenter.cluster.vsan.throughput",
+      "vcenter.host.memory.swap_in.rate",
+      "vcenter.host.memory.swap_out.rate",
+      "vcenter.host.vsan.throughput",
+      "vcenter.vm.network.throughput",
+      "vcenter.vm.vsan.throughput"
+    ],
+    "KiBy": [
+      "vcenter.vm.memory.swapped_ssd"
+    ],
+    "MHz": [
+      "vcenter.cluster.cpu.effective",
+      "vcenter.cluster.cpu.limit",
+      "vcenter.datacenter.cpu.limit",
+      "vcenter.host.cpu.capacity",
+      "vcenter.host.cpu.reserved",
+      "vcenter.host.cpu.usage",
+      "vcenter.resource_pool.cpu.usage",
+      "vcenter.vm.cpu.usage"
+    ],
+    "MiBy": [
+      "vcenter.host.memory.active",
+      "vcenter.host.memory.ballooned",
+      "vcenter.host.memory.capacity",
+      "vcenter.host.memory.granted",
+      "vcenter.host.memory.usage",
+      "vcenter.resource_pool.memory.ballooned",
+      "vcenter.resource_pool.memory.granted",
+      "vcenter.resource_pool.memory.swapped",
+      "vcenter.resource_pool.memory.usage",
+      "vcenter.vm.memory.ballooned",
+      "vcenter.vm.memory.granted",
+      "vcenter.vm.memory.swapped",
+      "vcenter.vm.memory.usage"
+    ],
+    "ms": [
+      "vcenter.host.disk.latency.avg",
+      "vcenter.host.disk.latency.max",
+      "vcenter.vm.disk.latency.avg",
+      "vcenter.vm.disk.latency.max"
+    ],
+    "us": [
+      "vcenter.cluster.vsan.latency.avg",
+      "vcenter.host.vsan.latency.avg",
+      "vcenter.vm.vsan.latency.avg"
+    ],
+    "{KiBy/s}": [
+      "vcenter.host.disk.throughput",
+      "vcenter.host.network.throughput",
+      "vcenter.host.network.usage",
+      "vcenter.vm.disk.throughput",
+      "vcenter.vm.network.usage"
+    ],
+    "{clusters}": [
+      "vcenter.datacenter.cluster.count"
+    ],
+    "{congestions/s}": [
+      "vcenter.cluster.vsan.congestions",
+      "vcenter.host.vsan.congestions"
+    ],
+    "{datastores}": [
+      "vcenter.datacenter.datastore.count"
+    ],
+    "{errors/s}": [
+      "vcenter.host.network.packet.error.rate"
+    ],
+    "{hosts}": [
+      "vcenter.cluster.host.count",
+      "vcenter.datacenter.host.count"
+    ],
+    "{operations/s}": [
+      "vcenter.cluster.vsan.operations",
+      "vcenter.host.vsan.operations",
+      "vcenter.vm.vsan.operations"
+    ],
+    "{packets/s}": [
+      "vcenter.host.network.packet.drop.rate",
+      "vcenter.host.network.packet.rate",
+      "vcenter.vm.network.broadcast.packet.rate",
+      "vcenter.vm.network.multicast.packet.rate",
+      "vcenter.vm.network.packet.drop.rate",
+      "vcenter.vm.network.packet.rate"
+    ],
+    "{shares}": [
+      "vcenter.resource_pool.cpu.shares",
+      "vcenter.resource_pool.memory.shares"
+    ],
+    "{virtual_machine_templates}": [
+      "vcenter.cluster.vm_template.count"
+    ],
+    "{virtual_machines}": [
+      "vcenter.cluster.vm.count",
+      "vcenter.datacenter.vm.count"
+    ]
+  },
+  "XCP-ng": {
+    "1": [
+      "xcp_host_cpu_average",
+      "xcp_host_cpu_core_usage",
+      "xcp_host_disk_iowait",
+      "xcp_vm_cpu_core_usage",
+      "xcp_vm_cpu_usage",
+      "xcp_vm_disk_iowait",
+      "xcp_vm_runstate_blocked",
+      "xcp_vm_runstate_concurrency_hazard",
+      "xcp_vm_runstate_full_contention",
+      "xcp_vm_runstate_fullrun",
+      "xcp_vm_runstate_partial_contention",
+      "xcp_vm_runstate_partial_run"
+    ],
+    "W": [
+      "xcp_host_power_consumption_watts",
+      "xcp_vm_power_consumption_watts"
+    ],
+    "bytes": [
+      "xcp_host_memory_free_bytes",
+      "xcp_host_memory_reclaimed_bytes",
+      "xcp_host_memory_reclaimed_max_bytes",
+      "xcp_host_memory_total_bytes",
+      "xcp_sr_physical_size_bytes",
+      "xcp_sr_physical_usage_bytes",
+      "xcp_sr_virtual_size_bytes",
+      "xcp_vdi_physical_usage_bytes",
+      "xcp_vdi_virtual_size_bytes",
+      "xcp_vm_memory_bytes",
+      "xcp_vm_memory_internal_free_bytes",
+      "xcp_vm_memory_target_bytes"
+    ],
+    "bytes/s": [
+      "xcp_host_disk_throughput_read_bytes",
+      "xcp_host_disk_throughput_total_bytes",
+      "xcp_host_disk_throughput_write_bytes",
+      "xcp_host_network_aggregated_receive_bytes",
+      "xcp_host_network_aggregated_transmit_bytes",
+      "xcp_host_network_receive_bytes_total",
+      "xcp_host_network_transmit_bytes_total",
+      "xcp_vm_disk_read_bytes_total",
+      "xcp_vm_disk_throughput_read_bytes",
+      "xcp_vm_disk_throughput_total_bytes",
+      "xcp_vm_disk_throughput_write_bytes",
+      "xcp_vm_disk_write_bytes_total",
+      "xcp_vm_network_receive_bytes_total",
+      "xcp_vm_network_transmit_bytes_total"
+    ],
+    "ops/s": [
+      "xcp_host_disk_iops_read",
+      "xcp_host_disk_iops_total",
+      "xcp_host_disk_iops_write",
+      "xcp_vm_disk_iops_read",
+      "xcp_vm_disk_iops_total",
+      "xcp_vm_disk_iops_write"
+    ],
+    "seconds": [
+      "xcp_host_disk_latency_seconds",
+      "xcp_host_disk_read_latency_seconds",
+      "xcp_host_disk_write_latency_seconds",
+      "xcp_host_uptime_seconds",
+      "xcp_vm_disk_latency_seconds",
+      "xcp_vm_disk_read_latency_seconds",
+      "xcp_vm_disk_write_latency_seconds",
+      "xcp_vm_uptime_seconds"
+    ],
+    "{errors/s}": [
+      "xcp_vm_network_receive_errors_total",
+      "xcp_vm_network_transmit_errors_total"
+    ]
+  }
+}

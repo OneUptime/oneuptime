@@ -220,6 +220,25 @@ impl MonitorRecords {
         Ok(records?)
     }
 
+    /// The series that the monitor's open incidents and alerts are about, by fingerprint
+    /// (`readOpenSeriesFingerprints`).
+    pub(crate) async fn series_with_open_records(
+        &self,
+        project_id: Uuid,
+        monitor_id: Uuid,
+    ) -> Result<HashSet<String>, RecordsError> {
+        let mut series = HashSet::new();
+        for kind in [RecordKind::Incident, RecordKind::Alert] {
+            let states = self.project_states(kind, project_id).await?;
+            let open = self.open_records(kind, monitor_id, &states.unresolved);
+            for record in open.await? {
+                series.extend(record.series_fingerprint);
+                series.extend(record.rolled_up_fingerprints);
+            }
+        }
+        Ok(series)
+    }
+
     /// `checkOpen*AndCloseIfResolved`: resolves the monitor's open records of
     /// `kind` that the criteria met no longer holds open.
     pub async fn resolve_open(

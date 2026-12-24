@@ -1,0 +1,280 @@
+[
+ {
+  "monitorType": "Host",
+  "stepKey": "hostMonitor",
+  "identifierField": "hostIdentifier",
+  "identifier": "one",
+  "metricNames": [
+   "system.memory.usage"
+  ],
+  "attributes": {
+   "resource.host.name": "one"
+  }
+ },
+ {
+  "monitorType": "Host",
+  "stepKey": "hostMonitor",
+  "identifierField": "hostIdentifier",
+  "identifier": "",
+  "metricNames": [
+   "system.memory.usage"
+  ],
+  "attributes": {}
+ },
+ {
+  "monitorType": "Kubernetes",
+  "stepKey": "kubernetesMonitor",
+  "identifierField": "clusterIdentifier",
+  "identifier": "one",
+  "metricNames": [
+   "k8s.node.condition_ready"
+  ],
+  "attributes": {
+   "resource.k8s.cluster.name": "one"
+  }
+ },
+ {
+  "monitorType": "Kubernetes",
+  "stepKey": "kubernetesMonitor",
+  "identifierField": "clusterIdentifier",
+  "identifier": "",
+  "metricNames": [
+   "k8s.node.condition_ready"
+  ],
+  "attributes": {}
+ },
+ {
+  "monitorType": "Docker",
+  "stepKey": "dockerMonitor",
+  "identifierField": "hostIdentifier",
+  "identifier": "one",
+  "metricNames": [
+   "container.memory.percent"
+  ],
+  "attributes": {
+   "resource.host.name": "one",
+   "resource.container.runtime": "docker"
+  }
+ },
+ {
+  "monitorType": "Docker",
+  "stepKey": "dockerMonitor",
+  "identifierField": "hostIdentifier",
+  "identifier": "",
+  "metricNames": [
+   "container.memory.percent"
+  ],
+  "attributes": {
+   "resource.container.runtime": "docker"
+  }
+ },
+ {
+  "monitorType": "Podman",
+  "stepKey": "podmanMonitor",
+  "identifierField": "hostIdentifier",
+  "identifier": "one",
+  "metricNames": [
+   "container.memory.percent"
+  ],
+  "attributes": {
+   "resource.host.name": "one",
+   "resource.container.runtime": "podman"
+  }
+ },
+ {
+  "monitorType": "Podman",
+  "stepKey": "podmanMonitor",
+  "identifierField": "hostIdentifier",
+  "identifier": "",
+  "metricNames": [
+   "container.memory.percent"
+  ],
+  "attributes": {
+   "resource.container.runtime": "podman"
+  }
+ },
+ {
+  "monitorType": "Docker Swarm",
+  "stepKey": "dockerSwarmMonitor",
+  "identifierField": "clusterIdentifier",
+  "identifier": "one",
+  "metricNames": [
+   "container.memory.percent"
+  ],
+  "attributes": {
+   "resource.docker.swarm.cluster.name": "one"
+  }
+ },
+ {
+  "monitorType": "Docker Swarm",
+  "stepKey": "dockerSwarmMonitor",
+  "identifierField": "clusterIdentifier",
+  "identifier": "",
+  "metricNames": [
+   "container.memory.percent"
+  ],
+  "attributes": {}
+ },
+ {
+  "monitorType": "Proxmox",
+  "stepKey": "proxmoxMonitor",
+  "identifierField": "clusterIdentifier",
+  "identifier": "one",
+  "metricNames": [
+   "pve_up"
+  ],
+  "attributes": {
+   "resource.proxmox.cluster.name": "one"
+  }
+ },
+ {
+  "monitorType": "Proxmox",
+  "stepKey": "proxmoxMonitor",
+  "identifierField": "clusterIdentifier",
+  "identifier": "",
+  "metricNames": [
+   "pve_up"
+  ],
+  "attributes": {}
+ },
+ {
+  "monitorType": "OpenStack",
+  "stepKey": "openstackMonitor",
+  "identifierField": "cloudIdentifier",
+  "identifier": "one",
+  "metricNames": [
+   "openstack_identity_up"
+  ],
+  "attributes": {
+   "resource.openstack.cloud.name": "one"
+  }
+ },
+ {
+  "monitorType": "OpenStack",
+  "stepKey": "openstackMonitor",
+  "identifierField": "cloudIdentifier",
+  "identifier": "",
+  "metricNames": [
+   "openstack_identity_up"
+  ],
+  "attributes": {}
+ },
+ {
+  "monitorType": "VMware",
+  "stepKey": "vmwareMonitor",
+  "identifierField": "vcenterIdentifier",
+  "identifier": "one",
+  "metricNames": [
+   "vcenter.datacenter.cpu.limit"
+  ],
+  "attributes": {
+   "resource.vmware.vcenter.name": "one"
+  }
+ },
+ {
+  "monitorType": "VMware",
+  "stepKey": "vmwareMonitor",
+  "identifierField": "vcenterIdentifier",
+  "identifier": "",
+  "metricNames": [
+   "vcenter.datacenter.cpu.limit"
+  ],
+  "attributes": {}
+ },
+ {
+  "monitorType": "XCP-ng",
+  "stepKey": "xcpNgMonitor",
+  "identifierField": "poolIdentifier",
+  "identifier": "one",
+  "metricNames": [
+   "xcp_pool_connected"
+  ],
+  "attributes": {
+   "resource.xcp_ng.pool.id": "one"
+  }
+ },
+ {
+  "monitorType": "XCP-ng",
+  "stepKey": "xcpNgMonitor",
+  "identifierField": "poolIdentifier",
+  "identifier": "",
+  "metricNames": [
+   "xcp_pool_connected"
+  ],
+  "attributes": {}
+ },
+ {
+  "monitorType": "Ceph",
+  "stepKey": "cephMonitor",
+  "identifierField": "clusterIdentifier",
+  "identifier": "one",
+  "metricNames": [
+   "ceph_health_status"
+  ],
+  "attributes": {
+   "resource.ceph.cluster.name": "one"
+  }
+ },
+ {
+  "monitorType": "Ceph",
+  "stepKey": "cephMonitor",
+  "identifierField": "clusterIdentifier",
+  "identifier": "",
+  "metricNames": [
+   "ceph_health_status"
+  ],
+  "attributes": {}
+ },
+ {
+  "monitorType": "Storage Array",
+  "stepKey": "storageArrayMonitor",
+  "identifierField": "arrayIdentifier",
+  "identifier": "one",
+  "metricNames": [
+   "purefa_info",
+   "purefb_info",
+   "powerstore_cluster",
+   "netapp_cluster_new_status",
+   "powermax_array_info",
+   "powerscale_cluster_health",
+   "hpewsapi_array_info",
+   "hpenimble_array_info"
+  ],
+  "attributes": {
+   "resource.storage.array.name": "one"
+  }
+ },
+ {
+  "monitorType": "Storage Array",
+  "stepKey": "storageArrayMonitor",
+  "identifierField": "arrayIdentifier",
+  "identifier": "",
+  "metricNames": [
+   "purefa_info",
+   "purefb_info",
+   "powerstore_cluster",
+   "netapp_cluster_new_status",
+   "powermax_array_info",
+   "powerscale_cluster_health",
+   "hpewsapi_array_info",
+   "hpenimble_array_info"
+  ],
+  "attributes": {}
+ },
+ {
+  "monitorType": "IoT Device",
+  "stepKey": "iotMonitor",
+  "identifierField": "fleetIdentifier",
+  "identifier": "one",
+  "metricNames": [],
+  "attributes": {}
+ },
+ {
+  "monitorType": "IoT Device",
+  "stepKey": "iotMonitor",
+  "identifierField": "fleetIdentifier",
+  "identifier": "",
+  "metricNames": [],
+  "attributes": {}
+ }
+]

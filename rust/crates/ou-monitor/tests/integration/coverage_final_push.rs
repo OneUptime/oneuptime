@@ -50,6 +50,7 @@ use ou_monitor::lock_renewal::DistributedLockRenewer;
 use ou_monitor::metric_formula::{
     evaluate_metric_formula, promql_evaluation_times, MetricPoint, NamedMetricSeries,
 };
+use ou_monitor::metric_zero_fill::ZeroFill;
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
 use ou_monitor::monitor_log::{
     ClickHouseMonitorLogWriter, MonitorLogWriter, ProbeLastLogWriteFence,
@@ -465,11 +466,21 @@ fn pure_helpers_subscription_confirmation_process_watch_unmeasured_and_agreement
             },
         ],
     };
-    let form_ok = evaluate_metric_formula("(a + b) * 2", &[series_a.clone(), series_b]);
+    let form_ok = evaluate_metric_formula(
+        "(a + b) * 2",
+        &[series_a.clone(), series_b],
+        &ZeroFill::default(),
+    );
     assert!(form_ok.is_ok());
-    assert!(evaluate_metric_formula("()", std::slice::from_ref(&series_a)).is_err());
-    assert!(evaluate_metric_formula("a +", std::slice::from_ref(&series_a)).is_err());
-    assert!(evaluate_metric_formula("", &[series_a]).is_ok());
+    assert!(
+        evaluate_metric_formula("()", std::slice::from_ref(&series_a), &ZeroFill::default())
+            .is_err()
+    );
+    assert!(
+        evaluate_metric_formula("a +", std::slice::from_ref(&series_a), &ZeroFill::default())
+            .is_err()
+    );
+    assert!(evaluate_metric_formula("", &[series_a], &ZeroFill::default()).is_ok());
     let long_window = promql_evaluation_times(t0 - ChronoDuration::days(30), t0);
     assert!(long_window.step_ms >= 60_000);
 
@@ -860,7 +871,7 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
             attributes: h1,
         }],
     };
-    let aligned = evaluate_metric_formula("-a + +b", &[s1, s2])?;
+    let aligned = evaluate_metric_formula("-a + +b", &[s1, s2], &ZeroFill::default())?;
     assert_eq!(aligned.len(), 1);
     assert!((aligned[0].value - (-6.0)).abs() < 1e-9);
 
@@ -902,7 +913,7 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
         }),
     );
 
-    // 10. Surgical 95%+ tails: formula fallback index-align + multi-label key, redact_urls_in_text,
+    // 10. Surgical 95%+ tails: formula without a common step + multi-label key, redact_urls_in_text,
     // js_expression inside quotes/template literals, ProbeAuthCache revoked sentinel, monitor_metrics Server/SNMP,
     // Server unrecognized filter & timeValueInMinutes
     let h_multi = BTreeMap::from([
@@ -927,9 +938,9 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
             attributes: h_multi,
         }],
     };
-    let idx_aligned = evaluate_metric_formula("a + b", &[s_off_a, s_off_b])?;
-    assert_eq!(idx_aligned.len(), 1);
-    assert!((idx_aligned[0].value - 15.0).abs() < 1e-9);
+    let without_a_common_step =
+        evaluate_metric_formula("a + b", &[s_off_a, s_off_b], &ZeroFill::default())?;
+    assert_eq!(without_a_common_step, []);
 
     let red = redact_urls_in_text(
         "prefix :// keep [REDACTED] https://user:pass@host.test/p?bare&token=xyz&bad=%ZZ tail",

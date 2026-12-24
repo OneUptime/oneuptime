@@ -13,6 +13,7 @@ use ou_db_ch::ClickHouseClient;
 use ou_db_pg::testing::fresh_pool;
 use ou_domain_core::InMemoryCoreStore;
 use ou_monitor::criteria_types::monitor_type;
+use ou_monitor::evaluator::Evaluation;
 use ou_monitor::telemetry_monitor::TelemetryMonitorEvaluator;
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
 use serde_json::{json, Value};
@@ -25,18 +26,18 @@ type TestError = Box<dyn Error + Send + Sync>;
 type TestResult = Result<(), TestError>;
 
 /// A project whose telemetry is judged now.
-struct Project {
+pub(super) struct Project {
     _databases: (TestPgDatabase, TestClickHouseDatabase),
-    pool: PgPool,
+    pub(super) pool: PgPool,
     clickhouse: ClickHouseClient,
-    seeded: SeededProject,
+    pub(super) seeded: SeededProject,
     store: Arc<InMemoryCoreStore>,
     telemetry: TelemetryMonitorEvaluator,
-    now: DateTime<Utc>,
+    pub(super) now: DateTime<Utc>,
 }
 
 impl Project {
-    async fn open() -> Result<Option<Self>, TestError> {
+    pub(super) async fn open() -> Result<Option<Self>, TestError> {
         let Some((pg_database, pool)) = fresh_pool().await? else {
             return Ok(None);
         };
@@ -58,7 +59,13 @@ impl Project {
     }
 
     /// A row of one of the telemetry tables, with `fields` of its own.
-    fn row(&self, service: Uuid, time_column: &str, at: DateTime<Utc>, fields: Value) -> Value {
+    pub(super) fn row(
+        &self,
+        service: Uuid,
+        time_column: &str,
+        at: DateTime<Utc>,
+        fields: Value,
+    ) -> Value {
         let of_second = |time: DateTime<Utc>| time.format("%Y-%m-%d %H:%M:%S").to_string();
         let mut row = json!({
             "_id": Uuid::now_v7().to_string(),
@@ -75,7 +82,7 @@ impl Project {
         row
     }
 
-    async fn insert(&self, table: &str, rows: &[Value]) -> TestResult {
+    pub(super) async fn insert(&self, table: &str, rows: &[Value]) -> TestResult {
         let lines: String = rows.iter().map(|row| format!("{row}\n")).collect();
         self.clickhouse
             .insert_json_each_row_bytes(table, lines.as_bytes())
@@ -83,20 +90,55 @@ impl Project {
         Ok(())
     }
 
+    /// A new monitor that opens an incident by one condition on the step's `config`.
+    pub(super) async fn monitor(
+        &self,
+        monitor_type: &str,
+        config: (&str, Value),
+        condition: Value,
+    ) -> Result<Uuid, TestError> {
+        let conditions = json!([condition]);
+        let steps =
+            single_criteria_steps("step", "unusual", &self.seeded, conditions, Some(config));
+        self.monitor_with_steps(monitor_type, steps).await
+    }
+
+    pub(super) async fn monitor_with_steps(
+        &self,
+        monitor_type: &str,
+        steps: Value,
+    ) -> Result<Uuid, TestError> {
+        let (pool, store, seeded) = (&self.pool, &self.store, &self.seeded);
+        seed_monitor(pool, store, seeded, monitor_type, steps, None, true).await
+    }
+
+    /// What the check of the monitor due at a time makes of it.
+    pub(super) async fn judge(
+        &self,
+        monitor: Uuid,
+        at: DateTime<Utc>,
+    ) -> Result<Evaluation, TestError> {
+        Ok(self.telemetry.evaluate_monitor(monitor, at).await?)
+    }
+
+    /// How many incidents the monitor opens at a time.
+    pub(super) async fn incidents_opened(
+        &self,
+        monitor: Uuid,
+        at: DateTime<Utc>,
+    ) -> Result<usize, TestError> {
+        Ok(self.judge(monitor, at).await?.incidents_opened.len())
+    }
+
     /// How many incidents a new monitor opens now, by one condition on the step's `config`.
-    async fn incidents_of(
+    pub(super) async fn incidents_of(
         &self,
         monitor_type: &str,
         config: (&str, Value),
         condition: Value,
     ) -> Result<usize, TestError> {
-        let conditions = json!([condition]);
-        let steps =
-            single_criteria_steps("step", "unusual", &self.seeded, conditions, Some(config));
-        let (pool, store, seeded) = (&self.pool, &self.store, &self.seeded);
-        let monitor = seed_monitor(pool, store, seeded, monitor_type, steps, None, true).await?;
-        let judged = self.telemetry.evaluate_monitor(monitor, self.now).await?;
-        Ok(judged.incidents_opened.len())
+        let monitor = self.monitor(monitor_type, config, condition).await?;
+        self.incidents_opened(monitor, self.now).await
     }
 }
 

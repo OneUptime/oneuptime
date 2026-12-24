@@ -48,6 +48,7 @@ use ou_monitor::js_expression::evaluate_javascript_expression;
 use ou_monitor::metric_formula::{
     evaluate_metric_formula, evaluate_promql_query, MetricPoint, NamedMetricSeries,
 };
+use ou_monitor::metric_zero_fill::ZeroFill;
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::monitor_log::{
     persist_server_monitor_response, ClickHouseMonitorLogWriter, MonitorLogRecord,
@@ -308,7 +309,7 @@ async fn per_series_wildcards_agreement_extras_redaction_and_sub_confirmation() 
     // --- metric_formula syntax error branches ---
     for bad_f in ["1.2.3", "$ + 1", "+ * 2", "((1 + 2)", "1 + )"] {
         assert!(
-            evaluate_metric_formula(bad_f, &[]).is_err(),
+            evaluate_metric_formula(bad_f, &[], &ZeroFill::default()).is_err(),
             "expected error for {bad_f}"
         );
     }
@@ -1617,7 +1618,7 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
     effects.on_delete_success(&probe_id.to_string()).await;
 
     // metric_formula unexpected char & grouped output
-    assert!(evaluate_metric_formula("@", &[]).is_err());
+    assert!(evaluate_metric_formula("@", &[], &ZeroFill::default()).is_err());
     let g_series = vec![NamedMetricSeries {
         alias: "a".to_string(),
         is_grouped: true,
@@ -1627,7 +1628,7 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
             attributes: BTreeMap::from([("k".to_string(), "v".to_string())]),
         }],
     }];
-    assert!(!evaluate_metric_formula("$a * 2", &g_series)?.is_empty());
+    assert!(!evaluate_metric_formula("$a * 2", &g_series, &ZeroFill::default())?.is_empty());
 
     // Disconnected Valkey client branches on all 3 incoming_request_stores
     let disc_cfg = fred::prelude::Config::from_url("redis://127.0.0.1:1")?;

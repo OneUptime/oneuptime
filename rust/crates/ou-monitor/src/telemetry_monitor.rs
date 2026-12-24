@@ -43,6 +43,7 @@ mod metric_arrivals;
 mod metric_baselines;
 mod metric_queries;
 mod queries;
+mod resource_heartbeat;
 mod workflow_email;
 
 pub use extra_monitors::*;
@@ -353,7 +354,7 @@ impl TelemetryMonitorEvaluator {
         };
 
         let response = self
-            .query_clickhouse_for_step(project_id, &mtype, step, evaluate_at)
+            .query_clickhouse_for_step((project_id, monitor_id), &mtype, step, evaluate_at)
             .await?;
 
         let evaluation = self

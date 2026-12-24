@@ -1481,6 +1481,7 @@ use async_eval::*;
 pub use async_eval::{judge_step_async, AsyncJudgeContext};
 use over_time::*;
 use per_series::*;
+pub(crate) use per_series::{counts_missing_series_as_zero, RESOURCE_STILL_REPORTS, SILENT_SERIES};
 
 #[cfg(test)]
 mod wave4_criteria_tests {

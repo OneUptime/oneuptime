@@ -52,6 +52,7 @@ use ou_monitor::js_expression::{
 use ou_monitor::metric_formula::{
     evaluate_metric_formula, evaluate_promql_query, MetricPoint, NamedMetricSeries,
 };
+use ou_monitor::metric_zero_fill::ZeroFill;
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeyColumn, PauseReason, PresentedKey};
 use ou_monitor::monitor_log::{ClickHouseMonitorLogWriter, ProbeLastLogWriteFence};
 use ou_monitor::monitor_metrics::{serialize_metric_points_ndjson, MonitorMetricPoint};
@@ -129,7 +130,7 @@ async fn js_expression_formula_per_series_and_valkey_incoming_stores() -> TestRe
     let _ = build_expression_storage_map("Website", &json!({ "responseCode": 200 }));
 
     // --- metric_formula: constants, scientific notation, grouped label alignment ---
-    let const_pts = evaluate_metric_formula("1.5e-2 + 2E+3 - 10", &[])?;
+    let const_pts = evaluate_metric_formula("1.5e-2 + 2E+3 - 10", &[], &ZeroFill::default())?;
     assert_eq!(const_pts.len(), 1);
     let ts = monday_noon.to_rfc3339();
     let grouped = vec![
@@ -159,7 +160,7 @@ async fn js_expression_formula_per_series_and_valkey_incoming_stores() -> TestRe
             }],
         },
     ];
-    let g_out = evaluate_metric_formula("$a / $b + 1e1", &grouped)?;
+    let g_out = evaluate_metric_formula("$a / $b + 1e1", &grouped, &ZeroFill::default())?;
     assert_eq!(g_out.len(), 2);
 
     // --- per_series via judge_step_async: skipped_inactive_criteria_result across ALL 4 modes + wildcard interface + object table ---
