@@ -75,6 +75,13 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 18.7.0)** — **Website and API monitors name themselves
+  `OneUptime-Probe`.** Their requests carry the `User-Agent`
+  `OneUptime-Probe/<version>`, such as `OneUptime-Probe/18.8.0`, where they
+  carried `axios/1.20.0`. A firewall or a bot filter that lets the probes in
+  by the old name turns their checks away once the probe is updated, and the
+  monitors go offline: let `OneUptime-Probe` in before you upgrade. An API
+  monitor that sets a `User-Agent` header of its own goes on sending that.
 - **Unreleased (after 18.7.0)** — **Values that set nothing any more are
   named.** The Rust server reads a setting only where it still changes
   something, so these values are gone from `values.yaml`, and no pod gets them:
