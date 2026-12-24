@@ -344,6 +344,75 @@ pub(crate) fn action_items_tracked_markdown(titles: &[&str]) -> MarkdownText {
     }
 }
 
+/// What the feed says of an action item that was added (`actionItemAddedMarkdown`).
+pub(crate) fn action_item_added_markdown(title: &str, owner: Option<&str>) -> MarkdownText {
+    let title = MarkdownArg::Text(title);
+    match owner {
+        Some(owner) => FeedMarkdown::template(
+            &["📝 Added the action item **", "**, owned by **", "**."],
+            &[title, MarkdownArg::Text(owner)],
+        ),
+        None => FeedMarkdown::template(&["📝 Added the action item **", "**."], &[title]),
+    }
+}
+
+/// What the feed says of an action item that was done, dropped or opened again
+/// (`actionItemDoneMarkdown`, `actionItemWontDoMarkdown`, `actionItemReopenedMarkdown`).
+pub(crate) fn action_item_status_markdown(title: &str, status: &str) -> MarkdownText {
+    let said = match status {
+        "Done" => ["✅ Marked the action item **", "** done."],
+        "WontDo" => ["🚫 Decided not to do the action item **", "**."],
+        _ => ["↩️ Reopened the action item **", "**."],
+    };
+    FeedMarkdown::template(&said, &[MarkdownArg::Text(title)])
+}
+
+/// What the feed says of an action item that has another owner now, or none
+/// (`actionItemOwnerMarkdown`).
+pub(crate) fn action_item_owner_markdown(title: &str, owner: Option<&str>) -> MarkdownText {
+    let title = MarkdownArg::Text(title);
+    match owner {
+        Some(owner) => FeedMarkdown::template(
+            &["👤 Gave the action item **", "** to **", "**."],
+            &[title, MarkdownArg::Text(owner)],
+        ),
+        None => FeedMarkdown::template(
+            &["👤 Took the owner off the action item **", "**."],
+            &[title],
+        ),
+    }
+}
+
+/// What the feed says of a monitor made for an action item (`actionItemMonitorMarkdown`).
+pub(crate) fn action_item_monitor_markdown(title: &str, monitor: &str) -> MarkdownText {
+    FeedMarkdown::template(
+        &[
+            "📈 Created the monitor **",
+            "** for the action item **",
+            "**.",
+        ],
+        &[MarkdownArg::Text(monitor), MarkdownArg::Text(title)],
+    )
+}
+
+/// What the feed says of an action item OneUptime AI was asked to do, with a test or with a
+/// change of the code in `repository` (`actionItemCodeTaskMarkdown`).
+pub(crate) fn action_item_code_task_markdown(
+    title: &str,
+    is_test: bool,
+    repository: &str,
+) -> MarkdownText {
+    let asked = if is_test {
+        "🧪 Asked OneUptime AI to write a test for the action item **"
+    } else {
+        "🤖 Asked OneUptime AI to open a pull request for the action item **"
+    };
+    FeedMarkdown::template(
+        &[asked, "**, in **", "**."],
+        &[MarkdownArg::Text(title), MarkdownArg::Text(repository)],
+    )
+}
+
 /// What the feed says of an action item that was deleted (`actionItemDeletedMarkdown`).
 pub(crate) fn action_item_deleted_markdown(title: &str) -> MarkdownText {
     FeedMarkdown::template(
