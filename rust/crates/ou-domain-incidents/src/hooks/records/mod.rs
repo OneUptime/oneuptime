@@ -61,14 +61,12 @@ use crate::paging_feed::PagingFeedDeps;
 use crate::policy_runs::execute_pending::PendingRecordKind;
 use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::record_on_call::{
-    alert_owners_changed, leave_paging_to_episode, on_record_state_changed,
-    reevaluate_waiting_runs_on_record_change_with_feed, release_ai_holds_on_record_change,
-    run_incident_rules_again, schedule_on_call_policies_for_new_record,
+    leave_paging_to_episode, on_record_state_changed, schedule_on_call_policies_for_new_record,
     schedule_on_call_policies_for_record, schedule_on_call_policies_of_reopened_episode,
     tell_on_call_rules, NewAlert, RecordStateChange, ScheduledRecordPolicies,
 };
 use crate::record_on_call::{on_record_state_taken_back, StateTakenBack};
-use crate::rule_entries::changed_in_words;
+use crate::record_on_call::{Changed, RecordChange};
 use crate::rules::{
     apply_label_rules, apply_owner_rules, apply_privacy_rules, apply_runbook_rules,
     evaluate_alert_incident_rules, load_state_definitions, on_incident_state_changed_sla,
@@ -281,6 +279,14 @@ impl Record {
         match self {
             Self::Incident => RuleEntity::Incident,
             Self::Alert => RuleEntity::Alert,
+        }
+    }
+
+    /// The record as an on-call run names what it pages about.
+    const fn triggered_kind(self) -> TriggeredRecordKind {
+        match self {
+            Self::Incident => TriggeredRecordKind::Incident,
+            Self::Alert => TriggeredRecordKind::Alert,
         }
     }
 
@@ -994,6 +1000,50 @@ pub(super) fn has_record_feed_update(data: &PgRow) -> bool {
         || data.contains_key("incidentSeverityId")
         || data.contains_key("alertSeverityId")
         || data.contains_key("labels")
+}
+
+/// Whether an update writes something that on-call and owner rules match on: a severity (under
+/// either of `severity_keys`), title, description, labels or monitors.
+fn writes_rule_input(data: &PgRow, severity_keys: &[&str]) -> bool {
+    let columns = ["title", "description", "labels", "monitors"];
+    is_present(data, severity_keys) || columns.iter().any(|column| data.contains_key(*column))
+}
+
+/// Queues with an update of `rows` the job that pages for the change of each, should this server
+/// not get to it. `changed` says what of a row the data written changes for who is paged.
+fn queue_pages_with_update(
+    update_by: &mut UpdateBy,
+    kind: TriggeredRecordKind,
+    rows: &[PgRow],
+    changed: impl Fn(&PgRow, &PgRow) -> Changed,
+) {
+    for row in rows {
+        let project_id = Uuid::parse_str(&id_of(row, "projectId"));
+        let record_id = Uuid::parse_str(&id_of(row, "_id"));
+        let (Ok(project_id), Ok(record_id)) = (project_id, record_id) else {
+            continue;
+        };
+        let change = RecordChange {
+            kind,
+            project_id,
+            record_id,
+            changed: changed(&update_by.data, row),
+        };
+        let job = change.job(Uuid::new_v4());
+        update_by.jobs.insert(record_id, job);
+    }
+}
+
+/// Starts the pages of `change`, which `update_by` wrote, behind it.
+async fn page_for_update(
+    feed: PagingFeedDeps<'_>,
+    run_starter: &RunStarterRelay,
+    change: RecordChange,
+    update_by: &UpdateBy,
+) {
+    let queued = update_by.jobs.get(&change.record_id).cloned();
+    let job = queued.unwrap_or_else(|| change.job(Uuid::new_v4()));
+    change.page_now(feed, run_starter, &job).await;
 }
 
 /// Whether an edit writes something its own entry does not tell of, and whose records are read.

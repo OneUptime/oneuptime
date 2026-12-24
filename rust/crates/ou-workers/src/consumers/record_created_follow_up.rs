@@ -1,6 +1,6 @@
 //! The follow-up queue of records (`QueueName::RecordCreatedFollowUp`, Node's
 //! `RecordCreatedFollowUpRun`): what a new record, or a change of one, still needs once its write
-//! has answered. Three jobs:
+//! has answered. Four jobs:
 //!
 //! - `RecordCreatedFollowUp`, for a new record: whatever its create had left to do when its server
 //!   stopped; its on-call policies' pages; then its Slack, Microsoft Teams, Mattermost and Matrix
@@ -9,6 +9,8 @@
 //! - `RecordStateChangeFollowUp`: a state change whose writer could not wait for a workspace, such
 //!   as a monitor's evaluation, written in its record's feed and posted in its channels.
 //! - `EpisodeMembersAddedPost`: the records added to an episode at once, in one entry.
+//! - `RecordChangedPaging`: the on-call pages that a change of a record starts, where the server
+//!   that wrote the change did not get to all of them.
 
 use crate::bullmq_cutover::kept_creates::create_kept_by_node;
 use crate::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
@@ -43,6 +45,8 @@ pub const RECORD_CREATED_FOLLOW_UP_JOB: &str =
 pub const RECORD_STATE_CHANGE_FOLLOW_UP_JOB: &str = "RecordStateChangeFollowUp";
 /// Job name for consolidated episode member-added feed posting.
 pub const EPISODE_MEMBERS_ADDED_POST_JOB: &str = "EpisodeMembersAddedPost";
+/// Job name for the on-call pages that a change of a record starts.
+pub const RECORD_CHANGED_PAGING_JOB: &str = "RecordChangedPaging";
 
 const STATE_CHANGE_LINE_PREFIX: &str = "record-state-change-follow-up:line:";
 const EPISODE_MEMBERS_LINE_PREFIX: &str = "episode-members-added-post:line:";
@@ -58,6 +62,8 @@ pub enum FollowUpHandlerKind {
     RecordStateChange,
     /// Consolidated episode member-added feed posting (`EpisodeMembersAddedPost`).
     EpisodeMembersAdded,
+    /// The on-call pages that a change of a record starts (`RecordChangedPaging`).
+    RecordChanged,
 }
 
 /// Queue consumer for `QueueName::RecordCreatedFollowUp`.
@@ -105,6 +111,10 @@ impl RecordCreatedFollowUpConsumer {
             }
             FollowUpHandlerKind::RecordStateChange => self.post_state_changes(data).await,
             FollowUpHandlerKind::EpisodeMembersAdded => self.post_members_added(data).await,
+            FollowUpHandlerKind::RecordChanged => match &self.deps.on_call_policy_starter {
+                Some(starter) => starter.page_for_change(data).await.map_err(failed),
+                None => Ok(()),
+            },
         }
     }
 }

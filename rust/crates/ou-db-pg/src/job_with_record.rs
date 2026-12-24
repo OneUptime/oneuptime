@@ -1,12 +1,13 @@
-//! A job that is queued with a record, in the transaction that writes it: once the record is
-//! there, so is its job, whatever happens to the server next.
+//! A job that is queued with a record, or with a change of one, in the transaction that writes it:
+//! once the record is there, so is its job, whatever happens to the server next.
 
 use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
 use std::time::Duration;
 
-/// The job a create queues with its record ([`crate::hooks::OnCreate::job`]).
+/// The job a create queues with its record ([`crate::hooks::OnCreate::job`]), or an update with
+/// each row it writes ([`crate::hooks::UpdateBy::jobs`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobWithRecord {
     /// The queue it waits in.
@@ -96,6 +97,19 @@ impl JobWithRecord {
         sqlx::query(
             r#"UPDATE "ou_jobs"
                SET "available_at" = LEAST("available_at", NOW()), "updated_at" = NOW()
+               WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" = 'queued'"#,
+        )
+        .bind(self.queue)
+        .bind(&self.idempotency_key)
+        .execute(pool)
+        .await
+        .map(|_| ())
+    }
+
+    /// Takes the job off its queue, if it still waits: what it is for is done.
+    pub async fn take_back(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"DELETE FROM "ou_jobs"
                WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" = 'queued'"#,
         )
         .bind(self.queue)
