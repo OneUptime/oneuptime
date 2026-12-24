@@ -25,6 +25,7 @@ ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
+ou-jobs.workspace = true
 ou-kubectl-policy.workspace = true
 # Each resource's command policy, which its AI command allowlist's entries are held to
 # (resource_ai_access::allowlist).

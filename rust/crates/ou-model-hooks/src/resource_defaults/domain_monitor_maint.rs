@@ -4,12 +4,13 @@ use super::monitor_lifecycle_helpers::{
     apply_update_provenance_and_tie_source, delete_status_page_resources_of_monitors,
     extract_monitor_step_ids, find_bound_network_device_ids, is_telemetry_monitor, is_written,
     lifts_a_pause, make_due_now_for_monitors, prune_stale_last_monitoring_log_entries,
-    refresh_bound_network_devices_after_monitor_delete, reschedule_telemetry_monitor,
-    stamp_create_provenance_and_tie_source, update_next_ping_at_for_monitor,
-    validate_and_normalize_monitoring_interval, validate_incoming_email_custom_local_part_create,
+    reschedule_telemetry_monitor, stamp_create_provenance_and_tie_source,
+    update_next_ping_at_for_monitor, validate_and_normalize_monitoring_interval,
+    validate_incoming_email_custom_local_part_create,
     validate_incoming_email_custom_local_part_update, MONITOR_TEMPLATE_RELATION_KEYS,
 };
 use super::*;
+use crate::network_device_status::{restamp_monitor_backed_devices, MonitorBacked};
 use crate::saved_monitor_steps::{
     complete_steps, hold_active_hours_of_monitor, only_one, project_of, stored_steps_of_one,
     written_steps, WrittenFor,
@@ -992,13 +993,11 @@ impl ModelHooks for MonitorHooks {
         }
 
         // Capture bound NetworkDevice IDs BEFORE delete clears NetworkDevice.monitorId via ON DELETE SET NULL.
-        let network_device_ids_to_refresh = find_bound_network_device_ids(ctx, &monitor_ids).await;
+        let devices = find_bound_network_device_ids(ctx, &monitor_ids).await;
 
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(DeletedMonitorsCarry {
-                network_device_ids_to_refresh,
-            }),
+            CarryForward::new(DeletedMonitorsCarry { devices }),
         ))
     }
 
@@ -1008,14 +1007,22 @@ impl ModelHooks for MonitorHooks {
         on_delete: &mut OnDelete,
         _deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if let Some(carry) = on_delete.carry_forward.take::<DeletedMonitorsCarry>() {
-            if !carry.network_device_ids_to_refresh.is_empty() {
-                refresh_bound_network_devices_after_monitor_delete(
-                    ctx,
-                    self.postgres.as_ref(),
-                    &carry.network_device_ids_to_refresh,
-                )
-                .await;
+        let Some(carry) = on_delete.carry_forward.take::<DeletedMonitorsCarry>() else {
+            return Ok(());
+        };
+        let pool = self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool());
+        // A device whose monitor is gone has no status until it is given another.
+        if let (Some(pool), false) = (pool, carry.devices.is_empty()) {
+            let restamped =
+                restamp_monitor_backed_devices(pool, MonitorBacked::Devices(&carry.devices)).await;
+            if let Err(error) = restamped {
+                tracing::error!(
+                    error = %error,
+                    "The network devices of deleted monitors keep the status those had"
+                );
             }
         }
         Ok(())
@@ -1137,7 +1144,8 @@ impl ModelHooks for MonitorHooks {
 
 #[derive(Debug, Clone)]
 struct DeletedMonitorsCarry {
-    network_device_ids_to_refresh: Vec<String>,
+    /// The network devices that were bound to them.
+    devices: Vec<Uuid>,
 }
 
 // ============================================================================

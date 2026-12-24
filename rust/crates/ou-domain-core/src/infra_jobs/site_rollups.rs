@@ -4,8 +4,9 @@
 //! - `NetworkSite:RecomputeDueRollups` is a project's rollup job: every change to what a site
 //!   rolls up (a monitor's status, a device added, moved or archived, a site moved) makes the
 //!   site and every site above it due and queues the job
-//!   ([`crate::network_site_rollup::request_rollups_for_sites_and_ancestors`]); the job rolls
-//!   up each of the project's due sites once, the deepest first, a few seconds later.
+//!   ([`ou_model_hooks::network_device_status::request_site_rollups`]); the job rolls up each of
+//!   the project's due sites once, the deepest first, a few seconds later. What it leaves due
+//!   is rolled up by the job that it queues after itself.
 //! - `NetworkSite:RecomputeStaleRollups` is the five-minute backstop: the sites never rolled
 //!   up, then the longest due - a device on the freshness fallback that went stale with no
 //!   event to say so, a safety net come round, a rollup that failed - at most
@@ -18,11 +19,11 @@
 
 use crate::network_site_rollup::{
     find_sites_due_for_rollup, recompute_rollups, SiteRollupRun, SiteRollupWriter,
-    NETWORK_SITE_ROLLUP_JOB,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::DbError;
+use ou_model_hooks::network_device_status::{queue_site_rollup_job, NETWORK_SITE_ROLLUP_JOB};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
@@ -203,36 +204,40 @@ pub async fn sweep_stale_rollups(
             recompute_rollups(&writer, site_ids, false, now, &out_of_time).await;
         lock.release().await;
         sweep.rolled_up += run.rolled_up;
-        sweep.failed += run.failed;
+        sweep.failed += run.failed.len() as u64;
         sweep.left += run.not_reached.len() as u64;
     }
     Ok(sweep)
 }
 
-/// The project's due sites, the deepest first, at most [`MAX_SITES_PER_RUN`].
+/// The project's due sites but `failed`, the deepest first, at most [`MAX_SITES_PER_RUN`].
 async fn due_sites_of_project(
     pool: &PgPool,
     project_id: Uuid,
+    failed: &[Uuid],
     now: DateTime<Utc>,
 ) -> Result<Vec<Uuid>, DbError> {
     sqlx::query_scalar(
         r#"SELECT "_id" FROM "NetworkSite"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL
              AND ("nextRollupDueAt" <= GREATEST($2, now()) OR "lastRollupAt" IS NULL)
+             AND "_id" <> ALL($4)
            ORDER BY "depth" DESC NULLS LAST, "nextRollupDueAt" ASC, "_id" ASC
            LIMIT $3"#,
     )
     .bind(project_id)
     .bind(now)
     .bind(MAX_SITES_PER_RUN)
+    .bind(failed)
     .fetch_all(pool)
     .await
     .map_err(|err| DbError::Database(err.to_string()))
 }
 
 /// A project's rollup job (`recomputeDueRollups`): each of its due sites once, the deepest
-/// first, again while changes during the run made more due, until the deadline. `None` when
-/// another rollup of the project held its lock: that one rolls them up.
+/// first, again while changes during the run made more due, until the deadline. A site whose
+/// rollup fails is due at once, and left to the sweep rather than tried again and again. `None`
+/// when another rollup of the project held its lock.
 pub async fn recompute_due_rollups(
     deps: &ExecutorDeps,
     project_id: Uuid,
@@ -251,26 +256,21 @@ pub async fn recompute_due_rollups(
     let mut total = SiteRollupRun::default();
     let result = async {
         // Again while changes made during a pass made more sites due, a few passes at most.
-        for _ in 0..MAX_PASSES_PER_JOB {
-            let started = now();
-            let due = due_sites_of_project(&deps.pool, project_id, started).await?;
-            if due.is_empty() || out_of_time() {
+        for pass in 0..=MAX_PASSES_PER_JOB {
+            let due = due_sites_of_project(&deps.pool, project_id, &total.failed, now()).await?;
+            if due.is_empty() || pass == MAX_PASSES_PER_JOB || out_of_time() {
                 total.not_reached.extend(due);
-                return Ok::<_, DbError>(());
+                break;
             }
             let run = recompute_rollups(&writer, &due, false, now, &out_of_time).await;
             total.rolled_up += run.rolled_up;
-            total.failed += run.failed;
+            total.failed.extend(run.failed);
             if !run.not_reached.is_empty() {
                 total.not_reached.extend(run.not_reached);
-                return Ok(());
-            }
-            // A failed site is due at once: leave it to the sweep rather than loop on it.
-            if run.failed > 0 {
-                return Ok(());
+                break;
             }
         }
-        Ok(())
+        Ok::<_, DbError>(())
     }
     .await;
     lock.release().await;
@@ -335,20 +335,20 @@ impl DomainJobExecutor for DueRollups {
             .await
             .map_err(|err| HandlerError::Failed(err.to_string()))?;
         let Some(run) = ran else {
+            // That one may be past the sites this job was queued for.
+            queue_site_rollup_job(&self.deps.pool, project_id).await;
             return Ok(JobExecutionResult {
                 records_processed: 0,
                 summary: format!(
-                    "Another rollup of project {project_id}'s network sites was running; it rolls them up."
+                    "Another rollup of project {project_id}'s network sites was running; those still due are rolled up after it."
                 ),
             });
         };
         let left = if run.not_reached.is_empty() {
             String::new()
         } else {
-            format!(
-                "; {} left for the next run, out of time",
-                run.not_reached.len()
-            )
+            queue_site_rollup_job(&self.deps.pool, project_id).await;
+            format!("; {} left for the next run", run.not_reached.len())
         };
         let line = format!(
             "{NETWORK_SITE_ROLLUP_JOB}: rolled up {} network site(s) of project {project_id}{left}.",

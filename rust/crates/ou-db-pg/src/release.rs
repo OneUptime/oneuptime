@@ -117,6 +117,15 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             .to_string(),
             non_transactional: false,
         },
+        SqlMigration {
+            timestamp: 1_809_357_600_000,
+            name: "NetworkSitesAreWorkedOutOnceAfterAnUpdate".to_string(),
+            sql: include_str!(
+                "../migrations/1809357600000-NetworkSitesAreWorkedOutOnceAfterAnUpdate.sql"
+            )
+            .to_string(),
+            non_transactional: false,
+        },
     ]
 }
 
