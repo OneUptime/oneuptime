@@ -29,6 +29,17 @@ pub trait CreateLimit: fmt::Debug + Send + Sync {
     /// after another.
     fn lock_key(&self) -> &str;
 
+    /// Takes the lock until the transaction `connection` is in ends: for this create alone,
+    /// unless the limit takes it otherwise.
+    async fn lock(&self, connection: &mut PgConnection) -> Result<(), DbError> {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(self.lock_key())
+            .execute(connection)
+            .await
+            .map_err(|error| PostgresErrorTranslator::translate_sqlx(&error, None))?;
+        Ok(())
+    }
+
     /// Refuses the create when there is no room for its row, reading through `connection`.
     async fn check(&self, connection: &mut PgConnection) -> Result<(), DbError>;
 }
@@ -47,11 +58,7 @@ pub async fn decide(
     let mut in_order: Vec<&dyn CreateLimit> = limits.iter().map(AsRef::as_ref).collect();
     in_order.sort_by(|one, other| one.lock_key().cmp(other.lock_key()));
     for limit in in_order {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(limit.lock_key())
-            .execute(&mut *connection)
-            .await
-            .map_err(|error| PostgresErrorTranslator::translate_sqlx(&error, None))?;
+        limit.lock(connection).await?;
         limit.check(connection).await?;
     }
     Ok(())
