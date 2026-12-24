@@ -71,6 +71,7 @@ hmac.workspace = true
 http-body-util.workspace = true
 ou-ai.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
+ou-cache = { workspace = true, features = ["testing"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-model-hooks.workspace = true

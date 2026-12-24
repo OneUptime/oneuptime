@@ -116,6 +116,13 @@ impl CacheBackend for AppCache {
         }
     }
 
+    async fn keys_starting_with(&self, prefix: &str) -> Result<Vec<String>, CacheError> {
+        match self {
+            Self::Valkey(v) => v.keys_starting_with(prefix).await,
+            Self::Local(l) => l.keys_starting_with(prefix).await,
+        }
+    }
+
     fn as_valkey(&self) -> Option<&ValkeyCacheBackend> {
         match self {
             Self::Valkey(v) => v.as_valkey(),
