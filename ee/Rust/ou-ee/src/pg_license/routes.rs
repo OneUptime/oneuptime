@@ -14,6 +14,7 @@ use crate::license::{
     OFFLINE_TOKEN_EXPIRED_ERROR, OFFLINE_TOKEN_UNAVAILABLE_ERROR,
 };
 use crate::license_hooks::mask_license_key;
+use crate::server::or_logged;
 use aws_lc_rs::signature::Ed25519KeyPair;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -1165,7 +1166,7 @@ async fn pg_license_page_key(
         }
         Err(err) => return pg_error_response(err),
     };
-    let _ = state
+    let recorded = state
         .store
         .record_activity_detailed(
             opened.license.id,
@@ -1179,6 +1180,10 @@ async fn pg_license_page_key(
             Some(&opened.viewer_email),
         )
         .await;
+    or_logged(
+        recorded,
+        not_recorded(ACTIVITY_LICENSE_KEY_SHOWN, opened.license.id),
+    );
     no_store_json(
         StatusCode::OK,
         serde_json::json!({ "licenseKey": opened.license.license_key }),
@@ -1342,7 +1347,7 @@ async fn send_request_link_emails(
             DELIVERY_FAILED
         };
         let recipients = [email.to_string()];
-        let _ = store
+        let recorded = store
             .record_activity_detailed(
                 license.id,
                 ACTIVITY_PAGE_LINK_EMAIL,
@@ -1355,8 +1360,14 @@ async fn send_request_link_emails(
                 Some(email),
             )
             .await;
+        or_logged(recorded, not_recorded(ACTIVITY_PAGE_LINK_EMAIL, license.id));
     }
     Ok(())
+}
+
+/// What the log says of a line that is missing in the history of `license_id`.
+fn not_recorded(activity: &str, license_id: Uuid) -> String {
+    format!("Enterprise license server: could not record {activity} for license {license_id}")
 }
 
 async fn pg_license_page_request_link(

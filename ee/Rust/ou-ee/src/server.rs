@@ -1097,7 +1097,10 @@ fn stripe_client(env: &EnvSource) -> Option<Arc<StripeBillingProvider>> {
 }
 
 /// `result`'s value, or nothing, with `what` and why said in the log.
-fn or_logged<T, E: fmt::Display>(result: Result<T, E>, what: &str) -> Option<T> {
+pub(crate) fn or_logged<T, E: fmt::Display>(
+    result: Result<T, E>,
+    what: impl fmt::Display,
+) -> Option<T> {
     match result {
         Ok(value) => Some(value),
         Err(error) => {

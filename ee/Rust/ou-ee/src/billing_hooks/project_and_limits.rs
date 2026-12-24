@@ -428,14 +428,16 @@ impl ModelHooks for ProjectBillingHooks {
             on_create.carry_forward.take::<PromoCodeCreateCarry>(),
         ) {
             let store = PgBillingStore::new(pool.clone());
-            let _ = store
-                .redeem_promo_code(&carry.promo_code, pid, Utc::now())
-                .await;
+            let redeemed = store.redeem_promo_code(&carry.promo_code, pid, Utc::now());
+            let not_used = format!(
+                "Project {pid} was made with a promo code, which could not be marked as used"
+            );
+            or_logged(redeemed.await, not_used);
             if carry.reseller_id.is_some()
                 || carry.reseller_plan_id.is_some()
                 || carry.reseller_license_id.is_some()
             {
-                let _ = sqlx::query(
+                let written = sqlx::query(
                     r#"UPDATE "Project"
                        SET "resellerId" = COALESCE($2, "resellerId"),
                            "resellerPlanId" = COALESCE($3, "resellerPlanId"),
@@ -449,6 +451,7 @@ impl ModelHooks for ProjectBillingHooks {
                 .bind(carry.reseller_license_id.as_deref())
                 .execute(pool)
                 .await;
+                or_logged(written, format_args!("Project {pid} was made with a promo code, and which reseller it is from could not be written"));
             }
         }
         Ok(created)
