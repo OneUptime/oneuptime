@@ -156,6 +156,8 @@ pub struct AdminState {
     pub custom_domain_allowed: CustomDomainAllowedState,
     /// OneUptime Health's answer.
     pub status_health: Arc<StatusHealthReader>,
+    /// Whether it is this state's own checks: [`Self::with_pg_installation_health`].
+    is_status_health_own: bool,
     /// The cluster key the ingress's route takes.
     pub cluster_key: Arc<ClusterKeyAuthorization>,
     postgres: Option<PgPool>,
@@ -175,7 +177,6 @@ pub struct AdminState {
     clock: Clock,
     started_at: Instant,
     telemetry_env_endpoint_set: bool,
-    telemetry_ingestion_disabled: bool,
     host_checks: Arc<RwLock<HashMap<String, Value>>>,
     last_backup_run: Arc<RwLock<Option<Value>>>,
     /// What the last Network check found, kept for a day: in Valkey once one is
@@ -483,6 +484,7 @@ impl AdminState {
                 Duration::from_millis(STATUS_HEALTH_TIMEOUT_MS),
                 Arc::clone(&clock),
             )),
+            is_status_health_own: false,
             cluster_key: services.cluster_key,
             postgres: None,
             read_replica: None,
@@ -499,7 +501,6 @@ impl AdminState {
             clock,
             started_at: Instant::now(),
             telemetry_env_endpoint_set: false,
-            telemetry_ingestion_disabled: false,
             host_checks: Arc::new(RwLock::new(HashMap::new())),
             last_backup_run: Arc::new(RwLock::new(None)),
             network_check: network_check::NetworkCheckStore::new(None),
@@ -746,12 +747,6 @@ impl AdminState {
             .rows
             .iter()
             .any(|r| r.name == "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT" && r.value.is_some());
-        self.telemetry_ingestion_disabled = snapshot.rows.iter().any(|r| {
-            r.name == "DISABLE_TELEMETRY"
-                && r.value
-                    .as_deref()
-                    .is_some_and(|v| v.eq_ignore_ascii_case("true"))
-        });
         self.config_snapshot = Arc::new(snapshot);
         self
     }
@@ -767,6 +762,7 @@ impl AdminState {
         mut self,
         findings: Arc<dyn InstallationHealthFindings>,
     ) -> Self {
+        self.is_status_health_own = false;
         self.status_health = Arc::new(StatusHealthReader::new(
             Some(findings),
             Duration::from_millis(STATUS_HEALTH_TIMEOUT_MS),
@@ -798,10 +794,22 @@ impl AdminState {
         self.self_heartbeat_host.as_deref()
     }
 
-    /// Configures real [`PgInstallationHealthFindings`] (using attached PostgreSQL, ClickHouse,
-    /// Valkey, and `thresholds`) for BOTH `GET /status/health` and `GET /api/admin/health`.
+    /// Has `GET /status/health` say what `GET /api/admin/health` finds, with `thresholds`: the
+    /// checks this state makes with all it has when [`build_admin_router`] takes it, whatever was
+    /// attached first.
     pub fn with_pg_installation_health(mut self, thresholds: HealthThresholds) -> Self {
         self.health_thresholds = thresholds;
+        self.is_status_health_own = true;
+        self
+    }
+
+    /// Makes [`Self::status_health`] of the checks this state makes, now that it has all they
+    /// read. What was attached after it had been made was never asked, and the address said that
+    /// all is well while OneUptime Health's page had something to fix.
+    fn read_own_status_health(&mut self) {
+        if !self.is_status_health_own {
+            return;
+        }
         if let Some(evaluator) = self.health_evaluator() {
             self.status_health = Arc::new(StatusHealthReader::new(
                 Some(Arc::new(evaluator)),
@@ -809,7 +817,6 @@ impl AdminState {
                 Arc::clone(&self.clock),
             ));
         }
-        self
     }
 
     /// Overrides the Valkey key read by `GET /metrics/probe-scheduling` (for isolated tests).
@@ -1036,7 +1043,7 @@ impl AdminState {
     pub(crate) fn telemetry_flags(&self) -> (bool, bool) {
         (
             self.telemetry_env_endpoint_set,
-            self.telemetry_ingestion_disabled,
+            self.health_settings.is_telemetry_ingestion_stopped,
         )
     }
 }
@@ -1055,7 +1062,8 @@ async fn require_cluster_key(
 }
 
 /// The routes, at the paths the Node app serves them.
-pub fn build_admin_router(state: AdminState) -> Router {
+pub fn build_admin_router(mut state: AdminState) -> Router {
+    state.read_own_status_health();
     let cluster_key_only = Router::new()
         .route(
             "/api/ingress/certificates",

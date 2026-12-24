@@ -2,9 +2,16 @@
 
 use super::*;
 
+/// Whether nobody filters or sorts by the column, whoever reads it: a secret, or a value stored
+/// encrypted or hashed, whose stored form says nothing of what it holds.
+fn is_protected(col: &PgColumnDescriptor) -> bool {
+    col.secret || col.hashed || col.encrypted || col.shown_once
+}
+
 impl RbacEngine {
-    /// Validates that every column/relation referenced in `query` is readable by caller
-    /// and never filters on secret, hashed, encrypted, or shown-once columns.
+    /// Holds the filters of `query` to what the caller may read, as
+    /// [`Self::check_query_columns_permission_inner`] does, with the query itself saying whether
+    /// it is held to the caller's own rows.
     pub fn check_query_columns_permission(
         &self,
         table: &PgTableDescriptor,
@@ -22,6 +29,11 @@ impl RbacEngine {
         )
     }
 
+    /// Node's `QueryPermission.checkQueryPermission`: a filter reads the column it compares as
+    /// surely as a select does, one guess at a time. So each column and relation `query` filters
+    /// by is one the caller may read - a person's own contact details only in the caller's own
+    /// rows, which is asked first - and never a secret, hashed, encrypted or shown-once column. A
+    /// filter that names columns inside itself is held as a filter on each of them.
     pub(super) fn check_query_columns_permission_inner(
         &self,
         table: &PgTableDescriptor,
@@ -30,104 +42,58 @@ impl RbacEngine {
         held: &HeldPermissions,
         is_read_pinned_to_caller: bool,
     ) -> Result<(), DbError> {
+        if !is_read_pinned_to_caller {
+            check_owner_only_filter(table, query)?;
+        }
+        let check_filter_on =
+            |name: &str| self.check_filter_on(table, name, props, held, is_read_pinned_to_caller);
         let retired = sanitize_retired_query(table, query);
-
         for (key, val) in &retired.query {
-            // Composite operators
-            if let Some(tag) = val
+            let composite = val
                 .as_object()
-                .and_then(|m| m.get("_type"))
-                .and_then(Value::as_str)
-            {
-                match tag {
-                    "MultiSearch" => {
-                        if let Some(fields) = val.get("fields").and_then(Value::as_array) {
-                            for f in fields {
-                                if let Some(col_name) = f.as_str() {
-                                    self.check_single_query_column(table, col_name, props, held)?;
-                                }
-                            }
-                        }
-                        continue;
+                .and_then(|filter| Some((filter.get("_type")?.as_str()?, filter)));
+            match composite {
+                Some(("MultiSearch", filter)) => {
+                    let fields = filter.get("fields").and_then(Value::as_array);
+                    for field in fields.into_iter().flatten().filter_map(Value::as_str) {
+                        check_filter_on(field)?;
                     }
-                    "FilterGroups" => {
-                        if let Some(groups) = val.get("groups").and_then(Value::as_array) {
-                            for g in groups {
-                                if let Some(gmap) = g.as_object() {
-                                    self.check_query_columns_permission_inner(
-                                        table,
-                                        gmap,
-                                        props,
-                                        held,
-                                        is_read_pinned_to_caller,
-                                    )?;
-                                }
-                            }
-                        }
-                        continue;
-                    }
-                    "OwnedBy" => {
-                        self.check_owned_by_filter(table, val, props, held)?;
-                        continue;
-                    }
-                    "LinkedTo" => {
-                        if let Some(rels) = val.get("relations").and_then(Value::as_object) {
-                            for rel_name in rels.keys() {
-                                // A read of the link table, or of the relation's table: every
-                                // one the registry or the schema names is a table.
-                                if let Some(lt) =
-                                    find_link_table_relation(table.table_name, rel_name)
-                                        .and_then(|link| find_table(link.link_table))
-                                {
-                                    self.check_table_permission(
-                                        lt,
-                                        props,
-                                        DatabaseRequestType::Read,
-                                        held,
-                                    )?;
-                                } else if let Some(target) =
-                                    find_relation(table, rel_name).and_then(target_table_of)
-                                {
-                                    self.check_table_permission(
-                                        target,
-                                        props,
-                                        DatabaseRequestType::Read,
-                                        held,
-                                    )?;
-                                } else if find_column(table, rel_name).is_some() {
-                                    self.check_single_query_column(table, rel_name, props, held)?;
-                                }
-                            }
-                        }
-                        continue;
-                    }
-                    _ => {}
                 }
-            }
-
-            if let Some(rel) = find_relation(table, key) {
-                let rel_perms =
-                    effective_relation_permissions(table, rel, DatabaseRequestType::Read);
-                let rel_wc = column_wildcard_for(table, DatabaseRequestType::Read, &rel_perms);
-                if rel_perms.is_empty()
-                    || held.find_table_wide_block(&rel_perms).is_some()
-                    || !held.is_granted_any(&rel_perms, rel_wc)
-                {
-                    if let Some(fk) = rel.join_column {
-                        self.check_single_query_column(table, fk, props, held)?;
-                    } else {
-                        return Err(
-                            self.deny(props, column_query_refusal(rel.property_name, &rel_perms))
-                        );
+                Some(("FilterGroups", filter)) => {
+                    let groups = filter.get("groups").and_then(Value::as_array);
+                    for group in groups.into_iter().flatten().filter_map(Value::as_object) {
+                        self.check_query_columns_permission_inner(
+                            table,
+                            group,
+                            props,
+                            held,
+                            is_read_pinned_to_caller,
+                        )?;
                     }
-                } else if let Some(fk) = rel.join_column {
-                    self.check_single_query_column(table, fk, props, held)?;
                 }
-                if let (Some(target), Some(nested)) = (target_table_of(rel), val.as_object()) {
-                    if nested.get("_type").is_none() {
+                Some(("OwnedBy", _)) => self.check_owned_by_filter(table, val, props, held)?,
+                Some(("LinkedTo", filter)) => {
+                    // The records linked to some records are found through each relation named:
+                    // by the relation's own read, never by the read of the records it links to.
+                    let relations = filter.get("relations").and_then(Value::as_object);
+                    for relation in relations.into_iter().flat_map(Map::keys) {
+                        match find_link_table_relation(table.table_name, relation) {
+                            Some(link) => self.check_link_table_relation_permission(
+                                relation, link, props, held,
+                            )?,
+                            None => check_filter_on(relation)?,
+                        }
+                    }
+                }
+                _ => {
+                    check_filter_on(key)?;
+                    let related = find_relation(table, key).and_then(target_table_of);
+                    if let (Some(target), Some(nested), None) =
+                        (related, val.as_object(), composite)
+                    {
                         self.check_relation_filter_columns(
                             table,
-                            rel.property_name,
+                            key,
                             target,
                             nested,
                             props,
@@ -136,11 +102,93 @@ impl RbacEngine {
                         )?;
                     }
                 }
-                continue;
             }
+        }
+        Ok(())
+    }
 
-            if find_column(table, key).is_some() {
-                self.check_single_query_column(table, key, props, held)?;
+    /// Holds a filter on the column or relation `name` to the caller's read of it: a relation by
+    /// its own read, a person's own contact details only in the caller's own rows. A value that is
+    /// secret, or stored encrypted or hashed, is no filter for anybody. What is neither a column
+    /// nor a relation is left to the compiler, which refuses it.
+    fn check_filter_on(
+        &self,
+        table: &PgTableDescriptor,
+        name: &str,
+        props: &InteractionProps,
+        held: &HeldPermissions,
+        is_read_pinned_to_caller: bool,
+    ) -> Result<(), DbError> {
+        if let Some(rel) = find_relation(table, name) {
+            let perms = effective_relation_permissions(table, rel, DatabaseRequestType::Read);
+            if !held.reads_column(table, &perms) {
+                return Err(self.deny(props, column_query_refusal(rel.property_name, &perms)));
+            }
+            return Ok(());
+        }
+        let Some(col) = find_column(table, name) else {
+            return Ok(());
+        };
+        if is_excluded_for_read_with_props(col.name, props) {
+            return Ok(());
+        }
+        let perms = effective_column_permissions(table, col, DatabaseRequestType::Read);
+        if !held.reads_column(table, &perms) {
+            return Err(self.deny(props, column_query_refusal(col.name, &perms)));
+        }
+        if !is_read_pinned_to_caller && is_owner_only_column(table.table_name, col.name) {
+            return Err(owner_only_refusal(col.name, table));
+        }
+        if is_protected(col) {
+            return Err(self.deny(
+                props,
+                format!(
+                    "Cannot query protected column '{}' on {}.",
+                    col.name, table.singular_name
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Node's `QueryPermission.checkLinkTableRelationPermission`: a `LinkedTo` filter through a
+    /// link table (`Team.members -> TeamMember(teamId, userId)`) checks table-level read allow and
+    /// block permissions on the link table, rejects link columns kept to owners, and checks both
+    /// link columns via `can_read_related_column` (never counting `CurrentUser` alone).
+    fn check_link_table_relation_permission(
+        &self,
+        relation: &str,
+        link: LinkTableRelation,
+        props: &InteractionProps,
+        held: &HeldPermissions,
+    ) -> Result<(), DbError> {
+        // Every link table is in the schema.
+        let Some(link_table) = find_table(link.link_table) else {
+            return Ok(());
+        };
+        self.check_table_permission(link_table, props, DatabaseRequestType::Read, held)?;
+        for col_name in [link.record_column, link.linked_column] {
+            let Some(col) = find_column(link_table, col_name) else {
+                continue;
+            };
+            if let Some(refusal) =
+                kept_columns::kept_to_owners_column_refusal(link_table, col, props, held)
+            {
+                return Err(self.deny(props, refusal));
+            }
+            if !self.can_read_related_column(link_table, col, held, props, false) {
+                let why = self.none_read_reason_sentence(link_table, held);
+                let perms = Self::related_column_filter_permissions(link_table, col);
+                return Err(self.deny(
+                    props,
+                    relation_query_refusal(
+                        col.name,
+                        link_table.singular_name,
+                        relation,
+                        &perms,
+                        why.as_deref(),
+                    ),
+                ));
             }
         }
         Ok(())
@@ -231,7 +279,7 @@ impl RbacEngine {
                 {
                     return Err(self.deny(props, refusal));
                 }
-                if col.secret || col.hashed || col.encrypted || col.shown_once {
+                if is_protected(col) {
                     return Err(self.deny(
                         props,
                         format!(
@@ -491,43 +539,8 @@ impl RbacEngine {
         )
     }
 
-    pub(super) fn check_single_query_column(
-        &self,
-        table: &PgTableDescriptor,
-        col_name: &str,
-        props: &InteractionProps,
-        held: &HeldPermissions,
-    ) -> Result<(), DbError> {
-        let Some(col) = find_column(table, col_name) else {
-            return Ok(());
-        };
-        if col.secret || col.hashed || col.encrypted || col.shown_once {
-            return Err(self.deny(
-                props,
-                format!(
-                    "Cannot query protected column '{}' on {}.",
-                    col.name, table.singular_name
-                ),
-            ));
-        }
-        if is_excluded_for_read_with_props(col.name, props) {
-            return Ok(());
-        }
-        let col_perms = effective_column_permissions(table, col, DatabaseRequestType::Read);
-        let col_wc = column_wildcard_for(table, DatabaseRequestType::Read, &col_perms);
-        if col_perms.is_empty()
-            || held.find_table_wide_block(&col_perms).is_some()
-            || !held.is_granted_any(&col_perms, col_wc)
-        {
-            return Err(self.deny(props, column_query_refusal(col.name, &col_perms)));
-        }
-        Ok(())
-    }
-
-    /// Checks `SelectPermission` (merged column lists + Node's relation-read rules via
-    /// `can_read_on_relation_query` / `relation_readers`, #13919, #14173) and computes per-record
-    /// column withholding rules (`columns_kept_to_labels`, `columns_kept_to_owners`,
-    /// `owner_only_columns`).
+    /// Holds `select` to what the caller may read, as [`Self::check_select_permission_inner`]
+    /// does, for a read nothing says is held to the caller's own rows.
     pub fn check_select_permission(
         &self,
         table: &PgTableDescriptor,
@@ -538,6 +551,12 @@ impl RbacEngine {
         self.check_select_permission_inner(table, select, props, held, false)
     }
 
+    /// Node's checks of a select, in its order: each column and relation is one the caller may read
+    /// (`SelectPermission.checkSelectPermission`), a person's own contact details only in a read
+    /// held to the caller's own rows (`OwnerOnlyColumnPermission.checkSelectPermission`), and what
+    /// a relation reads of the records it names (`QueryPermission.checkRelationQueryPermission`).
+    /// Answers which columns are left out of which rows: those the caller reads on some of the
+    /// records only. A name the table does not have is left to the compiler, which refuses it.
     pub(super) fn check_select_permission_inner(
         &self,
         table: &PgTableDescriptor,
@@ -546,38 +565,18 @@ impl RbacEngine {
         held: &HeldPermissions,
         is_read_pinned_to_caller: bool,
     ) -> Result<ColumnWithholdingPlan, DbError> {
-        let mut plan = ColumnWithholdingPlan {
-            caller_user_id: props.user_id.clone(),
-            ..ColumnWithholdingPlan::default()
-        };
+        let mut plan = ColumnWithholdingPlan::default();
         let reach = ColumnReach::of(table, held);
+        let selected: Vec<(&String, &Value)> = select
+            .iter()
+            .filter(|(key, val)| is_selected(val) && !is_retired_column(table, key))
+            .collect();
 
-        for (key, val) in select {
-            if val == &Value::Bool(false) || val.is_null() || is_retired_column(table, key) {
-                continue;
-            }
+        for (key, _) in &selected {
             if let Some(rel) = find_relation(table, key) {
-                let rel_perms =
-                    effective_relation_permissions(table, rel, DatabaseRequestType::Read);
-                let rel_wc = column_wildcard_for(table, DatabaseRequestType::Read, &rel_perms);
-                if rel_perms.is_empty()
-                    || held.find_table_wide_block(&rel_perms).is_some()
-                    || !held.is_granted_any(&rel_perms, rel_wc)
-                {
-                    return Err(
-                        self.deny(props, column_select_refusal(rel.property_name, &rel_perms))
-                    );
-                }
-                if let (Some(target), Some(nested)) = (target_table_of(rel), val.as_object()) {
-                    self.check_relation_select_columns(
-                        table,
-                        rel.property_name,
-                        target,
-                        nested,
-                        props,
-                        held,
-                        is_read_pinned_to_caller,
-                    )?;
+                let perms = effective_relation_permissions(table, rel, DatabaseRequestType::Read);
+                if !held.reads_column(table, &perms) {
+                    return Err(self.deny(props, column_select_refusal(rel.property_name, &perms)));
                 }
                 continue;
             }
@@ -587,84 +586,44 @@ impl RbacEngine {
             if is_excluded_for_read_with_props(col.name, props) {
                 continue;
             }
-            let col_perms = effective_column_permissions(table, col, DatabaseRequestType::Read);
-            let col_wc = column_wildcard_for(table, DatabaseRequestType::Read, &col_perms);
-            if col_perms.is_empty()
-                || held.find_table_wide_block(&col_perms).is_some()
-                || !held.is_granted_any(&col_perms, col_wc)
-            {
-                return Err(self.deny(props, column_select_refusal(col.name, &col_perms)));
+            let perms = effective_column_permissions(table, col, DatabaseRequestType::Read);
+            if !held.reads_column(table, &perms) {
+                return Err(self.deny(props, column_select_refusal(col.name, &perms)));
             }
-
-            // Per-record column withholding when column access is narrower than project-wide
-            let blocked_labels = held.matching_labelled_block_ids(&col_perms, col_wc);
-            if !blocked_labels.is_empty() {
-                plan.columns_blocked_on_labels
-                    .insert(col.name.to_string(), blocked_labels);
-            }
-
-            let matching = held.matching_allow_rows(&col_perms, col_wc);
-            let col_global_wide = col_perms.iter().any(|&p| {
-                matches!(p, "Public" | "CurrentUser") && held.allowed_project_wide.contains(p)
-            });
-            let col_project_wide = col_global_wide || matching.iter().any(|r| r.is_project_wide());
-
-            if !col_project_wide
-                && !matching.is_empty()
-                && !reach.reads_wherever_the_record_is(&col_perms, &matching)
-            {
-                let mut label_ids = BTreeSet::new();
-                let mut owner_team_ids = BTreeSet::new();
-                let mut has_owned = false;
-
-                for row in &matching {
-                    if row.is_limited_to_labels() {
-                        for lid in &row.label_ids {
-                            if let Ok(uuid) = Uuid::parse_str(lid.trim()) {
-                                label_ids.insert(uuid);
-                            }
-                        }
-                    } else {
-                        // An allow row reaching less than the project that is not limited to
-                        // labels is scoped to Owned (`UserPermission::is_project_wide`).
-                        has_owned = true;
-                        if let Some(tid) = row.team_id.as_deref() {
-                            if let Ok(uuid) = Uuid::parse_str(tid.trim()) {
-                                owner_team_ids.insert(uuid);
-                            }
-                        }
-                    }
-                }
-                if !label_ids.is_empty() {
-                    plan.columns_kept_to_labels
-                        .insert(col.name.to_string(), label_ids.into_iter().collect());
-                }
-                if has_owned {
-                    let uid = props
-                        .user_id
-                        .as_deref()
-                        .and_then(|s| Uuid::parse_str(s.trim()).ok());
-                    plan.columns_kept_to_owners.insert(
-                        col.name.to_string(),
-                        (uid, owner_team_ids.into_iter().collect()),
-                    );
-                }
-            }
-
-            if is_owner_only_column(table.table_name, col.name) {
-                plan.owner_only_columns.push(col.name.to_string());
-            }
+            plan.hold_to_readers((table, col), &perms, props, held, &reach);
         }
 
+        if !is_read_pinned_to_caller {
+            check_owner_only_names(table, selected.iter().map(|(key, _)| key.as_str()))?;
+        }
+
+        for (key, val) in selected {
+            let related = find_relation(table, key).and_then(target_table_of);
+            if let (Some(target), Some(nested)) = (related, val.as_object()) {
+                self.check_relation_select_columns(
+                    table,
+                    key,
+                    target,
+                    nested,
+                    props,
+                    held,
+                    is_read_pinned_to_caller,
+                )?;
+            }
+        }
         Ok(plan)
     }
 
-    /// Node's `QueryPermission.checkRelationQueryPermission` (#13919):
-    /// - Skips excluded read columns (`_id`, timestamps, version unless SSO sign-in awaited).
-    /// - Refuses columns without `can_read_on_relation_query` with `400 BadData`.
-    /// - Allows every reader of the relation to read `can_read_on_relation_query` columns whose
-    ///   `relation_readers` is not `"column-readers"`, without checking target table permissions.
-    /// - Enforces the column's own read permissions on `relation_readers == Some("column-readers")`.
+    /// Node's `QueryPermission.checkRelationQueryPermission` (#13919), for each column `nested`
+    /// reads of the records `relation_name` names:
+    /// - nothing of the records those name in turn, nor the ids of them: a relation is followed
+    ///   once, and what the caller may see further is asked of nobody;
+    /// - a person's own contact details only in a read held to the caller's own rows: the related
+    ///   rows are whichever ones that read drags in;
+    /// - no column but the ids, times and versions that is not marked as read through a relation
+    ///   (`can_read_on_relation_query`);
+    /// - a column held to its own read (`relation_readers`) only by who may read it on the related
+    ///   record; any other marked one by every reader of the relation.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn check_relation_select_columns(
         &self,
@@ -677,55 +636,47 @@ impl RbacEngine {
         is_read_pinned_to_caller: bool,
     ) -> Result<(), DbError> {
         for (inner_key, inner_val) in nested {
-            if inner_val == &Value::Bool(false)
-                || inner_val.is_null()
-                || is_retired_column(target, inner_key)
-            {
+            if is_retired_column(target, inner_key) {
                 continue;
             }
-            if let Some(inner_rel) = find_relation(target, inner_key) {
-                let rel_perms =
-                    effective_relation_permissions(target, inner_rel, DatabaseRequestType::Read);
-                let rel_wc = column_wildcard_for(target, DatabaseRequestType::Read, &rel_perms);
-                if rel_perms.is_empty()
-                    || held.find_table_wide_block(&rel_perms).is_some()
-                    || !held.is_granted_any(&rel_perms, rel_wc)
-                {
-                    return Err(self.deny(
-                        props,
-                        column_select_refusal(inner_rel.property_name, &rel_perms),
-                    ));
-                }
-                if let (Some(inner_target), Some(deeper)) =
-                    (target_table_of(inner_rel), inner_val.as_object())
-                {
-                    self.check_relation_select_columns(
-                        target,
-                        inner_rel.property_name,
-                        inner_target,
-                        deeper,
-                        props,
-                        held,
-                        is_read_pinned_to_caller,
-                    )?;
-                }
+            if inner_val.is_object() || inner_val.is_array() {
+                return Err(DbError::BadData(
+                    "You cannot query deep relations. Querying deep relations is not supported."
+                        .to_string(),
+                ));
+            }
+            if !is_selected(inner_val) {
                 continue;
             }
-            let Some(col) = find_column(target, inner_key) else {
-                continue;
+            let not_read_through_a_relation = || {
+                DbError::BadData(format!(
+                    "Column {inner_key} on {} does not support read on relation query.",
+                    target.singular_name
+                ))
             };
+            let Some(col) = find_column(target, inner_key) else {
+                return Err(match find_relation(target, inner_key) {
+                    Some(_) => not_read_through_a_relation(),
+                    None => DbError::BadData(format!(
+                        "Column {inner_key} not found on {}",
+                        target.singular_name
+                    )),
+                });
+            };
+            if !is_read_pinned_to_caller && is_owner_only_column(target.table_name, col.name) {
+                return Err(owner_only_relation_refusal(
+                    col.name,
+                    target,
+                    relation_name,
+                    outer,
+                ));
+            }
             pending_invitee_profiles::assert_may_read_through_relation(target, col.name, props)?;
             if is_excluded_for_read_with_props(col.name, props) {
                 continue;
             }
             if !col.can_read_on_relation_query {
-                return Err(DbError::BadData(format!(
-                    "Column {} on {} does not support read on relation query.",
-                    col.name, target.singular_name
-                )));
-            }
-            if is_read_by_every_reader_of_relation(col) {
-                continue;
+                return Err(not_read_through_a_relation());
             }
             if is_held_to_its_own_read(col)
                 && !self.can_read_related_column(target, col, held, props, is_read_pinned_to_caller)
@@ -748,77 +699,61 @@ impl RbacEngine {
         Ok(())
     }
 
-    pub(super) fn compute_default_owner_only_withholding(
-        &self,
-        table: &PgTableDescriptor,
-        props: &InteractionProps,
-    ) -> ColumnWithholdingPlan {
-        let mut plan = ColumnWithholdingPlan {
-            caller_user_id: props.user_id.clone(),
-            ..ColumnWithholdingPlan::default()
-        };
-        for col in table.columns() {
-            if is_owner_only_column(table.table_name, col.name) {
-                plan.owner_only_columns.push(col.name.to_string());
-            }
-        }
-        plan
-    }
-
-    /// Strips any columns/relations from `select` that `props` is not allowed to read
-    /// (`readableColumnsOnly = true` on `BaseAPI`), using Node's merged column lists and
-    /// relation-read rules (#13919).
+    /// The select without the columns and relations the caller may not read, for a read that asks
+    /// for what its caller may read rather than a refusal at the first column it may not (Node's
+    /// `SelectPermission.withoutUnreadableColumns`, `readableColumnsOnly` on the API). A name the
+    /// table does not have is kept, and refused as before.
+    ///
+    /// Only for a read in one project, which is checked there with the permissions `props` hold.
+    /// OneUptime's own reads and a server admin's are never checked, and a read across projects is
+    /// checked in each project with that project's permissions: either select is left whole.
     pub fn without_unreadable_columns(
         &self,
         table: &PgTableDescriptor,
         select: &Map<String, Value>,
         props: &InteractionProps,
     ) -> Map<String, Value> {
-        if props.is_root || props.is_master_admin {
+        let project = props.normalized_tenant_id();
+        if props.is_root
+            || props.is_master_admin
+            || props.is_multi_tenant_request
+            || project.is_none()
+        {
             return select.clone();
         }
-        let held = Self::held_permissions_for(props, props.normalized_tenant_id().as_deref());
-        let mut filtered = Map::new();
-
+        let held = Self::held_permissions_for(props, project.as_deref());
+        let read = DatabaseRequestType::Read;
+        let mut readable = Map::new();
         for (key, val) in select {
-            if is_excluded_for_read_with_props(key, props) || is_retired_column(table, key) {
-                filtered.insert(key.clone(), val.clone());
+            let relation = find_relation(table, key);
+            let readers = match (relation, find_column(table, key)) {
+                (Some(rel), _) => effective_relation_permissions(table, rel, read),
+                (None, Some(col)) if !is_excluded_for_read_with_props(key, props) => {
+                    effective_column_permissions(table, col, read)
+                }
+                _ => {
+                    readable.insert(key.clone(), val.clone());
+                    continue;
+                }
+            };
+            if !held.reads_column(table, &readers) {
                 continue;
             }
-            if let Some(rel) = find_relation(table, key) {
-                let rel_perms =
-                    effective_relation_permissions(table, rel, DatabaseRequestType::Read);
-                let rel_wc = column_wildcard_for(table, DatabaseRequestType::Read, &rel_perms);
-                if !rel_perms.is_empty()
-                    && held.find_table_wide_block(&rel_perms).is_none()
-                    && held.is_granted_any(&rel_perms, rel_wc)
-                {
-                    if let (Some(target), Some(nested)) = (target_table_of(rel), val.as_object()) {
-                        let clean_nested =
-                            self.without_unreadable_related_columns(target, nested, props, &held);
-                        filtered.insert(key.clone(), Value::Object(clean_nested));
-                    } else {
-                        filtered.insert(key.clone(), val.clone());
-                    }
-                }
-                continue;
-            }
-            if let Some(col) = find_column(table, key) {
-                let perms = effective_column_permissions(table, col, DatabaseRequestType::Read);
-                let col_wc = column_wildcard_for(table, DatabaseRequestType::Read, &perms);
-                if !perms.is_empty()
-                    && held.find_table_wide_block(&perms).is_none()
-                    && held.is_granted_any(&perms, col_wc)
-                {
-                    filtered.insert(key.clone(), val.clone());
-                }
-            }
+            let related = relation.and_then(target_table_of);
+            let val = match (related, val.as_object()) {
+                (Some(target), Some(nested)) => Value::Object(
+                    self.without_unreadable_related_columns(target, nested, props, &held),
+                ),
+                _ => val.clone(),
+            };
+            readable.insert(key.clone(), val);
         }
-
-        filtered
+        readable
     }
 
-    /// Strips nested relation select fields that cannot be read through a relation (#13919).
+    /// Strips nested relation select fields that cannot be read through a relation (#13919): a
+    /// relation of the related record's among them. A name the related table does not have is
+    /// kept, and refused.
     pub(super) fn without_unreadable_related_columns(
         &self,
         target: &PgTableDescriptor,
@@ -826,57 +761,32 @@ impl RbacEngine {
         props: &InteractionProps,
         held: &HeldPermissions,
     ) -> Map<String, Value> {
-        let mut filtered = Map::new();
-        for (key, val) in nested {
-            if !pending_invitee_profiles::sees_every_profile(props)
+        let hides_account_dates = !pending_invitee_profiles::sees_every_profile(props);
+        let is_readable = |key: &str| {
+            if hides_account_dates
                 && pending_invitee_profiles::is_account_date_column(target.table_name, key)
             {
-                continue;
+                return false;
             }
-            if is_excluded_for_read_with_props(key, props) || is_retired_column(target, key) {
-                filtered.insert(key.clone(), val.clone());
-                continue;
+            if is_excluded_for_read_with_props(key, props) {
+                return true;
             }
-            if let Some(rel) = find_relation(target, key) {
-                let rel_perms =
-                    effective_relation_permissions(target, rel, DatabaseRequestType::Read);
-                let rel_wc = column_wildcard_for(target, DatabaseRequestType::Read, &rel_perms);
-                if !rel_perms.is_empty()
-                    && held.find_table_wide_block(&rel_perms).is_none()
-                    && held.is_granted_any(&rel_perms, rel_wc)
-                {
-                    if let (Some(inner_target), Some(deeper)) =
-                        (target_table_of(rel), val.as_object())
-                    {
-                        let clean = self.without_unreadable_related_columns(
-                            inner_target,
-                            deeper,
-                            props,
-                            held,
-                        );
-                        filtered.insert(key.clone(), Value::Object(clean));
-                    } else {
-                        filtered.insert(key.clone(), val.clone());
-                    }
-                }
-                continue;
-            }
-            if let Some(col) = find_column(target, key) {
-                if !col.can_read_on_relation_query {
-                    continue;
-                }
-                if is_read_by_every_reader_of_relation(col)
-                    || (is_held_to_its_own_read(col)
-                        && self.can_read_related_column(target, col, held, props, false))
-                {
-                    filtered.insert(key.clone(), val.clone());
-                }
-            }
-        }
-        filtered
+            let Some(col) = find_column(target, key) else {
+                return find_relation(target, key).is_none();
+            };
+            is_read_by_every_reader_of_relation(col)
+                || (is_held_to_its_own_read(col)
+                    && self.can_read_related_column(target, col, held, props, false))
+        };
+        nested
+            .iter()
+            .filter(|(key, _)| is_readable(key))
+            .map(|(key, val)| (key.clone(), val.clone()))
+            .collect()
     }
 
-    /// Validates `sort` columns against caller's read permissions (`SortValidator`, #13919, #14173).
+    /// Holds `sort` to what the caller may read, as [`Self::check_sort_permission_inner`] does, for
+    /// a read nothing says is held to the caller's own rows.
     pub fn check_sort_permission(
         &self,
         table: &PgTableDescriptor,
@@ -887,6 +797,11 @@ impl RbacEngine {
         self.check_sort_permission_inner(table, sort, props, held, false)
     }
 
+    /// Node's `SortValidator.checkSortPermission`: where a record falls in an order says what it
+    /// holds, so a list is sorted only by what the caller may read - a person's own contact
+    /// details only in a read held to the caller's own rows - and through a relation by the
+    /// relation's own read first, as a select of it, then by the related record's columns. Never
+    /// by a value that is secret, or stored encrypted or hashed.
     pub(super) fn check_sort_permission_inner(
         &self,
         table: &PgTableDescriptor,
@@ -900,20 +815,13 @@ impl RbacEngine {
             if is_retired_column(table, key) {
                 continue;
             }
-            // A sort through a relation reads the relation itself first (matching Node's
-            // `SortValidator.checkSortPermission` and `check_select_permission`), then holds
-            // the columns of the related record to their own read.
-            if find_column(table, key).is_none() {
+            let Some(col) = find_column(table, key) else {
                 if let Some(rel) = find_relation(table, key) {
-                    let rel_perms =
+                    let perms =
                         effective_relation_permissions(table, rel, DatabaseRequestType::Read);
-                    let rel_wc = column_wildcard_for(table, DatabaseRequestType::Read, &rel_perms);
-                    if rel_perms.is_empty()
-                        || held.find_table_wide_block(&rel_perms).is_some()
-                        || !held.is_granted_any(&rel_perms, rel_wc)
-                    {
+                    if !held.reads_column(table, &perms) {
                         return Err(
-                            self.deny(props, column_sort_refusal(rel.property_name, &rel_perms))
+                            self.deny(props, column_sort_refusal(rel.property_name, &perms))
                         );
                     }
                     if let (Some(target), Some(fields), "many-to-one") =
@@ -930,28 +838,25 @@ impl RbacEngine {
                     }
                 }
                 continue;
-            }
+            };
             if is_excluded_for_read_with_props(key, props) {
                 continue;
             }
-            if let Some(col) = find_column(table, key) {
-                if col.secret || col.hashed || col.encrypted || col.shown_once {
-                    return Err(self.deny(
-                        props,
-                        format!(
-                            "Cannot sort by protected column '{}' on {}.",
-                            col.name, table.singular_name
-                        ),
-                    ));
-                }
-                let perms = effective_column_permissions(table, col, DatabaseRequestType::Read);
-                let col_wc = column_wildcard_for(table, DatabaseRequestType::Read, &perms);
-                if perms.is_empty()
-                    || held.find_table_wide_block(&perms).is_some()
-                    || !held.is_granted_any(&perms, col_wc)
-                {
-                    return Err(self.deny(props, column_sort_refusal(col.name, &perms)));
-                }
+            let perms = effective_column_permissions(table, col, DatabaseRequestType::Read);
+            if !held.reads_column(table, &perms) {
+                return Err(self.deny(props, column_sort_refusal(col.name, &perms)));
+            }
+            if !is_read_pinned_to_caller && is_owner_only_column(table.table_name, col.name) {
+                return Err(owner_only_sort_refusal(col.name, None));
+            }
+            if is_protected(col) {
+                return Err(self.deny(
+                    props,
+                    format!(
+                        "Cannot sort by protected column '{}' on {}.",
+                        col.name, table.singular_name
+                    ),
+                ));
             }
         }
         Ok(())
@@ -1015,7 +920,13 @@ impl RbacEngine {
             let Some(col) = find_column(target, field) else {
                 continue;
             };
-            if col.secret || col.hashed || col.encrypted || col.shown_once {
+            if !is_read_pinned_to_caller && is_owner_only_column(target.table_name, col.name) {
+                return Err(owner_only_sort_refusal(
+                    col.name,
+                    Some((target, relation_path)),
+                ));
+            }
+            if is_protected(col) {
                 return Err(self.deny(
                     props,
                     format!(

@@ -383,7 +383,7 @@ async fn read_with_select_retry(
 }
 
 /// The column a refusal names, as `/permissions to select on\s*-\s*([A-Za-z0-9_]+)/` reads it.
-fn refused_column(message: &str) -> Option<&str> {
+pub(crate) fn refused_column(message: &str) -> Option<&str> {
     let at = message.find(SELECT_REFUSAL_MARKER)?;
     let rest = message[at + SELECT_REFUSAL_MARKER.len()..].trim_start();
     let rest = rest.strip_prefix('-')?.trim_start();

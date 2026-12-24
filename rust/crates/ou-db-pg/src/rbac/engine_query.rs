@@ -710,8 +710,9 @@ impl RbacEngine {
 
         let is_read_pinned_to_caller = is_held_to_caller(table, &query, props);
 
-        // 3. QueryPermission (every queried column/relation, including tenant `projectId`, must be
-        //    readable and unblocked; a blocked owner is refused here with `query on - projectId`)
+        // 3. QueryPermission (a person's contact details only in their own rows; every queried
+        //    column/relation, including tenant `projectId`, must be readable and unblocked: a
+        //    blocked owner is refused here with `query on - projectId`)
         self.check_query_columns_permission_inner(
             table,
             &query,
@@ -719,11 +720,6 @@ impl RbacEngine {
             &held,
             is_read_pinned_to_caller,
         )?;
-        // A person's contact details only in their own rows, and no relation of a relation.
-        check_owner_only_columns(table, &query, raw_select, raw_sort, props)?;
-        if let Some(select) = raw_select {
-            check_select_depth(table, select)?;
-        }
 
         // 4. Table-level Block + Read-for-Write (`BasePermission.addRecordScopeToQuery`)
         self.check_table_block_permission(table, props, op, &held)?;
@@ -755,10 +751,15 @@ impl RbacEngine {
         }
 
         // SelectPermission & per-record column withholding
-        let withholding = if let Some(sel) = raw_select {
-            self.check_select_permission_inner(table, sel, props, &held, is_read_pinned_to_caller)?
-        } else {
-            self.compute_default_owner_only_withholding(table, props)
+        let withholding = match raw_select {
+            Some(select) => self.check_select_permission_inner(
+                table,
+                select,
+                props,
+                &held,
+                is_read_pinned_to_caller,
+            )?,
+            None => ColumnWithholdingPlan::default(),
         };
 
         // SortValidator, and no order by a column the caller reads on fewer of the records than

@@ -1,5 +1,6 @@
-//! WHERE clause, scope predicate, relation filter, JSONB, and scalar column filter SQL compilation.
+//! WHERE clause, scope predicate, relation filter, and scalar column filter SQL compilation.
 
+use super::json_columns::{compile_json_keys, keys_asked};
 use super::*;
 use crate::labelled_references::LabelJoin;
 use crate::metadata::{
@@ -634,10 +635,9 @@ fn compile_field_predicate(
     })?;
 
     if col.sql_type == "jsonb" {
-        if let Some(obj) = val.as_object() {
-            if obj.get("_type").is_none() {
-                return compile_jsonb_object_filter(alias, col, obj, binder);
-            }
+        if let Some(keys) = keys_asked(val) {
+            let column = format!("{alias}.{}", quote_ident(col.name)?);
+            return compile_json_keys(&column, &keys, binder);
         }
     }
 
@@ -1124,6 +1124,11 @@ pub(super) fn compile_owned_by(
     }
 }
 
+/// The records linked to some records through the relations a `LinkedTo` filter names (Node's
+/// `QueryUtil.getLinkedToCondition`): a list of linked records, one kept in a table of its own
+/// (`Team.members`), or a column holding the id of one. Any other name is refused: a relation to
+/// one record goes by its id column (`monitorId`, not `monitor`), whose own read is what the
+/// filter was held to.
 fn compile_linked_to(
     table: &PgTableDescriptor,
     alias: &str,
@@ -1161,31 +1166,29 @@ fn compile_linked_to(
             branches.push(format!(
                 "EXISTS (SELECT 1 FROM {q_lt} {sub} WHERE {sub}.{q_rec} = {alias}.\"_id\" AND {sub}.\"deletedAt\" IS NULL AND {sub}.{q_lnk} = ANY({p}::uuid[]))"
             ));
-        } else if let Some(rel) = find_relation(table, rel_name) {
-            if rel.relation_type == "many-to-many" {
-                let jt = m2m_join_table(rel)?;
-                let (src_fk, dst_fk) = join_table_columns(table, rel);
-                let q_jt = quote_ident(jt)?;
-                let q_src = quote_ident(&src_fk)?;
-                let q_dst = quote_ident(&dst_fk)?;
-                let sub = binder.next_alias("lt");
-                let p = binder.push(SqlParam::UuidArray(ids));
-                branches.push(format!(
-                    "EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\" AND {sub}.{q_dst} = ANY({p}::uuid[]))"
-                ));
-            } else {
-                let q_fk = quote_ident(m2o_join_column(rel)?)?;
-                let p = binder.push(SqlParam::UuidArray(ids));
-                branches.push(format!("{alias}.{q_fk} = ANY({p}::uuid[])"));
-            }
-        } else if let Some(col) = find_column(table, rel_name) {
+        } else if let Some(rel) =
+            find_relation(table, rel_name).filter(|rel| rel.relation_type == "many-to-many")
+        {
+            let jt = m2m_join_table(rel)?;
+            let (src_fk, dst_fk) = join_table_columns(table, rel);
+            let q_jt = quote_ident(jt)?;
+            let q_src = quote_ident(&src_fk)?;
+            let q_dst = quote_ident(&dst_fk)?;
+            let sub = binder.next_alias("lt");
+            let p = binder.push(SqlParam::UuidArray(ids));
+            branches.push(format!(
+                "EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\" AND {sub}.{q_dst} = ANY({p}::uuid[]))"
+            ));
+        } else if let Some(col) = find_column(table, rel_name).filter(|col| col.sql_type == "uuid")
+        {
             let q_col = quote_ident(col.name)?;
             let p = binder.push(SqlParam::UuidArray(ids));
             branches.push(format!("{alias}.{q_col} = ANY({p}::uuid[])"));
         } else {
+            let records = Some(table.plural_name).filter(|name| !name.is_empty());
             return Err(DbError::BadData(format!(
-                "Unknown LinkedTo relation '{rel_name}' on '{}'.",
-                table.table_name
+                "\"{rel_name}\" is not a relation \"{LINKED_TO_QUERY_KEY}\" can filter {} by: a list of linked records (such as \"monitors\") or the ID of one (such as \"monitorId\").",
+                records.unwrap_or("records")
             )));
         }
     }
@@ -1255,250 +1258,6 @@ fn compile_filter_groups(
     } else {
         Ok(combined)
     }
-}
-
-fn compile_jsonb_object_filter(
-    alias: &str,
-    col: &PgColumnDescriptor,
-    obj: &Map<String, Value>,
-    binder: &mut ParamBinder,
-) -> Result<String, DbError> {
-    if obj.len() > MAX_JSON_QUERY_KEYS {
-        return Err(DbError::BadData(format!(
-            "JSON query on '{}' cannot filter more than {MAX_JSON_QUERY_KEYS} keys at once.",
-            col.name
-        )));
-    }
-    if obj.is_empty() {
-        return Ok("TRUE".to_string());
-    }
-    let qcol = quote_ident(col.name)?;
-    let col_ref = format!("{alias}.{qcol}");
-    let mut parts = Vec::with_capacity(obj.len());
-
-    for (raw_key, val) in obj {
-        if raw_key.len() > MAX_JSON_QUERY_KEY_LENGTH {
-            return Err(DbError::BadData(format!(
-                "JSON query key length exceeds maximum of {MAX_JSON_QUERY_KEY_LENGTH} bytes."
-            )));
-        }
-        let key_param = binder.push(SqlParam::Text(raw_key.clone()));
-        let key_cast = format!("CAST({key_param} AS TEXT)");
-        let as_text = format!("({col_ref} ->> {key_cast})");
-        let as_json = format!("({col_ref} -> {key_cast})");
-        let missing_or_null = format!(
-            "({col_ref} IS NULL OR NOT ({col_ref} ? {key_cast}) OR jsonb_typeof({as_json}) = 'null' OR {as_text} = '')"
-        );
-
-        let frag = compile_jsonb_key_predicate(
-            &col_ref,
-            &key_cast,
-            &as_text,
-            &as_json,
-            &missing_or_null,
-            val,
-            binder,
-        )?;
-        parts.push(frag);
-    }
-
-    Ok(format!("({})", parts.join(" AND ")))
-}
-
-fn jsonb_scalar_or_array_eq(
-    as_text: &str,
-    as_json: &str,
-    scalar: &Value,
-    binder: &mut ParamBinder,
-) -> Result<String, DbError> {
-    let unwrapped = unwrap_typed_wire_scalar(scalar)?;
-    let text_str = value_to_plain_string(&unwrapped)?;
-    let p_text = binder.push(SqlParam::Text(text_str));
-    let p_arr = binder.push(SqlParam::Json(Value::Array(vec![unwrapped])));
-    Ok(format!(
-        "({as_text} = {p_text} OR (jsonb_typeof({as_json}) = 'array' AND {as_json} @> CAST({p_arr} AS jsonb)))"
-    ))
-}
-
-fn compile_jsonb_ordering(
-    as_text: &str,
-    sql_op: &str,
-    val: &Value,
-    binder: &mut ParamBinder,
-) -> Result<String, DbError> {
-    let unwrapped = unwrap_typed_wire_scalar(val)?;
-    if let Some(num) = unwrapped.as_f64() {
-        let p_regex = binder.push(SqlParam::Text(NUMERIC_TEXT_SQL_REGEX.to_string()));
-        let p_num = binder.push(SqlParam::F64(num));
-        return Ok(format!(
-            "({as_text} ~ {p_regex} AND CAST({as_text} AS NUMERIC) {sql_op} {p_num})"
-        ));
-    }
-    let s = value_to_plain_string(&unwrapped)?;
-    let p = binder.push(SqlParam::Text(s));
-    Ok(format!("({as_text} {sql_op} {p})"))
-}
-
-fn compile_jsonb_key_predicate(
-    col_ref: &str,
-    key_cast: &str,
-    as_text: &str,
-    as_json: &str,
-    missing_or_null: &str,
-    val: &Value,
-    binder: &mut ParamBinder,
-) -> Result<String, DbError> {
-    if val.is_null() {
-        return Ok(missing_or_null.to_string());
-    }
-    if let Some(map) = val.as_object() {
-        if let Some(tag) = map.get("_type").and_then(Value::as_str) {
-            if let Some(op) = ObjectType::parse(tag) {
-                match op {
-                    ObjectType::IsNull => return Ok(missing_or_null.to_string()),
-                    ObjectType::NotNull => return Ok(format!("NOT {missing_or_null}")),
-                    ObjectType::EqualTo => {
-                        let inner = map.get("value").unwrap_or(&Value::Null);
-                        return jsonb_scalar_or_array_eq(as_text, as_json, inner, binder);
-                    }
-                    ObjectType::EqualToOrNull => {
-                        let inner = map.get("value").unwrap_or(&Value::Null);
-                        let eq = jsonb_scalar_or_array_eq(as_text, as_json, inner, binder)?;
-                        return Ok(format!("({eq} OR {missing_or_null})"));
-                    }
-                    ObjectType::NotEqual | ObjectType::NotEqualOrNull => {
-                        let inner = map.get("value").unwrap_or(&Value::Null);
-                        let eq = jsonb_scalar_or_array_eq(as_text, as_json, inner, binder)?;
-                        return Ok(format!(
-                            "({col_ref} IS NULL OR NOT ({col_ref} ? {key_cast}) OR NOT {eq})"
-                        ));
-                    }
-                    ObjectType::GreaterThan => {
-                        let inner = map.get("value").unwrap_or(&Value::Null);
-                        return compile_jsonb_ordering(as_text, ">", inner, binder);
-                    }
-                    ObjectType::GreaterThanOrEqual => {
-                        let inner = map.get("value").unwrap_or(&Value::Null);
-                        return compile_jsonb_ordering(as_text, ">=", inner, binder);
-                    }
-                    ObjectType::GreaterThanOrNull => {
-                        let inner = map.get("value").unwrap_or(&Value::Null);
-                        let cmp = compile_jsonb_ordering(as_text, ">", inner, binder)?;
-                        return Ok(format!("({cmp} OR {missing_or_null})"));
-                    }
-                    ObjectType::LessThan => {
-                        let inner = map.get("value").unwrap_or(&Value::Null);
-                        return compile_jsonb_ordering(as_text, "<", inner, binder);
-                    }
-                    ObjectType::LessThanOrEqual => {
-                        let inner = map.get("value").unwrap_or(&Value::Null);
-                        return compile_jsonb_ordering(as_text, "<=", inner, binder);
-                    }
-                    ObjectType::LessThanOrNull => {
-                        let inner = map.get("value").unwrap_or(&Value::Null);
-                        let cmp = compile_jsonb_ordering(as_text, "<", inner, binder)?;
-                        return Ok(format!("({cmp} OR {missing_or_null})"));
-                    }
-                    ObjectType::InBetween => {
-                        let start = map.get("startValue").ok_or_else(|| {
-                            DbError::BadData("InBetween requires startValue.".to_string())
-                        })?;
-                        let end = map.get("endValue").ok_or_else(|| {
-                            DbError::BadData("InBetween requires endValue.".to_string())
-                        })?;
-                        let inc_end = map
-                            .get("includesEnd")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true);
-                        let lo = compile_jsonb_ordering(as_text, ">=", start, binder)?;
-                        let hi = compile_jsonb_ordering(
-                            as_text,
-                            if inc_end { "<=" } else { "<" },
-                            end,
-                            binder,
-                        )?;
-                        return Ok(format!("({lo} AND {hi})"));
-                    }
-                    ObjectType::Search
-                    | ObjectType::StartsWith
-                    | ObjectType::EndsWith
-                    | ObjectType::NotContains => {
-                        let raw = map.get("value").and_then(Value::as_str).unwrap_or("");
-                        let escaped = escape_like_literal(raw);
-                        let pattern = match op {
-                            ObjectType::StartsWith => format!("{escaped}%"),
-                            ObjectType::EndsWith => format!("%{escaped}"),
-                            _ => format!("%{escaped}%"),
-                        };
-                        let p = binder.push(SqlParam::Text(pattern));
-                        let elem = binder.next_alias("je");
-                        let matched = format!(
-                            "({as_text} ILIKE {p} ESCAPE '\\' OR (jsonb_typeof({as_json}) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text({as_json}) {elem}(v) WHERE {elem}.v ILIKE {p} ESCAPE '\\')))"
-                        );
-                        return if op == ObjectType::NotContains {
-                            Ok(format!("({missing_or_null} OR NOT {matched})"))
-                        } else {
-                            Ok(matched)
-                        };
-                    }
-                    ObjectType::Wildcard | ObjectType::NotWildcard => {
-                        let globs = extract_wildcard_patterns(map)?;
-                        if globs.is_empty() {
-                            return Ok(if op == ObjectType::NotWildcard {
-                                "TRUE".to_string()
-                            } else {
-                                "FALSE".to_string()
-                            });
-                        }
-                        let mut parts = Vec::with_capacity(globs.len());
-                        for g in globs {
-                            let p = binder.push(SqlParam::Text(glob_to_like_pattern(&g)));
-                            let elem = binder.next_alias("je");
-                            parts.push(format!(
-                                "({as_text} ILIKE {p} ESCAPE '\\' OR (jsonb_typeof({as_json}) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text({as_json}) {elem}(v) WHERE {elem}.v ILIKE {p} ESCAPE '\\')))"
-                            ));
-                        }
-                        let matched = format!("({})", parts.join(" OR "));
-                        return if op == ObjectType::NotWildcard {
-                            Ok(format!("({missing_or_null} OR NOT {matched})"))
-                        } else {
-                            Ok(matched)
-                        };
-                    }
-                    ObjectType::Includes
-                    | ObjectType::IncludesNone
-                    | ObjectType::IncludesNoneOrNull
-                    | ObjectType::IncludesAll => {
-                        let arr = map.get("value").and_then(Value::as_array).ok_or_else(|| {
-                            DbError::BadData("Includes operator requires an array.".to_string())
-                        })?;
-                        if arr.len() > MAX_JSON_QUERY_VALUES_PER_KEY {
-                            return Err(DbError::BadData(format!(
-                                "JSON query key exceeds maximum of {MAX_JSON_QUERY_VALUES_PER_KEY} values."
-                            )));
-                        }
-                        if arr.is_empty() {
-                            return Ok(match op {
-                                ObjectType::Includes => "FALSE".to_string(),
-                                _ => "TRUE".to_string(),
-                            });
-                        }
-                        let mut eqs = Vec::with_capacity(arr.len());
-                        for elem in arr {
-                            eqs.push(jsonb_scalar_or_array_eq(as_text, as_json, elem, binder)?);
-                        }
-                        return match op {
-                            ObjectType::Includes => Ok(format!("({})", eqs.join(" OR "))),
-                            ObjectType::IncludesAll => Ok(format!("({})", eqs.join(" AND "))),
-                            _ => Ok(format!("({missing_or_null} OR NOT ({}))", eqs.join(" OR "))),
-                        };
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    jsonb_scalar_or_array_eq(as_text, as_json, val, binder)
 }
 
 fn compile_scalar_column_filter(
@@ -1738,7 +1497,7 @@ fn compile_scalar_expr_filter(
     Ok(format!("{col_ref} = {p}"))
 }
 
-fn extract_wildcard_patterns(map: &Map<String, Value>) -> Result<Vec<String>, DbError> {
+pub(super) fn extract_wildcard_patterns(map: &Map<String, Value>) -> Result<Vec<String>, DbError> {
     let globs = match map.get("value") {
         Some(Value::String(single)) => vec![single.clone()],
         Some(Value::Array(arr)) => {

@@ -60,7 +60,7 @@ use crate::server::{
 };
 use crate::setup_health_tool::run_setup_health_tool;
 use crate::setup_tools::run_setup_tool;
-use crate::telemetry_tools::run_telemetry_tool;
+use crate::telemetry_tools::{refused_column, run_telemetry_tool};
 use crate::toolbox::Toolbox;
 use crate::workflow_runs::McpWorkflowRuns;
 use crate::workflow_tools::{find_movable_list, is_workflow_tool, run_workflow_tool};
@@ -76,34 +76,23 @@ const API_KEY_GLOBAL_PERMISSIONS: [&str; 4] =
 /// Maximum column length of `"McpOAuthClient"."clientName"` and `"McpOAuthGrant"."name"`.
 const MAX_OAUTH_NAME_LEN: usize = 100;
 
-/// Extracts a restricted column name from a `PgService` RBAC select refusal message so
-/// [`execute_read_with_column_retry`] can strip it and retry.
-fn extract_restricted_column(error: &DbError) -> Option<String> {
-    let msg = match error {
-        DbError::NotAuthorized(m) | DbError::Forbidden(m) | DbError::BadData(m) => m.as_str(),
-        _ => return None,
-    };
-    for marker in ["read column '", "Column '"] {
-        if let Some(rest) = msg.split_once(marker).map(|(_, tail)| tail) {
-            if let Some((col, _)) = rest.split_once('\'') {
-                if !col.is_empty() {
-                    return Some(col.to_owned());
-                }
-            }
-        }
-    }
-    None
+/// What a read of `columns` that was refused comes to: the column to leave out before it is read
+/// again, where the refusal names one of them, and otherwise the refusal itself.
+fn refused_read(error: &DbError, columns: &[String]) -> BackendReadError {
+    refused_column(&error.to_string())
+        .filter(|refused| columns.iter().any(|column| column == refused))
+        .map_or_else(
+            || BackendReadError::Refused(McpToolFailure::of_refusal(error)),
+            |refused| BackendReadError::RestrictedColumn(refused.to_owned()),
+        )
 }
 
-fn select_map(columns: &[String]) -> Option<Map<String, Value>> {
-    if columns.is_empty() {
-        return None;
-    }
-    let mut map = Map::with_capacity(columns.len());
-    for col in columns {
-        map.insert(col.clone(), Value::Bool(true));
-    }
-    Some(map)
+/// The select of `columns`. Naming none reads a record's `_id` alone, never all of the record.
+fn select_map(columns: &[String]) -> Map<String, Value> {
+    columns
+        .iter()
+        .map(|column| (column.clone(), Value::Bool(true)))
+        .collect()
 }
 
 fn truncate_chars(text: &str, max: usize) -> String {
@@ -478,6 +467,26 @@ impl PgMcpBackend {
             .map(|c| c.name.to_owned())
             .collect()
     }
+
+    /// The columns a tool's read selects, without those its caller may not read. Every tool
+    /// selects all that anybody may read of its table, and a read that names one the caller may not
+    /// is refused as a whole: a key that only views the project had no list of its monitors
+    /// (`readableColumnsOnly`, which every read of Node's tools asked for, #12183).
+    fn readable_select_columns(
+        &self,
+        table: &ou_schema_ir::PgTableDescriptor,
+        tool: &McpToolDescriptor,
+        arguments: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Vec<String> {
+        let mut columns = Self::default_select_columns(table, tool, arguments);
+        let readable =
+            self.service
+                .rbac()
+                .without_unreadable_columns(table, &select_map(&columns), props);
+        columns.retain(|column| readable.contains_key(column));
+        columns
+    }
 }
 
 /// What OneUptime asks a person before in every mode, held before a tool writes a record
@@ -567,7 +576,7 @@ impl PgMcpBackend {
         ]);
         let found = self
             .service
-            .find_by(table, Map::new(), select.as_ref(), None, 0, 1, props, false)
+            .find_by(table, Map::new(), Some(&select), None, 0, 1, props, false)
             .await;
         match found {
             Ok(found) => found.rows.first().is_some_and(do_critical_issues_page),
@@ -1021,7 +1030,7 @@ impl PgMcpBackend {
             .ok_or_else(|| "id is required".to_owned())?;
         let id = Uuid::parse_str(id_str)
             .map_err(|_| format!("Invalid UUID '{id_str}' for {table_name}"))?;
-        let initial_select = Self::default_select_columns(table, tool, arguments);
+        let initial_select = self.readable_select_columns(table, tool, arguments, props);
         let service = Arc::clone(&self.service);
         let props_cloned = props.clone();
         let table_name_owned = table_name.to_owned();
@@ -1031,22 +1040,15 @@ impl PgMcpBackend {
                 let props = props_cloned.clone();
                 let tbl_name = table_name_owned.clone();
                 async move {
-                    let sel = select_map(&cols);
                     match service
-                        .find_one_by_id(table, id, sel.as_ref(), &props)
+                        .find_one_by_id(table, id, Some(&select_map(&cols)), &props)
                         .await
                     {
                         Ok(Some(row)) => Ok(Value::Object(row)),
                         Ok(None) => Err(BackendReadError::Refused(McpToolFailure::of_refusal(
                             &DbError::NotFound(format!("{tbl_name} '{id}' not found")),
                         ))),
-                        Err(err) => {
-                            if let Some(col) = extract_restricted_column(&err) {
-                                Err(BackendReadError::RestrictedColumn(col))
-                            } else {
-                                Err(BackendReadError::Refused(McpToolFailure::of_refusal(&err)))
-                            }
-                        }
+                        Err(err) => Err(refused_read(&err, &cols)),
                     }
                 }
             })
@@ -1078,7 +1080,7 @@ impl PgMcpBackend {
             .cloned()
             .unwrap_or_default();
         let sort = arguments.get("sort").and_then(Value::as_object).cloned();
-        let initial_select = Self::default_select_columns(table, tool, arguments);
+        let initial_select = self.readable_select_columns(table, tool, arguments, props);
         let service = Arc::clone(&self.service);
         let props_cloned = props.clone();
         let (result_val, stripped) =
@@ -1088,12 +1090,11 @@ impl PgMcpBackend {
                 let query = query.clone();
                 let sort = sort.clone();
                 async move {
-                    let sel = select_map(&cols);
                     match service
                         .find_by(
                             table,
                             query.clone(),
-                            sel.as_ref(),
+                            Some(&select_map(&cols)),
                             sort.as_ref(),
                             skip as u64,
                             limit as u32,
@@ -1125,13 +1126,7 @@ impl PgMcpBackend {
                                 "skip": skip
                             }))
                         }
-                        Err(err) => {
-                            if let Some(col) = extract_restricted_column(&err) {
-                                Err(BackendReadError::RestrictedColumn(col))
-                            } else {
-                                Err(BackendReadError::Refused(McpToolFailure::of_refusal(&err)))
-                            }
-                        }
+                        Err(err) => Err(refused_read(&err, &cols)),
                     }
                 }
             })
@@ -1171,10 +1166,10 @@ impl PgMcpBackend {
                 "{table_name} '{id}' not found"
             ))));
         }
-        let sel = select_map(&Self::default_select_columns(table, tool, arguments));
+        let sel = select_map(&self.readable_select_columns(table, tool, arguments, props));
         if let Ok(Some(row)) = self
             .service
-            .find_one_by_id(table, id, sel.as_ref(), props)
+            .find_one_by_id(table, id, Some(&sel), props)
             .await
         {
             Ok(Value::Object(row))
@@ -1607,28 +1602,32 @@ mod tests {
 
     #[tokio::test]
     async fn pg_store_helpers_api_key_verifier_and_event_guard_cover_edge_cases() {
+        // A refused read is read again without the column its refusal names, when it selected that
+        // one, and is the refusal it is otherwise.
+        let selected = ["name".to_string(), "sampleRecords".to_string()];
+        let of_a_column = |column: &str| {
+            DbError::NotAuthorized(format!(
+                "You do not have permissions to select on - {column}. You need one of these permissions: Project Owner."
+            ))
+        };
         assert_eq!(
-            extract_restricted_column(&DbError::Forbidden(
-                "not allowed to read column 'secretKey' on Monitor".to_string()
-            )),
-            Some("secretKey".to_string())
+            refused_read(&of_a_column("sampleRecords"), &selected),
+            BackendReadError::RestrictedColumn("sampleRecords".to_string())
         );
-        assert_eq!(
-            extract_restricted_column(&DbError::BadData(
-                "Column 'apiToken' is restricted".to_string()
-            )),
-            Some("apiToken".to_string())
-        );
-        assert_eq!(
-            extract_restricted_column(&DbError::NotFound("gone".to_string())),
-            None
-        );
-        assert_eq!(
-            extract_restricted_column(&DbError::NotAuthorized("read column '' empty".to_string())),
-            None
-        );
-        assert!(select_map(&[]).is_none());
-        assert_eq!(select_map(&["name".to_string()]).map(|m| m.len()), Some(1));
+        for refusal in [
+            of_a_column("maskedSamples"),
+            DbError::NotAuthorized(
+                "You do not have permissions to query on - name. You need one of these permissions: Project Owner."
+                    .to_string(),
+            ),
+            DbError::BadData("Column 'name' on Monitor cannot be used.".to_string()),
+            DbError::NotFound("gone".to_string()),
+        ] {
+            assert_eq!(
+                refused_read(&refusal, &selected),
+                BackendReadError::Refused(McpToolFailure::of_refusal(&refusal))
+            );
+        }
         assert_eq!(truncate_chars("abcdef", 3), "abc");
 
         // PgProjectEventAccessGuard Debug, active, blocked, missing, DB error, plan cutoff

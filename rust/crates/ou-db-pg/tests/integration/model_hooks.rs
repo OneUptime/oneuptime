@@ -1299,7 +1299,18 @@ async fn a_delete_runs_its_hooks_where_node_does() -> TestResult {
         "Monitor",
         row(json!({"_id": other.to_string(), "projectId": P1, "name": "other"})),
     );
+    // The row is read before it is deleted, for the audit log: a failure of that read is none of
+    // the write's, and the row stays.
     exec.inject_next_driver_error(timeout());
+    assert!(service
+        .delete_one_by_id(monitor, other, false, &root())
+        .await
+        .is_err());
+    assert_eq!(
+        log.take().last().map(String::as_str),
+        Some("delete_error:around:delete")
+    );
+    exec.inject_next_write_error(timeout());
     assert!(service
         .delete_one_by_id(monitor, other, false, &root())
         .await
