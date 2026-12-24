@@ -29,11 +29,10 @@ use ou_db_pg::release::{
 };
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, Baseline, CancelOnTimeoutPool, DbError,
-    InteractionProps, MigrationOptions, PgPoolWaiters, PgService, PgServiceConfig, RealtimeEvent,
+    InteractionProps, MigrationOptions, PgService, PgServiceConfig, RealtimeEvent,
     RecordingRealtimeEmitter, SendFuture, SqlxPgExecutor, UpdateBy, UserPermission,
     UserTenantAccessPermission,
 };
-use ou_runtime::app_metrics::database::DbPoolRole;
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -483,9 +482,7 @@ async fn query_timeout_pool_and_timed_transaction_edge_paths() -> TestResult {
         )
         .await?;
 
-    let disabled = CancelOnTimeoutPool::from_process_default(pool.clone())
-        .with_waiters(PgPoolWaiters::new(), DbPoolRole::Primary)
-        .with_query_timeout(None);
+    let disabled = CancelOnTimeoutPool::from_process_default(pool.clone()).with_query_timeout(None);
     assert!(format!("{disabled:?}").contains("CancelOnTimeoutPool"));
     assert_eq!(disabled.pool().size(), pool.size());
     let one: i32 = disabled

@@ -19,7 +19,6 @@ use crate::support::{closed_port, get, unreachable_pool, Services, TestResult, L
 fn unreachable() -> TestResult<Datastores> {
     Ok(Datastores {
         postgres: unreachable_pool()?,
-        postgres_waiters: ou_db_pg::PgPoolWaiters::new(),
         postgres_tls: PostgresTlsInfo::default(),
         read_replica: None,
         clickhouse: clickhouse_client(&ClickHouseSettings {
