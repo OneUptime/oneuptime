@@ -185,7 +185,7 @@ pub(super) fn build_monitor_summary_snapshot(
             Some(mtype),
             judged.configured_destination.as_deref(),
             judged.monitor.keep_response_content,
-            false,
+            judged.monitor.keep_response_content,
         )
     };
     let mut snap = Map::new();
@@ -252,6 +252,7 @@ pub(super) fn build_monitor_summary_snapshot(
     {
         snap.insert("isResponseContentOmitted".to_string(), json!(true));
     }
+    crate::stored_check::fit_summary(&mut snap);
     Some(Value::Object(snap))
 }
 
