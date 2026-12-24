@@ -91,7 +91,7 @@ Ogni cambio di stato di un avviso viene confrontato con l'elenco, chiunque lo fa
 - **Passare allo stato in cui si trova già viene rifiutato**: «Alert state cannot be same as previous state.»
 - **I selettori offrono solo gli stati successivi a quello attuale**, così a nessuno viene proposto un cambio che verrebbe rifiutato.
 
-Gli episodi di avvisi seguono lo stesso elenco, con i propri messaggi («Episode cannot transition to …»). L'unico passo indietro lungo l'elenco è di OneUptime stesso: una regola di raggruppamento che riapre un episodio risolto di recente. Per correggere uno stato impostato per errore, eliminate la sua riga nella pagina **Cronologia stato** dell'avviso; l'avviso torna allo stato della sua riga più recente rimasta.
+Gli episodi di avvisi seguono lo stesso elenco, con i propri messaggi («Episode cannot transition to …»). L'unico passo indietro lungo l'elenco è di OneUptime stesso: una regola di raggruppamento che riapre un episodio risolto di recente. Per correggere uno stato impostato per errore, eliminate la sua riga nella pagina **Cronologia stato** dell'avviso; l'avviso torna allo stato della sua riga più recente rimasta. Se a quel punto l'avviso non è più riconosciuto, OneUptime riprende da dove si era fermato: ogni policy di reperibilità avvisa il suo livello successivo, e le persone le cui regole hanno ancora qualcosa da inviare lo ricevono.
 
 ## Le gravità predefinite
 

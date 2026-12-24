@@ -150,7 +150,7 @@ An episode moves its incidents only where they can go. When an episode changes s
 
 One move goes back up the list: a grouping rule's reopen. A rule set to reopen recently resolved episodes reopens a resolved episode when a matching incident arrives within its window, moving the episode back to your created state. That is OneUptime's own move — nothing you send can ask for it — and it does not reopen the episode's incidents.
 
-To put right a state set by mistake, delete its row on the record's state timeline page (see [The state timeline](#the-state-timeline)). The record goes back to the state of its latest remaining row; an episode whose resolving row you delete is open again, and its resolved time is cleared.
+To put right a state set by mistake, delete its row on the record's state timeline page (see [The state timeline](#the-state-timeline)). The record goes back to the state of its latest remaining row; an episode whose resolving row you delete is open again, and its resolved time is cleared. If the record is then no longer acknowledged, paging goes on from where it stopped: each on-call policy pages its next level, and people whose rules still have something to send get it.
 
 Through the API and Terraform the order is the `order` column: lower numbers come first. A state created without one goes just above the resolved state. A number you write is kept as written and moves no other state, so a Terraform-managed state reads back the number it was given; of two states at one number, the older is shown first. The built-in states still keep their order: a write that would put two of them at one number, or out of order, is refused.
 
