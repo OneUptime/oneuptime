@@ -31,6 +31,7 @@ use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use thiserror::Error;
 use tokio::io::AsyncReadExt as _;
@@ -175,12 +176,14 @@ pub enum RunnerRuntimeError {
     #[error("runner ingest error: {0}")]
     Ingest(String),
     /// OneUptime answered a heartbeat, and refused it.
-    #[error("runner ingest error: {reason}")]
+    #[error("runner ingest error: {explanation}")]
     Refused {
         /// The status it answered.
         status: u16,
         /// `HTTP` and that status.
         reason: String,
+        /// That, with what OneUptime said, or what to look at.
+        explanation: String,
     },
     /// Failed to bind metrics server.
     #[error("metrics server bind error: {0}")]
@@ -197,6 +200,14 @@ impl RunnerRuntimeError {
             | Self::Ingest(reason)
             | Self::Refused { reason, .. }
             | Self::Bind(reason) => reason,
+        }
+    }
+
+    /// What went wrong, for the Runner's log: for a heartbeat OneUptime refused, in its words.
+    pub fn explanation(&self) -> &str {
+        match self {
+            Self::Refused { explanation, .. } => explanation,
+            _ => self.reason(),
         }
     }
 }
@@ -820,6 +831,9 @@ pub struct RunnerStanding {
     configured_global: bool,
     granted: RwLock<Option<RunnerCapabilitySet>>,
     said_global: RwLock<Option<bool>>,
+    /// Whether OneUptime takes the Runner's ID and key as an AI agent's, as a container from
+    /// before Runners has them. It does code fixes alone then, until a heartbeat is accepted.
+    is_ai_agent: AtomicBool,
 }
 
 impl RunnerStanding {
@@ -831,18 +845,31 @@ impl RunnerStanding {
             configured_global: config.is_global_runner,
             granted: RwLock::new(None),
             said_global: RwLock::new(None),
+            is_ai_agent: AtomicBool::new(false),
         }
     }
 
     /// Takes in a heartbeat's answer, as Node's Heartbeat job does
     /// (`GlobalRunnerMode.setFromServer`, `RunnerCapabilities.setGrantedByServer`).
     pub fn note_heartbeat(&self, reply: &RunnerHeartbeatReply) {
+        self.note_ai_agent(false);
         if let Some(is_global) = reply.is_global_runner {
             *self.said_global.write() = Some(is_global);
         }
         if let Some(granted) = reply.capabilities {
             *self.granted.write() = Some(granted);
         }
+    }
+
+    /// Takes in whether OneUptime takes the Runner's ID and key as an AI agent's. Returns
+    /// whether that is news.
+    fn note_ai_agent(&self, is_ai_agent: bool) -> bool {
+        self.is_ai_agent.swap(is_ai_agent, Ordering::Relaxed) != is_ai_agent
+    }
+
+    /// Whether the Runner does the code fixes of an AI agent, and nothing else.
+    fn is_ai_agent(&self) -> bool {
+        self.is_ai_agent.load(Ordering::Relaxed)
     }
 
     /// Whether this is a global Runner: OneUptime says so, or this host does.
@@ -857,8 +884,17 @@ impl RunnerStanding {
 
     /// What the Runner may do now (Node's `RunnerCapabilities.resolve`).
     pub fn capabilities(&self) -> RunnerCapabilitySet {
+        let granted = if self.is_ai_agent() {
+            Some(RunnerCapabilitySet {
+                can_run_runbooks: false,
+                can_run_code_fix_tasks: true,
+                can_run_ai_commands: false,
+            })
+        } else {
+            *self.granted.read()
+        };
         resolve_effective_capabilities(
-            *self.granted.read(),
+            granted,
             self.overrides,
             self.is_global_runner(),
             self.is_kubernetes_agent,

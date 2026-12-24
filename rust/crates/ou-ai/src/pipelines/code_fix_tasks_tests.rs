@@ -161,6 +161,37 @@ fn covers_worker_kind_repo_serialization_claimer_and_ci_repair_json() {
 }
 
 #[tokio::test]
+async fn a_global_ai_agent_is_told_what_to_start_instead() -> TestResult {
+    let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
+        &test_provider(),
+    ));
+    let agent_id = Uuid::new_v4().to_string();
+    store.register_ai_agent(AiAgentRecord {
+        id: agent_id.clone(),
+        project_id: None,
+        is_global_ai_agent: true,
+        source: CodeFixAgentSource::AIAgent,
+        key: "global-agent-key".to_string(),
+    });
+    let state = Arc::new(AiState::new(test_provider()).with_store(store));
+    let app = build_app_pipelines_router(state);
+    let alive = "/api/ai-agent/alive";
+    let its_own = Some((agent_id.as_str(), "global-agent-key"));
+    let (status, answer) = post_agent(&app, alive, json!({}), its_own).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // A Runner started with them knows this sentence, and logs it.
+    assert_eq!(answer["message"], ou_security::GLOBAL_AI_AGENT_GONE_MESSAGE);
+    assert_eq!(answer["message"], "This is a global AI agent, which OneUptime no longer uses: global Runners do its AI code fixes now. In the Admin Dashboard, open Settings > Global Runners, create a global Runner, and start this Runner with that Runner's ID and key instead.");
+
+    // Who does not have its key learns nothing of it.
+    let another = Some((agent_id.as_str(), "another-key"));
+    let (status, answer) = post_agent(&app, alive, json!({}), another).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(answer["message"], "Invalid aiAgentId or aiAgentKey.");
+    Ok(())
+}
+
+#[tokio::test]
 async fn covers_alive_pending_status_logs_exceptions_repos_and_task_detail_routes() -> TestResult {
     let project_id = Uuid::new_v4().to_string();
     let agent_id = Uuid::new_v4().to_string();
@@ -232,6 +263,7 @@ async fn covers_alive_pending_status_logs_exceptions_repos_and_task_detail_route
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(b["aiAgentId"], runner_id);
+    assert_eq!(b["agentKind"], "Runner");
 
     let (st, b) = post_agent(
         &app,
@@ -242,6 +274,7 @@ async fn covers_alive_pending_status_logs_exceptions_repos_and_task_detail_route
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(b["aiAgentId"], agent_id);
+    assert_eq!(b["agentKind"], "AIAgent");
     assert!(store.agent_last_alive(&agent_id).is_some());
 
     let (st, b) = post_agent(
