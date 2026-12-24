@@ -174,10 +174,6 @@ impl PgRunbookStore {
         let Some(feed) = place.feed() else {
             return;
         };
-        let service = PgService::new(
-            Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
-            PgServiceConfig::without_key(),
-        );
         let item = FeedItem {
             record_id: place_id.to_string(),
             project_id: project_id.to_string(),
@@ -189,6 +185,14 @@ impl PgRunbookStore {
             posted_at: None,
             extra: Map::new(),
         };
-        create_feed_item(&service, feed, item).await;
+        create_feed_item(&self.feeds(), feed, item).await;
+    }
+
+    /// What the feeds are written with.
+    pub(super) fn feeds(&self) -> PgService {
+        PgService::new(
+            Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
+            PgServiceConfig::without_key(),
+        )
     }
 }

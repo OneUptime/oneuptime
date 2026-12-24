@@ -27,6 +27,7 @@ use ou_model_hooks::code_repository::does_runner_work_in_a_repository;
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_model_hooks::runner::is_kubernetes_agent_runner_row;
+use ou_model_hooks::DashboardUrl;
 use ou_security::RateLimitStore;
 use ou_telemetry::OwnChanges;
 use serde_json::{json, Map, Value};
@@ -406,6 +407,8 @@ pub struct PgRunbookStore {
     pool: PgPool,
     encryption_secret: Option<String>,
     previous_encryption_secret: Option<String>,
+    /// Where the people a feed names are linked to.
+    dashboard: DashboardUrl,
     own_changes: Option<OwnChanges>,
 }
 
@@ -447,6 +450,7 @@ impl PgRunbookStore {
             pool,
             encryption_secret,
             previous_encryption_secret,
+            dashboard: DashboardUrl::from_env(&env),
             own_changes: None,
         }
     }
