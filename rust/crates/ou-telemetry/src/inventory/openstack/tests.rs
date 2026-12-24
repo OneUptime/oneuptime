@@ -150,6 +150,52 @@ fn keeps_the_newest_status_and_the_first_name() {
     assert_eq!(parts[0].observed_at, at);
 }
 
+/// One CloudKitty that several regions share is kept for the region it was read for, and what was
+/// kept for another of them goes away. The CloudKittys of two regions are both kept.
+#[test]
+fn a_cloudkitty_that_regions_share_is_kept_for_one_of_them() {
+    let at = parse_js_date("2026-12-10T09:00:00.000Z").unwrap_or_default();
+    let rated = |readings: &[(&str, f64, Option<&str>)]| {
+        let mut snapshot = CloudSnapshot::default();
+        for (region, value, sharing) in readings {
+            let mut labels = json!({
+                "openstack.region.name": region, "project_id": "p1", "period": "2026-12",
+            });
+            if let Some(sharing) = sharing {
+                labels["regions"] = json!(sharing);
+            }
+            read(
+                &mut snapshot,
+                at,
+                "openstack_cloudkitty_rated",
+                *value,
+                labels,
+            );
+        }
+        let parts = snapshot.finish();
+        parts.first().map(|part| json!(part.facts))
+    };
+    let of = |total: f64| json!({ "2026-12": { "total": total, "readAt": iso(at) } });
+    let shared = Some("RegionOne,RegionTwo");
+    for (readings, kept) in [
+        (
+            &[("RegionOne", 12.5, shared)][..],
+            json!({ "rated:RegionOne": of(12.5), "rated:RegionTwo": null }),
+        ),
+        // A batch that still holds the report of an earlier version.
+        (
+            &[("RegionTwo", 12.5, None), ("RegionOne", 13.5, shared)],
+            json!({ "rated:RegionOne": of(13.5), "rated:RegionTwo": null }),
+        ),
+        (
+            &[("RegionOne", 12.5, None), ("RegionTwo", 7.5, None)],
+            json!({ "rated:RegionOne": of(12.5), "rated:RegionTwo": of(7.5) }),
+        ),
+    ] {
+        assert_eq!(rated(readings), Some(kept));
+    }
+}
+
 #[test]
 fn a_host_is_known_by_its_first_label_and_an_address_by_all_of_it() {
     assert_eq!(short_host_name(" compute1.lab.example "), "compute1");
