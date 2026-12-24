@@ -33388,6 +33388,8 @@
   "On-call pages, last {{days}}d ({{count}} of {{total}})": "Avisos de guardia, últimos {{days}} días ({{count}} de {{total}})",
   "On-call pages, last {{hours}}h ({{count}} found)": "Avisos de guardia, últimas {{hours}} h ({{count}} encontrados)",
   "On-call pages, last {{hours}}h ({{count}} of {{total}})": "Avisos de guardia, últimas {{hours}} h ({{count}} de {{total}})",
+  "On-call pages, {{start}} – {{end}} ({{count}} found)": "Avisos de guardia, {{start}} – {{end}} ({{count}} encontrados)",
+  "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})": "Avisos de guardia, {{start}} – {{end}} ({{count}} de {{total}})",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this alert first.": "Se avisará a la guardia a las {{time}}, salvo que OneUptime AI resuelva antes esta alerta.",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this incident first.": "Se avisará a la guardia a las {{time}}, salvo que OneUptime AI resuelva antes este incidente.",
   "On-call policies": "Políticas de guardia",

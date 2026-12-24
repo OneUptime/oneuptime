@@ -10,7 +10,8 @@ use axum::http::{header, Method, Request, StatusCode};
 use chrono::Utc;
 use http_body_util::BodyExt as _;
 use ou_ai::incidents_tool_reads::{
-    install_incidents_tool_reader, no_monitor_named, IncidentsToolRead, IncidentsToolReader,
+    install_incidents_tool_reader, no_monitor_named, FoundMonitor, IncidentsToolRead,
+    IncidentsToolReader,
 };
 use ou_ai::*;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
@@ -25,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use crate::shared_reads::{fields, store_log_line, WithStore};
+use crate::shared_reads::{store_log_line, WithStore};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -103,7 +104,10 @@ impl IncidentsToolReader for Incidents {
                 props.user_id.as_deref().unwrap_or_default()
             ),
             row_count: 1,
-            found_monitor: Some(*id),
+            found_monitor: Some(FoundMonitor {
+                id: *id,
+                name: monitor.to_owned(),
+            }),
         })
     }
 
@@ -255,6 +259,14 @@ async fn post(app: &axum::Router, caller: &Caller, body: Value) -> AnyResult<(St
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     ))
+}
+
+/// What the evidence's table says in `column`, from its first row on.
+fn shown(rows: &Value, column: &str) -> AnyResult<Vec<String>> {
+    let listed = rows["widget"]["data"]["rows"].as_array();
+    let listed = listed.ok_or_else(|| format!("the evidence has no table: {rows}"))?;
+    let cells = listed.iter().filter_map(|row| row[column].as_str());
+    Ok(cells.map(str::to_owned).collect())
 }
 
 /// What the evidence's text says, read back as the tool's JSON answer.
@@ -504,21 +516,23 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
     ] {
         let (status, rows) = post(&app, viewer, evidence("C1")).await?;
         assert_eq!(status, StatusCode::OK, "{rows}");
-        let text = rows["text"].as_str().ok_or("the evidence has no text")?;
-        assert_eq!(fields(text, "name"), names, "{text}");
+        assert_eq!(shown(&rows, "name")?, names, "{rows}");
         assert_eq!(rows["rowCount"], json!(names.len()));
         assert_eq!(rows["toolName"], json!("query_monitors"));
         assert_eq!(rows["isTruncated"], json!(false));
     }
 
-    // The workflows, which are told in words, are read as the viewer too.
-    for (viewer, count, reads_billing) in [(&owner, 2, true), (&pat, 1, false)] {
+    // The workflows are read as the viewer too.
+    for (viewer, names) in [
+        (&owner, &["Tell billing", "Tell checkout"][..]),
+        (&pat, &["Tell checkout"]),
+    ] {
         let (status, rows) = post(&app, viewer, evidence("C7")).await?;
         assert_eq!(status, StatusCode::OK, "{rows}");
-        let text = rows["text"].as_str().ok_or("the evidence has no text")?;
-        assert!(text.contains("name=Tell checkout"), "{text}");
-        assert_eq!(text.contains("Tell billing"), reads_billing, "{text}");
-        assert_eq!(rows["rowCount"], json!(count));
+        let mut told = shown(&rows, "name")?;
+        told.sort_unstable();
+        assert_eq!(told, names, "{rows}");
+        assert_eq!(rows["rowCount"], json!(names.len()));
     }
 
     // Who may not read monitors, or is blocked from some, is refused the tool in Node's words.
@@ -581,10 +595,9 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
     ] {
         let (status, rows) = post(&app, viewer, evidence("C3")).await?;
         assert_eq!(status, StatusCode::OK, "{rows}");
-        let text = rows["text"].as_str().ok_or("the evidence has no text")?;
-        let mut told = fields(text, "body");
+        let mut told = shown(&rows, "body")?;
         told.sort_unstable();
-        assert_eq!(told, wanted, "{text}");
+        assert_eq!(told, wanted, "{rows}");
         assert_eq!(rows["rowCount"], json!(wanted.len()));
     }
 

@@ -308,8 +308,9 @@ async fn early_warnings_are_those_that_were_last_seen_in_the_time_asked() -> Tes
         }
         let month = told(json!({ "lookbackDays": 30, "limit": 1, "skip": 1 })).await?;
         assert!(
-            month
-                .starts_with("AI insights, last 30d (1 of 2)\nShowing rows 2\u{2013}2 of 2 total."),
+            month.starts_with(
+                "AI insights, last 30d (2 found)\nShowing rows 2\u{2013}2 of 2 total."
+            ),
             "{month}"
         );
         assert_eq!(fields(&month, "title"), ["Queue drifted"]);

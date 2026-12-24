@@ -129,6 +129,7 @@ pub mod project_llm_backend;
 pub mod prompt_text;
 pub mod provider_exchanges;
 pub mod provider_test;
+pub mod read_widgets;
 pub mod recent_changes;
 mod record_actions;
 pub mod redaction;

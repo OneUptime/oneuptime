@@ -59,6 +59,7 @@ use std::time::Duration;
 use chrono::Utc;
 use ou_ai::code_host_commits::CodeHostCommits;
 use ou_ai::meaning;
+use ou_ai::read_widgets::{shown, ReadLabel, ReadWidget};
 use ou_ai::setup_actions::holds_any_of;
 use ou_ai::{RedactionOptions, ToolResultSerializer};
 use ou_analytics_api::AnalyticsApiState;
@@ -141,18 +142,35 @@ struct ToolOutput {
     /// What it found, as the agent reads it.
     result: Serialized,
     /// What it was read from, in words.
-    label: String,
+    label: ReadLabel,
     /// The dashboard's page that shows it.
     target: Option<CitationTarget>,
+    /// What OneUptime AI's answer shows of it.
+    widget: Option<ReadWidget>,
 }
 
 impl ToolOutput {
-    fn of(result: Serialized, label: impl Into<String>, target: CitationTarget) -> Self {
+    fn of(
+        result: Serialized,
+        label: impl Into<ReadLabel>,
+        target: impl Into<Option<CitationTarget>>,
+    ) -> Self {
         Self {
             result,
             label: label.into(),
-            target: Some(target),
+            target: target.into(),
+            widget: None,
         }
+    }
+
+    /// With `widget` shown under the answer, its Open leading to the page that shows it all.
+    fn showing(self, widget: Option<ReadWidget>) -> Self {
+        let page = self.target.as_ref().map(CitationTarget::to_json);
+        let widget = match (widget, page) {
+            (Some(widget), Some(page)) => Some(widget.opening(page)),
+            (widget, _) => widget,
+        };
+        Self { widget, ..self }
     }
 }
 
@@ -700,11 +718,12 @@ impl Toolbox<'_> {
             result,
             label,
             target,
+            widget: _,
         } = output;
         let (data, redactions) = redact_again(&result.text, tool.redaction);
-        let label = match label.is_empty() {
-            true => definition.title.as_str(),
-            false => label.as_str(),
+        let label = match label.text() {
+            "" => definition.title.as_str(),
+            text => text,
         };
         json!({
             "success": true,

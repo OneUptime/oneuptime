@@ -14,6 +14,7 @@ use ou_ai::change_code::{
     is_previous_deploy_of, ChangeCode, ChangeCodeFields, ChangeCodeLookup, CodeHostCommitFile,
     CodeHostCommitSummary, CodeRepositoryType, OpenedChangeRepository,
 };
+use ou_ai::setup_actions::words::{text as said, PluralTemplate, Sentence};
 use ou_sandbox::js::utf16::utf16_slice;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -24,6 +25,7 @@ use super::citation::CitationTarget;
 use super::error::ToolError;
 use super::read::{moment, plain, text, wire_date, Page, Reader};
 use super::serialize::{serialize_rows, Row, Serialized, HIDE_ALL};
+use super::shown::counted;
 use super::ToolOutput;
 
 /// How many of the service's earlier changes are searched for its previous commit
@@ -32,6 +34,11 @@ const PREVIOUS_CHANGES_SEARCHED: u32 = 20;
 
 /// The most of a change's title its citation keeps, in UTF-16 units.
 const MAX_CITED_TITLE_LENGTH: usize = 120;
+
+const COMMITS: PluralTemplate = PluralTemplate {
+    one: "{{count}} commit",
+    other: "{{count}} commits",
+};
 
 /// What a change is read with.
 const CHANGE_COLUMNS: [&str; 7] = [
@@ -349,16 +356,14 @@ pub(super) async fn get_change_details(
         let at = plain(&change, "time").and_then(moment)?;
         Some((change, at))
     }) else {
-        return Ok(ToolOutput {
-            result: Serialized {
-                text: format!("No change with id {change_id} was found that you may read."),
-                row_count: 0,
-                redaction_count: 0,
-                is_truncated: false,
-            },
-            label: format!("Change {change_id} (not found)"),
-            target: None,
-        });
+        let nothing = Serialized {
+            text: format!("No change with id {change_id} was found that you may read."),
+            row_count: 0,
+            redaction_count: 0,
+            is_truncated: false,
+        };
+        let label = Sentence::of("Change {{id}} (not found)", vec![("id", said(change_id))]);
+        return Ok(ToolOutput::of(nothing, label, None));
     };
 
     let nothing = Map::new();
@@ -411,18 +416,17 @@ pub(super) async fn get_change_details(
     let result = serialize_rows(&rows, HIDE_ALL);
     let title = text(&change, "title").unwrap_or_else(|| change_id.to_string());
     let title = utf16_slice(&title, 0, MAX_CITED_TITLE_LENGTH);
+    let title = ("title", said(&title));
     let label = match commit_count {
-        0 => format!("Change {title}"),
-        1 => format!("Change {title} (1 commit)"),
-        count => format!("Change {title} ({count} commits)"),
+        0 => Sentence::of("Change {{title}}", vec![title]),
+        count => Sentence::of(
+            "Change {{title}} ({{commits}})",
+            vec![title, ("commits", counted(COMMITS, count))],
+        ),
     };
     let target =
         service_id.map(|service| CitationTarget::page("ServiceView").with("serviceId", service));
-    Ok(ToolOutput {
-        result,
-        label,
-        target,
-    })
+    Ok(ToolOutput::of(result, label, target))
 }
 
 #[cfg(test)]

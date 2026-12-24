@@ -22,10 +22,11 @@ use async_trait::async_trait;
 use ou_db_pg::InteractionProps;
 use ou_notifications::paging_methods::Reach;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::agentic::ToolExecutionOutcome;
+use crate::agentic::{ReadDetails, ToolExecutionOutcome};
+use crate::setup_actions::words::{text as said, Sentence};
 
 /// The project's Setup Health (`GET_SETUP_HEALTH_TOOL_NAME`).
 pub const GET_SETUP_HEALTH: &str = "get_setup_health";
@@ -37,6 +38,16 @@ pub const WHO_IS_TOLD: &str = "who_is_told";
 pub const NOT_READ_HERE: &str =
     "This server does not read Setup Health or who is told for OneUptime AI, so nothing was read.";
 
+/// The page of the project's Setup Health (`SETUP_HEALTH_DASHBOARD_PATH`).
+const SETUP_HEALTH_PAGE: &str = "/dashboard/:projectId/home/setup-health";
+
+/// The monitor a read is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundMonitor {
+    pub id: Uuid,
+    pub name: String,
+}
+
 /// What one of these reads hands the model, and how many rows it is of (`rowCount`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IncidentsToolRead {
@@ -46,7 +57,7 @@ pub struct IncidentsToolRead {
     pub row_count: usize,
     /// The monitor `who_is_told` found, which a read for someone held to some monitors is held
     /// to (an investigation's evidence, read again for its viewer).
-    pub found_monitor: Option<Uuid>,
+    pub found_monitor: Option<FoundMonitor>,
 }
 
 impl IncidentsToolRead {
@@ -61,12 +72,31 @@ impl IncidentsToolRead {
 
     /// The tool's answer.
     pub fn into_outcome(self) -> ToolExecutionOutcome {
+        let (source, page) = match self.found_monitor {
+            Some(monitor) => (
+                Sentence::of(
+                    "Who is told when \"{{monitor}}\" goes down",
+                    vec![("monitor", said(monitor.name))],
+                ),
+                json!({
+                    "type": "MonitorView",
+                    "params": { "monitorId": monitor.id.to_string() },
+                }),
+            ),
+            None => (
+                Sentence::plain("Setup Health"),
+                json!({
+                    "type": "DashboardPage",
+                    "params": { "path": SETUP_HEALTH_PAGE, "title": "Setup Health" },
+                }),
+            ),
+        };
         ToolExecutionOutcome {
             success: true,
             text: self.text,
             row_count: Some(self.row_count),
             error_message: None,
-            details: None,
+            details: Some(ReadDetails::of(source, Some(page))),
         }
     }
 }
@@ -205,7 +235,45 @@ pub fn monitor_argument(args: &Value) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    #[test]
+    fn each_read_says_what_it_is_about_and_opens_its_page() {
+        let read = |found_monitor| IncidentsToolRead {
+            text: "It tells Ana.".to_owned(),
+            row_count: 1,
+            found_monitor,
+        };
+        let details = |read: IncidentsToolRead| read.into_outcome().details.unwrap_or_default();
+        let id = Uuid::new_v4();
+        let of_a_monitor = details(read(Some(FoundMonitor {
+            id,
+            name: "Checkout".to_owned(),
+        })));
+        assert_eq!(
+            of_a_monitor.label,
+            "Who is told when \"Checkout\" goes down"
+        );
+        assert_eq!(
+            of_a_monitor.words,
+            Some(json!({
+                "template": "Who is told when \"{{monitor}}\" goes down",
+                "values": { "monitor": "Checkout" },
+            }))
+        );
+        assert_eq!(
+            of_a_monitor.target,
+            Some(json!({ "type": "MonitorView", "params": { "monitorId": id.to_string() } }))
+        );
+        let of_the_project = details(read(None));
+        assert_eq!(of_the_project.label, "Setup Health");
+        // The page is one of the Dashboard's.
+        let pages = include_str!("../data/dashboard_pages.json");
+        assert!(pages.contains(&format!("\"path\": \"{SETUP_HEALTH_PAGE}\"")));
+        assert_eq!(
+            of_the_project.target.unwrap_or_default()["params"]["path"],
+            SETUP_HEALTH_PAGE
+        );
+    }
 
     #[test]
     fn the_answer_is_written_as_node_wrote_it() {

@@ -33388,6 +33388,8 @@
   "On-call pages, last {{days}}d ({{count}} of {{total}})": "Jourutskick, senaste {{days}} dagarna ({{count}} av {{total}})",
   "On-call pages, last {{hours}}h ({{count}} found)": "Jourutskick, senaste {{hours}} timmarna ({{count}} hittade)",
   "On-call pages, last {{hours}}h ({{count}} of {{total}})": "Jourutskick, senaste {{hours}} timmarna ({{count}} av {{total}})",
+  "On-call pages, {{start}} – {{end}} ({{count}} found)": "Jourutskick, {{start}} – {{end}} ({{count}} hittade)",
+  "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})": "Jourutskick, {{start}} – {{end}} ({{count}} av {{total}})",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this alert first.": "Jouren larmas kl. {{time}} om inte OneUptime AI löser det här larmet först.",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this incident first.": "Jouren larmas kl. {{time}} om inte OneUptime AI löser den här incidenten först.",
   "On-call policies": "Jourpolicyer",

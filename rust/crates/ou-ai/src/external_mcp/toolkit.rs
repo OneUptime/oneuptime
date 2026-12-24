@@ -317,6 +317,26 @@ pub async fn servers_for_answer(
     }
 }
 
+/// What a tool answered, which `redaction_count` things were hidden from, and what its citation
+/// says was read.
+fn told(
+    text: String,
+    row_count: usize,
+    source: Sentence,
+    redaction_count: usize,
+) -> ToolExecutionOutcome {
+    ToolExecutionOutcome {
+        success: true,
+        text,
+        row_count: Some(row_count),
+        error_message: None,
+        details: Some(ReadDetails {
+            redaction_count,
+            ..ReadDetails::of(source, None)
+        }),
+    }
+}
+
 fn failed(text: String) -> ToolExecutionOutcome {
     ToolExecutionOutcome {
         success: false,
@@ -327,14 +347,13 @@ fn failed(text: String) -> ToolExecutionOutcome {
     }
 }
 
-/// The citation `label` of an answer `redaction_count` things were hidden from.
-fn cited(label: String, redaction_count: usize) -> ReadDetails {
-    ReadDetails {
-        label,
-        target: None,
-        redaction_count,
-        is_truncated: false,
-    }
+/// What a call of the tool `tool` of `server` is cited as, in the words of `template`.
+fn cited(template: &'static str, server: &str, tool: &str) -> Sentence {
+    let named = vec![
+        ("server", sentence_text(server)),
+        ("tool", sentence_text(tool)),
+    ];
+    Sentence::of(template, named)
 }
 
 /// `text` cut to `max` UTF-16 units, its end an ellipsis (`truncate`).
@@ -883,6 +902,13 @@ impl McpRunToolkit {
                 None => return failed(self.unknown(name)),
             },
         };
+        let source = match targets.as_slice() {
+            [server] if requested.is_some() => Sentence::of(
+                "Tools of MCP server {{server}}",
+                vec![("server", sentence_text(&server.label))],
+            ),
+            _ => Sentence::plain("Tools of the external MCP servers"),
+        };
         let mut sections = Vec::with_capacity(targets.len());
         let mut count = 0;
         for server in targets {
@@ -896,29 +922,19 @@ impl McpRunToolkit {
                 }
             }
         }
-        let label = match requested.and_then(|name| self.find(name)) {
-            Some(server) => format!("Tools of MCP server {}", server.label),
-            None => "Tools of the external MCP servers".to_string(),
-        };
-        let (paged, redaction_count) = self.page(LIST_MCP_TOOLS, &label, &sections.join("\n\n"));
-        ToolExecutionOutcome {
-            success: true,
-            text: paged.text,
-            row_count: Some(count),
-            error_message: None,
-            details: Some(cited(label, redaction_count)),
-        }
+        let (paged, redaction_count) = self.page(LIST_MCP_TOOLS, &source, &sections.join("\n\n"));
+        told(paged.text, count, source, redaction_count)
     }
 
-    /// The first page of what `tool_name` answered, kept to be read on in under `label`; and how
+    /// The first page of what `tool_name` answered, kept to be read on in under `source`; and how
     /// many secrets and personal details were hidden from all of it, first, so that no page ends
     /// in the middle of one.
-    fn page(&self, tool_name: &str, label: &str, text: &str) -> (PagedToolOutput, usize) {
+    fn page(&self, tool_name: &str, source: &Sentence, text: &str) -> (PagedToolOutput, usize) {
         let redacted = redact_tool_answer(tool_name, text);
         let paged = self
             .run_shared
             .outputs()
-            .paginate(label, &redacted.text, None);
+            .paginate(source.clone(), &redacted.text, None);
         (paged, redacted.redaction_count)
     }
 
@@ -1122,20 +1138,18 @@ impl McpRunToolkit {
     }
 
     /// What the tool `tool_name` of `server` answered, as the model reads it: the first page,
-    /// framed as the server's data; with the words it is cited by.
+    /// framed as the server's data.
     fn answered(
         &self,
         tool_name: &str,
         server: &str,
         is_error: bool,
         text: &str,
-    ) -> (String, ReadDetails) {
-        let label = format!("{server} \u{b7} {tool_name}");
-        let (paged, redaction_count) = self.page(CALL_MCP_TOOL, &label, text);
-        (
-            answer_as_data(tool_name, server, is_error, &paged.text),
-            cited(label, redaction_count),
-        )
+    ) -> ToolExecutionOutcome {
+        let source = cited("{{server}} · {{tool}}", server, tool_name);
+        let (paged, redaction_count) = self.page(CALL_MCP_TOOL, &source, text);
+        let text = answer_as_data(tool_name, server, is_error, &paged.text);
+        told(text, usize::from(!is_error), source, redaction_count)
     }
 
     /// `call_mcp_tool` (`callTool`): one tool that only reads, called with the arguments its
@@ -1171,13 +1185,8 @@ impl McpRunToolkit {
             };
             match handler.decide(request).await {
                 McpChangeDecision::NotRun(text) => {
-                    return ToolExecutionOutcome {
-                        success: true,
-                        text,
-                        row_count: Some(0),
-                        error_message: None,
-                        details: Some(cited(format!("{label} \u{b7} {tool_name} (not run)"), 0)),
-                    }
+                    let source = cited("{{server}} · {{tool}} (not run)", label, tool_name);
+                    return told(text, 0, source, 0);
                 }
                 McpChangeDecision::Run(number) => ticket = Some((handler, number)),
             }
@@ -1197,16 +1206,7 @@ impl McpRunToolkit {
             handler.finished(number, outcome).await;
         }
         match answered {
-            Ok((is_error, text)) => {
-                let (text, details) = self.answered(tool_name, label, is_error, &text);
-                ToolExecutionOutcome {
-                    success: true,
-                    text,
-                    row_count: Some(usize::from(!is_error)),
-                    error_message: None,
-                    details: Some(details),
-                }
-            }
+            Ok((is_error, text)) => self.answered(tool_name, label, is_error, &text),
             Err(why) => failed(call_failure(tool_name, label, &why)),
         }
     }
@@ -1316,19 +1316,13 @@ impl McpRunToolkit {
         let taken = arguments_taken(&to_value(&tool.description.input_schema), &asked.arguments);
         match self.send(asked.server, name, &taken).await {
             Ok((is_error, text)) => {
-                let (text, _) = self.answered(name, label, is_error, &text);
+                let text = self.answered(name, label, is_error, &text).text;
                 ActionOutcome {
                     text_for_llm: text.clone(),
                     result: Some(ActionResult {
                         text_for_llm: text,
                         row_count: usize::from(!is_error),
-                        citation: Sentence::of(
-                            "{{server}} · {{tool}}",
-                            vec![
-                                ("server", sentence_text(label)),
-                                ("tool", sentence_text(name)),
-                            ],
-                        ),
+                        citation: cited("{{server}} · {{tool}}", label, name),
                         citation_target: None,
                         card: None,
                         record_seen: None,

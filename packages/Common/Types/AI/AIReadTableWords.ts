@@ -440,6 +440,8 @@ export const AI_READ_CITATIONS: {
   onCallPagesInHoursPaged: string;
   onCallPagesInDays: string;
   onCallPagesInDaysPaged: string;
+  onCallPagesBetween: string;
+  onCallPagesBetweenPaged: string;
   statusPages: string;
   statusPage: string;
   statusPageAnnouncements: string;
@@ -555,6 +557,12 @@ export const AI_READ_CITATIONS: {
   ),
   onCallPagesInDaysPaged: translationKey(
     "On-call pages, last {{days}}d ({{count}} of {{total}})",
+  ),
+  onCallPagesBetween: translationKey(
+    "On-call pages, {{start}} – {{end}} ({{count}} found)",
+  ),
+  onCallPagesBetweenPaged: translationKey(
+    "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})",
   ),
   statusPages: translationKey("Status pages ({{count}} total)"),
   // {{name}} is the status page's name, or its ID.

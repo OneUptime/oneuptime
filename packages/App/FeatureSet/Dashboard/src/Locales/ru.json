@@ -33388,6 +33388,8 @@
   "On-call pages, last {{days}}d ({{count}} of {{total}})": "Вызовы дежурных, последние {{days}} дн. ({{count}} из {{total}})",
   "On-call pages, last {{hours}}h ({{count}} found)": "Вызовы дежурных, последние {{hours}} ч (найдено: {{count}})",
   "On-call pages, last {{hours}}h ({{count}} of {{total}})": "Вызовы дежурных, последние {{hours}} ч ({{count}} из {{total}})",
+  "On-call pages, {{start}} – {{end}} ({{count}} found)": "Вызовы дежурных, {{start}} – {{end}} (найдено: {{count}})",
+  "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})": "Вызовы дежурных, {{start}} – {{end}} ({{count}} из {{total}})",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this alert first.": "Вызов дежурных начнётся в {{time}}, если OneUptime AI не устранит это оповещение раньше.",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this incident first.": "Вызов дежурных начнётся в {{time}}, если OneUptime AI не устранит этот инцидент раньше.",
   "On-call policies": "Политики дежурств",

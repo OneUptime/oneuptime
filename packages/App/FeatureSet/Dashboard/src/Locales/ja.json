@@ -33388,6 +33388,8 @@
   "On-call pages, last {{days}}d ({{count}} of {{total}})": "オンコールの呼び出し、過去 {{days}} 日（{{total}} 件中 {{count}} 件）",
   "On-call pages, last {{hours}}h ({{count}} found)": "オンコールの呼び出し、過去 {{hours}} 時間（{{count}} 件）",
   "On-call pages, last {{hours}}h ({{count}} of {{total}})": "オンコールの呼び出し、過去 {{hours}} 時間（{{total}} 件中 {{count}} 件）",
+  "On-call pages, {{start}} – {{end}} ({{count}} found)": "オンコールの呼び出し、{{start}} – {{end}}（{{count}} 件）",
+  "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})": "オンコールの呼び出し、{{start}} – {{end}}（{{total}} 件中 {{count}} 件）",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this alert first.": "OneUptime AI がこのアラートを先に解決しない限り、オンコールの呼び出しは {{time}} に始まります。",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this incident first.": "OneUptime AI がこのインシデントを先に解決しない限り、オンコールの呼び出しは {{time}} に始まります。",
   "On-call policies": "オンコールポリシー",

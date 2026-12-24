@@ -10,6 +10,7 @@ mod commands;
 mod docs_questions;
 mod mcp_changes;
 mod pull_requests;
+mod shown_under_an_answer;
 mod tools_sent;
 mod workflow_changes;
 

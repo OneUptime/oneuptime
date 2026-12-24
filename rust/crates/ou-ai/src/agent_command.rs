@@ -21,7 +21,9 @@ use crate::auto_remediation::cluster_executor::KUBERNETES_AI_AGENT;
 use crate::cloud_live_read::{cloud_server_read_names, to_sentence, CloudLiveReadOutcome};
 use crate::governance::{has_agent_truncation_marker, TOOL_OUTPUT_PAGE_CHARS};
 use crate::judged_command::JudgedCommand;
+use crate::read_widgets::ReadLabel;
 use crate::run_shared::{CommandTime, RunShared, MIN_COMMAND_TIME_MS};
+use crate::setup_actions::words::{list, term_in_sentence, text, Sentence};
 use crate::toolbox::{
     command_timeout_ms, enqueue_kubectl_job_for, enqueue_resource_command_job_for,
     EnqueueKubectlJobRequest, EnqueueResourceCommandJobRequest, INVESTIGATION_ORIGIN,
@@ -186,13 +188,40 @@ impl Place {
         format!("{noun} \"{}\"", self.name)
     }
 
-    /// What a command that read there is cited by.
-    fn citation(&self, shown: &str) -> String {
-        let label = self.label();
-        match self.kind {
-            Kind::Cluster { .. } => format!("{shown} on {label}"),
-            Kind::Resource(_) | Kind::RunnerHost => format!("`{shown}` on {label}"),
-        }
+    /// What a command that read there is cited by, in words the Dashboard has in the reader's
+    /// language.
+    fn citation(&self, shown: &str) -> Sentence {
+        let kind = match self.kind {
+            Kind::Cluster { .. } => {
+                return Sentence::of(
+                    "{{command}} on cluster \"{{cluster}}\"",
+                    vec![
+                        ("command", text(shown)),
+                        ("cluster", text(self.name.as_str())),
+                    ],
+                )
+            }
+            Kind::Resource(kind) if !kind.is_cloud() => Some(kind.info().sentence_name),
+            // The Dashboard has no words for these kinds.
+            Kind::Resource(_) | Kind::RunnerHost => None,
+        };
+        let resource = match kind {
+            Some(kind) => list(vec![Sentence::of(
+                "{{kind}} {{name}}",
+                vec![
+                    ("kind", term_in_sentence(kind)),
+                    ("name", text(format!("\"{}\"", self.name))),
+                ],
+            )]),
+            None => text(self.label()),
+        };
+        Sentence::of(
+            "{{command}} on {{resource}}",
+            vec![
+                ("command", text(format!("`{shown}`"))),
+                ("resource", resource),
+            ],
+        )
     }
 
     /// `command` as the policy of the place reads it, or what the model is told of one that is
@@ -323,9 +352,10 @@ impl Place {
         &self,
         run: &RunShared,
         shown: &str,
-        label: String,
+        label: impl Into<ReadLabel>,
         job: &AgentJob,
     ) -> ToolExecutionOutcome {
+        let label = label.into();
         let output = job.output.as_deref().unwrap_or_default();
         // kubectl says why it failed at the end: past the first page, the note says where.
         let program = shown.split_whitespace().next().unwrap_or(shown);
@@ -336,7 +366,7 @@ impl Place {
             .map(|at| format!("{program}'s stderr starts at offset {}.", at + 1));
         let paged = run
             .outputs()
-            .paginate(label.as_str(), output, hint.as_deref());
+            .paginate(label.clone(), output, hint.as_deref());
         let code = job
             .exit_code
             .map_or_else(|| "n/a".to_string(), |code| code.to_string());
@@ -364,10 +394,8 @@ impl Place {
             row_count: Some(usize::from(job.succeeded())),
             error_message: None,
             details: Some(ReadDetails {
-                label,
-                target: None,
-                redaction_count: 0,
                 is_truncated: has_agent_truncation_marker(output),
+                ..ReadDetails::of(label, None)
             }),
         }
     }
@@ -384,9 +412,7 @@ impl Place {
         let label = self.label();
         let shown = read.display_command;
         let citation = self.citation(&shown);
-        let paged = run
-            .outputs()
-            .paginate(citation.as_str(), &read.output, None);
+        let paged = run.outputs().paginate(citation.clone(), &read.output, None);
         let mut lines = vec![
             format!("Live read of {label} through its cloud connection: `{shown}`"),
             "<tool_result source=\"untrusted_cloud_output\">".to_string(),
@@ -401,10 +427,9 @@ impl Place {
             row_count: Some(1),
             error_message: None,
             details: Some(ReadDetails {
-                label: citation,
-                target: None,
                 redaction_count: usize::try_from(read.redaction_count).unwrap_or(usize::MAX),
                 is_truncated: read.is_truncated,
+                ..ReadDetails::of(citation, None)
             }),
         })
     }
