@@ -6588,6 +6588,7 @@
   "Every replica": "كل النسخ المتماثلة",
   "An error reference, such as 1a2b3c4d, or words in a line": "مرجع خطأ، مثل 1a2b3c4d، أو كلمات في سطر",
   "Valkey could not be read, so these are only the recent lines of the app process that answered, {{replica}}. Every process's lines are back once Valkey is.": "تعذّرت قراءة Valkey، لذا هذه هي الأسطر الأخيرة لعملية التطبيق التي ردّت فقط، {{replica}}. تعود أسطر كل العمليات متى عاد Valkey.",
+  "This OneUptime runs without Valkey, so these are the warnings and errors {{replica}} logged since it started, and those its global probes sent it.": "يعمل OneUptime هذا دون Valkey، لذا هذه هي التحذيرات والأخطاء التي سجّلها {{replica}} منذ بدء تشغيله، وتلك التي أرسلتها إليه مسابيره العامة.",
   "Every OneUptime process's warnings and errors of the last day: the app, the workers, ingest, the telemetry writers, the status pages, the global probes and the global Runner.": "تحذيرات وأخطاء كل عمليات OneUptime خلال اليوم الماضي: التطبيق، والعمّال، والاستيعاب، وكتّاب القياس عن بُعد، وصفحات الحالة، والمسابير العامة، والمشغّل العام.",
   "No lines match these filters.": "لا توجد أسطر تطابق عوامل التصفية هذه.",
   "{{count}} lines, newest first.": "الأسطر: {{count}}، الأحدث أولًا.",

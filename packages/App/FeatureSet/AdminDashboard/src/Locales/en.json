@@ -6588,6 +6588,7 @@
   "Every replica": "Every replica",
   "An error reference, such as 1a2b3c4d, or words in a line": "An error reference, such as 1a2b3c4d, or words in a line",
   "Valkey could not be read, so these are only the recent lines of the app process that answered, {{replica}}. Every process's lines are back once Valkey is.": "Valkey could not be read, so these are only the recent lines of the app process that answered, {{replica}}. Every process's lines are back once Valkey is.",
+  "This OneUptime runs without Valkey, so these are the warnings and errors {{replica}} logged since it started, and those its global probes sent it.": "This OneUptime runs without Valkey, so these are the warnings and errors {{replica}} logged since it started, and those its global probes sent it.",
   "Every OneUptime process's warnings and errors of the last day: the app, the workers, ingest, the telemetry writers, the status pages, the global probes and the global Runner.": "Every OneUptime process's warnings and errors of the last day: the app, the workers, ingest, the telemetry writers, the status pages, the global probes and the global Runner.",
   "No lines match these filters.": "No lines match these filters.",
   "{{count}} lines, newest first.": "{{count}} lines, newest first.",

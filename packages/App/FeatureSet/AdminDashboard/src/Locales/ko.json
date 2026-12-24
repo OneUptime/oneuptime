@@ -6588,6 +6588,7 @@
   "Every replica": "모든 레플리카",
   "An error reference, such as 1a2b3c4d, or words in a line": "1a2b3c4d 같은 오류 참조 번호나 줄에 있는 단어",
   "Valkey could not be read, so these are only the recent lines of the app process that answered, {{replica}}. Every process's lines are back once Valkey is.": "Valkey를 읽을 수 없어 응답한 앱 프로세스 {{replica}}의 최근 줄만 표시합니다. Valkey가 다시 읽히면 모든 프로세스의 줄이 돌아옵니다.",
+  "This OneUptime runs without Valkey, so these are the warnings and errors {{replica}} logged since it started, and those its global probes sent it.": "이 OneUptime은 Valkey 없이 실행되므로, {{replica}} 프로세스가 시작된 뒤 기록한 경고와 오류, 그리고 글로벌 프로브가 보낸 것을 표시합니다.",
   "Every OneUptime process's warnings and errors of the last day: the app, the workers, ingest, the telemetry writers, the status pages, the global probes and the global Runner.": "지난 하루 동안 모든 OneUptime 프로세스가 남긴 경고와 오류입니다. 앱, 워커, 수집, 텔레메트리 라이터, 상태 페이지, 글로벌 프로브, 글로벌 Runner가 포함됩니다.",
   "No lines match these filters.": "이 필터와 일치하는 줄이 없습니다.",
   "{{count}} lines, newest first.": "줄 {{count}}개, 최신순.",

@@ -6588,6 +6588,7 @@
   "Every replica": "همهٔ رونوشت‌ها",
   "An error reference, such as 1a2b3c4d, or words in a line": "یک شناسهٔ خطا، مانند 1a2b3c4d، یا واژه‌هایی از یک خط",
   "Valkey could not be read, so these are only the recent lines of the app process that answered, {{replica}}. Every process's lines are back once Valkey is.": "Valkey خوانده نشد، پس این‌ها فقط خطوط اخیر فرایند برنامه‌ای است که پاسخ داد، {{replica}}. وقتی Valkey برگردد، خطوط همهٔ فرایندها هم برمی‌گردند.",
+  "This OneUptime runs without Valkey, so these are the warnings and errors {{replica}} logged since it started, and those its global probes sent it.": "این OneUptime بدون Valkey اجرا می‌شود، پس این‌ها هشدارها و خطاهایی هستند که {{replica}} از زمان شروعش ثبت کرده، و آن‌هایی که پراب‌های سراسری‌اش برایش فرستاده‌اند.",
   "Every OneUptime process's warnings and errors of the last day: the app, the workers, ingest, the telemetry writers, the status pages, the global probes and the global Runner.": "هشدارها و خطاهای روز گذشتهٔ همهٔ فرایندهای OneUptime: برنامه، کارگرها، دریافت داده، نویسنده‌های تله‌متری، صفحات وضعیت، پراب‌های سراسری و Runner سراسری.",
   "No lines match these filters.": "هیچ خطی با این فیلترها جور نیست.",
   "{{count}} lines, newest first.": "{{count}} خط، تازه‌ترین اول.",

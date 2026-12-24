@@ -73,13 +73,14 @@ const PG_LOG_TAIL_MAX_LINES: usize = 400;
 
 /// Fleet application log constants (`FleetLog.ts`, `FleetLogStream.ts`).
 pub const SUPPORT_BUNDLE_LOG_LINES_PER_ROLE: usize = 300;
-const FLEET_LOG_KEPT_FOR_HOURS: i64 = 24;
+pub(crate) const FLEET_LOG_KEPT_FOR_HOURS: i64 = 24;
 const FLEET_LOG_KEPT_FOR_MS: i64 = FLEET_LOG_KEPT_FOR_HOURS * 60 * 60 * 1000;
-const FLEET_LOG_STREAM_PREFIX: &str = "fleet-logs";
-const FLEET_LOG_REPLICAS_KEY: &str = "fleet-logs-replicas";
+pub(crate) const FLEET_LOG_STREAM_PREFIX: &str = "fleet-logs";
+pub(crate) const FLEET_LOG_RAISED_STREAM_PREFIX: &str = "fleet-logs-raised";
+pub(crate) const FLEET_LOG_REPLICAS_KEY: &str = "fleet-logs-replicas";
 const FLEET_LOG_READ_PAGE_SIZE: usize = 500;
 const FLEET_LOG_MAX_ENTRIES_PER_STREAM: usize = 4000;
-const FLEET_LOG_MAX_MESSAGE_LENGTH: usize = 2000;
+pub(crate) const FLEET_LOG_MAX_MESSAGE_LENGTH: usize = 2000;
 const FLEET_LOG_MAX_STACK_LENGTH: usize = 4000;
 const FLEET_LOG_MAX_REPLICA_LENGTH: usize = 255;
 
@@ -175,7 +176,7 @@ pub(crate) fn clip_chars(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
-fn truncate_fleet_text(text: &str, max: usize) -> String {
+pub(crate) fn truncate_fleet_text(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         text.to_string()
     } else {

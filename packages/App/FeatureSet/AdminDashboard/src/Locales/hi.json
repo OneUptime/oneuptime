@@ -6588,6 +6588,7 @@
   "Every replica": "हर रेप्लिका",
   "An error reference, such as 1a2b3c4d, or words in a line": "कोई त्रुटि संदर्भ, जैसे 1a2b3c4d, या किसी पंक्ति के शब्द",
   "Valkey could not be read, so these are only the recent lines of the app process that answered, {{replica}}. Every process's lines are back once Valkey is.": "Valkey पढ़ा नहीं जा सका, इसलिए ये केवल जवाब देने वाली ऐप प्रक्रिया, {{replica}}, की हाल की पंक्तियाँ हैं। Valkey के वापस आते ही हर प्रक्रिया की पंक्तियाँ वापस आ जाएँगी।",
+  "This OneUptime runs without Valkey, so these are the warnings and errors {{replica}} logged since it started, and those its global probes sent it.": "यह OneUptime बिना Valkey के चलता है, इसलिए ये वे चेतावनियाँ और त्रुटियाँ हैं जो {{replica}} ने शुरू होने के बाद से लॉग कीं, और वे जो इसके ग्लोबल प्रोब ने इसे भेजीं।",
   "Every OneUptime process's warnings and errors of the last day: the app, the workers, ingest, the telemetry writers, the status pages, the global probes and the global Runner.": "पिछले एक दिन की हर OneUptime प्रक्रिया की चेतावनियाँ और त्रुटियाँ: ऐप, वर्कर, इंजेस्ट, टेलीमेट्री राइटर, स्थिति पृष्ठ, ग्लोबल प्रोब और ग्लोबल Runner।",
   "No lines match these filters.": "इन फ़िल्टर से कोई पंक्ति मेल नहीं खाती।",
   "{{count}} lines, newest first.": "{{count}} पंक्तियाँ, सबसे नई पहले।",
