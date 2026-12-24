@@ -220,11 +220,16 @@ The script is **read-only** — it only runs `SELECT` queries and
 ## Pods that wait for PostgreSQL, Valkey or ClickHouse
 
 As it starts, each app, worker, critical-worker, telemetry-writer and ingest
-pod connects to PostgreSQL, Valkey and ClickHouse (an ingest pod starts without
-ClickHouse). It waits for each one until
-it answers, so Kubernetes does not restart it: `/status/live` answers, and `/status/ready`
-answers 503 with the one it waits for and why. Its log says the same each time
-it tries again, after 5, 10 and 20 seconds, then every 30 seconds:
+pod waits for PostgreSQL until it answers, so Kubernetes does not restart it:
+`/status/live` answers, and `/status/ready` answers 503 with why it waits.
+
+Checks, incidents and on-call paging need no other database, so the pod starts
+without Valkey when it has not answered after 5 seconds, and without ClickHouse:
+`/status/ready` answers 200 and names the one that is away. The pod uses it as
+soon as it answers, without a restart.
+
+The log says the same of each of the three every time the pod tries again,
+after 5, 10 and 20 seconds, then every 30 seconds:
 
 ```text
 Waiting for Valkey at oneuptime-valkey.oneuptime.svc.cluster.local:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
@@ -237,9 +242,10 @@ kubectl logs deployment/<release>-app -n <namespace> | grep "Waiting for"
 ```
 
 Fix what the line names in your values, then run `helm upgrade`. To have a pod
-exit after a time instead, set `DATASTORE_BOOT_WAIT_TIMEOUT_MS` to that time in
-milliseconds in `extraEnv`. An error that waiting cannot fix, one the pod
-cannot place, still ends the pod after three more tries.
+exit when PostgreSQL has not answered after a time, set
+`DATASTORE_BOOT_WAIT_TIMEOUT_MS` to that time in milliseconds in `extraEnv`. An
+error of PostgreSQL's that waiting cannot fix, one the pod cannot place, still
+ends the pod after three more tries.
 
 An image older than 18.5.0, such as Iron Bank's until it publishes 18.5.0,
 exits instead when PostgreSQL does not answer as it starts. Each of those pods,
@@ -257,23 +263,12 @@ Job (`migrate.enabled: true`, the default), a pod waits for the Job to apply
 the migrations its code needs: `/status/ready` answers 503 with the ones it
 waits for and since when, and the Job's log says how they go.
 
-The ingest pods (`ingest.enabled`, on with the `large` and `petabyte` scale
-profiles) do not wait for ClickHouse: they start without it, as they queue
-what they receive in Valkey. They try ClickHouse again every 10 seconds and
-connect as soon as it answers, without a restart. Until then, a request that
-reads or writes ClickHouse, such as the network flows a probe sends, answers
-503 with `Retry-After`, and the probe sends it again. The log says so once as
-the pod starts, and once when it has connected:
-
-```text
-ClickHouse at oneuptime-clickhouse.oneuptime.svc.cluster.local:8123 is not connected: connection refused (ECONNREFUSED). Check that ClickHouse is running, and CLICKHOUSE_HOST and CLICKHOUSE_PORT in config.env (Helm: externalClickhouse.host and externalClickhouse.port). This process (APP_ROLE=ingest) runs on without it: until it connects, its requests that read or write ClickHouse answer 503 with Retry-After. Trying again every 10 s.
-```
-
-To read it:
-
-```console
-kubectl logs deployment/<release>-ingest -n <namespace> | grep "ClickHouse at"
-```
+While ClickHouse is away, what is sent to OneUptime is kept on the disk of the
+pod that took it, or refused with 503 and `Retry-After`, so that its sender
+keeps it and sends it again. A request that reads ClickHouse answers 503 with
+`Retry-After` too. The migrate Job waits for ClickHouse, and a pod that applies
+the migrations itself brings ClickHouse's tables to its release as soon as
+ClickHouse answers, and uses them from then on.
 
 ## Pods that restart after an error in OneUptime's code
 

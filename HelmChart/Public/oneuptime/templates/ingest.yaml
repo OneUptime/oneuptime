@@ -161,8 +161,6 @@ spec:
               value: "true"
             - name: RECEIVES_INGRESS_TRAFFIC
               value: "true"
-            - name: CLICKHOUSE_CONNECT_NON_FATAL
-              value: "true"
             - name: DISABLE_TELEMETRY
               value: {{ $.Values.ingest.disableTelemetryCollection | quote }}
             {{- with (include "oneuptime.metrics.env" (dict "Values" $.Values "DisableTelemetry" $.Values.ingest.disableTelemetryCollection)) }}

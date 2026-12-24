@@ -5,8 +5,9 @@
 //! PostgreSQL's pool connects as it is first used, so a server whose
 //! database is still starting listens anyway and says so at
 //! `/status/ready`; ClickHouse is spoken to over HTTP, one request at a
-//! time. Valkey is waited for when configured (`VALKEY_HOST` / `REDIS_HOST`),
-//! enabling multi-replica HA mode; when omitted, the server runs in
+//! time. Valkey, when configured (`VALKEY_HOST` / `REDIS_HOST`), enables
+//! multi-replica HA mode, and is given a moment to answer: a server goes on
+//! without one that is away. When omitted, the server runs in
 //! single-node zero-Valkey mode backed by [`LocalCacheBackend`] (in-process
 //! moka cache, atomic counters, lease locks, and Tokio broadcast pub/sub).
 //! Blob storage defaults to a local directory (`./data/blobs`) and supports
@@ -39,9 +40,9 @@ use ou_runtime::app_metrics::database::{observe_postgres_pools, DbPoolRole};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
 use tokio::sync::mpsc;
-use tokio::time::Instant;
 
 use crate::cache_copy::CacheCopy;
+use crate::datastore_wait::{until_it_is_there, Datastore, DatastoreFailure, HintOptions};
 use crate::kept_keys::{copied_keys_start, KEPT_IN_POSTGRES, KEPT_SEALED};
 use crate::AppError;
 
@@ -51,6 +52,9 @@ pub const POSTGRES_POOL_SIZE: u32 = 50;
 
 /// How long a ClickHouse request may take.
 pub const CLICKHOUSE_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long one look at a Valkey that is away may take.
+const ASK_VALKEY_FOR: Duration = Duration::from_secs(5);
 
 /// Default maximum entry capacity of the in-process cache in single-node mode.
 pub const LOCAL_CACHE_CAPACITY: u64 = 100_000;
@@ -815,9 +819,14 @@ pub fn valkey_endpoint_label(url: &str) -> String {
     }
 }
 
-/// Connects to the Valkey at `url`, trying again each second until `wait`
-/// has passed, as Node's boot waits for Redis; each connection and command
-/// held to `timeouts` (`VALKEY_CONNECT_TIMEOUT_MS`, `VALKEY_COMMAND_TIMEOUT_MS`).
+/// Connects to the Valkey at `url`, each connection and command held to `timeouts`
+/// (`VALKEY_CONNECT_TIMEOUT_MS`, `VALKEY_COMMAND_TIMEOUT_MS`), and gives it `wait` to answer. One
+/// that does not is away, as when a server that runs loses it: this server goes on without it,
+/// the log says what is wrong, and it is used as soon as it is there (#17777).
+///
+/// # Errors
+///
+/// When the settings lead to no Valkey, however long one waits.
 pub async fn connect_valkey(
     url: &str,
     tls: &ValkeyTls,
@@ -825,34 +834,44 @@ pub async fn connect_valkey(
     wait: Duration,
 ) -> Result<ValkeyCacheBackend, AppError> {
     let endpoint = valkey_endpoint_label(url);
-    let deadline = Instant::now() + wait;
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let attempt = tokio::time::timeout(
-            left.max(Duration::from_secs(1)),
-            ValkeyCacheBackend::connect_with(url, tls, timeouts),
-        )
-        .await;
-        let error = match attempt {
-            Ok(Ok(backend)) => {
-                // The server's one connection: Node's `primary` client.
-                backend.record_connection_metrics("primary");
-                return Ok(backend);
-            }
-            Ok(Err(error)) => error.to_string(),
-            Err(_) => "it did not answer".to_string(),
-        };
-        if Instant::now() >= deadline {
-            return Err(AppError::Datastore(format!(
-                "Valkey at {endpoint} could not be reached: {error}"
-            )));
-        }
-        tracing::warn!(
-            endpoint = %endpoint,
-            %error,
-            "Valkey could not be reached yet; trying again"
+    let backend = ValkeyCacheBackend::connect_or_go_on(url, tls, timeouts, wait)
+        .await
+        .map_err(|error| {
+            AppError::Datastore(format!("Valkey at {endpoint} cannot be used: {error}"))
+        })?;
+    // The server's one connection: Node's `primary` client.
+    backend.record_connection_metrics("primary");
+    if backend.is_away() {
+        tracing::error!(
+            %endpoint,
+            "Valkey does not answer, and OneUptime goes on without it: checks, incidents and paging go on, and it is used as soon as it is there."
         );
-        tokio::time::sleep(Duration::from_secs(1).min(left)).await;
+        let (url, tls) = (url.to_string(), tls.clone());
+        tokio::spawn(async move {
+            until_it_is_there(
+                Datastore::Valkey,
+                &endpoint,
+                HintOptions::of_valkey_url(&url),
+                || ask_valkey(&url, &tls),
+            )
+            .await;
+        });
+    }
+    Ok(backend)
+}
+
+/// Whether the Valkey at `url` answers, on a connection of its own: what is wrong when it does
+/// not.
+pub async fn ask_valkey(url: &str, tls: &ValkeyTls) -> Result<(), DatastoreFailure> {
+    let connect = ValkeyCacheBackend::connect_with_tls(url, tls);
+    match tokio::time::timeout(ASK_VALKEY_FOR, connect).await {
+        Ok(connected) => connected
+            .map(drop)
+            .map_err(|error| DatastoreFailure::of_valkey(&error)),
+        Err(_) => Err(DatastoreFailure::of_message(
+            Datastore::Valkey,
+            "it did not answer in time",
+        )),
     }
 }
 

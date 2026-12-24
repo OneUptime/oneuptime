@@ -10,6 +10,10 @@
 //! What waiting cannot help ends the wait: a failure that cannot be placed,
 //! after three more tries, and the time `DATASTORE_BOOT_WAIT_TIMEOUT_MS` gives,
 //! where it is set.
+//!
+//! PostgreSQL alone keeps a server from starting. One that starts while Valkey
+//! or ClickHouse is away goes on without it, and asks until it is there
+//! ([`until_it_is_there`], #17777).
 
 use std::future::Future;
 use std::time::Duration;
@@ -37,6 +41,10 @@ const TRANSIENT_WARN_WINDOW: Duration = Duration::from_secs(60);
 /// apart (`BOUNDED_RETRIES`, `BOUNDED_RETRY_DELAY_SECONDS`).
 const BOUNDED_RETRIES: usize = 3;
 const BOUNDED_RETRY_DELAY: Duration = Duration::from_secs(5);
+
+/// The pause after a failure waiting cannot help, of a datastore the server goes on without: it
+/// may be put right all the same.
+const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(300);
 
 /// The setting that ends the wait, all datastores told together.
 pub const DATASTORE_BOOT_WAIT_TIMEOUT_ENV: &str = "DATASTORE_BOOT_WAIT_TIMEOUT_MS";
@@ -164,6 +172,12 @@ impl DatastoreWait {
         }
     }
 
+    /// How long a datastore the server goes on without has to answer: `at_most`, and no longer
+    /// than this wait may last.
+    pub fn time_for(&self, at_most: Duration) -> Duration {
+        self.time_left().map_or(at_most, |left| left.min(at_most))
+    }
+
     fn is_over(&self) -> bool {
         self.time_left().is_some_and(|left| left.is_zero())
     }
@@ -171,6 +185,45 @@ impl DatastoreWait {
     fn time_left(&self) -> Option<Duration> {
         self.timeout
             .map(|timeout| timeout.saturating_sub(self.started.elapsed()))
+    }
+}
+
+/// Asks `attempt` until `datastore`, at `target`, answers, however long that takes: for a server
+/// that goes on without it meanwhile. The log says each round what is wrong with it.
+pub async fn until_it_is_there<F, Fut>(
+    datastore: Datastore,
+    target: &str,
+    options: HintOptions,
+    attempt: F,
+) where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<(), DatastoreFailure>>,
+{
+    let wait = DatastoreWait {
+        started: Instant::now(),
+        timeout: None,
+        pauses: NODE_PAUSES,
+    };
+    ask_for_ever(&wait, LOOK_AGAIN_AFTER, datastore, target, options, attempt).await;
+}
+
+async fn ask_for_ever<F, Fut>(
+    wait: &DatastoreWait,
+    look_again_after: Duration,
+    datastore: Datastore,
+    target: &str,
+    options: HintOptions,
+    attempt: F,
+) where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<(), DatastoreFailure>>,
+{
+    while let Err(ended) = wait
+        .until_it_answers(datastore, target, options, &attempt, |_| {})
+        .await
+    {
+        tracing::error!("{}", ended.into_message());
+        tokio::time::sleep(look_again_after).await;
     }
 }
 
@@ -214,6 +267,7 @@ fn describe_duration(duration: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
     /// The server's, with `DATASTORE_BOOT_WAIT_TIMEOUT_MS` set to `timeout`.
@@ -338,6 +392,42 @@ mod tests {
             message.ends_with(" s (DATASTORE_BOOT_WAIT_TIMEOUT_MS): connection refused (ECONNREFUSED). Check that Valkey is running, and VALKEY_HOST and VALKEY_PORT in config.env (Helm: externalValkey.host and externalValkey.port)."),
             "{message}"
         );
+    }
+
+    /// What a server goes on without is asked for until it is there, also after a failure that
+    /// waiting cannot help (#17777).
+    #[tokio::test]
+    async fn what_a_server_goes_on_without_is_asked_until_it_is_there() {
+        let asked = AtomicUsize::new(0);
+        let attempt = || {
+            let failure = match asked.fetch_add(1, Ordering::Relaxed) {
+                0 => Some("Connection refused (os error 111)"),
+                1..=8 => Some("the plan broke"),
+                _ => None,
+            };
+            async move {
+                failure.map_or(Ok(()), |said| {
+                    Err(DatastoreFailure::of_message(Datastore::ClickHouse, said))
+                })
+            }
+        };
+        ask_for_ever(
+            &quick(None),
+            ms(5),
+            Datastore::ClickHouse,
+            "clickhouse:8123",
+            HintOptions::default(),
+            attempt,
+        )
+        .await;
+        assert_eq!(asked.load(Ordering::Relaxed), 10);
+    }
+
+    #[test]
+    fn what_a_server_goes_on_without_has_its_part_of_the_whole_wait() {
+        assert_eq!(wait("").time_for(ms(500)), ms(500));
+        assert_eq!(wait("60000").time_for(ms(500)), ms(500));
+        assert!(wait("200").time_for(ms(500)) <= ms(200));
     }
 
     #[test]
