@@ -1321,6 +1321,7 @@ pub(super) fn runbook(context: &Context<'_>, builder: &mut Builder) {
         crate::data_observability_desk::DataObservabilityDesk::new(
             context.datastores.postgres.clone(),
             context.database.service(),
+            context.datastores.cache_backend(),
             context.datastores.clickhouse.clone(),
             context.datastores.cache.clone(),
             crate::data_observability_desk::watched_table_billing(context.env, context.database),

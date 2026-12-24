@@ -58,6 +58,7 @@ pub const AI_HOLD_HANDED_OFF: &str = "Handed off";
 /// AI hold window expired and paging started on schedule.
 pub const AI_HOLD_TIME_RAN_OUT: &str = "Hold time ran out";
 
+/// The held runs of one record that are handed over at a time.
 const HELD_RUNS_READ_LIMIT: i64 = 500;
 const AI_HOLD_INVESTIGATION_START_GRACE_MINUTES: i64 = 2;
 const AI_HOLD_REMEDIATION_GRACE_MINUTES: i64 = 2;
@@ -386,7 +387,8 @@ impl AiHoldsReviewReport {
     }
 }
 
-/// Executes one tick of `OnCallDutyPolicyExecutionLog:ReviewAiFirstResponderHolds`.
+/// Executes one tick of `OnCallDutyPolicyExecutionLog:ReviewAiFirstResponderHolds`: every record
+/// whose page is held, the one held longest first.
 pub async fn review_ai_first_responder_holds(
     deps: ReviewAiHoldsDeps<'_>,
     now: DateTime<Utc>,
@@ -403,11 +405,9 @@ pub async fn review_ai_first_responder_holds(
            WHERE "deletedAt" IS NULL
              AND "status" = 'Waiting'
              AND "aiHoldOutcome" = $1
-           ORDER BY "_id" ASC
-           LIMIT $2"#,
+           ORDER BY "createdAt" ASC, "_id" ASC"#,
     )
     .bind(AI_HOLD_HOLDING)
-    .bind(HELD_RUNS_READ_LIMIT)
     .fetch_all(deps.pool)
     .await
     .map_err(pg_err("review_ai_first_responder_holds"))?;
@@ -432,8 +432,13 @@ pub async fn review_ai_first_responder_holds(
         }
     }
 
-    for (project_id, kind, record_id) in records {
+    let held = records.len();
+    for (index, (project_id, kind, record_id)) in records.into_iter().enumerate() {
         if has_passed() {
+            tracing::warn!(
+                "{REVIEW_AI_FIRST_RESPONDER_HOLDS}: {} records whose page is held are left for the next minute",
+                held - index
+            );
             break;
         }
         report.reviewed += 1;

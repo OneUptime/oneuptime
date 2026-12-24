@@ -18,7 +18,9 @@ use ou_domain_platform::data_observability::bi_refresh_check::check_all_bi_refre
 use ou_domain_platform::data_observability::metric_rows::ClickHouseMetricRowsWriter;
 use ou_domain_platform::state::PlatformConfig;
 use ou_security_connectors::testing::{answer, path_of, FakeApi};
-use ou_security_connectors::{HttpRequest, HttpResponse};
+use ou_security_connectors::{ConnectorTransport, HttpRequest, HttpResponse, TransportError};
+use ou_workers::execution::{DeadlineReason, JobDeadline};
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
@@ -332,6 +334,72 @@ async fn read_now_is_for_who_may_connect_and_for_the_projects_own_tools() -> Tes
     Ok(())
 }
 
+/// The service a job reads and writes with.
+fn job_service(platform: &Platform) -> PgService {
+    PgService::new(
+        Arc::new(SqlxPgExecutor::new(platform.pool.clone(), None)),
+        PgServiceConfig {
+            hooks: PgHookRegistry::new(),
+            encryption_secret: PlatformConfig::default().encryption_secret,
+            ..PgServiceConfig::default()
+        },
+    )
+}
+
+/// A tool that lets nobody in. A run's time is up with the first request it gets.
+#[derive(Debug)]
+struct LetsNobodyIn {
+    asked: Mutex<Vec<String>>,
+    time: JobDeadline,
+}
+
+#[async_trait]
+impl ConnectorTransport for LetsNobodyIn {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        self.asked.lock().push(request.url);
+        self.time
+            .end(DeadlineReason::Timeout("its time is up".into()));
+        Ok(answer(401, &json!({ "message": "who are you?" })))
+    }
+}
+
+/// 1,001 tools, and a first run that has no time for more than it begins with. The next run
+/// reads them all, those the first had read after all the others.
+#[tokio::test]
+async fn every_tool_is_read_however_many_there_are() -> TestResult {
+    let Some(platform) = Platform::start_reading_bi_tools(metabase()).await? else {
+        return Ok(());
+    };
+    platform
+        .run(&[
+            r#"INSERT INTO "DataBiConnection" ("version", "projectId", "name", "tool", "baseUrl",
+                                               "credentials")
+               SELECT 1, '{project}', 'Tool ' || n, 'Metabase', 'https://bi' || n || '.example.com',
+                      '{"apiKey": "k"}'
+               FROM generate_series(1, 1001) n"#,
+        ])
+        .await?;
+    let service = job_service(&platform);
+    let tools = LetsNobodyIn {
+        asked: Mutex::default(),
+        time: JobDeadline::none(),
+    };
+    let read = async |time: &JobDeadline| -> TestResult<(usize, Vec<String>)> {
+        let now = chrono::Utc::now();
+        let read = sync_all_bi_connections(&service, &platform.pool, &tools, now, time).await?;
+        Ok((read, std::mem::take(&mut *tools.asked.lock())))
+    };
+
+    let (read_first, asked_first) = read(&tools.time).await?;
+    assert_eq!((read_first, asked_first.len()), (4, 4));
+    let (read_then, asked_then) = read(&JobDeadline::none()).await?;
+    assert_eq!((read_then, asked_then.len()), (1_001, 1_001));
+    assert!(!asked_then[..900]
+        .iter()
+        .any(|tool| asked_first.contains(tool)));
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_hourly_read_reads_every_enabled_tool_and_one_that_fails_stops_none() -> TestResult {
     let Some(platform) = Platform::start_reading_bi_tools(metabase()).await? else {
@@ -346,19 +414,12 @@ async fn the_hourly_read_reads_every_enabled_tool_and_one_that_fails_stops_none(
         )])
         .await?;
     // Census lives at its maker's address, which the fake does not know: its read fails.
-    let service = PgService::new(
-        Arc::new(SqlxPgExecutor::new(platform.pool.clone(), None)),
-        PgServiceConfig {
-            hooks: PgHookRegistry::new(),
-            encryption_secret: PlatformConfig::default().encryption_secret,
-            ..PgServiceConfig::default()
-        },
-    );
     let tools = sync_all_bi_connections(
-        &service,
+        &job_service(&platform),
         &platform.pool,
         metabase().as_ref(),
         chrono::Utc::now(),
+        &JobDeadline::none(),
     )
     .await?;
     assert_eq!(tools, 2);

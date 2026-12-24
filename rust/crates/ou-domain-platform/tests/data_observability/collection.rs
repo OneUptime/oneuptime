@@ -8,6 +8,7 @@
 use crate::support::{database, project, RecordingWriter, TestResult};
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
+use ou_cache::LocalCacheBackend;
 use ou_crypto::encrypt;
 use ou_data_classifier::masking::mask_value;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -221,6 +222,7 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
     let ctx = CollectionContext {
         pool: &pool,
         service: &service,
+        cache: &LocalCacheBackend::new(16),
         writer: &writer,
         watched_tables: &NoWatchedTableLimit,
         guard: &ThisMachine,
@@ -548,6 +550,7 @@ async fn a_store_is_collected_at_the_address_its_guard_approved_never_by_its_nam
     let ctx = CollectionContext {
         pool: &pool,
         service: &service,
+        cache: &LocalCacheBackend::new(16),
         writer: &writer,
         watched_tables: &NoWatchedTableLimit,
         guard: &guard,
@@ -595,6 +598,7 @@ async fn a_store_on_the_loopback_is_refused_and_its_password_never_said() -> Tes
     let ctx = CollectionContext {
         pool: &pool,
         service: &service,
+        cache: &LocalCacheBackend::new(16),
         writer: &writer,
         watched_tables: &NoWatchedTableLimit,
         guard: &guard,
@@ -687,6 +691,7 @@ async fn a_check_keeps_a_masked_sample_of_its_failing_rows_where_the_project_kee
     let ctx = CollectionContext {
         pool: &pool,
         service: &service,
+        cache: &LocalCacheBackend::new(16),
         writer: &writer,
         watched_tables: &NoWatchedTableLimit,
         guard: &ThisMachine,
