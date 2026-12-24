@@ -2,6 +2,8 @@ use super::*;
 use crate::history::OverTimeType;
 use serde_json::json;
 
+pub(crate) mod compared;
+
 // ============================================================================
 // 11. Telemetry & Infrastructure Monitors
 // ============================================================================
@@ -398,38 +400,34 @@ pub(super) fn extract_metric_timestamped_points(
         return out;
     };
 
-    let slice: Vec<&Value> = match target_index.and_then(|i| results.get(i)) {
-        Some(chosen) => vec![chosen],
-        None => results.iter().take(1).collect(),
-    };
+    let result = target_index.and_then(|index| results.get(index));
+    result
+        .or(results.first())
+        .map(points_of_result)
+        .unwrap_or_default()
+}
 
-    for item in slice {
-        if let Some(data) = item.get("data").and_then(Value::as_array) {
-            for pt in data {
-                if let Some(v) = value_of_point(pt) {
-                    let ts_ms = pt.get("timestamp").and_then(|t| {
-                        t.as_i64().or_else(|| {
-                            t.as_str()
-                                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                                .map(|dt| dt.timestamp_millis())
-                        })
-                    });
-                    out.push((ts_ms, v));
-                }
+/// The data points a query or formula found, in their order.
+fn points_of_result(result: &Value) -> Vec<(Option<i64>, f64)> {
+    let mut out = Vec::new();
+    if let Some(data) = result.get("data").and_then(Value::as_array) {
+        for point in data {
+            if let Some(value) = value_of_point(point) {
+                out.push((data_point_ms(point), value));
             }
-        } else if let Some(vals) = item.get("values").and_then(Value::as_array) {
-            for pt in vals {
-                if let Some(v) = pt.as_f64().filter(|v| v.is_finite()) {
-                    out.push((None, v));
-                }
-            }
-        } else if let Some(v) = item
-            .get("value")
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite())
-        {
-            out.push((None, v));
         }
+    } else if let Some(values) = result.get("values").and_then(Value::as_array) {
+        for value in values {
+            if let Some(value) = value.as_f64().filter(|value| value.is_finite()) {
+                out.push((None, value));
+            }
+        }
+    } else if let Some(value) = result
+        .get("value")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
+    {
+        out.push((None, value));
     }
     out
 }
@@ -638,6 +636,30 @@ fn forecast_horizon_in_hours(filter: &Map<String, Value>) -> f64 {
         .unwrap_or(DEFAULT_FORECAST_HORIZON_IN_HOURS)
 }
 
+/// What a forecast condition is judged by. A response that does not say what window it read is
+/// forecast over what its data spans.
+fn forecast_input<'a>(
+    filter: &'a Map<String, Value>,
+    threshold: f64,
+    points: &'a [(i64, f64)],
+    window: Option<ReadWindow>,
+    freshness: MonitorFreshness,
+) -> MetricForecastInput<'a> {
+    let times = || points.iter().map(|(time, _)| *time);
+    MetricForecastInput {
+        points,
+        window_start_ms: window
+            .map_or_else(|| times().min().unwrap_or(0), |window| window.start_ms),
+        window_end_ms: window.map_or_else(|| times().max().unwrap_or(0), |window| window.end_ms),
+        horizon_hours: forecast_horizon_in_hours(filter),
+        threshold,
+        filter_type: text_of(filter, "filterType"),
+        data_point_ms: window.map_or(0, |window| window.data_point_ms),
+        monitor_newest_data_point_ms: freshness.newest_data_point_ms,
+        arrival: freshness.arrival,
+    }
+}
+
 /// One series of a metric response, or the whole of one that has none, judged by one filter
 /// (`MetricMonitorCriteria.evaluateOneSeries`).
 pub(super) fn judge_metric_filter(
@@ -746,23 +768,10 @@ fn judge_metric_points(
             .iter()
             .filter_map(|(time, value)| Some(((*time)?, *value)))
             .collect();
-        // A response that does not say what window it read is forecast over what its data spans.
-        let spanned = |ms: Option<i64>| ms.unwrap_or(0);
-        let times = || timed.iter().map(|(time, _)| *time);
-        let input = MetricForecastInput {
-            points: &timed,
-            window_start_ms: window
-                .map_or_else(|| spanned(times().min()), |window| window.start_ms),
-            window_end_ms: window.map_or_else(|| spanned(times().max()), |window| window.end_ms),
-            horizon_hours: forecast_horizon_in_hours(filter),
-            threshold,
-            filter_type: ft,
-            data_point_ms: window.map_or(0, |window| window.data_point_ms),
-            monitor_newest_data_point_ms: freshness.newest_data_point_ms,
-            arrival: freshness.arrival,
-        };
-        let trend = evaluate_metric_forecast(&input)?;
-        return Some(forecast_found(meta.display_name(), style, &input, trend));
+        let input = forecast_input(filter, threshold, &timed, window, freshness);
+        let forecast = evaluate_metric_forecast(&input)?;
+        let name = meta.display_name();
+        return Some(forecast_found(name, style, threshold, &forecast));
     }
 
     let values: Vec<f64> = points.iter().map(|(_, value)| *value).collect();

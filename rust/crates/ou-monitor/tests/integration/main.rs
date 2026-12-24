@@ -63,6 +63,7 @@ mod record_text;
 mod records;
 mod renamed_resources;
 mod resource_parts;
+mod root_causes;
 mod scraped_histograms;
 mod security_events;
 mod sent_once;
