@@ -28,6 +28,7 @@ use ou_config::EnvSource;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::PgService;
 use ou_http_kit::SsrfPolicy;
+use ou_security::qs::FORM_FIELD_LIMIT;
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, RateLimitStore,
     SlackAuthorization, WrongClusterKeyLimit,
@@ -585,7 +586,7 @@ pub(crate) fn constant_time_str_eq(a: &str, b: &str) -> bool {
 
 pub(crate) fn parse_form_params(body: &[u8]) -> BTreeMap<String, Vec<String>> {
     let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (k, v) in url::form_urlencoded::parse(body) {
+    for (k, v) in url::form_urlencoded::parse(body).take(FORM_FIELD_LIMIT) {
         map.entry(k.into_owned()).or_default().push(v.into_owned());
     }
     map

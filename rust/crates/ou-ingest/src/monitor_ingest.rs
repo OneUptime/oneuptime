@@ -44,6 +44,7 @@ use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::server_process_watch::WatchedProcesses;
 use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
+use ou_security::http_guards::count_json_values;
 use ou_security::request_body::read_webhook_body;
 use ou_security::{
     count_rate_limit_refusal, count_rate_limit_unavailable, get_ipv6_network_rate_limit,
@@ -856,6 +857,9 @@ async fn ingest_server_monitor_response(
         Err(err) => return json_refusal(StatusCode::BAD_REQUEST, err.to_string()),
     };
 
+    if let Err(refusal) = count_json_values(&decoded, RequestBodyLimit::large()) {
+        return refusal.into_response();
+    }
     let mut payload: Value = match js_json::from_slice(&decoded) {
         Ok(Value::Object(obj)) => Value::Object(obj),
         Ok(_) => {
