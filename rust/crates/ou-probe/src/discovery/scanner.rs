@@ -3,6 +3,7 @@
 use super::resolvers::{count_unnamed_hosts_whose_rdns_failed, stamp_netbios_skipped_global_probe};
 use super::status_message::clip_status_message;
 use super::*;
+use std::cmp::Reverse;
 use tokio::time::MissedTickBehavior;
 
 // ============================================================================
@@ -166,7 +167,7 @@ struct SweepRecord {
     discovered: Mutex<Vec<DiscoveredHost>>,
     probed_hosts: Mutex<HashSet<String>>,
     swept_hosts: Mutex<HashSet<String>>,
-    snmp_error_counts: Mutex<HashMap<String, usize>>,
+    snmp_error_counts: Mutex<BTreeMap<String, usize>>,
     success_by_config: Mutex<HashMap<String, usize>>,
     snmp_responder_count: AtomicUsize,
     snmp_error_host_count: AtomicUsize,
@@ -424,12 +425,13 @@ async fn sweep_hosts(
         .iter()
         .map(|(k, &v)| (k.clone(), v))
         .collect();
+    // Of several that are equally common the first by its text, which is the same in each scan.
     let most_common_snmp_error = record
         .snmp_error_counts
         .lock()
         .iter()
-        .max_by_key(|(_, &cnt)| cnt)
-        .map(|(msg, _)| msg.clone());
+        .min_by_key(|(_, &count)| Reverse(count))
+        .map(|(error, _)| error.clone());
 
     Ok(SubnetScanResult {
         discovered_hosts: record.hosts_by_address(),
