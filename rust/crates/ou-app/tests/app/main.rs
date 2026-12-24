@@ -20,6 +20,7 @@ mod database;
 mod datastores;
 mod edition;
 mod enterprise;
+mod exact_numbers;
 mod files;
 mod frontend;
 mod health;
