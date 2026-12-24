@@ -3,13 +3,13 @@
 //! Ports Node's `API/ProbeIngest/Probe.ts` check-in bookkeeping and stores:
 //! - [`parse_probe_interface_addresses`] & `ProbeInterfaceAddresses` PG/cache persistence
 //!   (`"Probe"."interfaceIpAddresses"`, project probes only, `probe-interface-addresses-<id>` cache);
-//! - [`ProbeReplicaDiagnosticsStore`] (`probe-replica-diagnostics:<probeId>` Valkey hash,
+//! - [`ProbeReplicaDiagnosticsStore`] (`probe-replica-diagnostics:<probeId>` cache hash,
 //!   300s TTL, max 200 replicas, 250ms fail-open timeout, clock-skew stamping);
-//! - [`ProbeRecentProblemsStore`] (`probe-recent-problems:<probeId>` Valkey hash,
+//! - [`ProbeRecentProblemsStore`] (`probe-recent-problems:<probeId>` cache hash,
 //!   24h TTL, max 20 replicas, secret redaction + line/disconnection merging);
 //! - [`ProbeCheckInLogLines`] (`recentLogLines` on global probes -> `fleet-logs:probe`
 //!   Valkey stream + `fleet-logs-replicas` hash);
-//! - [`ProbeCheckInProcess`] (global probe `diagnostics` -> `fleet-processes` Valkey hash);
+//! - [`ProbeCheckInProcess`] (global probe `diagnostics` -> `fleet-processes` cache hash);
 //! - [`ProbeRaisedLogLevel`] (`log-level-probe` from cache, global probes only);
 //! - [`ProbeSelfMonitoring`] (`"GlobalConfig"."selfMonitoring"` + decrypted ingestion key,
 //!   60s in-process cache, global probes only);
@@ -19,8 +19,8 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use fred::prelude::Client as ValkeyClient;
 use ou_cache::{
-    valkey_hash_delete, valkey_hash_entries, valkey_hash_set_with_expiry,
-    valkey_hash_set_with_expiry_and_len, valkey_stream_add_capped_with_expiry, CacheBackend,
+    valkey_hash_set_with_expiry, valkey_stream_add_capped_with_expiry, CacheBackend,
+    CacheStructures, LocalCacheBackend,
 };
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::{ProbePendingWork, ProbePendingWorkHints};
@@ -36,10 +36,12 @@ use std::time::Duration;
 use uuid::Uuid;
 
 mod problems_and_logs;
+mod replica_reports;
 use problems_and_logs::parse_active_raised_log_level;
 pub use problems_and_logs::*;
 #[cfg(test)]
 use problems_and_logs::{merge_recent_problems, parse_recent_problems_report};
+use replica_reports::{key_of, ReplicaReports};
 
 // ============================================================================
 // Constants (matching Node's Common/Types/Probe/* & Common/Server/Utils/*)
@@ -446,54 +448,46 @@ pub fn parse_probe_replica_diagnostics(raw: &Value, now: DateTime<Utc>) -> Optio
     Some(Value::Object(out))
 }
 
-fn replica_heard_at_ms(replica: &Value) -> Option<i64> {
-    replica
-        .get("receivedAt")
-        .or_else(|| replica.get("reportedAt"))
-        .and_then(Value::as_str)
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|dt| dt.timestamp_millis())
-}
+/// Of how many probes a store that was handed no cache keeps the reports, in one of its own.
+const PROBES_KEPT_WITHOUT_CACHE: u64 = 1_000;
 
-pub(super) fn is_replica_fresh(replica: &Value, now_ms: i64, ttl_secs: i64) -> bool {
-    replica_heard_at_ms(replica)
-        .is_some_and(|heard| now_ms.saturating_sub(heard) <= ttl_secs * 1000)
-}
-
-/// Ephemeral store for per-replica probe self-diagnostics (`ProbeReplicaDiagnosticsStore`).
-///
-/// Writes to Valkey hash `probe-replica-diagnostics:<probeId>` (300s TTL, max 200 replicas,
-/// 250ms fail-open timeout) when Valkey is connected, and maintains an in-process bounded
-/// map for single-node deployments and unit tests.
-#[derive(Clone, Default)]
+/// How each copy of a probe last said it runs (`ProbeReplicaDiagnosticsStore`): the hash
+/// `probe-replica-diagnostics:<probeId>` of the server's cache (300s TTL, max 200 copies,
+/// 250ms fail-open timeout).
+#[derive(Clone)]
 pub struct ProbeReplicaDiagnosticsStore {
-    valkey: Option<ValkeyClient>,
-    local: Arc<Mutex<HashMap<String, HashMap<String, Value>>>>,
+    reports: ReplicaReports,
+}
+
+impl Default for ProbeReplicaDiagnosticsStore {
+    fn default() -> Self {
+        Self::new(Arc::new(LocalCacheBackend::new(PROBES_KEPT_WITHOUT_CACHE)))
+    }
 }
 
 impl std::fmt::Debug for ProbeReplicaDiagnosticsStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProbeReplicaDiagnosticsStore")
-            .field("has_valkey", &self.valkey.is_some())
             .finish_non_exhaustive()
     }
 }
 
 impl ProbeReplicaDiagnosticsStore {
-    /// Creates a store backed by an optional Valkey client.
-    pub fn new(valkey: Option<ValkeyClient>) -> Self {
+    /// Creates a store in `cache`, the server's.
+    pub fn new(cache: Arc<dyn CacheBackend>) -> Self {
         Self {
-            valkey,
-            local: Arc::new(Mutex::new(HashMap::new())),
+            reports: ReplicaReports {
+                cache,
+                key_prefix: PROBE_REPLICA_DIAGNOSTICS_KEY_PREFIX,
+                ttl_secs: PROBE_REPLICA_DIAGNOSTICS_TTL_SECS,
+                max_replicas: PROBE_REPLICA_DIAGNOSTICS_MAX_REPLICAS_PER_PROBE,
+            },
         }
     }
 
-    /// Valkey hash key for `probe_id`.
+    /// The key of the hash of `probe_id`.
     pub fn key_for(probe_id: &str) -> String {
-        format!(
-            "{PROBE_REPLICA_DIAGNOSTICS_KEY_PREFIX}{}",
-            probe_id.trim().to_ascii_lowercase()
-        )
+        key_of(PROBE_REPLICA_DIAGNOSTICS_KEY_PREFIX, probe_id)
     }
 
     /// Records a validated replica diagnostics snapshot (best-effort, never fails callers).
@@ -509,112 +503,12 @@ impl ProbeReplicaDiagnosticsStore {
         let Some(instance_id) = kept.get("instanceId").and_then(Value::as_str) else {
             return false;
         };
-        let norm_id = probe_id.trim().to_ascii_lowercase();
-        let now_ms = now.timestamp_millis();
-
-        // Always update local bounded store (used in single-node mode and tests).
-        {
-            let mut guard = self.local.lock();
-            let entry = guard.entry(norm_id.clone()).or_default();
-            entry.insert(instance_id.to_string(), kept.clone());
-            if entry.len() > PROBE_REPLICA_DIAGNOSTICS_MAX_REPLICAS_PER_PROBE {
-                prune_local_map(
-                    entry,
-                    now_ms,
-                    PROBE_REPLICA_DIAGNOSTICS_TTL_SECS,
-                    PROBE_REPLICA_DIAGNOSTICS_MAX_REPLICAS_PER_PROBE,
-                    instance_id,
-                );
-            }
-        }
-
-        let Some(client) = &self.valkey else {
-            return true;
-        };
-        let redis_key = Self::key_for(&norm_id);
-        let Ok(serialized) = serde_json::to_string(&kept) else {
-            return false;
-        };
-
-        let write_res = tokio::time::timeout(
-            VALKEY_FAST_TIMEOUT,
-            valkey_hash_set_with_expiry_and_len(
-                client,
-                &redis_key,
-                instance_id,
-                &serialized,
-                Duration::from_secs(u64::try_from(PROBE_REPLICA_DIAGNOSTICS_TTL_SECS).unwrap_or(1)),
-            ),
-        )
-        .await;
-
-        match write_res {
-            Ok(Ok(len)) => {
-                if len > PROBE_REPLICA_DIAGNOSTICS_MAX_REPLICAS_PER_PROBE {
-                    let _ = prune_valkey_hash(
-                        client,
-                        &redis_key,
-                        now_ms,
-                        PROBE_REPLICA_DIAGNOSTICS_TTL_SECS,
-                        PROBE_REPLICA_DIAGNOSTICS_MAX_REPLICAS_PER_PROBE,
-                        instance_id,
-                    )
-                    .await;
-                }
-                true
-            }
-            Ok(Err(err)) => {
-                tracing::debug!(probe_id = %norm_id, error = %err, "ProbeReplicaDiagnosticsStore Valkey write failed");
-                false
-            }
-            Err(_) => {
-                tracing::debug!(probe_id = %norm_id, "ProbeReplicaDiagnosticsStore Valkey write timed out");
-                false
-            }
-        }
+        self.reports.keep(probe_id, instance_id, &kept, now).await
     }
 
-    /// Reads fresh replica diagnostics snapshots for `probe_id`.
+    /// Reads fresh replica diagnostics snapshots for `probe_id`, the last heard first.
     pub async fn read_for_probe(&self, probe_id: &str, now: DateTime<Utc>) -> Vec<Value> {
-        let norm_id = probe_id.trim().to_ascii_lowercase();
-        let now_ms = now.timestamp_millis();
-
-        if let Some(client) = &self.valkey {
-            let redis_key = Self::key_for(&norm_id);
-            if let Ok(Ok(map)) =
-                tokio::time::timeout(VALKEY_FAST_TIMEOUT, valkey_hash_entries(client, &redis_key))
-                    .await
-            {
-                let mut out: Vec<Value> = map
-                    .into_values()
-                    .filter_map(|raw| serde_json::from_str::<Value>(&raw).ok())
-                    .filter(|v| is_replica_fresh(v, now_ms, PROBE_REPLICA_DIAGNOSTICS_TTL_SECS))
-                    .collect();
-                out.sort_by(|a, b| {
-                    replica_heard_at_ms(b)
-                        .unwrap_or(0)
-                        .cmp(&replica_heard_at_ms(a).unwrap_or(0))
-                });
-                return out;
-            }
-        }
-
-        let guard = self.local.lock();
-        let mut out: Vec<Value> = guard
-            .get(&norm_id)
-            .map(|m| {
-                m.values()
-                    .filter(|v| is_replica_fresh(v, now_ms, PROBE_REPLICA_DIAGNOSTICS_TTL_SECS))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        out.sort_by(|a, b| {
-            replica_heard_at_ms(b)
-                .unwrap_or(0)
-                .cmp(&replica_heard_at_ms(a).unwrap_or(0))
-        });
-        out
+        self.reports.all(probe_id, now).await
     }
 }
 
@@ -628,9 +522,10 @@ impl ProbeReplicaDiagnosticsStore {
 pub struct ProbeHeartbeatStores {
     /// Optional PostgreSQL pool (for `Probe.interfaceIpAddresses` and self-monitoring).
     pub pool: Option<PgPool>,
-    /// Optional shared cache backend (for interface address cache, raised log level, pending work).
+    /// The server's cache (for interface address cache, raised log level, pending work, the
+    /// running processes).
     pub cache: Option<Arc<dyn CacheBackend>>,
-    /// Optional Valkey client (for hash/stream commands: diagnostics, recent problems, fleet logs/processes).
+    /// Optional Valkey client (for the fleet logs).
     pub valkey: Option<ValkeyClient>,
     /// Ephemeral replica diagnostics store.
     pub replica_diagnostics: ProbeReplicaDiagnosticsStore,
@@ -644,7 +539,7 @@ pub struct ProbeHeartbeatStores {
     pub raised_log_level_override: Arc<Mutex<Option<Value>>>,
     /// In-memory interface addresses fallback (used when no PG pool is attached).
     pub local_interface_addresses: Arc<Mutex<HashMap<String, Vec<String>>>>,
-    /// In-memory fleet process registry fallback (used when no Valkey is attached / tests).
+    /// In-memory fleet process registry fallback (used when no cache is attached / tests).
     pub local_fleet_processes: Arc<Mutex<HashMap<String, FleetProbeProcess>>>,
 }
 
@@ -659,7 +554,8 @@ impl std::fmt::Debug for ProbeHeartbeatStores {
 }
 
 impl ProbeHeartbeatStores {
-    /// Builds production heartbeat stores backed by Postgres, `CacheBackend`, and optional Valkey.
+    /// Builds production heartbeat stores backed by Postgres, the server's cache, and optional
+    /// Valkey.
     pub fn production(
         pool: PgPool,
         secrets: KeySecrets,
@@ -669,10 +565,10 @@ impl ProbeHeartbeatStores {
     ) -> Self {
         Self {
             pool: Some(pool.clone()),
+            replica_diagnostics: ProbeReplicaDiagnosticsStore::new(Arc::clone(&cache)),
+            recent_problems: ProbeRecentProblemsStore::new(Arc::clone(&cache)),
             cache: Some(cache),
-            valkey: valkey.clone(),
-            replica_diagnostics: ProbeReplicaDiagnosticsStore::new(valkey.clone()),
-            recent_problems: ProbeRecentProblemsStore::new(valkey),
+            valkey,
             pending_work_hints,
             self_monitoring: SelfMonitoringKeyReader::new(pool, secrets),
             raised_log_level_override: Arc::new(Mutex::new(None)),
@@ -839,12 +735,11 @@ impl ProbeHeartbeatStores {
             .lock()
             .insert(field.clone(), process.clone());
 
-        if let Some(client) = &self.valkey {
+        if let Some(cache) = &self.cache {
             if let Ok(serialized) = serde_json::to_string(&process) {
                 let _ = tokio::time::timeout(
                     FLEET_WRITE_TIMEOUT,
-                    valkey_hash_set_with_expiry(
-                        client,
+                    cache.hash_set_with_expiry(
                         FLEET_PROCESSES_KEY,
                         &field,
                         &serialized,
@@ -988,87 +883,6 @@ impl ProbeHeartbeatStores {
             None => json!({}),
         }
     }
-}
-
-// ============================================================================
-// Internal Pruning Helpers
-// ============================================================================
-
-pub(super) fn prune_local_map(
-    map: &mut HashMap<String, Value>,
-    now_ms: i64,
-    ttl_secs: i64,
-    max_entries: usize,
-    keep_key: &str,
-) {
-    let mut to_remove = Vec::new();
-    let mut surviving: Vec<(String, i64)> = Vec::new();
-    for (k, v) in map.iter() {
-        if k == keep_key {
-            continue;
-        }
-        if !is_replica_fresh(v, now_ms, ttl_secs) {
-            to_remove.push(k.clone());
-        } else {
-            surviving.push((k.clone(), replica_heard_at_ms(v).unwrap_or(0)));
-        }
-    }
-    let max_others = max_entries.saturating_sub(1);
-    if surviving.len() > max_others {
-        surviving.sort_by_key(|(_, ts)| *ts);
-        let drop_count = surviving.len() - max_others;
-        for (k, _) in surviving.into_iter().take(drop_count) {
-            to_remove.push(k);
-        }
-    }
-    for k in to_remove {
-        map.remove(&k);
-    }
-}
-
-pub(super) async fn prune_valkey_hash(
-    client: &ValkeyClient,
-    redis_key: &str,
-    now_ms: i64,
-    ttl_secs: i64,
-    max_entries: usize,
-    keep_field: &str,
-) -> Result<(), ou_cache::CacheError> {
-    let Ok(Ok(raw)) =
-        tokio::time::timeout(VALKEY_FAST_TIMEOUT, valkey_hash_entries(client, redis_key)).await
-    else {
-        return Ok(());
-    };
-    let mut to_delete: Vec<String> = Vec::new();
-    let mut surviving: Vec<(String, i64)> = Vec::new();
-    for (field, val) in raw {
-        if field == keep_field {
-            continue;
-        }
-        let parsed = serde_json::from_str::<Value>(&val).ok();
-        match parsed {
-            Some(v) if is_replica_fresh(&v, now_ms, ttl_secs) => {
-                surviving.push((field, replica_heard_at_ms(&v).unwrap_or(0)));
-            }
-            _ => to_delete.push(field),
-        }
-    }
-    let max_others = max_entries.saturating_sub(1);
-    if surviving.len() > max_others {
-        surviving.sort_by_key(|(_, ts)| *ts);
-        let drop_count = surviving.len() - max_others;
-        for (field, _) in surviving.into_iter().take(drop_count) {
-            to_delete.push(field);
-        }
-    }
-    if !to_delete.is_empty() {
-        let _ = tokio::time::timeout(
-            VALKEY_FAST_TIMEOUT,
-            valkey_hash_delete(client, redis_key, &to_delete),
-        )
-        .await;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1409,7 +1223,7 @@ mod tests {
             assert!(v["raisedByUserId"].is_null());
         }
 
-        // Local stores, Debug impls, pruning, record_alive_now, build_alive_answer, build_pending_work_answer
+        // Local stores, Debug impls, record_alive_now, build_alive_answer, build_pending_work_answer
         let local_cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(256));
         let mut stores = ProbeHeartbeatStores {
             cache: Some(Arc::clone(&local_cache)),
@@ -1421,28 +1235,6 @@ mod tests {
         );
         assert!(format!("{:?}", stores.recent_problems).contains("ProbeRecentProblemsStore"));
         assert!(format!("{:?}", stores.self_monitoring).contains("SelfMonitoringKeyReader"));
-
-        // Local diagnostics & recent problems pruning over max entries
-        let mut local_map = HashMap::new();
-        local_map.insert(
-            "stale".to_string(),
-            json!({ "receivedAt": (now - ChronoDuration::hours(2)).to_rfc3339() }),
-        );
-        local_map.insert(
-            "old".to_string(),
-            json!({ "receivedAt": (now - ChronoDuration::seconds(30)).to_rfc3339() }),
-        );
-        local_map.insert(
-            "newer".to_string(),
-            json!({ "receivedAt": (now - ChronoDuration::seconds(10)).to_rfc3339() }),
-        );
-        local_map.insert(
-            "keep".to_string(),
-            json!({ "receivedAt": now.to_rfc3339() }),
-        );
-        prune_local_map(&mut local_map, now.timestamp_millis(), 300, 2, "keep");
-        assert_eq!(local_map.len(), 2);
-        assert!(local_map.contains_key("keep") && local_map.contains_key("newer"));
 
         // Project probe heartbeat writes interface addresses (and second write hits cache), diagnostics, recent problems
         let probe_id = Uuid::new_v4().to_string();
@@ -1528,15 +1320,15 @@ mod tests {
         let pw_ans = stores.build_pending_work_answer(&probe_id, now).await;
         assert_eq!(pw_ans["pendingWork"]["synthetic"], true);
 
-        // Live Valkey path for diagnostics, recent problems, pruning, fleet logs, and fleet processes
+        // Live Valkey path for diagnostics, recent problems, fleet logs, and fleet processes
         if let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") {
             if let Ok(vb) = ou_cache::ValkeyCacheBackend::connect(&url).await {
-                let client = vb.client().clone();
                 let v_probe = format!("test-hb-{}", Uuid::new_v4().simple());
-                stores.valkey = Some(client.clone());
-                stores.replica_diagnostics =
-                    ProbeReplicaDiagnosticsStore::new(Some(client.clone()));
-                stores.recent_problems = ProbeRecentProblemsStore::new(Some(client.clone()));
+                stores.valkey = Some(vb.client().clone());
+                let vb: Arc<dyn CacheBackend> = Arc::new(vb);
+                stores.cache = Some(Arc::clone(&vb));
+                stores.replica_diagnostics = ProbeReplicaDiagnosticsStore::new(Arc::clone(&vb));
+                stores.recent_problems = ProbeRecentProblemsStore::new(Arc::clone(&vb));
 
                 stores.record_alive_now(&v_probe, true, &body, now).await;
                 let mut body2 = body.clone();
@@ -1577,15 +1369,6 @@ mod tests {
                         .len(),
                     2
                 );
-                let _ = prune_valkey_hash(
-                    &client,
-                    &ProbeReplicaDiagnosticsStore::key_for(&v_probe),
-                    now.timestamp_millis(),
-                    300,
-                    1,
-                    "other",
-                )
-                .await;
                 let _ = vb
                     .delete(&ProbeReplicaDiagnosticsStore::key_for(&v_probe))
                     .await;

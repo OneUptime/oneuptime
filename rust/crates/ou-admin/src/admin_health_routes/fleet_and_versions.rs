@@ -211,11 +211,11 @@ fn summarize_fleet_probe_replicas(replicas: &[ReplicaDiagnostics], now: DateTime
 
 async fn read_live_probe_fleet(state: &AdminState, now: DateTime<Utc>) -> Option<Vec<FleetProbe>> {
     let pool = state.postgres_pool()?;
-    let valkey = state.cache_backend().and_then(|c| c.as_valkey())?;
-    match probe_fleet::read_probe_fleet(pool, valkey, now).await {
+    let cache = state.cache_backend()?;
+    match probe_fleet::read_probe_fleet(pool, cache.as_ref(), now).await {
         Ok(fleet) => Some(fleet),
         Err(err) => {
-            tracing::warn!(error = %err, "AdminHealth: could not read probe replicas from Valkey");
+            tracing::warn!(error = %err, "AdminHealth: could not read the probes' copies");
             None
         }
     }
