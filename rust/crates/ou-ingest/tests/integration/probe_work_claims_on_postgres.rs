@@ -17,8 +17,10 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use chrono::Utc;
 use http_body_util::BodyExt;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_core::probe_valkey::PROBE_DEVICE_POLLS_CLAIMED_PREFIX;
 use ou_ingest::monitor_ingest::{self, MonitorIngestState, ServerMonitorRecord};
 use ou_ingest::probe_ingest::{self, ProbeIngestState};
 use ou_ingest::probe_work::{PgProbeWorkStore, GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE};
@@ -35,6 +37,7 @@ use sqlx::{PgPool, Row};
 use std::error::Error;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -219,9 +222,11 @@ async fn server_monitor_and_incoming_email_align_onto_monitor_ingest_queue() -> 
 #[tokio::test]
 async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_on_postgres(
 ) -> TestResult {
-    let Some((_db, pool, _state, jobs, router)) = setup_pg().await? else {
+    let Some((_db, pool, state, jobs, _)) = setup_pg().await? else {
         return Ok(());
     };
+    let counts = Arc::new(LocalCacheBackend::new(10));
+    let router = probe_ingest::router(state.with_device_poll_counts(counts.clone()));
     let project_id = insert_project(&pool).await?;
     let probe_key = format!("pk-{}", Uuid::new_v4());
     let probe_id = insert_probe(&pool, Some(project_id), &probe_key, false).await?;
@@ -335,6 +340,17 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
     assert_eq!(listed["isFullBatch"], json!(false));
     let devices = listed["devices"].as_array().ok_or("missing devices")?;
     assert_eq!(devices.len(), 2);
+    // They are counted for the page that says what a probe that is behind needs.
+    let of_the_probe = format!("{PROBE_DEVICE_POLLS_CLAIMED_PREFIX}{probe_id}:");
+    let mut counted = None;
+    for _ in 0..500 {
+        if let Some(minute) = counts.keys_starting_with(&of_the_probe).await?.first() {
+            counted = counts.get(minute).await?;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(counted.as_deref(), Some("2"));
     let d1 = devices
         .iter()
         .find(|d| d["networkDeviceId"] == dev1_id.to_string())
