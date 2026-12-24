@@ -7,6 +7,8 @@ use ou_notifications::email_log::clip_text;
 // which the Notification service's internal send routes and the workflows check too.
 use super::*;
 use ou_db_pg::workspace_messaging::WorkspaceType;
+use ou_markdown::FeedMarkdown;
+use ou_notifications::notification_line;
 use ou_notifications::slack::{
     build_slack_blocks, slack_failure_reason, BuiltSlackBlocks, SlackBlockInput, SlackError,
 };
@@ -341,16 +343,16 @@ impl ChannelDispatcher {
             .project_connection(project_id, WorkspaceType::Slack)
             .await?;
         let empty_uploads = HashMap::new();
-        let (fallback_text, built) = match dm_blocks {
+        let (notification_text, built) = match dm_blocks {
             Some(custom) => (
-                custom.notification_text.as_str(),
+                custom.notification_text.clone(),
                 BuiltSlackBlocks {
                     blocks: custom.slack_blocks.clone(),
                     blocks_without_images: custom.slack_blocks.clone(),
                 },
             ),
             None => (
-                markdown_message,
+                notification_line(markdown_message),
                 build_slack_blocks(
                     &[SlackBlockInput::Markdown(markdown_message.to_string())],
                     &empty_uploads,
@@ -363,7 +365,7 @@ impl ChannelDispatcher {
             .chat_post_message(
                 &auth.auth_token,
                 target_channel_or_user,
-                fallback_text,
+                &notification_text,
                 &built,
                 None,
             )
@@ -526,7 +528,8 @@ impl ChannelDispatcher {
                     Some(&service_url),
                     &conv_id,
                     &bot_token,
-                    title,
+                    // The card draws its title as Markdown too.
+                    FeedMarkdown::builder().text(title).build().as_str(),
                     markdown_message,
                     &[],
                 )
