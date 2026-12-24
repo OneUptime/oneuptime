@@ -1,7 +1,8 @@
 //! Who signs in, and how each session ended, is handed to the audit log recorder wherever the
 //! session is written (Node's `UserSessionService` and `StatusPagePrivateUserSessionService`,
 //! issues #6762 and #6790): by the identity store as it signs people in and out, and by the
-//! model hooks for a session revoked through the API, a hook or a job.
+//! model hooks for a session revoked through the API, a hook or a job. So is each team somebody
+//! joins by signing in through single sign-on (issue #6285).
 
 use chrono::Utc;
 use ou_auth::pg_store::PgIdentityStore;
@@ -18,6 +19,7 @@ use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     RecordingAuditEmitter, SqlxPgExecutor, UpdateBy,
 };
+use ou_testkit::TestPgDatabase;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -44,6 +46,8 @@ fn since(
 }
 
 struct World {
+    // Dropped with the test, and its database with it.
+    _database: TestPgDatabase,
     pool: PgPool,
     recorder: Arc<RecordingAuditEmitter>,
     store: PgIdentityStore,
@@ -52,6 +56,44 @@ struct World {
 }
 
 impl World {
+    /// Somebody, and the store and the service that write about them, which hand the audit log
+    /// the same recorder: none where the test has no PostgreSQL.
+    async fn new() -> TestResult<Option<Self>> {
+        let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(None);
+        };
+        let user = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "isMasterAdmin", "isBlocked")
+               VALUES ($1, 1, 'Someone', $2, $2, false, false)"#,
+        )
+        .bind(user)
+        .bind(format!("{user}@example.com"))
+        .execute(&pool)
+        .await?;
+        let recorder = Arc::new(RecordingAuditEmitter::default());
+        let config = AuthConfig::new("oneuptime.example.com", HttpProtocol::Https, SECRET);
+        let mut hooks = PgHookRegistry::new();
+        register_session_audit_hooks(&mut hooks)?;
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                encryption_secret: SECRET.to_string(),
+                hooks,
+                audit_emitter: Some(recorder.clone()),
+                ..PgServiceConfig::default()
+            },
+        );
+        Ok(Some(Self {
+            _database: database,
+            store: PgIdentityStore::new(pool.clone(), &config).with_audit_log(recorder.clone()),
+            service,
+            pool,
+            recorder,
+            user,
+        }))
+    }
+
     async fn sign_in(&self) -> TestResult<String> {
         let session = self
             .store
@@ -326,38 +368,64 @@ async fn a_status_page_readers_sessions_are_recorded_in_its_project(world: &Worl
 
 #[tokio::test]
 async fn sign_ins_and_session_ends_are_handed_to_the_audit_log() -> TestResult {
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-        return Ok(());
-    };
-    let user = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "isMasterAdmin", "isBlocked")
-           VALUES ($1, 1, 'Someone', $2, $2, false, false)"#,
-    )
-    .bind(user)
-    .bind(format!("{user}@example.com"))
-    .execute(&pool)
-    .await?;
-    let recorder = Arc::new(RecordingAuditEmitter::default());
-    let config = AuthConfig::new("oneuptime.example.com", HttpProtocol::Https, SECRET);
-    let mut hooks = PgHookRegistry::new();
-    register_session_audit_hooks(&mut hooks)?;
-    let world = World {
-        store: PgIdentityStore::new(pool.clone(), &config).with_audit_log(recorder.clone()),
-        service: PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig {
-                encryption_secret: SECRET.to_string(),
-                hooks,
-                audit_emitter: Some(recorder.clone()),
-                ..PgServiceConfig::default()
-            },
-        ),
-        pool,
-        recorder,
-        user,
-    };
+    let world = ou_testkit::or_skip!(World::new().await?);
     a_persons_sessions_are_recorded_from_sign_in_to_end(&world).await?;
     a_session_revoked_by_a_write_is_recorded_once(&world).await?;
     a_status_page_readers_sessions_are_recorded_in_its_project(&world).await
+}
+
+/// Whoever signs in to a project through its single sign-on for the first time joins the teams of
+/// it: each is in the project's audit log as their own doing, once, however often they sign in.
+#[tokio::test]
+async fn each_team_somebody_joins_by_signing_in_is_recorded_as_their_doing() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let [project, on_call, support, billing] = [(); 4].map(|()| Uuid::new_v4());
+    // Somebody put them in the billing team before.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ('{project}', 1, 'Acme', 'acme');
+           INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ('{on_call}', 1, '{project}', 'On call', 'on-call'),
+                  ('{support}', 1, '{project}', 'Support', 'support'),
+                  ('{billing}', 1, '{project}', 'Billing', 'billing');
+           INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId",
+               "hasAcceptedInvitation")
+           VALUES (1, '{project}', '{billing}', '{user}', TRUE)"#,
+        user = world.user
+    )))
+    .execute(&world.pool)
+    .await?;
+
+    let teams = [on_call, support, billing].map(|team| team.to_string());
+    let (project, user) = (project.to_string(), world.user.to_string());
+    for _ in 0..2 {
+        world
+            .store
+            .add_user_to_project_teams(&project, &user, &teams)
+            .await?;
+    }
+
+    let mut recorded: Vec<String> = Vec::new();
+    for entry in world.recorder.events() {
+        assert_eq!(
+            (entry.table_name.as_str(), entry.operation.as_str()),
+            ("TeamMember", "create")
+        );
+        assert_eq!(entry.tenant_id.as_ref(), Some(&project));
+        assert_eq!(
+            (entry.actor_type.as_str(), entry.user_id.as_ref()),
+            ("User", Some(&user))
+        );
+        recorded.push(entry.record_id);
+    }
+    recorded.sort();
+    let joined: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "_id"::text FROM "TeamMember" WHERE "teamId" = ANY($1) ORDER BY 1"#,
+    )
+    .bind([on_call, support])
+    .fetch_all(&world.pool)
+    .await?;
+    assert_eq!(joined.len(), 2);
+    assert_eq!(recorded, joined);
+    Ok(())
 }
