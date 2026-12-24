@@ -13,7 +13,7 @@ Pipelines live under **Logs → Settings → Pipelines**.
 
 ## How a Pipeline Runs
 
-Pipelines run on every log OneUptime ingests — OpenTelemetry logs, syslog and Fluentd alike — after drop filters and scrub rules, and before the log is stored:
+Pipelines run on every log OneUptime ingests — OpenTelemetry logs, syslog, Fluentd and the logs of SNMP traps alike — after drop filters and scrub rules, and before the log is stored:
 
 ```mermaid title="Where pipelines run while a log is ingested"
 flowchart TB

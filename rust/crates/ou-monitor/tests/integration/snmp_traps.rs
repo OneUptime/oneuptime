@@ -36,7 +36,13 @@ const TEMPERATURE: &str = "1.3.6.1.4.1.318.2.3.3.0";
 
 /// The history of traps in `clickhouse`, as a server knows it that was started just now.
 pub(super) fn history_in(pool: &PgPool, clickhouse: &ClickHouseClient) -> SnmpTrapHistory {
-    let filer = NamedLogFiler::new(pool.clone(), None, Default::default());
+    let filer = NamedLogFiler::new(
+        pool.clone(),
+        None,
+        clickhouse.clone(),
+        "a secret of the tests".to_string(),
+        Default::default(),
+    );
     SnmpTrapHistory::new(clickhouse.clone(), filer)
 }
 
