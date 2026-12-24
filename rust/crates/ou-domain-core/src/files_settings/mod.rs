@@ -6,6 +6,7 @@ pub(super) use crate::custom_domains::{
     self, CustomDomainDnsCheckResult, DnsRecordCheck, DnsRecordCheckOutcome, DnsRecordType,
 };
 pub(super) use crate::github;
+pub(super) use crate::project_defaults::projects_choose_call_voice;
 pub(super) use crate::reauthentication;
 pub(super) use crate::sign_in_clearing;
 pub(super) use crate::state::{

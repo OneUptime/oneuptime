@@ -44,6 +44,18 @@ impl VerifiableChannel {
             Self::Telegram => Some(PaidMessagingChannel::Telegram),
         }
     }
+
+    /// What its code verifies. `None` for Telegram: whoever adds it sends the code to the bot.
+    fn verified_method(self) -> Option<VerifiedMethod> {
+        match self {
+            Self::Email => Some(VerifiedMethod::Email),
+            Self::Sms => Some(VerifiedMethod::Sms),
+            Self::Call => Some(VerifiedMethod::Call),
+            Self::WhatsApp => Some(VerifiedMethod::WhatsApp),
+            Self::IncomingCallNumber => Some(VerifiedMethod::IncomingCallNumber),
+            Self::Telegram => None,
+        }
+    }
 }
 
 pub(super) enum MethodHookKind {
@@ -237,6 +249,9 @@ impl NotificationMethodHooks {
         code: &str,
         created: &PgRow,
     ) -> Result<(), DbError> {
+        let Some(method) = channel.verified_method() else {
+            return Ok(());
+        };
         let address = match channel {
             VerifiableChannel::Email => created.get("email"),
             _ => created.get("phone"),
@@ -244,26 +259,28 @@ impl NotificationMethodHooks {
         let destination = read_typed_text(address).unwrap_or_default().trim();
         let id_under = |column: &str| Uuid::parse_str(&id_of(created, column)).ok();
         let (project_id, user_id) = (id_under("projectId"), id_under("userId"));
-        let about = NotificationAbout {
-            project_id,
-            user_id,
-            is_sensitive: true,
-            ..NotificationAbout::default()
-        };
         let channels = self.channels(ctx);
+        let (to, code) = (destination.to_string(), code.to_string());
+        let sent = async move {
+            match channels {
+                Some(channels) => {
+                    channels
+                        .send_verification_code(method, &to, &code, project_id, user_id)
+                        .await
+                }
+                None => Err(String::new()),
+            }
+        };
         if channel == VerifiableChannel::Email {
-            let (destination, code) = (destination.to_string(), code.to_string());
             in_the_background(async move {
-                let sent = send_code(channels.as_ref(), channel, &destination, &code, &about).await;
-                if let Err(reason) = sent {
+                if let Err(reason) = sent.await {
                     warn!(%reason, "The code for a new email address was not sent");
                 }
             })
             .await;
             return Ok(());
         }
-        let sent = send_code(channels.as_ref(), channel, destination, code, &about).await;
-        let Err(reason) = sent else {
+        let Err(reason) = sent.await else {
             return Ok(());
         };
         let this_method = object([("_id", json!(id_of(created, "_id")))]);
@@ -643,63 +660,6 @@ async fn has_verified_number(
     verified.insert("isVerified".to_string(), json!(true));
     let numbers = read(ctx, table_name, verified, &["phone"], None).await?;
     Ok(!added.is_empty() && numbers.iter().any(|row| digits(row.get("phone")) == added))
-}
-
-/// Sends `code` to `destination`; when it does not go out, answers why as its sender says it.
-async fn send_code(
-    channels: Option<&ChannelDispatcher>,
-    channel: VerifiableChannel,
-    destination: &str,
-    code: &str,
-    about: &NotificationAbout,
-) -> Result<(), String> {
-    let Some(channels) = channels else {
-        return Err(String::new());
-    };
-    let outcome = match channel {
-        VerifiableChannel::Email => {
-            let envelope = build_channel_verification_email(code);
-            channels
-                .send_email(destination, envelope, about, None)
-                .await
-        }
-        VerifiableChannel::Sms => {
-            let text = build_channel_verification_sms(code);
-            channels.send_sms(destination, &text, about).await
-        }
-        VerifiableChannel::IncomingCallNumber => {
-            let text = build_incoming_call_number_verification_sms(code);
-            channels.send_sms(destination, &text, about).await
-        }
-        VerifiableChannel::Call => {
-            let (plain, steps) = build_channel_verification_call(code);
-            channels
-                .make_call(destination, &plain, &steps, "en", None, about)
-                .await
-        }
-        VerifiableChannel::WhatsApp => {
-            let wa = build_whatsapp_verification_code(code);
-            channels
-                .send_whatsapp(
-                    destination,
-                    &wa.template_key,
-                    &wa.language_code,
-                    &wa.body_template,
-                    &wa.ordered_param_names,
-                    &wa.variables,
-                    &wa.preview_text,
-                    about,
-                )
-                .await
-        }
-        // Its person sends its code to the bot themselves.
-        VerifiableChannel::Telegram => return Ok(()),
-    };
-    if outcome.sent {
-        Ok(())
-    } else {
-        Err(outcome.status_message)
-    }
 }
 
 /// The text of an address or a URL a write names: text, or the typed value a client sends one

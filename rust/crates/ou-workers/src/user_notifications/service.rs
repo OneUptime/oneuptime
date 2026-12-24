@@ -498,7 +498,7 @@ impl UserNotificationService {
         for phone in &methods.call_phones {
             let out = self
                 .dispatcher
-                .make_call(phone, &req.call_message, &steps, "en", None, about)
+                .make_call(phone, &req.call_message, &steps, about)
                 .await;
             Self::record_summary_outcome(summary, &out);
         }
