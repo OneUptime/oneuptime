@@ -629,6 +629,26 @@ async fn starting_an_action_item_code_task_follows_node() -> TestResult {
         .as_str()
         .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()));
 
+    let closed =
+        "This action item is closed. Reopen it first, then ask OneUptime AI for its pull request.";
+    if let Some(pool) = w.store.pg_pool() {
+        for status in ["Done", "WontDo", "Open"] {
+            sqlx::query(
+                r#"UPDATE "IncidentPostmortemActionItem" SET "status" = $2 WHERE "_id" = $1::uuid"#,
+            )
+            .bind(ACTION_1)
+            .bind(status)
+            .execute(pool)
+            .await?;
+            let answer = w.post(uri, &editor, ask(ACTION_1)).await?;
+            if status == "Open" {
+                assert_eq!(answer.0, StatusCode::OK);
+            } else {
+                assert_refused(&answer, StatusCode::BAD_REQUEST, closed);
+            }
+        }
+    }
+
     let mut project = ProjectRecord::new(PROJ, "Acme");
     project.enable_ai = false;
     w.store.upsert_project(project).await?;
@@ -643,7 +663,7 @@ async fn starting_an_action_item_code_task_follows_node() -> TestResult {
     assert_refused(
         &w.post(uri, &editor, ask(ACTION_1)).await?,
         StatusCode::BAD_REQUEST,
-        "This action item is closed. Reopen it first, then ask OneUptime AI for its pull request.",
+        closed,
     );
     Ok(())
 }

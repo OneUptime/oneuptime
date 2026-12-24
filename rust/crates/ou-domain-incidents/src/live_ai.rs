@@ -12,7 +12,7 @@ use crate::draft_prompts::{
     alert_note_messages, episode_postmortem_messages, incident_note_messages,
     incident_postmortem_messages, maintenance_note_messages, NoteAudience,
 };
-use crate::postmortem_note_action_items::action_item_code_task_markdown;
+use crate::postmortem_note_action_items::{action_item_code_task_markdown, is_closed_action_item};
 use crate::state::{
     AiDraftProvider, CallSummaryOutput, DomainError, DraftKind, DraftRequest, StartCodeTaskRequest,
 };
@@ -1470,7 +1470,7 @@ impl AiDraftProvider for LiveAiDraftProvider {
         let existing_task_id: Option<Uuid> =
             action_item_row.try_get("codeTaskId").map_err(pg_err)?;
 
-        if item_status.eq_ignore_ascii_case("Done") || item_status.eq_ignore_ascii_case("Closed") {
+        if is_closed_action_item(&item_status) {
             return Err(DomainError::BadData(
                 "This action item is closed. Reopen it first, then ask OneUptime AI for its pull request."
                     .to_string(),

@@ -19,7 +19,7 @@ use super::{
 };
 use crate::postmortem_note_action_items::{
     action_item_added_markdown, action_item_deleted_markdown, action_item_monitor_markdown,
-    action_item_owner_markdown, action_item_status_markdown,
+    action_item_owner_markdown, action_item_status_markdown, is_closed_action_item,
 };
 use async_trait::async_trait;
 use ou_db_pg::relation_id::{read as read_id, read_consistent, read_into_id_column};
@@ -40,8 +40,10 @@ use uuid::Uuid;
 pub const MAX_POSTMORTEM_VERSION_NAME_LENGTH: usize = 100;
 /// Maximum length of a postmortem comment note.
 const MAX_COMMENT_NOTE_LENGTH: usize = 10_000;
-/// Maximum length of a postmortem comment quoted text.
-const MAX_COMMENT_QUOTED_TEXT_LENGTH: usize = 1_000;
+/// The most characters kept of the words a postmortem comment is on.
+const MAX_COMMENT_QUOTED_TEXT_LENGTH: usize = 2_000;
+/// The most people one postmortem comment mentions.
+const MAX_COMMENT_MENTIONS: usize = 25;
 /// Maximum length of a postmortem action item title.
 const MAX_ACTION_ITEM_TITLE_LENGTH: usize = 500;
 
@@ -302,42 +304,51 @@ fn normalize_comment_note(value: Option<&Value>) -> Result<String, DbError> {
     Ok(trimmed.to_string())
 }
 
+/// The words a comment is on, a longer quote cut where the last character says so
+/// (`normalizeQuotedText`).
 fn normalize_quoted_text(value: Option<&Value>) -> Option<String> {
-    let raw = value.and_then(Value::as_str)?.trim();
-    if raw.is_empty() {
+    let quote = value.and_then(Value::as_str)?.trim();
+    if quote.is_empty() {
         return None;
     }
-    Some(raw.chars().take(MAX_COMMENT_QUOTED_TEXT_LENGTH).collect())
+    if quote.chars().count() <= MAX_COMMENT_QUOTED_TEXT_LENGTH {
+        return Some(quote.to_string());
+    }
+    let mut cut: String = quote
+        .chars()
+        .take(MAX_COMMENT_QUOTED_TEXT_LENGTH - 1)
+        .collect();
+    cut.push('…');
+    Some(cut)
 }
 
-fn read_mentioned_user_ids(value: Option<&Value>) -> Vec<String> {
-    let Some(Value::Array(items)) = value else {
-        return Vec::new();
+/// The IDs of the people a comment says it mentions, each once and in lower case
+/// (`readMentionedUserIds`).
+fn read_mentioned_user_ids(value: Option<&Value>) -> Result<Vec<String>, DbError> {
+    let not_ids =
+        "Mentioned User IDs must be a list of the IDs of the people the comment mentions.";
+    let entries = match value {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(entries)) => entries,
+        Some(_) => return refuse(not_ids),
     };
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut out: Vec<String> = Vec::new();
-    for item in items {
-        let candidate = match item {
-            Value::String(s) => Some(s.as_str()),
-            Value::Object(_) => read_id(item).as_deref().map(|_| ""),
-            _ => None,
-        };
-        let raw_id = match candidate {
-            Some("") => read_id(item),
-            Some(s) => Some(s.to_string()),
-            None => None,
-        };
-        if let Some(id) = raw_id {
-            let trimmed = id.trim();
-            if is_uuid(trimmed) {
-                let lower = trimmed.to_ascii_lowercase();
-                if seen.insert(lower.clone()) {
-                    out.push(lower);
-                }
-            }
+    let mut ids: Vec<String> = Vec::new();
+    for entry in entries {
+        let id = read_id(entry).unwrap_or_default();
+        let id = id.trim().to_ascii_lowercase();
+        if !is_uuid(&id) {
+            return refuse(not_ids);
+        }
+        if !ids.contains(&id) {
+            ids.push(id);
         }
     }
-    out
+    if ids.len() > MAX_COMMENT_MENTIONS {
+        return refuse(format!(
+            "A comment mentions at most {MAX_COMMENT_MENTIONS} people. Mention fewer, or post another comment."
+        ));
+    }
+    Ok(ids)
 }
 
 async fn filter_members_mentioned(
@@ -466,7 +477,7 @@ impl ModelHooks for PostmortemCommentHooks {
             .data
             .insert("isResolved".to_string(), json!(false));
 
-        let raw_mentions = read_mentioned_user_ids(create_by.data.get("mentionedUserIds"));
+        let raw_mentions = read_mentioned_user_ids(create_by.data.get("mentionedUserIds"))?;
         let mentioned = filter_members_mentioned(
             ctx,
             project_id.as_deref(),
@@ -575,12 +586,16 @@ impl ModelHooks for PostmortemCommentHooks {
                     let mentioned = filter_members_mentioned(
                         ctx,
                         Some(pid.as_str()),
-                        read_mentioned_user_ids(update_by.data.get("mentionedUserIds")),
+                        read_mentioned_user_ids(update_by.data.get("mentionedUserIds"))?,
                         author_opt,
                     )
                     .await?;
-                    let told: HashSet<String> = read_mentioned_user_ids(row.get("notifiedUserIds"))
+                    let told = row.get("notifiedUserIds").and_then(Value::as_array);
+                    let told: HashSet<String> = told
                         .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_ascii_lowercase)
                         .collect();
                     let has_new_mentions = mentioned.iter().any(|id| !told.contains(id));
                     update_by
@@ -724,10 +739,6 @@ fn read_action_item_status(value: &Value) -> Result<&'static str, DbError> {
             js::to_string(value)
         )),
     }
-}
-
-fn is_closed_action_item_status(status: &str) -> bool {
-    matches!(status, "Done" | "WontDo")
 }
 
 async fn stamp_action_item_closed(
@@ -883,7 +894,7 @@ impl ModelHooks for PostmortemActionItemHooks {
             .unwrap_or("Open");
         let actor_user_id = on_create.create_by.props.user_id.as_deref();
 
-        if is_closed_action_item_status(status) {
+        if is_closed_action_item(status) {
             if let Ok(uuid) = Uuid::parse_str(&item_id) {
                 if let Err(err) = stamp_action_item_closed(ctx, uuid, true, actor_user_id).await {
                     error!(
@@ -1056,7 +1067,7 @@ impl ModelHooks for PostmortemActionItemHooks {
 
             if let Some(new_status) = data.get("status").and_then(Value::as_str) {
                 if new_status != old.status {
-                    let is_closed = is_closed_action_item_status(new_status);
+                    let is_closed = is_closed_action_item(new_status);
                     if let Err(err) =
                         stamp_action_item_closed(ctx, *updated_uuid, is_closed, actor_user_id).await
                     {
