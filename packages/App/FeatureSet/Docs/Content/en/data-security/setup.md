@@ -187,6 +187,8 @@ Data Security samples PostgreSQL, MySQL and SQL Server databases, and Elasticsea
 - **From OneUptime's workers.** In the store's **Settings**, set **Connection String** to one that can only read, such as `postgresql://reader:password@db.internal:5432/app`, or `https://reader:password@search.internal:9200` for a search cluster. It is encrypted at rest and never returned by the API. Give it a user that can read and do nothing else. On OneUptime Cloud, the workers reach only addresses on the internet.
 - **From a probe in your network.** Pick the probe under **Scan From Probe**, and enter in **Probe Connection Variable** the name of the environment variable on that probe that holds the connection string. The probe reads the store from inside your network and sends back only what it found: the connection string never reaches OneUptime. See [Custom Probes](/docs/probe/custom-probe) to run a probe. A probe of an earlier release is handed databases only: update it to scan a search cluster.
 
+A PostgreSQL or MySQL connection string asks for TLS, and says what is checked, as it does for Data Observability: see [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql).
+
 ### A search cluster's connection string
 
 Elasticsearch and OpenSearch have no connection string of their own, so OneUptime takes the cluster's address, as curl reaches it, with a read-only user in it, or an Elasticsearch API key after it, written `id:key` or as the encoded value Elasticsearch hands out:
