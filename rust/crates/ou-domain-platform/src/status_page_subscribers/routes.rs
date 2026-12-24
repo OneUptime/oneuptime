@@ -276,11 +276,37 @@ fn assert_status_page_subscriber_page_open(
     Ok(())
 }
 
-/// The subscription a visitor's sign-up makes (`createFromStatusPageSignUp`), and what it is
-/// sent.
-pub(super) async fn create_from_sign_up(
+/// A visitor's sign-up, counted before anything is looked up for it: against the network it comes
+/// from, and against the contact it names (`PublicMessageRateLimit`). One that is refused has sent
+/// nothing, so its contact gets its count back; the network's stays spent, as a refusal tells who
+/// is subscribed.
+async fn create_from_sign_up(
     state: &Arc<PlatformDomainState>,
     headers: &RequestHeaders,
+    page: StatusPageRecord,
+    policy: StatusPageSubscriberPolicy,
+    contact: SubscriberContact,
+    language: Option<String>,
+    body: &Value,
+) -> Result<Json<Value>, PlatformError> {
+    let permit = enforce_subscriber_rate_limit(
+        state,
+        SubscriberMessageKind::SignUp,
+        headers.client_ip(),
+        &contact.counted_as()?,
+    )
+    .await?;
+    let made = make_subscription(state, page, policy, contact, language, body).await;
+    if made.is_err() {
+        permit.give_back(&*state.rate_limit_store).await;
+    }
+    made
+}
+
+/// The subscription a visitor's sign-up makes (`createFromStatusPageSignUp`), and what it is
+/// sent. An error means that nothing was sent.
+async fn make_subscription(
+    state: &Arc<PlatformDomainState>,
     page: StatusPageRecord,
     policy: StatusPageSubscriberPolicy,
     contact: SubscriberContact,
@@ -399,29 +425,6 @@ pub(super) async fn create_from_sign_up(
         .and_then(Value::as_bool)
         .unwrap_or(event_types.is_empty());
 
-    // Enforce per-IP & per-contact rate limits after validation/duplicate checks so
-    // rejected inputs never burn a contact's allowance (`PublicMessageRateLimit`).
-    let rate_limit_contact = match &contact {
-        SubscriberContact::Email(addr) => SubscriberRateLimitContact::for_email(addr)?,
-        SubscriberContact::Phone(num) => SubscriberRateLimitContact::for_phone(num),
-        SubscriberContact::Slack { url, .. } => {
-            SubscriberRateLimitContact::for_webhook(SubscriberRateLimitChannel::Slack, url)
-        }
-        SubscriberContact::Teams { url, .. } => {
-            SubscriberRateLimitContact::for_webhook(SubscriberRateLimitChannel::MicrosoftTeams, url)
-        }
-        SubscriberContact::Webhook(url) => {
-            SubscriberRateLimitContact::for_webhook(SubscriberRateLimitChannel::Webhook, url)
-        }
-    };
-    let rate_limit_permit = enforce_subscriber_rate_limit(
-        state,
-        SubscriberMessageKind::SignUp,
-        headers.client_ip(),
-        &rate_limit_contact,
-    )
-    .await?;
-
     let subscriber_id = Uuid::new_v4().to_string();
     let unsubscribe_token = ou_crypto::generate_password_salt();
     let confirmation_token = ou_crypto::generate_password_salt();
@@ -480,10 +483,7 @@ pub(super) async fn create_from_sign_up(
         status_page_event_types: event_types,
     };
 
-    if let Err(err) = state.store.add_subscriber(full.clone(), limits).await {
-        rate_limit_permit.give_back(&*state.rate_limit_store).await;
-        return Err(err);
-    }
+    state.store.add_subscriber(full.clone(), limits).await?;
 
     // `onCreateSuccess`: replace stale rows, dispatch confirmation or welcome message,
     // and emit audit, workflow (`on-create`), and realtime (`create`) hooks.
