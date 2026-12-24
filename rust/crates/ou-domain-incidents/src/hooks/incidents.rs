@@ -211,7 +211,13 @@ async fn start_from_rule(
         ctx,
         "IncidentState",
         object([("projectId", json!(project_id))]),
-        &["_id", "isCreatedState", "isResolvedState", "order"],
+        &[
+            "_id",
+            "isCreatedState",
+            "isAcknowledgedState",
+            "isResolvedState",
+            "order",
+        ],
         Some(("order", "ASC")),
     )
     .await?
@@ -222,7 +228,7 @@ async fn start_from_rule(
         name: String::new(),
         order: minutes_of(state, "order").and_then(|order| i32::try_from(order).ok()),
         is_created_state: state.get("isCreatedState") == Some(&json!(true)),
-        is_acknowledged_state: false,
+        is_acknowledged_state: state.get("isAcknowledgedState") == Some(&json!(true)),
         is_resolved_state: state.get("isResolvedState") == Some(&json!(true)),
     })
     .collect();
@@ -254,7 +260,7 @@ async fn start_from_rule(
         time_of(incident, "createdAt").unwrap_or(now),
         minutes_of(rule, "responseTimeInMinutes"),
         minutes_of(rule, "resolutionTimeInMinutes"),
-        IncidentSlaEngine::get_responded_at(&rows),
+        IncidentSlaEngine::get_responded_at(&rows, &states),
         IncidentSlaEngine::get_resolved_at(&rows, &states),
         now,
     )))

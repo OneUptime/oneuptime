@@ -229,11 +229,55 @@ pub async fn start_sla_for_incident(
         created_at,
         rule.response_time_in_minutes,
         rule.resolution_time_in_minutes,
-        IncidentSlaEngine::get_responded_at(&tl_rows),
+        IncidentSlaEngine::get_responded_at(&tl_rows, &states),
         IncidentSlaEngine::get_resolved_at(&tl_rows, &states),
         now,
     );
 
+    create_sla(service, project_id, incident_id, &rule, start).await
+}
+
+/// Starts a new SLA of an incident that is open again since `at`, as the row that resolved it was
+/// deleted: `from` is the state of that row, `to` the one the incident is in now. No move goes
+/// back up the list of states, so this is how a person opens an incident again. Node gave it no
+/// new SLA, though the guide says that it gets one. The rule is the one that matches now, the
+/// deadlines count from `at`, and what the incident had stays as it was. An incident that is back
+/// in a state that counts as acknowledged is responded to already.
+pub(crate) async fn start_sla_if_reopened(
+    pool: &PgPool,
+    service: &PgService,
+    (project_id, incident_id): (Uuid, Uuid),
+    (from, to): (&str, &str),
+    at: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    let states = load_state_definitions(pool, "IncidentState", project_id).await?;
+    if !is_resolved_among(&states, from) || is_resolved_among(&states, to) {
+        return Ok(());
+    }
+    let Some(rule) = find_matching_sla_rule(pool, project_id, incident_id).await? else {
+        return Ok(());
+    };
+    let start = IncidentSlaEngine::compute_start(
+        Some(at),
+        at,
+        rule.response_time_in_minutes,
+        rule.resolution_time_in_minutes,
+        is_acknowledged_among(&states, to).then_some(at),
+        None,
+        at,
+    );
+    create_sla(service, project_id, incident_id, &rule, start).await?;
+    Ok(())
+}
+
+/// Writes an incident's SLA by `rule`, and answers with its id.
+async fn create_sla(
+    service: &PgService,
+    project_id: Uuid,
+    incident_id: Uuid,
+    rule: &LoadedSlaRule,
+    start: IncidentSlaStart,
+) -> Result<Option<Uuid>, DomainError> {
     let Some(sla_table) = ou_db_pg::metadata::find_table("IncidentSla") else {
         return Err(DomainError::Internal(
             "IncidentSla table not found in metadata.".to_string(),
@@ -278,7 +322,7 @@ pub async fn start_sla_for_incident(
 }
 
 /// Updates open `IncidentSla` records when an incident changes state:
-/// - sets `respondedAt` on the first transition out of the created state;
+/// - sets `respondedAt` when it is acknowledged for the first time (`is_acknowledged_among`);
 /// - sets `resolvedAt` and final `status` (`Met` / `Response Breached` / `Resolution Breached`)
 ///   when entering a resolved state (judged by state `order`).
 pub async fn on_incident_state_changed_sla(
@@ -290,11 +334,8 @@ pub async fn on_incident_state_changed_sla(
 ) -> Result<(), DomainError> {
     let states = load_state_definitions(pool, "IncidentState", project_id).await?;
     let new_state_str = new_state_id.to_string();
-    let is_created = states
-        .iter()
-        .any(|s| s.id.eq_ignore_ascii_case(&new_state_str) && s.is_created_state);
     let is_resolved = is_resolved_among(&states, &new_state_str);
-    if is_created && !is_resolved {
+    if !is_acknowledged_among(&states, &new_state_str) {
         return Ok(());
     }
 
@@ -355,10 +396,7 @@ pub async fn on_incident_state_changed_sla(
             deleted_at: None,
         };
 
-        let mut changed = false;
-        if !is_created && IncidentSlaEngine::mark_responded(&mut rec, starts_at) {
-            changed = true;
-        }
+        let mut changed = IncidentSlaEngine::mark_responded(&mut rec, starts_at);
         if is_resolved {
             IncidentSlaEngine::mark_resolved(&mut rec, starts_at);
             changed = true;
