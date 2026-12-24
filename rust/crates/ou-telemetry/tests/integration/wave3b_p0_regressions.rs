@@ -274,25 +274,23 @@ fn special_log_parsers_handle_k8s_events_openshift_proxmox_openstack_metrickit_a
         "ANSI codes not stripped: {scrubbed}"
     );
 
-    // 4. Proxmox backup notification table parsing
+    // 4. A Proxmox VE notification is stored as it was sent, with the severity it names
     let pve_rec = OtlpLogRecord {
         body: Some(AnyValue::String(
             "VMID  Name      Status   Time     Size\n100   web-vm    ok       1m 23s 4.2 GiB\n101   db-vm     err      12s 0 B".to_string(),
         )),
         attributes: vec![
             kv_s("pve.notification.type", "vzdump"),
-            kv_s("pve.host", "pve1"),
+            kv_s("pve.notification.severity", "warning"),
         ],
         ..OtlpLogRecord::default()
     };
     let mut pve_row = log_record_to_row(&pve_rec, None, None, &ctx);
     apply_special_log_parsers(&mut pve_row, false);
+    assert_eq!(pve_row.severity_text, "Warning");
     assert_eq!(
-        pve_row
-            .attributes
-            .get("pve.backup.failed_count")
-            .map(String::as_str),
-        Some("1")
+        pve_row.attribute_keys,
+        ["pve.notification.severity", "pve.notification.type"]
     );
 
     // 5. GenAI JSON message attributes preserved as JSON text (not flattened)
