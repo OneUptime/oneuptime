@@ -214,7 +214,7 @@ Standaard draait een workflow met de machtigingen hierboven, en de meeste workfl
 
 - Standaard: de machtigingen hierboven.
 - Projecteigenaar: wat een **Projecteigenaar** in dit project mag, inclusief wijzigen wie in een team zit en wat een team mag. Alleen een Projecteigenaar kan dit kiezen.
-- Een aangepaste rol: precies wat een van de aangepaste rollen van het project toestaat. Alleen iemand die die rol aan een team zou kunnen geven, kan hem kiezen.
+- Een aangepaste rol: precies wat een van de aangepaste rollen van het project toestaat. Alleen iemand die die rol aan een team zou kunnen geven, kan hem kiezen. Een stap **Runbook uitvoeren** start dan alleen de runbooks die die rol mag uitvoeren, en een stap **OpenStack-oplossing voorstellen** vraagt hetzelfde als een fix goedkeuren: toestemming om runbook-uitvoeringen in het project te starten.
 
 Waarmee de workflow ook draait, een stap leest nooit instellingen met inloggegevens, ziet nooit privé-incidenten, -waarschuwingen of -episodes en wijzigt nooit API-sleutels, single sign-on of SCIM-instellingen. Als hij een team een machtiging of een rol geeft, kan hij alleen geven wat hij zelf heeft, en als hem iets ontbreekt, noemt het logboek van de uitvoering de machtiging.
 

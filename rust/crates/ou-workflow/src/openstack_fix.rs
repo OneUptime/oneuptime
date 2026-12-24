@@ -14,12 +14,16 @@ use chrono::{Duration, Utc};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::base_model::describe_refusal;
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
+use crate::principal::RunPrincipal;
 use crate::types::WorkflowError;
 
 /// Maximum workflow-proposed OpenStack fixes per project per hour.
 pub(crate) const MAX_OPENSTACK_WORKFLOW_PROPOSALS_PER_PROJECT_PER_HOUR: usize = 20;
 
+/// What the Builder calls the step.
+const PROPOSE_FIX_TITLE: &str = "Propose an OpenStack fix";
 const WORKFLOW_PROPOSAL_NAME_PREFIX: &str = "Workflow \"";
 const OPEN_PROPOSALS_TO_READ: usize = 50;
 const VERIFICATION_WINDOW_MINUTES: i64 = 15;
@@ -65,10 +69,12 @@ pub enum OpenStackFixProposalOutcome {
 /// `ou-app`).
 #[async_trait]
 pub trait OpenStackFixProposer: Send + Sync {
-    /// Evaluates, records, links, and announces one workflow-proposed OpenStack fix.
+    /// Evaluates, records, links, and announces one OpenStack fix proposed by the run of
+    /// `principal`: only one the run may propose, for an alert or an incident it finds.
     async fn propose(
         &self,
         request: OpenStackFixProposalRequest,
+        principal: &RunPrincipal,
     ) -> Result<OpenStackFixProposalOutcome, WorkflowError>;
 }
 
@@ -141,7 +147,7 @@ pub(crate) async fn run_openstack_propose_fix(
             command,
             reason,
         };
-        return match proposer.propose(request).await {
+        return match proposer.propose(request, ctx.principal).await {
             Ok(OpenStackFixProposalOutcome::Proposed {
                 suggestion_id,
                 tier_name,
@@ -166,6 +172,9 @@ pub(crate) async fn run_openstack_propose_fix(
             }
             Ok(OpenStackFixProposalOutcome::Refused(refusal)) => Ok(refuse(refusal, ctx)),
             Err(err) => {
+                if let Some(refusal) = describe_refusal(PROPOSE_FIX_TITLE, ctx.principal, &err) {
+                    return Ok(refuse(refusal, ctx));
+                }
                 // What failed is for the logs: an answer here may hold what the cloud or database said.
                 tracing::error!(%err, project_id = %ctx.project_id, "openstack-propose-fix failed");
                 Ok(refuse(GENERIC_FAILURE_MESSAGE.to_string(), ctx))
@@ -742,6 +751,49 @@ mod tests {
             "openstack compute service set --disable compute-01 nova-compute; rm -rf /"
         )
         .is_err());
+    }
+
+    /// A proposer that proposes nothing, for the reason it holds.
+    struct ProposesNone(WorkflowError);
+
+    #[async_trait]
+    impl OpenStackFixProposer for ProposesNone {
+        async fn propose(
+            &self,
+            _request: OpenStackFixProposalRequest,
+            _principal: &RunPrincipal,
+        ) -> Result<OpenStackFixProposalOutcome, WorkflowError> {
+            Err(self.0.clone())
+        }
+    }
+
+    /// A fix that the workflow's role may not propose takes the Error output, which says why, as
+    /// does the run's log; what failed in OneUptime is for the server's log alone.
+    #[tokio::test]
+    async fn a_fix_the_role_may_not_propose_takes_error_and_says_why() -> Result<(), WorkflowError>
+    {
+        let reason = "You do not have permission to read alerts.";
+        for (answer, why) in [
+            (
+                WorkflowError::NotAuthorized(reason.to_string()),
+                format!("\"Propose an OpenStack fix\" was refused. This workflow runs as the custom role \"Reporter\", so its steps can do only what that role allows: {reason}"),
+            ),
+            (
+                WorkflowError::Internal("relation is missing".to_string()),
+                GENERIC_FAILURE_MESSAGE.to_string(),
+            ),
+        ] {
+            let mut harness = StepHarness::as_role("Reporter");
+            let mut ctx = harness.context();
+            ctx.project_id = "99999999-9999-4999-8999-999999999990";
+            let args = Map::from_iter([("command".to_string(), json!("openstack server list"))]);
+            let proposer = ProposesNone(answer);
+            let ran = run_openstack_propose_fix(&args, Some(&proposer), &mut ctx).await?;
+            assert_eq!(ran.execute_port, "error");
+            assert_eq!(ran.execute_port_reason.as_deref(), Some(why.as_str()));
+            assert_eq!(harness.logs.to_vec().last(), Some(&why));
+        }
+        Ok(())
     }
 
     #[tokio::test]

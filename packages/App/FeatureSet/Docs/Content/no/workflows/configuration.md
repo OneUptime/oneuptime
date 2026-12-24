@@ -214,7 +214,7 @@ Som standard kjører en arbeidsflyt med tillatelsene ovenfor, og de fleste arbei
 
 - Standard: tillatelsene ovenfor.
 - Prosjekteier: det en **Prosjekteier** kan gjøre i dette prosjektet, inkludert å endre hvem som er med i et team og hva et team kan gjøre. Bare en Prosjekteier kan velge det.
-- En egendefinert rolle: nøyaktig det en av prosjektets egendefinerte roller tillater. Bare den som kunne gitt et team den rollen, kan velge den.
+- En egendefinert rolle: nøyaktig det en av prosjektets egendefinerte roller tillater. Bare den som kunne gitt et team den rollen, kan velge den. Et **Kjør runbook**-trinn starter da bare de runbookene den rollen kan kjøre, og et **Foreslå en OpenStack-retting**-trinn krever det samme som å godkjenne en retting: tillatelse til å starte runbook-kjøringer i prosjektet.
 
 Uansett hva arbeidsflyten kjører som, leser et trinn aldri innstillinger som inneholder påloggingsinformasjon, ser aldri private hendelser, varsler eller episoder og endrer aldri API-nøkler, single sign-on eller SCIM-innstillinger. Når det gir et team en tillatelse eller en rolle, kan det bare gi det det selv har, og mangler det noe, nevner loggen til kjøringen tillatelsen.
 

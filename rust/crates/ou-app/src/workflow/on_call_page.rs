@@ -24,7 +24,7 @@ use uuid::Uuid;
 /// What a page that failed for a reason that is not the workflow's says; why is in the log.
 const COULD_NOT_BE_SENT: &str = "Nobody was paged: the page could not be sent.";
 
-/// Why a page with nobody to act as is refused: every page of a run has its run.
+/// Why a page of no run of its project is refused: it has nobody to act as there.
 const NOBODY_ASKS: &str =
     "Nobody was paged. This page does not say which workflow run it is of, so OneUptime cannot tell whom it may page.";
 
@@ -40,20 +40,12 @@ impl fmt::Debug for PgWorkflowOnCallPageBackend {
 
 #[async_trait]
 impl OnCallPageBackend for PgWorkflowOnCallPageBackend {
-    /// A page of no run has nobody's permissions, so it pages nobody.
-    async fn page(&self, _request: OnCallPageRequest) -> Result<OnCallPageResult, WorkflowError> {
-        Err(WorkflowError::NotAuthorized(NOBODY_ASKS.to_string()))
-    }
-
-    async fn page_with_principal(
+    async fn page(
         &self,
         request: OnCallPageRequest,
-        principal: Option<&RunPrincipal>,
+        principal: &RunPrincipal,
     ) -> Result<OnCallPageResult, WorkflowError> {
-        match principal {
-            Some(principal) => self.page_as(&request, principal).await,
-            None => self.page(request).await,
-        }
+        self.page_as(&request, principal).await
     }
 }
 
