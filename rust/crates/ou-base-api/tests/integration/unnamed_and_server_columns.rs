@@ -361,6 +361,38 @@ async fn a_create_takes_no_value_for_a_column_only_the_server_sets() -> TestResu
     Ok(())
 }
 
+/// A script or a relay that sends more than OneUptime knows still gets its
+/// incident: a field the record does not have is left out of a create. A read
+/// that names one says which it is, in the words the Terraform provider reads.
+#[tokio::test]
+async fn a_field_no_record_has_is_left_out_of_a_create_and_refused_in_a_read() -> TestResult {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let (app, token) = server(&exec, vec![UserPermission::allow("ProjectOwner")]).await?;
+    let signed_in = Some((token.as_str(), PROJECT));
+    for (path, table) in [("/api/incident", "Incident"), ("/api/alert", "Alert")] {
+        let sent = json!({ "data": { "title": "Checkout is down", "nope": "x", "source": {} } });
+        let (status, answer) = send(&app, Method::POST, path, signed_in, Some(sent)).await?;
+        assert_eq!(status, StatusCode::OK, "{path} {answer}");
+        assert!(!answer.contains("nope"), "{path} {answer}");
+        let rows = exec.all_rows(table);
+        assert_eq!(rows.len(), 1, "{path}");
+        assert_eq!(rows[0]["title"], json!("Checkout is down"), "{path}");
+        assert!(!rows[0].contains_key("nope"), "{path} {:?}", rows[0]);
+
+        let asked = json!({ "select": { "title": true, "nope": true } });
+        let list = format!("{path}/get-list");
+        let (status, answer) = send(&app, Method::POST, &list, signed_in, Some(asked)).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {answer}");
+        let refusal: Value = serde_json::from_str(&answer)?;
+        let words = format!(
+            "Invalid select clause. Cannot select on \"nope\". This column does not exist on {table}. Here are the columns you can select on instead: _id, "
+        );
+        let said = refusal["error"].as_str().unwrap_or_default();
+        assert!(said.starts_with(&words), "{path} {answer}");
+    }
+    Ok(())
+}
+
 /// A person's own rows - the ways to reach them, their rules and settings -
 /// go into projects they belong to, and no other.
 #[tokio::test]

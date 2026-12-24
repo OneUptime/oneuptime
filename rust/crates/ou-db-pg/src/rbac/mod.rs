@@ -6,6 +6,7 @@ mod engine_query;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use engine_columns_write::is_protected;
 use engine_columns_write::{is_disable_only_update, is_plan_gated_column_default};
 
 use crate::kept_columns;
@@ -88,7 +89,7 @@ const RECORD_ACTOR_COLUMNS: &[&str] = &[
 ];
 
 /// Relation property in `RECORD_ACTOR_COLUMNS` (`LAST_MODIFIED_BY_USER_COLUMN`).
-const LAST_MODIFIED_BY_USER_RELATION: &str = "lastModifiedByUser";
+pub(crate) const LAST_MODIFIED_BY_USER_RELATION: &str = "lastModifiedByUser";
 
 /// Columns merged with the concrete model's table ACL by `OnCallRuleBaseModel`.
 const ON_CALL_RULE_COLUMNS: &[&str] = &[

@@ -188,33 +188,48 @@ async fn create_and_update_read_file_and_data_as_node_reads_them() -> TestResult
         ["From the file"]
     );
 
-    // An array or a text is spread by index, as Node spreads it; OneUptime has no such field.
-    for (flags, sent) in [
-        (
-            vec!["--file", list.as_str()],
-            json!({ "0": { "title": "First" }, "1": 7, "incidentSeverityId": INCIDENT_HIGH }),
+    // An array or a text is spread by index, as Node spreads it. No incident has such fields, so
+    // OneUptime leaves them out, and makes the incident of the flags beside them.
+    let severity = ["--incident-severity-id", INCIDENT_HIGH];
+    let last_sent = || server.bodies("POST", "/api/incident").pop();
+    let out = server
+        .cli(
+            &[
+                &["incident", "create", "--file", list.as_str()],
+                &severity[..],
+            ]
+            .concat(),
+        )
+        .await;
+    assert_refused(
+        &out,
+        CliExitCode::GeneralError,
+        &format!(
+            "API error (400): title is required. Fill in Title, then try again.\n{FIELDS_HINT}"
         ),
-        (
-            vec!["--data", "\"ab\"", "--title", "T"],
-            json!({ "0": "a", "1": "b", "title": "T", "incidentSeverityId": INCIDENT_HIGH }),
-        ),
-    ] {
-        let mut argv = vec![
-            "incident",
-            "create",
-            "--incident-severity-id",
-            INCIDENT_HIGH,
-        ];
-        argv.extend(flags.iter().copied());
-        let out = server.cli(&argv).await;
-        assert_refused(
-            &out,
-            CliExitCode::GeneralError,
-            &format!("API error (400): Unknown column '0' on Incident.\n{FIELDS_HINT}"),
-        );
-        let bodies = server.bodies("POST", "/api/incident");
-        assert_eq!(bodies.last().map(|body| &body["data"]), Some(&sent));
-    }
+    );
+    assert_eq!(
+        last_sent().map(|body| body["data"].clone()),
+        Some(json!({ "0": { "title": "First" }, "1": 7, "incidentSeverityId": INCIDENT_HIGH }))
+    );
+    let from_text = [
+        "incident", "create", "--data", "\"ab\"", "--title", "T", "-q",
+    ];
+    let out = server.cli(&[&from_text[..], &severity[..]].concat()).await;
+    assert_eq!(out.exit_code, CliExitCode::Success, "{out:?}");
+    assert_eq!(
+        last_sent().map(|body| body["data"].clone()),
+        Some(json!({ "0": "a", "1": "b", "title": "T", "incidentSeverityId": INCIDENT_HIGH }))
+    );
+    assert_eq!(
+        server
+            .texts(
+                r#"SELECT "title" FROM "Incident" WHERE "_id" = $1::uuid"#,
+                &out.stdout
+            )
+            .await?,
+        ["T"]
+    );
     Ok(())
 }
 
