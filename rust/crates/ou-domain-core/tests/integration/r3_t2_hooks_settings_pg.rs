@@ -321,7 +321,7 @@ async fn r3_t2_09_connection_hooks_block_cross_tenant_and_cross_label_oracles() 
                 "name": "B Meraki",
                 "provider": "meraki",
                 "config": { "organizationId": "org-secret-42", "region": "global" },
-                "secrets": { "apiKey": "meraki-key-123" }
+                "secrets": { "apiKey": "a-meraki-dashboard-api-key" }
             })),
             &root,
             Vec::new(),

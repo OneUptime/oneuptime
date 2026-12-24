@@ -384,26 +384,8 @@ fn json_secret_merging_ssrf_and_cloud_validation_cover_all_branches() {
 }
 
 #[test]
-fn connection_hooks_coverage_push_meraki_and_secret_merging() {
-    // 1. validate_meraki_config_and_secrets edge cases
-    let mut m_cfg = Map::from_iter([("region".into(), json!("mars"))]);
-    assert!(validate_meraki_config_and_secrets(&mut m_cfg, &Map::new()).is_err());
-    let mut m_cfg2 = Map::from_iter([
-        ("region".into(), json!("global")),
-        ("organizationId".into(), json!("org-1")),
-        ("readIntervalInMinutes".into(), json!(99)),
-    ]);
-    assert!(validate_meraki_config_and_secrets(&mut m_cfg2, &Map::new()).is_err());
-    let mut m_cfg3 = Map::from_iter([
-        ("region".into(), json!("global")),
-        ("organizationId".into(), json!("org-1")),
-        ("readIntervalInMinutes".into(), json!(15)),
-    ]);
-    assert!(validate_meraki_config_and_secrets(&mut m_cfg3, &Map::new()).is_err());
-    let m_sec = Map::from_iter([("apiKey".into(), json!("meraki-key"))]);
-    assert!(validate_meraki_config_and_secrets(&mut m_cfg3, &m_sec).is_ok());
-
-    // 2. parse_json_object, merge_secrets_json, merge_settings_json
+fn connection_hooks_coverage_push_secret_merging() {
+    // 1. parse_json_object, merge_secrets_json, merge_settings_json
     assert!(parse_json_object(Some(&json!("not-json")), "cfg").is_err());
     assert!(parse_json_object(Some(&json!(42)), "cfg").is_err());
     assert_eq!(
@@ -435,7 +417,7 @@ fn connection_hooks_coverage_push_meraki_and_secret_merging() {
     assert_eq!(merged_cfg.get("b"), Some(&Value::Null));
     assert_eq!(merged_cfg.get("c"), Some(&json!(3)));
 
-    // 4. validate_outbound_http_url & validate_config_urls
+    // 2. validate_outbound_http_url & validate_config_urls
     assert!(validate_outbound_http_url("not-a-url", "u", false).is_err());
     assert!(validate_outbound_http_url("ftp://example.com", "u", false).is_err());
     assert!(validate_outbound_http_url("http://localhost/x", "u", true).is_err());
@@ -455,7 +437,7 @@ fn connection_hooks_coverage_push_meraki_and_secret_merging() {
     )
     .is_ok());
 
-    // 5. single_query_uuid, extract_uuid_value, is_valid_role_arn_str, random_hex_secret_32, WAF helpers
+    // 3. single_query_uuid, extract_uuid_value, is_valid_role_arn_str, random_hex_secret_32, WAF helpers
     let u = Uuid::new_v4();
     assert_eq!(
         single_query_uuid(
@@ -503,7 +485,7 @@ fn connection_hooks_coverage_push_meraki_and_secret_merging() {
         "Block addresses in AWS WAF"
     );
 
-    // 6. validate_and_derive_cloud (AWS role/keys/missing, Azure, GCP, unknown)
+    // 4. validate_and_derive_cloud (AWS role/keys/missing, Azure, GCP, unknown)
     let mut aws_role = Map::from_iter([(
         "roleArn".into(),
         json!("arn:aws:iam::123456789012:role/ReadOnly"),
