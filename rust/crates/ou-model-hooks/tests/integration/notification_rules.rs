@@ -2,7 +2,7 @@
 //! may say, and what the audit log is told when somebody changes another person's.
 
 use super::support::{refusal, TestResult, World};
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{AuditEvent, InteractionProps};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -465,21 +465,22 @@ async fn the_audit_log_is_told_of_changes_to_somebody_else_s_rules() -> TestResu
         rules.push(rule_of(&world, person, rule).await?);
         emails.push(email);
     }
+    // Every entry is of a rule of this project, and names the administrator.
+    let of_admin = |event: AuditEvent| {
+        assert_eq!(event.table_name, RULE);
+        assert_eq!(event.tenant_id, Some(world.project.to_string()));
+        assert_eq!(event.user_id, Some(admin.to_string()));
+        assert_eq!(event.actor_type, "User");
+        assert_eq!(event.actor_id, Some(admin.to_string()));
+        (event.operation, event.record_id)
+    };
     let told = || {
-        let told: Vec<_> = world.audit.updates();
-        told.into_iter()
+        let updates = world.audit.updates().into_iter();
+        updates
             .map(|update| {
-                assert_eq!(update.event.table_name, RULE);
-                assert_eq!(update.event.tenant_id, Some(world.project.to_string()));
-                assert_eq!(update.event.user_id, Some(admin.to_string()));
-                assert_eq!(update.event.actor_type, "User");
-                assert_eq!(update.event.actor_id, Some(admin.to_string()));
-                (
-                    update.event.operation,
-                    update.event.record_id,
-                    Value::Object(update.before),
-                    Value::Object(update.after),
-                )
+                let (operation, rule) = of_admin(update.event);
+                let (before, after) = (Value::Object(update.before), Value::Object(update.after));
+                (operation, rule, before, after)
             })
             .collect::<Vec<_>>()
     };
@@ -524,23 +525,22 @@ async fn the_audit_log_is_told_of_changes_to_somebody_else_s_rules() -> TestResu
     }
     world.delete(RULE, &[rules[0]], &as_linus).await?;
     assert_eq!(told().len(), before);
+    assert!(world.audit.deletes().is_empty());
 
     // A rule that is gone is all in its entry.
     world.delete(RULE, &rules[1..], &as_admin).await?;
-    let mut deleted = told().split_off(before);
-    deleted.sort_by_key(|entry| rules.iter().position(|rule| rule.to_string() == entry.1));
+    let deleted = world.audit.deletes().into_iter();
+    let mut deleted: Vec<_> = deleted.map(|(event, was)| (of_admin(event), was)).collect();
+    let place = |id: &String| rules.iter().position(|rule| rule.to_string() == *id);
+    deleted.sort_by_key(|((_, rule), _)| place(rule));
     assert_eq!(deleted.len(), 2);
-    for (entry, (index, person, minutes)) in deleted.iter().zip([(1, linus, 10), (2, ken, 15)]) {
-        let (operation, rule_id, was, is) = entry;
-        assert_eq!(
-            (operation.as_str(), rule_id),
-            ("delete", &rules[index].to_string())
-        );
+    let expected = [(1, linus, 10), (2, ken, 15)];
+    for ((entry, was), (index, person, minutes)) in deleted.into_iter().zip(expected) {
+        assert_eq!(entry, ("delete".to_string(), rules[index].to_string()));
         assert_eq!(was["userId"], json!(person));
         assert_eq!(was["ruleType"], json!(RULE_TYPE));
         assert_eq!(was["userEmailId"], json!(emails[index]));
         assert_eq!(was["notifyAfterMinutes"], json!(minutes));
-        assert_eq!(is, &json!({}));
     }
 
     // A new rule, which the audit log reads itself.
@@ -549,8 +549,9 @@ async fn the_audit_log_is_told_of_changes_to_somebody_else_s_rules() -> TestResu
     let own = new_rule(json!({"userEmailId": emails[3]}));
     world.create(RULE, own, &as_admin).await?;
     let events = world.audit.events();
-    let of_rules = events.iter().filter(|event| event.table_name == RULE);
-    let of_rules: Vec<_> = of_rules
+    let of_rules: Vec<_> = events
+        .iter()
+        .filter(|event| event.table_name == RULE && event.operation != "delete")
         .map(|event| (event.operation.as_str(), event.record_id.clone()))
         .collect();
     assert_eq!(of_rules, [("create", theirs.to_string())]);
@@ -579,5 +580,6 @@ async fn a_member_changes_no_rule_but_their_own() -> TestResult {
         [json!(0)]
     );
     assert_eq!(world.audit.updates(), []);
+    assert!(world.audit.deletes().is_empty());
     Ok(())
 }

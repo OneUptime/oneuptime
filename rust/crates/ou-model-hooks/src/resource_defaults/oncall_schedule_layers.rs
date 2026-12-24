@@ -176,7 +176,7 @@ fn read_count(written: &Value) -> Option<i64> {
 /// `refresher` does it at once where the server has one. Without one, the change is left due
 /// for the worker that tells the changes held for the API
 /// (`OnCallDutySchedule:TellLayerChanges`, every minute).
-pub async fn refresh_schedule_roster_via_refresher_or_fallback(
+async fn refresh_schedule_roster_via_refresher_or_fallback(
     pool: &PgPool,
     cache: Option<&dyn HookCache>,
     refresher: Option<&ScheduleRosterRefresherRelay>,
