@@ -8,7 +8,10 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Duration, Utc};
 use ou_crypto::timing_safe_equal;
-use ou_db_pg::{AuditEvent, RealtimeEvent, WorkflowTriggerEvent};
+use ou_db_pg::{
+    find_table, AuditEvent, InteractionProps, PgRow, RealtimeEvent, RecordChange,
+    WorkflowTriggerEvent,
+};
 use ou_http_kit::{OutboundTarget, SsrfPolicy};
 use ou_model_hooks::resource_defaults::{confirmation_link_sent_message, subscriber_phone};
 use ou_notifications::smtp_egress::{HostResolver, SystemResolver};
@@ -21,6 +24,7 @@ use regex_automata::meta::Regex;
 use serde_json::{json, Map, Value};
 use std::sync::LazyLock;
 use url::Url;
+use uuid::Uuid;
 
 // ============================================================================
 // Pure Validation & Token Helpers
@@ -559,6 +563,56 @@ pub(super) struct SubscriberHookEvent<'a> {
     pub(super) project_id: &'a str,
     pub(super) status_page_id: &'a str,
     pub(super) fields: Map<String, Value>,
+    /// The subscription as it was and as it is, for an update; `None` for a new one.
+    pub(super) change: Option<(&'a StatusPageSubscriberFull, &'a StatusPageSubscriberFull)>,
+}
+
+/// What the audit log tells of a subscription: what the subscriber chose, and the page's resources
+/// it is for by their IDs.
+fn subscription_told(sub: &StatusPageSubscriberFull) -> PgRow {
+    PgRow::from_iter(
+        [
+            ("isSubscriptionConfirmed", json!(sub.record.is_confirmed)),
+            ("isUnsubscribed", json!(sub.record.is_unsubscribed)),
+            (
+                "isSubscribedToAllResources",
+                json!(sub.is_subscribed_to_all_resources),
+            ),
+            (
+                "statusPageResources",
+                json!(sub.record.subscribed_resource_ids),
+            ),
+            (
+                "isSubscribedToAllEventTypes",
+                json!(sub.is_subscribed_to_all_event_types),
+            ),
+            ("statusPageEventTypes", json!(sub.status_page_event_types)),
+            ("language", json!(sub.language)),
+        ]
+        .map(|(column, value)| (column.to_string(), value)),
+    )
+}
+
+/// Tells the project's audit log what a subscriber changed of their subscription. No person of the
+/// project made the change: it is an event of the system.
+async fn tell_subscription_changed(
+    state: &PlatformDomainState,
+    before: &StatusPageSubscriberFull,
+    after: &StatusPageSubscriberFull,
+) {
+    let (Some(service), Some(table), Ok(id)) = (
+        state.hooked_service.as_ref(),
+        find_table("StatusPageSubscriber"),
+        Uuid::parse_str(&after.record.id),
+    ) else {
+        return;
+    };
+    let project = Uuid::parse_str(&after.record.project_id).ok();
+    let was = Some(subscription_told(before));
+    let change = RecordChange::new(id, project, was, subscription_told(after));
+    service
+        .record_update_in_audit_log(table, change, &InteractionProps::root())
+        .await;
 }
 
 /// Emits audit, workflow trigger, and realtime events for a subscriber write.
@@ -566,7 +620,9 @@ pub(super) async fn emit_subscriber_hooks(
     state: &PlatformDomainState,
     event: SubscriberHookEvent<'_>,
 ) {
-    if let Some(ref audit) = state.audit_emitter {
+    if let Some((before, after)) = event.change {
+        tell_subscription_changed(state, before, after).await;
+    } else if let Some(ref audit) = state.audit_emitter {
         audit
             .emit_audit(AuditEvent {
                 table_name: "StatusPageSubscriber".to_string(),

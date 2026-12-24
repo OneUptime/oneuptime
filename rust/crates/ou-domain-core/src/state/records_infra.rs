@@ -483,24 +483,48 @@ pub struct GlobalProbeMove {
     pub already_on_target: u64,
 }
 
-/// Audit log entry written by domain operations (e.g. packet capture download).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+/// What a handler did to a record round the database layer, as the audit log is told of it: a
+/// packet capture asked to stop, or downloaded.
+#[derive(Debug, Clone, PartialEq)]
 pub struct AuditLogEntry {
     /// Monotonic sequence number (proves ordering, e.g. audit written before bytes returned).
     pub sequence: u64,
-    /// Project UUID.
-    pub project_id: String,
-    /// Action name (e.g. `"PacketCapture.Download"`, `"PacketCapture.Stop"`).
-    pub action: String,
-    /// Target record UUID.
-    pub item_id: String,
-    /// Actor attribution (`User`, `ApiKey`, etc.).
-    pub actor_type: String,
-    /// Optional actor UUID.
-    pub actor_id: Option<String>,
+    /// The record, what was done to it by whom, and what that changed.
+    pub update: AuditUpdate,
     /// Timestamp ms.
     pub recorded_at_ms: i64,
+}
+
+impl AuditLogEntry {
+    /// `props` did `operation` (`update`, `download`) to a record of `table_name` at `at_ms`.
+    pub fn made_by(
+        props: &InteractionProps,
+        (table_name, operation): (&str, &str),
+        (record_id, project_id): (&str, &str),
+        at_ms: i64,
+    ) -> Self {
+        let project = Some(project_id.to_string());
+        Self {
+            sequence: 0,
+            update: AuditUpdate {
+                event: AuditEvent::made_by(props, table_name, operation, record_id, project),
+                before: Map::new(),
+                after: Map::new(),
+                include_columns: Vec::new(),
+            },
+            recorded_at_ms: at_ms,
+        }
+    }
+
+    /// The same entry, telling that `column` was `before` and is `after`: a column only OneUptime
+    /// writes, and this time because somebody asked for it.
+    #[must_use]
+    pub fn telling(mut self, column: &str, before: Value, after: Value) -> Self {
+        self.update.before.insert(column.to_string(), before);
+        self.update.after.insert(column.to_string(), after);
+        self.update.include_columns.push(column.to_string());
+        self
+    }
 }
 
 /// Network site record.

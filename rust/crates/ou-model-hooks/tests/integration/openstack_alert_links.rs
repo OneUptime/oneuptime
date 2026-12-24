@@ -2,7 +2,7 @@
 //! OneUptime recommends for a cloud waits for the alerts on what it stands on (#17286).
 
 use crate::support::{TestResult, World};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -59,6 +59,16 @@ impl World {
 
 fn as_it_is(_: &mut Value) {}
 
+/// The monitors an entry of the audit log says a monitor waits for.
+fn names_of(told: &Map<String, Value>) -> BTreeSet<String> {
+    let monitors = told.get("dependsOnMonitors").and_then(Value::as_array);
+    let names = monitors
+        .into_iter()
+        .flatten()
+        .map(|monitor| &monitor["name"]);
+    names.filter_map(Value::as_str).map(String::from).collect()
+}
+
 #[tokio::test]
 async fn a_clouds_alerts_wait_for_what_they_stand_on_whichever_is_made_first() -> TestResult {
     let world = ou_testkit::or_skip!(World::with_monitors().await?);
@@ -95,7 +105,7 @@ async fn a_clouds_alerts_wait_for_what_they_stand_on_whichever_is_made_first() -
     assert_eq!(world.waits_for(logs_of_lab).await?, own);
     assert_eq!(world.waits_for(compute).await?, BTreeSet::from([rabbitmq]));
 
-    // The audit log says that they were changed.
+    // The audit log says that they were changed, and which monitors each waits for now.
     let changed: BTreeSet<String> = world
         .audit
         .events()
@@ -106,6 +116,15 @@ async fn a_clouds_alerts_wait_for_what_they_stand_on_whichever_is_made_first() -
     let linked = [compute, logs, compute_of_lab, logs_of_lab];
     let linked = BTreeSet::from(linked.map(|monitor| monitor.to_string()));
     assert_eq!(changed, linked);
+    let told = world.audit.updates().into_iter();
+    let told: Vec<_> = told
+        .filter(|update| update.event.record_id == compute_of_lab.to_string())
+        .map(|update| [names_of(&update.before), names_of(&update.after)])
+        .collect();
+    let website = "Website".to_string();
+    let rabbitmq = format!("lab - {RABBITMQ_DOWN}");
+    let now = BTreeSet::from([website.clone(), rabbitmq]);
+    assert_eq!(told, [[BTreeSet::from([website]), now]]);
     Ok(())
 }
 

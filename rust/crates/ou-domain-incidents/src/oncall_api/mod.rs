@@ -32,6 +32,7 @@
 //! - `HolidayCalendarAPI`: `POST /holiday-calendar/:id/read-now`
 
 mod keypad_ladder_holidays;
+mod layers_audit;
 mod pass_on_readiness;
 mod schedules;
 mod setup_reminder;
@@ -40,6 +41,7 @@ mod timeline;
 
 pub use keypad_ladder_holidays::mobile_oncall_contract_routes;
 use keypad_ladder_holidays::*;
+use layers_audit::LayersAudit;
 use pass_on_readiness::*;
 use schedules::*;
 use setup_reminder::readiness_send_setup_reminder;
