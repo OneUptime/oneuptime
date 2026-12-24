@@ -9,7 +9,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use ou_cache::CacheBackend;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::InteractionProps;
-use ou_model_hooks::probe_flags::TELL_OWNERS_OF_PROBES_JOB;
+use ou_model_hooks::probe_flags::{TELL_OWNERS_OF_GIVEN_MONITORS_JOB, TELL_OWNERS_OF_PROBES_JOB};
 use ou_model_hooks::probe_pending_work::{feature, key_for, ProbePendingWork};
 use serde_json::{json, Map, Value};
 use sqlx::AssertSqlSafe;
@@ -74,6 +74,20 @@ impl World {
             .bind(TELL_OWNERS_OF_PROBES_JOB)
             .bind(monitor.to_string());
         Ok(news.fetch_all(&self.pool).await?)
+    }
+
+    /// The monitors of the probe whose owners are told what it does for them, one list for each
+    /// job of the workers.
+    async fn told_of_monitors_of(&self, probe: Uuid) -> TestResult<Vec<Value>> {
+        let told = sqlx::query_scalar(
+            r#"SELECT "payload"->'data'->'monitorIds' FROM "ou_jobs"
+               WHERE "payload"->>'jobName' = $1 AND "payload"->'data'->>'probeId' = $2
+               ORDER BY "id""#,
+        );
+        let told = told
+            .bind(TELL_OWNERS_OF_GIVEN_MONITORS_JOB)
+            .bind(probe.to_string());
+        Ok(told.fetch_all(&self.pool).await?)
     }
 }
 
@@ -401,6 +415,47 @@ async fn a_probe_that_goes_away_is_said_by_the_monitors_only_it_checks() -> Test
         world.update("Probe", &[probe], written, &root).await?;
         assert_eq!(world.says(alone).await?, says, "{connection}");
         assert_eq!(world.says(shared).await?, CHECKED, "{connection}");
+    }
+    Ok(())
+}
+
+/// A global probe that was gone is written as connected when it registers again. The owners of the
+/// monitors that only it checks hear once that they are checked again; those of OneUptime Cloud,
+/// which looks after its global probes itself, hear nothing, as when it went away.
+#[tokio::test]
+async fn owners_hear_that_their_monitors_are_checked_when_a_global_probe_registers_again(
+) -> TestResult {
+    for is_cloud in [false, true] {
+        let world = World::with(|deps| deps.with_billing_enabled(is_cloud)).await?;
+        let world = ou_testkit::or_skip!(world);
+        let root = ou_db_pg::InteractionProps::root();
+        let global = world.add_probe("disconnected", true).await?;
+        let another = world.add_probe("connected", false).await?;
+        let (alone, shared) = (
+            world.add_monitor("Website").await?,
+            world.add_monitor("Website").await?,
+        );
+        for (monitor, probe) in [(alone, global), (shared, global), (shared, another)] {
+            world.create(ROW, world.on(monitor, probe), &root).await?;
+        }
+        assert_eq!(world.told_of_monitors_of(global).await?.len(), 0);
+
+        let registered = json!({"name": "Frankfurt", "connectionStatus": "connected"});
+        for _ in 0..2 {
+            let registered = registered.clone();
+            world.update("Probe", &[global], registered, &root).await?;
+            assert_eq!(world.says(alone).await?, CHECKED, "cloud: {is_cloud}");
+        }
+        let told = if is_cloud {
+            Vec::new()
+        } else {
+            vec![json!([alone])]
+        };
+        assert_eq!(
+            world.told_of_monitors_of(global).await?,
+            told,
+            "cloud: {is_cloud}"
+        );
     }
     Ok(())
 }
