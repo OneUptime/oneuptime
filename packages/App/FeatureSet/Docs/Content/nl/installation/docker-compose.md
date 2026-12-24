@@ -164,7 +164,7 @@ Werkt er iets niet, voer dan de doctor van de snelstart uit naast `compose.quick
 docker compose -f compose.quickstart.yml run --rm doctor
 ```
 
-Hij controleert of PostgreSQL, Valkey en ClickHouse antwoorden en of de app gereed is, vraagt OneUptime wat het van zichzelf ziet, zoals `npm run doctor` doet, en somt op wat er mis is, het ergste eerst, elk met de oplossing, en daarna wat het weten waard is maar geen fout is, gemarkeerd met •, zoals welke producten zijn uitgeschakeld. Hij eindigt met `1` wanneer iets dat met ✗ is gemarkeerd moet worden opgelost, en accepteert `--json` en `--quiet` zoals `npm run doctor`. De containers zelf ziet hij niet, en hij zegt daarvoor `docker compose -f compose.quickstart.yml ps` uit te voeren, tenzij u hem voor die run de Docker-socket geeft, alleen-lezen:
+Hij controleert of PostgreSQL en ClickHouse antwoorden (en Valkey, als `.env` er een noemt) en of de app gereed is, vraagt OneUptime wat het van zichzelf ziet, zoals `npm run doctor` doet, en somt op wat er mis is, het ergste eerst, elk met de oplossing, en daarna wat het weten waard is maar geen fout is, gemarkeerd met •, zoals welke producten zijn uitgeschakeld. Hij eindigt met `1` wanneer iets dat met ✗ is gemarkeerd moet worden opgelost, en accepteert `--json` en `--quiet` zoals `npm run doctor`. De containers zelf ziet hij niet, en hij zegt daarvoor `docker compose -f compose.quickstart.yml ps` uit te voeren, tenzij u hem voor die run de Docker-socket geeft, alleen-lezen:
 
 ```bash
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor

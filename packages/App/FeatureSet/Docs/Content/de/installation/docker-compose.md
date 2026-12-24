@@ -164,7 +164,7 @@ Wenn etwas nicht funktioniert, führen Sie den Doctor des Schnellstarts neben `c
 docker compose -f compose.quickstart.yml run --rm doctor
 ```
 
-Er prüft, ob PostgreSQL, Valkey und ClickHouse antworten und ob die App bereit ist, fragt OneUptime, was es an sich selbst sieht, wie `npm run doctor`, und listet auf, was falsch ist, das Schlimmste zuerst, jeweils mit der Behebung, dann, was wissenswert, aber kein Fehler ist, mit • markiert, etwa welche Produkte abgeschaltet sind. Er endet mit `1`, wenn etwas mit ✗ Markiertes behoben werden muss, und nimmt `--json` und `--quiet` wie `npm run doctor` an. Die Container selbst sieht er nicht und sagt, dass Sie dafür `docker compose -f compose.quickstart.yml ps` ausführen sollen, es sei denn, Sie geben ihm für diesen Lauf den Docker-Socket, schreibgeschützt:
+Er prüft, ob PostgreSQL und ClickHouse antworten (und Valkey, wenn `.env` eines nennt) und ob die App bereit ist, fragt OneUptime, was es an sich selbst sieht, wie `npm run doctor`, und listet auf, was falsch ist, das Schlimmste zuerst, jeweils mit der Behebung, dann, was wissenswert, aber kein Fehler ist, mit • markiert, etwa welche Produkte abgeschaltet sind. Er endet mit `1`, wenn etwas mit ✗ Markiertes behoben werden muss, und nimmt `--json` und `--quiet` wie `npm run doctor` an. Die Container selbst sieht er nicht und sagt, dass Sie dafür `docker compose -f compose.quickstart.yml ps` ausführen sollen, es sei denn, Sie geben ihm für diesen Lauf den Docker-Socket, schreibgeschützt:
 
 ```bash
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
