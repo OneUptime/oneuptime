@@ -1,16 +1,16 @@
-//! What an edit changed of an incident, an alert, a maintenance event or a monitor, as one entry
-//! of its feed that its Slack, Microsoft Teams, Mattermost and Matrix channels hear (the end of
-//! Node's `IncidentService.onUpdateSuccess`, `AlertService.onUpdateSuccess`,
+//! What an edit changed of an incident, an alert, an episode, a maintenance event or a monitor, as
+//! one entry of its feed that its Slack, Microsoft Teams, Mattermost and Matrix channels hear (the
+//! end of Node's `IncidentService.onUpdateSuccess`, `AlertService.onUpdateSuccess`,
 //! `ScheduledMaintenanceService.onUpdateSuccess` and `MonitorService.onUpdateSuccess`, with
 //! `EventFieldChange`, `ScheduledMaintenanceFieldChange` and `CustomFieldFeedChange`): a section
 //! for each thing that is another than before, and the updates those are, for the rules that
-//! choose them. An edit that changes nothing says nothing. A maintenance event's entry is kept to
-//! its feed.
+//! choose them. An edit that changes nothing says nothing. An episode's and a maintenance event's
+//! entries are kept to their feeds.
 
 use crate::created_entries::{
     affected_lines, date, moment as moment_of, moment_text, select_affected,
 };
-use crate::feed::{columns, text_of, BLUE_500, GRAY_500};
+use crate::feed::{color_of, columns, text_of, BLUE_500, GRAY_500, YELLOW_500};
 use crate::incident_feed::FeedApiKeyActor;
 use crate::js;
 use crate::record_entries::{RecordEntry, RecordFeeds, RecordName};
@@ -143,6 +143,9 @@ struct Picked {
 /// What an edit of a kind of record can change.
 struct Edits {
     entry_type: &'static str,
+    /// The type of the entry of an edit that changes nothing but the severity, said in the
+    /// severity's color; none for a kind that tells of it as of anything else.
+    severity_entry_type: Option<&'static str>,
     /// The table of the project's custom fields of the kind; none for a kind whose entry does not
     /// tell of them.
     custom_fields: Option<&'static str>,
@@ -222,9 +225,27 @@ fn monitor_opening(name: &RecordName, has_author: bool) -> MarkdownText {
 
 const INCIDENT_TEXTS: [TextColumn; 4] = texts("Incident Description");
 const ALERT_TEXTS: [TextColumn; 4] = texts("Alert Description");
+const ALERT_EPISODE_TEXTS: [TextColumn; 4] = texts("Episode Description");
+const INCIDENT_EPISODE_TEXTS: [TextColumn; 5] = {
+    let [title, root_cause, description, remediation_notes] = texts("Episode Description");
+    let postmortem_note = TextColumn {
+        column: "postmortemNote",
+        heading: "📘 Postmortem Note",
+        when_empty: "Postmortem note removed.",
+        shown: Shown::Markdown,
+    };
+    [
+        title,
+        root_cause,
+        description,
+        remediation_notes,
+        postmortem_note,
+    ]
+};
 
 const INCIDENT: Edits = Edits {
     entry_type: "IncidentUpdated",
+    severity_entry_type: None,
     custom_fields: Some("IncidentCustomField"),
     texts: &INCIDENT_TEXTS,
     lists: &[LABELS],
@@ -253,6 +274,7 @@ const INCIDENT: Edits = Edits {
 
 const ALERT: Edits = Edits {
     entry_type: "AlertUpdated",
+    severity_entry_type: None,
     custom_fields: Some("AlertCustomField"),
     texts: &ALERT_TEXTS,
     lists: &[LABELS],
@@ -270,6 +292,44 @@ const ALERT: Edits = Edits {
     opening: record_opening,
 };
 
+const fn episode(texts: &'static [TextColumn], severity: &'static [Picked]) -> Edits {
+    Edits {
+        entry_type: "EpisodeUpdated",
+        severity_entry_type: Some("SeverityChanged"),
+        custom_fields: None,
+        texts,
+        lists: &[LABELS],
+        picked: severity,
+        tells_monitors: false,
+        tells_resources: false,
+        has_monitor_status: false,
+        is_posted: false,
+        opening: record_opening,
+    }
+}
+
+const INCIDENT_EPISODE: Edits = episode(
+    &INCIDENT_EPISODE_TEXTS,
+    &[Picked {
+        column: "incidentSeverityId",
+        relation: "incidentSeverity",
+        heading: "⚠️ Episode Severity",
+        when_empty: None,
+        kind: WorkspaceUpdateKind::SeverityChanges,
+    }],
+);
+
+const ALERT_EPISODE: Edits = episode(
+    &ALERT_EPISODE_TEXTS,
+    &[Picked {
+        column: "alertSeverityId",
+        relation: "alertSeverity",
+        heading: "⚠️ Episode Severity",
+        when_empty: None,
+        kind: WorkspaceUpdateKind::SeverityChanges,
+    }],
+);
+
 const fn time(column: &'static str, heading: &'static str, when_empty: &'static str) -> TextColumn {
     TextColumn {
         column,
@@ -281,6 +341,7 @@ const fn time(column: &'static str, heading: &'static str, when_empty: &'static 
 
 const MAINTENANCE: Edits = Edits {
     entry_type: "ScheduledMaintenanceUpdated",
+    severity_entry_type: None,
     custom_fields: None,
     texts: &[
         TextColumn {
@@ -334,6 +395,7 @@ const MAINTENANCE: Edits = Edits {
 /// A monitor's name and description, both shown as typed, and its labels (`MONITOR_FIELDS`).
 const MONITOR: Edits = Edits {
     entry_type: "MonitorUpdated",
+    severity_entry_type: None,
     custom_fields: None,
     texts: &[
         TextColumn {
@@ -362,6 +424,8 @@ const fn edits_of(record: WorkspaceEventType) -> Option<&'static Edits> {
     match record {
         WorkspaceEventType::Incident => Some(&INCIDENT),
         WorkspaceEventType::Alert => Some(&ALERT),
+        WorkspaceEventType::IncidentEpisode => Some(&INCIDENT_EPISODE),
+        WorkspaceEventType::AlertEpisode => Some(&ALERT_EPISODE),
         WorkspaceEventType::ScheduledMaintenance => Some(&MAINTENANCE),
         WorkspaceEventType::Monitor => Some(&MONITOR),
         _ => None,
@@ -423,6 +487,13 @@ pub fn select_to_tell(record: WorkspaceEventType, written: &PgRow) -> Option<Map
                 relation.to_string(),
                 json!({ "_id": true, "name": true, "projectId": true }),
             );
+        }
+    }
+    if edits.severity_entry_type.is_some() {
+        for picked in edits.picked {
+            if let Some(Value::Object(read)) = select.get_mut(picked.relation) {
+                read.insert("color".to_string(), json!(true));
+            }
         }
     }
     select.extend(affected);
@@ -511,6 +582,22 @@ fn picked_changes(edits: &Edits, before: &PgRow, after: &PgRow, said: &mut Said)
             said.add(picked.kind, section(picked.heading, MarkdownArg::Text(now)));
         }
     }
+}
+
+/// "Episode severity changed to **Critical**", in the color of the severity `after` has: what is
+/// said when OneUptime raises it for a more severe record that joined the episode, and when
+/// somebody picks another and changes nothing else (`IncidentEpisodeService.updateEpisodeSeverity`).
+fn severity_entry(entry_type: &'static str, edits: &Edits, after: &PgRow) -> Option<RecordEntry> {
+    let severity = edits
+        .picked
+        .iter()
+        .find_map(|picked| after.get(picked.relation)?.as_object())?;
+    let said = FeedMarkdown::template(
+        &["Episode severity changed to **", "**"],
+        &[MarkdownArg::Text(text_of(severity, "name")?)],
+    );
+    let color = color_of(severity).unwrap_or(YELLOW_500);
+    Some(RecordEntry::new(entry_type, said.into_string()).color(color))
 }
 
 /// Says what an event affects now, when an edit changed that. One that affects nothing any more
@@ -777,9 +864,9 @@ impl Said {
 }
 
 impl RecordFeeds {
-    /// Writes in the feed of an incident, an alert, a maintenance event or a monitor what an edit
-    /// changed of it, and posts it in its channels. `before` is the record as [`select_to_tell`]
-    /// read it before the edit.
+    /// Writes in the feed of an incident, an alert, an episode, a maintenance event or a monitor
+    /// what an edit changed of it, and posts it in its channels. `before` is the record as
+    /// [`select_to_tell`] read it before the edit.
     pub async fn tell_edited(
         &self,
         service: &PgService,
@@ -846,7 +933,6 @@ impl RecordFeeds {
         if said.kinds.is_empty() {
             return Ok(());
         }
-        let name = self.name(service, record).await?;
         let user_id = props.user_id.clone().filter(|id| !id.is_empty());
         // A monitor's entries are credited to a person alone: an API key's change has no author
         // (`MonitorFeedService.createMonitorFeedItem`).
@@ -856,11 +942,20 @@ impl RecordFeeds {
         } else {
             FeedApiKeyActor::from_props(props)
         };
-        let has_author = user_id.is_some() || api_key.api_key_id.is_some();
-        let opening = (edits.opening)(&name, has_author);
-        let mut entry = RecordEntry::new(edits.entry_type, format!("{opening}{}", said.sections))
-            .color(GRAY_500)
-            .made_by_actor(user_id, api_key);
+        let severity = edits
+            .severity_entry_type
+            .filter(|_| said.kinds == [WorkspaceUpdateKind::SeverityChanges])
+            .and_then(|entry_type| severity_entry(entry_type, edits, after));
+        let entry = if let Some(entry) = severity {
+            entry
+        } else {
+            let name = self.name(service, record).await?;
+            let has_author = user_id.is_some() || api_key.api_key_id.is_some();
+            let opening = (edits.opening)(&name, has_author);
+            RecordEntry::new(edits.entry_type, format!("{opening}{}", said.sections))
+                .color(GRAY_500)
+        };
+        let mut entry = entry.made_by_actor(user_id, api_key);
         if edits.is_posted {
             entry = entry.posted_with_author();
             // A monitor's rules choose no updates: its entries go wherever its messages go.
@@ -1010,6 +1105,21 @@ mod tests {
                 WorkspaceUpdateKind::SeverityChanges
             ]
         );
+    }
+
+    #[test]
+    fn a_new_severity_of_an_episode_is_named_in_its_color() {
+        let said = "Episode severity changed to **Sev \\*1\\***";
+        for (color, expected) in [(json!("#ff0000"), "#ff0000"), (Value::Null, YELLOW_500)] {
+            let after = row(json!({
+                "alertSeverity": { "_id": "s1", "name": "Sev *1*", "color": color },
+            }));
+            let entry = severity_entry("SeverityChanged", &ALERT_EPISODE, &after);
+            let expected = RecordEntry::new("SeverityChanged", said).color(expected);
+            assert_eq!(entry, Some(expected));
+        }
+        let entry = severity_entry("SeverityChanged", &ALERT_EPISODE, &PgRow::new());
+        assert_eq!(entry, None);
     }
 
     #[test]
@@ -1195,14 +1305,25 @@ mod tests {
         ] {
             assert!(select.contains_key(column), "{column}");
         }
-        let select = select_to_tell(WorkspaceEventType::Alert, &row(json!({ "title": "x" })))
-            .unwrap_or_default();
+        let title = row(json!({ "title": "x" }));
+        let select = select_to_tell(WorkspaceEventType::Alert, &title).unwrap_or_default();
         assert!(select.contains_key("alertSeverity") && !select.contains_key("postmortemStatus"));
-        assert_eq!(
-            select_to_tell(
-                WorkspaceEventType::AlertEpisode,
-                &row(json!({ "title": "x" }))
+        assert_eq!(select["alertSeverity"].get("color"), None);
+        for (episode, severity, has_postmortem) in [
+            (
+                WorkspaceEventType::IncidentEpisode,
+                "incidentSeverity",
+                true,
             ),
+            (WorkspaceEventType::AlertEpisode, "alertSeverity", false),
+        ] {
+            let select = select_to_tell(episode, &title).unwrap_or_default();
+            assert_eq!(select[severity]["color"], json!(true));
+            assert_eq!(select.contains_key("postmortemNote"), has_postmortem);
+            assert!(!select.contains_key("monitors") && !select.contains_key("customFields"));
+        }
+        assert_eq!(
+            select_to_tell(WorkspaceEventType::OnCallDutyPolicy, &title),
             None
         );
     }
