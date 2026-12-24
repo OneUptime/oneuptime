@@ -31,8 +31,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use chrono::{DateTime, Utc};
-use ou_auth::default_notification_settings::seed_default_notification_settings_for_user;
+use chrono::Utc;
 use ou_auth::request_transport::{is_forwarded_https, is_installation_address};
 use ou_auth::HttpProtocol;
 use ou_billing::{SubscriptionPlan, SubscriptionPlans};
@@ -103,6 +102,8 @@ pub struct PgCloudMarketplaceState {
     pub stripe: Option<Arc<StripeBillingProvider>>,
     /// Where a purchase is completed one at a time (Valkey's locks on a server that has it).
     pub semaphore: Arc<Semaphore>,
+    /// What completes a project made for a purchase, and who hears of it.
+    pub new_projects: NewProjects,
     /// The cache a project's pay-as-you-go answers are kept in.
     pub cache: Option<Arc<dyn CacheBackend>>,
 }
@@ -147,6 +148,7 @@ impl PgCloudMarketplaceState {
             Arc::clone(&oidc_verifier),
         ));
         Self {
+            new_projects: NewProjects::on(store.pool().clone()),
             store,
             is_billing_enabled: is_billing_enabled(env),
             public_origin,
@@ -983,9 +985,14 @@ async fn complete_purchase(
         ClaimProjectTarget::CreateNew { name, plan_id } => {
             let plan = new_project_plan(&state.plans, &name, &plan_id)?;
             // Asked before the marketplace activates anything this could not then link.
-            let (_, may_create) = may_create_project(state.store.pool(), caller, user_id).await?;
+            let pool = state.store.pool();
+            let (_, may_create) = may_create_project(pool, caller, user_id).await?;
             if !may_create {
                 return Err(thrown(StatusCode::FORBIDDEN, PROJECT_CREATION_RESTRICTED));
+            }
+            let taken = refuse_taken_name(pool, user_id, &name).await;
+            if let Some(taken) = taken.map_err(|failure| caller.failed(failure))? {
+                return Err(caller.thrown_error(&taken));
             }
             Choice::New { name, plan }
         }
@@ -1041,8 +1048,7 @@ async fn complete_purchase(
     let notices = state.store.notices();
     notices.subscription_changed(pool, project_id, &[]).await;
     if let Choice::New { .. } = choice {
-        // As for anyone who joins a project; one who has none is told by default.
-        let _ = seed_default_notification_settings_for_user(pool, project_id, user_id).await;
+        state.new_projects.complete(project_id, user_id).await;
     }
     // A project the move serves again has its probe work made due now (#12697).
     let cache = notices.cache.as_deref();
@@ -1113,46 +1119,4 @@ async fn pg_project_usage_handler(
     let usage = state.store.project_usage(pid, Utc::now()).await;
     let usage = usage.map_err(|failure| caller.failed(failure))?;
     Ok((StatusCode::OK, Json(usage)).into_response())
-}
-
-/// A project billed through a marketplace, as it is made (`MarketplacePurchaseClaim.createProject`).
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct MarketplaceProject<'a> {
-    pub name: &'a str,
-    pub marketplace: &'a str,
-    pub plan_id: Option<&'a str>,
-    pub plan_name: Option<&'a str>,
-    /// When the trial of its plan ends.
-    pub trial_ends_at: Option<DateTime<Utc>>,
-}
-
-/// Makes `project`, owned by `owner`, with what every new project has.
-pub(crate) async fn insert_marketplace_project(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    id: Uuid,
-    owner: Uuid,
-    project: MarketplaceProject<'_>,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        r#"INSERT INTO "Project" (
-               "_id", "version", "name", "slug", "createdByUserId",
-               "billingMarketplace", "paymentProviderPlanId", "planName", "trialEndsAt",
-               "paymentProviderSubscriptionStatus",
-               "paymentProviderMeteredSubscriptionStatus",
-               "welcomeChecklistState"
-           )
-           VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, 'active', 'active',
-                   '{"startedWithOutcomes": true}'::jsonb)"#,
-    )
-    .bind(id)
-    .bind(project.name)
-    .bind(format!("mp-{}", id.simple()))
-    .bind(owner)
-    .bind(project.marketplace)
-    .bind(project.plan_id)
-    .bind(project.plan_name)
-    .bind(project.trial_ends_at)
-    .execute(&mut **tx)
-    .await?;
-    seed_marketplace_project_defaults(tx, id, owner).await
 }

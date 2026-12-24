@@ -26,7 +26,9 @@ use crate::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use crate::marketplace_clients::{
     OidcJwtVerifier, OidcVerifyError, VERCEL_MARKETPLACE_ISSUER, VERCEL_MARKETPLACE_JWKS_URL,
 };
-use crate::pg_marketplace::{insert_marketplace_project, MarketplaceProject};
+use crate::pg_marketplace::{
+    insert_marketplace_project, refuse_taken_name, MarketplaceProject, NewProjects,
+};
 use crate::plan_change_notices::SubscriptionNotices;
 use crate::server::is_billing_enabled;
 use crate::vercel_marketplace_api::VercelMarketplaceApi;
@@ -43,7 +45,6 @@ use axum::routing::{get, post, put};
 use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_auth::crypto_tokens::PasswordHash;
-use ou_auth::default_notification_settings::seed_default_notification_settings_for_user;
 use ou_billing::{SubscriptionPlan, SubscriptionPlans};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::CacheBackend;
@@ -52,8 +53,7 @@ use ou_db_pg::server_products::{
     product_off_message, OffProduct, ProductKey, ServerProducts, SERVER_PRODUCTS_ENV_VAR,
 };
 use ou_db_pg::{
-    find_table, CreateBy, DbError, DeleteBy, InteractionProps, PermissionRefreshRelay,
-    PermissionRefresher, PgService,
+    find_table, CreateBy, DbError, DeleteBy, InteractionProps, PermissionRefresher, PgService,
 };
 use ou_domain_core::billing_projects::{PlanChanged, ProjectBillingHooks};
 use ou_domain_core::saas_analytics::SaasAnalytics;
@@ -67,6 +67,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const MAX_RESOURCE_NAME_LENGTH: usize = 100;
+const CANNOT_BE_PROVISIONED: &str = "The resource cannot be provisioned as asked.";
 const MAX_IDEMPOTENCY_KEY_LENGTH: usize = 200;
 /// The longest a rotated key keeps working: 30 days.
 const MAX_OLD_KEY_HOURS: f64 = 720.0;
@@ -483,8 +484,9 @@ pub struct VercelProvider {
     /// through them, as one made in the Dashboard is (`None` makes none), and somebody who left
     /// the Vercel team is taken out of its projects.
     records: Option<Arc<PgService>>,
-    /// What builds a person's permissions again once they are out of a project.
-    permissions: PermissionRefreshRelay,
+    /// What completes a resource's new project, who hears of it, and what builds a person's
+    /// permissions again once they are in a project, or out of one.
+    new_projects: NewProjects,
     /// The `SERVER_PRODUCTS` a master admin starts the server with, and whether telemetry
     /// ingestion is stopped: whether Status Pages is switched off is read with them.
     server_products_env: (String, bool),
@@ -511,6 +513,7 @@ impl VercelProvider {
             .get_non_empty("HOST")
             .unwrap_or_else(|| "localhost".to_string());
         Self {
+            new_projects: NewProjects::on(pool.clone()),
             pool,
             client: VercelClient::from_env(env),
             verifier: Arc::new(OidcJwtVerifier::new()),
@@ -532,7 +535,6 @@ impl VercelProvider {
             previous_encryption_secret: env.previous_encryption_secret(),
             public_origin: format!("{}://{host}", env.http_protocol()),
             records: None,
-            permissions: PermissionRefreshRelay::new(),
             server_products_env: (
                 env.get(SERVER_PRODUCTS_ENV_VAR)
                     .unwrap_or_default()
@@ -542,16 +544,12 @@ impl VercelProvider {
         }
     }
 
-    /// The same, writing what it makes and takes away through the server's `records`, and
-    /// building people's permissions again through `permissions`.
+    /// The same, writing what it makes and takes away through the server's records, which
+    /// `new_projects` completes its projects with.
     #[must_use]
-    pub fn with_records(
-        mut self,
-        records: Arc<PgService>,
-        permissions: PermissionRefreshRelay,
-    ) -> Self {
-        self.records = Some(records);
-        self.permissions = permissions;
+    pub fn with_records(mut self, new_projects: NewProjects) -> Self {
+        self.records = Some(Arc::clone(&new_projects.records));
+        self.new_projects = new_projects;
         self
     }
 
@@ -835,10 +833,7 @@ impl VercelProvider {
             fields.push(("productId", "The product is required.".to_string()));
         }
         let (Some(plan), true) = (plan, fields.is_empty()) else {
-            return Err(VercelRefusal::invalid(
-                "The resource cannot be provisioned as asked.",
-                fields,
-            ));
+            return Err(VercelRefusal::invalid(CANNOT_BE_PROVISIONED, fields));
         };
 
         let mut tx = self.pool.begin().await?;
@@ -861,17 +856,21 @@ impl VercelProvider {
             Some(resource_id) => resource_id,
             None => {
                 let (owner, email) = self.owner(&mut tx, person).await?;
+                if let Some(taken) = refuse_taken_name(&mut *tx, owner, name).await? {
+                    return Err(VercelRefusal::invalid(
+                        CANNOT_BE_PROVISIONED,
+                        vec![("name", taken.to_string())],
+                    ));
+                }
                 let resource_id = Uuid::new_v4().to_string();
-                let project_id = Uuid::new_v4();
-                let trial = plan.trial_period().filter(|days| *days > 0);
                 let project = MarketplaceProject {
                     name,
+                    owner,
                     marketplace: "Vercel",
-                    plan_id: plan.monthly_plan_id(),
-                    plan_name: Some(plan.name()),
-                    trial_ends_at: trial.map(|days| Utc::now() + ChronoDuration::days(days)),
+                    plan,
+                    now: Utc::now(),
                 };
-                insert_marketplace_project(&mut tx, project_id, owner, project).await?;
+                let project_id = insert_marketplace_project(&mut tx, project).await?;
                 let key = self
                     .insert_ingestion_key(&mut *tx, project_id, name, Some(owner))
                     .await?;
@@ -904,12 +903,10 @@ impl VercelProvider {
                 .execute(&mut *tx)
                 .await?;
                 tx.commit().await?;
-                // As for anyone who joins a project; one who has none is told by default.
-                let _ = seed_default_notification_settings_for_user(&self.pool, project_id, owner)
-                    .await;
                 self.notices
                     .subscription_changed(&self.pool, project_id, &[])
                     .await;
+                self.new_projects.complete(project_id, owner).await;
                 tracing::info!("Vercel installation {installation_id} provisioned resource {resource_id} as project {project_id}.");
                 resource_id
             }
@@ -1716,6 +1713,7 @@ async fn remove_member(
     // Once more for all of them: a project whose own refresh failed would let them in until
     // what is kept of their permissions runs out.
     provider
+        .new_projects
         .permissions
         .refresh_all_permissions(&person.to_string())
         .await

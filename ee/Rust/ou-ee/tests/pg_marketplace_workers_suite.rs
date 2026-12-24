@@ -716,6 +716,22 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
         store.link_to_project(linked_again).await,
         Err(CompleteClaimError::AlreadyClaimed)
     );
+    // Nor is a project made for it, which nothing would pay for.
+    let for_a_new_one = PurchaseLink {
+        target: LinkTarget::New {
+            name: "Unpaid",
+            plan: &growth,
+        },
+        ..linked_again
+    };
+    assert_eq!(
+        store.link_to_project(for_a_new_one).await,
+        Err(CompleteClaimError::AlreadyClaimed)
+    );
+    let unpaid: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Project" WHERE name = 'Unpaid'"#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(unpaid, 0);
     // A fresh one is linked, to a new project.
     let _ = store
         .record_claim(
