@@ -19,6 +19,7 @@
 //! - Observer `seen` records acknowledgement-free viewing (NEVER acknowledges the record).
 
 use crate::policy_runs::page_endings::{ends_only_by_answer, RunOrigin};
+use crate::policy_runs::run_wait::{PagingHold, WaitsFor};
 use crate::schedule_math::{
     working_hours_next_start, LayerInput, ScheduleResolution, UserOverrideRecord,
 };
@@ -878,13 +879,13 @@ impl std::fmt::Debug for EscalationEngine {
     }
 }
 
-/// How working-hours holds are decided when starting or scheduling an execution.
-#[derive(Debug, Clone, Copy)]
+/// How a run's hold is decided when it is started or scheduled.
+#[derive(Debug, Clone)]
 enum RuleHoldMode {
     /// Inspect all enabled project on-call rules targeting the policy (default).
     InspectPolicyRules,
     /// Use an explicit hold already computed from the specific rules that matched the record.
-    Explicit(Option<DateTime<Utc>>),
+    Explicit(Option<PagingHold>),
 }
 
 /// The layers of `schedule` as the resolution reads them: each layer's people in their turn
