@@ -34,6 +34,8 @@ const READ_BYTES: usize = 16 * 1024;
 const PATIENCE: Duration = Duration::from_secs(60);
 /// How long a relay may take to end that has hung up on the driver.
 const MOMENT: Duration = Duration::from_secs(1);
+/// PostgreSQL's code for a client that no line of its `pg_hba.conf` lets in.
+const NOT_LET_IN: &str = "28000";
 
 /// Connects to the server `options` name as the driver does itself, and answers as it does when
 /// that fails.
@@ -42,6 +44,26 @@ pub async fn connect(options: &PgConnectOptions) -> Result<PgConnection, sqlx::E
     if options.get_socket().is_some() || options.get_host().starts_with('/') {
         return options.connect().await;
     }
+    let is_preferred = matches!(options.get_ssl_mode(), PgSslMode::Prefer);
+    match through_a_port(options).await {
+        Err(error) if is_preferred && is_because_of_tls(&error) => {
+            through_a_port(&options.clone().ssl_mode(PgSslMode::Disable)).await
+        }
+        connected => connected,
+    }
+}
+
+/// Whether a connection might succeed without TLS: the server's cannot be used, or the server
+/// lets nobody in over it. libpq tries again without it then where TLS is only preferred.
+fn is_because_of_tls(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Tls(_) => true,
+        sqlx::Error::Database(refusal) => refusal.code().as_deref() == Some(NOT_LET_IN),
+        _ => false,
+    }
+}
+
+async fn through_a_port(options: &PgConnectOptions) -> Result<PgConnection, sqlx::Error> {
     let server = way::to_server(options).await?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let through = options
@@ -60,7 +82,7 @@ pub async fn connect(options: &PgConnectOptions) -> Result<PgConnection, sqlx::E
         }
         // Where the server's side broke off, the driver knows only that the relay did.
         Err(sqlx::Error::Io(error)) => match timeout(MOMENT, relaying.join_next()).await {
-            Ok(Some(Ok(Err(broken)))) => Err(broken.into()),
+            Ok(Some(Ok(Err(broken)))) => Err(way::broken(broken)),
             _ => Err(error.into()),
         },
         Err(error) => Err(error),

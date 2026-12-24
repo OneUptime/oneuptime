@@ -1178,6 +1178,13 @@ mod tests {
         assert_eq!(failure.describe(), "connection refused (ECONNREFUSED)");
         assert!(failure.is_worth_waiting_for() && failure.is_transient_at_startup());
 
+        // With TLS 1.3 a server says what it has against a client only after the handshake.
+        let said = "the server ended the TLS connection (alert 116, certificate required)";
+        let told = std::io::Error::new(ErrorKind::InvalidData, said);
+        let failure = DatastoreFailure::of_postgres(&sqlx::Error::Io(told));
+        assert_eq!(failure.describe(), format!("TLS failed: {said}"));
+        assert_eq!(failure.kind, DatastoreFailureKind::Tls);
+
         let late = DatastoreFailure::of_postgres(&sqlx::Error::PoolTimedOut);
         assert_eq!(late.describe(), "no answer in time");
         assert_eq!(late.kind, DatastoreFailureKind::Unreachable);

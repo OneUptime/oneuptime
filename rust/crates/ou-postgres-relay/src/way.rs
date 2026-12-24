@@ -66,6 +66,15 @@ fn tls_error(error: impl Into<Box<dyn Error + Send + Sync>>) -> sqlx::Error {
     sqlx::Error::Tls(error.into())
 }
 
+/// `error`, which ended a connection to a server, as one of TLS where it is. With TLS 1.3 a
+/// server says what it has against the client's certificate only after the handshake.
+pub(crate) fn broken(error: io::Error) -> sqlx::Error {
+    match library::is_of_tls(&error) {
+        true => tls_error(error),
+        false => error.into(),
+    }
+}
+
 /// What the options hold and tell again only as part of a URL.
 struct Way {
     /// The address to connect to, in place of any the host has.
