@@ -42,7 +42,10 @@ use crate::clickhouse_insert_refusals::INSERT_REFUSALS_KEY;
 use crate::clickhouse_schema::CLICKHOUSE_SCHEMA_DRIFT;
 use crate::clock_skew::CLOCKS_CHECK;
 use crate::custom_channels::{CUSTOM_CHANNELS_CHECK, CUSTOM_CHANNEL_FAILING};
-use crate::delivery_ledger::{NOTIFICATION_DELIVERY_CHECK, ON_CALL_PAGES_FAILING};
+use crate::delivery_ledger::{
+    EMAIL_BOUNCE_RATE_HIGH, EMAIL_COMPLAINT_RATE_HIGH, NOTIFICATION_DELIVERY_CHECK,
+    ON_CALL_PAGES_FAILING, ON_CALL_POLICY_RUNS_NOT_STARTED,
+};
 use crate::enterprise_license::{
     LicenseSource, ENTERPRISE_LICENSE_CHECK, ENTERPRISE_LICENSE_FINDING,
 };
@@ -185,7 +188,7 @@ const READ_DEADLINE: Duration = Duration::from_secs(6);
 
 /// Node's check of the Valkey its queues had of their own. They are in
 /// PostgreSQL now (#14694), so there is none to check, and none to say was not.
-const QUEUE_VALKEY_CHECK: &str = "queue-valkey";
+pub(crate) const QUEUE_VALKEY_CHECK: &str = "queue-valkey";
 
 /// The queues whose workers OneUptime Health looks for: on-call paging, the
 /// notifications, and the rest of the background work (`MONITORED_QUEUES`).
@@ -223,6 +226,9 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("global-runner-silent", GLOBAL_RUNNERS_CHECK),
     (ENTERPRISE_LICENSE_FINDING, ENTERPRISE_LICENSE_CHECK),
     (ON_CALL_PAGES_FAILING, NOTIFICATION_DELIVERY_CHECK),
+    (ON_CALL_POLICY_RUNS_NOT_STARTED, NOTIFICATION_DELIVERY_CHECK),
+    (EMAIL_COMPLAINT_RATE_HIGH, NOTIFICATION_DELIVERY_CHECK),
+    (EMAIL_BOUNCE_RATE_HIGH, NOTIFICATION_DELIVERY_CHECK),
     (SHARED_VISITOR_ADDRESSES, SHARED_VISITOR_ADDRESSES_CHECK),
     (CUSTOM_CHANNEL_FAILING, CUSTOM_CHANNELS_CHECK),
     (

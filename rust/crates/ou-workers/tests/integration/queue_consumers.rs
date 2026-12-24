@@ -20,6 +20,7 @@ use ou_config::EnvSource;
 use ou_db_ch::schema::{apply_clickhouse_baseline, ClickHouseBaseline, ClusterTarget};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseError};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_delivery_ledger::is_last_attempt;
 use ou_jobs::{EnqueueJob, NackOutcome};
 use ou_runtime::job_places::JobPlaces;
 use ou_telemetry::otlp_codec::{
@@ -38,8 +39,8 @@ use ou_workers::consumers::audit_log_write::{
 };
 use ou_workers::consumers::marketing_event::sign_marketing_webhook_body;
 use ou_workers::consumers::record_created_follow_up::{
-    EPISODE_MEMBERS_ADDED_POST_JOB, RECORD_CHANGED_PAGING_JOB, RECORD_CREATED_FOLLOW_UP_JOB,
-    RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
+    FollowUpHandlerKind, RecordCreatedFollowUpConsumer, EPISODE_MEMBERS_ADDED_POST_JOB,
+    RECORD_CHANGED_PAGING_JOB, RECORD_CREATED_FOLLOW_UP_JOB, RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
 };
 use ou_workers::consumers::CONSUMER_QUEUES;
 use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
@@ -685,7 +686,8 @@ async fn record_created_follow_up_consumer_handles_all_three_job_types() -> Test
     let valkey = ou_testkit::or_skip!(connect_valkey().await?);
 
     struct RecordingOnCallStarter {
-        calls: Mutex<Vec<(String, Uuid, Uuid)>>,
+        /// Each with whether it was the last attempt.
+        calls: Mutex<Vec<(String, Uuid, Uuid, bool)>>,
         drawn: Mutex<Vec<(String, Uuid)>>,
     }
 
@@ -697,9 +699,12 @@ async fn record_created_follow_up_consumer_handles_all_three_job_types() -> Test
             project_id: Uuid,
             record_id: Uuid,
         ) -> Result<(), String> {
-            self.calls
-                .lock()
-                .push((record_type.to_string(), project_id, record_id));
+            self.calls.lock().push((
+                record_type.to_string(),
+                project_id,
+                record_id,
+                is_last_attempt(),
+            ));
             Ok(())
         }
 
@@ -839,15 +844,22 @@ async fn record_created_follow_up_consumer_handles_all_three_job_types() -> Test
             ..
         }
     ));
-    assert_eq!(
-        *starter.calls.lock(),
-        vec![("Incident".to_string(), project_id, incident_id)]
-    );
+    let started = |is_last| ("Incident".to_string(), project_id, incident_id, is_last);
+    assert_eq!(*starter.calls.lock(), [started(false)]);
+    let last = WorkerJobContext::new(
+        RECORD_CREATED_FOLLOW_UP_JOB,
+        QueueName::RecordCreatedFollowUp,
+        json!({ "recordType": "Incident", "recordId": incident_id.to_string() }),
+        JobDeadline::none(),
+    )
+    .with_attempt(3, 3);
+    RecordCreatedFollowUpConsumer::new(deps.clone(), FollowUpHandlerKind::RecordCreated)
+        .run(last)
+        .await?;
+    assert_eq!(*starter.calls.lock(), [started(false), started(true)]);
     // The messages of its runs waited for the one that says what the incident is (#17047).
-    assert_eq!(
-        *starter.drawn.lock(),
-        vec![("Incident".to_string(), incident_id)]
-    );
+    let drawn = ("Incident".to_string(), incident_id);
+    assert_eq!(*starter.drawn.lock(), [drawn.clone(), drawn]);
 
     // 2. RecordStateChangeFollowUp
     runtime

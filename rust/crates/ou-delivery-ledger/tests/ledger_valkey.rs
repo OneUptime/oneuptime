@@ -280,7 +280,7 @@ async fn stale_projects_are_forgotten(cache: Arc<dyn ServerCache>) -> TestResult
 }
 
 #[tokio::test]
-async fn read_last_hour_installed_and_valkey_atomic_timing_take_work() -> TestResult {
+async fn an_installed_ledger_is_read_and_a_page_s_start_is_taken_once() -> TestResult {
     let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
         return Ok(());
     };
@@ -306,11 +306,11 @@ async fn read_last_hour_installed_and_valkey_atomic_timing_take_work() -> TestRe
         })
         .await?;
 
-    let minutes = ledger.read_last_hour(now).await;
+    let read = ledger.read(now).await;
     clean(&valkey, &ledger, now).await?;
-    let minutes = minutes?;
     assert_eq!(
-        minutes
+        read?
+            .minutes
             .iter()
             .filter(|m| m.key.to_field() == "email|server|0|sent|")
             .map(|m| m.count)
@@ -333,15 +333,15 @@ async fn read_last_hour_installed_and_valkey_atomic_timing_take_work() -> TestRe
     );
     assert_eq!(second, None);
 
-    // Exercise with_prefix and read_last_hour on empty prefix.
+    // Exercise with_prefix and the read of an empty prefix.
     let no_colon = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix("ou-dl-no-colon");
     assert!(no_colon.minutes_key(0).starts_with("ou-dl-no-colon"));
     let empty_prefix = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix("");
     assert!(!empty_prefix.minutes_key(0).is_empty());
     let empty_read = DeliveryLedger::new(Arc::clone(&valkey))
         .with_prefix(&format!("ou-dl-empty:{}:", Uuid::new_v4()))
-        .read_last_hour(now)
+        .read(now)
         .await?;
-    assert!(empty_read.is_empty());
+    assert!(empty_read.minutes.is_empty() && empty_read.hours.is_empty());
     Ok(())
 }

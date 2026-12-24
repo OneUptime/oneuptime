@@ -28,8 +28,9 @@ pub mod reason;
 pub mod timing;
 
 pub use dispatch::{
-    count_complaint, count_delivery, count_failed_before_send, count_not_sent,
-    count_policy_run_not_started, DeliveryDispatch, DeliveryReport, DeliveryStatus,
+    as_last_attempt, count_complaint, count_delivery, count_failed_before_send, count_not_sent,
+    count_policy_run_not_started, is_last_attempt, DeliveryDispatch, DeliveryReport,
+    DeliveryStatus,
 };
 pub use ledger::{
     install, installed, record, DeliveryLedger, HourCount, LedgerRead, LedgerRecord, MinuteCount,
