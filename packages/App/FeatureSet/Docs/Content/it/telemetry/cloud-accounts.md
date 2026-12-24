@@ -37,7 +37,7 @@ flowchart TB
 
 ## Prima di iniziare
 
-- **Un Proprietario del progetto o un Amministratore del progetto.** Solo loro possono collegare, testare e modificare gli account cloud.
+- **Un Proprietario del progetto, un Amministratore del progetto o un Amministratore del cloud.** Solo loro possono collegare, testare e modificare gli account cloud.
 - **Il terminale del tuo cloud** (AWS CloudShell, Azure Cloud Shell o Google Cloud Shell), con l'accesso di qualcuno che può creare un ruolo o un utente IAM, una registrazione app o un account di servizio.
 
 ## Amazon Web Services

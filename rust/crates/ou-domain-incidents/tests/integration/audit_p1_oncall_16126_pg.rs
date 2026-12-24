@@ -2640,7 +2640,7 @@ async fn r3_t7_03_incidents_api_enforces_per_record_label_rbac_and_unpaid_lockou
         (
             Method::POST,
             format!("/incident/generate-note-from-ai/{inc_prod}"),
-            Some(json!({ "noteType": "internal" })),
+            Some(json!({ "noteType": "public" })),
             StatusCode::NOT_FOUND,
         ),
         (

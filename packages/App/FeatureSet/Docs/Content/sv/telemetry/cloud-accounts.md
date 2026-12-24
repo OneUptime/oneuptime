@@ -37,7 +37,7 @@ flowchart TB
 
 ## Innan du börjar
 
-- **En Projektägare eller Projektadministratör.** Bara de kan ansluta, testa och redigera molnkonton.
+- **En Projektägare, Projektadministratör eller Molnadministratör.** Bara de kan ansluta, testa och redigera molnkonton.
 - **Molnets terminal** (AWS CloudShell, Azure Cloud Shell eller Google Cloud Shell), inloggad som någon som får skapa en IAM-roll eller -användare, en appregistrering eller ett tjänstkonto.
 
 ## Amazon Web Services

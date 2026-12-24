@@ -1808,8 +1808,7 @@ async fn a_project_whose_network_saw_nothing_has_an_empty_list() -> TestResult {
 // Controller connections
 // ---------------------------------------------------------------------------
 
-/// A Project Owner's or Admin's test answers what the controller prober
-/// says of the settings given.
+/// A test answers what the controller prober says of the settings given.
 #[tokio::test]
 async fn a_controller_test_answers_what_the_prober_reads() -> TestResult {
     let fx = Fixture::new()?;
@@ -3677,11 +3676,11 @@ const READ_DEVICES_REFUSED: &str =
 const CREATE_MONITORS_REFUSED: &str = "You may not create monitors in this project, so the import cannot give each device a monitor. Import them without monitors, or ask a Project Owner or Project Admin.";
 const SEE_DISCOVERED_REFUSED: &str = "You may not see this project's discovered devices.";
 const OPERATE_CLOUD_REFUSED: &str =
-    "Project Owners and Project Admins can connect, test and read cloud accounts.";
+    "Project Owners, Project Admins and Cloud Admins can connect, test and read cloud accounts.";
 const OPERATE_CONTROLLERS_REFUSED: &str =
-    "Project Owners and Project Admins can connect, test and read Meraki organizations.";
+    "Project Owners, Project Admins and Network Admins can connect, test and read Meraki organizations.";
 const CHANGE_CLOUD_READS_REFUSED: &str =
-    "Project Owners and Project Admins can change what a cloud connection reads.";
+    "Project Owners, Project Admins and Cloud Admins can change what a cloud connection reads.";
 const APPLY_NAMING_REFUSED: &str = "You do not have permission to apply the naming rules. Missing permission: Edit Network Device Naming Rule, for all resources in the project.";
 const RENAME_DEVICES_REFUSED: &str = "You do not have permission to rename every network device in this project, which applying the naming rules does. Missing permission: Edit Network Device, for all resources in the project.";
 
@@ -4027,11 +4026,11 @@ async fn the_naming_rules_ask_what_node_asks() -> TestResult {
     Ok(())
 }
 
-/// The cloud and controller connection routes are a Project Owner's or
-/// Admin's, but for those that read a cloud resource, which take its read
-/// permission.
+/// The cloud and controller connection routes are for whoever may change such
+/// a connection, which a Project Member may not, but for those that read a
+/// cloud resource, which take its read permission.
 #[tokio::test]
-async fn the_cloud_and_controller_routes_take_a_project_owner_or_admin() -> TestResult {
+async fn the_cloud_and_controller_routes_refuse_who_may_not_change_a_connection() -> TestResult {
     let fx = Fixture::new()?;
     seed_everything(&fx).await?;
     for route in every_route()
@@ -4066,6 +4065,65 @@ async fn the_cloud_and_controller_routes_take_a_project_owner_or_admin() -> Test
             StatusCode::UNPROCESSABLE_ENTITY,
             READ_CLOUD_RESOURCES_REFUSED,
         );
+    }
+    Ok(())
+}
+
+/// Whoever may change a connection tests it and reads it now (#18827): the Admin of its own
+/// product as a Project Owner or Admin does, but no lower level and no other product's Admin.
+#[tokio::test]
+async fn the_admin_of_a_product_tests_and_reads_its_connections() -> TestResult {
+    const OPERATE_DEVICE_MANAGEMENT_REFUSED: &str = "Project Owners, Project Admins and Inventory Admins can connect, test and read device management connections.";
+    let fx = Fixture::new()?;
+    seed_everything(&fx).await?;
+    for (connection, id, product, another, refusal) in [
+        (
+            "network-controller-connection",
+            CONNECTION,
+            "Network",
+            "Cloud",
+            OPERATE_CONTROLLERS_REFUSED,
+        ),
+        (
+            "cloud-connection",
+            CLOUD,
+            "Cloud",
+            "Inventory",
+            OPERATE_CLOUD_REFUSED,
+        ),
+        (
+            "device-management-connection",
+            CONNECTION,
+            "Inventory",
+            "Network",
+            OPERATE_DEVICE_MANAGEMENT_REFUSED,
+        ),
+    ] {
+        for action in ["test".to_string(), format!("{id}/read-now")] {
+            let uri = format!("/api/{connection}/{action}");
+            fx.make_member(&[&format!("{product}Admin")]);
+            let reply = fx.post(&uri).by_member().json(json!({})).send().await?;
+            assert_ne!(
+                (reply.status, reply.json["message"].as_str()),
+                (StatusCode::UNPROCESSABLE_ENTITY, Some(refusal)),
+                "{uri}"
+            );
+            for role in [
+                format!("{product}Viewer"),
+                format!("{another}Admin"),
+                "SettingsAdmin".to_string(),
+                "ProjectMember".to_string(),
+            ] {
+                fx.make_member(&[&role]);
+                let reply = fx.post(&uri).by_member().json(json!({})).send().await?;
+                assert_refused(
+                    &reply,
+                    &format!("{uri} as {role}"),
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    refusal,
+                );
+            }
+        }
     }
     Ok(())
 }

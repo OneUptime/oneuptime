@@ -25,7 +25,7 @@ An account's usage is what it was billed for, a day at a time. It holds no conve
 
 ## Before you begin
 
-- The Project Owner or Project Admin role. Only they can connect, change or remove an account; everyone who reads the project's telemetry sees the connections and the usage.
+- The Project Owner, Project Admin or LLM Observability Admin role. Only they can connect, change or remove an account; everyone who reads the project's telemetry sees the connections and the usage.
 - A credential for the account, from someone who administers it. Each provider's section below says which one and where it is made.
 - Nothing to install: OneUptime calls the provider's API from its own servers.
 
