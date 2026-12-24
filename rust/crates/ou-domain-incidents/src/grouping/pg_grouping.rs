@@ -583,7 +583,7 @@ async fn attach_candidate_and_eval_flapping_in_tx(
     meta: PgEpisodeMeta,
     input: CandidateMemberAttach<'_>,
     candidate: EpisodeCandidate,
-) -> Result<(Vec<Uuid>, EpisodeFlapping), DomainError> {
+) -> Result<(AddedMembers, EpisodeFlapping), DomainError> {
     let (ep_id, title_tpl, desc_tpl, ep_sev) = candidate;
     let added = attach_members_in_tx(
         tx,
@@ -1090,7 +1090,7 @@ async fn create_pg_episode_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     meta: PgEpisodeMeta,
     input: CreatePgEpisodeInput<'_>,
-) -> Result<(Uuid, RuleHandOver, Vec<Uuid>, usize), DomainError> {
+) -> Result<(Uuid, RuleHandOver, AddedMembers, usize), DomainError> {
     let CreatePgEpisodeInput {
         kind,
         project_id,

@@ -29,7 +29,7 @@ use ou_ai::{
     INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
 };
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{announce_insert, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::slack::SlackClient;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use serde::{Deserialize, Serialize};
@@ -1668,26 +1668,28 @@ impl AiDraftProvider for LiveAiDraftProvider {
         // Best-effort IncidentFeed entry matching Node `PostmortemActionItemCodeTasks.ts:327-345`.
         let is_test = kind.eq_ignore_ascii_case("Test");
         let feed_markdown = action_item_code_task_markdown(&item_title, is_test, &repo_name);
-        if let Err(err) = sqlx::query(
+        let feed_id = Uuid::new_v4();
+        let told = sqlx::query(
             r#"INSERT INTO "IncidentFeed" (
                    "_id", "projectId", "incidentId", "incidentFeedEventType",
                    "feedInfoInMarkdown", "displayColor", "userId", "postedAt",
                    "version", "createdAt", "updatedAt"
                ) VALUES ($1, $2, $3, 'PostmortemNote', $4, '#6b7280', $5, now(), 1, now(), now())"#,
         )
-        .bind(Uuid::new_v4())
+        .bind(feed_id)
         .bind(project_uuid)
         .bind(incident_uuid)
         .bind(feed_markdown.as_str())
         .bind(caller_user_uuid)
         .execute(&self.pool)
-        .await
-        {
-            tracing::error!(
+        .await;
+        match told {
+            Ok(_) => announce_insert("IncidentFeed", &[feed_id]).await,
+            Err(err) => tracing::error!(
                 action_item_id = %action_item_uuid,
                 error = %err,
                 "PostmortemActionItemCodeTasks: failed writing IncidentFeed item"
-            );
+            ),
         }
 
         Ok(run_id.to_string())

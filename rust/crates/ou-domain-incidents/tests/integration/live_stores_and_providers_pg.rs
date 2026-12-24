@@ -27,6 +27,7 @@ use ou_cache::LocalCacheBackend;
 use ou_config::{EnvSource, DEFAULT_ENCRYPTION_SECRET};
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
@@ -1577,6 +1578,7 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
     set_status("Open").await?;
 
     // Happy path: inserts queued CodeFix AIRun and links IncidentPostmortemActionItem.codeTaskId.
+    let told = ToldWorkflows::install(&pool);
     let task_id_str = provider
         .start_code_task(
             PROJ,
@@ -1640,6 +1642,9 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
         in_feed.contains(&("PostmortemNote".to_string(), asked.to_string())),
         "{in_feed:?}"
     );
+    let entries = told.rows_created("IncidentFeed");
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["feedInfoInMarkdown"], asked);
 
     // Starting a second task while the first is still Queued -> Conflict.
     let dup = provider

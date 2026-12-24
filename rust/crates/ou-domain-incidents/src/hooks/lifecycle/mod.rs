@@ -751,7 +751,7 @@ pub(crate) async fn run_maintenance_state_change_follow_ups(
     let is_built_in = EventPhase::by_flags(target).is_some();
 
     if phase != EventPhase::NotStarted {
-        if let Err(err) = sqlx::query(
+        let cleared = sqlx::query(
             r#"UPDATE "ScheduledMaintenance"
                SET "nextSubscriberNotificationBeforeTheEventAt" = NULL,
                    "updatedAt" = NOW()
@@ -763,13 +763,20 @@ pub(crate) async fn run_maintenance_state_change_follow_ups(
         .bind(event_id)
         .bind(project_id)
         .execute(pool)
-        .await
-        {
-            tracing::error!(
+        .await;
+        match cleared {
+            Ok(cleared) if cleared.rows_affected() == 0 => {}
+            Ok(_) => {
+                let columns = ["nextSubscriberNotificationBeforeTheEventAt"];
+                (ctx.service)
+                    .announce_update("ScheduledMaintenance", &[event_id], &columns)
+                    .await;
+            }
+            Err(err) => tracing::error!(
                 event_id = %event_id,
                 error = %err,
                 "Failed clearing nextSubscriberNotificationBeforeTheEventAt on maintenance start"
-            );
+            ),
         }
     }
 

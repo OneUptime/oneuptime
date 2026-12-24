@@ -2020,6 +2020,7 @@ fn a_state_change_does_not_put_off_a_reminder_pg() -> TestResult {
 async fn a_state_change_does_not_put_off_a_reminder() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let p = seed_project(&pool).await?;
+    let told = ToldWorkflows::install(&pool);
     let service = &build_service(&pool)?;
     let root = &InteractionProps::root();
     let create = |name: &'static str, data: Value| {
@@ -2099,6 +2100,12 @@ async fn a_state_change_does_not_put_off_a_reminder() -> TestResult {
         let reopened = reopened.ok_or("a record that is open again is reminded of again")?;
         let after = reopened - Utc::now() - Duration::minutes(60);
         assert_eq!(after.num_minutes(), 0, "{record}");
+
+        // Workflows that watch the record hear of the reminder its rule set. When its state
+        // stops or restarts it, they have started for the change of the state.
+        let mut columns = told.columns_updated(record);
+        columns.retain(|column| column == "nextReminderNotificationAt");
+        assert_eq!(columns.len(), 1, "{record}");
     }
     Ok(())
 }
@@ -2726,10 +2733,13 @@ async fn recurring_scheduled_maintenance_reminders_and_monitor_pause() -> TestRe
     let created = run_domain_job(&deps, "ScheduledMaintenance:ScheduleRecurringEvents").await?;
     assert_eq!(created, 1);
     // The workflows that wait for the template hear when its next event is, once.
-    let told = told.updated("ScheduledMaintenanceTemplate");
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert_eq!(told[0].0, tpl_id.to_string());
-    assert!(told[0].1["scheduleNextEventAt"].is_string(), "{told:?}");
+    let from_template = told.updated("ScheduledMaintenanceTemplate");
+    assert_eq!(from_template.len(), 1, "{from_template:?}");
+    assert_eq!(from_template[0].0, tpl_id.to_string());
+    assert!(
+        from_template[0].1["scheduleNextEventAt"].is_string(),
+        "{from_template:?}"
+    );
 
     // Template scheduleNextEventAt must advance ~7 days forward.
     let advanced_next: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
@@ -2801,6 +2811,8 @@ async fn recurring_scheduled_maintenance_reminders_and_monitor_pause() -> TestRe
         .await?;
     assert_eq!(ev_state_on, Some(p.maint_ongoing));
     assert!(before_rem_after.is_none());
+    let changed = told.columns_updated("ScheduledMaintenance");
+    assert!(changed.contains(&"nextSubscriberNotificationBeforeTheEventAt".to_string()));
 
     let (mon_paused, mon_status_on): (bool, Option<Uuid>) = sqlx::query_as(
         r#"SELECT COALESCE("disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", FALSE),

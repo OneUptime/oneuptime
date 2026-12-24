@@ -560,11 +560,33 @@ pub(super) struct AttachMembersParams<'a> {
     pub(super) added_by: MembersAddedBy,
 }
 
+/// The members that records became in an episode, with what else making them wrote: told of
+/// once the transaction is committed ([`announce_members`]).
+#[derive(Debug)]
+pub(super) struct AddedMembers {
+    ids: Vec<Uuid>,
+    episode_id: Uuid,
+    /// The records that did not point at the episode before.
+    moved: Vec<Uuid>,
+    /// What it changed in the episode, but for its count, the time of its last record and the
+    /// texts that follow the count: Node starts no workflow for those when records come
+    /// (`countIncidentsAdded`, `countAlertsAdded`).
+    episode_columns: Vec<&'static str>,
+}
+
+impl std::ops::Deref for AddedMembers {
+    type Target = [Uuid];
+
+    fn deref(&self) -> &[Uuid] {
+        &self.ids
+    }
+}
+
 pub(super) async fn attach_members_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     meta: PgEpisodeMeta,
     params: AttachMembersParams<'_>,
-) -> Result<Vec<Uuid>, DomainError> {
+) -> Result<AddedMembers, DomainError> {
     let AttachMembersParams {
         project_id,
         episode_id,
@@ -580,7 +602,12 @@ pub(super) async fn attach_members_in_tx(
         EpisodeKind::Incident => "isOwnerNotifiedOfIncidentAdded",
         EpisodeKind::Alert => "isOwnerNotifiedOfAlertAdded",
     };
-    let mut added = Vec::with_capacity(record_ids.len());
+    let mut added = AddedMembers {
+        ids: Vec::with_capacity(record_ids.len()),
+        episode_id,
+        moved: Vec::new(),
+        episode_columns: Vec::new(),
+    };
     for &rec_id in record_ids {
         let member_id: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{members}"
@@ -612,23 +639,28 @@ pub(super) async fn attach_members_in_tx(
         .fetch_optional(&mut **tx)
         .await
         .map_err(pg_err("grouping"))?;
-        added.extend(member_id);
+        added.ids.extend(member_id);
 
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"UPDATE "{rec_table}"
+        let is_moved: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{rec_table}" r
                SET "{ep_col}" = $1,
                    "groupingWaitKey" = NULL,
                    "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
+                   "version" = r."version" + 1
+               FROM (SELECT "{ep_col}" AS "episode" FROM "{rec_table}" WHERE "_id" = $2) old
+               WHERE r."_id" = $2 AND r."deletedAt" IS NULL
+               RETURNING old."episode" IS DISTINCT FROM r."{ep_col}""#,
             rec_table = meta.rec_table,
             ep_col = meta.ep_col,
         )))
         .bind(episode_id)
         .bind(rec_id)
-        .execute(&mut **tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(pg_err("grouping"))?;
+        if is_moved == Some(true) {
+            added.moved.push(rec_id);
+        }
     }
 
     let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -663,17 +695,21 @@ pub(super) async fn attach_members_in_tx(
         .filter(|s| !s.trim().is_empty())
         .map(|tpl| EpisodeTemplateVariables::render_with_count(tpl, meta.kind, count_usize));
 
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"UPDATE "{ep_table}"
+    let is_new: Option<(bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "{ep_table}" e
            SET "{count_col}" = $2,
-               "{last_col}" = GREATEST(COALESCE("{last_col}", $3), $3),
+               "{last_col}" = GREATEST(COALESCE(e."{last_col}", $3), $3),
                "{all_res_col}" = NULL,
-               "{sev_col}" = COALESCE($4, "{sev_col}"),
-               "title" = COALESCE($5, "title"),
-               "description" = COALESCE($6, "description"),
+               "{sev_col}" = COALESCE($4, e."{sev_col}"),
+               "title" = COALESCE($5, e."title"),
+               "description" = COALESCE($6, e."description"),
                "updatedAt" = NOW(),
-               "version" = "version" + 1
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+               "version" = e."version" + 1
+           FROM (SELECT "{sev_col}" AS "severity", "{all_res_col}" AS "allResolvedAt"
+                 FROM "{ep_table}" WHERE "_id" = $1) old
+           WHERE e."_id" = $1 AND e."deletedAt" IS NULL
+           RETURNING e."{sev_col}" IS DISTINCT FROM old."severity",
+                     old."allResolvedAt" IS NOT NULL"#,
         ep_table = meta.ep_table,
         count_col = meta.ep_count_col,
         last_col = meta.ep_last_added_col,
@@ -686,10 +722,16 @@ pub(super) async fn attach_members_in_tx(
     .bind(best_sev)
     .bind(rendered_title)
     .bind(rendered_desc)
-    .execute(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(pg_err("grouping"))?;
-
+    let (is_severity_new, was_all_resolved) = is_new.unwrap_or_default();
+    if is_severity_new {
+        added.episode_columns.push(meta.sev_col);
+    }
+    if was_all_resolved {
+        added.episode_columns.push(meta.all_resolved_col);
+    }
     Ok(added)
 }
 
@@ -702,6 +744,8 @@ pub(super) struct EpisodeFlapping {
     pub(super) is_flapping: bool,
     /// It started to with this alert: how many alerts joined it within the window.
     pub(super) entered_with: Option<i64>,
+    /// It had flapped before, until a time that is taken off it now.
+    had_ended: bool,
 }
 
 /// Evaluates an alert episode's flapping under the grouping lock, once the alert is in it: one
@@ -724,7 +768,7 @@ pub(super) async fn evaluate_pg_alert_flapping_in_tx(
     if was_flapping {
         return Ok(EpisodeFlapping {
             is_flapping: true,
-            entered_with: None,
+            ..EpisodeFlapping::default()
         });
     }
 
@@ -746,23 +790,26 @@ pub(super) async fn evaluate_pg_alert_flapping_in_tx(
     if recent_members < threshold_i64 {
         return Ok(EpisodeFlapping::default());
     }
-    sqlx::query(
-        r#"UPDATE "AlertEpisode"
+    let had_ended: Option<bool> = sqlx::query_scalar(
+        r#"UPDATE "AlertEpisode" e
            SET "isFlapping" = TRUE,
                "flappingDetectedAt" = $2,
                "flappingResolvedAt" = NULL,
                "updatedAt" = NOW(),
-               "version" = "version" + 1
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+               "version" = e."version" + 1
+           FROM (SELECT "flappingResolvedAt" FROM "AlertEpisode" WHERE "_id" = $1) old
+           WHERE e."_id" = $1 AND e."deletedAt" IS NULL
+           RETURNING old."flappingResolvedAt" IS NOT NULL"#,
     )
     .bind(episode_id)
     .bind(now)
-    .execute(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(pg_err("grouping"))?;
     Ok(EpisodeFlapping {
         is_flapping: true,
         entered_with: Some(recent_members),
+        had_ended: had_ended.unwrap_or(false),
     })
 }
 
@@ -778,6 +825,13 @@ pub(super) async fn tell_flapping(
     let Some(alerts) = flapping.entered_with else {
         return;
     };
+    let mut changed = vec!["isFlapping", "flappingDetectedAt"];
+    if flapping.had_ended {
+        changed.push("flappingResolvedAt");
+    }
+    service
+        .announce_update("AlertEpisode", &[episode_id], &changed)
+        .await;
     let record = WorkspaceRecord::new(
         project_id.to_string(),
         WorkspaceEventType::AlertEpisode,
@@ -1113,71 +1167,40 @@ pub(super) async fn announce(
 /// added at once (`EpisodeMembersBatch`).
 pub const EPISODE_MEMBERS_ADDED_TOGETHER: &str = "episodeMembersAddedTogether";
 
-/// Announces the members the engine put in an episode as their creates would have, tells open
-/// pages of their records, which it pointed at the episode with a statement of its own, then lets
-/// the one entry that names them all be written (`addIncidentsGroupedByRule`).
+/// Announces the members the engine put in an episode as their creates would have, and what that
+/// changed in the records and the episode, then lets the one entry that names them all be written
+/// (`addIncidentsGroupedByRule`).
 pub(super) async fn announce_members(
     service: &PgService,
     pool: &PgPool,
     meta: PgEpisodeMeta,
     project_id: Uuid,
-    member_ids: &[Uuid],
+    added: &AddedMembers,
     post: Option<JobWithRecord>,
 ) {
-    for &member_id in member_ids {
+    service
+        .announce_update(meta.rec_table, &added.moved, &[meta.ep_col])
+        .await;
+    service
+        .announce_update(meta.ep_table, &[added.episode_id], &added.episode_columns)
+        .await;
+    for &member_id in added.iter() {
         let mut create_by = CreateBy::new(PgRow::new(), InteractionProps::root());
         create_by
             .misc_data_props
             .insert(EPISODE_MEMBERS_ADDED_TOGETHER.to_string(), json!(true));
         announce(service, meta.member_table, member_id, create_by).await;
     }
-    tell_open_pages_of_records(service, pool, meta, project_id, member_ids).await;
     let Some(post) = post else {
         return;
     };
     if let Err(error) = post.let_go(pool).await {
         tracing::warn!(
             post = %post.idempotency_key,
+            %project_id,
             error = %error,
             "the entry that names the records a grouping rule added to an episode is written later"
         );
-    }
-}
-
-/// Tells open pages of the records of these members of an episode.
-async fn tell_open_pages_of_records(
-    service: &PgService,
-    pool: &PgPool,
-    meta: PgEpisodeMeta,
-    project_id: Uuid,
-    member_ids: &[Uuid],
-) {
-    let Some(records) = find_table(meta.rec_table) else {
-        return;
-    };
-    let record_ids: Result<Vec<Uuid>, sqlx::Error> =
-        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            r#"SELECT "{rec_col}" FROM "{members}"
-               WHERE "_id" = ANY($1::uuid[]) AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            rec_col = meta.rec_col,
-            members = meta.member_table,
-        )))
-        .bind(member_ids)
-        .bind(project_id)
-        .fetch_all(pool)
-        .await;
-    match record_ids {
-        Ok(ids) => {
-            for record_id in ids {
-                service
-                    .tell_open_pages_of_update(records, record_id, project_id)
-                    .await;
-            }
-        }
-        Err(error) => tracing::warn!(
-            error = %error,
-            "open pages could not be told of the records a grouping rule added to an episode"
-        ),
     }
 }
 
