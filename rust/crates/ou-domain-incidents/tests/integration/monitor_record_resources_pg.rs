@@ -73,7 +73,7 @@ fn hooked_service(pool: &PgPool) -> TestResult<PgService> {
 
 /// A monitor's status, kept here: no criteria of these monitors changes it.
 #[derive(Debug, Default)]
-struct Statuses {
+pub(super) struct Statuses {
     current: Mutex<Option<String>>,
 }
 
