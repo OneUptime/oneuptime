@@ -21,6 +21,9 @@ const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 /// end off a longer one. A result says more than its rows, and has a frame around it.
 const MAX_SHOWN_ROWS_LENGTH: usize = MAX_TOOL_RESULT_CHARS - 2_000;
 
+/// How a list with nothing in it reads.
+pub(super) const NO_ROWS: &str = "(no rows found)";
+
 /// A row's fields, in the order they are written.
 pub(crate) type Row = Vec<(&'static str, Value)>;
 
@@ -136,7 +139,7 @@ pub(crate) fn serialize_first_rows<K: AsRef<str>>(
         lines.join("\n")
     };
     if rows.is_empty() {
-        text = "(no rows found)".to_owned();
+        text = NO_ROWS.to_owned();
     }
     if rows.len() > most {
         text.push_str(&format!(

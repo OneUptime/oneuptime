@@ -42,7 +42,7 @@ fn tool_serialize_args_dates_and_payload_truncation_cover_all_branches(
 
     // arg_time_range default, clamped, invalid, and start >= end
     let default_tr = arg_time_range(&Map::new(), now, 2, 7)?;
-    assert!((default_tr.minutes() - 120.0).abs() < 0.01);
+    assert_eq!(default_tr.end - default_tr.start, Duration::hours(2));
 
     let mut bad_end = Map::new();
     bad_end.insert("endTime".to_string(), json!("nope"));

@@ -93,13 +93,6 @@ pub struct TimeRange {
     pub end: DateTime<Utc>,
 }
 
-impl TimeRange {
-    /// How long the window is, in minutes.
-    pub fn minutes(&self) -> f64 {
-        (self.end - self.start).num_milliseconds() as f64 / 60_000.0
-    }
-}
-
 /// Reads `startTime` and `endTime` (`ToolArgs.getTimeRange`), refusing invalid timestamps.
 pub fn arg_time_range(
     args: &Map<String, Value>,

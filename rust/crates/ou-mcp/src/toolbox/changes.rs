@@ -489,21 +489,27 @@ pub(super) async fn recent_changes(
         monitor_changes(read, window, limit),
         maintenance(read, window, limit),
     );
-    let mut changes = Vec::new();
-    let mut unread = Vec::new();
-    for (source, found) in [
+    let sources = [
         ("deploys and other change events", events),
         ("new exceptions", exceptions),
         ("monitor status changes", monitors),
         ("scheduled maintenance", maintenance),
-    ] {
+    ];
+    let all = sources.len();
+    let (mut changes, mut unread, mut why) = (Vec::new(), Vec::new(), None);
+    for (source, found) in sources {
         match found {
             Ok(found) => changes.extend(found),
             Err(error) => {
                 tracing::debug!(source, error = %error.message, "recent_changes left a source out");
                 unread.push(source);
+                why.get_or_insert(error);
             }
         }
+    }
+    // Nothing read at all is no list in which nothing changed.
+    if let Some(error) = why.filter(|_| unread.len() == all) {
+        return Err(error);
     }
     changes.sort_by_key(|change| std::cmp::Reverse(change.at));
 
@@ -607,6 +613,17 @@ mod tests {
             described(json!({ "previousVersion": "1", "oneuptime.change.source": "my-ci" })),
             "recorded from my-ci"
         );
+        for (source, words) in [
+            ("service-version", "a new service.version in telemetry"),
+            ("app-platform", "a new revision on an app platform"),
+            ("oneuptime-ai", "a fix OneUptime AI ran"),
+            ("runbook", "a runbook OneUptime ran"),
+            ("cloud-health", "the cloud provider's health events"),
+            ("openstack", "the OpenStack cloud's own notifications"),
+            ("github", "a GitHub webhook"),
+        ] {
+            assert_eq!(describe_source(source), words, "{source}");
+        }
     }
 
     #[test]
