@@ -370,7 +370,8 @@ pub(crate) struct IncidentStateFollowUp<'a> {
     pub(crate) new_state_id: Uuid,
     pub(crate) starts_at: DateTime<Utc>,
     pub(crate) had_before: bool,
-    pub(crate) actor_user_id: Option<&'a str>,
+    /// Who changed the state, when a member did.
+    pub(crate) changed_by_user_id: Option<Uuid>,
     /// The monitor whose own check changed the state, when that check decides its status.
     pub(crate) checked_monitor: Option<Uuid>,
     pub(crate) grading: &'a ResolveGrading,
@@ -395,7 +396,7 @@ pub(crate) async fn run_incident_state_change_follow_ups(
         new_state_id,
         starts_at,
         had_before,
-        actor_user_id,
+        changed_by_user_id,
         checked_monitor,
         grading,
     } = follow_up;
@@ -416,15 +417,21 @@ pub(crate) async fn run_incident_state_change_follow_ups(
         .map(|state| state.name.as_str())
         .unwrap_or_default();
     if had_before {
-        if let Some(uid) = actor_user_id.filter(|s| !s.is_empty()) {
-            if let Err(err) =
-                auto_assign_incident_commander(ctx, pool, project_id, incident_id, uid, state_name)
-                    .await
+        if let Some(user_id) = changed_by_user_id {
+            if let Err(err) = auto_assign_incident_commander(
+                ctx,
+                pool,
+                project_id,
+                incident_id,
+                user_id,
+                state_name,
+            )
+            .await
             {
                 tracing::error!(
                     project_id = %project_id,
                     incident_id = %incident_id,
-                    user_id = uid,
+                    %user_id,
                     error = %err,
                     "Failed auto-assigning Incident Commander"
                 );
@@ -849,12 +856,9 @@ async fn auto_assign_incident_commander(
     pool: &PgPool,
     project_id: Uuid,
     incident_id: Uuid,
-    user_id: &str,
+    user_id: Uuid,
     state_name: &str,
 ) -> Result<(), DbError> {
-    let Ok(user_uuid) = Uuid::parse_str(user_id) else {
-        return Ok(());
-    };
     let primary_role_id: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT "_id"
            FROM "IncidentRole"
@@ -903,7 +907,7 @@ async fn auto_assign_incident_commander(
     )
     .bind(project_id)
     .bind(incident_id)
-    .bind(user_uuid)
+    .bind(user_id)
     .fetch_one(pool)
     .await
     .map_err(|e| DbError::Database(e.to_string()))?;
@@ -911,7 +915,7 @@ async fn auto_assign_incident_commander(
         return Ok(());
     }
 
-    if !is_project_member(ctx, &project_id.to_string(), user_id).await? {
+    if !is_project_member(ctx, &project_id.to_string(), &user_id.to_string()).await? {
         return Ok(());
     }
 

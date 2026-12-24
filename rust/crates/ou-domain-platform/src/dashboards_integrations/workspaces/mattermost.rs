@@ -1325,18 +1325,16 @@ pub(in super::super) async fn mattermost_interactive(
         .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
 
     if is_chat_record_move_action(&press.action_id) {
-        let answer = match execute_chat_record_move(
+        let moved = execute_chat_record_move(
             pool,
             service.as_ref(),
+            &state.on_call_answers,
             &member,
             &press.action_id,
             record_id,
         )
-        .await
-        {
-            Ok(msg) => msg,
-            Err(refusal) => refusal.text(workspace),
-        };
+        .await;
+        let answer = moved.unwrap_or_else(|refusal| refusal.text(workspace));
         return Json(json!({ "ephemeral_text": answer })).into_response();
     }
 
