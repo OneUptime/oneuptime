@@ -17,6 +17,8 @@ mod lists;
 
 pub use lists::{list_job, list_of_job, FirstInList, ListItem, ListItems};
 
+pub mod lock;
+
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use ou_wire::{read_stored_json, storable_json, storable_text};
@@ -1342,24 +1344,7 @@ impl PgJobQueue {
         owner_id: &str,
         lease: Duration,
     ) -> Result<bool, JobError> {
-        let lease_secs = lease.as_secs_f64().max(0.001);
-        let row = sqlx::query(
-            r#"INSERT INTO "ou_cron_leases" ("job_name", "owner_id", "lease_expires_at", "updated_at")
-               VALUES ($1, $2, NOW() + make_interval(secs => $3), NOW())
-               ON CONFLICT ("job_name") DO UPDATE
-               SET "owner_id" = EXCLUDED."owner_id",
-                   "lease_expires_at" = EXCLUDED."lease_expires_at",
-                   "updated_at" = NOW()
-               WHERE "ou_cron_leases"."lease_expires_at" <= NOW()
-                  OR "ou_cron_leases"."owner_id" = EXCLUDED."owner_id"
-               RETURNING "owner_id""#,
-        )
-        .bind(job_name)
-        .bind(owner_id)
-        .bind(lease_secs)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.is_some())
+        Ok(take_lease(&self.pool, job_name, owner_id, lease).await?)
     }
 
     /// Opens a PostgreSQL `LISTEN` subscription on `ou_jobs_available`.
@@ -1779,6 +1764,32 @@ async fn reclaim_requeue_per_row(
     Ok((requeued, superseded))
 }
 
+/// Takes the lease `name` of `ou_cron_leases` for `owner`, or renews it, unless another has it.
+async fn take_lease(
+    pool: &PgPool,
+    name: &str,
+    owner: &str,
+    lease: Duration,
+) -> Result<bool, sqlx::Error> {
+    let taken = sqlx::query(
+        r#"INSERT INTO "ou_cron_leases" ("job_name", "owner_id", "lease_expires_at", "updated_at")
+           VALUES ($1, $2, NOW() + make_interval(secs => $3), NOW())
+           ON CONFLICT ("job_name") DO UPDATE
+           SET "owner_id" = EXCLUDED."owner_id",
+               "lease_expires_at" = EXCLUDED."lease_expires_at",
+               "updated_at" = NOW()
+           WHERE "ou_cron_leases"."lease_expires_at" <= NOW()
+              OR "ou_cron_leases"."owner_id" = EXCLUDED."owner_id"
+           RETURNING "owner_id""#,
+    )
+    .bind(name)
+    .bind(owner)
+    .bind(lease.as_secs_f64().max(0.001))
+    .fetch_optional(pool)
+    .await?;
+    Ok(taken.is_some())
+}
+
 /// The pool a listener takes its connection from: one of its own, of one connection. It is
 /// lent for as long as the listener lives, and sqlx gives it back only once PostgreSQL has
 /// answered: with a PostgreSQL that is gone, a place of `pool` would never be free again.
@@ -1803,6 +1814,44 @@ fn listener_pool(pool: &PgPool) -> PgPool {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::path::{Path, PathBuf};
+
+    /// Each file of production code in both workspaces, by its path in the repository, without
+    /// its tests.
+    fn production_code() -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
+        fn sources(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
+            for entry in std::fs::read_dir(folder)? {
+                let path = entry?.path();
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                if path.is_dir() {
+                    if name != "tests" && name != "target" {
+                        sources(&path, found)?;
+                    }
+                } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+                    found.push(path);
+                }
+            }
+            Ok(())
+        }
+
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut files = Vec::new();
+        for workspace in ["ee/Rust", "rust/bins", "rust/crates"] {
+            sources(&repository.join(workspace), &mut files)?;
+        }
+        let mut code = Vec::new();
+        for file in files {
+            let source = std::fs::read_to_string(&file)?;
+            let without_tests = source
+                .split("#[cfg(test)]\nmod ")
+                .next()
+                .unwrap_or_default();
+            let path = file.strip_prefix(&repository)?.to_string_lossy();
+            code.push((path.replace('\\', "/"), without_tests.to_string()));
+        }
+        code.sort();
+        Ok(code)
+    }
 
     /// Tables that lack nothing are left alone (#17011): `CREATE INDEX IF NOT EXISTS` locks its
     /// table though the index is there, which ended every autovacuum of the queue's and held up
@@ -1849,41 +1898,11 @@ mod tests {
     #[test]
     fn nothing_but_a_start_a_migration_and_a_restore_makes_the_queues_tables(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        use std::path::{Path, PathBuf};
-
-        fn sources(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
-            for entry in std::fs::read_dir(folder)? {
-                let path = entry?.path();
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                if path.is_dir() {
-                    if name != "tests" && name != "target" {
-                        sources(&path, found)?;
-                    }
-                } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
-                    found.push(path);
-                }
-            }
-            Ok(())
-        }
-
-        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let mut files = Vec::new();
-        for workspace in ["ee/Rust", "rust/bins", "rust/crates"] {
-            sources(&repository.join(workspace), &mut files)?;
-        }
-        let mut callers = Vec::new();
-        for file in files {
-            let source = std::fs::read_to_string(&file)?;
-            let code = source
-                .split("#[cfg(test)]\nmod ")
-                .next()
-                .unwrap_or_default();
-            if code.contains(".ensure_schema()") {
-                let path = file.strip_prefix(&repository)?;
-                callers.push(path.to_string_lossy().replace('\\', "/"));
-            }
-        }
-        callers.sort();
+        let callers: Vec<String> = production_code()?
+            .into_iter()
+            .filter(|(_, code)| code.contains(".ensure_schema()"))
+            .map(|(path, _)| path)
+            .collect();
         assert_eq!(
             callers,
             [
@@ -1894,6 +1913,47 @@ mod tests {
                 "rust/crates/ou-app/src/workers.rs",
                 // What `ou-app` calls as the server starts.
                 "rust/crates/ou-workers/src/queue_backends.rs",
+            ]
+        );
+        Ok(())
+    }
+
+    /// Behind a pooler that hands out its connections by transaction, a lock of a session is
+    /// taken in one and given back in another, and stays held (#17260). Only the migrations, which
+    /// need a session, and the tests' own databases take one; everything else holds a
+    /// [`lock::SharedLock`] or a transaction's lock.
+    #[test]
+    fn only_the_migrations_take_a_lock_of_a_session() -> Result<(), Box<dyn std::error::Error>> {
+        let takers: Vec<String> = production_code()?
+            .into_iter()
+            .filter(|(_, code)| {
+                ["pg_advisory_lock(", "pg_try_advisory_lock("]
+                    .iter()
+                    .any(|function| code.contains(function))
+            })
+            .map(|(path, _)| path)
+            .collect();
+        assert_eq!(
+            takers,
+            [
+                "rust/crates/ou-db-pg/src/migration_lock.rs",
+                "rust/crates/ou-db-pg/src/testing.rs",
+            ]
+        );
+        let waiters: Vec<String> = production_code()?
+            .into_iter()
+            .filter(|(_, code)| code.contains("acquire_advisory_lock("))
+            .map(|(path, _)| path)
+            .collect();
+        assert_eq!(
+            waiters,
+            [
+                "rust/crates/ou-db-pg/src/lib.rs",
+                "rust/crates/ou-db-pg/src/migration_lock.rs",
+                "rust/crates/ou-db-pg/src/release.rs",
+                "rust/crates/ou-db-pg/src/schema_migrations.rs",
+                "rust/crates/ou-setup/src/data_migrations.rs",
+                "rust/crates/ou-setup/src/startup.rs",
             ]
         );
         Ok(())

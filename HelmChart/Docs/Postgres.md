@@ -801,6 +801,29 @@ and its log says `the connection pooler in front of it does not keep prepared
 statements`, with what to set: the pods of the release before serve meanwhile.
 The Node.js releases, before 18.8.0, ran behind such a pooler.
 
+**The connections that stay one session.** Each pod that runs background jobs
+hears of new jobs on one connection of its own (`LISTEN`), and the migrations
+hold their locks on one. Transaction mode gives a client no session to keep, so
+the chart's PgBouncer hands these out under a second name of the database,
+`oneuptime_session`, whatever `poolMode` says. In front of a pooler of your own,
+or a managed pooled endpoint, in transaction mode, give the database's own
+address too:
+
+```yaml
+externalPostgres:
+  host: pooled.example.com # what the app's statements go through
+  direct:
+    host: postgres.example.com # PostgreSQL itself
+    port: 5432 # the default
+```
+
+The user, password, database and TLS settings are those of
+`externalPostgres`, and it takes one connection for each pod that runs
+background jobs. A pooler that has whole sessions on another port of the same
+host, as Supavisor does, needs `direct.port` alone. Without any of this each job
+starts up to 10 seconds late, and the worker's log says `Queue workers do not
+hear of new jobs`, with what to set.
+
 **TLS.** When fronting an `externalPostgres` with `ssl.enabled: true`, the
 app→pooler hop is in-cluster plaintext and PgBouncer originates TLS to the
 backend. `server_tls_sslmode` defaults to `verify-full` when
@@ -888,7 +911,8 @@ its session settings in `options`: `statement_timeout`
 (`DATABASE_LOCK_TIMEOUT_MS`, 3 seconds), `idle_in_transaction_session_timeout`
 (`DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS`, a minute), `idle_session_timeout`
 (`DATABASE_IDLE_SESSION_TIMEOUT_MS`, 5 minutes, PostgreSQL 14 or later; the
-queue's listeners and the sessions that hold a job's lock keep theirs open),
+connection that hears of new jobs and the one that holds a migration's lock
+stay open),
 `tcp_keepalives_idle` (`DATABASE_KEEPALIVE_INITIAL_DELAY_MS`, 10 seconds) and
 `jit=off` (`DATABASE_DISABLE_JIT`), each unless set to `0` or `false`, as the
 Node release did (#14725). `options` must be in
@@ -898,8 +922,8 @@ _ignores_ it (does not forward it to the backend), so the backend applies no
 [Statement timeout behind the pooler](#statement-timeout-behind-the-pooler)).
 
 **Pool mode and migrations.** Runtime traffic uses no session-level Postgres
-features but prepared statements, so either pool mode is safe for it behind a
-pooler that keeps those (above). The migrations do use one. With
+features but prepared statements and the connection that hears of new jobs, so
+either pool mode is safe for it (both above). The migrations do use one. With
 `migrate.enabled: true` (the default) that does not matter: the migrate Job
 connects to Postgres directly, and the runtime pods apply no migrations. With
 `migrate.enabled: false` every replica applies them when it starts, through
