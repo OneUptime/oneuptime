@@ -15,7 +15,7 @@
 //! - Releasing monitors paused by a deleted `ScheduledMaintenance` event (and recording
 //!   `ScheduledMaintenanceFeed` items via `register_additional`).
 
-use super::records::{add_owners, run_feed};
+use super::records::{add_owners, run_feed, topic_follows_edit};
 use super::state_on_update::SCHEDULED_MAINTENANCE_STATE;
 use super::{
     columns, id_of, invalidate_maintenance_suppression_projects, is_set, lifecycle, moment_of,
