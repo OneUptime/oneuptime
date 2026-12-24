@@ -509,8 +509,7 @@ impl InHouseCodeAgent {
     /// Whether this agent runs commands: not where commands must be isolated and there
     /// is no sandbox to isolate them in.
     pub fn can_run_commands(&self) -> bool {
-        !(self.sandbox.config().mode == SandboxRuntimeMode::Host
-            && self.sandbox.config().require_isolated_sandbox)
+        self.sandbox.can_run_commands()
     }
 
     pub(super) fn run_state(&self) -> std::sync::MutexGuard<'_, AgentRunState> {
@@ -911,7 +910,8 @@ impl InHouseCodeAgent {
             };
             match self
                 .sandbox
-                .execute(
+                .execute_stage(
+                    label,
                     workspace_dir,
                     command,
                     &runner_environment(),

@@ -4,7 +4,9 @@
 use clap::error::ErrorKind;
 use clap::Parser;
 use ou_config::EnvSource;
-use ou_runbook::{RunnerConfig, RunnerRuntime, RunnerSandboxDriver, SandboxRuntimeMode};
+use ou_runbook::{
+    RunnerConfig, RunnerRuntime, RunnerSandboxConfig, SandboxRuntimeMode, SandboxVerification,
+};
 use ou_runtime::log_level::level_name;
 use ou_runtime::own_telemetry::OwnTelemetryCollector;
 use ou_runtime::{init_tracing_with_collector, LogOutput, LogStream};
@@ -120,12 +122,37 @@ where
     run_runner_cli(cli, env, shutdown_rx).await
 }
 
+/// Says whether the commands of code fixes can be kept apart, where they have to be. A Runner
+/// without the sandbox for them goes on: its runbooks and its other commands need none.
+fn say_where_code_fixes_run(sandbox: &RunnerSandboxConfig, found: &SandboxVerification) {
+    if found.is_isolated {
+        tracing::info!(
+            mode = ?found.mode,
+            engine = found.engine_binary,
+            engine_version = found.engine_version,
+            runtime = found.oci_runtime,
+            image = %sandbox.image,
+            "The commands of code fixes run in containers of their own"
+        );
+    } else if !found.verified {
+        tracing::warn!(
+            "The commands of code fixes cannot be kept apart on this Runner: {} None of them runs \
+             until that is put right and the Runner is started again. Its runbooks and other \
+             commands go on.",
+            found.reason.as_deref().unwrap_or_default()
+        );
+    }
+    if let Some(to_do) = sandbox.unused_network() {
+        tracing::warn!("{to_do}");
+    }
+}
+
 async fn run_runner_cli(
     cli: RunnerCli,
     env: &EnvSource,
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> Result<String, String> {
-    let cfg = build_config_from_cli(&cli, env)?;
+    let mut cfg = build_config_from_cli(&cli, env)?;
     let telemetry_collector = if cfg.otlp_export_logs || cfg.otlp_export_traces {
         let collector = OwnTelemetryCollector::new();
         collector.configure(
@@ -148,28 +175,31 @@ async fn run_runner_cli(
         return Ok(format_config_summary(&cli, &cfg));
     }
 
-    // The sandbox posture is verified fail-closed before connecting to OneUptime. A signal
-    // while that runs stops the runner there: it has not connected, so there is nothing to
-    // sign off from.
-    let driver = RunnerSandboxDriver::new(cfg.sandbox_config());
-    let Some(verified) = unless_signalled(&mut shutdown_rx, driver.verify()).await else {
+    // The sandbox for the commands of code fixes is asked for before connecting to OneUptime.
+    // A signal while that runs stops the runner there: it has not connected, so there is
+    // nothing to sign off from.
+    let driver = cfg.sandbox_driver(cfg.is_global_runner);
+    let Some(found) = unless_signalled(&mut shutdown_rx, driver.verify()).await else {
         return if cli.verify_sandbox {
             Err("stopped by a signal before the sandbox check finished".to_string())
         } else {
             Ok(json!({ "binary": "oneuptime-runner", "status": "stopped" }).to_string())
         };
     };
-    let info = verified.map_err(|e| e.to_string())?;
-
     if cli.verify_sandbox {
+        if !found.verified {
+            return Err(found.reason.unwrap_or_default());
+        }
         return Ok(json!({
             "binary": "oneuptime-runner",
             "sandboxVerified": true,
             "sandboxMode": cfg.sandbox_mode,
-            "runtimeInfo": info,
+            "runtimeInfo": found.engine_version.or(found.reason),
         })
         .to_string());
     }
+    say_where_code_fixes_run(driver.config(), &found);
+    cfg.sandbox_verification = Some(found);
 
     if cfg.otlp_telemetry_enabled() {
         tracing::info!(
