@@ -7,14 +7,6 @@ pub(super) const DOWN: &str = "Down";
 /// A device not polled yet.
 pub(super) const UNKNOWN: &str = "Unknown";
 
-/// What a suppression hiding a discovered device says (Node's
-/// `HIDDEN_FROM_LIST_REASON`).
-pub(super) const HIDDEN_FROM_LIST_REASON: &str =
-    "Hidden from the map on the Discovered Devices list.";
-
-/// The most of a name a suppression's `nodeName` keeps.
-pub(super) const MAX_NODE_NAME_LENGTH: usize = 100;
-
 /// The longest serial number Node takes (`MAX_SERIAL_LENGTH`).
 pub(super) const MAX_SERIAL_LENGTH: usize = 64;
 
@@ -192,35 +184,6 @@ pub(super) const DELETE_SITE: &str = r#"
     WHERE s."_id" = $1 AND s."projectId" = $2 AND s."deletedAt" IS NULL
       AND NOT EXISTS (SELECT 1 FROM "NetworkSite" child WHERE child."parentSiteId" = s."_id")"#;
 
-/// A discovered device, by the name Node's list shows short of what it is
-/// classified as, and whether its node is hidden from the map.
-pub(super) const ENDPOINTS: &str = r#"
-    SELECT e."_id", e."projectId",
-      COALESCE(NULLIF(e."hostname", ''), NULLIF(e."ipAddress", ''), e."macAddress") AS "name",
-      e."ipAddress",
-      EXISTS (SELECT 1 FROM "NetworkTopologySuppression" s
-        WHERE s."projectId" = e."projectId" AND s."nodeKey" = 'endpoint:' || e."_id"::text
-          AND s."deletedAt" IS NULL) AS "isHidden"
-    FROM "NetworkEndpoint" e
-    WHERE e."projectId" = $1 AND e."deletedAt" IS NULL
-    ORDER BY e."lastSeenAt" DESC NULLS LAST, e."_id""#;
-
-pub(super) const IS_THE_PROJECTS_ENDPOINT: &str = r#"
-    SELECT EXISTS (SELECT 1 FROM "NetworkEndpoint"
-      WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL)"#;
-
-/// Node's `DiscoveredDevices.writeSuppressions`, for one endpoint.
-pub(super) const HIDE_ENDPOINT: &str = r#"
-    INSERT INTO "NetworkTopologySuppression" ("_id", "createdAt", "updatedAt", "version",
-      "projectId", "nodeKey", "nodeName", "reason", "createdByActorType")
-    SELECT gen_random_uuid(), now(), now(), 1, $1, $2, $3, $4, $5
-    WHERE NOT EXISTS (SELECT 1 FROM "NetworkTopologySuppression" s
-      WHERE s."projectId" = $1 AND s."nodeKey" = $2 AND s."deletedAt" IS NULL)"#;
-
-/// Node's `DiscoveredDevices.removeSuppressions`, for one endpoint.
-pub(super) const SHOW_ENDPOINT: &str =
-    r#"DELETE FROM "NetworkTopologySuppression" WHERE "projectId" = $1 AND "nodeKey" = $2"#;
-
 /// An import, and whether it gives monitors to devices the project has
 /// already: with no scan, its results or hosts name such a device (Node's
 /// `DiscoveryImportRunner.sourceOf`).
@@ -394,17 +357,6 @@ pub(super) fn site_of(row: &PgRow) -> Result<NetworkSiteRecord, sqlx::Error> {
         latitude: row.try_get("latitude")?,
         longitude: row.try_get("longitude")?,
         active_maintenance_windows: u32::try_from(windows).unwrap_or(u32::MAX),
-    })
-}
-
-pub(super) fn endpoint_of(row: &PgRow) -> Result<NetworkDiscoveredDeviceRecord, sqlx::Error> {
-    Ok(NetworkDiscoveredDeviceRecord {
-        id: row.try_get::<Uuid, _>("_id")?.to_string(),
-        project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
-        scan_id: String::new(),
-        hostname: text(row, "name")?,
-        ip_address: text(row, "ipAddress")?,
-        hidden_from_map: row.try_get("isHidden")?,
     })
 }
 

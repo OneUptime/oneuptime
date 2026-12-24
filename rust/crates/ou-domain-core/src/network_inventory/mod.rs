@@ -11,6 +11,7 @@ mod ai_access_types;
 mod ai_logs_insights;
 mod cloud;
 mod devices_and_sites;
+mod discovered_devices;
 mod discovery_and_rules;
 mod fleet;
 mod hosts_and_k8s;
@@ -145,6 +146,7 @@ pub const OPENSTACK_NOTICE_CLOUD_ACTIONS: &[&str] = &[
 pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
     Router::new()
         .merge(devices_and_sites::routes())
+        .merge(discovered_devices::routes())
         .merge(discovery_and_rules::routes())
         .merge(hosts_and_k8s::routes())
         .merge(openstack_cloud::routes())

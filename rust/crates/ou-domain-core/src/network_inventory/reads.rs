@@ -180,7 +180,7 @@ pub(super) fn answer(page: impl Serialize) -> Result<Json<Value>, DomainError> {
         .map_err(|error| DomainError::Internal(error.to_string()))
 }
 
-fn table_called(name: &str) -> Result<&'static PgTableDescriptor, DomainError> {
+pub(super) fn table_called(name: &str) -> Result<&'static PgTableDescriptor, DomainError> {
     find_table(name).ok_or_else(|| DomainError::Internal(format!("No table {name} is known.")))
 }
 
