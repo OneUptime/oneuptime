@@ -54,6 +54,7 @@ use ou_ee::marketplace::sign_vercel_webhook_payload as sign_vercel_webhook;
 use ou_ee::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use ou_ee::pg_billing::subscription_plans_from_env;
 use ou_ee::pg_license::PgLicenseStore;
+use ou_ee::pg_marketplace::NewProjects;
 use ou_ee::plan_change_notices::{OperatorSlack, RememberedPlans, SubscriptionNotices};
 use ou_ee::server::OneUptimeEnterprise;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
@@ -1076,11 +1077,6 @@ async fn a_resource_is_a_project_of_its_own_with_the_secrets_its_projects_send_w
     assert_eq!(purchase["status"], json!("Cancelled"));
     assert_eq!(purchase["externalState"], json!("deleted"));
     assert_eq!(purchase["projectId"], Value::Null);
-    let deleted = cloud.row("DeletedProject", "true").await?;
-    assert_eq!(
-        deleted["deletionReason"],
-        json!("Deleted from Vercel Marketplace: the team deleted the OneUptime resource or uninstalled OneUptime.")
-    );
     let (_, read) = cloud
         .call(&vercels_own(), Method::GET, &path, json!({}))
         .await?;
@@ -1172,6 +1168,41 @@ async fn a_resources_project_starts_as_one_made_in_the_dashboard() -> TestResult
     let known = server.resolver.get_user_global_permissions(ada).await?;
     assert!(known.project_ids.iter().any(|project| project == blog));
     assert_eq!(unlike(blog.parse()?).await?, Vec::<String>::new());
+    Ok(())
+}
+
+/// A resource deleted in Vercel takes its project with it as somebody in the Dashboard would: what is
+/// kept of it on OneUptime Cloud says who had it, and that it went from Vercel (#17870).
+#[tokio::test]
+async fn a_project_deleted_from_vercel_leaves_what_any_deleted_project_does() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut cloud = Cloud::with_records(&pool, &settings()).await?;
+    cloud.router = Server::beside(&cloud).await?.router;
+    cloud.install().await?;
+    let shop = cloud.add("Shop", "key-1").await?;
+    let project = cloud.purchase(&shop).await?["projectId"].clone();
+    let id = shop["id"].as_str().ok_or("an ID")?;
+    let path = format!("installations/{INSTALLATION}/resources/{id}");
+    let deleted = cloud
+        .call(&vercels_own(), Method::DELETE, &path, json!({}))
+        .await?;
+    assert_eq!(deleted.0, StatusCode::NO_CONTENT);
+    assert_eq!(cloud.row("Project", "true").await?, Value::Null);
+    let kept = cloud.row("DeletedProject", "true").await?;
+    for (column, value) in [
+        ("projectId", project),
+        ("projectName", json!("Shop")),
+        ("planName", json!("Growth")),
+        ("projectCreatedByUserName", json!("Ada Lovelace")),
+        ("projectCreatedByUserEmail", json!("ada@acme.test")),
+        ("projectDeletedByUserId", Value::Null),
+        (
+            "deletionReason",
+            json!("Deleted from Vercel Marketplace: the team deleted the OneUptime resource or uninstalled OneUptime."),
+        ),
+    ] {
+        assert_eq!(kept[column], value, "{column}");
+    }
     Ok(())
 }
 
@@ -2446,7 +2477,8 @@ async fn an_installation_no_longer_as_a_run_found_it_is_left_alone() -> TestResu
         .await?
         .ok_or("installed")?;
     // An uninstall to finish, of a team still installed: nothing is done.
-    billing.finish_deletion(&found).await?;
+    let records = &NewProjects::on(pool.clone()).records;
+    billing.finish_deletion(records, &found).await?;
     assert_eq!(cloud.installation().await?["status"], json!("Active"));
     // Nor is a team that is gone billed.
     cloud
