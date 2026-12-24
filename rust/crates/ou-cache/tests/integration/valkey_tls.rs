@@ -1,6 +1,6 @@
-//! `ValkeyCacheBackend` over TLS, against a real TLS server: a rustls listener each test
-//! starts on a loopback port, with certificates made as the test runs, that hands what it
-//! decrypts on to the Valkey in `OU_TEST_VALKEY_URL`. The connection settings come from
+//! `ValkeyCacheBackend` over TLS, against a real TLS server: a listener each test starts on
+//! a loopback port, with certificates made as the test runs, that hands what it decrypts on
+//! to the Valkey in `OU_TEST_VALKEY_URL`. The connection settings come from
 //! `CacheMode::from_env`, which reads them as `Redis.ts` hands them to ioredis
 //! (`tls: { ca, cert, key }`).
 //!
@@ -13,6 +13,7 @@ use fred::prelude::{Config, Expiration, KeysInterface};
 use ou_cache::{CacheBackend, CacheError, CacheMode, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_http_kit::testing::run_again;
+use ou_tls::testing::{accept, cases, Case, Server, Speaks, RSA_KEY_EXCHANGE};
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, CertifiedIssuer, DnType,
     ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
@@ -27,13 +28,11 @@ use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
 
-type TestError = Box<dyn std::error::Error>;
+type TestError = Box<dyn std::error::Error + Send + Sync>;
 type TestResult = Result<(), TestError>;
 
-/// Why a child process's run of a test failed, as this file's tests fail.
-fn child_failed(error: ou_http_kit::testing::TestError) -> TestError {
-    error
-}
+/// What Node said of a certificate nothing trusted signed.
+const UNVERIFIED: &str = "unable to verify the first certificate (UNABLE_TO_VERIFY_LEAF_SIGNATURE)";
 
 /// The Valkey to test against, or `None` (after saying so) when there is none to use.
 fn valkey_url(test: &str) -> Result<Option<String>, TestError> {
@@ -256,7 +255,7 @@ async fn the_tls_setting_alone_checks_the_server_against_the_web_pki_roots() -> 
     .await?;
     // A real handshake took place, and no web PKI root vouches for a test CA.
     let error = refusal(connected)?;
-    assert!(error.contains("UnknownIssuer"), "{error}");
+    assert!(error.contains(UNVERIFIED), "{error}");
     Ok(())
 }
 
@@ -283,7 +282,7 @@ async fn the_tls_setting_alone_trusts_the_certificates_node_extra_ca_certs_names
         let connected = connect(valkey_settings).await?;
         if std::env::var_os(CHILD_TRUSTED).is_none() {
             let error = refusal(connected)?;
-            assert!(error.contains("UnknownIssuer"), "{error}");
+            assert!(error.contains(UNVERIFIED), "{error}");
             return Ok(());
         }
         return assert_round_trip(&connected?, test).await;
@@ -309,8 +308,7 @@ async fn the_tls_setting_alone_trusts_the_certificates_node_extra_ca_certs_names
         ],
         &[],
     )
-    .await
-    .map_err(child_failed)?;
+    .await?;
     // A file that cannot be read leaves the web PKI's roots alone.
     run_again(
         &full_test,
@@ -320,8 +318,7 @@ async fn the_tls_setting_alone_trusts_the_certificates_node_extra_ca_certs_names
         ],
         &[],
     )
-    .await
-    .map_err(child_failed)?;
+    .await?;
     Ok(())
 }
 
@@ -336,7 +333,7 @@ async fn a_valkeys_url_connects_with_tls() -> TestResult {
     )
     .await?;
     let error = refusal(connected)?;
-    assert!(error.contains("UnknownIssuer"), "{error}");
+    assert!(error.contains(UNVERIFIED), "{error}");
     Ok(())
 }
 
@@ -353,6 +350,58 @@ async fn a_configured_ca_is_trusted_for_the_server_certificate() -> TestResult {
     valkey_settings.extend(settings("127.0.0.1", port, &[("VALKEY_TLS_CA", ca.pem())]));
     let valkey = connect(valkey_settings).await??;
     assert_round_trip(&valkey, test).await
+}
+
+/// A TLS server that speaks as `speaks` says, shows the certificate of `case`, and hands
+/// each connection on to the Valkey at `upstream`.
+async fn in_front_of(upstream: &str, case: &Case, speaks: Speaks) -> Result<Server, TestError> {
+    let context = speaks.server(&case.certificate, None)?;
+    let upstream = upstream.to_string();
+    Server::start(move |client| {
+        let (context, upstream) = (context.clone(), upstream.clone());
+        async move {
+            let Ok(mut client) = accept(&context, client).await else {
+                return;
+            };
+            if let Ok(mut valkey) = TcpStream::connect(upstream).await {
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut valkey).await;
+            }
+        }
+    })
+    .await
+}
+
+/// The certificates people make themselves are taken, and the others refused with their
+/// reason (#17370), from a server of TLS 1.3 and from one that knows the RSA key exchange
+/// alone (#17371).
+#[tokio::test]
+async fn a_certificate_is_taken_or_refused_as_node_did() -> TestResult {
+    let test = "a_certificate_is_taken_or_refused_as_node_did";
+    let Some(url) = valkey_url(test)? else {
+        return Ok(());
+    };
+    let (valkey, of_valkey) = upstream(&url)?;
+    for case in cases()? {
+        for speaks in [Speaks::Tls13, RSA_KEY_EXCHANGE] {
+            let server = in_front_of(&valkey, &case, speaks).await?;
+            let ca = [("VALKEY_TLS_CA", case.ca.pem()?)];
+            let mut given = settings("localhost", server.port(), &ca);
+            given.extend(of_valkey.clone());
+            let connected = connect(given).await?;
+            match case.refused {
+                None => {
+                    let valkey =
+                        connected.map_err(|error| format!("{}, {speaks:?}: {error}", case.kind))?;
+                    assert_round_trip(&valkey, test).await?;
+                }
+                Some(reason) => {
+                    let error = refusal(connected)?;
+                    assert!(error.contains(reason), "{}, {speaks:?}: {error}", case.kind);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The cache's client is the cache's own connection, TLS and all: what one
@@ -406,7 +455,7 @@ async fn a_configured_ca_that_did_not_sign_the_server_certificate_is_refused() -
     ))
     .await?;
     let error = refusal(connected)?;
-    assert!(error.contains("UnknownIssuer"), "{error}");
+    assert!(error.contains(UNVERIFIED), "{error}");
     Ok(())
 }
 
@@ -474,7 +523,7 @@ async fn a_key_that_is_not_the_client_certificates_fails_connect() -> TestResult
     .await?;
     assert_eq!(
         refusal(connected)?,
-        "TLS Error: InconsistentKeys(KeyMismatch)"
+        "TLS Error: VALKEY_TLS_CERT and VALKEY_TLS_KEY cannot be used: key values mismatch"
     );
     Ok(())
 }
@@ -523,7 +572,7 @@ async fn a_server_requiring_a_client_certificate_refuses_a_client_without_both_h
         let mut extra = vec![("VALKEY_TLS_CA", ca.pem())];
         extra.extend(client_settings);
         let error = refusal(connect(settings("127.0.0.1", port, &extra)).await?)?;
-        assert!(error.contains("CertificateRequired"), "{error}");
+        assert!(error.contains("certificate required"), "{error}");
     }
     Ok(())
 }

@@ -56,11 +56,11 @@ impl Roots {
                 let Some(file) = file.map(PathBuf::from) else {
                     return Self::public();
                 };
-                let (extra, warning) = read_file(&file);
+                let (roots, warning) = Self::public().with_file(&file);
                 if let Some(warning) = warning {
                     tracing::warn!("{warning}");
                 }
-                Self::public().and(extra)
+                roots
             })
             .clone()
     }
@@ -79,6 +79,18 @@ impl Roots {
     /// These and the certificates of `der`. Those OpenSSL cannot read are left out.
     pub fn with_der<'a>(&self, der: impl IntoIterator<Item = &'a [u8]>) -> Self {
         self.and(read_der(der))
+    }
+
+    /// These and the certificates of the PEM file `path`, read as Node reads the file
+    /// `NODE_EXTRA_CA_CERTS` names, and the warning Node prints when it could not read them all.
+    pub fn with_file(&self, path: &Path) -> (Self, Option<String>) {
+        let (extra, warning) = read_file(path);
+        (self.and(extra), warning)
+    }
+
+    /// Whether nothing is trusted.
+    pub fn is_empty(&self) -> bool {
+        self.certificates.is_empty()
     }
 
     /// The certificates, each as DER.

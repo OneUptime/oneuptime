@@ -6,10 +6,47 @@
 //! well, they are presented to the server.
 
 use crate::{ClickHouseConfig, ClickHouseError};
+#[cfg(not(feature = "openssl"))]
 use ou_http_kit::trusting_process_roots;
-use reqwest::{Certificate, ClientBuilder, Identity};
+#[cfg(feature = "openssl")]
+use ou_tls::{Connector, Identity, Options, Roots, TlsError};
+use reqwest::ClientBuilder;
+#[cfg(not(feature = "openssl"))]
+use reqwest::{Certificate, Identity};
 
 /// `builder`, set up for the TLS `config` asks for.
+#[cfg(feature = "openssl")]
+pub(crate) fn with_tls(
+    builder: ClientBuilder,
+    config: &ClickHouseConfig,
+) -> Result<ClientBuilder, ClickHouseError> {
+    let mut roots = Roots::of_process();
+    let mut options = Options::default();
+    if let Some(ca) = &config.tls_ca_pem {
+        roots = Roots::of_pem(ca.as_bytes());
+        if roots.is_empty() {
+            return Err(ClickHouseError::Http(
+                "CLICKHOUSE_TLS_CA holds no PEM certificate".to_string(),
+            ));
+        }
+        if let Some((cert, key)) = &config.tls_client_pem {
+            let identity = Identity::from_pem(cert.as_bytes(), key.as_bytes(), None);
+            options.identity = Some(identity.map_err(unusable_client_certificate)?);
+        }
+    }
+    let connector = Connector::new(&roots, options).map_err(unusable_client_certificate)?;
+    Ok(builder.use_preconfigured_tls(native_tls::TlsConnector::from(connector)))
+}
+
+#[cfg(feature = "openssl")]
+fn unusable_client_certificate(error: TlsError) -> ClickHouseError {
+    ClickHouseError::Http(format!(
+        "CLICKHOUSE_TLS_CERT and CLICKHOUSE_TLS_KEY cannot be used: {error}"
+    ))
+}
+
+/// `builder`, set up for the TLS `config` asks for.
+#[cfg(not(feature = "openssl"))]
 pub(crate) fn with_tls(
     builder: ClientBuilder,
     config: &ClickHouseConfig,
@@ -133,7 +170,8 @@ pub mod testing {
     }
 
     /// ClickHouse's answer to `GET /ping`, on a connection it then closes.
-    const PONG: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nOk.\n";
+    pub(super) const PONG: &[u8] =
+        b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nOk.\n";
 
     /// Answers the first connection. Written and flushed in one poll, so the
     /// task ends before the client has its answer and a test that stops
@@ -150,9 +188,10 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{TestTls, TestTlsError};
+    use super::testing::{TestTls, TestTlsError, PONG};
     use crate::{ClickHouseClient, ClickHouseConfig};
     use ou_http_kit::testing::run_again;
+    use ou_tls::testing::{cases, Server, Speaks, RSA_KEY_EXCHANGE};
     use std::ffi::OsString;
 
     /// A client of `url` as an install with `tls` configured would make it.
@@ -181,6 +220,29 @@ mod tests {
             ClickHouseClient::new(config),
             Err(crate::ClickHouseError::Http(_))
         ));
+    }
+
+    /// The certificates people make themselves are taken, and the others refused with their
+    /// reason (#17370), from a server of TLS 1.3 and from one that knows the RSA key exchange
+    /// alone (#17371).
+    #[tokio::test]
+    async fn a_certificate_is_taken_or_refused_as_node_did() -> Result<(), TestTlsError> {
+        for case in cases()? {
+            for speaks in [Speaks::Tls13, RSA_KEY_EXCHANGE] {
+                let context = speaks.server(&case.certificate, None)?;
+                let server = Server::answering(context, PONG).await?;
+                let mut config =
+                    ClickHouseConfig::new(format!("https://localhost:{}", server.port()));
+                config.tls_ca_pem = Some(case.ca.pem()?);
+                let came = match ClickHouseClient::new(config)?.ping().await {
+                    Ok(()) => "an answer".to_string(),
+                    Err(error) => error.to_string(),
+                };
+                let expected = case.refused.unwrap_or("an answer");
+                assert!(came.contains(expected), "{}, {speaks:?}: {came}", case.kind);
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test]

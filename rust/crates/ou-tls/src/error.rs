@@ -316,6 +316,11 @@ impl ChainProblem {
             .map_or("UNSPECIFIED", |(_, code)| code)
     }
 
+    /// OpenSSL's words for it, without Node's advice.
+    pub fn words(self) -> &'static str {
+        self.words
+    }
+
     /// Whether nothing trusted signed the certificate it is about.
     pub(crate) fn is_unknown_issuer(self) -> bool {
         self.number == ISSUER_UNKNOWN

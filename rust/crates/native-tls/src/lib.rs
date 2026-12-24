@@ -7,7 +7,9 @@
 //! than the original reads, it reads all: every certificate of a PEM text, and a private key
 //! in any form.
 
-use ou_tls::{BlockingStream, Check, Connector, Handshake, Options, Roots, Unfinished, Version};
+use ou_tls::{
+    BlockingStream, Check, Connector, Handshake, Options, Roots, TlsError, Unfinished, Version,
+};
 use std::error;
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -35,14 +37,18 @@ impl fmt::Display for Error {
 }
 
 impl fmt::Debug for Error {
-    /// The words as well: fred keeps nothing of an error but this.
+    /// The words, and the code after them: fred keeps nothing of an error but this.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, f)
+        fmt::Display::fmt(self, f)?;
+        match TlsError::of(&self.0).and_then(TlsError::code) {
+            Some(code) => write!(f, " ({code})"),
+            None => Ok(()),
+        }
     }
 }
 
-impl From<ou_tls::TlsError> for Error {
-    fn from(error: ou_tls::TlsError) -> Self {
+impl From<TlsError> for Error {
+    fn from(error: TlsError) -> Self {
         Self(error.into())
     }
 }
@@ -84,7 +90,7 @@ impl Certificate {
         let certificates = roots.der();
         if certificates.is_empty() {
             let reason = "it holds no certificate that can be read".to_string();
-            return Err(ou_tls::TlsError::Setup(reason).into());
+            return Err(TlsError::Setup(reason).into());
         }
         Ok(Self(certificates))
     }

@@ -193,7 +193,11 @@ pub fn trusting_process_roots(builder: reqwest::ClientBuilder) -> reqwest::Clien
         .extra
         .iter()
         .filter_map(|certificate| reqwest::Certificate::from_der(certificate).ok())
-        .fold(builder, reqwest::ClientBuilder::add_root_certificate)
+        .fold(
+            // Named, as reqwest prefers OpenSSL in a program that has it for ClickHouse.
+            builder.use_rustls_tls(),
+            reqwest::ClientBuilder::add_root_certificate,
+        )
 }
 
 /// `builder`, trusting the certificates of the PEM `bundle` alone, read up to
@@ -206,7 +210,7 @@ pub fn trusting_only(builder: reqwest::ClientBuilder, bundle: &[u8]) -> reqwest:
         .iter()
         .filter_map(|certificate| reqwest::Certificate::from_der(certificate).ok())
         .fold(
-            builder.tls_built_in_root_certs(false),
+            builder.use_rustls_tls().tls_built_in_root_certs(false),
             reqwest::ClientBuilder::add_root_certificate,
         )
 }

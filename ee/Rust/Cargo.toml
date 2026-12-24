@@ -39,7 +39,7 @@ axum = { version = "0.8", features = ["macros", "ws"] }
 base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
-fred = { version = "10", default-features = false, features = ["enable-rustls", "i-keys", "i-pubsub", "i-scripts"] }
+fred = { version = "10", default-features = false, features = ["enable-native-tls", "i-keys", "i-pubsub", "i-scripts"] }
 futures = "0.3"
 hex = "0.4"
 hmac = "0.12"

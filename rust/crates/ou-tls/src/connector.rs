@@ -36,6 +36,19 @@ impl Connector {
         Ok(connector)
     }
 
+    /// The same, offering `protocols` (ALPN) in place of its own.
+    pub fn offering(&self, protocols: Vec<Vec<u8>>) -> Result<Self, TlsError> {
+        let options = Options {
+            alpn: protocols,
+            ..(*self.options).clone()
+        };
+        Ok(Self {
+            context: self.context.clone(),
+            offer: Arc::new(Offer::of(&options)?),
+            options: Arc::new(options),
+        })
+    }
+
     /// Makes `stream`, a connection to `host`, one of TLS. The caller sets the time limit.
     pub async fn connect<S>(&self, host: &str, stream: S) -> io::Result<TlsStream<S>>
     where

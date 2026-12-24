@@ -1521,15 +1521,14 @@ dependencies = [
  "fred-macros",
  "futures",
  "log",
+ "native-tls",
  "parking_lot",
  "rand 0.8.8",
  "redis-protocol",
- "rustls",
- "rustls-native-certs",
  "semver",
  "socket2 0.5.10",
  "tokio",
- "tokio-rustls",
+ "tokio-native-tls",
  "tokio-stream",
  "tokio-util",
  "url",
@@ -2020,6 +2019,22 @@ dependencies = [
  "tokio-rustls",
  "tower-service",
  "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "hyper-tls"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "70206fc6890eaca9fde8a0bf71caa2ddfc9fe045ac9e5c70df101a7dbde866e0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "native-tls",
+ "tokio",
+ "tokio-native-tls",
+ "tower-service",
 ]
 
 [[package]]
@@ -3375,13 +3390,13 @@ dependencies = [
  "fred",
  "futures",
  "moka",
+ "native-tls",
  "ou-config",
- "ou-http-kit",
  "ou-runtime",
+ "ou-tls",
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
- "rustls",
  "socket2 0.5.10",
  "thiserror",
  "tokio",
@@ -3516,12 +3531,14 @@ dependencies = [
  "crc32fast",
  "flate2",
  "hex",
+ "native-tls",
  "ou-config",
  "ou-http-kit",
  "ou-runtime",
  "ou-sandbox",
  "ou-schema-ir",
  "ou-testkit",
+ "ou-tls",
  "ou-wire",
  "parking_lot",
  "percent-encoding",
@@ -5504,9 +5521,11 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-rustls",
+ "hyper-tls",
  "hyper-util",
  "js-sys",
  "log",
+ "native-tls",
  "percent-encoding",
  "pin-project-lite",
  "quinn",
@@ -5518,6 +5537,7 @@ dependencies = [
  "serde_urlencoded",
  "sync_wrapper",
  "tokio",
+ "tokio-native-tls",
  "tokio-rustls",
  "tokio-util",
  "tower",
@@ -6801,6 +6821,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tokio-native-tls"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbae76ab933c85776efabc971569dd6119c580d8f5d448769dec1764bf796ef2"
+dependencies = [
+ "native-tls",
+ "tokio",
 ]
 
 [[package]]
