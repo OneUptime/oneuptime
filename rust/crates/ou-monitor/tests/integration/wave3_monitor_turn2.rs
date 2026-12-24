@@ -26,7 +26,7 @@ use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PgService, PgServiceConfig, RealtimeEvent, RealtimeEventEmitter, SqlxPgExecutor};
 use ou_domain_core::{CoreDomainConfig, CoreDomainState, MonitorStore, PgCoreStore};
 use ou_jobs::PgJobQueue;
-use ou_monitor::criteria::judge_incoming_request_filter_with_coverage;
+use ou_monitor::criteria::{judge_step_async, AsyncJudgeContext, JudgedMonitor};
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::edge::{kept_labels_key, kept_policy_key, EdgeKeys};
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
@@ -372,6 +372,42 @@ impl TestClickHouse {
             .execute(&format!("DROP DATABASE IF EXISTS {}", self.db_name))
             .await;
     }
+}
+
+/// What a condition of an Incoming Request monitor finds in `request`.
+async fn judged_by(
+    condition: &Value,
+    request: &Value,
+    now: DateTime<Utc>,
+    coverage: &ReceivingCoverage,
+) -> Result<Option<String>, Box<dyn Error>> {
+    let criteria = json!({
+        "_type": "MonitorCriteriaInstance",
+        "value": { "id": "c-1", "filterCondition": "All", "filters": [condition] }
+    });
+    let step = json!({
+        "id": "step-1",
+        "monitorCriteria": { "value": { "monitorCriteriaInstanceArray": [criteria] } }
+    });
+    let steps = json!({ "value": { "monitorStepsInstanceArray": [{ "value": step }] } });
+    let ctx = AsyncJudgeContext {
+        monitor: JudgedMonitor {
+            monitor_type: INCOMING_REQUEST,
+            now,
+        },
+        project_id: Uuid::new_v4(),
+        monitor_id: Uuid::new_v4(),
+        probe_id: None,
+        monitoring_interval: None,
+        monitor_steps: &steps,
+        keep_response_content: false,
+        series_reader: None,
+        criteria_in_effect: None,
+        receiving_coverage: Some(coverage),
+    };
+    let step = step.as_object().ok_or("the step")?;
+    let (verdict, _) = judge_step_async(&ctx, step, request).await?;
+    Ok(verdict.first_met.map(|met| met.root_cause))
 }
 
 fn test_worker_ctx() -> WorkerJobContext {
@@ -1342,7 +1378,7 @@ async fn issue_14208_receiving_coverage_ledgers_backlog_and_sweeps() -> TestResu
 
     let gaps = coverage
         .get_gaps(now - ChronoDuration::minutes(30), now, now)
-        .await;
+        .await?;
     assert_eq!(gaps.len(), 2);
     assert_eq!(gaps[0].reason, ReceivingGapReason::NotReceiving);
     assert_eq!(gaps[1].reason, ReceivingGapReason::Reconnecting);
@@ -1379,23 +1415,12 @@ async fn issue_14208_receiving_coverage_ledgers_backlog_and_sweeps() -> TestResu
         "value": 10
     });
     assert_eq!(
-        judge_incoming_request_filter_with_coverage(
-            &as_received,
-            not_received_filter.as_object().ok_or("obj")?,
-            now,
-            Some(&coverage),
-        )
-        .await?,
+        judged_by(&not_received_filter, &as_received, now, &coverage).await?,
         None
     );
-    let matched_text = judge_incoming_request_filter_with_coverage(
-        &as_received,
-        received_filter.as_object().ok_or("obj")?,
-        now,
-        Some(&coverage),
-    )
-    .await?
-    .ok_or("expected Recieved In Minutes match during outage")?;
+    let matched_text = judged_by(&received_filter, &as_received, now, &coverage)
+        .await?
+        .ok_or("expected Recieved In Minutes match during outage")?;
     assert!(
         matched_text.contains("while OneUptime was not receiving requests, which do not count."),
         "unexpected wording: {matched_text}"
@@ -1439,7 +1464,7 @@ async fn issue_14208_receiving_coverage_ledgers_backlog_and_sweeps() -> TestResu
 
     let loss_receiving_mins = coverage
         .get_receiving_minutes(now - ChronoDuration::minutes(12), now, now)
-        .await;
+        .await?;
     assert_eq!(
         loss_receiving_mins, 4,
         "12m wall minus 8m overlapping ingest-loss stretch = 4m receiving"
@@ -1459,13 +1484,7 @@ async fn issue_14208_receiving_coverage_ledgers_backlog_and_sweeps() -> TestResu
         "value": 5
     });
     assert_eq!(
-        judge_incoming_request_filter_with_coverage(
-            &loss_check,
-            loss_filter.as_object().ok_or("obj")?,
-            now,
-            Some(&coverage),
-        )
-        .await?,
+        judged_by(&loss_filter, &loss_check, now, &coverage).await?,
         None
     );
 
@@ -1492,7 +1511,7 @@ async fn issue_14208_receiving_coverage_ledgers_backlog_and_sweeps() -> TestResu
 
     let backlog_gaps = coverage
         .get_gaps(now - ChronoDuration::minutes(15), now, now)
-        .await;
+        .await?;
     assert_eq!(backlog_gaps.len(), 1);
     assert_eq!(backlog_gaps[0].reason, ReceivingGapReason::CatchingUp);
 

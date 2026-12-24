@@ -422,8 +422,9 @@ impl TelemetryMonitorEvaluator {
     }
 
     /// A check waits for late data when no later one reads the end of its window again: for
-    /// [`LATE_DATA_WAIT`], and longer while OneUptime still stores what it had received by then.
-    /// A due time far ahead says that a clock is wrong, and is not waited for.
+    /// [`LATE_DATA_WAIT`], and longer while OneUptime still stores what it had received by then,
+    /// or cannot say whether it does. A due time far ahead says that a clock is wrong, and is not
+    /// waited for.
     async fn wait_for_late_data(
         &self,
         monitor: &CheckedMonitor,
@@ -444,7 +445,7 @@ impl TelemetryMonitorEvaluator {
         }
         let coverage = self.evaluator.receiving_coverage()?;
         let is_storing = coverage.is_storing_what_came_by(due_at + SENT_AFTER, now);
-        is_storing.await.then_some(STORING_WAIT)
+        is_storing.await.unwrap_or(true).then_some(STORING_WAIT)
     }
 
     /// Judges `monitor` by the window that ended at `due_at`, querying ClickHouse for its
@@ -478,7 +479,7 @@ impl TelemetryMonitorEvaluator {
         let evaluate_until = if let Some(coverage) = self.evaluator.receiving_coverage() {
             let plan = coverage
                 .plan_telemetry_evaluation(lookback_ms, now, Some(due_at))
-                .await;
+                .await?;
             if !plan.evaluate {
                 tracing::debug!(
                     monitor_id = %monitor_id,

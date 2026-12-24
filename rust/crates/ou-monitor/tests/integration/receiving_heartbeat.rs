@@ -64,7 +64,7 @@ async fn a_process_records_that_it_receives_only_while_it_can_store() -> TestRes
     assert_eq!(periods(&pool).await?, 2);
     let gaps = ReceivingCoverage::new(pool.clone())
         .get_gaps(now - chrono::Duration::hours(2), now, chrono::Utc::now())
-        .await;
+        .await?;
     let down: i64 = gaps
         .iter()
         .map(|gap| (gap.ends_at - gap.starts_at).num_minutes())

@@ -17,7 +17,6 @@
 //!    Kubernetes cluster, Docker or Podman host went quiet itself.
 
 use crate::database_discovery::{database_link, CLIENT_SPANS, DATABASE_SERVER_FEED};
-use crate::liveness_sweeps::compute_receiving_silence_cutoff;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
 use ou_databases::endpoint::EPHEMERAL_PORT_RANGE_START;
@@ -26,6 +25,7 @@ use ou_db_pg::{find_table, InteractionProps};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{create_feed_item, FeedItem, YELLOW_500};
 use ou_workers::cron::HandlerError;
+use ou_workers::receiving_coverage::ReceivingCoverage;
 use ou_workers::ExecutorDeps;
 use sqlx::types::Uuid;
 use sqlx::Row;
@@ -131,7 +131,8 @@ async fn mark_disconnected(deps: &ExecutorDeps, now: DateTime<Utc>) -> Result<u6
         DEFAULT_COLLECTOR_STALE_MINUTES,
         MIN_COLLECTOR_STALE_MINUTES,
     ) + COLLECTOR_HEARTBEAT_LAG_MINUTES;
-    let threshold = compute_receiving_silence_cutoff(&deps.pool, silence, now).await;
+    let coverage = ReceivingCoverage::new(deps.pool.clone());
+    let threshold = coverage.get_silence_cutoff(silence, now).await?;
     let done = sqlx::query(
         r#"UPDATE "DatabaseServer"
            SET "otelCollectorStatus" = 'disconnected', "updatedAt" = CURRENT_TIMESTAMP
