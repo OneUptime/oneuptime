@@ -28,7 +28,10 @@ use ou_domain_incidents::policy_runs::in_flight::{
     PAGES_AGAIN_IN_FLIGHT_NAMESPACE, STARTED_FEEDS_PENDING_NAMESPACE,
 };
 use ou_notifications::rules::ON_CALL_RULE_CLAIM_CACHE_NAMESPACE;
-use ou_telemetry::auth::DISABLED_INGESTION_KEY_MESSAGE;
+use ou_telemetry::auth::{BudgetSignal, DISABLED_INGESTION_KEY_MESSAGE};
+use ou_telemetry::ingest_attribution::counter::{
+    read_usage, settle, usage_bucket_id, Settlement, UsageEntry,
+};
 use ou_telemetry::openstack_log_defaults::ensure_for_project;
 use ou_telemetry::TelemetryInsertBackpressure;
 use serde_json::{json, Value};
@@ -121,6 +124,28 @@ async fn server(services: &Services, clickhouse: &str, role: &str) -> TestResult
     let server = composition(services, &settings).await?;
     assert!(server.datastores.cache.is_none());
     Ok(server)
+}
+
+/// An ingestion key of `project`'s that takes `per_minute` requests: its id and its secret.
+async fn ingestion_key(
+    pool: &PgPool,
+    project: Uuid,
+    per_minute: Option<i32>,
+) -> TestResult<(Uuid, String)> {
+    let (id, secret) = (Uuid::new_v4(), Uuid::new_v4().to_string());
+    sqlx::query(
+        r#"INSERT INTO "TelemetryIngestionKey"
+           ("_id", "version", "projectId", "name", "secretKey", "secretKeyHash", "keyType", "isEnabled", "requestsPerMinuteLimit")
+           VALUES ($1, 1, $2, 'Agents', $3, $4, 'Server', TRUE, $5)"#,
+    )
+    .bind(id)
+    .bind(project)
+    .bind(ou_crypto::encrypt(&secret, ENCRYPTION_SECRET))
+    .bind(ou_crypto::legacy_hash_bare(&secret, ENCRYPTION_SECRET))
+    .bind(per_minute)
+    .execute(pool)
+    .await?;
+    Ok((id, secret))
 }
 
 /// Two alerts are answered with 200, the second while the server stops already. The next server
@@ -268,23 +293,12 @@ fn an_ingestion_key_switched_off_is_refused_at_once() -> TestResult {
         };
         let server = server(&services, "default", "all").await?;
         let (routes, _) = server.mount().await?;
-        let [project, id, key] = [(); 3].map(|()| Uuid::new_v4());
+        let project = Uuid::new_v4();
         sqlx::query(r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Shop', 'shop')"#)
             .bind(project)
             .execute(&server.datastores.postgres)
             .await?;
-        let key = key.to_string();
-        sqlx::query(
-            r#"INSERT INTO "TelemetryIngestionKey"
-               ("_id", "version", "projectId", "name", "secretKey", "secretKeyHash", "keyType", "isEnabled")
-               VALUES ($1, 1, $2, 'Agents', $3, $4, 'Server', TRUE)"#,
-        )
-        .bind(id)
-        .bind(project)
-        .bind(ou_crypto::encrypt(&key, ENCRYPTION_SECRET))
-        .bind(ou_crypto::legacy_hash_bare(&key, ENCRYPTION_SECRET))
-        .execute(&server.datastores.postgres)
-        .await?;
+        let (id, key) = ingestion_key(&server.datastores.postgres, project, None).await?;
         let logs = json!({ "resourceLogs": [] });
         let token = [("x-oneuptime-token", key.as_str())];
         let taken = post_json(&routes, "/otlp/v1/logs", &logs, &token).await?;
@@ -311,6 +325,108 @@ fn an_ingestion_key_switched_off_is_refused_at_once() -> TestResult {
         }
         server.gate.begin_shutdown();
         server.drain_background_tasks(Duration::from_secs(5)).await;
+        Ok(())
+    })
+}
+
+/// What a key may send in a minute and a project in a day is held to, whichever way it comes in,
+/// and the server that starts next goes on with the day (#17577).
+#[test]
+fn a_keys_limit_and_a_days_budget_are_held_to_without_valkey() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let first = server(&services, "default", "all").await?;
+        let (routes, _) = first.mount().await?;
+        let pool = first.datastores.postgres.clone();
+        let project = Uuid::new_v4();
+        // A kilobyte of logs a day.
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "logsDailyIngestionBudgetInGB")
+               VALUES ($1, 1, 'Shop', 'shop', 1.0 / 1024 / 1024)"#,
+        )
+        .bind(project)
+        .execute(&pool)
+        .await?;
+
+        // A key that may send two requests a minute, of three that came within one.
+        let otlp = ("/otlp/v1/metrics", json!({ "resourceMetrics": [] }));
+        let loki = ("/telemetry/loki/api/v1/push", json!({ "streams": [] }));
+        loop {
+            let (_, key) = ingestion_key(&pool, project, Some(2)).await?;
+            let token = [("x-oneuptime-token", key.as_str())];
+            let minute = Utc::now().timestamp() / 60;
+            let mut refused = Vec::new();
+            for (uri, body) in [&otlp, &loki, &otlp] {
+                let answer = post_json(&routes, uri, body, &token).await?;
+                refused.push(answer.status == StatusCode::TOO_MANY_REQUESTS);
+            }
+            if Utc::now().timestamp() / 60 == minute {
+                assert_eq!(refused, [false, false, true]);
+                break;
+            }
+        }
+
+        let (_, key) = ingestion_key(&pool, project, None).await?;
+        let token = [("x-oneuptime-token", key.as_str())];
+        let now = Utc::now().timestamp_nanos_opt().ok_or("no time")?;
+        let logs = json!({ "resourceLogs": [{ "scopeLogs": [{ "logRecords": [{
+            "timeUnixNano": now.to_string(),
+            "body": { "stringValue": "an order was placed ".repeat(200) },
+        }] }] }] });
+        let by_loki = json!({ "streams": [{
+            "stream": { "service_name": "checkout" },
+            "values": [[now.to_string(), "an order was placed"]],
+        }] });
+        let taken = post_json(&routes, "/otlp/v1/logs", &logs, &token).await?;
+        assert_eq!(taken.status, StatusCode::OK, "{}", taken.body);
+        for (uri, body) in [("/otlp/v1/logs", &logs), (loki.0, &by_loki)] {
+            let refused = post_json(&routes, uri, body, &token).await?;
+            assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+        }
+        let cookie = master_admin_cookie(&pool, &first.env).await?;
+        let today = format!("/api/telemetry-ingestion-budget/admin/projects/{project}");
+        let today = get(&routes, &today, &[("cookie", &cookie)]).await?.json()?;
+        assert_eq!(today["countersAvailable"], true, "{today}");
+        assert_eq!(
+            today["project"]["signals"][0]["state"], "exhausted",
+            "{today}"
+        );
+
+        // What a service sent lately, which a job posts within minutes.
+        let sent = UsageEntry {
+            signal_slug: "logs".to_string(),
+            resource_type: "OpenTelemetry".to_string(),
+            resource_id: Uuid::new_v4().to_string(),
+            resource_name: "checkout".to_string(),
+            bytes: 4_000,
+        };
+        let project = project.to_string();
+        let later = Utc::now() + chrono::Duration::hours(1);
+        let usage = Settlement {
+            project_id: &project,
+            signal: BudgetSignal::Logs,
+            day_id: "",
+            day_ttl_seconds: 60,
+            now: later,
+            scopes: &[],
+            usage: &[(sent.field(), sent.bytes)],
+        };
+        settle(&*first.datastores.cache_backend(), &usage).await?;
+        first.gate.begin_shutdown();
+        first.drain_background_tasks(Duration::from_secs(5)).await;
+        drop(first);
+
+        let next = server(&services, "default", "all").await?;
+        let (routes, _) = next.mount().await?;
+        let refused = post_json(&routes, "/otlp/v1/logs", &logs, &token).await?;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+        let cache = next.datastores.cache_backend();
+        let usage = read_usage(&*cache, usage_bucket_id(later), &[project]).await?;
+        assert_eq!(usage, [[sent]]);
+        next.gate.begin_shutdown();
+        next.drain_background_tasks(Duration::from_secs(5)).await;
         Ok(())
     })
 }

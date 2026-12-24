@@ -24,9 +24,7 @@ use crate::telemetry_ingestion_budget::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use fred::interfaces::ClientLike;
-use fred::types::{ClusterHash, CustomCommand};
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{CacheBackend, CacheScript, CacheStructures, ScriptAnswer};
 use ou_config::js;
 use ou_db_ch::ClickHouseClient;
 use ou_notifications::email_templates::EmailEnvelope;
@@ -42,7 +40,7 @@ use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -71,9 +69,6 @@ pub const USAGE_PAGE_PATH: &str = "settings/usage-history";
 /// Where the budgets are shown (`TELEMETRY_INGESTION_BUDGET_PROJECT_LOCATION`).
 pub const PROJECT_LOCATION: &str = "Project Settings > Telemetry & APM > Usage";
 
-/// Members an `SSCAN` of the day's scopes asks for at once (`ACTIVE_SET_SCAN_COUNT`).
-const ACTIVE_SET_SCAN_COUNT: &str = "1000";
-
 /// The minutes between two points (`TELEMETRY_INGESTION_BUDGET_METRIC_INTERVAL_MINUTES`).
 const INTERVAL_MINUTES: u32 = 5;
 
@@ -82,12 +77,19 @@ const BYTES_PER_GB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 /// Claims a notice, once: only on a day hash the gate made
 /// (`CLAIM_NOTICE_SCRIPT`).
-const CLAIM_NOTICE_LUA: &str = "
+static CLAIM_NOTICE: CacheScript = CacheScript::new(
+    "
 if redis.call('EXISTS', KEYS[1]) == 0 then
   return 0
 end
 return redis.call('HSETNX', KEYS[1], ARGV[1], ARGV[2])
-";
+",
+    |own, input| {
+        let day = input.key(1);
+        let is_first = own.exists(day) && own.hsetnx(day, input.arg(1), input.arg(2))?;
+        Ok(ScriptAnswer::Integer(i64::from(is_first)))
+    },
+);
 
 /// The series (`TelemetryIngestionBudgetMetricType`).
 pub mod metric {
@@ -158,87 +160,35 @@ pub fn parse_active_member(member: &str) -> Option<ActiveMember> {
     })
 }
 
-/// The scopes counted on the budget day, each once; none when Valkey cannot
-/// be read (`listActiveMembers`).
-async fn list_active_members(
-    valkey: Option<&ValkeyCacheBackend>,
-    day_id: &str,
-) -> Option<Vec<ActiveMember>> {
-    let client = valkey?.client();
-    if !client.is_connected() {
-        return None;
-    }
-    let key = budget_active_set_key(day_id);
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut members = Vec::new();
-    let mut cursor = "0".to_string();
-    loop {
-        let reply: Result<(String, Vec<String>), _> = client
-            .custom(
-                CustomCommand::new_static("SSCAN", ClusterHash::FirstKey, false),
-                vec![
-                    key.clone(),
-                    cursor.clone(),
-                    "COUNT".to_string(),
-                    ACTIVE_SET_SCAN_COUNT.to_string(),
-                ],
-            )
-            .await;
-        let (next, batch) = match reply {
-            Ok(reply) => reply,
-            Err(error) => {
-                tracing::warn!(%error, "TelemetryIngestionBudgetCounter: could not list the scopes counted on budget day {day_id}");
-                return None;
-            }
-        };
-        for raw in batch {
-            if let Some(member) = parse_active_member(&raw) {
-                if seen.insert(raw) {
-                    members.push(member);
-                }
-            }
-        }
-        cursor = next;
-        if cursor == "0" {
-            break;
+/// The scopes counted on the budget day, each once; none when the cache
+/// cannot be read (`listActiveMembers`).
+async fn list_active_members(cache: &dyn CacheBackend, day_id: &str) -> Option<Vec<ActiveMember>> {
+    match cache.set_members(&budget_active_set_key(day_id)).await {
+        Ok(members) => Some(
+            members
+                .iter()
+                .filter_map(|member| parse_active_member(member))
+                .collect(),
+        ),
+        Err(error) => {
+            tracing::warn!(%error, "TelemetryIngestionBudgetCounter: could not list the scopes counted on budget day {day_id}");
+            None
         }
     }
-    Some(members)
 }
 
 /// Claims a notice of a day hash: true only for the first claim of the day,
 /// and never on a hash the gate did not make (`claimNotice`).
-async fn claim_notice(
-    valkey: Option<&ValkeyCacheBackend>,
-    day_key: &str,
-    field: &str,
-    now_ms: i64,
-) -> bool {
-    let Some(client) = valkey.map(ValkeyCacheBackend::client) else {
-        return false;
-    };
-    if !client.is_connected() {
-        return false;
-    }
-    let command = CustomCommand::new_static(
-        "EVAL",
-        ClusterHash::Custom(fred::util::redis_keyslot(day_key.as_bytes())),
-        false,
-    );
-    let reply: Result<i64, _> = client
-        .custom(
-            command,
-            vec![
-                CLAIM_NOTICE_LUA.to_string(),
-                "1".to_string(),
-                day_key.to_string(),
-                field.to_string(),
-                now_ms.to_string(),
-            ],
+async fn claim_notice(cache: &dyn CacheBackend, day_key: &str, field: &str, now_ms: i64) -> bool {
+    let claimed = cache
+        .run_script(
+            &CLAIM_NOTICE,
+            vec![day_key.to_string()],
+            vec![field.to_string(), now_ms.to_string()],
         )
         .await;
-    match reply {
-        Ok(claimed) => claimed == 1,
+    match claimed {
+        Ok(claimed) => claimed.as_i64() == Some(1),
         Err(error) => {
             tracing::warn!(%error, "TelemetryIngestionBudgetCounter: could not claim a budget notice");
             false
@@ -1037,8 +987,8 @@ struct Sweep<'a> {
 }
 
 impl Sweep<'_> {
-    fn valkey(&self) -> Option<&ValkeyCacheBackend> {
-        self.deps.valkey.as_deref()
+    fn cache(&self) -> &dyn CacheBackend {
+        &*self.deps.cache
     }
 
     /// One page of scopes: their rows written, their names registered and
@@ -1070,7 +1020,7 @@ impl Sweep<'_> {
                 )
             })
             .collect();
-        let Some(counters) = read_day_counters(self.valkey(), &keys).await else {
+        let Some(counters) = read_day_counters(Some(self.cache()), &keys).await else {
             return Ok(PageResult {
                 counters_available: false,
                 rows_written: 0,
@@ -1133,7 +1083,7 @@ impl Sweep<'_> {
             index_metric_name_service_name_map(
                 &self.deps.pool,
                 &self.deps.service,
-                self.valkey(),
+                self.deps.valkey.as_deref(),
                 &project_id,
                 &entries,
             )
@@ -1170,7 +1120,7 @@ impl Sweep<'_> {
             );
             let kind = if exhausted_due {
                 let claimed = claim_notice(
-                    self.valkey(),
+                    self.cache(),
                     &day_key,
                     NoticeKind::Exhausted.field(),
                     Utc::now().timestamp_millis(),
@@ -1178,7 +1128,7 @@ impl Sweep<'_> {
                 .await;
                 // The warning is not sent after the budget is used up.
                 claim_notice(
-                    self.valkey(),
+                    self.cache(),
                     &day_key,
                     NoticeKind::Warning.field(),
                     Utc::now().timestamp_millis(),
@@ -1186,7 +1136,7 @@ impl Sweep<'_> {
                 .await;
                 claimed.then_some(NoticeKind::Exhausted)
             } else if claim_notice(
-                self.valkey(),
+                self.cache(),
                 &day_key,
                 NoticeKind::Warning.field(),
                 Utc::now().timestamp_millis(),
@@ -1289,7 +1239,7 @@ pub async fn publish_all(
         rows_written: 0,
         notices_sent: 0,
     };
-    let Some(members) = list_active_members(deps.valkey.as_deref(), &day.id).await else {
+    let Some(members) = list_active_members(&*deps.cache, &day.id).await else {
         summary.stop_reason = stop::COUNTERS_UNAVAILABLE;
         return summary;
     };
@@ -1801,22 +1751,23 @@ mod tests {
         let exec_no_ch = PublishTelemetryIngestionBudgetMetrics::new(deps_no_host.clone());
         assert!(exec_no_ch.execute(spec, &ctx).await.is_err());
 
-        // Without Valkey -> COUNTERS_UNAVAILABLE
+        // A cache that is away -> COUNTERS_UNAVAILABLE
         let now = Utc::now();
-        let no_vk = publish_all(
-            &deps_no_host,
+        let mut deps_away = deps_no_host.clone();
+        deps_away.cache = Arc::new(ou_cache::testing::ValkeyAway);
+        let away = publish_all(
+            &deps_away,
             &ch,
             now,
             &|| true,
             now + ChronoDuration::seconds(30),
         )
         .await;
-        assert_eq!(no_vk.stop_reason, stop::COUNTERS_UNAVAILABLE);
+        assert_eq!(away.stop_reason, stop::COUNTERS_UNAVAILABLE);
 
-        // Live Valkey + PG + ClickHouse sweep publishing MetricItemV3 rows and sending owner notices
-        let valkey_url = std::env::var("OU_TEST_VALKEY_URL")
-            .unwrap_or_else(|_| "redis://127.0.0.1:56379".to_string());
-        if let Ok(vk) = ValkeyCacheBackend::connect(&valkey_url).await {
+        // Live PG + ClickHouse sweep, with a Valkey and without one, publishing MetricItemV3
+        // rows and sending owner notices
+        for cache in ou_cache::testing::each_server_cache().await? {
             let pid = Uuid::new_v4();
             let uid = Uuid::new_v4();
             let team_id = Uuid::new_v4();
@@ -1909,7 +1860,7 @@ mod tests {
             let tl_owners = read_team_and_label_budgets(&pool, &tl_members).await?;
             assert_eq!(tl_owners.len(), 2);
 
-            // Write unique future budget day in Valkey so we never collide with parallel suites, then clean up!
+            // A budget day in the future, so parallel suites on the same Valkey never collide.
             let test_now = Utc
                 .with_ymd_and_hms(2039, 11, 20, 12, 0, 0)
                 .single()
@@ -1921,45 +1872,25 @@ mod tests {
             let day_key_warn = budget_day_key(&day.id, "project", &pid.to_string(), "logs");
             let day_key_exh = budget_day_key(&day.id, "project", &pid.to_string(), "total");
 
-            let client = vk.client().clone();
-            let _: i64 = client
-                .custom(
-                    CustomCommand::new_static("SADD", ClusterHash::FirstKey, false),
-                    vec![active_key.clone(), member_warn.clone(), member_exh.clone()],
-                )
-                .await?;
-            let _: i64 = client
-                .custom(
-                    CustomCommand::new_static("HSET", ClusterHash::FirstKey, false),
-                    vec![
-                        day_key_warn.clone(),
-                        "used".to_string(),
-                        "900000000".to_string(),
-                        "warnedAt".to_string(),
-                        "1766000000000".to_string(),
-                    ],
-                )
-                .await?;
-            let _: i64 = client
-                .custom(
-                    CustomCommand::new_static("HSET", ClusterHash::FirstKey, false),
-                    vec![
-                        day_key_exh.clone(),
-                        "used".to_string(),
-                        "2000000000".to_string(),
-                        "exhaustedAt".to_string(),
-                        "1766001000000".to_string(),
-                    ],
-                )
-                .await?;
+            let kept = std::time::Duration::from_secs(600);
+            for member in [&member_warn, &member_exh] {
+                cache.set_add_with_expiry(&active_key, member, kept).await?;
+            }
+            for (day, field, value) in [
+                (&day_key_warn, "used", "900000000"),
+                (&day_key_warn, "warnedAt", "1766000000000"),
+                (&day_key_exh, "used", "2000000000"),
+                (&day_key_exh, "exhaustedAt", "1766001000000"),
+            ] {
+                cache.hash_set_with_expiry(day, field, value, kept).await?;
+            }
 
             let mut deps_live =
-                ExecutorDeps::new(pool.clone(), Arc::clone(&service), Arc::clone(&local_cache));
+                ExecutorDeps::new(pool.clone(), Arc::clone(&service), cache.clone());
             deps_live.env = Arc::new(ou_config::EnvSource::from_pairs([(
                 "HOST",
                 "status.acme.test",
             )]));
-            deps_live.valkey = Some(Arc::new(vk));
             deps_live.clickhouse = Some(ch.clone());
 
             // 1) LOCK_LOST stop reason
@@ -2017,13 +1948,9 @@ mod tests {
                 .summary
                 .contains(PUBLISH_TELEMETRY_INGESTION_BUDGET_METRICS));
 
-            // Clean up all Valkey keys we created
-            let _: i64 = client
-                .custom(
-                    CustomCommand::new_static("DEL", ClusterHash::FirstKey, false),
-                    vec![active_key, day_key_warn, day_key_exh],
-                )
-                .await?;
+            for key in [&active_key, &day_key_warn, &day_key_exh] {
+                cache.delete(key).await?;
+            }
         }
         Ok(())
     }

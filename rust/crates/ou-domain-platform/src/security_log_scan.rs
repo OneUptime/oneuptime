@@ -918,7 +918,7 @@ async fn scan_source(
     partial.write(&mut result);
     let refused = observe_refused_telemetry(
         &deps.pool,
-        deps.valkey.as_deref(),
+        deps.cache.as_ref(),
         source.project_id,
         "Logs",
         Some(previous),

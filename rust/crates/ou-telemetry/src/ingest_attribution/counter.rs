@@ -10,15 +10,11 @@
 //! kept for an hour, and forgotten once posted.
 
 use crate::auth::BudgetSignal;
-use crate::budget_gate::{
-    budget_active_member, budget_active_set_key, budget_day_key, run_lua, sha1_hex,
-};
+use crate::budget_gate::{budget_active_member, budget_active_set_key, budget_day_key};
 use chrono::{DateTime, Utc};
-use fred::clients::Client;
-use fred::interfaces::ClientLike;
-use fred::types::{ClusterHash, CustomCommand};
-use std::collections::HashMap;
-use std::sync::OnceLock;
+use fred::types::Value;
+use futures::future::try_join_all;
+use ou_cache::{CacheBackend, CacheError, CacheScript, CacheStructures, OwnKeys, ScriptInput};
 
 /// The usage a project's resources counted in a bucket (`USAGE_KEY_PREFIX`).
 pub const USAGE_KEY_PREFIX: &str = "telemetry:usage:bucket:";
@@ -29,8 +25,6 @@ pub const USAGE_COUNTER_TTL_SECONDS: i64 = 60 * 60;
 /// What a bucket covers (`TELEMETRY_USAGE_BUCKET_MINUTES`).
 pub const USAGE_BUCKET_MINUTES: i64 = 5;
 const USAGE_BUCKET_MS: i64 = USAGE_BUCKET_MINUTES * 60 * 1000;
-/// How many projects one `SSCAN` asks for (`USAGE_SCAN_COUNT`).
-const USAGE_SCAN_COUNT: &str = "1000";
 
 /// Charges the team and label budgets a batch counts in, then adds its
 /// resources' usage, in one round trip (Node's `SETTLE_SCRIPT`, without its
@@ -43,7 +37,8 @@ const USAGE_SCAN_COUNT: &str = "1000";
 /// and the project; then per budget its admitted bytes, dropped bytes,
 /// dropped requests, daily budget, warning line and member of the day's set;
 /// then per usage field its name and bytes.
-pub const SETTLE_LUA_SCRIPT: &str = r"
+static SETTLE: CacheScript = CacheScript::new(
+    r"
 local now = ARGV[1]
 local ttl = tonumber(ARGV[2])
 local n = tonumber(ARGV[3])
@@ -101,11 +96,59 @@ if k > 0 then
 end
 
 return used
-";
+",
+    settle_in_rust,
+);
 
-fn settle_script_sha() -> &'static str {
-    static SHA: OnceLock<String> = OnceLock::new();
-    SHA.get_or_init(|| sha1_hex(SETTLE_LUA_SCRIPT))
+fn settle_in_rust(own: &mut OwnKeys<'_>, input: ScriptInput<'_>) -> Result<Value, CacheError> {
+    let now = input.arg(1);
+    let ttl = input.seconds(2);
+    let budgets = usize::try_from(input.number(3)).unwrap_or(0);
+    let budgets_active = input.key(budgets + 1);
+    let mut used = Vec::with_capacity(budgets);
+    for budget in 1..=budgets {
+        let day = input.key(budget);
+        let num = |of_budget: usize| input.number(6 + (budget - 1) * 6 + of_budget);
+        let (admitted, dropped, dropped_requests, warn) = (num(1), num(2), num(3), num(5));
+        if own.hsetnx(day, "createdAt", now)? {
+            own.expire(day, ttl);
+            if own.sadd(budgets_active, input.arg(6 + budget * 6))? {
+                own.expire(budgets_active, ttl);
+            }
+        }
+        let mut after = own.hget_number(day, "used")?;
+        if admitted > 0 {
+            after = own.hincrby(day, "used", admitted)?;
+            if warn > 0 && after >= warn {
+                own.hsetnx(day, "warnedAt", now)?;
+            }
+        }
+        if dropped > 0 {
+            own.hincrby(day, "dropped", dropped)?;
+        }
+        if dropped_requests > 0 {
+            own.hincrby(day, "droppedRequests", dropped_requests)?;
+            own.hsetnx(day, "exhaustedAt", now)?;
+        }
+        used.push(Value::Integer(after));
+    }
+
+    let usage = input.args_from(7 + budgets * 6).as_chunks::<2>().0;
+    if !usage.is_empty() {
+        let (key, active) = (input.key(budgets + 2), input.key(budgets + 3));
+        let ttl = input.seconds(4);
+        for [field, bytes] in usage {
+            let bytes = bytes.parse().unwrap_or(0);
+            if bytes > 0 {
+                own.hincrby(key, field, bytes)?;
+            }
+        }
+        own.expire(key, ttl);
+        if own.sadd(active, input.arg(6))? {
+            own.expire(active, ttl);
+        }
+    }
+    Ok(Value::Array(used))
 }
 
 /// The bucket `at` falls in (`getUsageBucketId`).
@@ -226,9 +269,9 @@ pub struct Settlement<'a> {
 /// Counts a batch in one round trip; what each budget has used after it, in
 /// the scopes' order (`settle`).
 pub async fn settle(
-    client: &Client,
+    cache: &dyn CacheBackend,
     settlement: &Settlement<'_>,
-) -> Result<Vec<u64>, fred::error::Error> {
+) -> Result<Vec<u64>, CacheError> {
     if settlement.scopes.is_empty() && settlement.usage.is_empty() {
         return Ok(Vec::new());
     }
@@ -270,100 +313,56 @@ pub async fn settle(
         args.push(field.clone());
         args.push(bytes.to_string());
     }
-    let used: Vec<i64> = run_lua(client, SETTLE_LUA_SCRIPT, settle_script_sha(), keys, args)
-        .await?
-        .convert()?;
+    let used: Vec<i64> = cache.run_script(&SETTLE, keys, args).await?.convert()?;
     Ok(used
         .into_iter()
         .map(|bytes| u64::try_from(bytes).unwrap_or(0))
         .collect())
 }
 
-/// A command on one key.
-fn command(name: &'static str) -> CustomCommand {
-    CustomCommand::new_static(name, ClusterHash::FirstKey, false)
-}
-
 /// What each of `scopes` has used of `signal` on `day_id`, in their order
 /// (`readDayCounters`, its used bytes).
 pub async fn read_used_bytes(
-    client: &Client,
+    cache: &dyn CacheBackend,
     day_id: &str,
     signal: BudgetSignal,
     scopes: &[(&'static str, String)],
-) -> Result<Vec<u64>, fred::error::Error> {
-    let pipeline = client.pipeline();
-    for (scope, scope_id) in scopes {
-        let _: () = pipeline
-            .custom(
-                command("HGET"),
-                vec![
-                    budget_day_key(day_id, scope, scope_id, signal.slug()),
-                    "used".to_string(),
-                ],
-            )
-            .await?;
-    }
-    let used: Vec<Option<String>> = pipeline.all().await?;
+) -> Result<Vec<u64>, CacheError> {
+    let used = scopes.iter().map(|(scope, scope_id)| async move {
+        let day = budget_day_key(day_id, scope, scope_id, signal.slug());
+        cache.hash_get(&day, "used").await
+    });
+    let used = try_join_all(used).await?.into_iter();
     Ok(used
-        .into_iter()
-        .map(|bytes| {
-            bytes
-                .and_then(|bytes| bytes.parse::<i64>().ok())
-                .and_then(|bytes| u64::try_from(bytes).ok())
-                .unwrap_or(0)
-        })
+        .map(|bytes| bytes.and_then(|bytes| bytes.parse().ok()).unwrap_or(0))
         .collect())
 }
 
 /// Every project that counted usage in a bucket, each once
 /// (`listUsageProjects`).
 pub async fn list_usage_projects(
-    client: &Client,
+    cache: &dyn CacheBackend,
     bucket_id: i64,
-) -> Result<Vec<String>, fred::error::Error> {
-    let key = usage_active_set_key(bucket_id);
-    let mut projects: Vec<String> = Vec::new();
-    let mut cursor = "0".to_string();
-    loop {
-        let (next, batch): (String, Vec<String>) = client
-            .custom(
-                command("SSCAN"),
-                vec![
-                    key.clone(),
-                    cursor,
-                    "COUNT".to_string(),
-                    USAGE_SCAN_COUNT.to_string(),
-                ],
-            )
-            .await?;
-        projects.extend(batch.into_iter().filter(|project| !project.is_empty()));
-        if next == "0" {
-            break;
-        }
-        cursor = next;
-    }
+) -> Result<Vec<String>, CacheError> {
+    let mut projects = cache.set_members(&usage_active_set_key(bucket_id)).await?;
+    projects.retain(|project| !project.is_empty());
     projects.sort();
-    projects.dedup();
     Ok(projects)
 }
 
 /// What each project's resources counted in a bucket, in the projects'
 /// order (`readUsage`).
 pub async fn read_usage(
-    client: &Client,
+    cache: &dyn CacheBackend,
     bucket_id: i64,
     project_ids: &[String],
-) -> Result<Vec<Vec<UsageEntry>>, fred::error::Error> {
-    let pipeline = client.pipeline();
-    for project_id in project_ids {
-        let _: () = pipeline
-            .custom(command("HGETALL"), vec![usage_key(bucket_id, project_id)])
-            .await?;
-    }
-    let hashes: Vec<HashMap<String, String>> = pipeline.all().await?;
+) -> Result<Vec<Vec<UsageEntry>>, CacheError> {
+    let hashes = project_ids.iter().map(|project_id| async move {
+        let key = usage_key(bucket_id, project_id);
+        cache.hash_entries(&key).await
+    });
+    let hashes = try_join_all(hashes).await?.into_iter();
     Ok(hashes
-        .into_iter()
         .map(|hash| {
             let mut entries: Vec<UsageEntry> = hash
                 .iter()
@@ -378,27 +377,18 @@ pub async fn read_usage(
 /// Forgets what the projects' resources counted in a bucket: it was posted
 /// (`deleteUsage`).
 pub async fn delete_usage(
-    client: &Client,
+    cache: &dyn CacheBackend,
     bucket_id: i64,
     project_ids: &[String],
-) -> Result<(), fred::error::Error> {
-    if project_ids.is_empty() {
-        return Ok(());
-    }
-    let pipeline = client.pipeline();
-    for project_id in project_ids {
-        let _: () = pipeline
-            .custom(command("DEL"), vec![usage_key(bucket_id, project_id)])
-            .await?;
-        let _: () = pipeline
-            .custom(
-                command("SREM"),
-                vec![usage_active_set_key(bucket_id), project_id.clone()],
-            )
-            .await?;
-    }
-    let _: Vec<i64> = pipeline.all().await?;
-    Ok(())
+) -> Result<(), CacheError> {
+    let deleted = project_ids.iter().map(|project_id| async move {
+        let key = usage_key(bucket_id, project_id);
+        cache.delete(&key).await
+    });
+    try_join_all(deleted).await?;
+    cache
+        .set_remove(&usage_active_set_key(bucket_id), project_ids)
+        .await
 }
 
 #[cfg(test)]

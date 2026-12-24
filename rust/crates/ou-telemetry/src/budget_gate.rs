@@ -1,4 +1,5 @@
-//! PostgreSQL + Valkey telemetry ingestion budget gate (`budget_gate.rs`).
+//! Telemetry ingestion budget gate (`budget_gate.rs`): its settings are in PostgreSQL, its
+//! counts in the server's cache.
 //!
 //! Mirrors Node's `TelemetryIngestionBudget`, `TelemetryIngestionBudgetSettings`,
 //! and `TelemetryIngestionBudgetCounter`:
@@ -6,17 +7,17 @@
 //!   project overrides and project-admin signal shares from `Project`, and
 //!   per-key limits from `TelemetryIngestionKey`.
 //! - Caches PostgreSQL reads in-process (`60s` positive, `10s` failed-read) so
-//!   unlimited projects pay zero Valkey round trips and at most one PG query/min.
+//!   unlimited projects pay zero cache round trips and at most one PG query/min.
 //! - Resolves the exact 3-tier hierarchy:
 //!   1. Project total across all signals (`total` slug)
 //!   2. Project per-signal (including project-admin signal shares bounded by admin/total caps)
 //!   3. Ingestion key per-signal (bounded by the tighter of project signal & total)
-//! - Tracks daily usage and per-second GCRA rate limits atomically in Valkey
-//!   with Node's exact Lua script (`BUDGET_SCRIPT`) and key prefixes:
+//! - Tracks daily usage and per-second GCRA rate limits atomically, in Valkey
+//!   with Node's exact Lua script (`BUDGET_SCRIPT`), under Node's key prefixes:
 //!   - `telemetry:budget:day:<day>:<scope>:<id>:<signal>`
 //!   - `telemetry:budget:rate:<scope>:<id>:<signal>`
 //!   - `telemetry:budget:active:<day>`
-//! - Fails OPEN when PostgreSQL or Valkey is unavailable (logging throttled once/min).
+//! - Fails OPEN while PostgreSQL or the cache does not answer (logging throttled once/min).
 //! - Settles what a batch was counted at as it arrived to what it stored, and
 //!   counts it against the budgets of its resources' teams and labels and into
 //!   its resources' usage ([`crate::ingest_attribution`]).
@@ -37,12 +38,9 @@ use crate::ingest_attribution::{BatchAttribution, BatchBudget};
 use crate::ttl_cache::{CacheClock, SystemClock, TtlCache};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveTime, TimeZone, Utc};
-use fred::clients::Client;
-use fred::interfaces::{ClientLike, LuaInterface};
-use fred::types::Value as ValkeyValue;
+use ou_cache::CacheBackend;
 use ou_tz::Tz;
 use parking_lot::Mutex;
-use sha1::{Digest, Sha1};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -51,6 +49,10 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+mod scripts;
+
+use scripts::{ADMIT, RECONCILE};
 
 /// Valkey day-counter hash key prefix (`DAY_KEY_PREFIX`).
 pub const BUDGET_DAY_KEY_PREFIX: &str = "telemetry:budget:day:";
@@ -81,125 +83,6 @@ const OWNER_BUDGETS_USED_TTL: Duration = Duration::from_secs(5);
 const MAX_OWNER_BUDGETS_USED_ENTRIES: usize = 10_000;
 /// Default warning threshold percentage (`DEFAULT_TELEMETRY_INGESTION_BUDGET_WARNING_PERCENT`).
 const DEFAULT_WARNING_PERCENT: u32 = 80;
-
-/// Node's exact atomic Valkey budget Lua script (`BUDGET_SCRIPT`).
-pub const BUDGET_LUA_SCRIPT: &str = r#"
-local now = tonumber(ARGV[1])
-local bytes = tonumber(ARGV[2])
-local mode = ARGV[3]
-local n = tonumber(ARGV[4])
-local ttl = tonumber(ARGV[5])
-local active = KEYS[2 * n + 1]
-local nowUs = now * 1000
-
-local function arg(i, k)
-  return ARGV[5 + (i - 1) * 5 + k]
-end
-
-local function num(i, k)
-  return tonumber(arg(i, k)) or 0
-end
-
-local function touch(i)
-  local day = KEYS[2 * i - 1]
-  if redis.call('HSETNX', day, 'createdAt', now) == 1 then
-    redis.call('EXPIRE', day, ttl)
-    if redis.call('SADD', active, arg(i, 5)) == 1 then
-      redis.call('EXPIRE', active, ttl)
-    end
-  end
-end
-
-local function readTat(i)
-  local tat = tonumber(redis.call('GET', KEYS[2 * i]) or '0') or 0
-  if tat < nowUs then
-    tat = nowUs
-  end
-  return tat
-end
-
-if mode ~= 'charge' then
-  for i = 1, n do
-    local daily = num(i, 1)
-    if daily > 0 then
-      local day = KEYS[2 * i - 1]
-      local used = tonumber(redis.call('HGET', day, 'used') or '0') or 0
-      if used >= daily then
-        touch(i)
-        if bytes > 0 then
-          redis.call('HINCRBY', day, 'dropped', bytes)
-        end
-        redis.call('HINCRBY', day, 'droppedRequests', 1)
-        local first = redis.call('HSETNX', day, 'exhaustedAt', now)
-        return {1, i, 0, first}
-      end
-    end
-  end
-end
-
-if mode == 'refuse' or mode == 'check' then
-  for i = 1, n do
-    local rate = num(i, 3)
-    if rate > 0 then
-      local tat = readTat(i)
-      local burstUs = num(i, 4) / rate * 1000000
-      if tat - nowUs > burstUs then
-        touch(i)
-        redis.call('HINCRBY', KEYS[2 * i - 1], 'throttledRequests', 1)
-        local wait = math.ceil((tat - nowUs - burstUs) / 1000000)
-        if wait < 1 then
-          wait = 1
-        end
-        return {2, i, wait, 0}
-      end
-    end
-  end
-end
-
-if mode == 'check' then
-  return {0, 0, 0, 0}
-end
-
-local crossed = 0
-for i = 1, n do
-  local day = KEYS[2 * i - 1]
-  touch(i)
-  local after = redis.call('HINCRBY', day, 'used', bytes)
-  local warn = num(i, 2)
-  if warn > 0 and after >= warn then
-    if redis.call('HSETNX', day, 'warnedAt', now) == 1 then
-      crossed = crossed + 2 ^ (i - 1)
-    end
-  end
-  local rate = num(i, 3)
-  if rate > 0 and mode ~= 'drop' then
-    local tat = readTat(i) + bytes / rate * 1000000
-    redis.call('SET', KEYS[2 * i], string.format('%.0f', tat), 'PX', math.ceil((tat - nowUs) / 1000) + 1000)
-  end
-end
-
-return {0, 0, 0, crossed}
-"#;
-
-/// Node's exact Valkey budget reconciliation Lua script (`RECONCILE_SCRIPT`).
-pub const BUDGET_RECONCILE_LUA_SCRIPT: &str = r#"
-local delta = tonumber(ARGV[1])
-local now = ARGV[2]
-for i = 1, #KEYS do
-  if redis.call('EXISTS', KEYS[i]) == 1 then
-    local after = redis.call('HINCRBY', KEYS[i], 'used', delta)
-    if after < 0 then
-      redis.call('HSET', KEYS[i], 'used', 0)
-      after = 0
-    end
-    local warn = tonumber(ARGV[2 + i]) or 0
-    if warn > 0 and after >= warn then
-      redis.call('HSETNX', KEYS[i], 'warnedAt', now)
-    end
-  end
-end
-return 1
-"#;
 
 const GLOBAL_CONFIG_BUDGET_SQL: &str = r#"
 SELECT
@@ -746,28 +629,6 @@ fn refusal_message(
     }
 }
 
-pub(crate) fn sha1_hex(script: &str) -> String {
-    hex::encode(Sha1::digest(script.as_bytes()))
-}
-
-/// Runs a script by its hash, sending it whole only where Valkey does not
-/// hold it yet.
-pub(crate) async fn run_lua(
-    client: &Client,
-    script: &str,
-    sha: &str,
-    keys: Vec<String>,
-    args: Vec<String>,
-) -> Result<ValkeyValue, fred::error::Error> {
-    match client
-        .evalsha::<ValkeyValue, _, _, _>(sha, keys.clone(), args.clone())
-        .await
-    {
-        Err(err) if err.details().contains("NOSCRIPT") => client.eval(script, keys, args).await,
-        other => other,
-    }
-}
-
 /// How the gate decides a batch (Node's `TelemetryIngestionBudgetAdmissionMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdmissionMode {
@@ -926,14 +787,13 @@ pub fn forget_project_attribution(project_id: &str) {
     }
 }
 
-/// PostgreSQL + Valkey implementation of [`IngestionBudgetGate`].
+/// The [`IngestionBudgetGate`] that reads its settings from PostgreSQL, and counts in the
+/// server's cache.
 pub struct PgValkeyBudgetGate {
     pool: PgPool,
-    valkey: Option<Client>,
+    cache: Arc<dyn CacheBackend>,
     clock: Arc<dyn CacheClock>,
     caches: Arc<Mutex<BudgetSettingsCaches>>,
-    budget_script_sha: String,
-    reconcile_script_sha: String,
     last_unavailable_log_ms: AtomicI64,
     attribution: Arc<AttributionSettings>,
     // What each project's teams and labels have used, by project, day and signal.
@@ -942,22 +802,23 @@ pub struct PgValkeyBudgetGate {
 
 impl fmt::Debug for PgValkeyBudgetGate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PgValkeyBudgetGate")
-            .field("has_valkey", &self.valkey.is_some())
-            .finish_non_exhaustive()
+        f.debug_struct("PgValkeyBudgetGate").finish_non_exhaustive()
     }
 }
 
 impl PgValkeyBudgetGate {
-    /// Creates a new `PgValkeyBudgetGate` reading settings from `pool` and
-    /// accounting bytes atomically in `valkey` (fails open when `valkey` is
-    /// `None` or disconnected).
-    pub fn new(pool: PgPool, valkey: Option<Client>) -> Self {
-        Self::with_clock(pool, valkey, Arc::new(SystemClock))
+    /// Creates a new `PgValkeyBudgetGate` reading settings from `pool` and counting bytes in
+    /// `cache`. While that does not answer, it takes every batch uncounted.
+    pub fn new(pool: PgPool, cache: Arc<dyn CacheBackend>) -> Self {
+        Self::with_clock(pool, cache, Arc::new(SystemClock))
     }
 
     /// Creates a `PgValkeyBudgetGate` with an explicit `CacheClock` (for tests).
-    pub fn with_clock(pool: PgPool, valkey: Option<Client>, clock: Arc<dyn CacheClock>) -> Self {
+    pub fn with_clock(
+        pool: PgPool,
+        cache: Arc<dyn CacheBackend>,
+        clock: Arc<dyn CacheClock>,
+    ) -> Self {
         let attribution = Arc::new(AttributionSettings::new(pool.clone(), Arc::clone(&clock)));
         let caches = Arc::new(Mutex::new(BudgetSettingsCaches {
             instance: None,
@@ -969,11 +830,9 @@ impl PgValkeyBudgetGate {
             attribution,
             owner_budgets_used: Mutex::new(TtlCache::new(MAX_OWNER_BUDGETS_USED_ENTRIES)),
             pool,
-            valkey,
+            cache,
             clock,
             caches,
-            budget_script_sha: sha1_hex(BUDGET_LUA_SCRIPT),
-            reconcile_script_sha: sha1_hex(BUDGET_RECONCILE_LUA_SCRIPT),
             last_unavailable_log_ms: AtomicI64::new(0),
         }
     }
@@ -1272,14 +1131,6 @@ impl PgValkeyBudgetGate {
             return Ok(None);
         }
 
-        let Some(client) = self.valkey.as_ref().filter(|c| c.is_connected()) else {
-            self.log_unavailable_throttled(
-                "PgValkeyBudgetGate: Valkey disconnected; admitting telemetry uncounted (fail-open)",
-                &"valkey not connected",
-            );
-            return Ok(None);
-        };
-
         let day = compute_budget_day(now, Some(&instance.reset_time), Some(&instance.timezone));
         let remaining_secs = (day.resets_at - now).num_seconds().max(0);
         let day_ttl_secs = (remaining_secs + DAY_COUNTERS_KEPT_AFTER_RESET_SECS).max(60);
@@ -1319,15 +1170,7 @@ impl PgValkeyBudgetGate {
         }
         keys.push(budget_active_set_key(&day.id));
 
-        let reply = match run_lua(
-            client,
-            BUDGET_LUA_SCRIPT,
-            &self.budget_script_sha,
-            keys,
-            args,
-        )
-        .await
-        {
+        let reply = match self.cache.run_script(&ADMIT, keys, args).await {
             Ok(v) => v,
             Err(err) => {
                 self.log_unavailable_throttled(
@@ -1435,11 +1278,6 @@ impl PgValkeyBudgetGate {
         }
     }
 
-    /// The Valkey client, while it is connected.
-    fn connected(&self) -> Option<&Client> {
-        self.valkey.as_ref().filter(|client| client.is_connected())
-    }
-
     /// Settles what a batch was counted at as it arrived to the `stored_bytes`
     /// its rows came to: more where resource attributes are repeated on every
     /// row, less where rows were dropped
@@ -1454,9 +1292,6 @@ impl PgValkeyBudgetGate {
         if stored_bytes == charge.counted_bytes || charge.scopes.is_empty() {
             return;
         }
-        let Some(client) = self.connected() else {
-            return;
-        };
         let keys = charge
             .scopes
             .iter()
@@ -1477,15 +1312,7 @@ impl PgValkeyBudgetGate {
                 .iter()
                 .map(|scope| scope.warning_bytes.unwrap_or(0).to_string()),
         );
-        if let Err(err) = run_lua(
-            client,
-            BUDGET_RECONCILE_LUA_SCRIPT,
-            &self.reconcile_script_sha,
-            keys,
-            args,
-        )
-        .await
-        {
+        if let Err(err) = self.cache.run_script(&RECONCILE, keys, args).await {
             self.log_unavailable_throttled(
                 "TelemetryIngestionBudget: could not settle a batch's size against its budget",
                 &err,
@@ -1503,8 +1330,6 @@ impl PgValkeyBudgetGate {
         count: &BatchCount,
         now: DateTime<Utc>,
     ) -> Option<BatchAttribution> {
-        // Nothing is counted, or held to a count, without Valkey.
-        self.connected()?;
         if !is_team_label_budget_signal(signal) {
             return None;
         }
@@ -1562,26 +1387,20 @@ impl PgValkeyBudgetGate {
             .filter(|held| scopes.iter().all(|scope| held.contains_key(scope)));
         let used = match held {
             Some(held) => held,
-            None => {
-                let read = match self.connected() {
-                    Some(client) => counter::read_used_bytes(client, day_id, signal, &scopes).await,
-                    None => return,
-                };
-                match read {
-                    Ok(used) => {
-                        let used: OwnerBudgetsUsed = scopes.iter().cloned().zip(used).collect();
-                        self.hold_owner_budgets_used(&held_key, used.clone());
-                        used
-                    }
-                    Err(err) => {
-                        self.log_unavailable_throttled(
+            None => match counter::read_used_bytes(&*self.cache, day_id, signal, &scopes).await {
+                Ok(used) => {
+                    let used: OwnerBudgetsUsed = scopes.iter().cloned().zip(used).collect();
+                    self.hold_owner_budgets_used(&held_key, used.clone());
+                    used
+                }
+                Err(err) => {
+                    self.log_unavailable_throttled(
                             "TelemetryIngestAttribution: could not read what teams and labels have used; storing telemetry unchecked",
                             &err,
                         );
-                        return;
-                    }
+                    return;
                 }
-            }
+            },
         };
         for (budget, scope) in budgets.iter_mut().zip(&scopes) {
             budget.used_bytes = used.get(scope).copied().unwrap_or(0);
@@ -1602,15 +1421,8 @@ impl PgValkeyBudgetGate {
         if counts.scopes.is_empty() && counts.usage.is_empty() {
             return;
         }
-        let Some(client) = self.connected() else {
-            self.log_unavailable_throttled(
-                "TelemetryIngestAttributionCounter: the counters are unavailable, so a batch's team and label budgets and usage were not counted",
-                &"valkey not connected",
-            );
-            return;
-        };
         let (project_id, signal, day) = attribution.subject();
-        match counter::settle(client, &attribution.settlement(&counts, now)).await {
+        match counter::settle(&*self.cache, &attribution.settlement(&counts, now)).await {
             // What was charged is what this server knows of the budgets now.
             Ok(used_after) if !counts.scopes.is_empty() => {
                 let held_key = owner_budgets_used_key(project_id, &day.id, signal);

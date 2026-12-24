@@ -9,6 +9,7 @@ use crate::auth::BudgetSignal;
 use crate::budget_gate::{
     forget_project_attribution, format_budget_gb, gb_to_bytes, PgValkeyBudgetGate,
 };
+use crate::server_cache::server_cache;
 use async_trait::async_trait;
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, ModelHooks, OnCreate,
@@ -124,7 +125,7 @@ impl TeamLabelBudgetHooks {
         let Some(pool) = self.pool.as_ref().filter(|_| !budgets.is_empty()) else {
             return Ok(());
         };
-        let project = PgValkeyBudgetGate::new(pool.clone(), None);
+        let project = PgValkeyBudgetGate::new(pool.clone(), server_cache());
         for (signal, gb) in budgets {
             let limit = project.daily_limit_of_project(project_id, *signal).await;
             let (Some(bytes), Some(limit)) = (gb_to_bytes(*gb), limit) else {

@@ -841,7 +841,7 @@ async fn scan_source(
     if kind == SecurityTelemetrySourceKind::Traces {
         let refused = observe_refused_telemetry(
             &deps.pool,
-            deps.valkey.as_deref(),
+            deps.cache.as_ref(),
             source.project_id,
             "Traces",
             Some(previous),

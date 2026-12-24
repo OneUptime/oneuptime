@@ -641,8 +641,8 @@ async fn collect_refused_telemetry(
     if refused_sources.is_empty() {
         return Vec::new();
     }
-    let valkey = state.workspace_cache.as_valkey();
-    let live = read_live_refused_telemetry(pool, valkey, project_id, &refused_sources, now).await;
+    let cache = state.workspace_cache.as_ref();
+    let live = read_live_refused_telemetry(pool, cache, project_id, &refused_sources, now).await;
     let between = get_refused_telemetry_between(
         &live,
         now - Duration::days(SETUP_REFUSED_TELEMETRY_IN_DAYS),

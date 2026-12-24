@@ -92,21 +92,26 @@ impl LocalCacheBackend {
         }
     }
 
-    /// The keys whose copy is out of date, as they are now. Each is answered once: one whose
-    /// copy could not be written is [`not_copied`](Self::not_copied).
-    pub fn changed(&self) -> Vec<CopiedKey> {
+    /// Those of the keys whose copy is out of date that `is_due` names, as they are now. Each is
+    /// answered once: one whose copy could not be written is [`not_copied`](Self::not_copied).
+    pub fn changed(&self, is_due: impl Fn(&str) -> bool) -> Vec<CopiedKey> {
         let Some(copied) = &self.copied else {
             return Vec::new();
         };
         let now = Instant::now();
         let changed: Vec<(String, Option<TimedEntry>)> = {
             let _alone = self.scripts.write();
-            let keys = std::mem::take(&mut *copied.changed.lock()).into_iter();
-            keys.map(|key| {
-                let entry = self.cache.get(&key);
-                (key, entry)
-            })
-            .collect()
+            let due: Vec<String> = copied
+                .changed
+                .lock()
+                .extract_if(|key| is_due(key))
+                .collect();
+            due.into_iter()
+                .map(|key| {
+                    let entry = self.cache.get(&key);
+                    (key, entry)
+                })
+                .collect()
         };
         // Written once the cache is free again: what changes meanwhile is noted once more.
         let written = changed.into_iter().map(|(key, entry)| {

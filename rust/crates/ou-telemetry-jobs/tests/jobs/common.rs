@@ -2,6 +2,7 @@
 //! the test's own, and a run of a job as the worker runs it.
 
 use chrono::{DateTime, TimeZone, Utc};
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
@@ -46,7 +47,7 @@ pub fn deps(pool: &PgPool) -> ExecutorDeps {
     ExecutorDeps::new(
         pool.clone(),
         Arc::new(service),
-        Arc::new(ou_cache::LocalCacheBackend::new(1000)),
+        Arc::new(LocalCacheBackend::new(1000)),
     )
 }
 
@@ -68,6 +69,13 @@ pub async fn add_by_hand(pool: &PgPool, table_name: &str, row: Value) -> Result<
     let added = service.create(table, row, &person, Vec::new()).await?;
     let id = added.record.get("_id").and_then(Value::as_str);
     Ok(Uuid::parse_str(id.ok_or("the row has no id")?)?)
+}
+
+/// The stores of a server whose cache is `cache`.
+pub fn stores_on(pool: &PgPool, cache: Arc<dyn CacheBackend>) -> ExecutorDeps {
+    let mut stores = deps(pool);
+    stores.cache = cache;
+    stores
 }
 
 /// A deadline that has passed already.
