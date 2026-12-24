@@ -14,10 +14,10 @@
 # When something does not work, run its doctor beside this file. It runs on
 # OneUptime's own image, so it needs neither the repository nor Node.js:
 #   docker compose -f compose.quickstart.yml run --rm doctor
-# It checks PostgreSQL, Valkey, ClickHouse and the app, asks OneUptime what
-# it sees of itself, and gives the fix for each thing it finds (--json and
-# --quiet for a script). To have it read the containers' states too, hand
-# it the Docker socket, read-only, for that run:
+# It checks PostgreSQL, ClickHouse, the app, and Valkey when .env names one,
+# asks OneUptime what it sees of itself, and gives the fix for each thing it
+# finds (--json and --quiet for a script). To have it read the containers'
+# states too, hand it the Docker socket, read-only, for that run:
 #   docker compose -f compose.quickstart.yml run --rm -u root \
 #     -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
 #
