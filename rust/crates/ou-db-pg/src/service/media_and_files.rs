@@ -5,6 +5,7 @@ use crate::access_changes::{AccessChange, AccessChangeAnnouncer};
 use crate::metadata::{find_column, join_table_columns};
 use crate::product_usage;
 use crate::relation_id;
+use ou_config::each_once;
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -599,12 +600,12 @@ fn extract_image_tokens_from_str(text: &str) -> Vec<String> {
             .chars()
             .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
             .collect();
-        if tok.len() >= 16 && !out.contains(&tok) {
+        if tok.len() >= 16 {
             out.push(tok);
         }
         rest = after;
     }
-    out
+    each_once(out)
 }
 
 fn extract_image_tokens_from_value(value: &Value) -> Vec<String> {
@@ -1179,5 +1180,18 @@ async fn delete_unheld_files(pool: &PgPool, released: &HashMap<Uuid, HashSet<Uui
             .execute(pool)
             .await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_images_of_a_text_are_read_in_a_time_in_line_with_their_number() {
+        let ids = ou_testkit::very_many_ids();
+        let image = |id: &String| format!("![]({IMAGE_ACCESS_TOKEN_SEGMENT}{id}) ");
+        let text: String = ids.iter().chain(&ids[..1]).map(image).collect();
+        assert_eq!(extract_image_tokens_from_str(&text), ids);
     }
 }

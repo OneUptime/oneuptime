@@ -1897,3 +1897,12 @@ async fn base_api_router_enforces_server_products_write_refusal(
 
     Ok(())
 }
+
+#[test]
+fn many_ids_of_an_ownership_request_are_read_in_a_time_in_line_with_their_number() {
+    let ids = ou_testkit::very_many_ids();
+    let body = Map::from_iter([("ids".to_string(), json!(ids))]);
+    let asked = record_ownership_ids(&body).unwrap_or_default();
+    let asked: Vec<String> = asked.iter().map(Uuid::to_string).collect();
+    assert_eq!(asked, ids[..200]);
+}

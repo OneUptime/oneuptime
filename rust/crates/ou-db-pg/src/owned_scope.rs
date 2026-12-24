@@ -22,6 +22,7 @@ use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{OwnerTables, ScopePredicate};
 use crate::rbac::RbacEngine;
 use crate::service::PgService;
+use ou_config::each_once;
 use ou_schema_ir::PgTableDescriptor;
 use ou_wire::LIMIT_MAX;
 use serde::{Deserialize, Serialize};
@@ -944,13 +945,8 @@ impl PgService {
         else {
             return Ok(owners);
         };
-        let mut ids: Vec<String> = Vec::new();
-        for id in resource_ids {
-            let id = js_trim(id).to_lowercase();
-            if is_valid_uuid(&id) && !ids.contains(&id) {
-                ids.push(id);
-            }
-        }
+        let ids = resource_ids.iter().map(|id| js_trim(id).to_lowercase());
+        let ids = each_once(ids.filter(|id| is_valid_uuid(id)));
         if ids.is_empty() {
             return Ok(owners);
         }
@@ -1708,6 +1704,21 @@ mod tests {
         service
             .check_owned_update(table("Monitor")?, &moved, &props)
             .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_owners_of_many_records_are_asked_in_a_time_in_line_with_their_number(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let service = PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        );
+        let monitors = find_table("Monitor").ok_or("Monitor")?;
+        let ids = ou_testkit::very_many_ids();
+        let props = InteractionProps::for_user(CALLER, Some(PROJECT));
+        let owners = service.owners_of(monitors, &props, &[], &ids).await?;
+        assert_eq!(owners.len(), ids.len());
         Ok(())
     }
 }

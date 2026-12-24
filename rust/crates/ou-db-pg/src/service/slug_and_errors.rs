@@ -5,11 +5,12 @@ use crate::archivable_values::archivable_value_of_table;
 use crate::metadata::{list_relation_columns, ListOrderSpec};
 use crate::props::DbError;
 use crate::query::{extract_uuid, EXAMPLE_UUID};
+use ou_config::each_once;
 use ou_schema_ir::PgTableDescriptor;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 // ============================================================================
@@ -538,27 +539,26 @@ pub fn parse_list_changes(
                     "{key}.{col} lists the IDs of the records to {side}, such as [\"<id>\"]. Send a list."
                 ))
             })?;
-            let entry = changes.entry(col.clone()).or_default();
-            for item in entries {
-                let id = extract_list_entry_id(item).ok_or_else(|| {
+            let ids = entries.iter().map(|item| {
+                extract_list_entry_id(item).ok_or_else(|| {
                     DbError::BadData(format!(
                         "{key}.{col} has an entry that is not the ID of a record: {item}. Send the record's ID, or an object with its _id."
                     ))
-                })?;
-                let target = if is_add {
-                    &mut entry.add
-                } else {
-                    &mut entry.remove
-                };
-                if !target.contains(&id) {
-                    target.push(id);
-                }
+                })
+            });
+            let ids = each_once(ids.collect::<Result<Vec<Uuid>, DbError>>()?);
+            let change = changes.entry(col.clone()).or_default();
+            if is_add {
+                change.add = ids;
+            } else {
+                change.remove = ids;
             }
         }
     }
 
     for (col, ch) in &changes {
-        if let Some(conflict) = ch.add.iter().find(|id| ch.remove.contains(id)) {
+        let taken_off: HashSet<&Uuid> = ch.remove.iter().collect();
+        if let Some(conflict) = ch.add.iter().find(|id| taken_off.contains(id)) {
             return Err(DbError::BadData(format!(
                 "{conflict} is both added to {col} and taken off it. Send it in addToList or in removeFromList, not both."
             )));

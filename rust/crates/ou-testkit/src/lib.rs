@@ -352,6 +352,13 @@ where
     })?
 }
 
+/// Many more different ids than a request names.
+pub fn very_many_ids() -> Vec<String> {
+    (0..300_000)
+        .map(|n| format!("00000000-0000-4000-8000-{n:012x}"))
+        .collect()
+}
+
 /// The most memory this process held at any time until now, in kB: for input of a few bytes that
 /// asks for far more than it is. It counts the other tests of the process too, so `cargo nextest`,
 /// which gives each test a process, tells it exactly.

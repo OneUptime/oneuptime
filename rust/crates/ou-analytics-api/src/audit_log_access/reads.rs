@@ -1,4 +1,5 @@
 use super::*;
+use ou_config::each_once;
 
 // ============================================================================
 // AuditLogReadAccess (`ReaderReads`)
@@ -736,19 +737,10 @@ pub(super) fn read_valid_uuid_from_value(val: &Value) -> Option<String> {
 /// Extracts distinct lowercased valid UUIDs from a recorded change value
 /// (`readAuditLogRecordIds`).
 pub fn read_audit_log_record_ids(value: &Value) -> Vec<String> {
-    let mut ids = Vec::new();
-    let items: Vec<&Value> = match value {
-        Value::Array(arr) => arr.iter().collect(),
-        other => vec![other],
-    };
-    for item in items {
-        if let Some(id) = read_valid_uuid_from_value(item) {
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
-        }
-    }
-    ids
+    let items = value
+        .as_array()
+        .map_or(std::slice::from_ref(value), Vec::as_slice);
+    each_once(items.iter().filter_map(read_valid_uuid_from_value))
 }
 
 /// Extracts the historical name recorded in a `{ _id, name }` change value for `id`
@@ -1482,5 +1474,15 @@ mod tests {
             .unwrap_or_default();
             assert!(owner_reads.get_entry_read(&e_mon).is_record_shown);
         }
+    }
+
+    #[test]
+    fn many_values_of_a_filter_are_read_in_a_time_in_line_with_their_number() {
+        let ids = ou_testkit::very_many_ids();
+        let twice = [ids.as_slice(), &[ids[10].to_uppercase()]].concat();
+        assert_eq!(read_audit_log_record_ids(&json!(twice)), ids);
+
+        let types: Vec<Value> = ids.iter().map(|id| json!(id)).collect();
+        assert_eq!(expand_spelling_list(&types), None);
     }
 }
