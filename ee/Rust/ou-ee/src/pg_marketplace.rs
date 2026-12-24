@@ -2,7 +2,7 @@
 //! `MarketplaceSubscription`, `MarketplaceUsageReport`, `MarketplaceCharge`,
 //! `VercelMarketplaceInstallation`) and HTTP routers (`#13706`).
 
-use crate::caller::thrown;
+use crate::caller::{thrown, Caller};
 use crate::cloud_marketplace_adapters::{
     MarketplacePurchase, MarketplacePurchaseFacts, PurchaseStatus,
 };
@@ -139,15 +139,15 @@ impl fmt::Display for CompleteClaimError {
 impl std::error::Error for CompleteClaimError {}
 
 impl CompleteClaimError {
-    /// What the purchase page is answered.
-    fn into_response(self) -> Response {
+    /// What the purchase page answers `caller`.
+    fn into_response(self, caller: &Caller) -> Response {
         match self {
             Self::AlreadyClaimed => thrown(
                 StatusCode::CONFLICT,
                 "This purchase has already been claimed.",
             ),
             Self::BadRequest(msg) => thrown(StatusCode::BAD_REQUEST, &msg),
-            Self::Storage(msg) => db_error(msg),
+            Self::Storage(failure) => caller.failed(failure),
         }
     }
 }
@@ -845,7 +845,11 @@ impl SelfHostedUsageStore for PgMarketplaceStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::caller::caller_with_headers;
+    use axum::http::HeaderMap;
+    use ou_base_api::InMemoryAuthResolver;
     use ou_billing::SubscriptionPlans;
+    use std::sync::Arc;
 
     #[test]
     fn canonical_marketplace_spellings_and_purchase_details_contract() {
@@ -946,6 +950,8 @@ mod tests {
         assert_eq!(parse_claim_project_target(b"{not json"), None);
 
         // What the purchase page is answered when the link is refused.
+        let resolver = Arc::new(InMemoryAuthResolver::new("purchase-page"));
+        let buyer = caller_with_headers(resolver, HeaderMap::new());
         for (refused, status) in [
             (CompleteClaimError::AlreadyClaimed, StatusCode::CONFLICT),
             (
@@ -957,7 +963,7 @@ mod tests {
                 StatusCode::INTERNAL_SERVER_ERROR,
             ),
         ] {
-            assert_eq!(refused.into_response().status(), status);
+            assert_eq!(refused.into_response(&buyer).status(), status);
         }
 
         // What early Rust builds wrote, which every lookup still matches.

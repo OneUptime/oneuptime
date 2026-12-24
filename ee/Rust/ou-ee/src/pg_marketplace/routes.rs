@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::billing::StripeBillingProvider;
-use crate::caller::{sent, thrown, thrown_error, with_callers, Caller, EeAuth};
+use crate::caller::{sent, thrown, with_callers, Caller, EeAuth};
 use crate::cloud_marketplace_adapters::{
     ActivationRefusal, CloudMarketplaceAdapters, CloudMarketplaceSettings, MarketplacePurchase,
     PurchaseStatus,
@@ -255,12 +255,46 @@ pub fn build_pg_cloud_marketplace_api_router(
     with_callers(router, auth)
 }
 
-pub(super) fn db_error(err: String) -> Response {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(serde_json::json!({ "message": err })),
-    )
-        .into_response()
+/// Where a buyer sets a purchase up: the project it pays for.
+const PURCHASE_PAGE: &str = "/accounts/marketplace";
+
+/// What a buyer reads whose purchase could not be set up on arrival: the page's title, and what to
+/// do next.
+type NotSetUp = (&'static str, &'static str);
+
+const AWS_NOT_SET_UP: NotSetUp = (
+    "We could not set up your AWS Marketplace subscription",
+    "Something went wrong while we were reading your subscription from AWS. Please open the subscription in AWS Marketplace and choose Set up your account again.",
+);
+
+/// In the words Microsoft asks publishers to use for a link that does not resolve.
+const AZURE_NOT_SET_UP: NotSetUp = (
+    "We couldn't identify this purchase",
+    "Reopen this SaaS subscription in the Azure portal or in Microsoft 365 Admin Center and select Configure Account or Manage Account again.",
+);
+
+const GOOGLE_CLOUD_NOT_SET_UP: NotSetUp = (
+    "We could not set up your Google Cloud Marketplace purchase",
+    "Something went wrong while we were reading your purchase from Google Cloud. Open the product in Google Cloud Marketplace and choose Sign up with OneUptime again.",
+);
+
+/// Keeps the purchase a buyer arrives with from `marketplace`, and sends them on to `page`. When it
+/// cannot be kept, the log has the reason, and the buyer reads what to do next.
+async fn arrive(
+    state: &PgCloudMarketplaceState,
+    headers: &HeaderMap,
+    (marketplace, purchase): (CloudMarketplaceKind, &ResolvedMarketplacePurchase),
+    page: &str,
+    (title, words): NotSetUp,
+) -> Response {
+    match state.store.record_arrival(marketplace, purchase).await {
+        Ok(arrival) => arrival.into_redirect(page, state.protocol_of(headers)),
+        Err(failure) => {
+            let marketplace = marketplace.display_name();
+            tracing::error!("Could not keep a purchase from {marketplace}: {failure}");
+            refused_arrival(title, words)
+        }
+    }
 }
 
 fn bearer_token(headers: &HeaderMap) -> &str {
@@ -301,22 +335,17 @@ async fn pg_aws_register_post(
     {
         Ok(purchase) => purchase,
         Err(refusal) => {
-            return Ok(refused_arrival(
-                "We could not set up your AWS Marketplace subscription",
-                match refusal {
-                    MarketplaceTokenRefusal::Refused(words) => words,
-                    MarketplaceTokenRefusal::NotLive => "This link from AWS Marketplace has expired. Open the subscription in AWS Marketplace and choose Set up your account again.",
-                    MarketplaceTokenRefusal::Failed => "Something went wrong while we were reading your subscription from AWS. Please open the subscription in AWS Marketplace and choose Set up your account again.",
-                },
-            ));
+            let (title, try_again) = AWS_NOT_SET_UP;
+            let words = match refusal {
+                MarketplaceTokenRefusal::Refused(words) => words,
+                MarketplaceTokenRefusal::NotLive => "This link from AWS Marketplace has expired. Open the subscription in AWS Marketplace and choose Set up your account again.",
+                MarketplaceTokenRefusal::Failed => try_again,
+            };
+            return Ok(refused_arrival(title, words));
         }
     };
-    let arrival = state
-        .store
-        .record_arrival(CloudMarketplaceKind::Aws, &purchase)
-        .await
-        .map_err(db_error)?;
-    Ok(arrival.into_redirect("/accounts/marketplace", state.protocol_of(&headers)))
+    let purchase = (CloudMarketplaceKind::Aws, &purchase);
+    Ok(arrive(&state, &headers, purchase, PURCHASE_PAGE, AWS_NOT_SET_UP).await)
 }
 
 /// An EventBridge event from the seller account, forwarded by its API destination with the
@@ -373,22 +402,16 @@ async fn pg_azure_landing_handler(
         .resolve(CloudMarketplaceKind::Azure, &token)
         .await
     else {
-        return Ok(refused_arrival(
-            "We couldn't identify this purchase",
-            "Reopen this SaaS subscription in the Azure portal or in Microsoft 365 Admin Center and select Configure Account or Manage Account again.",
-        ));
+        let (title, words) = AZURE_NOT_SET_UP;
+        return Ok(refused_arrival(title, words));
     };
-    let arrival = state
-        .store
-        .record_arrival(CloudMarketplaceKind::Azure, &purchase)
-        .await
-        .map_err(db_error)?;
-    let target = if !is_signed_in && state.microsoft_sign_in_configured {
+    let page = if !is_signed_in && state.microsoft_sign_in_configured {
         "/identity/microsoft/sign-in"
     } else {
-        "/accounts/marketplace"
+        PURCHASE_PAGE
     };
-    Ok(arrival.into_redirect(target, state.protocol_of(&headers)))
+    let purchase = (CloudMarketplaceKind::Azure, &purchase);
+    Ok(arrive(&state, &headers, purchase, page, AZURE_NOT_SET_UP).await)
 }
 
 async fn verify_azure_webhook_auth(state: &PgCloudMarketplaceState, headers: &HeaderMap) -> bool {
@@ -490,22 +513,23 @@ async fn pg_gcp_signup_post(
     {
         Ok(purchase) => purchase,
         Err(refusal) => {
-            return Ok(refused_arrival(
-                "We could not set up your Google Cloud Marketplace purchase",
-                if refusal == MarketplaceTokenRefusal::NotLive {
-                    "This link from Google Cloud Marketplace has expired. Open the product in Google Cloud Marketplace and choose Sign up with OneUptime again."
-                } else {
-                    "Something went wrong while we were reading your purchase from Google Cloud. Open the product in Google Cloud Marketplace and choose Sign up with OneUptime again."
-                },
-            ));
+            let (title, try_again) = GOOGLE_CLOUD_NOT_SET_UP;
+            let words = match refusal {
+                MarketplaceTokenRefusal::NotLive => "This link from Google Cloud Marketplace has expired. Open the product in Google Cloud Marketplace and choose Sign up with OneUptime again.",
+                MarketplaceTokenRefusal::Refused(_) | MarketplaceTokenRefusal::Failed => try_again,
+            };
+            return Ok(refused_arrival(title, words));
         }
     };
-    let arrival = state
-        .store
-        .record_arrival(CloudMarketplaceKind::GoogleCloud, &purchase)
-        .await
-        .map_err(db_error)?;
-    Ok(arrival.into_redirect("/accounts/marketplace", state.protocol_of(&headers)))
+    let purchase = (CloudMarketplaceKind::GoogleCloud, &purchase);
+    Ok(arrive(
+        &state,
+        &headers,
+        purchase,
+        PURCHASE_PAGE,
+        GOOGLE_CLOUD_NOT_SET_UP,
+    )
+    .await)
 }
 
 async fn verify_gcp_events_auth(state: &PgCloudMarketplaceState, headers: &HeaderMap) -> bool {
@@ -591,7 +615,7 @@ async fn pg_claimed_purchase(
         .store
         .find_claim_by_hash(&key)
         .await
-        .map_err(db_error)?;
+        .map_err(|failure| caller.failed(failure))?;
     let Some((sub_id, claim)) = found else {
         return Err(thrown(StatusCode::FORBIDDEN, NO_PURCHASE_WAITING));
     };
@@ -621,12 +645,11 @@ async fn assert_may_link(
     .bind(project_id)
     .fetch_optional(state.store.pool())
     .await
-    .map_err(mp_err_str)
-    .map_err(db_error)?;
+    .map_err(|failure| caller.failed(failure))?;
     let buyer = caller
         .user_in_project(&user_id.to_string(), &project_id.to_string())
         .await
-        .map_err(|err| thrown_error(&err))?;
+        .map_err(|err| caller.thrown_error(&err))?;
     let (Some((is_billed_by_marketplace, is_resold, false)), Some(buyer)) = (project, buyer) else {
         return Err(thrown(StatusCode::BAD_REQUEST, NOT_A_MEMBER_OF_THE_PROJECT));
     };
@@ -670,14 +693,13 @@ async fn buyer_projects(
     .bind(user_id)
     .fetch_all(state.store.pool())
     .await
-    .map_err(mp_err_str)
-    .map_err(db_error)?;
+    .map_err(|failure| caller.failed(failure))?;
     let mut projects = Vec::with_capacity(rows.len());
     for (id, name, is_billed_by_marketplace, is_resold) in rows {
         let buyer = caller
             .user_in_project(&user_id.to_string(), &id.to_string())
             .await
-            .map_err(|err| thrown_error(&err))?;
+            .map_err(|err| caller.thrown_error(&err))?;
         let may_link = buyer.is_some_and(|buyer| buyer.holds_any_of(MAY_LINK_A_PURCHASE));
         let is_billed_by_another = is_billed_by_marketplace && purchase.project_id != Some(id);
         projects.push(BuyerProject {
@@ -711,7 +733,11 @@ pub(super) fn purchase_plans(plans: &SubscriptionPlans) -> Vec<Value> {
 /// Whether `user_id` may create a project here: a master admin always, anybody else unless
 /// a master admin restricted project creation (`DatabaseConfig.shouldDisableUserProjectCreation`).
 /// Also the buyer's email.
-async fn may_create_project(pool: &PgPool, user_id: Uuid) -> Result<(String, bool), Response> {
+async fn may_create_project(
+    pool: &PgPool,
+    caller: &Caller,
+    user_id: Uuid,
+) -> Result<(String, bool), Response> {
     let user: Option<(String, bool)> = sqlx::query_as(
         r#"SELECT "email", COALESCE("isMasterAdmin", false) FROM "User"
            WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
@@ -719,8 +745,7 @@ async fn may_create_project(pool: &PgPool, user_id: Uuid) -> Result<(String, boo
     .bind(user_id)
     .fetch_optional(pool)
     .await
-    .map_err(mp_err_str)
-    .map_err(db_error)?;
+    .map_err(|failure| caller.failed(failure))?;
     let Some((email, is_master_admin)) = user else {
         return Err(thrown(StatusCode::BAD_REQUEST, "User not found."));
     };
@@ -731,8 +756,7 @@ async fn may_create_project(pool: &PgPool, user_id: Uuid) -> Result<(String, boo
     .bind(GLOBAL_CONFIG_ID)
     .fetch_optional(pool)
     .await
-    .map_err(mp_err_str)
-    .map_err(db_error)?
+    .map_err(|failure| caller.failed(failure))?
     .unwrap_or(false);
     Ok((email, is_master_admin || !is_restricted))
 }
@@ -740,13 +764,14 @@ async fn may_create_project(pool: &PgPool, user_id: Uuid) -> Result<(String, boo
 /// The purchase a claim was issued for, refused as gone when it no longer is.
 async fn claimed_purchase_record(
     state: &PgCloudMarketplaceState,
+    caller: &Caller,
     purchase_id: Uuid,
 ) -> Result<MarketplacePurchase, Response> {
     state
         .store
         .purchase(purchase_id)
         .await
-        .map_err(db_error)?
+        .map_err(|failure| caller.failed(failure))?
         .ok_or_else(|| thrown(StatusCode::BAD_REQUEST, "This purchase was not found."))
 }
 
@@ -762,8 +787,9 @@ async fn pg_purchase_details_handler(
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
     let (purchase_id, user_id, _) = pg_claimed_purchase(&state, &headers, &caller).await?;
-    let purchase = claimed_purchase_record(&state, purchase_id).await?;
-    let (email, can_create_project) = may_create_project(state.store.pool(), user_id).await?;
+    let purchase = claimed_purchase_record(&state, &caller, purchase_id).await?;
+    let (email, can_create_project) =
+        may_create_project(state.store.pool(), &caller, user_id).await?;
     let facts: (Option<String>, bool) = sqlx::query_as(
         r#"SELECT "purchaserEmail", COALESCE("isFreeTrial", false)
            FROM "MarketplaceSubscription" WHERE "_id" = $1"#,
@@ -771,8 +797,7 @@ async fn pg_purchase_details_handler(
     .bind(purchase_id)
     .fetch_one(state.store.pool())
     .await
-    .map_err(mp_err_str)
-    .map_err(db_error)?;
+    .map_err(|failure| caller.failed(failure))?;
     let projects = buyer_projects(&state, &caller, user_id, &purchase).await?;
     let linked_project_id = purchase
         .project_id
@@ -899,7 +924,7 @@ async fn pg_purchase_complete_handler(
         ..LockRequest::new(COMPLETE_LOCK_NAMESPACE, purchase_id.to_string())
     };
     let held = state.semaphore.lock(lock).await;
-    let held = held.map_err(|err| db_error(err.to_string()))?;
+    let held = held.map_err(|failure| caller.failed(failure))?;
     let completed = complete_purchase(&state, &caller, purchase_id, user_id, target).await;
     report_unreleased(
         "marketplace purchase completion",
@@ -939,7 +964,7 @@ async fn complete_purchase(
     user_id: Uuid,
     target: Option<ClaimProjectTarget>,
 ) -> Result<Uuid, Response> {
-    let purchase = claimed_purchase_record(state, purchase_id).await?;
+    let purchase = claimed_purchase_record(state, caller, purchase_id).await?;
     // Already set up: the same answer again, for the same buyer.
     if let Some(linked) = purchase.project_id {
         let projects = buyer_projects(state, caller, user_id, &purchase).await?;
@@ -958,7 +983,7 @@ async fn complete_purchase(
         ClaimProjectTarget::CreateNew { name, plan_id } => {
             let plan = new_project_plan(&state.plans, &name, &plan_id)?;
             // Asked before the marketplace activates anything this could not then link.
-            let (_, may_create) = may_create_project(state.store.pool(), user_id).await?;
+            let (_, may_create) = may_create_project(state.store.pool(), caller, user_id).await?;
             if !may_create {
                 return Err(thrown(StatusCode::FORBIDDEN, PROJECT_CREATION_RESTRICTED));
             }
@@ -989,7 +1014,7 @@ async fn complete_purchase(
     let (target, served_before) = match &choice {
         Choice::Existing(project_id) => {
             let served = billing.read_served_projects(&[*project_id]).await;
-            let served = served.map_err(mp_err_str).map_err(db_error)?;
+            let served = served.map_err(|failure| caller.failed(failure))?;
             (LinkTarget::Existing(*project_id), served)
         }
         Choice::New { name, plan } => (
@@ -1012,7 +1037,7 @@ async fn complete_purchase(
         .store
         .link_to_project(link)
         .await
-        .map_err(CompleteClaimError::into_response)?;
+        .map_err(|err| err.into_response(caller))?;
     let project_id = linked.project_id;
     if let Choice::New { .. } = choice {
         // As for anyone who joins a project; one who has none is told by default.
@@ -1023,7 +1048,7 @@ async fn complete_purchase(
         let resumed = billing
             .resume_served_projects(&[project_id], &served_before, Utc::now())
             .await;
-        resumed.map_err(mp_err_str).map_err(db_error)?;
+        resumed.map_err(|failure| caller.failed(failure))?;
     }
     end_card_subscriptions(state.stripe.as_deref(), &linked.card_subscriptions).await;
     let payg =
@@ -1053,6 +1078,7 @@ async fn end_card_subscriptions(stripe: Option<&StripeBillingProvider>, subscrip
 
 async fn pg_purchase_dismiss_handler(
     State(state): State<Arc<PgCloudMarketplaceState>>,
+    Extension(caller): Extension<Caller>,
     headers: HeaderMap,
 ) -> Result<Response, Response> {
     if !state.is_billing_enabled {
@@ -1062,7 +1088,8 @@ async fn pg_purchase_dismiss_handler(
         return Ok(sent(StatusCode::FORBIDDEN, NOT_FROM_ONEUPTIME));
     }
     if let Some(key) = claim_key(&headers) {
-        state.store.dismiss_claim(&key).await.map_err(db_error)?;
+        let dismissed = state.store.dismiss_claim(&key).await;
+        dismissed.map_err(|failure| caller.failed(failure))?;
     }
     Ok((
         StatusCode::OK,
@@ -1090,7 +1117,7 @@ async fn pg_project_usage_handler(
         return Ok(thrown(StatusCode::FORBIDDEN, CHOOSE_A_PROJECT));
     };
     let usage = state.store.project_usage(pid, Utc::now()).await;
-    let usage = usage.map_err(mp_err_str).map_err(db_error)?;
+    let usage = usage.map_err(|failure| caller.failed(failure))?;
     Ok((StatusCode::OK, Json(usage)).into_response())
 }
 
