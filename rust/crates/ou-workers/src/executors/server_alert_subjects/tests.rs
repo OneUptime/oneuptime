@@ -9,12 +9,14 @@ use crate::executors::finding_alerts::{
 use crate::executors::server_sending_states::{ServerExtendedChannel, ServerSendingStates};
 use crate::probe_behind::{GlobalProbeBehind, BEHIND_ON_DEVICE_POLLS};
 use chrono::{DateTime, Duration, Utc};
+use ou_admin::clickhouse_health::INSERT_BACKPRESSURE_KEY;
 use ou_admin::custom_channels::CustomChannelFact;
 use ou_admin::global_probes_disconnected::{DisconnectedGlobalProbe, GlobalProbesDisconnected};
 use ou_admin::own_work::GlobalRunner;
 use ou_admin::probe_work_refusals::ProbeWorkRefusals;
 use ou_admin::server_setup_backups::{BackupFacts, BackupScheduleStop};
 use ou_admin::valkey_health::ValkeyPressure;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_notifications::workspace_app_health::{
     WorkspaceApp, WorkspaceAppProblem, WorkspaceAppState, WorkspaceAppStatus,
 };
@@ -2110,6 +2112,7 @@ async fn read_subject_signals_degrades_gracefully_when_pg_and_ch_are_unreachable
     let sig = read_subject_signals(
         &bad_pool,
         Some(&bad_ch),
+        &LocalCacheBackend::new(10),
         None,
         &env,
         &features,
@@ -2122,6 +2125,20 @@ async fn read_subject_signals_degrades_gracefully_when_pg_and_ch_are_unreachable
     assert!(sig.clickhouse_disk.is_none());
     assert!(sig.backups.is_none());
     assert!(read_valkey_pressure(None, &env).await.is_none());
-    assert!(read_clickhouse_backpressure(None).await.is_none());
+    Ok(())
+}
+
+/// ClickHouse pushing back is told from the mark the telemetry writer keeps in the server's cache,
+/// a Valkey or, where there is none, its own (#17579).
+#[tokio::test]
+async fn clickhouse_pushing_back_is_read_from_the_servers_own_cache(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cache = LocalCacheBackend::new(10);
+    assert_eq!(read_clickhouse_backpressure(&cache).await, Some(false));
+    let window = std::time::Duration::from_secs(120);
+    cache
+        .set(INSERT_BACKPRESSURE_KEY, "1".to_string(), window)
+        .await?;
+    assert_eq!(read_clickhouse_backpressure(&cache).await, Some(true));
     Ok(())
 }

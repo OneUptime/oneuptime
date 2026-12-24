@@ -5,7 +5,7 @@
 //! hours ([`hour_buckets`]), and the check `notification-delivery`
 //! ([`facts`], [`notification_delivery_findings`]).
 //!
-//! Every sender counts what it sends in Valkey through `ou-delivery-ledger`,
+//! Every sender counts what it sends in the server's cache through `ou-delivery-ledger`,
 //! which sits below them all (the email, SMS, call, push, WhatsApp, Telegram,
 //! webhook, custom channel and workspace senders, and the paging engine's
 //! policy runs that never started): by channel, whose settings sent it,
@@ -28,7 +28,7 @@ use serde::Serialize;
 pub use ou_delivery_ledger::{
     hour_start_ms, install, reason, reason_label, window_start_ms, DeliveryChannel, DeliveryConfig,
     DeliveryLedger, DeliveryOutcome, HourCount, LedgerKey, LedgerRead, LedgerRecord, MinuteCount,
-    ProjectsRead, DAY_MS, HOUR_MS, MINUTE_MS, NOTIFICATION_DELIVERY_CHANNELS,
+    ProjectsRead, DAY_MS, HOUR_MS, LEDGER_KEYS_START, MINUTE_MS, NOTIFICATION_DELIVERY_CHANNELS,
 };
 
 use crate::health_catalogue::{catalogue, finding, HealthFinding};

@@ -3050,7 +3050,8 @@ async fn the_migrations_page_reads_a_migrated_database_and_what_an_upgrade_left(
 #[tokio::test]
 async fn running_processes_read_the_hash_valkeys_release_and_the_global_runners() -> TestResult {
     use ou_admin::fleet_processes::{
-        process_seen_now, read_global_runners, read_valkey, running_processes_answer, FleetReading,
+        process_seen_now, read_global_runners, read_processes, running_processes_answer,
+        FleetReading,
     };
 
     let now = Utc::now();
@@ -3071,7 +3072,7 @@ async fn running_processes_read_the_hash_valkeys_release_and_the_global_runners(
                 Duration::from_secs(60),
             )
             .await?;
-        let (entries, release) = read_valkey(Some(valkey.as_ref()), &key).await;
+        let (entries, release) = read_processes(Some(&*valkey), &key).await;
         let removed = valkey
             .hash_delete(&key, &[r#"["probe","probe-7c9d"]"#.to_string()])
             .await?;

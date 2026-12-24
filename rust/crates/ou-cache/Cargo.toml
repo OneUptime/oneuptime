@@ -13,11 +13,13 @@ testing = ["dep:ou-testkit"]
 
 [dependencies]
 async-trait.workspace = true
+chrono.workspace = true
 # `subscriber-client`: a subscriber that subscribes its channels again after a reconnection.
 fred = { workspace = true, features = ["sentinel-auth", "subscriber-client", "tcp-user-timeouts"] }
 fred-socket2.workspace = true
 futures.workspace = true
-moka.workspace = true
+hex.workspace = true
+moka = { workspace = true, features = ["sync"] }
 ou-config.workspace = true
 # The roots a TLS connection trusts without VALKEY_TLS_CA: this process's.
 ou-http-kit.workspace = true
@@ -28,6 +30,9 @@ parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
 rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -42,8 +47,6 @@ rcgen.workspace = true
 # The binaries hold both of rustls' crypto providers (ring comes with reqwest), so the
 # tests do too: a TLS connection must not depend on rustls choosing one by itself.
 rustls = { workspace = true, features = ["ring"] }
-# The Lua scripts' SHA1s are checked against their text.
-sha1.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true
