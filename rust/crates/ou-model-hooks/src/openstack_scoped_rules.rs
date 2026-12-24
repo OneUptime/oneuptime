@@ -430,7 +430,8 @@ impl ScopedRecord {
 
 /// `finishAlert`, `finishIncident`: the rules' owners added to the record that was created, in
 /// two sets, one told and one not (`AlertService.addOwners`), and its feed's lines of which rules
-/// added what. Never fails: what goes wrong is logged, and what was added stays.
+/// added what. Never fails: what goes wrong is logged, and what was added stays. False when some of
+/// it is left, and another try may do it.
 pub async fn finish(
     service: &PgService,
     pool: &PgPool,
@@ -438,11 +439,12 @@ pub async fn finish(
     project_id: Uuid,
     record_id: Uuid,
     matched: &ScopedRulesMatch,
-) {
+) -> bool {
     if !matched.has_anything() {
-        return;
+        return true;
     }
-    if let Err(error) = try_finish(service, pool, record, project_id, record_id, matched).await {
+    let finished = try_finish(service, pool, record, project_id, record_id, matched).await;
+    if let Err(error) = &finished {
         tracing::error!(
             %project_id,
             %record_id,
@@ -450,6 +452,7 @@ pub async fn finish(
             record.noun()
         );
     }
+    finished.map_or_else(|error| error.is_refusal(), |()| true)
 }
 
 async fn try_finish(

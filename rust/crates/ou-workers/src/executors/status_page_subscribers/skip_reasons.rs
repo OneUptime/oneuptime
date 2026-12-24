@@ -4,6 +4,8 @@ use super::event_payload::load_episode_member_reaches;
 use super::{JobMetadata, SubscriberNotificationJobKind as Kind};
 use chrono::{DateTime, Utc};
 use ou_db_pg::announce_update;
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
+use ou_model_hooks::record_follow_up::are_privacy_rules_unread;
 use ou_model_hooks::resource_defaults::{
     INCIDENT_HIDDEN_FROM_STATUS_PAGES_MESSAGE, POSTMORTEM_HIDDEN_INCIDENT_MESSAGE,
     POSTMORTEM_NOT_SHOWN_MESSAGE, POSTMORTEM_NO_NOTE_MESSAGE,
@@ -56,22 +58,22 @@ pub(super) async fn reason_to_skip(
 ) -> Result<Option<&'static str>, sqlx::Error> {
     let is_first_state = is_in_first_state(pool, kind, id).await?;
     let reason = match kind {
-        Kind::IncidentCreated => about_incident(pool, Some(id), true).await?,
+        Kind::IncidentCreated => return about_incident(pool, Some(id), true).await,
         Kind::IncidentPostmortemPublished => about_postmortem(pool, id).await?,
         Kind::IncidentStateChanged if is_first_state => {
             "Notification already sent when the incident was created. So, incident state change notification is skipped."
         }
         Kind::IncidentNoteCreated | Kind::IncidentNoteUpdated | Kind::IncidentStateChanged => {
             let incident = record_of(pool, kind, "incidentId", id).await?;
-            about_incident(pool, incident, false).await?
+            return about_incident(pool, incident, false).await;
         }
-        Kind::EpisodeCreated => about_episode(pool, Some(id)).await?,
+        Kind::EpisodeCreated => return about_episode(pool, Some(id)).await,
         Kind::EpisodeStateChanged if is_first_state => {
             "Notification already sent when the episode was created. So, episode state change notification is skipped."
         }
         Kind::EpisodeNoteCreated | Kind::EpisodeNoteUpdated | Kind::EpisodeStateChanged => {
             let episode = record_of(pool, kind, "incidentEpisodeId", id).await?;
-            about_episode(pool, episode).await?
+            return about_episode(pool, episode).await;
         }
         Kind::ScheduledMaintenanceCreated => return about_event(pool, Some(id), now).await,
         Kind::ScheduledMaintenanceStateChanged if is_first_state => {
@@ -110,12 +112,30 @@ async fn record_of(
         .await
 }
 
-/// `is_new`: the message is the one that tells of the incident, not one about its note or state.
+/// Whether a new record is private only until its project's privacy rules can be read.
+async fn waits_for_privacy_rules(
+    pool: &PgPool,
+    kind: WorkspaceEventType,
+    id: Option<Uuid>,
+) -> Result<bool, sqlx::Error> {
+    match id {
+        Some(id) => {
+            are_privacy_rules_unread(pool, &WorkspaceRecord::new("", kind, id.to_string())).await
+        }
+        None => Ok(false),
+    }
+}
+
+/// `None` while the incident waits for its privacy rules. `is_new`: the message is the one that
+/// tells of the incident, not one about its note or state.
 async fn about_incident(
     pool: &PgPool,
     id: Option<Uuid>,
     is_new: bool,
-) -> Result<&'static str, sqlx::Error> {
+) -> Result<Option<&'static str>, sqlx::Error> {
+    if waits_for_privacy_rules(pool, WorkspaceEventType::Incident, id).await? {
+        return Ok(None);
+    }
     let has_monitors: Option<bool> = sqlx::query_scalar(
         r#"SELECT EXISTS (SELECT 1 FROM "IncidentMonitor" m WHERE m."incidentId" = i."_id")
            FROM "Incident" i WHERE i."_id" = $1 AND i."deletedAt" IS NULL"#,
@@ -123,7 +143,7 @@ async fn about_incident(
     .bind(id)
     .fetch_optional(pool)
     .await?;
-    Ok(match (has_monitors, is_new) {
+    Ok(Some(match (has_monitors, is_new) {
         (None, _) => "Related incident not found. Skipping notifications.",
         (Some(false), true) => NO_MONITORS_ON_INCIDENT,
         (Some(false), false) => {
@@ -131,10 +151,17 @@ async fn about_incident(
         }
         (Some(true), true) => INCIDENT_HIDDEN_FROM_STATUS_PAGES_MESSAGE,
         (Some(true), false) => "Incident is not visible on status page. Skipping notifications.",
-    })
+    }))
 }
 
-async fn about_episode(pool: &PgPool, id: Option<Uuid>) -> Result<&'static str, sqlx::Error> {
+/// `None` while the episode waits for its privacy rules.
+async fn about_episode(
+    pool: &PgPool,
+    id: Option<Uuid>,
+) -> Result<Option<&'static str>, sqlx::Error> {
+    if waits_for_privacy_rules(pool, WorkspaceEventType::IncidentEpisode, id).await? {
+        return Ok(None);
+    }
     let episode: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT "_id" FROM "IncidentEpisode" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
@@ -142,14 +169,14 @@ async fn about_episode(pool: &PgPool, id: Option<Uuid>) -> Result<&'static str, 
     .fetch_optional(pool)
     .await?;
     let Some(episode) = episode else {
-        return Ok("Related episode not found. Skipping notifications.");
+        return Ok(Some("Related episode not found. Skipping notifications."));
     };
     let members = load_episode_member_reaches(pool, episode).await?;
-    Ok(if members.has_monitors {
+    Ok(Some(if members.has_monitors {
         "Episode is not visible on status page. Skipping notifications."
     } else {
         "No monitors are attached to the incidents in this episode. Skipping notifications."
-    })
+    }))
 }
 
 /// Whether an event is shown on its status pages, and from when.

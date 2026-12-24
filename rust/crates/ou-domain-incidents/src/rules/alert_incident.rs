@@ -812,10 +812,7 @@ async fn declare_incident_from_alert_rule(
         .misc_data_props
         .insert(RULE_WAITED_KEY.to_string(), json!(ctx.waited));
 
-    let created = service
-        .create_with(inc_table, create_by)
-        .await
-        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    let created = service.create_with(inc_table, create_by).await?;
     clear_next_incident_rule_check(pool, ctx.alert_id).await?;
 
     let created_id = created
