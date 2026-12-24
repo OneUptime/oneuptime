@@ -316,6 +316,15 @@ pub(in super::super) async fn series_open_records(
 ) -> Result<Response, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let records = open_records_of_series(state, props, payload).await;
+    Ok(refused_in_error(records))
+}
+
+async fn open_records_of_series(
+    state: Arc<CoreDomainState>,
+    props: InteractionProps,
+    payload: Map<String, Value>,
+) -> Result<Response, DomainError> {
     let project_id = assert_tenant_scoped(&props)?;
     // A master admin is let in to any project named, as Node does here.
     if !props.is_master_admin {
@@ -530,8 +539,18 @@ pub(in super::super) async fn monitor_uptime_summary(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Response, DomainError> {
-    let mid = parse_uuid(&monitor_id, "Invalid monitorId.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp.clone(), None).await?;
+    let summary = uptime_summary_of_monitor(state, props, monitor_id, qp).await;
+    Ok(refused_in_error(summary))
+}
+
+async fn uptime_summary_of_monitor(
+    state: Arc<CoreDomainState>,
+    props: InteractionProps,
+    monitor_id: String,
+    qp: HashMap<String, String>,
+) -> Result<Response, DomainError> {
+    let mid = parse_uuid(&monitor_id, "Invalid monitorId.")?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_member_may_read(
         &props,
