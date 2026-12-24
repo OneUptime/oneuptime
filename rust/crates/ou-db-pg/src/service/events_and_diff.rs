@@ -1202,12 +1202,17 @@ pub(super) fn extract_m2m_writes_with_names(
         let Some(val) = data.remove(rname) else {
             continue;
         };
-        let arr = val.as_array().ok_or_else(|| {
-            DbError::BadData(format!(
-                "Relation '{rname}' on {} must be an array of IDs.",
-                table.singular_name
-            ))
-        })?;
+        // A list of nothing is an empty one.
+        let arr = match &val {
+            Value::Array(entries) => entries.as_slice(),
+            Value::Null => &[],
+            _ => {
+                return Err(DbError::BadData(format!(
+                    "Relation '{rname}' on {} must be an array of IDs.",
+                    table.singular_name
+                )))
+            }
+        };
         let mut target_ids = Vec::with_capacity(arr.len());
         for item in arr {
             let uid = extract_list_entry_id(item).ok_or_else(|| {

@@ -7,6 +7,7 @@ mod base_hooks;
 mod bridge_migrations_pg;
 mod bridge_migrations_pg_edge;
 mod deeply_nested_json;
+mod empty_values;
 mod explicit_nulls;
 mod file_references;
 mod join_tables;

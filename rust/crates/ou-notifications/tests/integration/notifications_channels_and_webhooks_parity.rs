@@ -43,7 +43,8 @@ use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
 use ou_notifications::messaging_push::{ExpoPushClient, TelegramClient};
 use ou_notifications::model_hooks::{
-    register_model_hooks, INCOMING_CALL_POLICY_ESCALATION_RULE_TABLE, INCOMING_CALL_POLICY_TABLE,
+    register_model_hooks, INCOMING_CALL_POLICY_ESCALATION_RULE_TABLE,
+    INCOMING_CALL_POLICY_REPEAT_TIMES_REFUSAL, INCOMING_CALL_POLICY_TABLE,
     USER_INCOMING_CALL_NUMBER_TABLE, WORKSPACE_NOTIFICATION_SUMMARY_TABLE,
     WORKSPACE_USER_GROUP_TABLE,
 };
@@ -875,12 +876,13 @@ async fn wave3_model_hooks_validate_hotline_workspace_and_incoming_call_numbers(
         .unwrap_or_default();
     assert_eq!(code.len(), 64);
 
-    // 2. IncomingCallPolicyHooks rejects invalid repeatPolicyIfNoOneAnswersTimes (9)
+    // 2. IncomingCallPolicyHooks rejects a policy that rings again no times
     let mut bad_policy = PgRow::new();
     bad_policy.insert("projectId".to_owned(), json!(project_id.to_string()));
     bad_policy.insert("name".to_owned(), json!("Bad Policy"));
     bad_policy.insert("slug".to_owned(), json!("bad-policy"));
-    bad_policy.insert("repeatPolicyIfNoOneAnswersTimes".to_owned(), json!(9));
+    bad_policy.insert("repeatPolicyIfNoOneAnswers".to_owned(), json!(true));
+    bad_policy.insert("repeatPolicyIfNoOneAnswersTimes".to_owned(), json!(0));
     let err = service
         .create(
             table_desc(INCOMING_CALL_POLICY_TABLE)?,
@@ -889,7 +891,10 @@ async fn wave3_model_hooks_validate_hotline_workspace_and_incoming_call_numbers(
             vec![],
         )
         .await;
-    assert!(err.is_err(), "repeatPolicyIfNoOneAnswersTimes=9 must fail");
+    assert_eq!(
+        err.err().map(|err| err.to_string()).as_deref(),
+        Some(INCOMING_CALL_POLICY_REPEAT_TIMES_REFUSAL)
+    );
 
     let mut good_policy = PgRow::new();
     good_policy.insert("projectId".to_owned(), json!(project_id.to_string()));

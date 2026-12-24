@@ -22,11 +22,11 @@ export interface SecurityCaseStatus {
   createdByUserId?: string | null;
   deletedAt?: Date | null;
   description?: string | null;
-  isAcknowledgedStatus?: boolean | null;
+  isAcknowledgedStatus?: boolean;
   isArchived?: boolean;
-  isClosedStatus?: boolean | null;
-  isContainedStatus?: boolean | null;
-  isNewStatus?: boolean | null;
+  isClosedStatus?: boolean;
+  isContainedStatus?: boolean;
+  isNewStatus?: boolean;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
@@ -121,11 +121,11 @@ export const SecurityCaseStatusDescriptor: DatabaseModelDescriptor<
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isAcknowledgedStatus: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isAcknowledgedStatus: { type: "Boolean", sqlType: "boolean", tsType: "boolean", readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isArchived: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isClosedStatus: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isContainedStatus: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isNewStatus: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isClosedStatus: { type: "Boolean", sqlType: "boolean", tsType: "boolean", readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isContainedStatus: { type: "Boolean", sqlType: "boolean", tsType: "boolean", readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isNewStatus: { type: "Boolean", sqlType: "boolean", tsType: "boolean", readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
