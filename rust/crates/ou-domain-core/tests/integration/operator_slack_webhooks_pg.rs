@@ -1,7 +1,7 @@
 //! Operator Slack incoming webhook notices (#14691) over real PostgreSQL and a local mock Slack
 //! webhook server:
-//! - `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER` on `User` creation (`AccountEmailHooks` &
-//!   `ou-auth` signup `UserCreatedObserver`)
+//! - `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER` on `User` creation (`AccountEmailHooks`); a
+//!   sign-up's is tested in `ou-app` (`new_accounts`)
 //! - `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT` on `Project` creation (`ProjectHooks`)
 //! - `NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT` on `Project` deletion (`ProjectHooks`),
 //!   reading live subscription status BEFORE cancelling the subscription and quoting deletion
@@ -16,11 +16,6 @@ use axum::extract::State;
 use axum::http::Uri;
 use axum::response::IntoResponse;
 use axum::Router;
-use ou_auth::oidc::SsrfGuardedOidcHttpFetcher;
-use ou_auth::passkeys::InMemoryChallengeStore;
-use ou_auth::router::{CreatedUserEvent, IdentityAppState, UserCreatedObserver};
-use ou_auth::store::InMemoryIdentityStore;
-use ou_auth::AuthConfig;
 use ou_billing::{
     BillingError, BillingProvider, BillingSettings, BillingSubscription, Invoice, InvoiceCharge,
     InvoicePaymentResult, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
@@ -34,9 +29,7 @@ use ou_db_pg::{
     PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_domain_core::hooks::{register_model_hooks_with_billing, ProjectBillingConfig};
-use ou_notifications::operator_slack::{
-    post_operator_slack, user_created_text, OperatorSlackWebhooks, UserCreatedNotice,
-};
+use ou_notifications::operator_slack::OperatorSlackWebhooks;
 use ou_notifications::slack::SlackClient;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -396,92 +389,5 @@ async fn user_and_project_lifecycle_hooks_post_to_operator_slack_webhooks() -> T
             "cancel:sub_flat_123".to_owned()
         ]
     );
-    Ok(())
-}
-
-#[derive(Debug)]
-struct TestSlackUserObserver {
-    webhooks: OperatorSlackWebhooks,
-}
-
-#[async_trait]
-impl UserCreatedObserver for TestSlackUserObserver {
-    async fn on_user_created(&self, event: CreatedUserEvent) {
-        let Some(url) = self.webhooks.on_created_user.as_deref() else {
-            return;
-        };
-        let text = user_created_text(&UserCreatedNotice {
-            email: Some(event.email),
-            name: (!event.name.is_empty()).then_some(event.name),
-            company_phone_number: event.company_phone_number,
-            company_name: event.company_name,
-            ..UserCreatedNotice::default()
-        });
-        let client = self.webhooks.client();
-        post_operator_slack(
-            &client,
-            url,
-            &text,
-            "user creation",
-            None,
-            Some(&event.user_id),
-        )
-        .await;
-    }
-}
-
-/// Signing up through `ou-auth` invokes `UserCreatedObserver` in the background (`AfterAnswer`)
-/// and posts the user's email, name, phone, and company to `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER`.
-#[tokio::test]
-async fn auth_signup_notifies_operator_slack_user_created_observer() -> TestResult {
-    let (base, posts) = start_fake_slack().await?;
-    let webhooks = OperatorSlackWebhooks {
-        on_created_user: Some(format!("{base}/services/auth-signup")),
-        slack_client: Some(SlackClient::new(&base, false)),
-        ..OperatorSlackWebhooks::default()
-    };
-
-    let state = Arc::new(
-        IdentityAppState::new(
-            AuthConfig::new("ou.test", ou_auth::HttpProtocol::Https, "test-auth-secret"),
-            Arc::new(InMemoryIdentityStore::default()),
-            Arc::new(InMemoryChallengeStore::default()),
-            Arc::new(SsrfGuardedOidcHttpFetcher::default()),
-        )?
-        .with_user_created_observer(Arc::new(TestSlackUserObserver { webhooks })),
-    );
-    let router = ou_auth::router::build_identity_router(Arc::clone(&state));
-    let response = tower::ServiceExt::oneshot(
-        router,
-        axum::http::Request::builder()
-            .method("POST")
-            .uri("/api/identity/signup")
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(
-                json!({
-                    "data": {
-                        "email": "signup@acme.test",
-                        "password": "StrongPassword!123",
-                        "name": "Grace Hopper",
-                        "companyName": "Navy Lab",
-                        "companyPhoneNumber": "+12025550101"
-                    }
-                })
-                .to_string(),
-            ))?,
-    )
-    .await?;
-    assert_eq!(response.status(), axum::http::StatusCode::OK);
-    state.after_answer.wait().await;
-
-    let got = wait_for_posts(&posts, 1).await;
-    assert_eq!(got.len(), 1, "{got:?}");
-    assert_eq!(got[0].path, "/services/auth-signup");
-    let body = got[0].body.to_string();
-    assert!(body.contains("New OneUptime User:"), "{body}");
-    assert!(body.contains("signup@acme.test"), "{body}");
-    assert!(body.contains("Grace Hopper"), "{body}");
-    assert!(body.contains("Navy Lab"), "{body}");
-    assert!(body.contains("+12025550101"), "{body}");
     Ok(())
 }

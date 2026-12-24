@@ -25,6 +25,7 @@ mod proved_address;
 mod provider_checks;
 mod provider_pages;
 mod refresh;
+mod release_news;
 mod saml_issuer;
 mod second_step_codes;
 mod second_step_enrolment;

@@ -23,10 +23,7 @@ use ou_auth::oidc::{GoogleSignInConfig, MicrosoftSignInConfig, SsrfGuardedOidcHt
 use ou_auth::passkeys::CacheChallengeStore;
 use ou_auth::pg_store::{AccountCreatedObserver, PgIdentityStore};
 use ou_auth::private_user_invitations::IdentityPrivateUserInvitations;
-use ou_auth::router::{
-    build_identity_router, CreatedUserEvent, IdentityAppState, SsoInviteMessageSource,
-    UserCreatedObserver,
-};
+use ou_auth::router::{build_identity_router, IdentityAppState, SsoInviteMessageSource};
 use ou_auth::server_sending::SeatLimitChecker;
 use ou_auth::store::{IdentityStore, UserRecord};
 use ou_auth::two_factor_wrong_codes::{TwoFactorWrongCodes, WrongCodeCache};
@@ -38,9 +35,6 @@ use ou_db_pg::private_user_invitations::PrivateUserInvitations;
 use ou_db_pg::DbError;
 use ou_domain_core::saas_analytics::{AttributionRow, SaasAnalytics};
 use ou_model_hooks::{ServerEmailStatus, UserSeatLimitChecker};
-use ou_notifications::operator_slack::{
-    post_operator_slack, user_created_text, OperatorSlackWebhooks, UserCreatedNotice,
-};
 use ou_security::{
     CacheRateLimitStore, CaptchaVerifier, ClientIpResolver, IdentityRateLimit,
     IdentityRateLimitConfig,
@@ -54,6 +48,7 @@ use crate::enterprise::{self, EnterpriseContext, EnterpriseModule};
 use crate::features::{Context, WiringParts};
 use crate::keys::encryption_secret;
 use crate::licensing::{EnterpriseLicensing, LicensingRelay};
+use crate::new_accounts::NewAccounts;
 
 /// What the installation's own setup token is derived for (Node's
 /// `DERIVED_SETUP_TOKEN_LABEL`).
@@ -235,13 +230,9 @@ where
                 context.database.enterprise_features(),
             )));
     }
-    let operator_slack = OperatorSlackWebhooks::from_lookup(|name| env.get_non_empty(name));
-    if operator_slack.on_created_user.is_some() {
-        state = state.with_user_created_observer(Arc::new(OperatorSlackUserObserver {
-            webhooks: operator_slack,
-        }));
-    }
-    Ok(Arc::new(state))
+    Ok(Arc::new(state.with_user_created_observer(Arc::new(
+        NewAccounts::of(env),
+    ))))
 }
 
 /// The invitations a new private user of a status page, a dashboard or a form is sent, counted
@@ -287,56 +278,6 @@ where
         MessageLimitConfig::from_env(env),
         ClientIpResolver::from_env(env),
     )
-}
-
-/// Bridges [`OperatorSlackWebhooks`] into `ou-auth`'s [`UserCreatedObserver`] so
-/// `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER` hears of every sign-up and SSO account (#14691).
-#[derive(Debug, Clone)]
-struct OperatorSlackUserObserver {
-    webhooks: OperatorSlackWebhooks,
-}
-
-#[async_trait]
-impl UserCreatedObserver for OperatorSlackUserObserver {
-    async fn on_user_created(&self, event: CreatedUserEvent) {
-        let Some(webhook_url) = self.webhooks.on_created_user.as_deref() else {
-            return;
-        };
-        let (utm_source, utm_medium, utm_campaign, gad_source, gad_campaign_id, click_ids) =
-            match event.attribution {
-                Some(attr) => (
-                    attr.utm.utm_source,
-                    attr.utm.utm_medium,
-                    attr.utm.utm_campaign,
-                    attr.utm.gad_source,
-                    attr.utm.gad_campaign_id,
-                    attr.click_ids,
-                ),
-                None => (None, None, None, None, None, None),
-            };
-        let text = user_created_text(&UserCreatedNotice {
-            email: Some(event.email),
-            name: (!event.name.is_empty()).then_some(event.name),
-            company_phone_number: event.company_phone_number,
-            company_name: event.company_name,
-            utm_source,
-            utm_medium,
-            utm_campaign,
-            gad_source,
-            gad_campaign_id,
-            click_ids,
-        });
-        let client = self.webhooks.client();
-        post_operator_slack(
-            &client,
-            webhook_url,
-            &text,
-            "user creation",
-            None,
-            Some(&event.user_id),
-        )
-        .await;
-    }
 }
 
 /// Bridges [`EnterpriseLicensing`] into `ou-auth`'s [`SeatLimitChecker`] so
@@ -629,37 +570,6 @@ mod tests {
         };
         saas_obs.on_account_created(&user, true, None);
         saas_obs.on_account_created(&user, false, Some(&attr));
-
-        // OperatorSlackUserObserver: None webhook returns early; live loopback webhook receives POST
-        let no_webhook = OperatorSlackUserObserver {
-            webhooks: OperatorSlackWebhooks::from_lookup(|_| None),
-        };
-        no_webhook
-            .on_user_created(CreatedUserEvent {
-                user_id: user.id.clone(),
-                email: user.email.clone(),
-                name: user.name.clone(),
-                company_phone_number: None,
-                company_name: None,
-                attribution: None,
-            })
-            .await;
-
-        let slack_url = "https://127.0.0.1:1/slack".to_string();
-        let obs = OperatorSlackUserObserver {
-            webhooks: OperatorSlackWebhooks::from_lookup(|name| {
-                (name == "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER").then(|| slack_url.clone())
-            }),
-        };
-        obs.on_user_created(CreatedUserEvent {
-            user_id: user.id,
-            email: user.email,
-            name: user.name,
-            company_phone_number: Some("+15551234567".into()),
-            company_name: Some("Acme".into()),
-            attribution: Some(attr),
-        })
-        .await;
         Ok(())
     }
 }
