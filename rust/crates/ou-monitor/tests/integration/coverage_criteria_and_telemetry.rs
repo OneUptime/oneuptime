@@ -1722,6 +1722,17 @@ fn criteria_types_server_email_network_device_and_probe_status_exhaustive() {
         )
     )
     .is_some());
+    for no_oid in [Value::Null, json!("  "), json!(" . ")] {
+        for ft in [
+            filter_type::NOT_EQUAL_TO,
+            extra_filter_type::STARTS_WITH,
+            extra_filter_type::ENDS_WITH,
+        ] {
+            let of_none = filter(extra_check_on::SNMP_TRAP_RECEIVED, ft, no_oid.clone());
+            let judged = judge_ext(monitor_type::NETWORK_DEVICE, now, &trap_resp, &of_none);
+            assert_eq!(judged, None, "{of_none:?}");
+        }
+    }
     assert!(judge_ext(
         monitor_type::NETWORK_DEVICE,
         now,
