@@ -2,8 +2,8 @@
 //! saves and edits one: each source with its own fields in the form's words, the fields of
 //! another source refused, the addresses typed held to what the server may reach, a token or a
 //! user name and password but never both, a source that cannot change, and a feed pointed
-//! elsewhere reading its new source from the start. Node's `ThreatIntelFeedService` is the
-//! reference.
+//! elsewhere, or given another confidence, reading its source from the start. Node's
+//! `ThreatIntelFeedService` is the reference.
 
 use async_trait::async_trait;
 use ou_db_pg::{
@@ -300,5 +300,72 @@ async fn an_edit_keeps_the_source_one_credential_and_repoints_from_the_start() -
         ),
         "API token is for a TAXII collection. A list feed does not use it: leave it empty."
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn another_confidence_reads_the_source_from_the_start() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let service = service(&pool)?;
+    let table = feeds()?;
+    let root = InteractionProps::root();
+    let connection = seed_connection(&pool, project, "google-secops").await?;
+    let goes_on = |source: &str| {
+        (
+            source.to_string(),
+            Some("2026-12-01T00:00:00.000Z".to_string()),
+            Some("page-2".to_string()),
+            true,
+        )
+    };
+    // What each source is read by: the minimum its indicators pass, or the confidence it gives
+    // each of them.
+    let minimum = ("minimumConfidence", "indicatorConfidence");
+    let given = ("indicatorConfidence", "minimumConfidence");
+    for (source, address, (own, other)) in [
+        (
+            "taxii",
+            json!({ "apiRootUrl": "https://taxii.example.com/api1/", "collectionId": "indicators-1" }),
+            minimum,
+        ),
+        (
+            "google-secops",
+            json!({ "securityEventConnectionId": connection.to_string() }),
+            minimum,
+        ),
+        (
+            "list",
+            json!({ "listUrl": "https://lists.example.com/ips.txt" }),
+            given,
+        ),
+        (
+            "crowdsec",
+            json!({ "apiRootUrl": "http://93.184.216.34:8080", "apiToken": "bouncer-1" }),
+            given,
+        ),
+    ] {
+        let mut fields = record(address);
+        fields.insert("feedType".to_string(), json!(source));
+        fields.insert(own.to_string(), json!(50));
+        let id = id_of(
+            &service
+                .create(table, feed(project, json!(fields)), &root, Vec::new())
+                .await?,
+        )?;
+        let update = |data: Value| service.update_one_by_id(table, id, record(data), None, &root);
+
+        // The form sends every field back with a save. As it is stored it changes nothing, and
+        // neither does the confidence this source is not read by.
+        set_place(&pool, id).await?;
+        update(json!({ "name": format!("Renamed {source}"), own: 50, other: 70 })).await?;
+        assert_eq!(place(&pool, id).await?, goes_on(source));
+
+        update(json!({ own: 70 })).await?;
+        assert_eq!(
+            place(&pool, id).await?,
+            (source.to_string(), None, None, false)
+        );
+    }
     Ok(())
 }

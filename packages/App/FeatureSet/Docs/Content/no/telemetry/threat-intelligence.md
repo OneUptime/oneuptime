@@ -87,7 +87,7 @@ Hver henting ber om objektene som er lagt til siden forrige gang, gjennom TAXII-
 
 Hentingene presenterer seg med brukeragenten `OneUptime/<version> (+https://oneuptime.com)`. Hvis leverandørens brannmur svarer `403`, be dem om å tillate den: mange brannmurer blokkerer forespørsler som ser ut som et navnløst skript.
 
-En deaktivert feed hentes ikke og sammenlignes ikke. Indikatorene den allerede har, fortsetter å merke nye hendelser til de utløper.
+En deaktivert feed hentes ikke og sammenlignes ikke. Indikatorene den allerede har, fortsetter å merke nye hendelser til de utløper. Når du sletter en feed, slutter indikatorene i den også å treffe.
 
 ### Slik leses en liste
 
@@ -154,6 +154,7 @@ En indikator kan angi et område av IPv4- eller IPv6-adresser: en listes `198.51
 
 - En indikator treffer fra `valid_from` til `valid_until`. Uten `valid_until` er den aktiv i 365 dager fra `valid_from`, og en ny henting forlenger ikke det.
 - En tilbakekalt indikator, eller en som er oppdatert med en `valid_until` i fortiden, slutter å treffe så snart oppdateringen er hentet. Det samme gjelder en verdi som leverandøren fjerner fra et oppdatert mønster.
+- Når du endrer **Minste sikkerhet** eller **Sikkerhet** for en feed, leser den kilden på nytt fra begynnelsen, og den nye verdien gjelder for alle indikatorene i den. De som er under det nye minimumet, slutter å treffe.
 - Verdier lagres med små bokstaver og treffer uansett store og små bokstaver.
 
 Tabellen **Indikatorer** viser indikatorene slik de er lagret, med en **Status** som er **Aktiv**, **Utløpt** eller **Tilbakekalt**. En indikator som er hentet på nytt, kan vises to ganger en stund, og en utløpt eller tilbakekalt rad blir stående i listen til lageropprydningen fjerner den, opptil omtrent en måned etter at den utløper. Sammenligningen sjekker alltid gyldighet og tilbakekalling, så en slik rad treffer aldri.

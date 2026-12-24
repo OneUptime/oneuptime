@@ -87,7 +87,7 @@ Hver hentning beder om de objekter, der er tilføjet siden den forrige, via TAXI
 
 Hentningerne præsenterer sig med user agent `OneUptime/<version> (+https://oneuptime.com)`. Hvis udbyderens firewall svarer `403`, så bed dem om at tillade den: mange firewalls blokerer anmodninger, der ligner et unavngivet script.
 
-Et deaktiveret feed hentes ikke og matches ikke. De indikatorer, det allerede har, bliver ved med at mærke nye begivenheder, indtil de udløber.
+Et deaktiveret feed hentes ikke og matches ikke. De indikatorer, det allerede har, bliver ved med at mærke nye begivenheder, indtil de udløber. Når du sletter et feed, holder dets indikatorer også op med at matche.
 
 ### Sådan læses en liste
 
@@ -154,6 +154,7 @@ En indikator kan angive et interval af IPv4- eller IPv6-adresser: en listes `198
 
 - En indikator matcher fra sin `valid_from` til sin `valid_until`. Uden `valid_until` forbliver den aktiv i 365 dage fra `valid_from`, og en ny hentning forlænger ikke det.
 - En tilbagekaldt indikator, eller en, der er opdateret med en `valid_until` i fortiden, holder op med at matche, så snart opdateringen er hentet. Det samme gælder en værdi, som udbyderen fjerner fra et opdateret mønster.
+- Når du ændrer et feeds **Mindste sikkerhed** eller **Sikkerhed**, læser det sin kilde igen fra begyndelsen, og den nye værdi gælder for alle dets indikatorer. De, der ligger under det nye minimum, holder op med at matche.
 - Værdier gemmes med små bogstaver og matches uanset store og små bogstaver.
 
 Tabellen **Indikatorer** viser indikatorerne, som de er gemt, med en **Status** på **Aktiv**, **Udløbet** eller **Tilbagekaldt**. En genhentet indikator kan vises to gange i et stykke tid, og en udløbet eller tilbagekaldt række bliver stående på listen, indtil oprydningen i lageret fjerner den, op til omkring en måned efter at den er udløbet. Matchning tjekker altid gyldighed og tilbagekaldelse, så sådan en række matcher aldrig.
