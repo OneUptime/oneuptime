@@ -1,5 +1,5 @@
 //! Node's `ResourceHeartbeat` for what the inventory writers say of a parent row
-//! (a Swarm cluster's counts, a Proxmox cluster's version): the row seen alive, and what
+//! (a Proxmox cluster's version, a Ceph cluster's health): the row seen alive, and what
 //! changed of it written at most once a window across every process.
 //!
 //! Three keys of the server's cache ([`crate::server_cache`]) gate a write, shared with
@@ -249,6 +249,12 @@ pub async fn write_extras(
     write_heartbeat(pool, target, id, &metadata, &extras_fingerprint(extras)).await
 }
 
+/// The row `id` seen alive now, by a request that says nothing else of it. `false` as for
+/// [`write_heartbeat`].
+pub async fn write_liveness(pool: &PgPool, target: &HeartbeatTarget, id: &str) -> bool {
+    write_heartbeat(pool, target, id, &[], "").await
+}
+
 /// `ResourceHeartbeat.write`: the row `id` seen alive now, with `metadata` when it
 /// changed (by `fingerprint`) and the window allows. Never fails: a failure is logged. `false`
 /// when there was no such row to write, or another writer held it.
@@ -381,7 +387,11 @@ async fn write_once(
             }
         }
         Ok(false) => {
-            // The row is gone or another writer holds it: its gates are let go.
+            // The row is gone, or another writer holds it, which need not say that it was seen
+            // (the count of what it holds): the gates are let go, and the next batch says it.
+            if write_liveness {
+                release_claims(&[&liveness_key]).await;
+            }
             if write_metadata {
                 release_claims(&[&fingerprint_key, &window_key]).await;
             }
@@ -500,11 +510,9 @@ mod tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     /// What has a heartbeat, and one of the columns its batches fill.
-    const KINDS: [(&HeartbeatTarget, &str); 9] = [
-        (&DOCKER_SWARM_CLUSTER, "nodeCount"),
-        (&PROXMOX_CLUSTER, "nodeCount"),
-        (&CEPH_CLUSTER, "osdCount"),
-        (&VMWARE_VCENTER, "vmCount"),
+    const KINDS: [(&HeartbeatTarget, &str); 7] = [
+        (&PROXMOX_CLUSTER, "guestsWithoutBackupCount"),
+        (&CEPH_CLUSTER, "healthStatus"),
         (&XCP_NG_POOL, "vmCount"),
         (&OPENSTACK_CLOUD, "instanceCount"),
         (&STORAGE_ARRAY, "volumeCount"),
@@ -531,6 +539,7 @@ mod tests {
     ) -> Result<String, Box<dyn std::error::Error>> {
         let mut row = json!({ "name": format!("lab {}", Uuid::new_v4()) });
         let identifier = match target.table {
+            "KubernetesCluster" => Some("clusterIdentifier"),
             "XcpNgPool" => Some("poolIdentifier"),
             "Host" => Some("hostIdentifier"),
             "CloudResource" => Some("resourceIdentifier"),
@@ -603,6 +612,51 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_row_of_which_a_batch_says_nothing_else_is_seen_alive_once_a_minute() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project = project(&pool).await?;
+        server_cache::configure(Arc::new(LocalCacheBackend::new(100)));
+        for target in [&KUBERNETES_CLUSTER, &DOCKER_SWARM_CLUSTER, &VMWARE_VCENTER] {
+            let id = new_row(&pool, &project, target).await?;
+            assert!(write_liveness(&pool, target, &id).await);
+            let first = held(&pool, target, &id, "otelCollectorStatus").await?;
+            assert_eq!(first.0.as_deref(), Some("connected"), "{}", target.describe);
+            assert!(first.1.is_some(), "{}", target.describe);
+
+            assert!(write_liveness(&pool, target, &id).await);
+            let next = held(&pool, target, &id, "otelCollectorStatus").await?;
+            assert_eq!(next, first, "{}", target.describe);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_row_that_another_writer_held_is_seen_alive_with_the_next_batch() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project = project(&pool).await?;
+        server_cache::configure(Arc::new(LocalCacheBackend::new(100)));
+        let id = new_row(&pool, &project, &PROXMOX_CLUSTER).await?;
+        let version = vec![("pveVersion", Some(MetadataValue::Text("9.1".to_string())))];
+
+        let mut other = pool.begin().await?;
+        sqlx::query(r#"SELECT 1 FROM "ProxmoxCluster" WHERE "_id" = $1::uuid FOR NO KEY UPDATE"#)
+            .bind(&id)
+            .execute(&mut *other)
+            .await?;
+        assert!(!write_liveness(&pool, &PROXMOX_CLUSTER, &id).await);
+        assert!(!write_extras(&pool, &PROXMOX_CLUSTER, &id, &version).await);
+        other.commit().await?;
+        let before = held(&pool, &PROXMOX_CLUSTER, &id, "pveVersion").await?;
+        assert_eq!(before, (None, None));
+
+        assert!(write_extras(&pool, &PROXMOX_CLUSTER, &id, &version).await);
+        let after = held(&pool, &PROXMOX_CLUSTER, &id, "pveVersion").await?;
+        assert_eq!(after.0.as_deref(), Some("9.1"));
+        assert!(after.1.is_some());
         Ok(())
     }
 

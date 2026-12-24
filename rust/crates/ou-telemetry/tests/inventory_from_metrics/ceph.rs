@@ -1,12 +1,16 @@
 //! `CephResource` and the cluster's counts, from the ceph-mgr Prometheus module's series.
 
-use crate::harness::{harness, says, text, TestResult};
+use crate::harness::{harness, says, text, Reading, TestResult};
 use serde_json::json;
 
 const CLUSTER: [(&str, &str); 2] = [
     ("ceph.cluster.name", "ceph-prod"),
     ("ceph.cluster.fsid", "5f3c1a9e-0000-4000-8000-000000000001"),
 ];
+
+const COUNTS: &str = r#"SELECT "name", "fsid", "otelCollectorStatus", "osdCount", "osdUpCount",
+      "osdInCount", "poolCount", "monCount", "healthStatus"
+    FROM "CephCluster" WHERE "projectId" = $1"#;
 
 #[tokio::test]
 async fn a_ceph_cluster_s_daemons_and_pools_are_listed_and_counted() -> TestResult {
@@ -58,15 +62,8 @@ async fn a_ceph_cluster_s_daemons_and_pools_are_listed_and_counted() -> TestResu
     )
     .await?;
 
-    let cluster = h
-        .row(
-            r#"SELECT "name", "fsid", "otelCollectorStatus", "osdCount", "osdUpCount", "osdInCount",
-                      "poolCount", "monCount", "healthStatus"
-               FROM "CephCluster" WHERE "projectId" = $1"#,
-        )
-        .await?;
     assert_eq!(
-        cluster,
+        h.row(COUNTS).await?,
         json!({
             "name": "ceph-prod", "fsid": "5f3c1a9e-0000-4000-8000-000000000001",
             "otelCollectorStatus": "connected", "osdCount": 2, "osdUpCount": 1, "osdInCount": 2,
@@ -105,5 +102,47 @@ async fn a_ceph_cluster_s_daemons_and_pools_are_listed_and_counted() -> TestResu
         .find(|row| text(row, "externalId") == "mon.a")
         .ok_or("no mon.a")?;
     says(mon, &json!({"kind": "Mon", "inQuorum": true}));
+    Ok(())
+}
+
+/// The parts in which the scrape of a large cluster comes: the second names no monitor, and says
+/// nothing of the cluster's health.
+const PARTS: [&[Reading<'static>]; 2] = [
+    &[
+        ("ceph_health_status", 1.0, &[]),
+        ("ceph_mon_metadata", 1.0, &[("ceph_daemon", "mon.a")]),
+        ("ceph_osd_up", 1.0, &[("ceph_daemon", "osd.0")]),
+        ("ceph_osd_in", 1.0, &[("ceph_daemon", "osd.0")]),
+        ("ceph_osd_up", 0.0, &[("ceph_daemon", "osd.1")]),
+        ("ceph_osd_in", 1.0, &[("ceph_daemon", "osd.1")]),
+    ],
+    &[
+        ("ceph_osd_up", 1.0, &[("ceph_daemon", "osd.2")]),
+        ("ceph_osd_in", 0.0, &[("ceph_daemon", "osd.2")]),
+        (
+            "ceph_pool_metadata",
+            1.0,
+            &[("pool_id", "1"), ("name", "rbd")],
+        ),
+        (
+            "ceph_pool_metadata",
+            1.0,
+            &[("pool_id", "2"), ("name", "cephfs")],
+        ),
+    ],
+];
+
+#[tokio::test]
+async fn a_scrape_that_comes_in_several_requests_is_counted_whole_in_any_order() -> TestResult {
+    for order in [[0, 1], [1, 0]] {
+        let h = ou_testkit::or_skip!(harness().await?);
+        for part in order {
+            h.scrape(&CLUSTER, PARTS[part]).await?;
+        }
+        says(
+            &h.row(COUNTS).await?,
+            &json!({"monCount": 1, "osdCount": 3, "osdUpCount": 2, "osdInCount": 2, "poolCount": 2}),
+        );
+    }
     Ok(())
 }

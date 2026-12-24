@@ -647,6 +647,9 @@ rust/crates/ou-telemetry/src/inventory/container_host.rs
   upsert_host_resources: INSERT {table} - DockerResource and PodmanResource have no workflows
   upsert_containers: INSERT {table} - DockerResource and PodmanResource have no workflows
 
+rust/crates/ou-telemetry/src/inventory/counts.rs
+  refresh_counts: UPDATE {owner} - none of the resources has workflows
+
 rust/crates/ou-telemetry/src/inventory/heartbeat.rs
   update_row: UPDATE {table} - none of the resources has workflows
 
@@ -684,7 +687,6 @@ rust/crates/ou-workers/src/executors/credentials_at_rest.rs
 rust/crates/ou-workers/src/executors/domain_sweeps.rs
   mark_stale_collectors_disconnected: UPDATE {table_name} - none of its tables has workflows
   cleanup_connected_parent_children: DELETE {child_table} - none of its tables has workflows
-  refresh_container_counts: UPDATE {host_table} - none of its tables has workflows
 
 rust/crates/ou-workers/src/executors/incidents.rs
   sync_single_episode_texts: UPDATE {episode_table} - told by purge_project_resolved_episodes_and_refresh

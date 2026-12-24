@@ -1,15 +1,16 @@
 //! What a vCenter holds (`VMwareResource`): its datacenters, clusters, hosts, virtual
 //! machines, datastores and resource pools, read from the vCenter receiver's metrics as
 //! Node's ingest read them (`bufferVMwareSnapshotMetric`, `flushVMwareSnapshotBuffers` and
-//! `VMwareResourceService`'s `bulkUpsert` and `bulkUpdateLatestMetrics`), what the snapshot
-//! says of the vCenter itself (`deriveVMwareVCenterSnapshotExtras`), and the swap rates
-//! worked out between two reports (`VMwareSwapRateMetrics`).
+//! `VMwareResourceService`'s `bulkUpsert` and `bulkUpdateLatestMetrics`), and the swap rates
+//! worked out between two reports (`VMwareSwapRateMetrics`). How many of them the vCenter holds
+//! is counted from the rows ([`VMWARE_VCENTER_COUNTS`]).
 //!
 //! The receiver sends one resource per vSphere object and names the object on the resource
 //! (`vcenter.vm.id`, `vcenter.host.name`...), so a block's identity is read once.
 
 use super::container_host::{parse_id, InventoryWriteError};
-use super::heartbeat::{self, count_value, Extras, MetadataValue, VMWARE_VCENTER};
+use super::counts::{self, VMWARE_VCENTER_COUNTS};
+use super::heartbeat::{self, VMWARE_VCENTER};
 use super::js::js_number_to_string;
 use super::snapshot::{int4, int8, keep_first, numeric, Reading};
 use super::snapshot_throttle::{
@@ -497,56 +498,6 @@ impl VMwareSnapshot {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
-
-    /// `deriveVMwareVCenterSnapshotExtras`: the counts of the kinds the batch carried, and
-    /// what its datastores hold.
-    fn extras(&self) -> Extras {
-        let of_kind = |kind: &'static str| {
-            self.entries
-                .values()
-                .filter(move |entry| entry.identity.kind == kind)
-        };
-        let count_of = |kind: &'static str| {
-            let count = of_kind(kind).count();
-            (count > 0).then(|| count_value(count))
-        };
-        let machines: Vec<&VMwareEntry> = of_kind(VIRTUAL_MACHINE)
-            .filter(|entry| entry.identity.is_template != Some(true))
-            .collect();
-        let saw_machines = of_kind(VIRTUAL_MACHINE).next().is_some();
-        let powered_on = machines
-            .iter()
-            .filter(|entry| entry.is_powered_on() == Some(true))
-            .count();
-        let sum_of = |value: &dyn Fn(&VMwareEntry) -> Option<f64>| {
-            let values: Vec<f64> = of_kind(DATASTORE).filter_map(value).collect();
-            (!values.is_empty())
-                .then(|| int8(Some(values.iter().sum())))
-                .flatten()
-                .map(MetadataValue::Bigint)
-        };
-        vec![
-            ("agentVersion", None),
-            ("datacenterCount", count_of(DATACENTER)),
-            ("clusterCount", count_of(CLUSTER)),
-            ("hostCount", count_of(HOST)),
-            ("vmCount", saw_machines.then(|| count_value(machines.len()))),
-            (
-                "poweredOnVmCount",
-                saw_machines.then(|| count_value(powered_on)),
-            ),
-            ("datastoreCount", count_of(DATASTORE)),
-            ("resourcePoolCount", count_of(RESOURCE_POOL)),
-            (
-                "datastoreCapacityBytes",
-                sum_of(&VMwareEntry::max_disk_bytes),
-            ),
-            (
-                "datastoreUsedBytes",
-                sum_of(&|entry| entry.reading("latestDiskBytes")),
-            ),
-        ]
-    }
 }
 
 /// How fast an object's memory is swapped, as its row holds it after a report
@@ -669,7 +620,6 @@ impl VMwareInventory {
             if snapshot.is_empty() {
                 continue;
             }
-            let extras = snapshot.extras();
             let entity_key = |entry: &VMwareEntry| {
                 format!(
                     "{vcenter_id}:{}:{}",
@@ -719,6 +669,7 @@ impl VMwareInventory {
                         swap_rates.extend(rates);
                         inventory.commit();
                         selection.commit();
+                        counts::count_again(pool, &VMWARE_VCENTER_COUNTS, &vcenter_id).await;
                     }
                     Err(err) => {
                         inventory.release().await;
@@ -729,9 +680,7 @@ impl VMwareInventory {
                     }
                 }
             }
-            if extras.iter().any(|(_, value)| value.is_some()) {
-                heartbeat::write_extras(pool, &VMWARE_VCENTER, &vcenter_id, &extras).await;
-            }
+            heartbeat::write_liveness(pool, &VMWARE_VCENTER, &vcenter_id).await;
         }
         swap_rates
     }
@@ -1151,7 +1100,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_observe_reads_all_metric_families_counts_and_swap_rate_metrics() {
+    fn snapshot_observe_reads_all_metric_families_and_swap_rate_metrics() {
         let t1 = Utc::now();
         let t2 = t1 + ChronoDuration::seconds(60);
         let mut snap = VMwareSnapshot::default();
@@ -1334,7 +1283,6 @@ mod tests {
         );
         let vm_entry = snap.entries.get("VirtualMachine|vm/vm-1");
         assert!(vm_entry.and_then(|e| e.column("maxMemoryBytes")).is_some());
-        assert_eq!(snap.extras().len(), 10);
 
         let rate = SwapRate {
             vcenter_id: "vc1".to_string(),

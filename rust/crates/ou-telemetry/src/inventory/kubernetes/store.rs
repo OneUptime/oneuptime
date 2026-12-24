@@ -353,55 +353,6 @@ pub(super) fn is_counted(kind: &str) -> bool {
     matches!(kind, "Node" | "Pod" | "Namespace")
 }
 
-/// Writes how many nodes, pods and namespaces the inventory holds of each cluster to its own
-/// row, counted as its pages count them (`inventory-summary`), where that is not what the row
-/// says.
-pub async fn refresh_counts(pool: &PgPool, cluster_ids: &[String]) -> Result<(), sqlx::Error> {
-    if cluster_ids.is_empty() {
-        return Ok(());
-    }
-    let mut transaction = pool.begin().await?;
-    // The rows are held before anything is counted: of two batches written at once, the one that
-    // counts last has the objects of both.
-    sqlx::query(
-        r#"SELECT 1 FROM "KubernetesCluster"
-            WHERE "_id" = ANY($1::text[]::uuid[])
-            ORDER BY "_id"
-              FOR NO KEY UPDATE"#,
-    )
-    .bind(cluster_ids)
-    .execute(&mut *transaction)
-    .await?;
-    sqlx::query(
-        r#"UPDATE "KubernetesCluster" AS c
-              SET "nodeCount" = held."nodes",
-                  "podCount" = held."pods",
-                  "namespaceCount" = held."namespaces",
-                  "updatedAt" = now()
-             FROM (
-               SELECT cluster."_id",
-                      COUNT(*) FILTER (WHERE r."kind" = 'Node')::int AS "nodes",
-                      COUNT(*) FILTER (WHERE r."kind" = 'Pod')::int AS "pods",
-                      COUNT(*) FILTER (WHERE r."kind" = 'Namespace')::int AS "namespaces"
-                 FROM "KubernetesCluster" AS cluster
-                 LEFT JOIN "KubernetesResource" AS r
-                   ON r."projectId" = cluster."projectId"
-                  AND r."kubernetesClusterId" = cluster."_id"
-                  AND r."kind" IN ('Node', 'Pod', 'Namespace')
-                  AND r."deletedAt" IS NULL
-                WHERE cluster."_id" = ANY($1::text[]::uuid[])
-                GROUP BY cluster."_id"
-             ) AS held
-            WHERE c."_id" = held."_id"
-              AND (c."nodeCount", c."podCount", c."namespaceCount")
-                IS DISTINCT FROM (held."nodes", held."pods", held."namespaces")"#,
-    )
-    .bind(cluster_ids)
-    .execute(&mut *transaction)
-    .await?;
-    transaction.commit().await
-}
-
 /// `touchUnchanged`: writes that these objects were seen, and their verdicts then, to
 /// the rows that already hold them as they are now - the same version of the same
 /// object, written in full since the start of the object's hour, seen no later.

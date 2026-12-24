@@ -4,10 +4,12 @@
 //! (`bufferProxmoxSnapshotMetric`, `flushProxmoxSnapshotBuffers` and
 //! `ProxmoxResourceService`'s `bulkUpsert`, `bulkUpdateLatestMetrics`,
 //! `bulkUpdateStartOnBoot` and `recordGuestPowerTasks`), and what the snapshot says of the
-//! cluster itself (`deriveProxmoxClusterSnapshotExtras`).
+//! cluster itself (`deriveProxmoxClusterSnapshotExtras`). How many of them the cluster holds is
+//! counted from the rows ([`PROXMOX_CLUSTER_COUNTS`]).
 
 use super::container_host::{parse_id, InventoryWriteError};
-use super::heartbeat::{self, count_value, Extras, MetadataValue, PROXMOX_CLUSTER};
+use super::counts::{self, PROXMOX_CLUSTER_COUNTS};
+use super::heartbeat::{self, Extras, MetadataValue, PROXMOX_CLUSTER};
 use super::js::js_parse_int;
 use super::proxmox_native::{self, SilentNodeReport};
 use super::snapshot::{int4, int8, keep_first, keep_newest, numeric, Reading};
@@ -15,7 +17,7 @@ use super::snapshot_throttle::{compute_fingerprint, FingerprintPart, SnapshotThr
 use super::{long_text, short_text, UPSERT_BATCH_SIZE};
 use chrono::{DateTime, Utc};
 use ou_kubernetes::js_builtins::math_round;
-use sqlx::{PgPool, Postgres, QueryBuilder, Row};
+use sqlx::{PgPool, Postgres, QueryBuilder};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `PROXMOX_GUEST_POWER_TASK_METRIC_NAME`: the last power task the Proxmox AI agent read
@@ -140,6 +142,58 @@ impl ProxmoxEntry {
         }
     }
 
+    /// What the reading's metric says of its resource; whether it says anything.
+    fn read(&mut self, reading: &Reading<'_>) -> bool {
+        let text = |key: &str| reading.label(key).map(str::to_string);
+        let text_or_empty = |key: &str| reading.label_or_empty(key).map(str::to_string);
+        match reading.metric {
+            "pve_up" => self.is_up = Some(reading.is_on()),
+            "pve_node_info" => {
+                self.name = text("name");
+                self.subscription_level = text_or_empty("level");
+            }
+            "pve_guest_info" => {
+                self.name = text("name");
+                self.is_template = match reading.label_or_empty("template") {
+                    Some("1" | "true") => Some(true),
+                    Some("0" | "false") => Some(false),
+                    _ => None,
+                };
+                self.tags = text_or_empty("tags");
+            }
+            "pve_storage_info" => {
+                self.name = text("storage");
+                self.storage_type = text("plugintype");
+                self.storage_content = text_or_empty("content");
+            }
+            "pve_storage_shared" if self.kind == "Storage" => {
+                self.is_shared = Some(reading.is_on());
+            }
+            "pve_lock_state" if self.kind == "Guest" => {
+                let state = if reading.is_on() {
+                    text("state").unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                self.lock = Some((state, reading.observed_at));
+            }
+            "pve_cpu_usage_limit" => {
+                self.cpu_count = Some(math_round(reading.value).max(0.0));
+            }
+            // The exporter sends one series a state, 1 for the one that holds.
+            "pve_ha_state" if reading.is_on() => self.ha_state = text("state"),
+            NODE_CONFIG_METRIC => self.onboot = Some(reading.is_on()),
+            "pve_uptime_seconds" => self.uptime_seconds = Some(reading.whole()),
+            "pve_cpu_usage_ratio" => self.cpu_percent = Some(reading.value * 100.0),
+            "pve_memory_usage_bytes" => self.memory_bytes = Some(reading.whole()),
+            "pve_memory_size_bytes" => self.max_memory_bytes = Some(reading.whole()),
+            "pve_disk_usage_bytes" => self.disk_bytes = Some(reading.whole()),
+            "pve_disk_size_bytes" => self.max_disk_bytes = Some(reading.whole()),
+            _ => return false,
+        }
+        true
+    }
+
     fn memory_percent(&self) -> Option<f64> {
         match (self.memory_bytes, self.max_memory_bytes) {
             (Some(used), Some(max)) if max > 0.0 => Some((used / max) * 100.0),
@@ -169,17 +223,12 @@ pub struct GuestPowerTask {
 pub struct ProxmoxSnapshot {
     /// By `<kind>|<externalId>`.
     entries: BTreeMap<String, ProxmoxEntry>,
-    saw_node_identity: bool,
-    saw_node_up: bool,
-    saw_guest_identity: bool,
-    saw_storage_identity: bool,
     pve_version: Option<String>,
     saw_backup_info: bool,
     guests_without_backup_count: Option<f64>,
     not_backed_up_ids: BTreeSet<String>,
-    /// Each node pushes itself (Proxmox VE's own push), so a batch is one node's and the
-    /// cluster is counted from its inventory.
-    counts_from_inventory: bool,
+    /// Each node pushes itself (Proxmox VE's own push), so a batch is one node's.
+    is_native_push: bool,
     quorate: Option<(bool, DateTime<Utc>)>,
     guest_power_tasks: BTreeMap<String, GuestPowerTask>,
 }
@@ -188,7 +237,7 @@ impl ProxmoxSnapshot {
     /// `bufferProxmoxSnapshotMetric`: one reading of the cluster's snapshot.
     /// `native_push` says the request is Proxmox VE's own push.
     pub fn observe(&mut self, reading: &Reading<'_>, native_push: bool) {
-        self.counts_from_inventory |= native_push;
+        self.is_native_push |= native_push;
         match reading.metric {
             "pve_version_info" => {
                 if let Some(version) = reading.label("version") {
@@ -249,70 +298,9 @@ impl ProxmoxSnapshot {
         if kind != "Node" {
             entry.parent_node_name = reading.label("node").map(str::to_string);
         }
-        if self.read_into(&mut entry, reading) {
+        if entry.read(reading) {
             self.fold(entry);
         }
-    }
-
-    /// What the reading's metric says of its resource; whether it says anything.
-    fn read_into(&mut self, entry: &mut ProxmoxEntry, reading: &Reading<'_>) -> bool {
-        let text = |key: &str| reading.label(key).map(str::to_string);
-        let text_or_empty = |key: &str| reading.label_or_empty(key).map(str::to_string);
-        match reading.metric {
-            "pve_up" => {
-                entry.is_up = Some(reading.is_on());
-                if entry.kind == "Node" {
-                    self.saw_node_identity = true;
-                    self.saw_node_up = true;
-                }
-            }
-            "pve_node_info" => {
-                entry.name = text("name");
-                entry.subscription_level = text_or_empty("level");
-                self.saw_node_identity = true;
-            }
-            "pve_guest_info" => {
-                entry.name = text("name");
-                entry.is_template = match reading.label_or_empty("template") {
-                    Some("1" | "true") => Some(true),
-                    Some("0" | "false") => Some(false),
-                    _ => None,
-                };
-                entry.tags = text_or_empty("tags");
-                self.saw_guest_identity = true;
-            }
-            "pve_storage_info" => {
-                entry.name = text("storage");
-                entry.storage_type = text("plugintype");
-                entry.storage_content = text_or_empty("content");
-                self.saw_storage_identity = true;
-            }
-            "pve_storage_shared" if entry.kind == "Storage" => {
-                entry.is_shared = Some(reading.is_on());
-            }
-            "pve_lock_state" if entry.kind == "Guest" => {
-                let state = if reading.is_on() {
-                    text("state").unwrap_or_default()
-                } else {
-                    String::new()
-                };
-                entry.lock = Some((state, reading.observed_at));
-            }
-            "pve_cpu_usage_limit" => {
-                entry.cpu_count = Some(math_round(reading.value).max(0.0));
-            }
-            // The exporter sends one series a state, 1 for the one that holds.
-            "pve_ha_state" if reading.is_on() => entry.ha_state = text("state"),
-            NODE_CONFIG_METRIC => entry.onboot = Some(reading.is_on()),
-            "pve_uptime_seconds" => entry.uptime_seconds = Some(reading.whole()),
-            "pve_cpu_usage_ratio" => entry.cpu_percent = Some(reading.value * 100.0),
-            "pve_memory_usage_bytes" => entry.memory_bytes = Some(reading.whole()),
-            "pve_memory_size_bytes" => entry.max_memory_bytes = Some(reading.whole()),
-            "pve_disk_usage_bytes" => entry.disk_bytes = Some(reading.whole()),
-            "pve_disk_size_bytes" => entry.max_disk_bytes = Some(reading.whole()),
-            _ => return false,
-        }
-        true
     }
 
     /// `bufferProxmoxGuestPowerTask`.
@@ -406,42 +394,20 @@ impl ProxmoxSnapshot {
         Some(!names(&entry.external_id) && !vmid.as_deref().is_some_and(names))
     }
 
-    /// `deriveProxmoxClusterSnapshotExtras`: what the batch says of the cluster. A count is
-    /// said only when the batch carried that family's identity, and never from one node's
-    /// own push.
+    /// Whether the request carried what Proxmox VE's API says of the cluster: that is when the
+    /// cluster counts as seen (#7439). A guest's configuration and its last power task are read by
+    /// collectors of their own.
+    fn was_read(&self) -> bool {
+        self.entries.values().any(|entry| entry.reports_status)
+            || self.extras().iter().any(|(_, value)| value.is_some())
+    }
+
+    /// `deriveProxmoxClusterSnapshotExtras`: what the batch says of the cluster itself.
     fn extras(&self) -> Extras {
-        let counted = |saw: bool, is: &dyn Fn(&ProxmoxEntry) -> bool| {
-            (saw && !self.counts_from_inventory).then(|| {
-                count_value(
-                    self.entries
-                        .values()
-                        .filter(|entry| entry.reports_status && is(entry))
-                        .count(),
-                )
-            })
-        };
         vec![
             (
                 "pveVersion",
                 self.pve_version.clone().map(MetadataValue::Text),
-            ),
-            (
-                "nodeCount",
-                counted(self.saw_node_identity, &|entry| entry.kind == "Node"),
-            ),
-            (
-                "onlineNodeCount",
-                counted(self.saw_node_up, &|entry| {
-                    entry.kind == "Node" && entry.is_up == Some(true)
-                }),
-            ),
-            (
-                "guestCount",
-                counted(self.saw_guest_identity, &|entry| entry.kind == "Guest"),
-            ),
-            (
-                "storageCount",
-                counted(self.saw_storage_identity, &|entry| entry.kind == "Storage"),
             ),
             (
                 "guestsWithoutBackupCount",
@@ -481,8 +447,9 @@ impl ProxmoxInventory {
             .collect();
         for cluster_id in cluster_ids {
             let snapshot = self.clusters.remove(&cluster_id);
+            let mut has_changed = false;
             if let Some(snapshot) = &snapshot {
-                flush_resources(pool, project_id, &cluster_id, snapshot).await;
+                has_changed = flush_resources(pool, project_id, &cluster_id, snapshot).await;
                 flush_start_on_boot(pool, project_id, &cluster_id, snapshot).await;
                 if let Err(err) =
                     record_power_tasks(pool, project_id, &cluster_id, &snapshot.guest_power_tasks)
@@ -494,22 +461,32 @@ impl ProxmoxInventory {
                 }
             }
             if let Some(report) = self.silent_nodes.remove(&cluster_id) {
-                proxmox_native::mark_silent_nodes_offline(pool, project_id, &cluster_id, &report)
-                    .await;
+                has_changed |= proxmox_native::mark_silent_nodes_offline(
+                    pool,
+                    project_id,
+                    &cluster_id,
+                    &report,
+                )
+                .await;
             }
-            if let Some(snapshot) = &snapshot {
-                flush_cluster(pool, project_id, &cluster_id, snapshot).await;
+            if has_changed {
+                counts::count_again(pool, &PROXMOX_CLUSTER_COUNTS, &cluster_id).await;
+            }
+            if let Some(snapshot) = snapshot.filter(ProxmoxSnapshot::was_read) {
+                heartbeat::write_extras(pool, &PROXMOX_CLUSTER, &cluster_id, &snapshot.extras())
+                    .await;
             }
         }
     }
 }
 
+/// Whether rows were written.
 async fn flush_resources(
     pool: &PgPool,
     project_id: &str,
     cluster_id: &str,
     snapshot: &ProxmoxSnapshot,
-) {
+) -> bool {
     let entries: Vec<ProxmoxEntry> = snapshot
         .entries
         .values()
@@ -539,29 +516,33 @@ async fn flush_resources(
                     entry.storage_content.as_deref().into(),
                     entry.is_shared.into(),
                     entry.subscription_level.as_deref().into(),
-                    FingerprintPart::Bool(snapshot.counts_from_inventory),
+                    FingerprintPart::Bool(snapshot.is_native_push),
                 ])
             },
         )
         .await;
     let Some(newest) = selection.due.iter().map(|entry| entry.observed_at).max() else {
-        return;
+        return false;
     };
     let written = async {
         upsert_resources(pool, project_id, cluster_id, snapshot, &selection.due).await?;
-        if snapshot.counts_from_inventory {
+        if snapshot.is_native_push {
             proxmox_native::adopt_nodes(pool, project_id, cluster_id, newest).await;
         }
         update_latest_metrics(pool, project_id, cluster_id, &selection.due).await
     }
     .await;
     match written {
-        Ok(()) => selection.commit(),
+        Ok(()) => {
+            selection.commit();
+            true
+        }
         Err(err) => {
             selection.release().await;
             tracing::warn!(
                 "Proxmox snapshot writeback (inventory) failed for cluster {cluster_id}: {err}"
             );
+            false
         }
     }
 }
@@ -603,75 +584,6 @@ async fn flush_start_on_boot(
             );
         }
     }
-}
-
-/// The cluster's own row: what the batch says of it, counted from its inventory when each
-/// node pushes itself (`proxmoxClusterCountsFromInventory`).
-async fn flush_cluster(
-    pool: &PgPool,
-    project_id: &str,
-    cluster_id: &str,
-    snapshot: &ProxmoxSnapshot,
-) {
-    let mut extras = snapshot.extras();
-    if snapshot.counts_from_inventory && snapshot.entries.values().any(|entry| entry.reports_status)
-    {
-        match inventory_counts(pool, project_id, cluster_id).await {
-            Ok(counts) => {
-                for (column, value) in &mut extras {
-                    if let Some(count) = counts.get(column) {
-                        *value = Some(MetadataValue::Integer(*count));
-                    }
-                }
-            }
-            Err(err) => {
-                tracing::warn!(
-                    "Proxmox snapshot writeback (cluster) failed for cluster {cluster_id}: {err}"
-                );
-                return;
-            }
-        }
-    }
-    if extras.iter().any(|(_, value)| value.is_some()) {
-        heartbeat::write_extras(pool, &PROXMOX_CLUSTER, cluster_id, &extras).await;
-    }
-}
-
-/// The cluster's counts from its inventory; a kind it holds none of is left as it was.
-async fn inventory_counts(
-    pool: &PgPool,
-    project_id: &str,
-    cluster_id: &str,
-) -> Result<BTreeMap<&'static str, i32>, InventoryWriteError> {
-    let rows = sqlx::query(
-        r#"SELECT "kind", COUNT(*)::int AS "count",
-                  COUNT(*) FILTER (WHERE "isUp" IS TRUE)::int AS "upCount"
-           FROM "ProxmoxResource"
-           WHERE "projectId" = $1 AND "proxmoxClusterId" = $2 AND "deletedAt" IS NULL
-           GROUP BY "kind""#,
-    )
-    .bind(parse_id(project_id)?)
-    .bind(parse_id(cluster_id)?)
-    .fetch_all(pool)
-    .await?;
-    let mut counts = BTreeMap::new();
-    for row in rows {
-        let count: i32 = row.try_get("count")?;
-        match row.try_get::<String, _>("kind")?.as_str() {
-            "Node" => {
-                counts.insert("nodeCount", count);
-                counts.insert("onlineNodeCount", row.try_get("upCount")?);
-            }
-            "Guest" => {
-                counts.insert("guestCount", count);
-            }
-            "Storage" => {
-                counts.insert("storageCount", count);
-            }
-            _ => {}
-        }
-    }
-    Ok(counts)
 }
 
 /// `IS_SEEN_RUNNING_SINCE_POWER_TASK_READ`: the guest is seen running after its last power
@@ -761,7 +673,7 @@ async fn upsert_resources(
                 .push_bind(entry.is_shared)
                 .push_bind(short(&entry.subscription_level))
                 .push_bind(entry.observed_at)
-                .push_bind(snapshot.counts_from_inventory)
+                .push_bind(snapshot.is_native_push)
                 .push_bind(0_i32)
                 .push("'System'");
         });

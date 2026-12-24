@@ -15,10 +15,11 @@
  *    gone at the next snapshot; the cleanup deletes its row 15 minutes
  *    after its last one.
  *  - The Clusters list reads the counts cached on the cluster row
- *    (nodeCount, serviceCount, taskCount and their ready / running parts),
- *    which ingest rewrites from each inventory batch. They are the latest
- *    snapshot itself, so unlike the overview (which counts inventory rows)
- *    a removed resource leaves them at the next snapshot, not after pruning.
+ *    (nodeCount, serviceCount, taskCount and their ready / running parts).
+ *    The server counts them from the rows the pages list, each time a part
+ *    of a snapshot was written and after each cleanup, so a removed
+ *    resource leaves them at the next snapshot, and the last one of its
+ *    kind with its row.
  *  - A Stack row's state is the literal "<N> services" and its serviceCount
  *    the same N: how many services carry that com.docker.stack.namespace
  *    label, whatever their replica health.

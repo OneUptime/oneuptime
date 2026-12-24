@@ -1,13 +1,13 @@
 //! The Docker, Podman and Docker Swarm inventories written from telemetry (#14502),
 //! on a live PostgreSQL and a server without Valkey: what the agents send, driven through
-//! the ingest, lands in `DockerResource`, `PodmanResource`, `DockerSwarmResource` and the
-//! Swarm cluster's counts as Node wrote them.
+//! the ingest, lands in `DockerResource`, `PodmanResource` and `DockerSwarmResource` as Node
+//! wrote it, and a Swarm cluster's row says how much it holds.
 //!
 //! The docker_stats readings are Node's `DockerStatsCapture` fixture (a real scrape
 //! of five postgres:16 containers); the Swarm snapshot is the swarm agent's
 //! `inventory-snapshot.sh` records as its collector sends them (an OTLP map body).
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::WalConfig;
 use ou_telemetry::auth::{
@@ -268,6 +268,29 @@ impl Harness {
             .ingest_typed_logs(&self.auth, &request, None)
             .await?;
         Ok(())
+    }
+
+    /// What the agent of the swarm `name` sends.
+    async fn swarm_logs(&self, name: &str, records: &[Value]) -> TestResult {
+        let resource = string_attributes(&[
+            ("docker.swarm.cluster.name".to_string(), name.to_string()),
+            ("oneuptime.agent.version".to_string(), "9.9.9".to_string()),
+        ]);
+        self.logs(resource, records.to_vec()).await
+    }
+
+    /// How much the row of the swarm `name` says that it holds: nodes, ready ones, managers,
+    /// services, tasks, running ones, stacks and networks.
+    async fn swarm_counts(&self, name: &str) -> Result<Vec<i32>, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"SELECT ARRAY["nodeCount", "readyNodeCount", "managerNodeCount", "serviceCount",
+                            "taskCount", "runningTaskCount", "stackCount", "networkCount"]
+                 FROM "DockerSwarmCluster" WHERE "projectId" = $1::uuid AND "name" = $2"#,
+        )
+        .bind(&self.project_id)
+        .bind(name)
+        .fetch_one(&self.pool)
+        .await
     }
 
     async fn host_id(&self, table: &str) -> Result<String, Box<dyn std::error::Error>> {
@@ -658,16 +681,9 @@ fn swarm_log(kind: &str, fields: Vec<(&str, Value)>) -> Value {
 #[tokio::test]
 async fn a_swarm_snapshot_lists_the_cluster_and_counts_it() -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);
-    let resource = string_attributes(&[
-        (
-            "docker.swarm.cluster.name".to_string(),
-            format!("swarm-{}", &h.project_id[..8]),
-        ),
-        ("oneuptime.agent.version".to_string(), "9.9.9".to_string()),
-    ]);
-    h.logs(
-        resource,
-        vec![
+    h.swarm_logs(
+        "shop",
+        &[
             swarm_log(
                 "Node",
                 vec![
@@ -830,19 +846,12 @@ async fn a_swarm_snapshot_lists_the_cluster_and_counts_it() -> TestResult {
         Some(json!(true))
     );
 
-    let counts: (i32, i32, i32, i32, i32, i32, i32, i32) = sqlx::query_as(
-        r#"SELECT "nodeCount", "readyNodeCount", "managerNodeCount", "serviceCount", "taskCount",
-                  "runningTaskCount", "stackCount", "networkCount" FROM "DockerSwarmCluster" WHERE "_id" = $1::uuid"#,
-    )
-    .bind(&cluster_id)
-    .fetch_one(&h.pool)
-    .await?;
-    assert_eq!(counts, (2, 1, 1, 1, 2, 1, 1, 1));
+    assert_eq!(h.swarm_counts("shop").await?, [2, 1, 1, 1, 2, 1, 1, 1]);
 
     // The tasks' containers' readings land on their rows (`<service>.<slot>.<task id>`).
     let task_metrics = json!({
         "resource": { "attributes": string_attributes(&[
-            ("docker.swarm.cluster.name".to_string(), format!("swarm-{}", &h.project_id[..8])),
+            ("docker.swarm.cluster.name".to_string(), "shop".to_string()),
             ("container.name".to_string(), "shop_api.1.t1".to_string()),
         ]) },
         "scopeMetrics": [{
@@ -868,5 +877,131 @@ async fn a_swarm_snapshot_lists_the_cluster_and_counts_it() -> TestResult {
         (cpu, memory, memory_percent),
         (Some(12.5), Some(1_048_576), Some(3.25))
     );
+    Ok(())
+}
+
+fn swarm_node(id: &str, status: &str, manager: &str) -> Value {
+    swarm_log(
+        "Node",
+        vec![
+            ("ID", text(id)),
+            ("Hostname", text(id)),
+            ("Status", text(status)),
+            ("ManagerStatus", text(manager)),
+        ],
+    )
+}
+
+fn swarm_service(name: &str) -> Value {
+    swarm_log(
+        "Service",
+        vec![
+            ("ID", text(name)),
+            ("Name", text(name)),
+            ("Replicas", text("1/1")),
+        ],
+    )
+}
+
+fn swarm_task(id: &str, state: &str) -> Value {
+    swarm_log(
+        "Task",
+        vec![
+            ("ID", text(id)),
+            ("Name", text("shop_api.1")),
+            ("CurrentState", text(state)),
+        ],
+    )
+}
+
+/// A record of a snapshot that was taken at a time of its own.
+fn taken_at(at: DateTime<Utc>, mut record: Value) -> Value {
+    record["timeUnixNano"] = json!(format!("{}000000", at.timestamp_millis()));
+    record
+}
+
+/// The agent of a large swarm sends its snapshot in several requests, and each names some of the
+/// services and tasks.
+#[tokio::test]
+async fn a_swarm_whose_snapshot_comes_in_several_requests_is_counted_whole_in_any_order(
+) -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let parts = [
+        vec![
+            swarm_node("mgr-1", "Ready", "Leader"),
+            swarm_node("worker-1", "Down", ""),
+            swarm_service("shop_api"),
+            swarm_service("shop_web"),
+        ],
+        vec![
+            swarm_service("shop_db"),
+            swarm_log(
+                "Stack",
+                vec![("Name", text("shop")), ("Services", text("3"))],
+            ),
+            swarm_task("t1", "Running 5 minutes ago"),
+            swarm_task("t2", "Running 5 minutes ago"),
+        ],
+        vec![
+            swarm_task("t3", "Failed 1 minute ago"),
+            swarm_log(
+                "Network",
+                vec![("ID", text("net1")), ("Name", text("shop_default"))],
+            ),
+        ],
+    ];
+    for (swarm, order) in [
+        ("first-to-last", [0, 1, 2]),
+        ("last-to-first", [2, 1, 0]),
+        ("from-the-middle", [1, 0, 2]),
+    ] {
+        for part in order {
+            h.swarm_logs(swarm, &parts[part]).await?;
+        }
+        let counts = h.swarm_counts(swarm).await?;
+        assert_eq!(counts, [2, 1, 1, 3, 3, 2, 1, 1], "{swarm}");
+
+        // What names only the nodes says nothing of the rest.
+        h.swarm_logs(swarm, &[swarm_node("worker-1", "Ready", "")])
+            .await?;
+        let counts = h.swarm_counts(swarm).await?;
+        assert_eq!(counts, [2, 2, 1, 3, 3, 2, 1, 1], "{swarm}");
+    }
+    Ok(())
+}
+
+/// The row of a task that was replaced stays until the sweep takes it. The swarm's pages leave it
+/// out as soon as a newer snapshot lists the tasks without it, and so do its numbers.
+#[tokio::test]
+async fn a_task_that_was_replaced_is_counted_no_more() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let before = Utc::now() - TimeDelta::minutes(5);
+    h.swarm_logs(
+        "shop",
+        &[
+            taken_at(before, swarm_service("shop_api")),
+            taken_at(before, swarm_task("t1", "Running 2 hours ago")),
+            taken_at(before, swarm_task("t2", "Running 2 hours ago")),
+        ],
+    )
+    .await?;
+    assert_eq!(h.swarm_counts("shop").await?, [0, 0, 0, 1, 2, 2, 0, 0]);
+
+    h.swarm_logs(
+        "shop",
+        &[
+            swarm_task("t2", "Running 2 hours ago"),
+            swarm_task("t3", "Starting 1 second ago"),
+        ],
+    )
+    .await?;
+    assert_eq!(h.swarm_counts("shop").await?, [0, 0, 0, 1, 2, 1, 0, 0]);
+    let rows: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "DockerSwarmResource" WHERE "projectId" = $1::uuid AND "kind" = 'Task'"#,
+    )
+    .bind(&h.project_id)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(rows, 3);
     Ok(())
 }

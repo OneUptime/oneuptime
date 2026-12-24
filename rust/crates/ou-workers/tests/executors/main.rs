@@ -12,6 +12,7 @@ mod external_calendars;
 mod fixtures;
 mod given_up;
 mod health_record;
+mod inventory_counts;
 mod iot_devices;
 mod kubernetes_cleanup;
 mod kubernetes_compliance;

@@ -128,6 +128,44 @@ async fn an_agent_s_scrape_lists_the_cluster_and_counts_it() -> TestResult {
     Ok(())
 }
 
+/// The parts in which the scrape of a large cluster comes.
+const PARTS: [&[Reading<'static>]; 2] = [
+    &[
+        ("pve_up", 1.0, &[("id", "node/pve1")]),
+        ("pve_up", 0.0, &[("id", "node/pve2")]),
+        (
+            "pve_guest_info",
+            1.0,
+            &[("id", "qemu/100"), ("name", "web")],
+        ),
+    ],
+    &[
+        ("pve_up", 1.0, &[("id", "node/pve3")]),
+        ("pve_guest_info", 1.0, &[("id", "qemu/101"), ("name", "db")]),
+        ("pve_guest_info", 1.0, &[("id", "lxc/102"), ("name", "dns")]),
+        (
+            "pve_storage_info",
+            1.0,
+            &[("id", "storage/pve1/local"), ("storage", "local")],
+        ),
+    ],
+];
+
+#[tokio::test]
+async fn a_scrape_that_comes_in_several_requests_is_counted_whole_in_any_order() -> TestResult {
+    for order in [[0, 1], [1, 0]] {
+        let h = ou_testkit::or_skip!(harness().await?);
+        for part in order {
+            h.scrape(&CLUSTER, PARTS[part]).await?;
+        }
+        says(
+            &h.row(COUNTS).await?,
+            &json!({"nodeCount": 3, "onlineNodeCount": 2, "guestCount": 3, "storageCount": 1}),
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_guest_s_configuration_and_its_last_power_task_are_kept_on_its_row() -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);
@@ -210,9 +248,13 @@ async fn proxmox_ve_s_own_push_fills_the_same_inventory() -> TestResult {
     // The push is a cluster's: no service is made of it.
     assert_eq!(h.count("Service").await?, 0);
     let cluster = h.row(COUNTS).await?;
+    // Each node says only what it holds itself.
     says(
         &cluster,
-        &json!({"name": "lab", "otelCollectorStatus": "connected"}),
+        &json!({
+            "name": "lab", "otelCollectorStatus": "connected", "nodeCount": 2,
+            "onlineNodeCount": 2, "guestCount": 2, "storageCount": 0,
+        }),
     );
     says(
         &resource(&h, "node/pve1").await?,
@@ -275,6 +317,10 @@ async fn a_node_stops_pushing(h: Harness) -> TestResult {
         .map(|row| row["isUp"].clone())
         .collect();
     assert_eq!(up, [json!(true), json!(true), json!(false)]);
+    says(
+        &h.row(COUNTS).await?,
+        &json!({"nodeCount": 3, "onlineNodeCount": 2, "guestCount": 1}),
+    );
     // What the Node Offline template asks for (`pve_up` below 1 of a node, by its id), said of
     // it alone.
     let down: Vec<Value> = h
