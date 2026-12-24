@@ -10,18 +10,23 @@
 //! - a forward that fails fast is sent again, within the 30 seconds one forward gets
 //!   ([`forward_with_retries`]), and one that is lost is logged;
 //! - an IPv6 socket beside the IPv4 one on each port, where the host has IPv6 ([`bind_udp`],
-//!   [`bind_tcp`]).
+//!   [`bind_tcp`]);
+//! - `open_port`: ports below 1024, which the probe may not open itself;
+//! - `closed_ports`: ports that do not open are tried again, and the probe's page names them.
 
+pub mod closed_ports;
 pub mod flow_address_namer;
 pub mod netflow;
+pub mod open_port;
 pub mod snmp_trap;
 pub mod syslog;
 
 use crate::batcher::is_retryable_client_error;
 use crate::client::ProbeClientError;
+use open_port::{open_port, Transport};
 use parking_lot::Mutex;
 use rand::Rng;
-use socket2::{Domain, Protocol, Socket, Type};
+use socket2::Socket;
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
@@ -36,9 +41,6 @@ pub const FORWARD_BUDGET: Duration = Duration::from_secs(30);
 
 /// How many times a forward that failed fast is sent again (`FLUSH_REQUEST_RETRIES`).
 pub const FORWARD_RETRIES: u32 = 2;
-
-/// Connections a receiver's TCP listener queues before it accepts them.
-const TCP_BACKLOG: i32 = 1024;
 
 /// Unwraps IPv4-mapped IPv6 addresses (`::ffff:10.0.0.1` -> `"10.0.0.1"`).
 pub fn normalize_source_ip(ip: IpAddr) -> String {
@@ -281,50 +283,39 @@ impl ListenAddresses {
     }
 }
 
-/// The IPv6 socket, IPv6 only, so that it never takes the IPv4 port from its neighbour.
-fn ipv6_only_socket(kind: Type, protocol: Protocol) -> io::Result<Socket> {
-    let socket = Socket::new(Domain::IPV6, kind, Some(protocol))?;
-    socket.set_only_v6(true)?;
-    socket.set_nonblocking(true)?;
-    Ok(socket)
-}
-
 /// The UDP sockets for `addresses`: the primary, which must open, and the IPv6 one beside it,
 /// best effort. A host with no IPv6 still gets the primary, with the reason the other did not
 /// open.
 pub async fn bind_udp(
     addresses: ListenAddresses,
 ) -> io::Result<(Vec<UdpSocket>, Option<io::Error>)> {
-    let primary = UdpSocket::bind(addresses.primary).await?;
-    let Some(ipv6) = addresses.ipv6 else {
-        return Ok((vec![primary], None));
-    };
-    let opened = ipv6_only_socket(Type::DGRAM, Protocol::UDP).and_then(|socket| {
-        socket.bind(&ipv6.into())?;
+    bind(Transport::Udp, addresses, |socket| {
         UdpSocket::from_std(socket.into())
-    });
-    Ok(match opened {
-        Ok(socket) => (vec![primary, socket], None),
-        Err(error) => (vec![primary], Some(error)),
     })
+    .await
 }
 
 /// The TCP listeners for `addresses`, as [`bind_udp`] opens its sockets.
 pub async fn bind_tcp(
     addresses: ListenAddresses,
 ) -> io::Result<(Vec<TcpListener>, Option<io::Error>)> {
-    let primary = TcpListener::bind(addresses.primary).await?;
+    bind(Transport::Tcp, addresses, |socket| {
+        TcpListener::from_std(socket.into())
+    })
+    .await
+}
+
+async fn bind<S>(
+    transport: Transport,
+    addresses: ListenAddresses,
+    of: impl Fn(Socket) -> io::Result<S>,
+) -> io::Result<(Vec<S>, Option<io::Error>)> {
+    let primary = of(open_port(transport, addresses.primary, false).await?)?;
     let Some(ipv6) = addresses.ipv6 else {
         return Ok((vec![primary], None));
     };
-    let opened = ipv6_only_socket(Type::STREAM, Protocol::TCP).and_then(|socket| {
-        socket.set_reuse_address(true)?;
-        socket.bind(&ipv6.into())?;
-        socket.listen(TCP_BACKLOG)?;
-        TcpListener::from_std(socket.into())
-    });
-    Ok(match opened {
-        Ok(listener) => (vec![primary, listener], None),
+    Ok(match open_port(transport, ipv6, true).await.and_then(of) {
+        Ok(ipv6) => (vec![primary, ipv6], None),
         Err(error) => (vec![primary], Some(error)),
     })
 }
@@ -712,11 +703,10 @@ mod tests {
         // Something else holds the IPv6 port (IPv6 only, as ours would): the IPv4 socket opens
         // all the same.
         let ipv6_port = SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port);
-        let taken = ipv6_only_socket(Type::DGRAM, Protocol::UDP)?;
-        if taken.bind(&ipv6_port.into()).is_err() {
+        let Ok(_taken) = open_port(Transport::Udp, ipv6_port, true).await else {
             eprintln!("skipped: this host has no IPv6");
             return Ok(());
-        }
+        };
         let addresses = ListenAddresses {
             primary: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
             ipv6: Some(ipv6_port),

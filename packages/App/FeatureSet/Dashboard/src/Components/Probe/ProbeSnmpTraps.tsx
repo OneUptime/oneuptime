@@ -1,3 +1,4 @@
+import ProbeClosedPorts from "./ProbeClosedPorts";
 import SnmpEngineIdValue from "./SnmpEngineIdValue";
 import SnmpTrapRefusalList, {
   SnmpTrapRefusalDevice,
@@ -200,12 +201,15 @@ const ProbeSnmpTraps: FunctionComponent<ComponentProps> = (
     body: ReactElement,
   ): ReactElement => {
     return (
-      <Card
-        title={SNMP_TRAPS_CARD_TITLE}
-        description={SNMP_TRAPS_CARD_DESCRIPTION}
-      >
-        {body}
-      </Card>
+      <>
+        <ProbeClosedPorts ports={report?.closedPorts || []} />
+        <Card
+          title={SNMP_TRAPS_CARD_TITLE}
+          description={SNMP_TRAPS_CARD_DESCRIPTION}
+        >
+          {body}
+        </Card>
+      </>
     );
   };
 

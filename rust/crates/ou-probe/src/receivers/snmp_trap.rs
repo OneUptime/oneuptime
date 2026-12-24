@@ -16,10 +16,7 @@ use crate::monitors::snmp::{
     SnmpV3SecurityContext, SnmpVersion, PDU_GET_RESPONSE, PDU_INFORM_REQUEST, PDU_TRAP_V1,
     PDU_TRAP_V2,
 };
-use crate::receivers::{
-    bind_udp, forward_with_retries, normalize_source_ip, recv_from_any, ListenAddresses,
-    MinuteLimiter,
-};
+use crate::receivers::{forward_with_retries, normalize_source_ip, recv_from_any, MinuteLimiter};
 use crate::wire::{SnmpSecurityLevel, SnmpTrap, SnmpTrapVarbind};
 use chrono::Utc;
 use ou_runtime::ShutdownSignal;
@@ -716,19 +713,6 @@ impl SnmpTrapReceiver {
     }
 }
 
-/// The receiver's sockets on `port`: `BIND_HOST`'s, and IPv6 beside it when that is every IPv4
-/// address. Says in the log why IPv6 did not open.
-pub async fn bind_trap_port(bind_host: &str, port: u16) -> std::io::Result<Vec<UdpSocket>> {
-    let addresses = ListenAddresses::of(bind_host, port)?;
-    let (sockets, ipv6_error) = bind_udp(addresses).await?;
-    if let Some(error) = ipv6_error {
-        tracing::warn!(
-            "SNMP trap receiver could not bind udp6 port {port} ({error}); this host may not have IPv6. Traps sent over IPv4 are still received."
-        );
-    }
-    Ok(sockets)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -736,6 +720,7 @@ mod tests {
         decode_snmp_message_with_priv, encode_snmp_v1_trap, encode_snmp_v3_message, SnmpError,
         SnmpV1TrapPdu, SnmpValue, SnmpVarbind,
     };
+    use crate::receivers::{bind_udp, ListenAddresses};
     use crate::test_support::{joined, probe_client, spawn_ingest_collector};
     use axum::http::StatusCode;
     use ou_runtime::ShutdownController;
@@ -1616,7 +1601,7 @@ mod tests {
         let (base_url, received) =
             spawn_ingest_collector(TRAP_BATCH_ROUTE, "snmpTraps", StatusCode::OK).await?;
         let receiver = SnmpTrapReceiver::new(probe_client(&base_url)?, 100);
-        let sockets = bind_trap_port("0.0.0.0", port).await?;
+        let (sockets, _) = bind_udp(ListenAddresses::of("0.0.0.0", port)?).await?;
         assert_eq!(sockets.len(), 2);
         let shutdown = ShutdownController::new();
         let sig = shutdown.subscribe();

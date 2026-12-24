@@ -70265,5 +70265,13 @@
   "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.",
   "Hides whole values": "값 전체를 숨김",
   "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime이 이 규칙의 패턴을 실행할 수 없어 규칙이 읽는 모든 값을 통째로 숨깁니다. 패턴을 편집하거나 규칙을 삭제하세요.",
-  "Why No Probe Can Check This Monitor": "이 모니터를 점검할 수 있는 프로브가 없는 이유"
+  "Why No Probe Can Check This Monitor": "이 모니터를 점검할 수 있는 프로브가 없는 이유",
+  "A port below 1024 needs privileges the probe does not have. Run the probe with them, or choose a port above 1024.": "1024 미만 포트에는 프로브에 없는 권한이 필요합니다. 그 권한으로 프로브를 실행하거나 1024보다 큰 포트를 선택하세요.",
+  "Another program on the probe's host already listens on it. Stop that program, or choose another port.": "프로브 호스트의 다른 프로그램이 이미 수신하고 있습니다. 그 프로그램을 중지하거나 다른 포트를 선택하세요.",
+  "Devices send syslog and network flows to this probe. What they send to these ports is lost. The probe tries to open them again every 30 seconds.": "디바이스가 이 프로브로 syslog와 네트워크 플로우를 보냅니다. 이 포트로 보낸 데이터는 유실됩니다. 프로브는 30초마다 포트를 다시 열어 봅니다.",
+  "Network flows, UDP port {{port}}": "네트워크 플로우, UDP 포트 {{port}}",
+  "Ports This Probe Cannot Listen On": "이 프로브가 수신할 수 없는 포트",
+  "Syslog, TCP port {{port}}": "Syslog, TCP 포트 {{port}}",
+  "Syslog, UDP port {{port}}": "Syslog, UDP 포트 {{port}}",
+  "The probe's system gave this reason: {{code}}.": "프로브의 시스템이 알려 준 이유: {{code}}."
 }

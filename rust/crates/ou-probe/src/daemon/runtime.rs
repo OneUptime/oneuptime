@@ -108,78 +108,68 @@ impl ProbeDaemon {
         why
     }
 
+    /// Has the receivers listen that are turned on. A port that does not open keeps no other
+    /// one from opening.
     pub(super) async fn spawn_passive_receivers(
         &self,
         tasks: &mut JoinSet<()>,
         shutdown: &ShutdownSignal,
     ) {
-        if self.config.snmp_trap_receiver_enabled {
-            let port = self.config.snmp_trap_receiver_port;
-            let bind_addr = format!("{}:{port}", self.config.bind_host);
-            match bind_trap_port(&self.config.bind_host, port).await {
-                Ok(sockets) => {
-                    let recv = (*self.snmp_trap_receiver).clone();
-                    let sig = shutdown.clone();
-                    tasks.spawn(async move {
-                        recv.run_on_sockets(sockets, Duration::from_secs(5), sig)
-                            .await;
-                    });
-                }
-                Err(err) => {
-                    tracing::warn!(%bind_addr, error = %err, "SNMP trap receiver could not bind UDP port");
-                }
-            }
+        const FLUSH_EVERY: Duration = Duration::from_secs(5);
+        let (config, closed) = (&self.config, &self.closed_ports);
+        let port = |receiver, transport, port| ReceiverPort {
+            receiver,
+            transport,
+            port,
+        };
+
+        if config.snmp_trap_receiver_enabled {
+            let port = port(
+                Receiver::SnmpTraps,
+                Transport::Udp,
+                config.snmp_trap_receiver_port,
+            );
+            let receiver = (*self.snmp_trap_receiver).clone();
+            let run = |sockets, stop| receiver.run_on_sockets(sockets, FLUSH_EVERY, stop);
+            closed
+                .listen(tasks, shutdown, config, port, bind_udp, run)
+                .await;
         }
 
-        if self.config.syslog_receiver_enabled {
-            let port = self.config.syslog_receiver_port;
-            let bind_addr = format!("{}:{port}", self.config.bind_host);
-            let (udp, tcp) = bind_syslog_port(&self.config.bind_host, port).await;
-            if udp.is_err() || tcp.is_err() {
-                let (udp_err, tcp_err) = (udp.as_ref().err(), tcp.as_ref().err());
-                tracing::warn!(%bind_addr, ?udp_err, ?tcp_err, "{SYSLOG_BIND_FAILED}");
-            }
-            // Either half alone still receives what is sent to it.
-            let (udp, tcp) = (udp.unwrap_or_default(), tcp.unwrap_or_default());
-            if !udp.is_empty() || !tcp.is_empty() {
-                let recv = SyslogReceiver::new(
-                    self.client.clone(),
-                    self.config.syslog_rate_limit_per_minute,
-                );
-                let sig = shutdown.clone();
-                tasks.spawn(async move {
-                    recv.run_on(udp, tcp, Duration::from_secs(5), sig).await;
-                });
-            }
+        if config.syslog_receiver_enabled {
+            let receiver =
+                SyslogReceiver::new(self.client.clone(), config.syslog_rate_limit_per_minute);
+            let port = |transport| port(Receiver::Syslog, transport, config.syslog_receiver_port);
+            let over_udp = receiver.clone();
+            let run = |udp, stop| over_udp.run_on(udp, Vec::new(), FLUSH_EVERY, stop);
+            closed
+                .listen(tasks, shutdown, config, port(Transport::Udp), bind_udp, run)
+                .await;
+            let run = |tcp, stop| receiver.run_on(Vec::new(), tcp, FLUSH_EVERY, stop);
+            closed
+                .listen(tasks, shutdown, config, port(Transport::Tcp), bind_tcp, run)
+                .await;
         }
 
-        if self.config.netflow_receiver_enabled {
+        if config.netflow_receiver_enabled {
             // One collector for every port: its limit, templates and buffer are the probe's,
             // not a port's.
-            let namer = FlowAddressNamer::new(self.config.flow_names.clone());
-            if let Some(lookups) = self.config.flow_names.describe() {
+            let namer = FlowAddressNamer::new(config.flow_names.clone());
+            if let Some(lookups) = config.flow_names.describe() {
                 tracing::info!("{lookups}");
             }
             let collector = NetFlowReceiver::new(
                 self.client.clone(),
-                self.config.netflow_rate_limit_per_minute,
+                config.netflow_rate_limit_per_minute,
                 namer,
             );
-            for port in self.config.netflow_listening_ports() {
-                let bind_addr = format!("{}:{port}", self.config.bind_host);
-                match bind_flow_port(&self.config.bind_host, port).await {
-                    Ok(sockets) => {
-                        let recv = collector.clone();
-                        let sig = shutdown.clone();
-                        tasks.spawn(async move {
-                            recv.run_on_sockets(sockets, Duration::from_secs(5), sig)
-                                .await;
-                        });
-                    }
-                    Err(err) => {
-                        tracing::warn!(%bind_addr, error = %err, "NetFlow collector could not bind UDP port");
-                    }
-                }
+            for listens_on in config.netflow_listening_ports() {
+                let port = port(Receiver::Flows, Transport::Udp, listens_on);
+                let collector = collector.clone();
+                let run = |sockets, stop| collector.run_on_sockets(sockets, FLUSH_EVERY, stop);
+                closed
+                    .listen(tasks, shutdown, config, port, bind_udp, run)
+                    .await;
             }
         }
     }
@@ -322,38 +312,36 @@ impl ProbeDaemon {
             self.spawn_passive_receivers(bg_tasks, shutdown).await;
         }
 
-        // Dedicated SNMPv3 trap receiver user sync task: runs immediately on startup and
-        // every 30s (`SyncSnmpTrapReceiver.ts`), pushing users into `self.snmp_trap_receiver`.
-        if self.config.snmp_trap_receiver_enabled {
-            let daemon = self.clone();
-            let stop_sig = shutdown.clone();
-            bg_tasks.spawn(
-                async move {
-                    let mut tick = tokio::time::interval(daemon.snmp_trap_sync_interval);
-                    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-                    let mut stop = Box::pin(stop_sig.wait());
-                    loop {
-                        tokio::select! {
-                            () = &mut stop => break,
-                            _ = tick.tick() => {}
-                        }
-                        if let Err(err) = cron_runs::counted_carrying_on(
-                            true,
-                            cron_runs::SYNC_SNMP_TRAP_RECEIVER,
-                            daemon.sync_snmp_trap_receiver_users_once(),
-                        )
-                        .await
-                        {
-                            tracing::debug!(
-                                error = %err,
-                                "SNMP trap receiver sync failed; keeping existing SNMPv3 users"
-                            );
-                        }
+        // What the receivers have to say, and the SNMPv3 users to take traps from, at once and
+        // every 30 seconds (`SyncSnmpTrapReceiver.ts`).
+        let daemon = self.clone();
+        let stop_sig = shutdown.clone();
+        bg_tasks.spawn(
+            async move {
+                let mut tick = tokio::time::interval(daemon.snmp_trap_sync_interval);
+                tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+                let mut stop = Box::pin(stop_sig.wait());
+                loop {
+                    tokio::select! {
+                        () = &mut stop => break,
+                        _ = tick.tick() => {}
+                    }
+                    if let Err(err) = cron_runs::counted_carrying_on(
+                        true,
+                        cron_runs::SYNC_SNMP_TRAP_RECEIVER,
+                        daemon.sync_snmp_trap_receiver_users_once(),
+                    )
+                    .await
+                    {
+                        tracing::debug!(
+                            error = %err,
+                            "SNMP trap receiver sync failed; keeping existing SNMPv3 users"
+                        );
                     }
                 }
-                .with_current_subscriber(),
-            );
-        }
+            }
+            .with_current_subscriber(),
+        );
 
         // Whether Ping and IP monitors are pinged or checked over TCP port 80: decided while
         // monitors already run, as the TS probe's `Register.reportIfOffline` is, and again

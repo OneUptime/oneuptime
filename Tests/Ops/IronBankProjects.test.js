@@ -123,6 +123,7 @@ const ALLOWED_COMMANDS = [
   /^apt-get purge -y --auto-remove( [a-z0-9][a-z0-9.+_-]*)+$/,
   /^update-ca-certificates$/,
   /^setcap cap_net_raw\+p \/usr\/bin\/ping$/,
+  /^setcap cap_net_bind_service=ep \/usr\/local\/bin\/oneuptime-open-port$/,
   /^groupadd --gid (\d+) --system nonroot$/,
   /^useradd --uid (\d+) --gid \1 --system --no-create-home --shell \/usr\/sbin\/nologin nonroot$/,
   /^rm -rf( \/\S+)+$/,
@@ -138,7 +139,7 @@ const ALLOWED_COMMANDS = [
 
 // What a release's Dockerfile does that its copy repeats as it is.
 const REPEATED =
-  /^(npm config set |ln -s |mkdir \/tmp\/npm$|chmod 2777 \/tmp\/npm$|chown 1000:1000 \/tmp\/npm$|update-ca-certificates$|setcap cap_net_raw\+p \/usr\/bin\/ping$|groupadd --gid \d+ --system nonroot$|useradd --uid \d+ --gid \d+ --system --no-create-home --shell \/usr\/sbin\/nologin nonroot$)/;
+  /^(npm config set |ln -s |mkdir \/tmp\/npm$|chmod 2777 \/tmp\/npm$|chown 1000:1000 \/tmp\/npm$|update-ca-certificates$|setcap cap_net_raw\+p \/usr\/bin\/ping$|setcap cap_net_bind_service=ep \/usr\/local\/bin\/oneuptime-open-port$|groupadd --gid \d+ --system nonroot$|useradd --uid \d+ --gid \d+ --system --no-create-home --shell \/usr\/sbin\/nologin nonroot$)/;
 
 const projects = Object.fromEntries(
   NAMES.map((name) => {

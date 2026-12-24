@@ -984,7 +984,7 @@ Avec le réseau de l'hôte, qu'utilise chaque configuration de la page [Sondes p
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
-Hors de Docker, un port inférieur à 1024 demande des privilèges élevés : lancez la sonde avec ceux-ci, ou réglez `PROBE_SNMP_TRAP_RECEIVER_PORT` sur un port supérieur à 1024 et envoyez-y les traps de vos équipements. Un échec de liaison est journalisé et n'affecte jamais l'interrogation.
+Hors de Docker, un port inférieur à 1024 demande des privilèges élevés : lancez la sonde avec ceux-ci, ou réglez `PROBE_SNMP_TRAP_RECEIVER_PORT` sur un port supérieur à 1024 et envoyez-y les traps de vos équipements. Un échec de liaison est journalisé et n'affecte jamais l'interrogation. La page de la sonde indique le port qu'elle ne peut pas ouvrir, et la sonde réessaie toutes les 30 secondes.
 
 `probe-1`, la sonde qu'un OneUptime auto-hébergé fait tourner avec Docker Compose, utilise le réseau du serveur lui-même et n'a pas le privilège d'ouvrir le port 162. Définissez `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` dans `config.env`, exécutez `npm start`, et envoyez les traps de vos équipements sur le port 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` désactive son récepteur de traps.
 
@@ -1300,7 +1300,7 @@ Si les équipements sont tous là mais pas les moniteurs : les équipements et l
 :::details Les traps n'arrivent pas
 - Publiez et autorisez UDP 162 jusqu'à la sonde, ou le port de `PROBE_SNMP_TRAP_RECEIVER_PORT`.
 - Vérifiez que le nom d'hôte de l'équipement, ou l'une de ses **Autres adresses**, est l'adresse depuis laquelle il envoie ses traps : c'est ainsi que les traps sont associés aux équipements.
-- Cherchez dans les journaux de la sonde des erreurs de liaison : port déjà utilisé, ou pas de privilèges pour un port inférieur à 1024.
+- Cherchez sur la page de la sonde et dans ses journaux des erreurs de liaison : port déjà utilisé, ou pas de privilèges pour un port inférieur à 1024.
 :::
 
 :::details Les traps SNMPv3 sont refusés

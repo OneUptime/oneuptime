@@ -70265,5 +70265,13 @@
   "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.",
   "Hides whole values": "Oculta valores enteros",
   "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime no puede ejecutar el patrón de esta regla, así que la regla oculta por completo cada valor que lee. Edita el patrón o elimina la regla.",
-  "Why No Probe Can Check This Monitor": "Por qué ninguna sonda puede comprobar este monitor"
+  "Why No Probe Can Check This Monitor": "Por qué ninguna sonda puede comprobar este monitor",
+  "A port below 1024 needs privileges the probe does not have. Run the probe with them, or choose a port above 1024.": "Un puerto por debajo de 1024 requiere privilegios que la sonda no tiene. Ejecuta la sonda con ellos o elige un puerto por encima de 1024.",
+  "Another program on the probe's host already listens on it. Stop that program, or choose another port.": "Otro programa del host de la sonda ya escucha en él. Detén ese programa o elige otro puerto.",
+  "Devices send syslog and network flows to this probe. What they send to these ports is lost. The probe tries to open them again every 30 seconds.": "Los dispositivos envían syslog y flujos de red a esta sonda. Lo que envían a estos puertos se pierde. La sonda vuelve a intentar abrirlos cada 30 segundos.",
+  "Network flows, UDP port {{port}}": "Flujos de red, puerto UDP {{port}}",
+  "Ports This Probe Cannot Listen On": "Puertos en los que esta sonda no puede escuchar",
+  "Syslog, TCP port {{port}}": "Syslog, puerto TCP {{port}}",
+  "Syslog, UDP port {{port}}": "Syslog, puerto UDP {{port}}",
+  "The probe's system gave this reason: {{code}}.": "El sistema de la sonda dio este motivo: {{code}}."
 }

@@ -19,8 +19,8 @@
 #   Runner   the Rust `oneuptime-runner` binary, kubectl, git, ssh and tini
 #            run, and it runs as nonroot (65532).
 #   Probe    the Rust `oneuptime` binary, `oneuptime-healthcheck`, and the
-#            network tools (`ping`, `traceroute`, `dig`) run, and it runs as
-#            nonroot (65532).
+#            network tools (`ping`, `traceroute`, `dig`) run, it runs as
+#            nonroot (65532), and `oneuptime-open-port` may open port 162.
 #
 # Usage:
 #   bash Scripts/IronBank/smoke_test.sh <App|Ingress|Runner|Probe> <image>
@@ -60,6 +60,7 @@ Runner)
 Probe)
 	run /usr/local/bin/oneuptime --version
 	run sh -c 'test -x /usr/local/bin/oneuptime-healthcheck && ping -V && traceroute --version && dig -v'
+	run sh -c 'getcap /usr/local/bin/oneuptime-open-port | grep -F cap_net_bind_service=ep'
 	run sh -c 'test "$(id -u)" = 65532 && echo "runs as nonroot (65532)"'
 	;;
 *)

@@ -984,7 +984,7 @@ Med vertsnettverk, som alle oppsettene på siden [Egendefinerte sonder](/docs/pr
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
-Utenfor Docker krever en port under 1024 utvidede rettigheter: kjør sonden med dem, eller sett `PROBE_SNMP_TRAP_RECEIVER_PORT` til en port over 1024 og send enhetenes traps dit. En mislykket binding logges og påvirker aldri pollingen.
+Utenfor Docker krever en port under 1024 utvidede rettigheter: kjør sonden med dem, eller sett `PROBE_SNMP_TRAP_RECEIVER_PORT` til en port over 1024 og send enhetenes traps dit. En mislykket binding logges og påvirker aldri pollingen. Siden til sonden nevner en port den ikke kan åpne, og sonden prøver igjen hvert 30. sekund.
 
 `probe-1`, sonden en selvhostet OneUptime kjører med Docker Compose, bruker serverens eget nettverk og har ingen rettigheter til port 162. Sett `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` i `config.env`, kjør `npm start`, og send enhetenes traps til port 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` slår av trapmottakeren dens.
 
@@ -1300,7 +1300,7 @@ Når enhetene er der, men ikke monitorene: enheter og monitorer er separat arbei
 :::details Traps kommer ikke frem
 - Publiser og tillat UDP 162 hele veien til sonden, eller porten i `PROBE_SNMP_TRAP_RECEIVER_PORT`.
 - Sjekk at enhetens vertsnavn, eller en av **Andre adresser**, er adressen den sender traps fra: det er slik traps matches mot enheter.
-- Sjekk sondens logger for bindingsfeil: porten er i bruk, eller det mangler rettigheter til en port under 1024.
+- Sjekk sondens side og logger for bindingsfeil: porten er i bruk, eller det mangler rettigheter til en port under 1024.
 :::
 
 :::details SNMPv3-traps avvises
