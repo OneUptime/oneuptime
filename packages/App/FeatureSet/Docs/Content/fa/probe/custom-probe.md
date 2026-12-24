@@ -375,7 +375,7 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{P
 
 هر درخواست پراب شناسه و کلیدش، نسخه‌ای که اجرا می‌کند و کارهایی که از آن برمی‌آید را با خود دارد، و دقیقه‌ای یک بار با نشانی‌هایی که خودش را با آن‌ها می‌شناسد و آنچه از آخرین اعلام حضورش روی آن درست پیش نرفته است اعلام حضور می‌کند. جز نتیجهٔ بررسی‌هایش و آنچه هشدارها و خطاهایش می‌گویند، چیز دیگری دربارهٔ شبکهٔ شما فرستاده نمی‌شود.
 
-Each request also names the probe and its release in the `User-Agent` header, such as `OneUptime-Probe/19.0.0`. A firewall in front of a self-hosted OneUptime can let probes through by that name: see [Let probes, agents and the CLI through a firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+هر درخواست پراب و نسخهٔ آن را هم در هدر `User-Agent` نام می‌برد، مانند `OneUptime-Probe/19.0.0`. دیوار آتشی جلوی یک OneUptime خودمیزبان می‌تواند پراب‌ها را با همین نام عبور دهد: [عبور دادن پراب‌ها، عامل‌ها و CLI از دیوار آتش](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall) را ببینید.
 
 | فیلد | زمان ارسال | OneUptime با آن چه می‌کند |
 | --- | --- | --- |

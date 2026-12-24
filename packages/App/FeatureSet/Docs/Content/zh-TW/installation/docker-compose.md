@@ -762,21 +762,21 @@ Application Load Balancer 會使用來自 AWS Certificate Manager 的憑證結�
 > [!NOTE]
 > 透過 HTTP 傳送的 OTLP（`/otlp`）會照原樣經由你的代理到達 OneUptime。若要以 gRPC 傳送 OTLP，請讓你的代理把它轉送到連接埠 4317：請參閱 [透過你自己的代理](#透過你自己的代理)。
 
-### Let probes, agents and the CLI through a firewall
+### 讓探測器、代理程式和 CLI 通過防火牆
 
-A web application firewall in front of OneUptime, such as Cloudflare's or AWS WAF, can turn away requests that do not come from a browser. OneUptime's programs name themselves in the `User-Agent` header of every request, so you can write a rule that lets them through:
+OneUptime 前面的 Web 應用程式防火牆（例如 Cloudflare 的防火牆或 AWS WAF）可能會拒絕並非來自瀏覽器的請求。OneUptime 的程式會在每個請求的 `User-Agent` 標頭中寫明自己的名稱，因此你可以撰寫一條讓它們通過的規則：
 
-| Program | `User-Agent` |
+| 程式 | `User-Agent` |
 | --- | --- |
-| [Probes](/docs/probe/custom-probe) | `OneUptime-Probe/19.0.0` |
-| Agents on your [servers](/docs/monitor/server-monitor), [Docker hosts](/docs/telemetry/docker-host) and [Kubernetes clusters](/docs/telemetry/kubernetes-agent) | `OneUptime-Agent/19.0.0` |
-| The Kubernetes AI agent | `oneuptime-kubernetes-ai-agent/19.0.0` |
-| The other [infrastructure AI agents](/docs/ai/infrastructure-ai-agents) | `oneuptime-resource-ai-agent/19.0.0` |
-| [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
-| The [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
-| The [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| [探測器](/docs/probe/custom-probe) | `OneUptime-Probe/19.0.0` |
+| [伺服器](/docs/monitor/server-monitor)、[Docker 主機](/docs/telemetry/docker-host)和 [Kubernetes 叢集](/docs/telemetry/kubernetes-agent)上的代理程式 | `OneUptime-Agent/19.0.0` |
+| Kubernetes AI 代理程式 | `oneuptime-kubernetes-ai-agent/19.0.0` |
+| 其他 [基礎設施 AI 代理程式](/docs/ai/infrastructure-ai-agents) | `oneuptime-resource-ai-agent/19.0.0` |
+| [Runner](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
+| [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
+| [SIP 語音閘道](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
 
-Match each name up to its slash: the version after it changes with every release. Anyone can send these names, so let the rule skip only the checks for bots and browsers; OneUptime checks each program's key itself. OpenTelemetry Collectors and SDKs send names of their own, and what a probe [passes on for other systems](/docs/probe/incoming-request-ingress) keeps the `User-Agent` of its sender.
+每個名稱只需比對到斜線為止：斜線後面的版本會隨每次發行而改變。任何人都可以傳送這些名稱，所以該規則應當只略過針對機器人和瀏覽器的檢查；每個程式的金鑰由 OneUptime 自行檢查。OpenTelemetry Collector 和 SDK 傳送它們自己的名稱，而探測器 [替其他系統轉送的內容](/docs/probe/incoming-request-ingress) 會保留傳送方的 `User-Agent`。
 
 ### 位於你自己的代理之後的自訂網域
 

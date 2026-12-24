@@ -375,7 +375,7 @@ Når en sonde kommer én hovedversjon eller mer bak OneUptime, varsles eierne é
 
 Hver forespørsel sonden sender, har med ID-en og nøkkelen, utgivelsen den kjører og hva den kan gjøre, og én gang i minuttet sender den livstegn med adressene den kjenner seg selv ved, og hva som har gått galt på den siden forrige livstegn. Ingenting annet om nettverket ditt sendes, utover resultatene av sjekkene og det advarslene og feilene sier.
 
-Each request also names the probe and its release in the `User-Agent` header, such as `OneUptime-Probe/19.0.0`. A firewall in front of a self-hosted OneUptime can let probes through by that name: see [Let probes, agents and the CLI through a firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+Hver forespørsel oppgir også sonden og utgivelsen dens i headeren `User-Agent`, for eksempel `OneUptime-Probe/19.0.0`. En brannmur foran en selvhostet OneUptime kan slippe sonder gjennom på det navnet: se [Slippe sonder, agenter og CLI-en gjennom en brannmur](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
 
 | Felt | Sendes | Hva OneUptime gjør med det |
 | --- | --- | --- |

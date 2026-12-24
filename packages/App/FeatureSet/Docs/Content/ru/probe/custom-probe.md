@@ -375,7 +375,7 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{P
 
 Каждый запрос зонда несёт его ID и ключ, выпуск, на котором он работает, и то, что он умеет, а раз в минуту зонд выходит на связь с адресами, по которым он себя знает, и с тем, что пошло не так с прошлого выхода на связь. Ничего другого о вашей сети не отправляется, кроме результатов его проверок и того, что говорят его предупреждения и ошибки.
 
-Each request also names the probe and its release in the `User-Agent` header, such as `OneUptime-Probe/19.0.0`. A firewall in front of a self-hosted OneUptime can let probes through by that name: see [Let probes, agents and the CLI through a firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+Каждый запрос также называет зонд и его выпуск в заголовке `User-Agent`, например `OneUptime-Probe/19.0.0`. Межсетевой экран перед самостоятельно размещённым OneUptime может пропускать зонды по этому имени: см. [Пропустите зонды, агенты и CLI через межсетевой экран](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
 
 | Поле | Когда отправляется | Что OneUptime с ним делает |
 | --- | --- | --- |

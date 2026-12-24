@@ -375,7 +375,7 @@ Raakt een sonde een hoofdversie of meer achter op OneUptime, dan worden haar eig
 
 Elk verzoek dat de sonde stuurt, bevat haar ID en sleutel, de versie die ze draait en wat ze kan, en één keer per minuut meldt ze zich met de adressen waaronder ze zichzelf kent en wat er sinds haar vorige melding bij haar is misgegaan. Verder wordt er niets over uw netwerk verstuurd, behalve de resultaten van haar controles en wat haar waarschuwingen en fouten zeggen.
 
-Each request also names the probe and its release in the `User-Agent` header, such as `OneUptime-Probe/19.0.0`. A firewall in front of a self-hosted OneUptime can let probes through by that name: see [Let probes, agents and the CLI through a firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+Elk verzoek noemt ook de sonde en haar release in de header `User-Agent`, zoals `OneUptime-Probe/19.0.0`. Een firewall vóór een zelfgehoste OneUptime kan sondes op die naam doorlaten: zie [Sondes, agents en de CLI door een firewall laten](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
 
 | Veld | Verzonden | Wat OneUptime ermee doet |
 | --- | --- | --- |

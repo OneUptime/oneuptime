@@ -762,21 +762,21 @@ Application Load Balancer AWS Certificate Manager के सर्टिफ़�
 > [!NOTE]
 > HTTP पर OTLP (`/otlp`) आपकी प्रॉक्सी से होकर OneUptime तक जैसा है वैसा पहुँचता है। gRPC पर OTLP के लिए, अपनी प्रॉक्सी से उसे पोर्ट 4317 पर आगे भिजवाएँ: [अपनी प्रॉक्सी से होकर](#अपनी-प्रॉक्सी-से-होकर) देखें।
 
-### Let probes, agents and the CLI through a firewall
+### प्रोब, एजेंट और CLI को फ़ायरवॉल से गुज़रने दें
 
-A web application firewall in front of OneUptime, such as Cloudflare's or AWS WAF, can turn away requests that do not come from a browser. OneUptime's programs name themselves in the `User-Agent` header of every request, so you can write a rule that lets them through:
+OneUptime के आगे लगा वेब एप्लिकेशन फ़ायरवॉल, जैसे Cloudflare का या AWS WAF, उन अनुरोधों को लौटा सकता है जो किसी ब्राउज़र से नहीं आते। OneUptime के प्रोग्राम हर अनुरोध के `User-Agent` हेडर में अपना नाम बताते हैं, इसलिए आप ऐसा नियम लिख सकते हैं जो उन्हें गुज़रने दे:
 
-| Program | `User-Agent` |
+| प्रोग्राम | `User-Agent` |
 | --- | --- |
-| [Probes](/docs/probe/custom-probe) | `OneUptime-Probe/19.0.0` |
-| Agents on your [servers](/docs/monitor/server-monitor), [Docker hosts](/docs/telemetry/docker-host) and [Kubernetes clusters](/docs/telemetry/kubernetes-agent) | `OneUptime-Agent/19.0.0` |
-| The Kubernetes AI agent | `oneuptime-kubernetes-ai-agent/19.0.0` |
-| The other [infrastructure AI agents](/docs/ai/infrastructure-ai-agents) | `oneuptime-resource-ai-agent/19.0.0` |
+| [प्रोब](/docs/probe/custom-probe) | `OneUptime-Probe/19.0.0` |
+| आपके [सर्वरों](/docs/monitor/server-monitor), [Docker होस्ट](/docs/telemetry/docker-host) और [Kubernetes क्लस्टरों](/docs/telemetry/kubernetes-agent) पर एजेंट | `OneUptime-Agent/19.0.0` |
+| Kubernetes का AI एजेंट | `oneuptime-kubernetes-ai-agent/19.0.0` |
+| बाकी [बुनियादी ढांचे के AI एजेंट](/docs/ai/infrastructure-ai-agents) | `oneuptime-resource-ai-agent/19.0.0` |
 | [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
-| The [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
-| The [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
+| [SIP वॉइस गेटवे](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
 
-Match each name up to its slash: the version after it changes with every release. Anyone can send these names, so let the rule skip only the checks for bots and browsers; OneUptime checks each program's key itself. OpenTelemetry Collectors and SDKs send names of their own, and what a probe [passes on for other systems](/docs/probe/incoming-request-ingress) keeps the `User-Agent` of its sender.
+हर नाम का मिलान उसके स्लैश तक करें: उसके बाद का संस्करण हर रिलीज़ के साथ बदलता है। ये नाम कोई भी भेज सकता है, इसलिए नियम केवल बॉट और ब्राउज़र की जाँचें छोड़े; हर प्रोग्राम की कुंजी OneUptime खुद जाँचता है। OpenTelemetry Collectors और SDK अपने नाम भेजते हैं, और प्रोब जो [दूसरे सिस्टमों के लिए आगे भेजता है](/docs/probe/incoming-request-ingress) उसमें भेजने वाले का `User-Agent` बना रहता है।
 
 ### अपनी प्रॉक्सी के पीछे कस्टम डोमेन
 
