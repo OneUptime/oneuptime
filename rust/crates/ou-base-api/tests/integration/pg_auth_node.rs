@@ -2413,6 +2413,36 @@ async fn permissions_can_be_changed_while_valkey_is_away() -> TestResult {
     Ok(())
 }
 
+/// A key deleted on another server, which cannot tell this one while Valkey is away, is taken
+/// here for a minute at most.
+#[tokio::test]
+async fn a_key_deleted_elsewhere_while_valkey_is_away_is_refused_a_minute_on() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let answers = answers()?;
+    let nameless = key_case(&answers, "with no name")?;
+    let key = text(nameless, "key")?;
+    let taken = node_api_key_answer(&nameless["node"]);
+    let clock = FixedClock::at(NOW_MS);
+    let resolver = PgAuthResolver::with_signing_key(pool.clone(), settings(), SECRET.to_string())
+        .with_clock(clock.clone())
+        .with_shared_cache(Arc::new(Away));
+    assert_eq!(answer_to_key(&resolver, key).await?, taken);
+    run(
+        &pool,
+        r#"UPDATE "ApiKey" SET "deletedAt" = now() WHERE "_id" = '90000000-0000-4000-8000-00000000000a'"#,
+    )
+    .await?;
+    clock.set(NOW_MS + 59_000);
+    assert_eq!(answer_to_key(&resolver, key).await?, taken);
+    clock.set(NOW_MS + 60_001);
+    let unknown = key_case(&answers, "no key at all")?;
+    assert_eq!(
+        answer_to_key(&resolver, key).await?,
+        node_api_key_answer(&unknown["node"])
+    );
+    Ok(())
+}
+
 async fn closed_pool() -> Result<PgPool, sqlx::Error> {
     let pool = PgPool::connect_lazy("postgres://nobody@localhost:1/none")?;
     pool.close().await;
