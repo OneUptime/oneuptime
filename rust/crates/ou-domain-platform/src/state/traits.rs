@@ -386,6 +386,34 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     ) -> StoreResult<Option<FormFollowUpRecord>>;
     /// Upserts a follow-up record.
     async fn upsert_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()>;
+    /// Adds one person, with their access token, to those following the submission `detail` is
+    /// of. PostgreSQL writes their row alone, so that nobody who starts or stops following
+    /// meanwhile is undone.
+    async fn add_follow_up_follower(
+        &self,
+        detail: &FormFollowUpDetail,
+        follower: &FormFollowerRecord,
+    ) -> StoreResult<()> {
+        let mut record = detail.record.clone();
+        record.stopped_emails.remove(&follower.email);
+        record
+            .followers
+            .insert(follower.id.clone(), follower.email.clone());
+        self.upsert_follow_up(record).await?;
+        let token = follower.access_token.as_deref().unwrap_or_default();
+        self.set_follow_up_follower_token(&follower.id, token).await
+    }
+    /// Adds one message to the conversation of the submission `detail` is of. PostgreSQL writes
+    /// its row alone, so that a message sent meanwhile is not lost.
+    async fn add_follow_up_message(
+        &self,
+        detail: &FormFollowUpDetail,
+        message: &Value,
+    ) -> StoreResult<()> {
+        let mut record = detail.record.clone();
+        record.replies.push(message.clone());
+        self.upsert_follow_up(record).await
+    }
     /// Persists a follower's 64-char hex follow-up access token (encrypted at rest in PG).
     async fn set_follow_up_follower_token(
         &self,

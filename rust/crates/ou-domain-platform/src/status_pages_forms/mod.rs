@@ -6,6 +6,7 @@
 
 mod embedded_and_maintenance;
 mod follow_up_records;
+mod follow_up_reply;
 mod form_submit_and_follow_up;
 mod staff_follow_up;
 mod status_pages;
@@ -17,6 +18,7 @@ pub use follow_up_records::{
     notify_form_followers_of_state_change, FormFollowUpStateChangeInput,
     FORM_FOLLOW_UP_RECORD_GONE_MESSAGE,
 };
+use follow_up_reply::*;
 use form_submit_and_follow_up::*;
 use staff_follow_up::*;
 pub use status_pages::*;

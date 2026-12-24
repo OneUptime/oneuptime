@@ -5,6 +5,8 @@
 //! `FormSubmissionAnswer`, and `FormSubmissionNote`).
 
 mod builder;
+mod file_content;
+mod files;
 mod submission;
 mod targets;
 #[cfg(test)]
@@ -12,6 +14,10 @@ mod tests;
 mod validation;
 
 pub use builder::*;
+pub(crate) use files::{
+    delete_stored_form_files, store_form_files, store_submission_files, FormFileToStore,
+    StoredFormFile,
+};
 pub use submission::*;
 pub(crate) use targets::{pg_create_target_internal_note, TargetInternalNoteInput};
 pub use validation::*;
@@ -73,8 +79,9 @@ pub(super) const FORM_FAVICON_MAX_BYTES: usize = 128 * 1024;
 /// Maximum file attachment size in bytes (`FORM_FILE_MAX_SIZE_IN_BYTES`).
 pub(super) const FORM_FILE_MAX_SIZE_IN_BYTES: usize = 10 * 1024 * 1024;
 
-/// Maximum files on a `MultipleFiles` question (`FORM_FILE_QUESTION_MAX_FILES`).
-pub(super) const FORM_FILE_QUESTION_MAX_FILES: usize = 5;
+/// Maximum files on a `MultipleFiles` question (`FORM_FILE_QUESTION_MAX_FILES`, a custom
+/// field's `CUSTOM_FIELD_MAX_FILES`), and with one message to a request.
+pub(super) const FORM_FILE_QUESTION_MAX_FILES: usize = 10;
 
 /// Maximum total files in one submission (`FORM_SUBMISSION_MAX_FILES`).
 pub(super) const FORM_SUBMISSION_MAX_FILES: usize = 10;
@@ -100,27 +107,35 @@ pub(super) const FORM_FAVICON_IMAGE_TYPES: &[&str] = &[
     "image/vnd.microsoft.icon",
 ];
 
+/// The kinds of file a form takes, as a file custom field does (`CUSTOM_FIELD_FILE_TYPES`):
+/// documents, pictures, text and data, archives and packet captures. Each is checked by what the
+/// file holds as well (`file_content`).
 pub(super) const CUSTOM_FIELD_FILE_MIME_TYPES: &[&str] = &[
     "application/pdf",
     "application/msword",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.oasis.opendocument.text",
+    "application/rtf",
     "application/vnd.ms-excel",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.oasis.opendocument.spreadsheet",
     "application/vnd.ms-powerpoint",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "application/vnd.oasis.opendocument.text",
-    "application/vnd.oasis.opendocument.spreadsheet",
     "application/vnd.oasis.opendocument.presentation",
     "image/png",
     "image/jpeg",
     "image/gif",
     "image/webp",
+    "image/bmp",
+    "image/tiff",
+    "image/avif",
+    "image/heic",
     "text/plain",
+    "text/markdown",
     "text/csv",
     "application/json",
     "application/zip",
     "application/vnd.tcpdump.pcap",
-    "application/octet-stream",
 ];
 
 /// What kind of record a form creates (`FormTargetType`).

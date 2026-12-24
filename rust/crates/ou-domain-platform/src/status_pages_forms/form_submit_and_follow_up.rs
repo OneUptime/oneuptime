@@ -2,12 +2,11 @@ use super::*;
 use crate::pg_forms_security::canonical_follow_up_type;
 use crate::pg_store::{failed, id_of, SYSTEM_ACTOR};
 use crate::public_form::{
-    build_public_form, create_form_target_and_submission_with_service,
-    get_form_questions_for_template, insert_form_branding, pg_create_target_internal_note,
-    pg_delete_stored_files, pg_load_form_build_inputs, pg_store_one_submission_file,
-    read_form_fields, resolve_hidden_template_answers, sort_form_answers, validate_form_submission,
-    CreatedFormSubmission, FormTargetSubmissionInput, FormTargetType, SortedFormAnswers,
-    TargetInternalNoteInput, FORM_SUBMISSION_BODY_MESSAGE,
+    build_public_form, create_form_target_and_submission_with_service, delete_stored_form_files,
+    get_form_questions_for_template, insert_form_branding, pg_load_form_build_inputs,
+    read_form_fields, read_maintenance_window, resolve_hidden_template_answers, sort_form_answers,
+    store_submission_files, validate_form_submission, CreatedFormSubmission,
+    FormTargetSubmissionInput, FormTargetType, SortedFormAnswers, FORM_SUBMISSION_BODY_MESSAGE,
 };
 use crate::state::{
     FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings,
@@ -18,7 +17,7 @@ use axum::body::Bytes;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use axum::Json;
 use ou_crypto::encrypt;
-use ou_db_pg::{AuditEvent, InteractionProps, WorkflowTriggerEvent};
+use ou_db_pg::{AuditEvent, WorkflowTriggerEvent};
 use ou_domain_core::message_limits::MessageKind;
 use ou_domain_core::MessageLimitError;
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
@@ -131,12 +130,13 @@ async fn emit_structured_form_submission_effects(
     sorted: &SortedFormAnswers,
     answers: &Map<String, Value>,
 ) {
-    if let Some(ref audit) = state.audit_emitter {
+    let submission_id = created.submission_id.as_deref();
+    if let (Some(audit), Some(submission_id)) = (&state.audit_emitter, submission_id) {
         audit
             .emit_audit(AuditEvent {
                 table_name: "FormSubmission".to_string(),
                 operation: "Create".to_string(),
-                record_id: created.submission_id.clone(),
+                record_id: submission_id.to_string(),
                 tenant_id: Some(form.project_id.clone()),
                 user_id: None,
                 actor_type: "System".to_string(),
@@ -148,9 +148,9 @@ async fn emit_structured_form_submission_effects(
             })
             .await;
     }
-    if let Some(ref wf) = state.workflow_emitter {
+    if let (Some(wf), Some(submission_id)) = (&state.workflow_emitter, submission_id) {
         let mut wf_data = Map::new();
-        wf_data.insert("_id".to_string(), json!(created.submission_id));
+        wf_data.insert("_id".to_string(), json!(submission_id));
         wf_data.insert("formId".to_string(), json!(form.id));
         wf_data.insert(
             "targetType".to_string(),
@@ -164,7 +164,7 @@ async fn emit_structured_form_submission_effects(
         wf.emit_workflow(WorkflowTriggerEvent {
             table_name: "FormSubmission".to_string(),
             trigger: "on-create".to_string(),
-            record_id: created.submission_id.clone(),
+            record_id: submission_id.to_string(),
             tenant_id: Some(form.project_id.clone()),
             data: wf_data,
             is_part_of_create: true,
@@ -185,7 +185,7 @@ async fn emit_structured_form_submission_effects(
             "formId": form.id,
             "formName": form.title,
             "targetType": FormTargetType::from_stored(&form.target_type).as_str(),
-            "submissionId": created.submission_id,
+            "submissionId": submission_id.unwrap_or_default(),
             "createdRecordId": created.record_id,
             "reference": created.reference.as_deref().unwrap_or(""),
             "title": created.title,
@@ -230,7 +230,8 @@ async fn create_structured_form_follow_up(
     if !(settings.enable_follow_ups && form.enable_follow_ups) {
         return Ok(None);
     }
-    let Some(email) = follow_up_email else {
+    let (Some(email), Some(submission_id)) = (follow_up_email, created.submission_id.as_deref())
+    else {
         return Ok(None);
     };
 
@@ -240,7 +241,7 @@ async fn create_structured_form_follow_up(
         state.store.pg_pool(),
         id_of(&form.project_id),
         id_of(&form.id),
-        id_of(&created.submission_id),
+        id_of(submission_id),
     ) {
         let encrypted_token = encrypt(&access_token, &state.config.encryption_secret);
         let follower_name = sorted
@@ -293,7 +294,7 @@ async fn create_structured_form_follow_up(
     let (request_url, is_sign_in_required) = resolve_form_follow_up_link(
         state,
         form,
-        &created.submission_id,
+        submission_id,
         &follower_id.to_string(),
         &access_token,
         status_page_id,
@@ -319,7 +320,7 @@ async fn create_structured_form_follow_up(
 
     let follow_up_json = if form.require_sign_in || verified_email.is_some() {
         json!({
-            "submissionId": created.submission_id,
+            "submissionId": submission_id,
             "emailedTo": email,
         })
     } else {
@@ -353,7 +354,7 @@ async fn verify_form_captcha(
 /// Per-form hourly ceiling (`FormRateLimit.reserveFormSubmission`), checked
 /// only after every validation passes so invalid requests never consume the
 /// form's shared submission allowance.
-async fn reserve_per_form_hourly_submission(
+pub(super) async fn reserve_per_form_hourly_submission(
     state: &PlatformDomainState,
     form: &FormRecord,
 ) -> Result<(), PlatformError> {
@@ -367,8 +368,9 @@ async fn reserve_per_form_hourly_submission(
             retry_after_seconds,
             ..
         } => Err(PlatformError::TooManyRequests {
-            message: "This form has reached its submission limit for now. Please try again later."
-                .to_string(),
+            message:
+                "This form is receiving too many submissions right now. Please try again later."
+                    .to_string(),
             retry_after_secs: retry_after_seconds.max(1),
         }),
         RateLimitDecision::CounterUnavailable => Err(PlatformError::ServiceUnavailable {
@@ -440,11 +442,19 @@ async fn submit_structured_form(
         answers.entry(k).or_insert(v);
     }
 
-    let sorted = sort_form_answers(&built, &answers);
+    read_maintenance_window(
+        FormTargetType::from_stored(&form.target_type),
+        &sort_form_answers(&built, &answers),
+    )?;
 
     reserve_per_form_hourly_submission(state, form).await?;
 
-    let created = create_form_target_and_submission_with_service(
+    // Its files, last of all, so that none is kept for a submission that is turned away. From here
+    // on its answers name them as they were stored, and hold none of their bytes.
+    let (answers, files) = store_submission_files(state, form, &built.all_fields, answers).await?;
+    let sorted = sort_form_answers(&built, &answers);
+
+    let created = match create_form_target_and_submission_with_service(
         state.store.pg_pool(),
         state.hooked_service.as_deref(),
         FormTargetSubmissionInput {
@@ -456,7 +466,14 @@ async fn submit_structured_form(
             status_page_id,
         },
     )
-    .await?;
+    .await
+    {
+        Ok(created) => created,
+        Err(error) => {
+            delete_stored_form_files(state, form, &files).await;
+            return Err(error);
+        }
+    };
 
     emit_structured_form_submission_effects(state, form, &created, &sorted, &answers).await;
     let follow_up_json = create_structured_form_follow_up(
@@ -471,7 +488,17 @@ async fn submit_structured_form(
             answers,
         },
     )
-    .await?;
+    .await
+    .unwrap_or_else(|error| {
+        // The record exists: whoever is told that it failed would send it, and page on-call, again.
+        tracing::error!(
+            form_id = %form.id,
+            record_id = %created.record_id,
+            %error,
+            "Could not start following a form's submission. The submission stands."
+        );
+        None
+    });
 
     let mut resp = Map::new();
     if let Some(reference) = created.reference {
@@ -1027,7 +1054,6 @@ pub(super) async fn handle_public_follow_up_get(
     ))
 }
 
-const FORM_FOLLOW_UP_MAX_REPLY_FILES: usize = 5;
 pub(super) const FORM_FOLLOW_UP_NAME_MAX_LENGTH: usize = 100;
 pub(super) const FORM_FOLLOW_UP_OFF_MESSAGE: &str =
     "Follow-ups are turned off on this form, so new replies and followers cannot be added.";
@@ -1058,51 +1084,11 @@ pub(super) fn internal_note_spec(
     }
 }
 
-fn format_follow_up_visitor_note(
-    form_name: &str,
-    author_name: Option<&str>,
-    author_email: &str,
-    message: &str,
-) -> String {
-    let clean_form = form_name.trim();
-    let form_part = if clean_form.is_empty() {
-        "a form".to_string()
-    } else {
-        format!("the form **{clean_form}**")
-    };
-    let name = author_name.map(str::trim).filter(|s| !s.is_empty());
-    let email = author_email.trim();
-    let sentence = match (name, email.is_empty()) {
-        (Some(n), false) => format!("{n} (<{email}>) wrote on this request through {form_part}:"),
-        (Some(n), true) => format!("{n} wrote on this request through {form_part}:"),
-        (None, false) => format!("<{email}> wrote on this request through {form_part}:"),
-        (None, true) => format!("Somebody following this request wrote through {form_part}:"),
-    };
-    let body = message.trim();
-    if body.is_empty() {
-        format!("{sentence}\n\nThey sent the attached files.")
-    } else {
-        format!("{sentence}\n\n{body}")
-    }
-}
-
 pub(super) fn format_follow_up_reply_note(message: &str) -> String {
     format!(
         "**Sent to the people following this request:**\n\n{}",
         message.trim()
     )
-}
-
-fn extract_reply_files(payload: &Value) -> Vec<&Value> {
-    let raw = payload
-        .get("answers")
-        .and_then(|a| a.get("files"))
-        .or_else(|| payload.get("files"));
-    match raw {
-        Some(Value::Array(items)) => items.iter().filter(|v| v.is_object()).collect(),
-        Some(obj @ Value::Object(_)) => vec![obj],
-        _ => Vec::new(),
-    }
 }
 
 pub(super) fn normalize_follow_up_file_entry(val: &Value) -> Option<Value> {
@@ -1135,291 +1121,6 @@ pub(super) fn normalize_follow_up_file_entry(val: &Value) -> Option<Value> {
         "fileType": file_type,
         "size": size,
     }))
-}
-
-pub(super) async fn handle_public_follow_up_reply(
-    state: &PlatformDomainState,
-    form: &FormRecord,
-    headers: &HeaderMap,
-    payload: &Value,
-    page: FormPage<'_>,
-) -> Result<Json<Value>, PlatformError> {
-    let mut reader = find_follow_up_reader(state, form, headers, payload, page).await?;
-    let raw_message = payload
-        .get("answers")
-        .and_then(|a| a.get("message"))
-        .and_then(Value::as_str)
-        .or_else(|| payload.get("message").and_then(Value::as_str))
-        .map(str::trim)
-        .unwrap_or("");
-    let raw_files = extract_reply_files(payload);
-    if raw_message.is_empty() && raw_files.is_empty() {
-        return Err(PlatformError::BadData(
-            "Write a message, or attach a file.".to_string(),
-        ));
-    }
-    if raw_message.chars().count() > FORM_FOLLOW_UP_MESSAGE_MAX_LENGTH {
-        return Err(PlatformError::BadData(format!(
-            "Message must be at most {FORM_FOLLOW_UP_MESSAGE_MAX_LENGTH} characters."
-        )));
-    }
-    if raw_files.len() > FORM_FOLLOW_UP_MAX_REPLY_FILES {
-        return Err(PlatformError::BadData(format!(
-            "Attach at most {FORM_FOLLOW_UP_MAX_REPLY_FILES} files per message."
-        )));
-    }
-
-    // Verify target record still exists before consuming hourly allowance or storing files
-    // (`FormFollowUp.reply`: a deleted target cannot take new messages).
-    if let Some(pool) = state.store.pg_pool() {
-        if read_record_facts(
-            Some(pool),
-            &reader.detail.record.record_type,
-            &reader.detail.record.record_id,
-        )
-        .await
-        .is_none()
-        {
-            return Err(PlatformError::BadData(
-                FORM_FOLLOW_UP_RECORD_GONE_MESSAGE.to_string(),
-            ));
-        }
-    }
-
-    // Count visitor replies against the form's shared hourly submission ceiling
-    // (`FormRateLimit.reserveFormSubmission`).
-    reserve_per_form_hourly_submission(state, form).await?;
-
-    // Store uploaded reply files into `"File"` on PostgreSQL (or keep metadata in memory).
-    let mut stored_files: Vec<Value> = Vec::new();
-    let mut stored_file_ids: Vec<Uuid> = Vec::new();
-    let mut file_names: Vec<String> = Vec::new();
-    if let (Some(pool), Some(project_uuid)) = (state.store.pg_pool(), id_of(&form.project_id)) {
-        for item in raw_files {
-            match pg_store_one_submission_file(pool, project_uuid, item).await {
-                Ok(Some((val, fid))) => {
-                    if let Some(name) = val.get("name").and_then(Value::as_str) {
-                        file_names.push(name.to_string());
-                    }
-                    stored_file_ids.push(fid);
-                    stored_files.push(normalize_follow_up_file_entry(&val).unwrap_or(val));
-                }
-                Ok(None) => {
-                    if let Some(norm) = normalize_follow_up_file_entry(item) {
-                        if let Some(name) = norm.get("name").and_then(Value::as_str) {
-                            file_names.push(name.to_string());
-                        }
-                        if let Some(fid) =
-                            norm.get("fileId").and_then(Value::as_str).and_then(id_of)
-                        {
-                            stored_file_ids.push(fid);
-                        }
-                        stored_files.push(norm);
-                    }
-                }
-                Err(err) => {
-                    pg_delete_stored_files(pool, project_uuid, &stored_file_ids).await;
-                    return Err(err);
-                }
-            }
-        }
-    } else {
-        for item in raw_files {
-            if let Some(name) = item
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-            {
-                file_names.push(name.trim().to_string());
-            }
-            if let Some(norm) = normalize_follow_up_file_entry(item) {
-                stored_files.push(norm);
-            } else if let Some(name) = item.get("name").and_then(Value::as_str) {
-                stored_files.push(json!({
-                    "fileId": Uuid::new_v4().to_string(),
-                    "name": name,
-                    "fileType": item.get("fileType").and_then(Value::as_str).unwrap_or("application/octet-stream"),
-                    "size": item.get("size").or_else(|| item.get("sizeInBytes")).and_then(Value::as_u64).unwrap_or(0),
-                }));
-            }
-        }
-    }
-
-    // Auto-follow signed-in visitor replying under `allowSignedInVisitorsToSeeAllRequests`
-    // if room remains (matching `FormFollowUp.reply`).
-    let mut newly_minted: Option<(String, String)> = None;
-    if reader.follower.is_none() {
-        if let Some(email) = reader.signed_in_as.clone() {
-            if reader.detail.record.followers.len() < FORM_FOLLOW_UP_MAX_PEOPLE {
-                let fid = Uuid::new_v4().to_string();
-                let tok = ou_crypto::generate_password_salt();
-                reader
-                    .detail
-                    .record
-                    .followers
-                    .insert(fid.clone(), email.clone());
-                reader.detail.record.stopped_emails.remove(&email);
-                let follower_rec = FormFollowerRecord {
-                    id: fid.clone(),
-                    email: email.clone(),
-                    name: None,
-                    is_submitter: false,
-                    access_token: Some(tok.clone()),
-                    created_at: state.config.now(),
-                };
-                reader.detail.followers.push(follower_rec.clone());
-                reader.follower = Some(follower_rec);
-                reader.is_following = true;
-                newly_minted = Some((fid, tok));
-            }
-        }
-    }
-
-    let author_email = reader
-        .follower
-        .as_ref()
-        .map(|f| f.email.clone())
-        .or_else(|| reader.signed_in_as.clone())
-        .unwrap_or_default();
-    let follower_name = reader
-        .follower
-        .as_ref()
-        .and_then(|f| f.name.clone())
-        .filter(|n| !n.trim().is_empty());
-    let author_name = follower_name
-        .clone()
-        .unwrap_or_else(|| author_email.clone());
-
-    let sanitized_message = if raw_message.is_empty() {
-        String::new()
-    } else {
-        ou_markdown::FeedMarkdown::written_outside(raw_message).to_string()
-    };
-    let mut reply_obj = Map::new();
-    reply_obj.insert("id".to_string(), json!(Uuid::new_v4().to_string()));
-    reply_obj.insert("author".to_string(), json!("Requester"));
-    reply_obj.insert("authorName".to_string(), json!(author_name));
-    reply_obj.insert("authorEmail".to_string(), json!(author_email));
-    if let Some(ref follower) = reader.follower {
-        reply_obj.insert("formSubmissionFollowerId".to_string(), json!(follower.id));
-    }
-    reply_obj.insert("message".to_string(), json!(sanitized_message));
-    reply_obj.insert("files".to_string(), json!(stored_files));
-    reply_obj.insert(
-        "createdAt".to_string(),
-        json!(state.config.now().to_rfc3339()),
-    );
-    reader.detail.record.replies.push(Value::Object(reply_obj));
-    if let Err(err) = state
-        .store
-        .upsert_follow_up(reader.detail.record.clone())
-        .await
-    {
-        if let (Some(pool), Some(project_uuid)) = (state.store.pg_pool(), id_of(&form.project_id)) {
-            pg_delete_stored_files(pool, project_uuid, &stored_file_ids).await;
-        }
-        return Err(err);
-    }
-    if let Some((fid, tok)) = newly_minted {
-        state.store.set_follow_up_follower_token(&fid, &tok).await?;
-    }
-
-    // Write a private internal note on the target record with attachments so responders and
-    // record hooks (owner notifications, workspace threads) receive the visitor's reply.
-    if let (Some(pool), Some(project_uuid), Some(target_uuid), Some((nt, fk, jt, jfk))) = (
-        state.store.pg_pool(),
-        id_of(&form.project_id),
-        id_of(&reader.detail.record.record_id),
-        internal_note_spec(&reader.detail.record.record_type),
-    ) {
-        let note_body = format_follow_up_visitor_note(
-            &form.title,
-            follower_name.as_deref(),
-            &author_email,
-            raw_message,
-        );
-        if let Err(err) = pg_create_target_internal_note(
-            pool,
-            state.hooked_service.as_deref(),
-            TargetInternalNoteInput {
-                table_name: nt,
-                fk_column: fk,
-                join_table: jt,
-                join_fk_column: jfk,
-                project_uuid,
-                target_uuid,
-                note_body: &note_body,
-                attachment_file_ids: &stored_file_ids,
-                props: InteractionProps::root(),
-            },
-        )
-        .await
-        {
-            tracing::error!(
-                submission_id = %reader.detail.submission_id,
-                error = %err,
-                "FormFollowUp: could not write visitor follow-up reply note on target record"
-            );
-        }
-    }
-
-    // Email every other follower on the submission (`FormFollowUpMessage.hbs`).
-    let request_title = get_request_title(
-        form,
-        reader.detail.title.as_deref(),
-        &reader.detail.record.answers,
-    );
-    let message_html = if sanitized_message.is_empty() {
-        String::new()
-    } else {
-        ou_markdown::render_email_markdown(&sanitized_message)
-    };
-    let joined_file_names = file_names.join(", ");
-    let author_follower_id = reader.follower.as_ref().map(|f| f.id.as_str());
-    for person in &reader.detail.followers {
-        if author_follower_id.is_some_and(|fid| person.id.eq_ignore_ascii_case(fid))
-            || person.email.eq_ignore_ascii_case(&author_email)
-        {
-            continue;
-        }
-        let tok = person.access_token.as_deref().unwrap_or("");
-        let (request_url, is_sign_in_required) = resolve_form_follow_up_link(
-            state,
-            form,
-            &reader.detail.submission_id,
-            &person.id,
-            tok,
-            reader.detail.status_page_id.as_deref(),
-        )
-        .await;
-        if tok.is_empty() && !is_sign_in_required {
-            continue;
-        }
-        let mut vars = Map::new();
-        vars.insert("formName".to_string(), json!(form.title.trim()));
-        vars.insert("requestTitle".to_string(), json!(request_title));
-        vars.insert("authorName".to_string(), json!(author_name));
-        vars.insert("message".to_string(), json!(message_html));
-        vars.insert("fileNames".to_string(), json!(joined_file_names));
-        vars.insert("requestUrl".to_string(), json!(request_url));
-        vars.insert(
-            "isSignInRequired".to_string(),
-            json!(if is_sign_in_required { "true" } else { "" }),
-        );
-        send_form_follow_up_email(
-            state,
-            &form.project_id,
-            &person.email,
-            format!("New message on your request: {request_title}"),
-            "FormFollowUpMessage.hbs",
-            vars,
-        )
-        .await;
-    }
-
-    Ok(Json(
-        build_public_follow_up_view(state, form, &reader).await,
-    ))
 }
 
 pub(super) fn platform_error_from_message_limit(error: MessageLimitError) -> PlatformError {
@@ -2217,7 +1918,7 @@ mod tests {
             &state,
             &form,
             &raw_headers,
-            &json!({ "access": { "submissionId": submission_id }, "message": "   " }),
+            &json!({ "access": { "submissionId": submission_id }, "answers": { "message": "   " } }),
             page_bob
         )
         .await
@@ -2228,7 +1929,7 @@ mod tests {
             &raw_headers,
             &json!({
                 "access": { "submissionId": submission_id },
-                "message": "m".repeat(FORM_FOLLOW_UP_MESSAGE_MAX_LENGTH + 1)
+                "answers": { "message": "m".repeat(FORM_FOLLOW_UP_MESSAGE_MAX_LENGTH + 1) }
             }),
             page_bob
         )
@@ -2238,7 +1939,10 @@ mod tests {
             &state,
             &form,
             &raw_headers,
-            &json!({ "access": { "submissionId": submission_id }, "message": "Investigating now!" }),
+            &json!({
+                "access": { "submissionId": submission_id },
+                "answers": { "message": "Investigating now!" }
+            }),
             page_bob,
         )
         .await?;
@@ -3530,7 +3234,11 @@ mod tests {
         )
         .await;
         assert!(
-            matches!(limited, Err(PlatformError::TooManyRequests { .. })),
+            matches!(
+                &limited,
+                Err(PlatformError::TooManyRequests { message, retry_after_secs: 1..=3600 })
+                    if message == "This form is receiving too many submissions right now. Please try again later."
+            ),
             "4th action must hit per-form hourly submission ceiling: {limited:?}"
         );
 

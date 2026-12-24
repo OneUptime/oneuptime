@@ -1,4 +1,4 @@
-//! Submission note formatting, uploaded file storage, and PostgreSQL form loaders.
+//! Submission note formatting, record creation, and PostgreSQL form loaders.
 
 use super::builder::*;
 use super::targets::*;
@@ -7,8 +7,7 @@ use super::*;
 use crate::pg_store::{failed, id_of, id_text, SYSTEM_ACTOR};
 use crate::state::FormRecord;
 use crate::PlatformError;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use base64::Engine;
+use chrono::{DateTime, Utc};
 use ou_db_pg::{PgService, Slug};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -367,136 +366,6 @@ pub fn resolve_template_fallback_ids(explicit: Vec<Uuid>, template: Vec<Uuid>) -
     }
 }
 
-pub(crate) async fn pg_delete_stored_files(pool: &PgPool, project_uuid: Uuid, file_ids: &[Uuid]) {
-    if file_ids.is_empty() {
-        return;
-    }
-    let _ = sqlx::query(r#"DELETE FROM "File" WHERE "projectId" = $1 AND "_id" = ANY($2)"#)
-        .bind(project_uuid)
-        .bind(file_ids)
-        .execute(pool)
-        .await;
-}
-
-pub(crate) async fn pg_store_one_submission_file(
-    pool: &PgPool,
-    project_uuid: Uuid,
-    entry: &Value,
-) -> Result<Option<(Value, Uuid)>, PlatformError> {
-    let Some(obj) = entry.as_object() else {
-        return Ok(None);
-    };
-    if obj.get("fileId").and_then(Value::as_str).is_some() {
-        return Ok(None);
-    }
-    let Some(data_b64) = obj.get("data").and_then(Value::as_str) else {
-        return Ok(None);
-    };
-    let name = obj
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("attachment");
-    let file_type = obj
-        .get("fileType")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("application/octet-stream");
-    let decoded = BASE64_STANDARD.decode(data_b64).map_err(|_| {
-        PlatformError::BadData("Uploaded file data could not be decoded.".to_string())
-    })?;
-    let file_uuid = Uuid::new_v4();
-    let slug = slug_of(name, "file");
-    sqlx::query(
-        r#"INSERT INTO "File" (
-               "_id", "projectId", "name", "fileType", "file", "slug",
-               "isPublic", "createdByUserId", "version", "createdByActorType",
-               "createdAt", "updatedAt"
-           ) VALUES ($1, $2, $3, $4, $5, $6, FALSE, NULL, 1, $7, NOW(), NOW())"#,
-    )
-    .bind(file_uuid)
-    .bind(project_uuid)
-    .bind(name)
-    .bind(file_type)
-    .bind(&decoded)
-    .bind(slug)
-    .bind(SYSTEM_ACTOR)
-    .execute(pool)
-    .await
-    .map_err(failed)?;
-
-    let stored = json!({
-        "fileId": file_uuid.to_string(),
-        "name": name,
-        "fileType": file_type,
-        "sizeInBytes": decoded.len(),
-    });
-    Ok(Some((stored, file_uuid)))
-}
-
-/// Decodes and inserts every uploaded file answer into `"File"`, replacing the
-/// base64 payload in `answers` with Node's `CustomFieldFile` metadata.
-pub(super) async fn pg_store_submission_files(
-    pool: &PgPool,
-    project_uuid: Uuid,
-    fields: &[PublicFormField],
-    answers: &Map<String, Value>,
-) -> Result<(Map<String, Value>, Vec<Uuid>), PlatformError> {
-    let mut rewritten = answers.clone();
-    let mut stored_ids: Vec<Uuid> = Vec::new();
-    for field in fields {
-        if !field.is_file_field {
-            continue;
-        }
-        let Some(raw) = answers.get(&field.id) else {
-            continue;
-        };
-        let result: Result<Value, PlatformError> = match raw {
-            Value::Array(items) => {
-                let mut replaced = Vec::with_capacity(items.len());
-                let mut err_out = None;
-                for item in items {
-                    match pg_store_one_submission_file(pool, project_uuid, item).await {
-                        Ok(Some((val, fid))) => {
-                            stored_ids.push(fid);
-                            replaced.push(val);
-                        }
-                        Ok(None) => replaced.push(item.clone()),
-                        Err(err) => {
-                            err_out = Some(err);
-                            break;
-                        }
-                    }
-                }
-                match err_out {
-                    Some(err) => Err(err),
-                    None => Ok(Value::Array(replaced)),
-                }
-            }
-            other => match pg_store_one_submission_file(pool, project_uuid, other).await {
-                Ok(Some((val, fid))) => {
-                    stored_ids.push(fid);
-                    Ok(val)
-                }
-                Ok(None) => Ok(other.clone()),
-                Err(err) => Err(err),
-            },
-        };
-        match result {
-            Ok(val) => {
-                rewritten.insert(field.id.clone(), val);
-            }
-            Err(err) => {
-                pg_delete_stored_files(pool, project_uuid, &stored_ids).await;
-                return Err(err);
-            }
-        }
-    }
-    Ok((rewritten, stored_ids))
-}
-
 pub(super) fn default_option_values_for_form(form: &FormRecord) -> HashMap<String, String> {
     let mut defaults = HashMap::new();
     match FormTargetType::from_stored(&form.target_type) {
@@ -743,8 +612,9 @@ pub(super) async fn pg_load_record_options(
 /// Outcome of creating a target record + internal note + `FormSubmission` row.
 #[derive(Debug, Clone)]
 pub struct CreatedFormSubmission {
-    /// `FormSubmission._id`.
-    pub submission_id: String,
+    /// `FormSubmission._id`; `None` when its row could not be written. The record stands all the
+    /// same.
+    pub submission_id: Option<String>,
     /// Created record UUID (`Incident._id` / `ScheduledMaintenance._id` / `Alert._id`).
     pub record_id: String,
     /// Human-readable reference (e.g. `"INC-1"`, `"#1"`).
@@ -798,9 +668,47 @@ pub(super) async fn pg_filter_project_owner_users(
     Ok(ids.iter().copied().filter(|u| set.contains(u)).collect())
 }
 
+/// When a maintenance starts and ends.
+type MaintenanceWindow = (DateTime<Utc>, DateTime<Utc>);
+
+/// The window of the maintenance a submission asks for (`ScheduledMaintenanceFormTarget`'s
+/// `prepare`), or why it cannot be scheduled so; `None` for a form that creates something else.
+pub(crate) fn read_maintenance_window(
+    target_type: FormTargetType,
+    sorted: &SortedFormAnswers,
+) -> Result<Option<MaintenanceWindow>, PlatformError> {
+    if target_type != FormTargetType::ScheduledMaintenance {
+        return Ok(None);
+    }
+    let read = |key: &str, default_label: &'static str| {
+        let label = sorted
+            .target_field_labels
+            .get(key)
+            .map_or(default_label, String::as_str);
+        sorted
+            .target_fields
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(parse_datetime_answer)
+            .map(|at| (label, at))
+            .ok_or_else(|| PlatformError::BadData(format!("{label} is required.")))
+    };
+    let (starts_label, starts_at) = read("startsAt", "Starts At")?;
+    let (ends_label, ends_at) = read("endsAt", "Ends At")?;
+    if ends_at <= starts_at {
+        return Err(PlatformError::BadData(format!(
+            "{ends_label} must be after {starts_label}."
+        )));
+    }
+    Ok(Some((starts_at, ends_at)))
+}
+
 /// Validates target-specific rules and creates the target record (`Incident`,
 /// `ScheduledMaintenance`, or `Alert`), its internal note, and the `FormSubmission`
 /// row in PostgreSQL (or prepares an in-memory record ID when `pool` is `None`).
+///
+/// The answers to file questions name files that are stored already
+/// (`store_submission_files`).
 pub async fn create_form_target_and_submission(
     pool: Option<&PgPool>,
     form: &FormRecord,
@@ -826,7 +734,7 @@ pub async fn create_form_target_and_submission(
 }
 
 /// Inputs for [`create_form_target_and_submission_with_service`].
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct FormTargetSubmissionInput<'a> {
     /// Form definition being submitted.
     pub form: &'a FormRecord,
@@ -842,9 +750,78 @@ pub struct FormTargetSubmissionInput<'a> {
     pub status_page_id: Option<&'a str>,
 }
 
+/// The record a submission created, and what its `FormSubmission` row keeps of both.
+struct SubmissionRecord<'a> {
+    project_uuid: Uuid,
+    form_uuid: Uuid,
+    target_type: FormTargetType,
+    record_uuid: Uuid,
+    title: &'a str,
+    answers: &'a Value,
+}
+
+/// Keeps a submission with the record it created (`FormService.recordSubmission`), and answers its
+/// row's id.
+async fn pg_record_submission(
+    pool: &PgPool,
+    input: &FormTargetSubmissionInput<'_>,
+    record: SubmissionRecord<'_>,
+) -> Result<Uuid, sqlx::Error> {
+    let submission_uuid = Uuid::new_v4();
+    let target = |target_type: FormTargetType| {
+        (record.target_type == target_type).then_some(record.record_uuid)
+    };
+    let cut = |text: &str, length: usize| text.chars().take(length).collect::<String>();
+    let sorted = input.sorted;
+
+    sqlx::query(
+        r#"INSERT INTO "FormSubmission" (
+               "_id", "projectId", "formId", "answers", "submitterName", "submitterEmail",
+               "targetType", "incidentId", "scheduledMaintenanceId", "alertId",
+               "title", "statusPageId", "version", "createdByActorType",
+               "createdAt", "updatedAt"
+           ) VALUES (
+               $1, $2, $3, $4, $5, $6,
+               $7, $8, $9, $10,
+               $11, $12, 1, $13,
+               NOW(), NOW()
+           )"#,
+    )
+    .bind(submission_uuid)
+    .bind(record.project_uuid)
+    .bind(record.form_uuid)
+    .bind(record.answers)
+    .bind(
+        sorted
+            .submitter_name
+            .as_deref()
+            .map(|name| cut(name, FORM_SUBMITTER_NAME_MAX_LENGTH)),
+    )
+    .bind(
+        sorted
+            .submitter_email
+            .as_deref()
+            .map(|email| cut(email, FORM_SUBMITTER_EMAIL_MAX_LENGTH)),
+    )
+    .bind(record.target_type.as_str())
+    .bind(target(FormTargetType::Incident))
+    .bind(target(FormTargetType::ScheduledMaintenance))
+    .bind(target(FormTargetType::Alert))
+    .bind(cut(record.title, 500))
+    .bind(input.status_page_id.and_then(id_of))
+    .bind(SYSTEM_ACTOR)
+    .execute(pool)
+    .await?;
+    Ok(submission_uuid)
+}
+
 /// Same as [`create_form_target_and_submission`], routing target record and initial
 /// internal note creation through `service` (`PgService::create_with`) when present so
 /// all `Incident`, `Alert`, and `ScheduledMaintenance` model hooks execute (`#16561`).
+///
+/// An error means there is no record, so that the files the submission stored can go. Once the
+/// record exists nothing fails the submission: its note and its `FormSubmission` row are written
+/// as well as they can be, as somebody told that it failed would send it, and page on-call, again.
 pub async fn create_form_target_and_submission_with_service(
     pool: Option<&PgPool>,
     service: Option<&PgService>,
@@ -856,44 +833,12 @@ pub async fn create_form_target_and_submission_with_service(
         answers,
         sorted,
         template_name,
-        status_page_id,
+        ..
     } = input;
     let target_type = FormTargetType::from_stored(&form.target_type);
     let settings = form.target_settings.as_ref();
 
-    // Target-specific validation that runs on both PG and in-memory stores.
-    let sm_window = if target_type == FormTargetType::ScheduledMaintenance {
-        let starts_label = sorted
-            .target_field_labels
-            .get("startsAt")
-            .map(String::as_str)
-            .unwrap_or("Starts At");
-        let ends_label = sorted
-            .target_field_labels
-            .get("endsAt")
-            .map(String::as_str)
-            .unwrap_or("Ends At");
-        let starts_at = sorted
-            .target_fields
-            .get("startsAt")
-            .and_then(Value::as_str)
-            .and_then(parse_datetime_answer)
-            .ok_or_else(|| PlatformError::BadData(format!("{starts_label} is required.")))?;
-        let ends_at = sorted
-            .target_fields
-            .get("endsAt")
-            .and_then(Value::as_str)
-            .and_then(parse_datetime_answer)
-            .ok_or_else(|| PlatformError::BadData(format!("{ends_label} is required.")))?;
-        if ends_at <= starts_at {
-            return Err(PlatformError::BadData(format!(
-                "{ends_label} must be after {starts_label}."
-            )));
-        }
-        Some((starts_at, ends_at))
-    } else {
-        None
-    };
+    let maintenance_window = read_maintenance_window(target_type, sorted)?;
 
     let note_body = build_form_submission_note(
         &form.title,
@@ -918,118 +863,53 @@ pub async fn create_form_target_and_submission_with_service(
         let rec_id = Uuid::new_v4().to_string();
         let sub_id = Uuid::new_v4().to_string();
         return Ok(CreatedFormSubmission {
-            submission_id: sub_id,
+            submission_id: Some(sub_id),
             record_id: rec_id,
             reference: Some("#1".to_string()),
             title,
         });
     };
 
-    let (stored_answers, stored_file_ids) =
-        pg_store_submission_files(pool, project_uuid, &built.all_fields, answers).await?;
-    let effective_sorted = if stored_file_ids.is_empty() {
-        None
+    let (record_uuid, reference, title) = if let Some(window) = maintenance_window {
+        pg_create_scheduled_maintenance(
+            pool,
+            service,
+            project_uuid,
+            form,
+            sorted,
+            window,
+            &note_body,
+        )
+        .await?
+    } else if target_type == FormTargetType::Alert {
+        pg_create_alert(pool, service, project_uuid, form, sorted, &note_body).await?
     } else {
-        Some(sort_form_answers(built, &stored_answers))
-    };
-    let active_sorted = effective_sorted.as_ref().unwrap_or(sorted);
-    let submission_answers = if stored_file_ids.is_empty() {
-        submission_answers
-    } else {
-        Value::Array(build_submission_answers_array(
-            &built.all_fields,
-            &stored_answers,
-        ))
+        pg_create_incident(pool, service, project_uuid, form, sorted, &note_body).await?
     };
 
-    let created_res = match target_type {
-        FormTargetType::Incident => {
-            pg_create_incident(pool, service, project_uuid, form, active_sorted, &note_body).await
-        }
-        FormTargetType::ScheduledMaintenance => {
-            let sm_bounds = match sm_window {
-                Some(w) => w,
-                None => {
-                    pg_delete_stored_files(pool, project_uuid, &stored_file_ids).await;
-                    return Err(PlatformError::BadData(
-                        "Starts At and Ends At are required.".to_string(),
-                    ));
-                }
-            };
-            pg_create_scheduled_maintenance(
-                pool,
-                service,
-                project_uuid,
-                form,
-                active_sorted,
-                sm_bounds,
-                &note_body,
-            )
-            .await
-        }
-        FormTargetType::Alert => {
-            pg_create_alert(pool, service, project_uuid, form, active_sorted, &note_body).await
+    let record = SubmissionRecord {
+        project_uuid,
+        form_uuid,
+        target_type,
+        record_uuid,
+        title: &title,
+        answers: &submission_answers,
+    };
+    let submission_id = match pg_record_submission(pool, &input, record).await {
+        Ok(submission_uuid) => Some(submission_uuid.to_string()),
+        Err(error) => {
+            tracing::error!(
+                form_id = %form.id,
+                record_id = %record_uuid,
+                %error,
+                "Could not keep a form's submission. The record it created stands."
+            );
+            None
         }
     };
-    let (record_uuid, reference, title) = match created_res {
-        Ok(res) => res,
-        Err(err) => {
-            pg_delete_stored_files(pool, project_uuid, &stored_file_ids).await;
-            return Err(err);
-        }
-    };
-
-    let submission_uuid = Uuid::new_v4();
-    let status_page_uuid = status_page_id.and_then(id_of);
-    let (incident_id, sm_id, alert_id) = match target_type {
-        FormTargetType::Incident => (Some(record_uuid), None, None),
-        FormTargetType::ScheduledMaintenance => (None, Some(record_uuid), None),
-        FormTargetType::Alert => (None, None, Some(record_uuid)),
-    };
-    let submitter_name = sorted.submitter_name.as_deref().map(|s| {
-        s.chars()
-            .take(FORM_SUBMITTER_NAME_MAX_LENGTH)
-            .collect::<String>()
-    });
-    let submitter_email = sorted.submitter_email.as_deref().map(|s| {
-        s.chars()
-            .take(FORM_SUBMITTER_EMAIL_MAX_LENGTH)
-            .collect::<String>()
-    });
-    let sub_title: String = title.chars().take(500).collect();
-
-    sqlx::query(
-        r#"INSERT INTO "FormSubmission" (
-               "_id", "projectId", "formId", "answers", "submitterName", "submitterEmail",
-               "targetType", "incidentId", "scheduledMaintenanceId", "alertId",
-               "title", "statusPageId", "version", "createdByActorType",
-               "createdAt", "updatedAt"
-           ) VALUES (
-               $1, $2, $3, $4, $5, $6,
-               $7, $8, $9, $10,
-               $11, $12, 1, $13,
-               NOW(), NOW()
-           )"#,
-    )
-    .bind(submission_uuid)
-    .bind(project_uuid)
-    .bind(form_uuid)
-    .bind(&submission_answers)
-    .bind(submitter_name)
-    .bind(submitter_email)
-    .bind(target_type.as_str())
-    .bind(incident_id)
-    .bind(sm_id)
-    .bind(alert_id)
-    .bind(sub_title)
-    .bind(status_page_uuid)
-    .bind(SYSTEM_ACTOR)
-    .execute(pool)
-    .await
-    .map_err(failed)?;
 
     Ok(CreatedFormSubmission {
-        submission_id: submission_uuid.to_string(),
+        submission_id,
         record_id: record_uuid.to_string(),
         reference,
         title,
