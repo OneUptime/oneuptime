@@ -3,16 +3,25 @@
 //! server, as `ou_app::compose` builds it, says on the resource's page whether the agent reaches
 //! it, and Test connection runs the resource's commands through the agent.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
 use axum::Router;
+use ou_agent::config::{AgentRuntimeConfig, CollectorKind};
+use ou_agent::framework::{Collector, CollectorContext};
+use ou_agent::health::HealthState;
+use ou_agent::otlp::{OtlpExporter, OtlpExporterConfig};
+use ou_agent::resource_ai::HostAiCollector;
+use ou_ai::auto_remediation::agent_job::{AgentJob, Ran};
 use ou_app::AppServer;
+use ou_config::EnvSource;
 use serde_json::{json, Value};
+use sqlx::PgPool;
 use tempfile::TempDir;
 use uuid::Uuid;
 
-use crate::data_observability_agent::{ingestion_key, CLUSTER_KEY, ENCRYPTION_SECRET};
+use crate::data_observability_agent::{ingestion_key, serve, CLUSTER_KEY, ENCRYPTION_SECRET};
 use crate::support::{
     compose, image, mounted, on_a_stack_of_its_own, post_json, signed_in_owner, Services,
     TestResult,
@@ -29,6 +38,9 @@ struct World {
     host: Uuid,
     /// What the agent holds since it registered: its id and its key.
     agent: Value,
+    pool: PgPool,
+    /// The project's ingestion key.
+    key: String,
     // Go after everything that uses them.
     _files: TempDir,
     _services: Services,
@@ -106,6 +118,8 @@ impl World {
                 "agentId": registered["agentId"],
                 "agentKey": registered["agentKey"],
             }),
+            pool,
+            key,
             _files: files,
             _services: services,
         }))
@@ -225,6 +239,87 @@ fn an_agent_is_shown_as_unable_to_reach_its_host_only_when_it_says_so() -> TestR
         let status = world.ask("/api/resource-ai-access/status").await?;
         assert_eq!(cannot_reach(&status), None, "{status}");
         assert_eq!(status["agent"]["posture"]["reachable"], true, "{status}");
+        Ok(())
+    })
+}
+
+/// The Host AI agent of these settings at work against the server at `base`, until it is
+/// dropped.
+fn start_agent(base: &str, key: &str) -> TestResult<tokio::sync::watch::Sender<bool>> {
+    let env = EnvSource::from_pairs([
+        ("ONEUPTIME_URL", base),
+        ("ONEUPTIME_INGESTION_KEY", key),
+        ("HOST_NAME", HOST),
+    ]);
+    let context = CollectorContext {
+        config: Arc::new(AgentRuntimeConfig::from_env(
+            vec![CollectorKind::HostAi],
+            &env,
+        )?),
+        env: Arc::new(env),
+        otlp: Arc::new(OtlpExporter::new(OtlpExporterConfig::new(base, key))?),
+        health: Arc::new(HealthState::new(VERSION)),
+        http: reqwest::Client::new(),
+    };
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move { HostAiCollector::new().run(context, stopped).await });
+    Ok(stop)
+}
+
+/// A command the agent refuses, from the job it is handed to what OneUptime AI reads of it: the
+/// command never started, so there is nothing to look after or to undo by hand.
+#[test]
+fn a_command_the_agent_refuses_is_read_as_one_that_never_started() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(world) = World::new().await? else {
+            return Ok(());
+        };
+        // The agent itself takes the place of the one this world registered.
+        let path = "/resource-ai-agent-ingest/disconnect";
+        let answer = post_json(&world.server.router, path, &world.agent, &[]).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        let (base, _) = serve(world.server.router.clone()).await?;
+        let _agent = start_agent(&base, &world.key)?;
+
+        // A change, for an agent that only reads.
+        let job: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "RunnerJob" (version, "projectId", "stepId", status, "stepType", origin,
+                   script, payload, "timeoutInMs", "claimDeadlineAt", "targetResourceAiAgentId")
+               SELECT 1, agent."projectId", 'ai-command-1', 'Pending', 'ResourceCommand',
+                   'AiRemediation', 'systemctl restart nginx', $2, 20000,
+                   now() + interval '5 minutes', agent."_id"
+               FROM "ResourceAiAgent" agent WHERE agent."projectId" = $1
+               RETURNING "_id""#,
+        )
+        .bind(world.project)
+        .bind(json!({
+            "resourceType": "Host",
+            "resourceIdentifier": HOST,
+            "resourceId": world.host,
+            "program": "systemctl",
+            "args": ["restart", "nginx"],
+            "command": "systemctl restart nginx",
+            "tier": "SafeWrite",
+        }))
+        .fetch_one(&world.pool)
+        .await?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let job = loop {
+            let job = AgentJob::read(&world.pool, job).await?.ok_or("no job")?;
+            if job.has_ended() || std::time::Instant::now() > deadline {
+                break job;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert_eq!(job.status, "Failed", "{job:?}");
+        let why = job.error_message.as_deref().unwrap_or_default();
+        assert!(
+            why.starts_with("Refused by the Host AI agent: \"systemctl restart nginx\" changes the host, and this agent is read-only"),
+            "{job:?}"
+        );
+        assert_eq!(job.output.as_deref().unwrap_or_default(), "");
+        assert_eq!(job.exit_code, None);
+        assert_eq!(job.ran(), Ran::Never);
         Ok(())
     })
 }

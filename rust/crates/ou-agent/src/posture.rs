@@ -8,10 +8,12 @@
 //! its answer is reused for [`DEFAULT_PROBE_REFRESH`]: the agent looks once before it registers,
 //! then again every minute on a task of its own, so no heartbeat and no command waits for it.
 //!
-//! The Database, Cloud and XCP-ng executors look (Node's other executors' looks are not ported
-//! yet). An executor that has no look of its own ported reports none: its posture says what its
-//! configuration says, and OneUptime does not show it as unable to reach its resource.
+//! The Database, Cloud and XCP-ng executors look, and those of the container engines (Node's
+//! other executors' looks are not ported yet). An executor that has no look of its own ported
+//! reports none: its posture says what its configuration says, and OneUptime does not show it as
+//! unable to reach its resource.
 
+use crate::docker_ai::{is_container_engine, EngineLook};
 use crate::resource_ai::{
     merge_targets, ResourceAiConfig, MAX_POSTURE_LIST_ENTRIES, MAX_POSTURE_STRING_LENGTH,
 };
@@ -143,19 +145,21 @@ pub async fn probe_within(
     }
 }
 
-/// The look of the executor of `resource_type`, when it has one ported: the Database, Cloud and
-/// XCP-ng executors'.
+/// Whether the executor of `resource_type` has a look ported: the Database, Cloud and XCP-ng
+/// executors, and those of the container engines.
 pub fn has_probe(resource_type: Option<AiResourceType>) -> bool {
     match resource_type {
         Some(AiResourceType::DatabaseServer | AiResourceType::XcpNgPool) => true,
         Some(resource_type) => {
-            ou_resource_policy::cloud_catalog::CloudProvider::of(resource_type).is_some()
+            is_container_engine(resource_type)
+                || ou_resource_policy::cloud_catalog::CloudProvider::of(resource_type).is_some()
         }
         None => false,
     }
 }
 
-/// The executor's look at its resource, or `None` for an executor without one.
+/// The executor's look at its resource, or `None` for an executor without one and for a
+/// container engine's, whose looks remember one another ([`EngineLook`]).
 pub async fn probe_executor(config: &ResourceAiConfig, env: &EnvSource) -> Option<RawProbe> {
     let resource_type = config.resource_type?;
     if ou_resource_policy::cloud_catalog::CloudProvider::of(resource_type).is_some() {
@@ -202,6 +206,8 @@ pub struct PostureProber {
     env: EnvSource,
     timeout: Duration,
     latest: Arc<parking_lot::Mutex<Option<NormalizedProbe>>>,
+    /// The looks at a container engine.
+    engine: Option<EngineLook>,
 }
 
 impl PostureProber {
@@ -213,12 +219,20 @@ impl PostureProber {
             env: env.clone(),
             timeout: DEFAULT_PROBE_TIMEOUT,
             latest: Arc::new(parking_lot::Mutex::new(None)),
+            engine: EngineLook::new(config, env),
         }
     }
 
     /// The same, with another bound on one look (tests).
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    /// The same, asking `program` in place of a container engine's CLI (tests).
+    #[cfg(test)]
+    pub(crate) fn starting(mut self, program: &str) -> Self {
+        self.engine = self.engine.map(|engine| engine.starting(program));
         self
     }
 
@@ -233,9 +247,12 @@ impl PostureProber {
             return None;
         }
         let config = Arc::clone(&self.config);
-        let env = self.env.clone();
+        let (env, engine) = (self.env.clone(), self.engine.clone());
         let answer = probe_within(self.timeout, async move {
-            probe_executor(&config, &env).await.unwrap_or_default()
+            match engine {
+                Some(engine) => engine.take().await,
+                None => probe_executor(&config, &env).await.unwrap_or_default(),
+            }
         })
         .await;
         *self.latest.lock() = Some(answer.clone());
