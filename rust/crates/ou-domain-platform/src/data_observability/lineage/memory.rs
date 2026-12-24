@@ -2,6 +2,7 @@
 //! `9d77202ce4e`): tables, edges, pipelines, open alerts and dashboards, read the way the database
 //! reader reads them, every read written down.
 
+use crate::data_observability::lineage::alert::{AlertRow, AlertRowReader};
 use crate::data_observability::lineage::columns::{merge_column_mappings, ColumnMapping};
 use crate::data_observability::lineage::reader::{
     DashboardRow, Direction, EdgeRow, LineageReader, PipelineRow, TablePair, TableRow,
@@ -372,6 +373,96 @@ impl LineageReader for MemoryGraph {
             .get(&data_asset_id)
             .cloned()
             .unwrap_or_default())
+    }
+}
+
+/// Data alerts in memory, some the reader may not see, every read written down.
+#[derive(Debug, Default)]
+pub(crate) struct MemoryAlerts {
+    pub(crate) rows: Vec<AlertRow>,
+    pub(crate) hidden: HashSet<Uuid>,
+    pub(crate) columns: HashMap<Uuid, String>,
+    /// The checks behind them cannot be read.
+    pub(crate) are_checks_away: bool,
+    pub(crate) reads: Mutex<Vec<String>>,
+}
+
+impl MemoryAlerts {
+    pub(crate) fn on_table(&mut self, id: Uuid, table: u32, cause: Option<Uuid>) {
+        self.rows.push(AlertRow {
+            alert_id: id,
+            data_asset_id: Some(t(table)),
+            data_pipeline_id: None,
+            data_store_id: Some(uuid(5, 1)),
+            cause_alert_id: cause,
+        });
+    }
+
+    pub(crate) fn on_pipeline(&mut self, id: Uuid, pipeline: u32, cause: Option<Uuid>) {
+        self.rows.push(AlertRow {
+            alert_id: id,
+            data_asset_id: None,
+            data_pipeline_id: Some(p(pipeline)),
+            data_store_id: None,
+            cause_alert_id: cause,
+        });
+    }
+
+    pub(crate) fn on_store(&mut self, id: Uuid, cause: Option<Uuid>) {
+        self.rows.push(AlertRow {
+            alert_id: id,
+            data_asset_id: None,
+            data_pipeline_id: None,
+            data_store_id: Some(uuid(5, 1)),
+            cause_alert_id: cause,
+        });
+    }
+
+    fn is_seen(&self, id: Uuid) -> bool {
+        !self.hidden.contains(&id) && self.rows.iter().any(|row| row.alert_id == id)
+    }
+
+    fn row(&self, id: Uuid) -> Option<AlertRow> {
+        self.rows.iter().find(|row| row.alert_id == id).cloned()
+    }
+}
+
+#[async_trait]
+impl AlertRowReader for MemoryAlerts {
+    async fn read_alert(&self, alert_id: Uuid) -> Result<Option<AlertRow>, DbError> {
+        self.reads.lock().push(format!("alert:{alert_id}"));
+        let row = self.row(alert_id).filter(|_| self.is_seen(alert_id));
+        // The alert it is a consequence of: theirs to see too.
+        Ok(row.filter(|row| row.cause_alert_id.is_none_or(|cause| self.is_seen(cause))))
+    }
+
+    async fn read_subject(&self, alert_id: Uuid) -> Result<Option<AlertRow>, DbError> {
+        self.reads.lock().push(format!("subject:{alert_id}"));
+        Ok(self.row(alert_id).filter(|_| self.is_seen(alert_id)))
+    }
+
+    async fn read_consequences(
+        &self,
+        alert_id: Uuid,
+        limit: usize,
+    ) -> Result<(Vec<AlertRow>, usize), DbError> {
+        self.reads.lock().push(format!("consequences:{alert_id}"));
+        let rows: Vec<AlertRow> = self
+            .rows
+            .iter()
+            .filter(|row| row.cause_alert_id == Some(alert_id))
+            .filter(|row| self.is_seen(alert_id) && self.is_seen(row.alert_id))
+            .cloned()
+            .collect();
+        let total = rows.len();
+        Ok((rows.into_iter().take(limit).collect(), total))
+    }
+
+    async fn read_check_column(&self, alert_id: Uuid) -> Result<Option<String>, DbError> {
+        if self.are_checks_away {
+            return Err(DbError::Database("the database is away".to_string()));
+        }
+        Ok(self.columns.get(&alert_id).cloned())
     }
 }
 

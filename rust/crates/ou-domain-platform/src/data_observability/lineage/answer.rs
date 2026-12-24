@@ -59,6 +59,15 @@ pub const DATA_LINEAGE_ANSWER_LIMITS_FOR_SEVERAL: AnswerLimits = AnswerLimits {
     dashboards: 5,
 };
 
+/// The answer that an investigation of a data alert starts from: the problems, and a few of the
+/// rest, as it can ask for more.
+pub const DATA_LINEAGE_ANSWER_LIMITS_FOR_INVESTIGATION: AnswerLimits = AnswerLimits {
+    problems: 10,
+    others: 5,
+    loaders: 5,
+    dashboards: 5,
+};
+
 /// The longest pipeline error told: the pipeline's page has all of it.
 pub const MAX_DATA_LINEAGE_ANSWER_ERROR_LENGTH: usize = 200;
 /// The most failed pipelines told of one table, with their errors.
@@ -87,13 +96,13 @@ pub(crate) fn describe_duration(seconds: f64) -> String {
     format!("{} days", (hours / 24.0).round())
 }
 
-fn plural(count: usize, one: &str, many: &str) -> String {
+pub(super) fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
 /// A pipeline's error as an answer tells it: on one line, cut to what an answer carries
 /// (`clip`).
-fn clip(value: Option<&str>, length: usize) -> Option<String> {
+pub(crate) fn clip(value: Option<&str>, length: usize) -> Option<String> {
     let mut text = String::new();
     let mut in_space = false;
     for c in value.unwrap_or_default().chars() {
@@ -546,7 +555,10 @@ fn compare_nearest(a: &AnswerTable, b: &AnswerTable) -> std::cmp::Ordering {
 
 /// The tables of a loader or a dashboard, named (`nameTables`): those with a problem first, then
 /// the nearest, at most the most named - the rest counted.
-fn name_tables(node_ids: &[&str], tables: &HashMap<String, AnswerTable>) -> (Vec<String>, usize) {
+pub(super) fn name_tables(
+    node_ids: &[&str],
+    tables: &HashMap<String, AnswerTable>,
+) -> (Vec<String>, usize) {
     let mut seen = HashSet::new();
     let mut named: Vec<&AnswerTable> = node_ids
         .iter()
@@ -855,7 +867,7 @@ fn other_database_of<'a>(table: &'a AnswerTable, database: Option<&str>) -> Opti
 }
 
 /// A table's name, with its database when that is another.
-fn name_of(table: &AnswerTable, database: Option<&str>) -> String {
+pub(super) fn name_of(table: &AnswerTable, database: Option<&str>) -> String {
     match other_database_of(table, database) {
         Some(other) => format!("{} ({other})", table.table),
         None => table.table.clone(),
@@ -863,7 +875,7 @@ fn name_of(table: &AnswerTable, database: Option<&str>) -> String {
 }
 
 /// "raw.a, raw.b and 3 more tables".
-fn list_named_tables(tables: &[String], untold: usize) -> String {
+pub(super) fn list_named_tables(tables: &[String], untold: usize) -> String {
     let more = if untold > 0 {
         format!(" and {}", plural(untold, "more table", "more tables"))
     } else {
@@ -872,7 +884,7 @@ fn list_named_tables(tables: &[String], untold: usize) -> String {
     format!("{}{more}", tables.join(", "))
 }
 
-fn steps_of(table: &AnswerTable, is_upstream: bool) -> String {
+pub(super) fn steps_of(table: &AnswerTable, is_upstream: bool) -> String {
     format!(
         "{} {}",
         plural(table.steps, "step", "steps"),
