@@ -14,7 +14,7 @@
 //!   - XCP-ng (`POST /probe/xcp-ng/work`)
 //!   - Storage Array (`POST /probe/storage-array/work`)
 //!   - OpenStack Cloud (`POST /probe/openstack/work`)
-//!   - OpenStack Checks (`POST /probe/openstack/checks/work`)
+//!   - OpenStack Checks (`POST /probe/openstack/checks/work`, `openstack_checks.rs`)
 //!   - Data Security (`POST /probe/data-security/work`)
 
 use chrono::{DateTime, Utc};
@@ -499,6 +499,7 @@ mod data_and_snmp;
 mod device_diagnostics;
 mod discovery_scan_reports;
 mod network_devices;
+mod openstack_checks;
 mod snmp_trap_report;
 mod snmp_trap_users;
 
