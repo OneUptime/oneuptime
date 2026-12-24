@@ -556,8 +556,7 @@ pub(super) const EXECUTION_LOG_SELECT: &str = r#"SELECT jsonb_build_object('id',
             WHEN e."triggeredByIncidentEpisodeId" IS NOT NULL THEN jsonb_build_array('incidentEpisode', e."triggeredByIncidentEpisodeId")
             WHEN e."triggeredByAlertEpisodeId" IS NOT NULL THEN jsonb_build_array('alertEpisode', e."triggeredByAlertEpisodeId")
             ELSE jsonb_build_array('testPage', e."_id") END,
-        'triggerTitle', COALESCE(CASE WHEN e."testPageRecordKind" IS NOT NULL THEN e."pageMessage" END,
-            (SELECT i."title" FROM "Incident" i WHERE i."_id" = e."triggeredByIncidentId"),
+        'triggerTitle', COALESCE((SELECT i."title" FROM "Incident" i WHERE i."_id" = e."triggeredByIncidentId"),
             (SELECT a."title" FROM "Alert" a WHERE a."_id" = e."triggeredByAlertId"),
             (SELECT x."title" FROM "IncidentEpisode" x WHERE x."_id" = e."triggeredByIncidentEpisodeId"),
             (SELECT y."title" FROM "AlertEpisode" y WHERE y."_id" = e."triggeredByAlertEpisodeId")),

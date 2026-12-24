@@ -9,16 +9,18 @@ use ou_markdown::FeedMarkdown;
 use ou_notifications::notification_line;
 
 /// A line of the message, after its icon.
-enum Line<'a> {
+pub(super) enum Line<'a> {
     Bold(&'static str, String),
     Words(&'static str, String),
+    /// A sentence without an icon.
+    Plain(String),
     Link(&'static str, String, &'a str),
 }
 
 impl Line<'_> {
     /// As Markdown. What people typed reads as they typed it: a title cannot become an image, a
     /// mention, or a link that hides where it goes.
-    fn markdown(&self) -> String {
+    pub(super) fn markdown(&self) -> String {
         let text = match self {
             Self::Bold(icon, words) => {
                 FeedMarkdown::template(&[format!("{icon} **").as_str(), "**"], &[words.into()])
@@ -26,6 +28,7 @@ impl Line<'_> {
             Self::Words(icon, words) => {
                 FeedMarkdown::template(&[format!("{icon} ").as_str(), ""], &[words.into()])
             }
+            Self::Plain(words) => FeedMarkdown::template(&["", ""], &[words.into()]),
             Self::Link(icon, words, address) => FeedMarkdown::template(
                 &[format!("{icon} [").as_str(), "](", ")"],
                 &[words.into(), (*address).into()],
@@ -34,10 +37,11 @@ impl Line<'_> {
         text.to_string()
     }
 
-    fn html(&self) -> String {
+    pub(super) fn html(&self) -> String {
         match self {
             Self::Bold(icon, words) => format!("{icon} <b>{}</b>", escape_html_basic(words)),
             Self::Words(icon, words) => format!("{icon} {}", escape_html_basic(words)),
+            Self::Plain(words) => escape_html_basic(words),
             Self::Link(icon, words, address) => format!(
                 "{icon} <a href=\"{}\">{}</a>",
                 escape_html_basic(address),

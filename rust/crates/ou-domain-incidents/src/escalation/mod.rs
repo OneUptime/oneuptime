@@ -296,7 +296,7 @@ pub struct ExecutionLogRecord {
     pub record_kind: TriggeredRecordKind,
     /// Triggered record UUID.
     pub record_id: String,
-    /// Human-readable reason / title.
+    /// Human-readable reason / title. Empty for a test page, which is about no record.
     pub trigger_title: String,
     /// Current run status.
     pub status: OnCallDutyPolicyStatus,
@@ -585,6 +585,15 @@ pub struct StartExecutionRequest {
     pub trigger_title: String,
     /// Whether this is a test page / fire drill.
     pub is_test_page: bool,
+}
+
+/// What a run that only tests a policy stands in for, and who sent it.
+#[derive(Debug, Clone)]
+pub struct TestRun {
+    /// `Incident` or `Alert`.
+    pub record_kind: String,
+    pub severity_id: Option<String>,
+    pub sent_by_user_id: Option<String>,
 }
 
 /// Outcome of a single escalation advance attempt.
