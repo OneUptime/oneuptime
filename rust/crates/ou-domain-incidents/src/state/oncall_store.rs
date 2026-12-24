@@ -444,6 +444,29 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         );
         Ok(0)
     }
+    /// Writes that a person passes `pages` of theirs on: the `line` of the run that says so, the
+    /// pages, and their notifications that are still going out. In PostgreSQL all of it is
+    /// written or nothing; this one is for a store whose writes do not fail.
+    async fn pass_pages_on(
+        &self,
+        line: crate::escalation::ExecutionLogTimelineRecord,
+        pages: Vec<crate::escalation::UserOnCallLogRecord>,
+    ) -> Result<(), DomainError> {
+        let message = line.status_message.clone();
+        let passed_on_at = line.created_at;
+        self.add_execution_log_timeline(line).await?;
+        for mut page in pages {
+            let id = page.id.clone();
+            page.status = crate::escalation::UserNotificationExecutionStatus::PassedOn;
+            page.status_message = Some(message.clone());
+            page.updated_at = passed_on_at;
+            self.upsert_user_on_call_log(page).await?;
+            let from = &crate::escalation::PASS_ON_MOVES_ON_FROM;
+            self.transition_user_on_call_log_timelines_status(&id, from, "Passed On", &message)
+                .await?;
+        }
+        Ok(())
+    }
     /// Resolves human-readable display names (`name`, else `email`) for `user_ids` in `project_id`
     /// (used for spoken pass-on answers & link pages, `#13929` / `#13876`).
     async fn resolve_user_display_names(
