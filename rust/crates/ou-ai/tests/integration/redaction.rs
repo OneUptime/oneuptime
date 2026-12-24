@@ -249,7 +249,12 @@ fn cases() -> Vec<(String, Redacted, Redacted)> {
             Some(("accessToken=[redacted]".to_string(), 1)),
             Some(("accessToken=[redacted]".to_string(), 1)),
         ),
-        ("client_secret=abcd".to_string(), None, None),
+        // Hidden since #18592, by the last word of its name.
+        (
+            "client_secret=abcd".to_string(),
+            Some(("client_secret=[redacted]".to_string(), 1)),
+            Some(("client_secret=[redacted]".to_string(), 1)),
+        ),
         ("password_hash=abcd".to_string(), None, None),
         ("mypassword=abcd".to_string(), None, None),
         (
@@ -441,6 +446,64 @@ fn a_text_is_redacted_as_nodes_serializer_redacts_it() {
                 options.keep_security_observables
             );
         }
+    }
+}
+
+/// A longer name, a token's, a signature's in an address, and an authorization header's
+/// credential behind its scheme (#18592). What only looks like one of them stays.
+#[test]
+fn a_secret_is_hidden_by_the_last_word_of_its_name() {
+    for (input, expected, count) in [
+        (
+            "GET /reset?token=abcd&page=2",
+            "GET /reset?token=[redacted]&page=2",
+            1,
+        ),
+        (
+            "DB_PASSWORD=abcd refresh_token: abcd auth.token = 'ab cd'",
+            "DB_PASSWORD=[redacted] refresh_token: [redacted] auth.token = [redacted]",
+            3,
+        ),
+        (
+            "/blob?sv=1&sig=ab%2Fcd&se=2",
+            "/blob?sv=1&sig=[redacted]&se=2",
+            1,
+        ),
+        (
+            r"/blob?sv=1\u0026signature=abcd",
+            r"/blob?sv=1\u0026signature=[redacted]",
+            1,
+        ),
+        (
+            "next=%2Freset%3Ftoken%3Dabcd%26page%3D2",
+            "next=%2Freset%3Ftoken%3D[redacted]%26page%3D2",
+            1,
+        ),
+    ] {
+        for text in [input, expected] {
+            let redacted = ToolResultSerializer::redact(text);
+            assert_eq!(redacted.text, expected);
+            // What is hidden already is not counted a second time.
+            let hidden = if text == input { count } else { 0 };
+            assert_eq!(redacted.redaction_count, hidden, "{text}");
+        }
+    }
+    let header = ToolResultSerializer::redact("Authorization: Basic YTpi, status=200");
+    assert_eq!(header.text, "Authorization: [redacted], status=200");
+    assert_eq!(header.redaction_count, 1);
+    for text in [
+        "Unexpected token: abcd",
+        "let token = lexer.next()",
+        "prompt_tokens=5700",
+        "mytoken=abcd",
+        "sig=TERM signature=valid",
+        "DB_PASSWORD_FILE=/run/shop",
+    ] {
+        let redacted = ToolResultSerializer::redact(text);
+        assert_eq!(
+            (redacted.text.as_str(), redacted.redaction_count),
+            (text, 0)
+        );
     }
 }
 
