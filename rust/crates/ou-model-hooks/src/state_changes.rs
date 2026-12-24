@@ -177,12 +177,25 @@ impl RecordStates {
             || matches!((order_of(state), first), (Some(order), Some(first)) if order >= first)
     }
 
+    fn state(&self, id: &str) -> Option<&PgRow> {
+        let is_it =
+            |state: &&PgRow| text_of(state, "_id").is_some_and(|of| of.eq_ignore_ascii_case(id));
+        self.states.iter().find(is_it)
+    }
+
+    /// Whether a record in the state `from` may be moved into `to`: into another state that is not
+    /// placed before it. A record without a state may be moved into any.
+    pub fn may_move(&self, from: Option<&str>, to: &str) -> bool {
+        let order = |id| self.state(id).and_then(order_of);
+        from.is_none_or(|from| {
+            !from.eq_ignore_ascii_case(to)
+                && !matches!((order(from), order(to)), (Some(from), Some(to)) if to <= from)
+        })
+    }
+
     /// What the state `id` means; none for one the project does not have.
     pub fn get(&self, id: &str) -> Option<StateMeaning> {
-        let state = self
-            .states
-            .iter()
-            .find(|state| text_of(state, "_id").is_some_and(|of| of.eq_ignore_ascii_case(id)))?;
+        let state = self.state(id)?;
         let [first, under_way, over, complete] = self.flags;
         let is_complete = self.reaches(state, complete);
         let is_under_way = self.reaches(state, under_way);
@@ -616,6 +629,30 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn a_record_is_moved_on_and_never_back() {
+        let states = states(
+            false,
+            json!([
+                { "_id": "a", "name": "Identified", "order": 1 },
+                { "_id": "b", "name": "Acknowledged", "order": 2 },
+                { "_id": "c", "name": "Twin", "order": 2 },
+                { "_id": "d", "name": "Unplaced", "order": null },
+            ]),
+        );
+        let later = |from: Option<&str>| {
+            let ids = ["a", "b", "c", "d"].into_iter();
+            ids.filter(|to| states.may_move(from, to))
+                .collect::<String>()
+        };
+        assert_eq!(later(None), "abcd");
+        assert_eq!(later(Some("A")), "bcd");
+        assert_eq!(later(Some("b")), "d");
+        assert_eq!(later(Some("d")), "abc");
+        // One the project no longer has says nothing of its place.
+        assert_eq!(later(Some("gone")), "abcd");
     }
 
     #[test]

@@ -339,6 +339,7 @@ impl Teams {
                 ..BrokenNotice::default()
             },
             on_call_pages,
+            public_note_approvals: Some(Arc::new(on_call.public_note_asks())),
             ..NotificationRouterState::default()
         }
         .with_pg_stores(pool, service, None);
@@ -501,25 +502,26 @@ impl Teams {
         form: &Value,
         (picked, message): (&[&str], &str),
     ) -> TestResult {
-        let values = |id: &str| {
-            let choices = field(form, id).and_then(|field| field["choices"].as_array());
-            let picked: Vec<&str> = choices
-                .into_iter()
-                .flatten()
-                .filter(|choice| picked.iter().any(|title| choice["title"] == *title))
-                .filter_map(|choice| choice["value"].as_str())
-                .collect();
-            picked.join(",")
-        };
         let mut fields = json!({
-            "pageTargets": values("pageTargets"),
+            "pageTargets": picks(form, "pageTargets", picked),
             "pageMessage": message,
         });
         if field(form, "pageAs").is_some() {
-            fields["pageAs"] = json!(values("pageAs"));
+            fields["pageAs"] = picks(form, "pageAs", picked);
         }
         self.press(person, place, form, ("Page", fields)).await
     }
+}
+
+/// What Teams sends of a list in which these titles are picked.
+pub(crate) fn picks(card: &Value, id: &str, titles: &[&str]) -> Value {
+    let choices = field(card, id).and_then(|field| field["choices"].as_array());
+    let choices = choices.into_iter().flatten();
+    let picked: Vec<&str> = choices
+        .filter(|choice| titles.iter().any(|title| choice["title"] == *title))
+        .filter_map(|choice| choice["value"].as_str())
+        .collect();
+    json!(picked.join(","))
 }
 
 /// The titles of what a list offers.

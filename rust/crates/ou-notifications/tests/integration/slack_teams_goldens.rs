@@ -2,8 +2,8 @@
 //! - Teams Incoming Webhook `MessageCard`: sections, facts, Description/Note text
 //!   preservation, `potentialAction` OpenUri buttons, link-only line omission,
 //!   Markdown pipe table -> HTML `<table>`, fenced code protection, and 24 KiB fit.
-//! - Slack Block Kit golden parity: header, mrkdwn, overflow menu
-//!   `oneuptime_overflow_actions`, per-section budgets, and `SLACK_TRUNCATED_SECTION_NOTE`.
+//! - Slack Block Kit golden parity: header, mrkdwn, overflow menu `MoreActions`,
+//!   per-section budgets, and `SLACK_TRUNCATED_SECTION_NOTE`.
 //! - Single-flight OAuth token refresh deduplication on `MicrosoftTeamsClient`.
 //! - HTTP 429 (`Retry-After`) and 5xx backoff retries on `SlackClient` and
 //!   `MicrosoftTeamsClient`.
@@ -210,8 +210,8 @@ fn slack_blocks_golden_includes_overflow_menu_and_truncation_note() {
     assert!(
         actions
             .iter()
-            .any(|el| el["type"] == "overflow" && el["action_id"] == "oneuptime_overflow_actions"),
-        "expected overflow menu `oneuptime_overflow_actions` when > 5 buttons: {actions:?}"
+            .any(|el| el["type"] == "overflow" && el["action_id"] == "MoreActions"),
+        "expected overflow menu `MoreActions` when > 5 buttons: {actions:?}"
     );
 }
 

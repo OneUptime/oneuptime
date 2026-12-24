@@ -83,14 +83,23 @@ impl CardZone {
         }
     }
 
+    /// A moment on the zone's clocks.
+    fn written(self, at: DateTime<Utc>, format: &str) -> String {
+        match self {
+            Self::Named(zone) => at.with_timezone(&zone).format(format).to_string(),
+            Self::Offset(offset) => at.with_timezone(&offset).format(format).to_string(),
+        }
+    }
+
     /// "Oct 1, 2026, 14:00 (America/New_York)"
     pub(crate) fn show(self, at: DateTime<Utc>) -> String {
-        const FORMAT: &str = "%b %-d, %Y, %H:%M";
-        let clock = match self {
-            Self::Named(zone) => at.with_timezone(&zone).format(FORMAT).to_string(),
-            Self::Offset(offset) => at.with_timezone(&offset).format(FORMAT).to_string(),
-        };
+        let clock = self.written(at, "%b %-d, %Y, %H:%M");
         format!("{clock} ({})", self.name())
+    }
+
+    /// The day and the time as the fields of a card hold them: "2026-10-01" and "14:00".
+    pub(crate) fn day_and_time(self, at: DateTime<Utc>) -> (String, String) {
+        (self.written(at, "%Y-%m-%d"), self.written(at, "%H:%M"))
     }
 }
 
@@ -155,14 +164,19 @@ mod tests {
         for (date, time) in [("2026-13-01", "14:00"), ("2026-10-01", "2 pm"), ("", "")] {
             assert_eq!(new_york.moment(date, time), None);
         }
-        let shown = new_york
-            .moment("2026-10-01", "14:00")
-            .map(|at| (new_york.show(at), half_past.show(at)));
+        let shown = new_york.moment("2026-10-01", "14:00").map(|at| {
+            (
+                new_york.show(at),
+                half_past.show(at),
+                half_past.day_and_time(at),
+            )
+        });
         assert_eq!(
             shown,
             Some((
                 "Oct 1, 2026, 14:00 (America/New_York)".to_owned(),
-                "Oct 1, 2026, 14:30 (UTC-03:30)".to_owned()
+                "Oct 1, 2026, 14:30 (UTC-03:30)".to_owned(),
+                ("2026-10-01".to_owned(), "14:30".to_owned())
             ))
         );
     }
