@@ -870,6 +870,38 @@ async fn streaming_rows_observer_read_endpoint_ping_and_readonly_error_paths(
     Ok(())
 }
 
+/// While ClickHouse is away its rows are tried again every few seconds.
+#[tokio::test]
+async fn a_flush_that_delivers_nothing_writes_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let syncs = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&syncs);
+    let sync = Box::new(move |_: &std::fs::File| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    });
+    let wal = LocalDiskWal::open_with_sync(WalConfig::new(dir.path()), sync)?;
+    for table in ["LogItemV3", "SpanItemV3"] {
+        wal.append_sync(&WalRecord {
+            table: table.into(),
+            payload: b"{\"n\":1}\n{\"n\":2}\n".to_vec(),
+        })?;
+    }
+    let held = wal.read_all_sync()?;
+    assert_eq!(syncs.swap(0, Ordering::SeqCst), 2);
+
+    let (url, server) =
+        spawn_custom_ch_server(|_, _| ("503 Service Unavailable", b"overloaded".to_vec())).await?;
+    let client = ClickHouseClient::new(ClickHouseConfig::new(url))?;
+    for _ in 0..3 {
+        assert!(client.flush_wal_detailed(&wal).await.is_err());
+    }
+    assert_eq!(syncs.load(Ordering::SeqCst), 0);
+    assert_eq!(wal.read_all_sync()?, held);
+    server.abort();
+    Ok(())
+}
+
 #[tokio::test]
 async fn wal_flush_covers_empty_segments_dlq_partial_splits_and_transient_rewrites(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -888,7 +920,7 @@ async fn wal_flush_covers_empty_segments_dlq_partial_splits_and_transient_rewrit
         payload: b"{\"tmp\":1}\n".to_vec(),
     })?;
     wal.seal_active_segment();
-    std::fs::write(dir.path().join("wal").join("wal-00000002.seg"), b"")?;
+    std::fs::write(dir.path().join("wal").join("wal-00000002.segz"), b"")?;
     wal.append_sync(&WalRecord {
         table: "LogItemV3".into(),
         payload: b"{\"ok\":1}\n".to_vec(),

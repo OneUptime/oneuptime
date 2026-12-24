@@ -27,6 +27,7 @@ pub mod value_match;
 pub mod wal;
 pub mod wal_claim;
 mod wal_line;
+mod wal_segment;
 
 pub use change_events::{
     append_change_event_to_buffer, build_change_event_db_row, build_deployment_status_change_entry,
