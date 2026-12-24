@@ -45,12 +45,13 @@ fn vonage_jwt(body: &[u8]) -> String {
 }
 
 /// A Plivo webhook's V3 signature of `params` posted to `url` with `nonce`
-/// (`verifyPlivoV3Signature`): the URL, the parameters sorted by name, and the nonce.
+/// (`verifyPlivoV3Signature`): the URL, the parameters sorted by name, and the nonce. They are
+/// the URL's query when it has none.
 fn plivo_signature(url: &str, params: &BTreeMap<&str, &str>, nonce: &str) -> String {
     let mut input = url.to_owned();
     let posted: String = params.iter().map(|(k, v)| format!("{k}{v}")).collect();
     if !posted.is_empty() {
-        input.push('.');
+        input.push(if url.contains('?') { '.' } else { '?' });
         input.push_str(&posted);
     }
     input.push('.');

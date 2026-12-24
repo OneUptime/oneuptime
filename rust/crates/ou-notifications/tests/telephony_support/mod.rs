@@ -1,18 +1,22 @@
 //! Accounts with providers of SMS and calls as a project saves them, a dispatcher that asks a
 //! stand-in instead of every provider, and a page that somebody is called about.
 
+use std::sync::Arc;
+
 use aws_lc_rs::encoding::AsDer as _;
 use aws_lc_rs::error::Unspecified;
 use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
+use axum::Router;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use ou_db_pg::{InteractionProps, PgRow, PgService};
+use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::{InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
-use ou_notifications::router::ProjectCallSmsConfigRecord;
+use ou_notifications::router::{NotificationRouterState, ProjectCallSmsConfigRecord};
 use ou_notifications::voice_sms::OutgoingMessage;
 use ou_notifications::{
     project_call_sms_config_to_alternative_config, AlternativeProviderConfig,
-    AlternativeTelephonyDispatcher,
+    AlternativeTelephonyDispatcher, TwimlStep,
 };
 use ou_schema_ir::find_pg_table;
 use serde_json::{json, Value};
@@ -20,10 +24,17 @@ use sqlx::{PgPool, Row};
 use url::Url;
 use uuid::Uuid;
 
-use crate::router_support::BoxError;
+use crate::router_support::{router, BoxError};
+use crate::support::{Answer, FakeServer};
 
 /// Where the installation is reached.
 pub const PUBLIC_URL: &str = "https://oneuptime.example.com";
+
+/// Who a [`PagedCall`] calls.
+pub const PAGED: &str = "+15551112222";
+
+/// The secret in the addresses a provider tells about a [`PagedCall`].
+pub const CALL_TOKEN: &str = "token-of-the-call";
 
 /// What a project saved for `provider` (Node's name of it) with the dashboard's form.
 pub fn project_config(
@@ -296,4 +307,100 @@ pub async fn page_status(pool: &PgPool, id: Uuid) -> Result<Option<String>, sqlx
         .fetch_one(pool)
         .await?
         .try_get("status")
+}
+
+/// A call that pages somebody, through the account their project has with a provider.
+pub struct PagedCall {
+    _database: ou_testkit::TestPgDatabase,
+    pub pool: PgPool,
+    pub app: Router,
+    /// The stand-in for the provider.
+    pub provider: FakeServer,
+    /// What the servers of the installation share.
+    pub shared: Arc<dyn CacheBackend>,
+    pub log: Uuid,
+    pub page: Uuid,
+    dispatcher: Arc<AlternativeTelephonyDispatcher>,
+    account: ProjectCallSmsConfigRecord,
+}
+
+impl PagedCall {
+    /// The call, of a project whose `provider` answers `answers`.
+    pub async fn through(
+        provider: &str,
+        settings: Value,
+        secrets: &Value,
+        answers: Vec<Answer>,
+    ) -> Result<Option<Self>, BoxError> {
+        let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(None);
+        };
+        let [project, user, page, log] = std::array::from_fn(|_| Uuid::new_v4());
+        seed_page(&pool, project, user, page).await?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let account = project_config(provider, settings.clone(), secrets);
+        save_account(&service, &project.to_string(), provider, settings, secrets).await?;
+        sqlx::query(
+            r#"INSERT INTO "CallLog" (
+                   "_id", "projectId", "toNumber", "callData", "status", "statusCallbackToken",
+                   "userOnCallLogTimelineId", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, $3, '{}', 'Calling', $4, $5, NOW(), NOW(), 1)"#,
+        )
+        .bind(log)
+        .bind(project)
+        .bind(PAGED)
+        .bind(CALL_TOKEN)
+        .bind(page)
+        .execute(&pool)
+        .await?;
+
+        let provider = FakeServer::start(answers).await?;
+        let shared: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(16));
+        let state = NotificationRouterState {
+            alternative_dispatcher: Arc::new(dispatcher_asking(&provider.base)?),
+            twilio_public_base_url: PUBLIC_URL.to_owned(),
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(pool.clone(), service, Some(Arc::clone(&shared)));
+        Ok(Some(Self {
+            _database: database,
+            pool,
+            dispatcher: Arc::clone(&state.alternative_dispatcher),
+            app: router(state),
+            provider,
+            shared,
+            log,
+            page,
+            account,
+        }))
+    }
+
+    /// Has the provider call the person on call, for a page of these `steps`.
+    pub async fn place(&self, steps: &[TwimlStep], language: &str) -> Result<(), BoxError> {
+        let config = project_call_sms_config_to_alternative_config(&self.account)
+            .ok_or("no provider")?
+            .for_message(OutgoingMessage {
+                is_call: true,
+                public_url: PUBLIC_URL,
+                log: Some((self.log.to_string(), CALL_TOKEN)),
+                steps,
+                language,
+                ..OutgoingMessage::default()
+            });
+        self.dispatcher
+            .dispatch(&config, PAGED, "Disk full on db-1.", true)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn log_says(&self) -> Result<(Option<String>, Option<String>), sqlx::Error> {
+        call_status(&self.pool, self.log).await
+    }
+
+    pub async fn page_says(&self) -> Result<Option<String>, sqlx::Error> {
+        page_status(&self.pool, self.page).await
+    }
 }

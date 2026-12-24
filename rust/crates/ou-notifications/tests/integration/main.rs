@@ -73,6 +73,7 @@ mod on_call_page_merge;
 mod on_call_rule_claims;
 mod pg_and_valkey_stores;
 mod phone_numbers_pg;
+mod plivo_calls_pg;
 mod provider_answers;
 mod provider_requests;
 mod provider_servers_pg;

@@ -4,14 +4,13 @@
 //! asked to speak, to listen for a key and to hang up. What the call is to say is kept until then
 //! where every server of the installation finds it.
 
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::Utc;
 use http::{header, HeaderMap, HeaderName, HeaderValue};
-use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_cache::CacheBackend;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -19,6 +18,7 @@ use url::{Position, Url};
 use uuid::Uuid;
 
 use super::asker::{credential, header_value, json_headers, Asker, Purpose};
+use super::kept_calls::KeptCalls;
 use super::{ask, filled, missing, object, refused, Message, Request};
 use crate::voice_sms::provider_words::{provider_name, scrubbed_provider_text, AZURE_DOMAINS};
 use crate::voice_sms::{
@@ -30,11 +30,11 @@ const SMS_PATH: &str = "/sms?api-version=2021-03-07";
 const CALLS_PATH: &str = "/calling/callConnections";
 const CALLS_VERSION: &str = "api-version=2024-04-15";
 
-/// Where a call is kept while it rings (Node `ACS_CALL_STATE_NAMESPACE`).
-const CALL_NAMESPACE: &str = "azure-acs-call-state";
-const CALL_KEPT_FOR: Duration = Duration::from_secs(900);
-/// The calls this process placed, for an installation without a cache its servers share.
-static PLACED_HERE: LazyLock<LocalCacheBackend> = LazyLock::new(|| LocalCacheBackend::new(10_000));
+/// The calls that ring (Node `ACS_CALL_STATE_NAMESPACE`).
+const CALLS: KeptCalls = KeptCalls {
+    namespace: "azure-acs-call-state",
+    kept_for: Duration::from_secs(900),
+};
 
 pub(super) fn sms(message: &Message<'_>) -> Result<Request, TelephonyError> {
     let Some(sender) = message.sms_sender() else {
@@ -131,7 +131,7 @@ pub(super) async fn call(
         gather_timeout_seconds: keypad.map(AlternativeCallGather::wait_seconds),
         gather_response_url: keypad.and_then(|keypad| keypad.action_url.clone()),
     };
-    placed.keep(shared).await;
+    CALLS.keep(log, json!(placed).to_string(), shared).await;
     Ok(request)
 }
 
@@ -153,35 +153,12 @@ pub(crate) struct PlacedCall {
 }
 
 impl PlacedCall {
-    async fn keep(&self, shared: Option<&dyn CacheBackend>) {
-        let key = format!("{CALL_NAMESPACE}-{}", self.call_log_id);
-        let written = json!(self).to_string();
-        let kept = match shared {
-            Some(shared) => shared.set(&key, written.clone(), CALL_KEPT_FOR).await,
-            None => Ok(()),
-        };
-        if let Err(error) = kept.and(PLACED_HERE.set(&key, written, CALL_KEPT_FOR).await) {
-            tracing::warn!(%error, call_log_id = self.call_log_id, "What a call is to say could not be kept: if another server hears that it was answered, it says nothing");
-        }
-    }
-
     /// The call of the log `call_log_id`, while it is known.
     pub(crate) async fn of_log(
         call_log_id: &str,
         shared: Option<&dyn CacheBackend>,
     ) -> Option<Self> {
-        let key = format!("{CALL_NAMESPACE}-{call_log_id}");
-        let anywhere = match shared {
-            Some(shared) => shared.get(&key).await.unwrap_or_else(|error| {
-                tracing::warn!(%error, call_log_id, "What a call is to say could not be read");
-                None
-            }),
-            None => None,
-        };
-        let written = match anywhere {
-            Some(written) => written,
-            None => PLACED_HERE.get(&key).await.ok().flatten()?,
-        };
+        let written = CALLS.of_log(call_log_id, shared).await?;
         serde_json::from_str(&written).ok()
     }
 

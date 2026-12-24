@@ -7,8 +7,9 @@ use crate::router::{
 use crate::secret_messages::{kept_call_words, CALL_NOT_LOGGED};
 use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
 use crate::voice_sms::{
-    build_plivo_voice_xml, verify_plivo_v3_signature, verify_sip_voice_gateway_signature,
-    AlternativeCallGather, TelephonyProviderKind,
+    build_plivo_voice_xml, build_plivo_voice_xml_with_steps, plivo_answer_of_log,
+    verify_plivo_v3_signature, verify_sip_voice_gateway_signature, AlternativeCallGather,
+    TelephonyProviderKind, TwimlStep,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, RawQuery, State};
@@ -23,6 +24,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::*;
+
+/// What Plivo is told to do once a key was pressed.
+const HANG_UP_PLIVO_XML: &str =
+    r#"<?xml version="1.0" encoding="UTF-8"?><Response><Hangup/></Response>"#;
 
 // ============================================================================
 // What a webhook is checked with
@@ -996,8 +1001,8 @@ pub async fn handle_vonage_call_status_callback(
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
 
-/// `POST /call/plivo-answer/{call_log_id}/{token}` (`PlivoDeliveryCallback.ts`):
-/// returns Plivo `<Response><Speak>...</Speak><Hangup/></Response>` XML.
+/// `POST /call/plivo-answer/{call_log_id}/{token}` (`PlivoDeliveryCallback.ts`): somebody
+/// answered a call Plivo placed, and hears what it is to say. The key they press comes here too.
 pub async fn handle_plivo_answer_webhook(
     State(state): State<Arc<NotificationRouterState>>,
     Path((call_log_id, token)): Path<(String, String)>,
@@ -1043,29 +1048,21 @@ pub async fn handle_plivo_answer_webhook(
         return json_error(StatusCode::FORBIDDEN, "invalid plivo signature");
     }
 
-    let xml = match call_words(&state, store.as_ref(), &log.id).await {
-        Some(call_data) => {
-            let voice = call_data.get("voice").and_then(Value::as_str);
-            let lang = call_data.get("language").and_then(Value::as_str);
-            let steps: Vec<crate::voice_sms::TwimlStep> = call_data
-                .get("steps")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                .unwrap_or_default();
-            let fallback_msg = extract_spoken_message(&call_data);
-            if !steps.is_empty() {
-                crate::voice_sms::build_plivo_voice_xml_with_steps(
-                    &steps,
-                    fallback_msg.as_deref(),
-                    voice,
-                    lang,
-                )
-            } else if let Some(msg) = fallback_msg {
-                build_plivo_voice_xml(&msg, voice, lang)
-            } else {
-                FALLBACK_PLIVO_XML.to_owned()
+    let xml = if let Some(key) = form_or_json_str(None, &form_body, &["Digits"]) {
+        if let Some(page) = log.user_on_call_log_timeline_id.as_deref() {
+            if let Err(error) = store.apply_on_call_keypad_digit(page, &key).await {
+                tracing::error!(%error, call_log_id = %log.id, "The key pressed on a call through Plivo could not be applied");
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "failed to apply keypad action",
+                );
             }
         }
-        None => FALLBACK_PLIVO_XML.to_owned(),
+        HANG_UP_PLIVO_XML.to_owned()
+    } else if let Some(kept) = plivo_answer_of_log(&log.id, state.cache.as_deref()).await {
+        kept
+    } else {
+        plivo_xml_of(call_words(&state, store.as_ref(), &log.id).await)
     };
     (
         StatusCode::OK,
@@ -1073,6 +1070,27 @@ pub async fn handle_plivo_answer_webhook(
         xml,
     )
         .into_response()
+}
+
+/// What a call says whose answer is no longer kept, from its words.
+fn plivo_xml_of(words: Option<Value>) -> String {
+    let Some(call_data) = words else {
+        return FALLBACK_PLIVO_XML.to_owned();
+    };
+    let voice = call_data.get("voice").and_then(Value::as_str);
+    let language = call_data.get("language").and_then(Value::as_str);
+    let steps: Vec<TwimlStep> = call_data
+        .get("steps")
+        .and_then(|steps| serde_json::from_value(steps.clone()).ok())
+        .unwrap_or_default();
+    let words = extract_spoken_message(&call_data);
+    if !steps.is_empty() {
+        build_plivo_voice_xml_with_steps(&steps, words.as_deref(), voice, language)
+    } else if let Some(words) = words {
+        build_plivo_voice_xml(&words, voice, language)
+    } else {
+        FALLBACK_PLIVO_XML.to_owned()
+    }
 }
 
 /// `POST /call/plivo-status-callback/{call_log_id}/{token}` (`PlivoDeliveryCallback.ts`).

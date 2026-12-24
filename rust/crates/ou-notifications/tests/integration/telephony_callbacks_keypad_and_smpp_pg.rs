@@ -192,7 +192,7 @@ fn plivo_v3_sig(
             }
         }
         sorted.sort();
-        base.push('.');
+        base.push(if url.contains('?') { '.' } else { '?' });
         base.push_str(&sorted.join(""));
     }
     base.push('.');
