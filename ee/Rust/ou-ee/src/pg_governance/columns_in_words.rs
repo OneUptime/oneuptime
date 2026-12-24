@@ -7,7 +7,9 @@
 //!   it printed, its error, and the note somebody left with it. Of a step, only its title, its
 //!   type, its status and whether it was approved are read.
 
-use ou_workflow::builder::graph_changes::{graph_changes, graph_size, graph_steps, limit_lines};
+use ou_workflow::builder::graph_changes::{
+    graph_changes, graph_size, graph_steps, limit_lines, MOST_LINES,
+};
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
 
@@ -193,7 +195,7 @@ fn steps_changed(before: &Value, after: &Value) -> Vec<String> {
         Some(before) => step.change_since(before),
         None => Some(format!("{} is {}", step.heading(), step.standing())),
     });
-    limit_lines(lines.collect(), "step change")
+    limit_lines(lines.collect(), MOST_LINES, "step change")
 }
 
 /// Where the steps of a run stand, a line for each: `"Restart the API" (step 3): done`.
@@ -202,7 +204,7 @@ fn steps_listed(steps: &Value) -> Vec<String> {
     let lines = steps
         .iter()
         .map(|step| format!("{}: {}", step.heading(), step.standing()));
-    limit_lines(lines.collect(), "step")
+    limit_lines(lines.collect(), MOST_LINES, "step")
 }
 
 /// Where the steps of a run stand, in a few words: `5 steps: 2 done, 1 waiting for a person, 2

@@ -5,8 +5,8 @@ use super::store_and_export::{
 };
 use super::*;
 use crate::audit_export::{
-    build_test_export_record, decrypt_json_secrets, deliver_audit_export_batch,
-    merge_secret_overrides, validate_export_destination,
+    audit_export_version, decrypt_json_secrets, merge_secret_overrides,
+    validate_export_destination, AuditExportRecord, AUDIT_LOG_EXPORT_SCHEMA_VERSION,
 };
 use crate::caller::{thrown, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA};
 use crate::governance::{
@@ -396,6 +396,12 @@ async fn run_audit_export_test_request(
             .map_err(|_| thrown(StatusCode::BAD_REQUEST, "Invalid JSON body"))?
     };
     let (enc_secret, prev_secret) = state.store.encryption_secrets();
+    // The version it would send: the one the form shows, else the one it is saved with.
+    let asked_version = match &body["schemaVersion"] {
+        Value::Null => None,
+        Value::String(text) => Some(text.trim().parse().unwrap_or_default()),
+        version => Some(version.as_i64().unwrap_or_default()),
+    };
     let (dest_type, config, secrets, schema_version) = if let Some(export_id) = body["exportId"]
         .as_str()
         .and_then(|s| Uuid::parse_str(s.trim()).ok())
@@ -439,11 +445,7 @@ async fn run_audit_export_test_request(
                     .map_err(bad_request_str)?;
             merge_secret_overrides(&stored_sec, body["secrets"].as_object())
         };
-        let ver = body["schemaVersion"]
-            .as_u64()
-            .map(|n| u8::try_from(n.clamp(1, 3)).unwrap_or(3))
-            .unwrap_or_else(|| u8::try_from(row_ver.clamp(1, 3)).unwrap_or(1));
-        (row_type, cfg, merged_sec, ver)
+        (row_type, cfg, merged_sec, i64::from(row_ver))
     } else {
         let Some(dest_type) = body["destinationType"]
             .as_str()
@@ -457,55 +459,34 @@ async fn run_audit_export_test_request(
         };
         let cfg = body["config"].as_object().cloned().unwrap_or_default();
         let sec = body["secrets"].as_object().cloned().unwrap_or_default();
-        let ver = body["schemaVersion"]
-            .as_u64()
-            .map(|n| u8::try_from(n.clamp(1, 3)).unwrap_or(3))
-            .unwrap_or(3);
-        (dest_type.to_string(), cfg, sec, ver)
+        let newest = i64::from(AUDIT_LOG_EXPORT_SCHEMA_VERSION);
+        (dest_type.to_string(), cfg, sec, newest)
     };
 
     if let Err(err) = validate_export_destination(&dest_type, &config, &secrets) {
         return Ok(thrown(StatusCode::BAD_REQUEST, &err.message));
     }
 
-    let now = Utc::now();
-    let test_record = build_test_export_record(scope_project_id, schema_version, now);
-    let ssrf_policy = state
-        .store
-        .audit_export_ssrf_policy(scope_project_id.is_none());
-    match deliver_audit_export_batch(
-        &dest_type,
-        &config,
-        &secrets,
-        "audit-export-test",
-        &[test_record],
-        &ssrf_policy,
-        true,
-        now,
-    )
-    .await
-    {
-        Ok(receipt) => Ok((
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "ok": true,
-                "isSuccessful": true,
-                "message": receipt.message,
-                "location": receipt.location,
-            })),
-        )
-            .into_response()),
-        Err(err) => Ok((
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "ok": false,
-                "isSuccessful": false,
-                "message": err.message,
-                "error": err.message,
-            })),
-        )
-            .into_response()),
-    }
+    let version = audit_export_version(asked_version.unwrap_or(schema_version));
+    let record = AuditExportRecord::of_test(scope_project_id, version, Utc::now());
+    let is_instance_export = scope_project_id.is_none();
+    let destination =
+        (state.store).audit_export_destination(&dest_type, &config, &secrets, is_instance_export);
+    let answer = match destination.deliver(&[record], true).await {
+        Ok(receipt) => serde_json::json!({
+            "ok": true,
+            "isSuccessful": true,
+            "message": destination.told_of_test(&receipt),
+            "location": receipt.location,
+        }),
+        Err(err) => serde_json::json!({
+            "ok": false,
+            "isSuccessful": false,
+            "message": err.message,
+            "error": err.message,
+        }),
+    };
+    Ok(Json(answer).into_response())
 }
 
 pub(super) fn parse_project_uuid(raw: &str) -> Result<Uuid, Response> {
@@ -1074,7 +1055,7 @@ async fn pg_admin_health_query(
     Ok(Json(answer).into_response())
 }
 
-pub(super) fn parse_ch_datetime(raw: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn parse_ch_datetime(raw: &str) -> Option<DateTime<Utc>> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
         return Some(dt.with_timezone(&Utc));
     }

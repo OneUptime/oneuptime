@@ -493,6 +493,14 @@ master admin turned off ClickHouse's disk notification.
   key, token and password that was typed into a step, keep the new ones in
   secret [workflow variables](/docs/workflows/variables), and delete what your
   destination holds from that time.
+- **Files that an `enterprise-test` image of December 2026 wrote for an
+  audit log export have other names.** That image called them
+  `audit-<first entry id>-<16 characters>.ndjson`, did not compress them, and
+  filed them by day, with no folder for the hour. No release did so. Files
+  are named and compressed as
+  [Audit Log Export](/docs/configuration/audit-log-export) describes, and the
+  export goes on after the last entry it sent. If a job loads the files by
+  their names, let it load the files from that time once more by theirs.
 - **From the release after 18.7.0, the Kubernetes agent runs its log tailer,
   cost agent and AI agent from the `oneuptime/agent` image.** The
   `kubernetes-log-tailer`, `kubernetes-cost-agent` and `kubernetes-ai-agent`

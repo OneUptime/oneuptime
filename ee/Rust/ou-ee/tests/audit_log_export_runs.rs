@@ -39,7 +39,8 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::TcpListener;
+use tokio::io::AsyncReadExt;
+use tokio::net::{TcpListener, UdpSocket};
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -992,6 +993,113 @@ async fn a_file_destination_waits_for_a_full_batch_or_a_five_minute_old_entry() 
     Ok(())
 }
 
+/// A syslog receiver that takes the connection and nothing that comes over it (a load balancer with
+/// no server behind it), or whose port is closed, has none of the entries: the export says what to
+/// check, keeps its place, and sends the same entries once the receiver is back.
+#[tokio::test]
+async fn entries_a_syslog_receiver_did_not_take_are_sent_when_it_is_back() -> TestResult {
+    let Some((_pg, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let store = store_of(&pool, &ch);
+    store.set_backup_env(EnvSource::from_pairs([("HOST", "oneuptime.example.com")]));
+    let semaphore = Semaphore::in_process();
+    let run = || {
+        store.run_pending_audit_exports(
+            AuditLogExportRunOptions {
+                is_exporting_active: true,
+                is_billing_enabled: false,
+                semaphore: &semaphore,
+                run_budget: Duration::from_secs(60),
+                retry_delay: Duration::from_millis(1),
+                lock_timeout: Duration::from_secs(60),
+                dashboard_url: "https://oneuptime.test",
+                host: "oneuptime.test",
+            },
+            now,
+        )
+    };
+
+    // The three tries of a run find a receiver that resets at once, then one that goes away while
+    // it reads. The next run finds one that reads to the end.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let tcp = listener.local_addr()?.port();
+    let receiver = tokio::spawn(async move {
+        for bytes in [0, 0, 10] {
+            let (mut socket, _) = listener.accept().await?;
+            socket.read_exact(&mut vec![0; bytes]).await?;
+            socket.set_zero_linger()?;
+        }
+        let (mut socket, _) = listener.accept().await?;
+        let mut got = String::new();
+        socket.read_to_string(&mut got).await?;
+        std::io::Result::Ok(got)
+    });
+    let socket = UdpSocket::bind("127.0.0.1:0").await?;
+    let udp = socket.local_addr()?.port();
+    drop(socket);
+    let receiving = |protocol: &str, port: u16| json!({ "host": "127.0.0.1", "port": port, "protocol": protocol, "framing": "newline" });
+    let mut exports = Vec::new();
+    // One entry a run is the usual case, and over UDP the one in which nothing else is sent that
+    // would hear that the port is closed.
+    for (config, count) in [(receiving("tcp", tcp), 3), (receiving("udp", udp), 1)] {
+        let project = insert_project(&pool, "Enterprise").await?;
+        let (at, kept_until) = (
+            now - ChronoDuration::minutes(10),
+            now + ChronoDuration::days(30),
+        );
+        record_entries(&ch, project, count, at, kept_until).await?;
+        let from = now - ChronoDuration::hours(1);
+        let destination = ("syslog", config);
+        exports.push(insert_export(&pool, Uuid::new_v4(), Some(project), destination, from).await?);
+    }
+
+    let refused = run().await?;
+    assert_eq!((refused.delivered, refused.destination_failures), (0, 2));
+    for (export, words) in exports.iter().zip([
+        format!("The connection to the syslog receiver at 127.0.0.1:{tcp} failed (E"),
+        format!("Nothing receives syslog over UDP at 127.0.0.1:{udp}: its host answered that the port is closed (ECONNREFUSED)."),
+    ]) {
+        let (sent, error, failures) = state_of(&pool, *export).await?;
+        assert_eq!((sent, failures), (0, 1));
+        assert!(error.as_deref().is_some_and(|error| error.starts_with(&words)), "{error:?}");
+        let cursor: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "cursorEntryId" FROM "AuditLogExport" WHERE _id = $1"#,
+        )
+        .bind(export)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(cursor, None, "{words}");
+        due_now(&pool, *export).await?;
+    }
+
+    let socket = UdpSocket::bind(("127.0.0.1", udp)).await?;
+    let sent = run().await?;
+    assert_eq!((sent.delivered, sent.destination_failures), (4, 0));
+    let mut datagram = vec![0; 65_535];
+    let length = socket.recv(&mut datagram).await?;
+    let got = receiver.await??;
+    assert_eq!(got.lines().count(), 3);
+    let entry = " oneuptime.example.com oneuptime - audit-log - {\"schemaVersion\":2,\"id\":";
+    for message in got
+        .lines()
+        .chain([std::str::from_utf8(&datagram[..length])?])
+    {
+        assert!(
+            message.starts_with("<110>1 ") && message.contains(entry),
+            "{message}"
+        );
+    }
+    for (export, count) in exports.iter().zip([3, 1]) {
+        assert_eq!(state_of(&pool, *export).await?, (count, None, 0));
+    }
+    Ok(())
+}
+
 #[test]
 fn a_batch_is_what_the_destination_takes() {
     assert_eq!(
@@ -1028,12 +1136,12 @@ fn a_batch_is_what_the_destination_takes() {
     // the first always goes, however large.
     let all = audit_export_batch(&rows, 2, usize::MAX);
     assert_eq!(
-        all.iter().map(|(id, ..)| id.as_str()).collect::<Vec<_>>(),
+        all.iter().map(|record| record.id()).collect::<Vec<_>>(),
         vec!["a", "b", "c"]
     );
     let one = audit_export_batch(&rows, 2, 1);
     assert_eq!(one.len(), 1);
-    assert_eq!(one[0].0, "a");
+    assert_eq!(one[0].id(), "a");
 }
 
 #[test]

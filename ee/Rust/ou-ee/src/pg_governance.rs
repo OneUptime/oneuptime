@@ -41,7 +41,7 @@ use uuid::Uuid;
 mod audited_fields;
 mod branding_help;
 mod columns_in_words;
-mod entry_values;
+pub(crate) mod entry_values;
 mod leaving_entries;
 mod record_names;
 mod routes;
