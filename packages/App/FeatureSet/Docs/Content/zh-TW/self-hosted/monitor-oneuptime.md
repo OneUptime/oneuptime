@@ -226,6 +226,8 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 
 在 OneUptime 專案中，建立監看該運算式的 [指標監測器](/docs/monitor/metrics-monitor)，省略選擇器，並把它的比較移到 **何時發出警示**。
 
+A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+
 ### OneUptimeCriticalJobFailing
 
 `WorkerCritical` 佇列的某個工作在 15 分鐘內失敗或逾時 3 次以上。該佇列負責待命呼叫、上報，以及心跳、線上狀態和 SLA 檢查，因此呼叫和事件可能不會發出。它在持續 5 分鐘後觸發，等級為 critical。
