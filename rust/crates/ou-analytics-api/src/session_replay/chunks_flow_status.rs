@@ -1041,7 +1041,7 @@ pub(crate) async fn rum_replay_ingest_status(
     let mut sessions_last_24h: Option<i64> = None;
     let mut playable_sessions_last_24h: Option<i64> = None;
     let mut last_session_started_at: Option<String> = None;
-    let mut recorder_capabilities: Option<Vec<String>> = None;
+    let mut latest_capabilities: Option<Vec<String>> = None;
 
     if let Ok(act_rows) = state
         .client
@@ -1058,17 +1058,9 @@ pub(crate) async fn rum_replay_ingest_status(
                 if ms > 0 && !iso.is_empty() {
                     last_session_started_at = Some(iso);
                 }
-                let caps_raw = json_str(obj, "latestCapabilities");
-                if !caps_raw.is_empty() {
-                    recorder_capabilities = Some(
-                        caps_raw
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string)
-                            .collect(),
-                    );
-                }
+                latest_capabilities =
+                    Some(recorder_capabilities(&json_str(obj, "latestCapabilities")))
+                        .filter(|names| !names.is_empty());
             }
         }
     }
@@ -1169,7 +1161,7 @@ pub(crate) async fn rum_replay_ingest_status(
             "playableSessionsLast24h": playable_sessions_last_24h,
             "refusalsLast24h": refusals_last_24h,
             "dropsLast24h": drops_last_24h,
-            "recorderCapabilities": recorder_capabilities,
+            "recorderCapabilities": latest_capabilities,
         })),
     )
         .into_response())
