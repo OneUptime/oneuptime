@@ -33,7 +33,7 @@ Vilken du ska använda:
 | [Ping](/docs/monitor/ping-monitor) | Ett värdnamn eller en IP-adress | Du känner till värden via namn; namnet slås upp vid varje kontroll, så monitorn följer DNS-ändringar. |
 
 > [!NOTE]
-> Vissa värdleverantörer blockerar ICMP på de maskiner där en sond körs. En sond som inte kan skicka ping alls kontrollerar i stället TCP-port `80` på adressen, så att monitorn ändå säger om den kan nås. Paketförlust och jitter mäts då inte.
+> Vissa värdleverantörer blockerar ICMP på de maskiner där en sond körs. En sond som inte kan skicka ping alls ansluter i stället till TCP-port `80` på adressen. En adress som accepterar eller avvisar anslutningen är online, och en som slutar svara där är offline. Paketförlust och jitter mäts då inte.
 
 En sond som har förlorat sin egen nätverksanslutning rapporterar inget resultat, så den kan inte markera din adress som offline.
 
@@ -142,6 +142,10 @@ Gör fönstret längre än övervakningsintervallet så att det rymmer flera kon
 
 :::details Adressen är uppe, men monitorn säger offline
 Adressen, eller en brandvägg framför den, svarar inte på ICMP-ekobegäranden från sonden. Tillåt ICMP-ekobegäranden från sonderna, eller bevaka i stället en tjänst på den adressen med en [portmonitor](/docs/monitor/port-monitor). **Nätverksväg vid felet** på den misslyckade kontrollen visar hur långt vägen nådde.
+:::
+
+:::details Ingen sond kan kontrollera den här monitorn
+Ingen av dess sonder kan skicka ping, och adressen svarar inte heller på TCP-port `80`, så ingenting säger om den är uppe. Monitorns status förblir den senast registrerade, och efter 15 minuter får ägarna besked. Sondens sida säger under **Självkontroller** varför den inte kan skicka ping. Kör monitorn på en sond som kan det, eller se till att den här sonden kan skicka ping igen: se [vad en sond behöver för att skicka ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
 :::
 
 :::details En IPv6-adress misslyckas alltid

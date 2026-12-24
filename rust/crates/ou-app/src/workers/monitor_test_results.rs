@@ -13,6 +13,7 @@ use ou_monitor::incoming_request::to_storable_json;
 use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::borrow::Cow;
 use uuid::Uuid;
 
 /// The project, the monitor, the monitor's type and its steps, as the test was written.
@@ -81,6 +82,12 @@ impl WorkerJobHandler for ProbeMonitorTestConsumer {
             .hide_monitor_test_secret_values(project_id, monitor_id, &steps, &check)
             .await
             .map_err(|e| HandlerError::Failed(e.to_string()))?;
+        // A probe that cannot ping reports what a connection to the host told it instead.
+        check = self
+            .evaluator
+            .read_without_ping(probe_id, Cow::Owned(check), None)
+            .await
+            .into_owned();
 
         // A probe names the step by an id object, `{"_type": "ObjectID", "value": ...}`. A result
         // for a step the test does not have is not judged by another step's criteria.
@@ -447,6 +454,51 @@ mod tests {
             assert!(
                 cause.ends_with("was refused") && !cause.contains("abc.def.ghi"),
                 "{cause}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The probe of a server that registered itself is a global one: its reason is for the server's
+    /// admins (#13049). A host that is silent on port 80 may well be up.
+    #[tokio::test]
+    async fn a_probe_that_cannot_ping_says_only_what_the_host_answered() -> TestResult {
+        let Some(world) = World::new().await? else {
+            return Ok(());
+        };
+        let answer = |step: &str, phase: &str, code: &str| {
+            json!({
+                "monitorStepId": step, "isOnline": false, "failureCause": code,
+                "requestFailedDetails": { "failedPhase": phase, "errorCode": code },
+                "pingFallback": {
+                    "port": 80, "cause": "no-icmp-on-probe", "reason": "It has no CAP_NET_RAW.",
+                },
+            })
+        };
+        let test = world.start_test().await?;
+        for answer in [
+            answer(UP, "TCP Connection", "ECONNREFUSED"),
+            answer(DOWN, "Request Timeout", "ETIMEDOUT"),
+        ] {
+            world.send_answer(test, answer).await?;
+        }
+        for job in world.queued().await? {
+            world.consumer.run(job).await?;
+        }
+        let results = world.results_of(test).await?;
+        let (refused, silent) = (&results[UP], &results[DOWN]);
+        assert_eq!(refused["isOnline"], true);
+        assert_eq!(refused["criteriaMetId"], UP_IS_ONLINE);
+        assert!(silent.get("isOnline").is_none(), "{silent}");
+        assert_eq!(silent["criteriaMetId"], Value::Null);
+        let event = &silent["evaluationSummary"]["events"][0];
+        assert_eq!(event["title"], "Not evaluated: the probe cannot send pings");
+        for result in [refused, silent] {
+            assert_eq!(
+                result["pingFallback"],
+                json!({
+                    "port": 80, "cause": "no-icmp-on-probe", "reason": "", "isGlobalProbe": true,
+                })
             );
         }
         Ok(())

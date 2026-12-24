@@ -26,7 +26,7 @@ flowchart TB
 Når en sjekk feiler, sporer sonden også ruten til verten og slår opp navnet, og legger det den fant ved resultatet som **Nettverksbane på feiltidspunktet**, så du kan se hvor ruten brøt sammen.
 
 > [!NOTE]
-> Noen vertsleverandører blokkerer ICMP på maskinene en sonde kjører på. En sonde som ikke kan sende ping i det hele tatt, sjekker i stedet TCP-port `80` på verten, så monitoren fortsatt sier om verten kan nås. Pakketap og jitter måles da ikke.
+> Noen vertsleverandører blokkerer ICMP på maskinene en sonde kjører på. En sonde som ikke kan sende ping i det hele tatt, kobler i stedet til TCP-port `80` på verten. En vert som godtar eller avviser tilkoblingen, er online, og en som slutter å svare der, er offline. Pakketap og jitter måles da ikke.
 
 En sonde som har mistet sin egen nettverkstilkobling, rapporterer ikke noe resultat, så den kan ikke merke verten din som offline.
 
@@ -140,7 +140,11 @@ For bare å varsle når forsinkelsen holder seg høy, slår du på **Evaluer dis
 :::details Verten er oppe, men monitoren sier offline
 Verten, eller en brannmur foran den, svarer ikke på ICMP-ekkoforespørsler fra sonden. Mange servere og skynettverk dropper ping som standard. Tillat ICMP-ekkoforespørsler fra sondene, eller overvåk heller en tjeneste på verten med en [port-monitor](/docs/monitor/port-monitor). **Nettverksbane på feiltidspunktet** på den mislykkede sjekken viser hvor langt ruten kom.
 
-Hvis resultatet av sjekken viser **Sjekket med**, kunne ikke sonden sende ping og sjekket TCP-port `80` i stedet, så en vert som svarer på ping, men ikke har noe på port `80`, for eksempel en ruter, vises som offline. Kjør monitoren på en sonde som kan sende ping.
+Hvis resultatet av sjekken viser **Sjekket med**, kunne ikke sonden sende ping og koblet til TCP-port `80` i stedet. En vert som har svart der før, og som nå er taus, vises som offline. Kjør monitoren på en sonde som kan sende ping.
+:::
+
+:::details Ingen sonde kan sjekke denne monitoren
+Ingen av sondene kan sende ping, og verten svarer heller ikke på TCP-port `80`, så ingenting sier om den er oppe. Statusen til monitoren forblir den siste som ble registrert, og etter 15 minutter får eierne beskjed. Siden til sonden sier under **Selvsjekker** hvorfor den ikke kan sende ping. Kjør monitoren på en sonde som kan det, eller sørg for at denne kan sende ping igjen: se [hva en sonde trenger for å sende ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
 :::
 
 :::details Sjekken feiler med "This probe could not resolve" for verten

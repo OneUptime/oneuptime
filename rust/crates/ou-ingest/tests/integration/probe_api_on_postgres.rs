@@ -976,7 +976,16 @@ async fn a_monitor_whose_only_probe_has_no_browser_says_so_until_a_probe_is_hand
     assert_eq!(queued[0]["data"]["monitorIds"], json!([unchecked]));
 
     // The browser is back, and the probe asks for synthetic monitors again: the one that said
-    // nobody checks it is handed out, and says so no more.
+    // nobody checks it is handed out, and says so no more. One that nobody can ping goes on
+    // saying it: it is handed out all the while (#17751).
+    let pinged = late_synthetic_monitor(&api.pool, browserless.id, 20).await?;
+    sqlx::query(
+        r#"UPDATE "Monitor" SET "monitorType" = 'Ping', "noProbeCanCheckReason" = 'No pings.'
+           WHERE "_id" = $1"#,
+    )
+    .bind(pinged)
+    .execute(&api.pool)
+    .await?;
     api.jobs.clear();
     let (status, _, listed) = post(
         &api.router,
@@ -984,7 +993,7 @@ async fn a_monitor_whose_only_probe_has_no_browser_says_so_until_a_probe_is_hand
         browserless.body(json!({"limit": 10, "syntheticLimit": 10})),
     )
     .await?;
-    assert_eq!((status, &listed["count"]), (StatusCode::OK, &json!(3)));
+    assert_eq!((status, &listed["count"]), (StatusCode::OK, &json!(4)));
     let queued: Vec<Value> = api
         .jobs
         .snapshot()

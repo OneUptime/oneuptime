@@ -3026,7 +3026,7 @@ export default class Monitor extends BaseModel {
     required: false,
     title: "Why No Probe Can Check This Monitor",
     description:
-      "Why none of this synthetic monitor's probes can check it: no probe that is connected has a browser to run it in, and this is what the probe says of its browser. Its status is then the last one recorded. Set and cleared by OneUptime; empty while a probe checks the monitor.",
+      "Why none of this monitor's probes can check it, as the probe says it: a synthetic monitor needs a probe with a browser to run it in, and a Ping or IP monitor one that can send pings or hears from the host otherwise. Its status is then the last one recorded. Set and cleared by OneUptime; empty while a probe checks the monitor.",
     example:
       "Browser runner is not configured (PROBE_BROWSER_RUNNER_URL unset).",
   })
