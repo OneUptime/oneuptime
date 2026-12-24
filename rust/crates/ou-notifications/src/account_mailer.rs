@@ -481,6 +481,40 @@ impl NotificationAccountMailer {
         }
     }
 
+    /// What `mail` says, in its template, to an address as a mail server takes it.
+    fn extended_email(&self, mail: &ExtendedAccountMail) -> OutgoingEmail {
+        let (template, vars) = self.extended_template_and_vars(mail);
+        OutgoingEmail {
+            to_email: to_email(&mail.to).unwrap_or_else(|_| mail.to.clone()),
+            envelope: EmailEnvelope {
+                subject: mail.subject.clone(),
+                is_subject_literal: true,
+                template_type: Some(template.to_string()),
+                vars,
+                language: mail.language.clone(),
+                ..EmailEnvelope::default()
+            },
+            ..OutgoingEmail::default()
+        }
+    }
+
+    /// The job that sends `email` of `project_id`, one of a status page's as [`Self::send_options`]
+    /// has it sent: the page's own mail server is read when it is.
+    fn owed_job(
+        &self,
+        email: OutgoingEmail,
+        project_id: Option<String>,
+        page: Option<&StatusPageEmailDelivery>,
+    ) -> Option<JobWithRecord> {
+        let smtp_config_id = page.and_then(|page| page.smtp_config_id.clone());
+        self.mail_service.job_of_owed(&OwedEmail {
+            project_id,
+            status_page_id: page.map(|page| page.status_page_id.clone()),
+            smtp_config_id: smtp_config_id.filter(|id| !id.is_empty()),
+            ..OwedEmail::new(email.to_email, email.envelope)
+        })
+    }
+
     /// What an email of `project_id` is sent with: one of a status page's goes through the page's
     /// own mail server, when it has one that can be read, and is kept as the page's.
     async fn send_options(
@@ -655,32 +689,27 @@ impl AccountMailer for NotificationAccountMailer {
     }
 
     async fn send_extended(&self, mail: ExtendedAccountMail) {
-        let (template, vars) = self.extended_template_and_vars(&mail);
+        let email = self.extended_email(&mail);
         let options = self
             .send_options(mail.project_id.clone(), mail.status_page_delivery.as_ref())
             .await;
-        let email = OutgoingEmail {
-            to_email: to_email(&mail.to).unwrap_or(mail.to),
-            envelope: EmailEnvelope {
-                subject: mail.subject,
-                is_subject_literal: true,
-                template_type: Some(template.to_string()),
-                vars,
-                language: mail.language,
-                ..EmailEnvelope::default()
-            },
-            ..OutgoingEmail::default()
-        };
-
         if let Err(error) = self.mail_service.send(&email, &options).await {
             // Never log `mail.link` (it carries a credential token).
             tracing::warn!(
                 kind = ?mail.kind,
-                template,
+                template = email.envelope.template_type.as_deref().unwrap_or_default(),
                 %error,
                 "Failed to deliver extended account email"
             );
         }
+    }
+
+    fn job_of_extended(&self, mail: &ExtendedAccountMail) -> Option<JobWithRecord> {
+        self.owed_job(
+            self.extended_email(mail),
+            mail.project_id.clone(),
+            mail.status_page_delivery.as_ref(),
+        )
     }
 
     async fn send_page_address_changed(&self, mail: PageAddressChangedMail) {
@@ -690,5 +719,10 @@ impl AccountMailer for NotificationAccountMailer {
         if let Err(error) = self.mail_service.send(&email, &options).await {
             tracing::warn!(private_user_id = %mail.private_user_id, %error, "A status page's private user was not told that their address was changed.");
         }
+    }
+
+    fn job_of_page_address_changed(&self, mail: &PageAddressChangedMail) -> Option<JobWithRecord> {
+        let email = page_address_changed_email(mail);
+        self.owed_job(email, Some(mail.project_id.clone()), Some(&mail.delivery))
     }
 }
