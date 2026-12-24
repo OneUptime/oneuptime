@@ -4,7 +4,7 @@ use super::*;
 use crate::auth::CloudStreamConnection;
 use crate::cloud_logging::{read_message, PushedMessage};
 use crate::cloudwatch_logs::{log_of_line, read_document, to_otlp, GroupedLogs};
-use crate::wire::note_project;
+use crate::wire::{note_project, text_of_bytes};
 use ou_security::log_parsers::cloud_audit_resources::is_aws_region;
 use ou_telemetry::aws_stream_stack::AwsStreamStack;
 use ou_telemetry::unpacked::{Unpacked, UnpackedTooLarge};
@@ -643,8 +643,9 @@ async fn decode_firehose_records(
 
         // 1. Try CloudWatch Logs documents (`DATA_MESSAGE` / `CONTROL_MESSAGE`, concatenated or
         //    newline-delimited JSON), then JSON-format CloudWatch Metric Streams updates.
+        let text = text_of_bytes(&rec_bytes);
         let mut recognized = false;
-        if let Ok(text) = std::str::from_utf8(&rec_bytes) {
+        if let Some(text) = &text {
             let trimmed_start = text.trim_start();
             if trimmed_start.starts_with('{') {
                 let documents = match read_concatenated_json(text) {
@@ -698,8 +699,8 @@ async fn decode_firehose_records(
 
         // 3. Fallback for generic JSON / plain-text log lines sent directly to /aws-firehose/v1/logs.
         if !recognized {
-            match std::str::from_utf8(&rec_bytes) {
-                Ok(text) if !is_metrics => {
+            match &text {
+                Some(text) if !is_metrics => {
                     let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
                     if let Err(err) = unpacked.records(lines.clone().count(), 0) {
                         return Err(ctx.too_large(err).await);
