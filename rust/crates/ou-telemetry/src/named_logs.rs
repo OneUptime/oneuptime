@@ -1,7 +1,9 @@
 //! The logs of a source that names nothing but a service, filed under that telemetry service
-//! (`OTelIngestService.telemetryServiceFromName`): the syslog a probe forwards, read by its
-//! project's drop filters, scrub rules and pipelines, as Node's `ProbeSyslogIngestService` read it
-//! (`getLogProcessingContext`, `buildLogRow`), and what OneUptime itself writes ([`NamedLogFiler`]).
+//! (`OTelIngestService.telemetryServiceFromName`): the syslog a probe forwards, and the logs that
+//! OneUptime itself writes for a project, such as those of the SNMP traps it took.
+//!
+//! There is one way for all of them, which is that of the logs a project sends: its drop filters,
+//! its scrub rules and its pipelines read each, in this order ([`NamedLogProcessing::file`]).
 
 use crate::auth::BudgetSignal;
 use crate::correlation::{entity_key, EntityType};
@@ -16,10 +18,12 @@ use crate::otlp_http::{
 use crate::pipeline_config::PgPipelineConfigProvider;
 use crate::pipelines::{
     CompiledDropFilter, CompiledScrubRule, LogDropFilterService, LogPipelineService,
-    LogScrubRuleService, ScrubRulesUnreadableError, ScrubSidecars,
+    LogScrubRuleService, ScrubRuleStore, ScrubRulesUnreadableError, ScrubSidecars,
 };
+use crate::scrub_rules::PgScrubRuleStore;
 use crate::security_vault::{
-    flush_security_vaults, spawn_bounded_vault_flush, SecurityVaultSignal,
+    flush_security_vaults, spawn_bounded_vault_flush, vault_capture_flags, SecurityVaultSignal,
+    VaultStore,
 };
 use crate::service_resolution::{
     log_severity_retention_bucket, resolve_telemetry_retention_days, PgTelemetryServiceStore,
@@ -28,9 +32,9 @@ use crate::service_resolution::{
 use crate::syslog_raw_copies;
 use crate::telemetry_config::TelemetryConfigVersions;
 use crate::ttl_cache::{CacheClock, SystemClock};
-use crate::wal_writer::WalBatchWriter;
 use chrono::{DateTime, Utc};
 use ou_cache::{CacheBackend, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
+use ou_db_ch::ClickHouseClient;
 use ou_model_hooks::DashboardUrl;
 use ou_network_events::{mark_network_event, NetworkEventAttribute};
 use parking_lot::Mutex;
@@ -63,7 +67,7 @@ impl NamedService {
     /// Files `log` under the service: the service as its entity, the service's entity key as
     /// its only one, and `oneuptime.service.id` and `oneuptime.service.name` among its
     /// attributes (`getAttributesForServiceIdAndServiceName`).
-    pub fn file(&self, log: &mut LogItemV3) {
+    fn file(&self, log: &mut LogItemV3) {
         log.primary_entity_id = self.service_id.clone();
         log.primary_entity_type = Some(SERVICE_ENTITY_TYPE.to_string());
         log.entity_keys = vec![self.entity_key.clone()];
@@ -102,12 +106,14 @@ fn log_retention_days(
     )
 }
 
-/// Files the logs that OneUptime itself writes, such as those of the SNMP traps it took, under a
-/// service.
+/// Files the logs that name nothing but a service, as their project keeps the logs it sends.
 #[derive(Clone)]
 pub struct NamedLogFiler {
     services: Arc<TelemetryServiceResolver>,
     projects: Arc<dyn PipelineConfigProvider>,
+    scrub_rules: Arc<dyn ScrubRuleStore>,
+    encryption_secret: String,
+    vaults: Arc<dyn VaultStore>,
 }
 
 impl fmt::Debug for NamedLogFiler {
@@ -122,6 +128,9 @@ impl NamedLogFiler {
         Self {
             services: Arc::clone(&ingest.service_resolver),
             projects: Arc::clone(&ingest.pipeline_config),
+            scrub_rules: Arc::clone(&ingest.scrub_store),
+            encryption_secret: ingest.encryption_secret.clone(),
+            vaults: ingest.wal_writer.clone(),
         }
     }
 
@@ -129,6 +138,8 @@ impl NamedLogFiler {
     pub fn new(
         pool: PgPool,
         valkey: Option<Arc<ValkeyCacheBackend>>,
+        clickhouse: ClickHouseClient,
+        encryption_secret: String,
         dashboard_url: DashboardUrl,
     ) -> Self {
         let clock: Arc<dyn CacheClock> = Arc::new(SystemClock);
@@ -137,7 +148,10 @@ impl NamedLogFiler {
             .clone()
             .map(|valkey| valkey as Arc<dyn PubSubBackend>);
         let versions = TelemetryConfigVersions::new(cache.clone(), pubsub, Arc::clone(&clock));
-        let projects = PgPipelineConfigProvider::new(pool.clone(), Arc::new(versions), clock);
+        let versions = Arc::new(versions);
+        let scrub_rules =
+            PgScrubRuleStore::new(pool.clone(), Arc::clone(&versions), Arc::clone(&clock));
+        let projects = PgPipelineConfigProvider::new(pool.clone(), versions, clock);
         let services = PgTelemetryServiceStore::new(pool)
             .with_valkey(valkey)
             .with_dashboard_url(dashboard_url.clone());
@@ -146,21 +160,72 @@ impl NamedLogFiler {
         Self {
             services: Arc::new(services.with_dashboard_url(dashboard_url)),
             projects: Arc::new(projects),
+            scrub_rules: Arc::new(scrub_rules),
+            encryption_secret,
+            vaults: Arc::new(clickhouse),
         }
     }
 
-    /// Files `log` under its project's service `service_name`, which is made when there is none:
-    /// for how many days it is kept there.
-    pub async fn file(
+    /// The service `name` of `project_id`, which is made when there is none.
+    pub async fn service(
+        &self,
+        project_id: &str,
+        name: &str,
+        now: DateTime<Utc>,
+    ) -> Result<NamedService, ServiceResolutionError> {
+        self.services
+            .telemetry_service_from_name(project_id, name, now)
+            .await
+    }
+
+    /// How `project_id` has its logs read, for one batch (`getLogProcessingContext`). Refused when
+    /// the project's scrub rules cannot be read (#12550): its logs are not stored without them.
+    /// Drop filters and pipelines that cannot be read are none, as on Node.
+    pub async fn processing(
+        &self,
+        project_id: &str,
+    ) -> Result<NamedLogProcessing, ScrubRulesUnreadableError> {
+        let scrub_rules =
+            LogScrubRuleService::load_compiled(self.scrub_rules.as_ref(), project_id).await?;
+        let config = self
+            .projects
+            .get_project_config(project_id, BudgetSignal::Logs)
+            .await;
+        let drop_filters = LogDropFilterService::compile(
+            config.log_drop_filters.clone(),
+            config.security_events_reads_logs,
+        );
+        let (capture_addresses, capture_users) = vault_capture_flags(
+            self.services.pg_pool(),
+            project_id,
+            SecurityVaultSignal::Log,
+            &scrub_rules,
+            config.security_events_reads_logs,
+        )
+        .await;
+        Ok(NamedLogProcessing {
+            project_id: project_id.to_string(),
+            config,
+            drop_filters,
+            scrub_rules,
+            encryption_secret: self.encryption_secret.clone(),
+            capture_addresses,
+            capture_users,
+            vault_buffer: Mutex::new(NamedLogVaultBuffer::default()),
+            vaults: Arc::clone(&self.vaults),
+            pg_pool: self.services.pg_pool().cloned(),
+        })
+    }
+
+    /// Files `log`, which is stored already, under its project's service `service_name`: for how
+    /// many days it is kept there. The rules act as a log arrives, and leave this one as it is.
+    pub async fn file_again(
         &self,
         log: &mut LogItemV3,
         service_name: &str,
         now: DateTime<Utc>,
     ) -> Result<i64, ServiceResolutionError> {
-        let service = self
-            .services
-            .telemetry_service_from_name(&log.project_id, service_name, now)
-            .await?;
+        let service = self.service(&log.project_id, service_name, now).await?;
         let project = self
             .projects
             .get_project_config(&log.project_id, BudgetSignal::Logs)
@@ -183,23 +248,104 @@ struct NamedLogVaultBuffer {
 
 /// A project's log processing for one batch (`LogProcessingContext`): its drop filters, its
 /// scrub rules and its pipelines, read once, and how long its logs are kept.
-#[derive(Debug)]
 pub struct NamedLogProcessing {
     project_id: String,
     config: ProjectPipelineConfig,
     drop_filters: Vec<CompiledDropFilter>,
     scrub_rules: Vec<CompiledScrubRule>,
+    encryption_secret: String,
     capture_addresses: bool,
     capture_users: bool,
     vault_buffer: Mutex<NamedLogVaultBuffer>,
-    wal_writer: Arc<WalBatchWriter>,
+    vaults: Arc<dyn VaultStore>,
     pg_pool: Option<PgPool>,
 }
 
+impl fmt::Debug for NamedLogProcessing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NamedLogProcessing")
+            .field("project_id", &self.project_id)
+            .finish_non_exhaustive()
+    }
+}
+
 impl NamedLogProcessing {
+    /// Files `log` under `service` and reads it as the logs are read that the project sends: its
+    /// drop filters (`None` when one discards it), then its scrub rules - the syslog raw copies
+    /// put together again from what they left of each part ([`syslog_raw_copies::scrub_log`]) -
+    /// then its pipelines. It is kept as long as logs are of the severity it has by then.
+    ///
+    /// `device` is which network device it is about, in words: what the scrub rules leave of them
+    /// completes an event that a pipeline named ([`complete_network_event`]).
+    pub fn file(
+        &self,
+        mut log: LogItemV3,
+        service: &NamedService,
+        device: &str,
+        now: DateTime<Utc>,
+        sidecars: &mut ScrubSidecars,
+    ) -> Option<LogItemV3> {
+        service.file(&mut log);
+        if let Some(filter) =
+            LogDropFilterService::dropping_filter(&log, &self.drop_filters, rand::random)
+        {
+            count_dropped(DropFilterSignal::Logs, &self.project_id, filter);
+            return None;
+        }
+
+        let mut hidden = ScrubSidecars::for_vaults(self.capture_addresses, self.capture_users);
+        let mut scrub = |row: &mut LogItemV3| {
+            let secret = self.encryption_secret.as_str();
+            LogScrubRuleService::scrub_log(row, &self.scrub_rules, secret, now, &mut hidden);
+        };
+        if !self.scrub_rules.is_empty() {
+            syslog_raw_copies::scrub_log(&mut log, &mut scrub);
+        }
+        if !self.config.log_pipelines.is_empty() {
+            LogPipelineService::process_log(&mut log, &self.config.log_pipelines);
+        }
+        let says = |attribute: NetworkEventAttribute| {
+            let text = log.attributes.get(attribute.key());
+            text.is_some_and(|text| !text.is_empty())
+        };
+        if says(NetworkEventAttribute::Name) {
+            let device = if says(NetworkEventAttribute::Device) {
+                None
+            } else {
+                let key = NetworkEventAttribute::Device.key();
+                syslog_raw_copies::scrub_value(&log, key, device, &mut scrub)
+            };
+            complete_network_event(&mut log, device.as_deref());
+        }
+        self.keep_hidden(hidden, sidecars);
+
+        let days = log_retention_days(
+            &self.config,
+            service,
+            &log.severity_text,
+            log.severity_number,
+        );
+        log.retention_date = named_log_retention_date(now, days);
+        log.attribute_keys = log.attributes.keys().cloned().collect();
+        Some(log)
+    }
+
+    /// Keeps what the scrub rules counted and hid in a log.
+    fn keep_hidden(&self, hidden: ScrubSidecars, sidecars: &mut ScrubSidecars) {
+        sidecars.value_counts.extend(hidden.value_counts);
+        if hidden.address_vault.is_empty() && hidden.user_vault.is_empty() {
+            return;
+        }
+        let mut buffer = self.vault_buffer.lock();
+        buffer.address_rows.extend_from_slice(&hidden.address_vault);
+        buffer.user_rows.extend_from_slice(&hidden.user_vault);
+        sidecars.address_vault.extend(hidden.address_vault);
+        sidecars.user_vault.extend(hidden.user_vault);
+    }
+
     /// Explicitly flushes accumulated `SecurityAddressVaultV1` and `SecurityUserVaultV1` rows
-    /// for this batch into the WAL writer (awaited). Calling this drains the buffer so `Drop`
-    /// will not flush a second time.
+    /// for this batch (awaited). Calling this drains the buffer so `Drop` will not flush a second
+    /// time.
     pub async fn flush_vaults(&self) {
         let (address_rows, user_rows) = {
             let mut guard = self.vault_buffer.lock();
@@ -212,23 +358,13 @@ impl NamedLogProcessing {
             return;
         }
         flush_security_vaults(
-            self.wal_writer.as_ref(),
+            self.vaults.as_ref(),
             self.pg_pool.as_ref(),
             &self.project_id,
             &address_rows,
             &user_rows,
         )
         .await;
-    }
-
-    /// How many days a log of `service` at `severity_text` (`severity_number`) is kept.
-    pub fn retention_days(
-        &self,
-        service: &NamedService,
-        severity_text: &str,
-        severity_number: i32,
-    ) -> i64 {
-        log_retention_days(&self.config, service, severity_text, severity_number)
     }
 }
 
@@ -245,7 +381,7 @@ impl Drop for NamedLogProcessing {
             return;
         }
         spawn_bounded_vault_flush(
-            Arc::clone(&self.wal_writer),
+            Arc::clone(&self.vaults),
             self.pg_pool.clone(),
             self.project_id.clone(),
             address_rows,
@@ -292,101 +428,10 @@ impl TelemetryServiceResolver {
     }
 }
 
-impl OtlpIngestService {
-    /// `project_id`'s drop filters, scrub rules and pipelines for logs, read for one batch
-    /// (`getLogProcessingContext`). Refused when the project's scrub rules cannot be read
-    /// (#12550): its logs are not stored without them. Drop filters and pipelines that cannot be
-    /// read are none, as on Node.
-    pub async fn named_log_processing(
-        &self,
-        project_id: &str,
-    ) -> Result<NamedLogProcessing, ScrubRulesUnreadableError> {
-        let scrub_rules =
-            LogScrubRuleService::load_compiled(self.scrub_store.as_ref(), project_id).await?;
-        let config = self
-            .pipeline_config
-            .get_project_config(project_id, BudgetSignal::Logs)
-            .await;
-        let drop_filters = LogDropFilterService::compile(
-            config.log_drop_filters.clone(),
-            config.security_events_reads_logs,
-        );
-        let (capture_addresses, capture_users) = self
-            .vault_capture_flags(
-                project_id,
-                SecurityVaultSignal::Log,
-                &scrub_rules,
-                config.security_events_reads_logs,
-            )
-            .await;
-        Ok(NamedLogProcessing {
-            project_id: project_id.to_string(),
-            config,
-            drop_filters,
-            scrub_rules,
-            capture_addresses,
-            capture_users,
-            vault_buffer: Mutex::new(NamedLogVaultBuffer::default()),
-            wal_writer: Arc::clone(&self.wal_writer),
-            pg_pool: self.service_resolver.pg_pool().cloned(),
-        })
-    }
-
-    /// The processing stage of `buildLogRow`, in the order the OTLP and HTTP syslog paths read
-    /// a log: its project's drop filters (`None` when one discards it), then its scrub rules -
-    /// the syslog raw copies put together again from what they left of each part
-    /// ([`syslog_raw_copies::scrub_log`]) - then its pipelines.
-    pub fn process_named_log(
-        &self,
-        processing: &NamedLogProcessing,
-        mut log: LogItemV3,
-        now: DateTime<Utc>,
-        sidecars: &mut ScrubSidecars,
-    ) -> Option<LogItemV3> {
-        if let Some(filter) =
-            LogDropFilterService::dropping_filter(&log, &processing.drop_filters, rand::random)
-        {
-            count_dropped(DropFilterSignal::Logs, &processing.project_id, filter);
-            return None;
-        }
-        if !processing.scrub_rules.is_empty() {
-            let secret = self.encryption_secret.as_str();
-            let mut row_sidecars =
-                ScrubSidecars::for_vaults(processing.capture_addresses, processing.capture_users);
-            syslog_raw_copies::scrub_log(&mut log, &mut |row: &mut LogItemV3| {
-                LogScrubRuleService::scrub_log(
-                    row,
-                    &processing.scrub_rules,
-                    secret,
-                    now,
-                    &mut row_sidecars,
-                );
-            });
-            sidecars.value_counts.extend(row_sidecars.value_counts);
-            if !row_sidecars.address_vault.is_empty() || !row_sidecars.user_vault.is_empty() {
-                let mut buf = processing.vault_buffer.lock();
-                for entry in &row_sidecars.address_vault {
-                    buf.address_rows.push(entry.clone());
-                }
-                for entry in &row_sidecars.user_vault {
-                    buf.user_rows.push(entry.clone());
-                }
-                sidecars.address_vault.extend(row_sidecars.address_vault);
-                sidecars.user_vault.extend(row_sidecars.user_vault);
-            }
-        }
-        if !processing.config.log_pipelines.is_empty() {
-            LogPipelineService::process_log(&mut log, &processing.config.log_pipelines);
-        }
-        log.attribute_keys = log.attributes.keys().cloned().collect();
-        Some(log)
-    }
-}
-
 /// Completes the log of a network device, read by its project's pipelines, as a network event: an
 /// event a pipeline named is one like a built-in one ([`mark_network_event`]). `device` is which
 /// device it is about.
-pub fn complete_network_event(log: &mut LogItemV3, device: Option<&str>) {
+pub(crate) fn complete_network_event(log: &mut LogItemV3, device: Option<&str>) {
     if !log
         .attributes
         .contains_key(NetworkEventAttribute::Name.key())

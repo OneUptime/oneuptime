@@ -518,9 +518,8 @@ pub const UNREADABLE_SYSLOG_BATCH_MESSAGE: &str = "This probe sent syslog messag
 /// 2. Each project's share is held to its logs budgets ([`HeldBatch`]), and each log to the
 ///    budgets of its service's team and labels.
 /// 3. Each log is filed under the telemetry service of its device's name, `network-devices`
-///    for none, kept for the service's and the project's retention for its severity, and read
-///    by its project's drop filters, scrub rules - the syslog raw copies put together again -
-///    and pipelines, in that order. An event a pipeline names is marked as a network event.
+///    for none, and read as the logs are read that its project sends
+///    ([`NamedLogProcessing::file`]).
 ///
 /// A device or a service that cannot be looked up fails the whole batch too, as does a store
 /// that does not take it.
@@ -561,12 +560,13 @@ pub(super) async fn probe_syslog(
         .map_err(|error| syslog_not_stored(&error))?;
 
     // 1. Each project's processing, read before its share is counted.
+    let filer = NamedLogFiler::of(otlp);
     let mut processing: HashMap<Uuid, NamedLogProcessing> = HashMap::new();
     for log in &logs {
         if processing.contains_key(&log.project_id) {
             continue;
         }
-        match otlp.named_log_processing(&log.project_id.to_string()).await {
+        match filer.processing(&log.project_id.to_string()).await {
             Ok(read) => {
                 processing.insert(log.project_id, read);
             }
@@ -608,10 +608,7 @@ pub(super) async fn probe_syslog(
         }
         let key = (log.project_id, log.service_name.clone());
         if !services.contains_key(&key) {
-            let found = otlp
-                .service_resolver
-                .telemetry_service_from_name(&project_id, &log.service_name, now)
-                .await;
+            let found = filer.service(&project_id, &log.service_name, now).await;
             let service = match found {
                 Ok(service) => Some(service),
                 Err(error @ ServiceResolutionError::Store(_)) => {
@@ -648,8 +645,7 @@ pub(super) async fn probe_syslog(
             }
             None => None,
         };
-        let Some(row) = filed_syslog_row(otlp, processing, service, &log, now, &mut sidecars)
-        else {
+        let Some(row) = filed_syslog_row(processing, service, &log, now, &mut sidecars) else {
             continue;
         };
         if let (Some(held), Some(metered)) = (held.as_mut(), metered) {
@@ -696,20 +692,15 @@ pub(super) fn syslog_storage_unavailable() -> Response {
 
 /// The row of `log`, filed under `service` and read by its project's `processing`
 /// (`buildLogRow`): `None` when a drop filter discards it.
-pub(super) fn filed_syslog_row(
-    otlp: &OtlpIngestService,
+fn filed_syslog_row(
     processing: &NamedLogProcessing,
     service: &NamedService,
     log: &ProbeSyslogLog,
     now: DateTime<Utc>,
     sidecars: &mut ScrubSidecars,
 ) -> Option<Value> {
-    let mut item = log_item_of(&log.row)?;
-    service.file(&mut item);
-    let days = processing.retention_days(service, &item.severity_text, item.severity_number);
-    item.retention_date = named_log_retention_date(now, days);
-    let mut item = otlp.process_named_log(processing, item, now, sidecars)?;
-    complete_network_event(&mut item, Some(&log.event_device));
+    let item = log_item_of(&log.row)?;
+    let item = processing.file(item, service, &log.event_device, now, sidecars)?;
     serde_json::to_value(&item).ok()
 }
 

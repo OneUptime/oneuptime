@@ -13,7 +13,7 @@ Os pipelines ficam em **Registros → Configurações → Pipelines**.
 
 ## Como um pipeline é executado
 
-Os pipelines são executados em todo registro que o OneUptime ingere, seja de OpenTelemetry, syslog ou Fluentd, depois dos filtros de descarte e das regras de mascaramento, e antes de o registro ser armazenado:
+Os pipelines são executados em todo registro que o OneUptime ingere, seja de OpenTelemetry, syslog, Fluentd ou de um trap SNMP, depois dos filtros de descarte e das regras de mascaramento, e antes de o registro ser armazenado:
 
 ```mermaid title="Onde os pipelines são executados enquanto um registro é ingerido"
 flowchart TB

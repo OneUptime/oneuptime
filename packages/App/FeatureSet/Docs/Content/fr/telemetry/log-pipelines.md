@@ -13,7 +13,7 @@ Les pipelines se trouvent sous **Journaux → Paramètres → Pipelines**.
 
 ## Comment s'exécute un pipeline
 
-Les pipelines s'exécutent sur chaque journal que OneUptime ingère, qu'il s'agisse de journaux OpenTelemetry, de syslog ou de Fluentd, après les filtres de suppression et les règles de masquage, et avant le stockage du journal :
+Les pipelines s'exécutent sur chaque journal que OneUptime ingère, qu'il s'agisse de journaux OpenTelemetry, de syslog, de Fluentd ou du journal d'un trap SNMP, après les filtres de suppression et les règles de masquage, et avant le stockage du journal :
 
 ```mermaid title="Où les pipelines s'exécutent pendant l'ingestion d'un journal"
 flowchart TB

@@ -13,7 +13,7 @@ Pipelines staan onder **Logboeken → Instellingen → Pipelines**.
 
 ## Hoe een pipeline draait
 
-Pipelines draaien op elk logboek dat OneUptime opneemt, of het nu OpenTelemetry-logboeken, syslog of Fluentd zijn, na de drop-filters en scrubregels en voordat het logboek wordt opgeslagen:
+Pipelines draaien op elk logboek dat OneUptime opneemt, of het nu OpenTelemetry-logboeken, syslog, Fluentd of het logboek van een SNMP-trap zijn, na de drop-filters en scrubregels en voordat het logboek wordt opgeslagen:
 
 ```mermaid title="Waar pipelines draaien terwijl een logboek wordt opgenomen"
 flowchart TB

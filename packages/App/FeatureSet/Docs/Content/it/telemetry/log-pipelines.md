@@ -13,7 +13,7 @@ Le pipeline si trovano in **Log → Impostazioni → Pipeline**.
 
 ## Come viene eseguita una pipeline
 
-Le pipeline vengono eseguite su ogni log che OneUptime acquisisce, che si tratti di log OpenTelemetry, syslog o Fluentd, dopo i filtri di scarto e le regole di oscuramento, e prima che il log venga memorizzato:
+Le pipeline vengono eseguite su ogni log che OneUptime acquisisce, che si tratti di log OpenTelemetry, syslog, Fluentd o del log di una trap SNMP, dopo i filtri di scarto e le regole di oscuramento, e prima che il log venga memorizzato:
 
 ```mermaid title="Dove vengono eseguite le pipeline durante l'acquisizione di un log"
 flowchart TB
