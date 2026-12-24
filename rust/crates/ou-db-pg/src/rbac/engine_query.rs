@@ -668,23 +668,18 @@ impl RbacEngine {
         // Billing checks (unpaid + plan gate)
         self.check_billing_permissions(table, props, op, update_data)?;
 
-        // Tenant isolation pin
-        let mut tenant_excluded = false;
+        // The request's project is what a read or a write reaches, whatever project its query
+        // names: Node replaces the filter (`TenantPermission.addTenantScopeToQuery`). Only a
+        // project asked for by its own id is that project or none. A query that keeps none goes
+        // through every check below all the same, so who may not ask is still refused (#16131).
+        let mut keeps_no_project = false;
         if let Some(tc) = table.tenant_column {
             if let Some(ref tid) = tenant_id {
-                let tid_uuid = validate_uuid(tid)?;
-                let tid_str = tid_uuid.to_string();
-                // Cross-tenant & filter-preserving protection (#16131): evaluate any filter on the
-                // tenant column via `projects_the_filter_keeps`. When `tid_uuid` is excluded,
-                // keep running all table/query/select/sort RBAC checks so unauthorized callers still
-                // receive `NotAuthorized`, and force `ScopePredicate::False` at the end.
-                if let Some(existing_val) = query.get(tc) {
-                    let kept = projects_the_filter_keeps(table, existing_val)?;
-                    if !kept.keeps(&tid_str) {
-                        tenant_excluded = true;
-                    }
+                let tid = validate_uuid(tid)?.to_string();
+                if let Some(filter) = query.get(tc).filter(|_| tc == "_id") {
+                    keeps_no_project = !projects_the_filter_keeps(table, filter)?.keeps(&tid);
                 }
-                query.insert(tc.to_string(), Value::String(tid_str));
+                query.insert(tc.to_string(), Value::String(tid));
             } else if !table.allow_user_query_without_tenant
                 && !Self::table_permissions(table, op).contains(&"Public")
             {
@@ -774,7 +769,7 @@ impl RbacEngine {
             }
         }
 
-        if tenant_excluded {
+        if keeps_no_project {
             scope_predicates = vec![ScopePredicate::False];
         }
 
