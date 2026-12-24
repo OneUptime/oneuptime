@@ -265,7 +265,7 @@ fn covers_all_not_started_reason_codes_sources_and_branded_report_variants() {
 
     // build_branded_report: 0 tools vs 3 tool kinds (telemetry + kubectl + infrastructure) + stop note + model.
     let empty_report = build_branded_report("Nothing found.", None, &[], 0, None);
-    assert!(empty_report.contains("no telemetry queries or kubectl commands run"));
+    assert!(empty_report.contains("read-only, 0 queries run across your own telemetry"));
 
     let citations = vec![
         ReportCitation {
