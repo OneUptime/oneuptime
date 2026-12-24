@@ -25,8 +25,6 @@ use chrono::{
 use ou_db_pg::{find_table, DatabaseRequestType, DbError};
 use ou_tz::Tz;
 use serde_json::{json, Map, Value};
-use sqlx::PgPool;
-use sqlx::Row;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
