@@ -21,6 +21,7 @@ mod datastores;
 mod edition;
 mod enterprise;
 mod files;
+mod first_telemetry;
 mod frontend;
 mod health;
 mod healthcheck;

@@ -657,12 +657,12 @@ async fn model_hooks_and_clickhouse_inserts_record_activation_milestones() -> Te
         )
         .await?;
 
-    // 7. ClickHouse telemetry insert observer: LogItemV3 + SpanItemV3 (with isLlmSpan=true)
+    // 7. Telemetry somebody sent: LogItemV3 + SpanItemV3 (with isLlmSpan=true)
     if let Some((_ch_db, ch_client)) =
         ou_db_ch::testing::fresh_clickhouse_tables(&["LogItemV3", "SpanItemV3"]).await?
     {
         let ch_milestones = Arc::clone(&milestones);
-        ch_client.set_insert_observer(Arc::new(move |table: &str, bytes: &[u8]| {
+        ch_client.set_received_telemetry_observer(Arc::new(move |table: &str, bytes: &[u8]| {
             ch_milestones.note_clickhouse_insert(table, bytes);
         }));
         let now = Utc::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string();
@@ -677,7 +677,7 @@ async fn model_hooks_and_clickhouse_inserts_record_activation_milestones() -> Te
             })
         );
         ch_client
-            .insert_json_each_row_bytes("LogItemV3", log_ndjson.as_bytes())
+            .insert_received_telemetry("LogItemV3", log_ndjson.as_bytes())
             .await?;
         let span_ndjson = format!(
             "{}\n",
@@ -692,7 +692,7 @@ async fn model_hooks_and_clickhouse_inserts_record_activation_milestones() -> Te
             })
         );
         ch_client
-            .insert_json_each_row_bytes("SpanItemV3", span_ndjson.as_bytes())
+            .insert_received_telemetry("SpanItemV3", span_ndjson.as_bytes())
             .await?;
     } else {
         // Fallback when ClickHouse isn't available (though OU_TEST_REQUIRE_SERVICES=1 requires it):

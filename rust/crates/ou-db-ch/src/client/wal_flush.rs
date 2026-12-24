@@ -316,9 +316,7 @@ impl ClickHouseClient {
         chunk: &[u8],
     ) -> Result<(), ClickHouseError> {
         if let Some(writer) = &self.writer {
-            writer.insert(table, chunk).await?;
-            self.notify_insert_accepted(table, chunk);
-            return Ok(());
+            return writer.insert(table, chunk).await;
         }
         match self.insert_json_each_row_bytes(table, chunk).await {
             Ok(()) => Ok(()),
@@ -399,8 +397,12 @@ impl ClickHouseClient {
         let WalRecord { table, payload } = record;
         // Kept until the rest is written: the log still holds them meanwhile.
         let refused = Mutex::new(Vec::new());
+        let on_received = |table: &str, rows: &[u8]| {
+            self.note_received_telemetry(table, rows);
+            on_flushed(table, rows);
+        };
         let delivered = self
-            .insert_in_parts(&table, payload, on_flushed, &|payload, reason| {
+            .insert_in_parts(&table, payload, &on_received, &|payload, reason| {
                 refused.lock().push((payload, reason.to_string()));
             })
             .await;
