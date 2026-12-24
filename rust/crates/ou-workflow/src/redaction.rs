@@ -88,7 +88,7 @@ fn secret_values_longest_first(values: Vec<&str>) -> Vec<String> {
         .filter(|value| !value.is_empty() && seen.insert(*value))
         .map(str::to_string)
         .collect();
-    list.sort_by_key(|value| Reverse(js::utf16_len(value)));
+    list.sort_by_cached_key(|value| Reverse(js::utf16_len(value)));
     list
 }
 
@@ -146,7 +146,9 @@ fn redact_short_values(text: &str, short_values: &[&str]) -> String {
 /// at a time; the shorter ones are then replaced in what is left, in a single
 /// pass that never looks inside an inserted `[REDACTED]`. The secrets are
 /// used in the order given: [`get_secret_values_for_redaction`] puts the
-/// longest first.
+/// longest first. One longer than the text is in no part of it and is not
+/// read: a file that a step handed out has megabytes, and each text of the
+/// steps after it comes here.
 pub fn redact_secrets_from_string(text: &str, secrets: &[String]) -> String {
     if text.is_empty() || secrets.is_empty() {
         return text.to_string();
@@ -154,7 +156,7 @@ pub fn redact_secrets_from_string(text: &str, secrets: &[String]) -> String {
     let (long_values, short_values): (Vec<&str>, Vec<&str>) = secrets
         .iter()
         .map(String::as_str)
-        .filter(|secret| !secret.is_empty())
+        .filter(|secret| !secret.is_empty() && secret.len() <= text.len())
         .partition(|secret| js::utf16_len(secret) > LONG_REDACTED_VALUE_LENGTH);
 
     // `None` stands for a long value cut out.
