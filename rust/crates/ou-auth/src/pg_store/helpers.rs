@@ -36,14 +36,14 @@ pub(super) async fn insert_account(
            "password", "passwordSalt", "isPasswordGenerated", "isEmailVerified", "isBlocked",
            "isMasterAdmin", "enableTwoFactorAuth", "resetPasswordToken",
            "resetPasswordExpires", "magicLinkToken", "magicLinkExpires", "version",
-           "createdByActorType", "clockFormat",
+           "createdByActorType", "clockFormat", "language",
            "utmSource", "utmMedium", "utmCampaign", "utmTerm", "utmContent", "utmUrl",
            "utmId", "utmSourcePlatform", "utmCreativeFormat", "utmMarketingTactic",
            "gadSource", "gadCampaignId", "clickIds", "firstTouchAttribution",
            "createdAt", "updatedAt")
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
            $17, 1, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31,
-           $32, $33, now(), now())"#,
+           $32, $33, $34, now(), now())"#,
     )
     .bind(id)
     .bind(&user.email)
@@ -64,6 +64,7 @@ pub(super) async fn insert_account(
     .bind(user.magic_link_expires_at)
     .bind(SYSTEM_ACTOR)
     .bind(&user.clock_format)
+    .bind(&user.language)
     .bind(&attr.utm.utm_source)
     .bind(&attr.utm.utm_medium)
     .bind(&attr.utm.utm_campaign)
@@ -122,6 +123,7 @@ pub(super) fn user_of(row: &PgRow) -> Result<UserRecord, sqlx::Error> {
         name: text(row, "name")?,
         timezone: row.try_get("timezone")?,
         clock_format: row.try_get("clockFormat")?,
+        language: row.try_get("language")?,
         profile_pic_id: uuid_text(row, "profilePictureId")?,
         password_hash: text(row, "password")?,
         password_salt: row.try_get("passwordSalt")?,
