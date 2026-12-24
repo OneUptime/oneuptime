@@ -49,11 +49,11 @@ pub const NO_PRIVILEGE_REASON: &str = "the container does not let the Runner swi
 pub const LAUNCHER_MISSING_REASON: &str = "the JavaScript sandbox launcher is not installed (a Runner run from its sources rather than its image)";
 
 /// The same: the Runner's user may not run the launcher (`LAUNCHER_NOT_RUNNABLE_REASON`).
-pub const LAUNCHER_NOT_RUNNABLE_REASON: &str = "the Runner's user may not run the JavaScript sandbox launcher (the Runner runs as a user outside the image's nonroot group)";
+pub const LAUNCHER_NOT_RUNNABLE_REASON: &str = "the Runner's user may not run the JavaScript sandbox launcher (the Runner runs as a user outside the image's node group)";
 
 /// What a Runner whose steps cannot get a user of their own is told to change
 /// (`OWN_USER_REMEDY`).
-pub const OWN_USER_REMEDY: &str = "To give each step a user of its own, run the Runner's image as its own user (nonroot, 65532) and let it switch users: keep allowPrivilegeEscalation and no-new-privileges at their defaults and the SETUID and SETGID capabilities in the container, as the Helm chart's globalRunner and Docker Compose's global-runner do unless a security context of your own says otherwise.";
+pub const OWN_USER_REMEDY: &str = "To give each step a user of its own, run the Runner's image as its own user (node, 1000) and let it switch users: keep allowPrivilegeEscalation and no-new-privileges at their defaults and the SETUID and SETGID capabilities in the container, as the Helm chart's globalRunner and Docker Compose's global-runner do unless a security context of your own says otherwise.";
 
 /// Why a step's process shares the Runner's network: no seccomp (`NO_SECCOMP_REASON`).
 pub const NO_SECCOMP_REASON: &str = "the kernel or the container's seccomp profile does not let a process filter its own system calls (seccomp)";

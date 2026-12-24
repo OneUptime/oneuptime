@@ -10,10 +10,11 @@
  *   - as a project Runner: it registers (POST /runner-ingest/heartbeat with
  *     its id and key) and keeps heartbeating, runs a JavaScript step with the
  *     run's inputs as `args` and a Bash step with the inputs in its
- *     environment, runs as nonroot 65532 with pinned kubectl and no Node.js,
- *     and answers /status/live;
+ *     environment, runs as the account node (1000), whose home a Bash step
+ *     writes its keys, git settings and kubeconfig to (#16988), has every tool
+ *     the documentation names, and answers /status/live;
  *   - as a global Runner (#15620): each JavaScript step runs as a sandbox user
- *     (61000-64999) with no network while the Runner stays 65532, nothing of
+ *     (61000-64999) with no network while the Runner stays 1000, nothing of
  *     that user is left once the step ends, a container started with
  *     no-new-privileges still runs the step in its own process and logs why
  *     it falls back to the Runner's user, and a bash stand-in for code that
@@ -52,16 +53,34 @@ const describeRuntime = RUN ? describe : describe.skip;
 
 const WAIT_FOR_RESULTS_MS = 4 * 60 * 1000;
 
+const read = (file) => {
+  return fs.readFileSync(path.join(REPO_ROOT, file), "utf8");
+};
+
+/** The tools the documentation of the Bash step says the image has. */
+function documentedTools() {
+  const bash = read(
+    "packages/App/FeatureSet/Docs/Content/en/runbooks/authoring.md",
+  )
+    .split("\n### ")
+    .find((section) => {
+      return section.startsWith("Bash\n");
+    });
+  const sentence = /The image has Debian's basic commands, and ([^.]*)\./.exec(
+    bash,
+  );
+  return [...sentence[1].matchAll(/`([^`]+)`/g)].map((match) => {
+    return match[1];
+  });
+}
+
 jest.setTimeout(WAIT_FOR_RESULTS_MS + 60 * 1000);
 
 describe("the Build workflow runs these checks", () => {
   test("its Runner job builds the image under the tag this suite reads, then runs the suite with RUN_RUNNER_IMAGE_RUNTIME_TESTS=1", () => {
-    const job = yaml.load(
-      fs.readFileSync(
-        path.join(REPO_ROOT, ".github", "workflows", "build.yml"),
-        "utf8",
-      ),
-    ).jobs["docker-build-runner"];
+    const job = yaml.load(read(".github/workflows/build.yml")).jobs[
+      "docker-build-runner"
+    ];
     const commands = job.steps.map((step) => {
       return [step.run, step.with && step.with.command]
         .filter(Boolean)
@@ -100,6 +119,47 @@ describe("the Build workflow runs these checks", () => {
         stderr: "",
       });
     }
+  });
+});
+
+/*
+ * The commands of what the image installs: a package added to it, or taken
+ * out, changes the documentation too.
+ */
+describe("the documentation of the Bash step names the image's tools", () => {
+  const COMMANDS = {
+    bash: ["bash"],
+    bzip2: ["bzip2"],
+    // It brings openssl, which it needs itself.
+    "ca-certificates": ["openssl"],
+    curl: ["curl"],
+    git: ["git"],
+    "openssh-client": ["scp", "sftp", "ssh", "ssh-keygen", "ssh-keyscan"],
+    procps: ["pgrep", "pkill", "ps", "top"],
+    // The container's first process, which no step runs.
+    tini: [],
+    unzip: ["unzip"],
+    wget: ["wget"],
+    "xz-utils": ["xz"],
+  };
+
+  test("every command of its packages, with kubectl and Node.js's", () => {
+    const install =
+      /apt-get install -y -qq --no-install-recommends \\\n((?:\s+[a-z0-9-]+ \\\n)+)/.exec(
+        read("rust/Dockerfile.runner"),
+      );
+    const packages = install[1].match(/[a-z0-9-]+/g);
+
+    expect(packages.sort()).toEqual(Object.keys(COMMANDS).sort());
+    expect(documentedTools()).toEqual(
+      [
+        "kubectl",
+        "node",
+        "npm",
+        "npx",
+        ...Object.values(COMMANDS).flat(),
+      ].sort(),
+    );
   });
 });
 
@@ -248,6 +308,25 @@ describeRuntime("the Runner image", () => {
     trigger: "Manual",
   };
 
+  // What steps written for the Node.js Runner do in its home (#16988).
+  const homeJob = {
+    ...bashJob,
+    jobId: crypto.randomUUID(),
+    stepId: crypto.randomUUID(),
+    script: [
+      "set -euo pipefail",
+      'cd ~ && echo "$(id -un) $(id -u) in $(pwd)"',
+      "mkdir -p ~/.ssh && echo key > ~/.ssh/id_test",
+      'ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519',
+      "git config --global user.name bot && git config --global user.name",
+      "kubectl config set-cluster west --server=https://cluster.example.com",
+      "kubectl config set-context west --cluster=west",
+      "kubectl config use-context west",
+      `node -e 'console.log("node says " + (40 + 2))'`,
+      "npm --version",
+    ].join("\n"),
+  };
+
   let stand;
   let runnerPort;
   let logs = "";
@@ -258,7 +337,7 @@ describeRuntime("the Runner image", () => {
     stand = standInServer({
       runnerId,
       runnerKey,
-      jobs: [javaScriptJob, bashJob],
+      jobs: [javaScriptJob, bashJob, homeJob],
     });
     const serverPort = await freePort();
     await new Promise((resolve) => {
@@ -289,7 +368,7 @@ describeRuntime("the Runner image", () => {
     expect(started.status).toBe(0);
 
     const deadline = Date.now() + WAIT_FOR_RESULTS_MS;
-    while (Date.now() < deadline && stand.results.size < 2) {
+    while (Date.now() < deadline && stand.results.size < 3) {
       const state = docker([
         "inspect",
         "--format",
@@ -315,9 +394,11 @@ describeRuntime("the Runner image", () => {
     }
   });
 
-  test("the container runs as nonroot 65532 with pinned kubectl and no Node.js", () => {
-    const uid = docker(["exec", containerName, "id", "-u"]);
-    expect(uid.stdout.trim()).toBe("65532");
+  test("the container runs as the account node, 1000, with a kubectl that runs", () => {
+    const id = docker(["exec", containerName, "id"]);
+    expect(id.stdout.trim()).toBe(
+      "uid=1000(node) gid=1000(node) groups=1000(node)",
+    );
 
     const kubectl = docker([
       "exec",
@@ -330,15 +411,43 @@ describeRuntime("the Runner image", () => {
       status: 0,
       stderr: "",
     });
+  });
 
-    const node = docker([
+  test("it has every tool the documentation names", () => {
+    const tools = documentedTools();
+    const missing = docker([
       "exec",
       containerName,
       "sh",
       "-c",
-      "command -v node || true",
+      'for tool; do command -v "$tool" > /dev/null || echo "$tool"; done',
+      "sh",
+      ...tools,
     ]);
-    expect(node.stdout.trim()).toBe("");
+
+    expect(tools.length).toBeGreaterThan(10);
+    expect({ status: missing.status, missing: missing.stdout }).toEqual({
+      status: 0,
+      missing: "",
+    });
+  });
+
+  test("a Bash step keeps its keys, git settings and kubeconfig in its home, and runs node and npm", () => {
+    const result = stand.results.get(homeJob.jobId);
+
+    expect({ result: result || null, logs: result ? "" : logs }).toEqual({
+      result: expect.objectContaining({ success: true }),
+      logs: "",
+    });
+    for (const line of [
+      "node 1000 in /home/node",
+      "bot",
+      'Cluster "west" set.',
+      'Switched to context "west".',
+      "node says 42",
+    ]) {
+      expect(result.output.split("\n")).toContain(line);
+    }
   });
 
   test("it registers with its id and key, and keeps heartbeating", () => {
@@ -399,14 +508,14 @@ describeRuntime("the Runner image", () => {
  * own (rust/crates/ou-js-step-sandbox, rust/crates/ou-runbook) - by default
  * as a user of its own, through the setuid launcher the image installs, under
  * the no-network seccomp filter. While a step runs, a process of a sandbox
- * user (61000-64999) is in the container while the Runner stays nonroot 65532.
+ * user (61000-64999) is in the container while the Runner stays node, 1000.
  *
  * Started with no-new-privileges (what Kubernetes' allowPrivilegeEscalation:
  * false sets), the launcher may not switch users: the step still runs in a
- * process of its own with no network, as the Runner's user (65532), and the
+ * process of its own with no network, as the Runner's user (1000), and the
  * log says why and what to change.
  */
-const RUNNER_UID = 65532;
+const RUNNER_UID = 1000;
 const SANDBOX_IDENTITY_MIN = 61000;
 const SANDBOX_IDENTITY_MAX = 64999;
 
@@ -575,7 +684,7 @@ describeRuntime("the Runner image, as a global Runner", () => {
     expect(result.output).toContain('"answer": 42');
   });
 
-  test("the step ran as a sandbox user with no network while the Runner stayed nonroot 65532", () => {
+  test("the step ran as a sandbox user with no network while the Runner stayed node, 1000", () => {
     expect(runner.logs).toContain(OWN_USER_LOG);
     expect(runner.usersWhileRunning.some(isSandboxUser)).toBe(true);
     expect(runner.usersWhileRunning).toContain(RUNNER_UID);

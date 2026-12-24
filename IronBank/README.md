@@ -71,10 +71,11 @@ sets, those suites say what to change here.
   with a script in it) is what ClamAV calls phishing. Iron Bank's pipeline
   fails an image on any ClamAV detection.
 - **Runner.** It copies the runner, `oneuptime-runner`, kubectl (which the
-  release downloads and checks against its sha256) and the release's CA
-  certificates. It installs the Debian packages the release keeps: the tools
-  runbook steps run with (`bash`, `curl`, `git`, `openssh-client`, `wget` and
-  archive tools) and `tini`, its entrypoint.
+  release downloads and checks against its sha256), Node.js with npm, and the
+  release's CA certificates. It installs the Debian packages the release
+  keeps: the tools runbook steps run with (`bash`, `curl`, `git`,
+  `openssh-client`, `wget` and archive tools) and `tini`, its entrypoint, and
+  the libraries Node.js links (`libatomic1`, `libstdc++6`).
 - **Probe.** It copies the probe's one binary, `/usr/local/bin/oneuptime`,
   its health check `/usr/local/bin/oneuptime-healthcheck`, and the release's
   CA certificates. It installs the Debian packages the release keeps: the
@@ -88,7 +89,7 @@ sets, those suites say what to change here.
 ### Running as root
 
 Iron Bank asks for a justification for an image that runs as root. The App
-runs as user 1000, and the runner and the probe as user 65532, as their
+and the runner run as user 1000, and the probe as user 65532, as their
 releases do. The ingress runs as root, as its release does: its start script
 renders nginx's configuration into `/etc/nginx/conf.d` and provisions
 certificates, then starts nginx, whose worker processes run as the `nginx`
@@ -144,7 +145,7 @@ do, so the findings are known before a merge request reaches Repo1:
    - runs each image's smoke test (`Scripts/IronBank/smoke_test.sh`): the
      App's binaries and its PostgreSQL tools run, nginx loads its
      configuration and the certificate sidecar runs, the runner's and the
-     probe's binaries and tools run, the App runs as 1000, and the runner and
+     probe's binaries and tools run, the App and the runner run as 1000, and
      the probe as 65532;
    - scans the image and its base image with Grype and Trivy, and its files
      with ClamAV.

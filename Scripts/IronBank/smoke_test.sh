@@ -16,8 +16,9 @@
 #            deployment's settings at start, so an empty one stands in for it.
 #            And the certificate sidecar, oneuptime-ingress, runs, and bash,
 #            envsubst and openssl run: run.sh needs them.
-#   Runner   the Rust `oneuptime-runner` binary, kubectl, git, ssh and tini
-#            run, and it runs as nonroot (65532).
+#   Runner   the Rust `oneuptime-runner` binary, kubectl, git, ssh, node, npm
+#            and tini run, and it runs as nonroot (1000) in a home it can
+#            write to.
 #   Probe    the Rust `oneuptime` binary, `oneuptime-healthcheck`, and the
 #            network tools (`ping`, `traceroute`, `dig`) run, and it runs as
 #            nonroot (65532).
@@ -54,8 +55,10 @@ Runner)
 	run kubectl version --client
 	run git --version
 	run ssh -V
+	run node --version
+	run npm --version
 	run tini --version
-	run sh -c 'test "$(id -u)" = 65532 && echo "runs as nonroot (65532)"'
+	run sh -c 'test "$(id -u)" = 1000 && test -w ~ && echo "runs as nonroot (1000)"'
 	;;
 Probe)
 	run /usr/local/bin/oneuptime --version

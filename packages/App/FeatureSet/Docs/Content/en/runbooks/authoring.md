@@ -144,7 +144,7 @@ A bash script, run with `bash -c <script>` on a [Runbook Agent](/docs/runbooks/a
 | **Execution timeout** | How long the Runner lets the script run before killing it with `SIGKILL`. Raise it for steps that legitimately take minutes. | 30 seconds |
 | **Claim timeout** | How long the Worker waits for the Runner to pick the job up. | 2 minutes |
 
-The script runs inside the Runner's container, with the tools its image ships, such as `curl`, `wget` and the `ssh` client, and with the network access of the host it runs on. For example, to check a service that only your network can reach:
+The script runs inside the Runner's container, with the network access of the host it runs on. For example, to check a service that only your network can reach:
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+A step runs as the image's user `node` (UID 1000), whose home folder is `/home/node`: mount the keys and the kubeconfig your steps use at `/home/node/.ssh` and `/home/node/.kube`, readable by that user. The image has Debian's basic commands, and `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` and `xz`.
 
 If the selected Runner is offline when the run reaches this step, the step waits up to the **claim timeout** (default 2 minutes) and then fails as timed out. Add an agent under **Runbooks → Runners** before relying on a Bash step.
 

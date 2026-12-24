@@ -1237,7 +1237,7 @@ files they already have:
 |------|----------------|
 | OneUptime's services, the migrate Job, the `helm test` pod | `1000` (`node`) |
 | The probe, with its browser runner | `65532` (`nonroot`) |
-| The global Runner, and the chart's kubectl Jobs (the Runner image, or `image.overrides.kubectl`) | `65532` (`nonroot`) |
+| The global Runner, and the chart's kubectl Jobs (the Runner image, or `image.overrides.kubectl`) | `1000` (`node`) |
 | nginx | `101` |
 | PostgreSQL | `999` (`70` for an `alpine` image) |
 | ClickHouse and ClickHouse Keeper | `101` |

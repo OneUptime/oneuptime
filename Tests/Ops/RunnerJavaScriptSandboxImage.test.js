@@ -120,8 +120,8 @@ describe("the Runner image's JavaScript sandbox", () => {
     }
   });
 
-  test("the launcher is root's, setuid, run by the nonroot group alone; the step side and the filter are root's, run by all, never setuid", () => {
-    expect(commands).toContain(`chown root:nonroot ${LAUNCHER}`);
+  test("the launcher is root's, setuid, run by the node group alone; the step side and the filter are root's, run by all, never setuid", () => {
+    expect(commands).toContain(`chown root:node ${LAUNCHER}`);
     expect(commands).toContain(`chmod 4750 ${LAUNCHER}`);
     const owners = commands.find((command) => {
       return command.startsWith("chown root:root ");
@@ -138,7 +138,7 @@ describe("the Runner image's JavaScript sandbox", () => {
     expect(special).toEqual([`chmod 4750 ${LAUNCHER}`]);
   });
 
-  test("and runs each once, as it ships, before the image becomes nonroot's", () => {
+  test("and runs each once, as it ships, before the image becomes node's", () => {
     expect(commands).toContain(`{ ${LAUNCHER} 2>/dev/null; test $? -eq 64; }`);
     expect(commands).toContain(`{ ${LAUNCHER} check; test $? -eq 0; }`);
     expect(commands).toContain(`{ ${NO_NETWORK} check; test $? -eq 0; }`);
@@ -146,7 +146,7 @@ describe("the Runner image's JavaScript sandbox", () => {
       return line.includes(`chmod 4750 ${LAUNCHER}`);
     });
     expect(setUp).toBeGreaterThan(-1);
-    expect(setUp).toBeLessThan(runtime.indexOf("USER 65532:65532"));
+    expect(setUp).toBeLessThan(runtime.indexOf("USER 1000:1000"));
   });
 
   test("Iron Bank's copy brings the folder and owns it the same way, by number", () => {
@@ -162,7 +162,7 @@ describe("the Runner image's JavaScript sandbox", () => {
         `chmod 0755 ${STEP_SIDE}`,
         `chown 0:0 ${NO_NETWORK}`,
         `chmod 0755 ${NO_NETWORK}`,
-        `chown 0:65532 ${LAUNCHER}`,
+        `chown 0:1000 ${LAUNCHER}`,
         `chmod 4750 ${LAUNCHER}`,
       ]),
     );
