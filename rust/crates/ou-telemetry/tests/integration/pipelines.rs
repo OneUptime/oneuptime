@@ -1049,6 +1049,7 @@ fn llm_model_price_catalog_overrides_and_17_genai_columns() -> TestResult {
         output_price_per_million: 2.0,
         cache_read_price_per_million: Some(0.5),
         cache_write_price_per_million: Some(1.5),
+        long_prompt: None,
     }];
     let p_ov = LlmModelPriceService::find_price("gpt-4o", &custom).ok_or("expected override")?;
     assert!((p_ov.input_price_per_million - 1.0).abs() < 1e-9);
@@ -1881,6 +1882,7 @@ async fn pipelines_cache_debug_error_and_remaining_processor_branches() -> TestR
         output_price_per_million: 1.0,
         cache_read_price_per_million: None,
         cache_write_price_per_million: None,
+        long_prompt: None,
     }];
     // Negative override ignored -> falls back to built-in!
     assert!(LlmModelPriceService::find_price("gpt-4o", &bad_overrides).is_some());
@@ -2100,6 +2102,7 @@ fn pipelines_final_branch_coverage_polish() -> TestResult {
             output_price_per_million: 20.0,
             cache_read_price_per_million: None,
             cache_write_price_per_million: None,
+            long_prompt: None,
         },
         LlmModelPrice {
             model_prefix: "gpt-4o-mini".into(),
@@ -2107,6 +2110,7 @@ fn pipelines_final_branch_coverage_polish() -> TestResult {
             output_price_per_million: 0.2,
             cache_read_price_per_million: None,
             cache_write_price_per_million: None,
+            long_prompt: None,
         },
     ];
     let p = LlmModelPriceService::find_price("gpt-4o-mini-2024", &two_ovs)
@@ -2337,6 +2341,7 @@ fn pipelines_final_98_percent_polish() -> TestResult {
         output_price_per_million: 99.0,
         cache_read_price_per_million: None,
         cache_write_price_per_million: None,
+        long_prompt: None,
     }];
     let chosen = LlmModelPriceService::find_price("gpt-4o-mini", &short_ov)
         .ok_or("expected longer builtin")?;
@@ -2607,6 +2612,7 @@ fn llm_prices_are_looked_up_as_nodes_llm_cost_catalog_looks_them_up() {
         output_price_per_million: output,
         cache_read_price_per_million: cache.map(|(read, _)| read),
         cache_write_price_per_million: cache.map(|(_, write)| write),
+        long_prompt: None,
     };
     let overrides = vec![
         price("jamba", 2.0, 8.0, None),
@@ -2789,9 +2795,9 @@ fn filters_scrubs_processors_and_metric_rules_take_their_less_trodden_paths() ->
     let order: Vec<&str> = compiled.iter().map(|f| f.rule.id.as_str()).collect();
     assert_eq!(order, ["early", "late"]);
 
-    // Grok: a multi-byte literal, an unclosed `%{` (no macro, so the pattern
-    // is no regex either), and an optional group that took no part.
-    assert!(compile_grok_pattern("%{WORD").is_none());
+    // Grok: a multi-byte literal, an unclosed `%{` (text as any other), and an
+    // optional group that took no part.
+    assert!(compile_grok_pattern("%{WORD").is_some());
     let mut log = make_log("éabc", "INFO", 9, &[("keep", "1")]);
     let pipelines = vec![LogPipeline {
         id: "p".into(),

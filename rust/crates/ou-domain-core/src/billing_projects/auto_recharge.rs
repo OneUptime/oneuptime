@@ -38,7 +38,8 @@ pub fn billing_error_to_domain(err: BillingError) -> DomainError {
         BillingError::ServiceUnavailable(msg) | BillingError::UsageWriteOutcomeUnknown(msg) => {
             DomainError::ServiceUnavailable(msg)
         }
-        BillingError::StripeApi { message, .. } => DomainError::BadData(message),
+        BillingError::StripeApi { message, .. }
+        | BillingError::UsageWriteRefused { message, .. } => DomainError::BadData(message),
         BillingError::Api(msg) => DomainError::Internal(msg),
         BillingError::RequiresAction { .. }
         | BillingError::SubscriptionStatusCursorMissing { .. } => {

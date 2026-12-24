@@ -2,6 +2,7 @@ use super::series_pass::{after_recoveries, fingerprint_of_a_series, About, After
 use super::series_rollup::{new_rollup_fingerprint, resolved_root_cause};
 use super::*;
 use crate::stored_check::CheckToKeep;
+use ou_workers::executors::monitor_status_follow_up::STATUS_DECIDED_BY_CHECK_OF;
 
 /// The monitor types whose records each describe the one check that opened them, even when the
 /// criteria opens one for each value it groups by (`ONE_CHECK_PER_RECORD_MONITOR_TYPES`).
@@ -360,25 +361,6 @@ impl MonitorRecords {
         Ok(pass.resolution)
     }
 
-    /// Reads open records of `kind` without resolving anything (used for event-only checks
-    /// such as SNMP traps where deduplication applies but non-matching traps must never resolve
-    /// existing incidents or alerts).
-    pub async fn load_open_without_resolving(
-        &self,
-        kind: RecordKind,
-        project_id: Uuid,
-        monitor_id: Uuid,
-    ) -> Result<Resolution, RecordsError> {
-        let states = self.project_states(kind, project_id).await?;
-        let open = self
-            .open_records(kind, monitor_id, &states.unresolved)
-            .await?;
-        Ok(Resolution {
-            resolved: Vec::new(),
-            open,
-        })
-    }
-
     /// Per-series auto-resolution (`#14430` Server `*` disks, `#14431` grouped Metrics/Infra/Logs/Traces):
     /// resolves open records whose `(createdCriteriaId, seriesFingerprint)` is no longer breaching
     /// (or, when `explicit_resolved_only` is `Some`, ONLY those explicitly listed as resolved),
@@ -475,7 +457,14 @@ impl MonitorRecords {
             let log = strip_screenshots_from_state_log(check.copy_for(series, &first));
             data.insert("stateChangeLog".to_string(), to_storable_json(&log));
         }
-        match self.create(kind.timeline_table(), data, Map::new()).await {
+        let mut misc = Map::new();
+        if kind == RecordKind::Incident && resolving.status_is_decided {
+            misc.insert(
+                STATUS_DECIDED_BY_CHECK_OF.to_string(),
+                json!(resolving.monitor_id),
+            );
+        }
+        match self.create(kind.timeline_table(), data, misc).await {
             Ok(_) => {}
             Err(DbError::BadData(message)) if message == kind.same_state_message() => {
                 let noun = kind.table();

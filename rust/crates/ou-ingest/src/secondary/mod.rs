@@ -123,7 +123,7 @@ pub(super) use ou_telemetry::otlp_codec::{
 pub(super) use ou_telemetry::otlp_http::OtlpIngestService;
 pub(super) use ou_telemetry::otlp_http::ProjectPipelineConfig;
 pub(super) use ou_telemetry::service_resolution::{
-    resolve_telemetry_retention_days, TelemetryPillar,
+    resolve_telemetry_retention_days, TelemetryPillar, SERVICE_ENTITY_TYPE,
 };
 pub(super) use serde::Deserialize;
 pub(super) use serde_json::{json, Map, Value};

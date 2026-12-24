@@ -3327,6 +3327,7 @@ version = "18.8.0"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "futures",
  "hex",
@@ -4334,6 +4335,7 @@ dependencies = [
  "ou-mcp",
  "ou-model-hooks",
  "ou-monitor",
+ "ou-monitor-text",
  "ou-runbook",
  "ou-runtime",
  "ou-sandbox",
@@ -4454,6 +4456,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
 ]
@@ -4732,6 +4735,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-database-agent",
+ "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
@@ -4743,6 +4747,7 @@ dependencies = [
  "ou-runtime",
  "ou-sandbox",
  "ou-security",
+ "ou-telemetry",
  "ou-testkit",
  "ou-workers",
  "parking_lot",
@@ -4927,6 +4932,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-markdown",
+ "ou-monitor-text",
  "ou-schema-ir",
  "ou-testkit",
  "ou-tz",
@@ -5010,6 +5016,7 @@ dependencies = [
  "ou-message-queues",
  "ou-model-hooks",
  "ou-network-events",
+ "ou-resource-policy",
  "ou-runtime",
  "ou-security",
  "ou-testkit",
@@ -5030,6 +5037,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
 ]
 

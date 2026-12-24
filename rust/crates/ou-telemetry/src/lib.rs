@@ -16,6 +16,7 @@ pub mod billable;
 pub mod billing_admission;
 pub mod budget_gate;
 pub mod cache_generations;
+mod change_detection;
 pub mod cloud_connection_service;
 pub mod cloud_health_catalog;
 pub mod cloud_stream_readings;
@@ -43,6 +44,7 @@ pub mod inventory;
 pub mod key_rate_limit;
 pub mod key_refusals;
 pub mod llm_calls;
+pub mod log_recording_rule_definition;
 pub mod measurements;
 pub mod metric_catalog;
 pub mod metric_rows;
@@ -62,6 +64,7 @@ pub mod retention_edition;
 pub mod scrub_built_in_patterns;
 pub mod scrub_json_keys;
 mod scrub_json_text;
+pub mod scrub_pattern_of_data_type;
 pub mod scrub_rules;
 pub mod security_event_rows;
 pub mod security_vault;
@@ -112,6 +115,7 @@ pub use budget_gate::{
     BUDGET_TOTAL_SIGNAL_SLUG, GLOBAL_CONFIG_ID, PROJECT_BUDGET_COLUMNS,
 };
 pub use cache_generations::CacheGenerations;
+pub use change_detection::OwnChanges;
 pub use correlation::{
     canonicalize_entity_value, entity_key, escape_identity_token, extract_resource_entity_keys,
     key_for_database_endpoint, key_for_database_server_row, key_for_message_queue,
@@ -189,18 +193,18 @@ pub use otlp_http::{
 };
 pub use pipelines::{
     builtin_llm_pricing_catalog, canonicalize_ip, compile_filter, compile_grok_pattern,
-    compile_grok_pattern_checked, compile_scrub_rules, evaluate_filter, grok_pattern_names,
+    compile_grok_pattern_checked, compile_scrub_rules, evaluate_filter,
     is_openstack_default_drop_filter, is_reserved_metric_name, log_severity_number_from_text,
     matches_security_log_prefilter, normalize_log_severity, parse_key_value_pairs,
     scrub_hash_token, scrub_mask_value, should_drop_by_sampling, CategoryRule, CompiledDropFilter,
     CompiledFilter, CompiledGrok, CompiledScrubRule, DropFilterAction, DropFilterRule,
-    GrokFieldType, InMemoryScrubRuleStore, LlmModelPrice, LlmModelPriceService,
-    LogDropFilterService, LogPipeline, LogPipelineProcessor, LogPipelineService,
-    LogScrubRuleService, MetricFilterCheckOn, MetricFilterCombinator, MetricFilterConditionType,
-    MetricPipelineRule, MetricPipelineRuleService, MetricPipelineRuleType, MetricRuleFilter,
-    PipelineRuleCache, RowFieldLookup, ScrubActionType, ScrubFieldsTarget, ScrubPatternType,
-    ScrubRule, ScrubRuleStore, ScrubRulesUnreadableError, ScrubSidecars, SeverityMapping,
-    SpanKindMapping, SpanNameMapping, SpanStatusMapping, TraceDropFilterService, TracePipeline,
+    InMemoryScrubRuleStore, LlmModelPrice, LlmModelPriceService, LogDropFilterService, LogPipeline,
+    LogPipelineProcessor, LogPipelineService, LogScrubRuleService, MetricFilterCheckOn,
+    MetricFilterCombinator, MetricFilterConditionType, MetricPipelineRule,
+    MetricPipelineRuleService, MetricPipelineRuleType, MetricRuleFilter, PipelineRuleCache,
+    RowFieldLookup, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
+    ScrubRuleStore, ScrubRulesUnreadableError, ScrubSidecars, SeverityMapping, SpanKindMapping,
+    SpanNameMapping, SpanStatusMapping, TraceDropFilterService, TracePipeline,
     TracePipelineProcessor, TracePipelineService, TraceScrubRuleService,
 };
 pub use production::{
@@ -244,8 +248,8 @@ pub use ttl_cache::{CacheClock, ManualClock, SystemClock, TtlCache};
 pub use validation::{
     effective_telemetry_retention_max_days, validate_drop_filter, validate_filter_query_syntax,
     validate_log_pipeline_processor, validate_log_scrub_rule, validate_metric_pipeline_rule,
-    validate_metric_recording_rule_output_name, validate_telemetry_retention_days,
-    validate_trace_scrub_rule, DropFilterValidationCandidate,
+    validate_metric_pipeline_rule_filters, validate_metric_recording_rule_output_name,
+    validate_telemetry_retention_days, validate_trace_scrub_rule, DropFilterValidationCandidate,
     MetricPipelineRuleValidationCandidate, ScrubRuleValidationCandidate, TelemetryValidationError,
     MAX_RECORDING_RULE_OUTPUT_NAME_LEN, TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS,
     TELEMETRY_RETENTION_MIN_DAYS,

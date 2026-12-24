@@ -571,7 +571,7 @@ pub(super) async fn create_one(
     let mut fields = if !has_json && template_id.is_some() {
         Map::new()
     } else {
-        read_record(args, "json", "JSON Object")?
+        read_record(args, "json", "JSON Object", table)?
     };
     assert_ids_are_resolved(&fields, table)?;
     log_unknown_columns(&fields, table, "", logs);
@@ -679,7 +679,7 @@ pub(super) async fn create_many(
     let mut models = Vec::with_capacity(items.len());
     for (index, item) in items.into_iter().enumerate() {
         // `item || {}`: what JavaScript counts as false has no keys anyway.
-        let fields = entries_of(item);
+        let fields = plain_values(entries_of(item), table);
         assert_ids_are_resolved(&fields, table)?;
         log_unknown_columns(&fields, table, &format!("Item {}: ", index + 1), logs);
         let created = store
@@ -704,7 +704,7 @@ pub(super) async fn update(
     logs: &mut Vec<String>,
 ) -> Result<Value, StepError> {
     let project_id = principal.project_id.as_str();
-    let data = read_record(args, "data", "Data (JSON Object)")?;
+    let data = read_record(args, "data", "Data (JSON Object)", table)?;
     let data = without_tenant_column(normalize_keys(data, table), table);
     assert_ids_are_resolved(&data, table)?;
     let query = read_query(args, table, project_id)?;

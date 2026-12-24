@@ -7,6 +7,7 @@ use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeDelta, Utc};
 use http::{HeaderMap, StatusCode};
 use ou_http_kit::{AllowlistEntry, BoundedResponse, RetryConfig, SsrfPolicy};
 use ou_runtime::job_places::WaitsOutside;
+use ou_telemetry::llm_calls::{claude_model_version, ClaudeModelVersion};
 use parking_lot::RwLock;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -483,64 +484,6 @@ pub(super) fn is_reasoning_model_name(model: &str) -> bool {
     ["gpt5", "gpt-5", "codex-mini"]
         .iter()
         .any(|prefix| lower.starts_with(prefix))
-}
-
-/// A Claude model's family and version, as `ClaudeModelId.parse` reads them from a model name
-/// (`claude-opus-4-7`, `us.anthropic.claude-sonnet-5-5-v1:0`, `claude-haiku-5`): the first
-/// `claude-<family>` not inside a longer word, with an optional major version and a minor
-/// version of one or two digits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct ClaudeModelVersion {
-    pub(super) family: &'static str,
-    pub(super) major: Option<u32>,
-    pub(super) minor: u32,
-}
-
-pub(super) const CLAUDE_MODEL_FAMILIES: [&str; 5] = ["opus", "sonnet", "haiku", "fable", "mythos"];
-
-/// `/(?:^|[^a-z0-9])claude-(opus|sonnet|haiku|fable|mythos)(?:-(\d+)(?:[-.](\d{1,2})(?!\d))?)?(?![a-z])/i`.
-pub(super) fn claude_model_version(model: &str) -> Option<ClaudeModelVersion> {
-    let lower = model.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    lower.match_indices("claude-").find_map(|(at, _)| {
-        let starts_word = at == 0 || !bytes[at - 1].is_ascii_alphanumeric();
-        let rest = &lower[at + "claude-".len()..];
-        let family = CLAUDE_MODEL_FAMILIES
-            .into_iter()
-            .find(|family| starts_word && rest.starts_with(family))?;
-        let (major, minor) = claude_version_of(&rest[family.len()..])?;
-        Some(ClaudeModelVersion {
-            family,
-            major,
-            minor,
-        })
-    })
-}
-
-/// The version after a Claude family name, as the pattern's backtracking settles it: of the
-/// `-<major>[-.<minor>]` readings, longest first, the first not followed by a letter (nor, for a
-/// minor, a digit); else no version, when no letter follows the family; else no match.
-pub(super) fn claude_version_of(text: &str) -> Option<(Option<u32>, u32)> {
-    let not_letter = |rest: &str| !rest.starts_with(|c: char| c.is_ascii_alphabetic());
-    let leading_digits =
-        |part: &str| part.len() - part.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    let version = text.strip_prefix('-').unwrap_or_default();
-    for major_len in (1..=leading_digits(version)).rev() {
-        let (major, after_major) = version.split_at(major_len);
-        // Digits too many for a number are a version past every other.
-        let major = major.parse::<u32>().unwrap_or(u32::MAX);
-        let minor_part = after_major.strip_prefix(['-', '.']).unwrap_or_default();
-        for minor_len in (1..=leading_digits(minor_part).min(2)).rev() {
-            let (minor, after_minor) = minor_part.split_at(minor_len);
-            if leading_digits(after_minor) == 0 && not_letter(after_minor) {
-                return Some((Some(major), minor.parse().unwrap_or_default()));
-            }
-        }
-        if not_letter(after_major) {
-            return Some((Some(major), 0));
-        }
-    }
-    not_letter(text).then_some((None, 0))
 }
 
 /// Whether `version` is at least `major.minor`; a versionless id names no model that can be

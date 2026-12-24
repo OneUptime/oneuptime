@@ -8,12 +8,16 @@
 
 use crate::evidence_redaction::{is_sensitive_name, redact_json, EVIDENCE_REDACTED};
 use crate::record_text::{deep_find, storage_map, write_text, Json, MonitorIdentity};
+use ou_config::js;
 use ou_sandbox::{
     BoundedJsDriver, SandboxOptions, ScriptEngineDriver, DEFAULT_FUEL_LIMIT,
     DEFAULT_SCRIPT_TIMEOUT_MS,
 };
+use serde::Serialize;
+use serde_json::ser::{Formatter, Serializer};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::io;
 
 /// Heap memory budget for JavaScript expression criteria filters (`128 MiB`, `#14459` F9).
 pub const EXPRESSION_FILTER_MEMORY_LIMIT_BYTES: usize = 128 * 1024 * 1024;
@@ -21,7 +25,7 @@ pub const EXPRESSION_FILTER_MEMORY_LIMIT_BYTES: usize = 128 * 1024 * 1024;
 /// Maximum references rendered into a finding sentence (`SENTENCE_REFERENCES`).
 const SENTENCE_REFERENCES: usize = 5;
 /// Maximum value length rendered into a finding sentence (`SENTENCE_VALUE_CHARS`).
-const SENTENCE_VALUE_CHARS: usize = 120;
+const SENTENCE_VALUE_CHARS: usize = 80;
 
 /// Extracted reference value for a JavaScript expression finding.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -463,21 +467,64 @@ fn expand_bare_placeholder(
     out: &mut String,
 ) -> Option<usize> {
     let (inner, end) = find_placeholder_at(expression, start)?;
-    if is_placeholder_reference(inner) {
-        if let Some(found) = deep_find(storage, inner) {
-            let idx = *bare_indices.entry(inner.to_string()).or_insert_with(|| {
-                let next_idx = bare_values.len();
-                bare_values.push(found);
-                next_idx
-            });
-            out.push_str("(__ou_placeholders[");
-            out.push_str(&idx.to_string());
-            out.push_str("])");
-            return Some(end);
+    let found = is_placeholder_reference(inner)
+        .then(|| deep_find(storage, inner))
+        .flatten();
+    let Some(found) = found else {
+        out.push_str(&expression[start..end]);
+        return Some(end);
+    };
+    if let Some(literal) = literal_of(&found) {
+        let digits = write_text(&found);
+        let digits = js::trim(&digits);
+        if is_part_of_a_number(out, digits, &expression[end..]) {
+            out.push_str(digits);
+        } else {
+            out.push_str(&format!("({literal})"));
+        }
+        return Some(end);
+    }
+    let idx = *bare_indices.entry(inner.to_string()).or_insert_with(|| {
+        let next_idx = bare_values.len();
+        bare_values.push(found);
+        next_idx
+    });
+    out.push_str("(__ou_placeholders[");
+    out.push_str(&idx.to_string());
+    out.push_str("])");
+    Some(end)
+}
+
+/// What JavaScript reads where `value` stands without quotes, when that is a value and no code:
+/// a number, `true`, `false`, `null` or `undefined`. A header, a form and a database answer
+/// these as texts.
+fn literal_of(value: &Json) -> Option<String> {
+    let text = match value {
+        Json::Null => return Some("null".to_string()),
+        Json::Bool(flag) => return Some(flag.to_string()),
+        Json::Number(number) => return Some(js::number_to_string(*number)),
+        Json::String(text) => js::trim(text),
+        Json::Array(_) | Json::Object(_) => return None,
+    };
+    match text {
+        "" => None,
+        "true" | "false" | "null" | "undefined" | "NaN" => Some(text.to_string()),
+        _ => {
+            let number = js::number(text);
+            (!number.is_nan()).then(|| js::number_to_string(number))
         }
     }
-    out.push_str(&expression[start..end]);
-    Some(end)
+}
+
+/// Whether `digits` make one number with the digits beside them, as in
+/// `{{requestBody.hour}}{{requestBody.minute}} > 930`.
+fn is_part_of_a_number(before: &str, digits: &str, after: &str) -> bool {
+    let is_digit = |ch: char| ch.is_ascii_digit();
+    let after_point = after.strip_prefix('.').unwrap_or(after);
+    digits.chars().all(|ch| is_digit(ch) || ch == '.')
+        && (before.ends_with(|ch| is_digit(ch) || ch == '.')
+            || after_point.starts_with(is_digit)
+            || after.starts_with("{{"))
 }
 
 struct JsExprScanner<'a> {
@@ -738,7 +785,8 @@ impl<'a> JsExprScanner<'a> {
 ///   escaped for the active delimiter (including `${` inside template literals).
 /// - Inside `/.../` regex literals, `/` and line terminators are escaped.
 /// - Inside `//` or `/* ... */` comments, placeholders are left untouched.
-/// - Outside strings/comments/regexes (bare code), resolved values are bound in
+/// - Outside strings/comments/regexes (bare code), a number, a boolean and null are written as
+///   such, also when the answer has them as texts; any other value is bound in
 ///   `__ou_placeholders[idx]` rather than spliced into source text.
 /// - Missing paths remain literal `{{path}}` (matching Node's documented behavior).
 fn render_safe_js_expression(expression: &str, storage: &Json) -> (String, Vec<Json>) {
@@ -847,14 +895,12 @@ fn read_reference(path: &str, storage: &Json, max_chars: usize) -> ExpressionFie
         };
     }
 
-    let serde_val = json_to_serde_value(&found);
-    let redacted = redact_json(&serde_val);
-    let text = redacted.to_string();
-    if text.chars().count() > max_chars {
-        let cut: String = text.chars().take(max_chars).collect();
+    let text = json_text(&redact_json(&json_to_serde_value(&found)));
+    let cut = js::utf16_prefix(&text, max_chars);
+    if cut.len() < text.len() {
         ExpressionFieldValue {
             path: path.to_string(),
-            value: Some(cut),
+            value: Some(cut.to_string()),
             is_missing: false,
             is_redacted: false,
             is_truncated: true,
@@ -867,6 +913,25 @@ fn read_reference(path: &str, storage: &Json, max_chars: usize) -> ExpressionFie
             is_redacted: false,
             is_truncated: false,
         }
+    }
+}
+
+/// `JSON.stringify(value)`.
+fn json_text(value: &Value) -> String {
+    let mut text = Vec::new();
+    let mut writer = Serializer::with_formatter(&mut text, JavaScriptNumbers);
+    match value.serialize(&mut writer) {
+        Ok(()) => String::from_utf8_lossy(&text).into_owned(),
+        Err(_) => "[object]".to_string(),
+    }
+}
+
+/// Writes the numbers of a JSON text as JavaScript does: `3`, never `3.0`.
+struct JavaScriptNumbers;
+
+impl Formatter for JavaScriptNumbers {
+    fn write_f64<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: f64) -> io::Result<()> {
+        writer.write_all(js::number_to_string(value).as_bytes())
     }
 }
 

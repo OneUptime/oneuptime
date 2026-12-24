@@ -109,22 +109,22 @@ impl PgMonitorEvaluator {
             .await?;
         }
 
-        // Persist `oneuptime.monitor.*` / `custom.monitor.*` metrics to ClickHouse BEFORE
-        // judging criteria so over-time windows include the current check (`#14430` Finding 1).
         let reporting_probe_name = probes
             .iter()
             .find(|p| p.probe_id == reporting_probe_id)
             .map(|p| p.probe_name.as_str());
-        self.persist_monitor_metrics(PersistMonitorMetricsInput {
-            monitor: &monitor,
-            monitor_id,
-            probe_id: Some(reporting_probe_id),
-            probe_name: reporting_probe_name,
-            step_id: Some(&effective_step_id),
-            response,
-            now,
-        })
-        .await;
+        let measured = self
+            .persist_monitor_metrics(PersistMonitorMetricsInput {
+                monitor: &monitor,
+                monitor_id,
+                probe_id: Some(reporting_probe_id),
+                probe_name: reporting_probe_name,
+                step_id: Some(&effective_step_id),
+                response,
+                now,
+            })
+            .await;
+        let series = self.series_with(&measured);
 
         let started = Instant::now();
         let configured_dest = configured_destination_of_step(step);
@@ -142,7 +142,9 @@ impl PgMonitorEvaluator {
             monitoring_interval: monitor.monitoring_interval.as_deref(),
             monitor_steps: &monitor.steps,
             keep_response_content: monitor.keep_response_content,
-            series_reader: self.series_reader.as_deref(),
+            series_reader: series
+                .as_ref()
+                .map(|series| series as &dyn MonitorSeriesReader),
             criteria_in_effect: criteria_in_effect.as_ref(),
             receiving_coverage: self.receiving_coverage.as_ref(),
         };
@@ -417,6 +419,7 @@ impl PgMonitorEvaluator {
                 skipped,
                 judged_window: None,
                 attach_incoming_summary: only_check || wrote_latest_request,
+                measured: &[],
             })
             .await?;
         if is_incoming {
@@ -469,6 +472,7 @@ impl PgMonitorEvaluator {
         }
         let only_check =
             clean_response.get("onlyCheckRequestReceivedAt") == Some(&Value::Bool(true));
+        let mut measured = Vec::new();
         if !only_check {
             self.stamp_first_measured(&monitor, monitor_id, now).await;
             if let Some(hb) = &self.heartbeat_state {
@@ -505,16 +509,17 @@ impl PgMonitorEvaluator {
             }
             let first_step_id =
                 find_step_to_judge(&monitor.steps, None).and_then(|s| stored_id(s.get("id")));
-            self.persist_monitor_metrics(PersistMonitorMetricsInput {
-                monitor: &monitor,
-                monitor_id,
-                probe_id: None,
-                probe_name: None,
-                step_id: first_step_id.as_deref(),
-                response: &clean_response,
-                now,
-            })
-            .await;
+            measured = self
+                .persist_monitor_metrics(PersistMonitorMetricsInput {
+                    monitor: &monitor,
+                    monitor_id,
+                    probe_id: None,
+                    probe_name: None,
+                    step_id: first_step_id.as_deref(),
+                    response: &clean_response,
+                    now,
+                })
+                .await;
         }
         self.judge_check_with_options(JudgeCheckRequest {
             monitor: &monitor,
@@ -527,6 +532,7 @@ impl PgMonitorEvaluator {
             skipped: None,
             judged_window: None,
             attach_incoming_summary: true,
+            measured: &measured,
         })
         .await
     }
@@ -600,6 +606,7 @@ impl PgMonitorEvaluator {
                 skipped: None,
                 judged_window: None,
                 attach_incoming_summary: true,
+                measured: &[],
             })
             .await?;
         self.mark_heartbeat_evaluated(&monitor, monitor_id, request, &result)
@@ -632,6 +639,7 @@ impl PgMonitorEvaluator {
             .get("snmpTrapResponse")
             .is_some_and(|v| !v.is_null());
         let reported_step_id = stored_id(response.get("monitorStepId"));
+        let mut measured = Vec::new();
         if !is_event {
             let probe_id = id_in(response, "probeId");
             if let Some(probe_id) = probe_id {
@@ -652,16 +660,17 @@ impl PgMonitorEvaluator {
             let effective_step_id = reported_step_id.clone().or_else(|| {
                 find_step_to_judge(&monitor.steps, None).and_then(|s| stored_id(s.get("id")))
             });
-            self.persist_monitor_metrics(PersistMonitorMetricsInput {
-                monitor: &monitor,
-                monitor_id,
-                probe_id,
-                probe_name: None,
-                step_id: effective_step_id.as_deref(),
-                response,
-                now,
-            })
-            .await;
+            measured = self
+                .persist_monitor_metrics(PersistMonitorMetricsInput {
+                    monitor: &monitor,
+                    monitor_id,
+                    probe_id,
+                    probe_name: None,
+                    step_id: effective_step_id.as_deref(),
+                    response,
+                    now,
+                })
+                .await;
         }
         self.judge_check_with_options(JudgeCheckRequest {
             monitor: &monitor,
@@ -674,6 +683,7 @@ impl PgMonitorEvaluator {
             skipped: None,
             judged_window: None,
             attach_incoming_summary: true,
+            measured: &measured,
         })
         .await
     }
@@ -703,20 +713,22 @@ impl PgMonitorEvaluator {
             return Ok(evaluation);
         }
         self.stamp_first_measured(&monitor, monitor_id, now).await;
+        let mut measured = Vec::new();
         if monitor.identity.monitor_type == monitor_type::PROBE_STATUS {
             let effective_step_id = step_id.map(ToString::to_string).or_else(|| {
                 find_step_to_judge(&monitor.steps, step_id).and_then(|s| stored_id(s.get("id")))
             });
-            self.persist_monitor_metrics(PersistMonitorMetricsInput {
-                monitor: &monitor,
-                monitor_id,
-                probe_id: None,
-                probe_name: None,
-                step_id: effective_step_id.as_deref(),
-                response,
-                now,
-            })
-            .await;
+            measured = self
+                .persist_monitor_metrics(PersistMonitorMetricsInput {
+                    monitor: &monitor,
+                    monitor_id,
+                    probe_id: None,
+                    probe_name: None,
+                    step_id: effective_step_id.as_deref(),
+                    response,
+                    now,
+                })
+                .await;
         }
         self.judge_check_with_options(JudgeCheckRequest {
             monitor: &monitor,
@@ -729,6 +741,7 @@ impl PgMonitorEvaluator {
             skipped: None,
             judged_window: None,
             attach_incoming_summary: true,
+            measured: &measured,
         })
         .await
     }
@@ -767,13 +780,17 @@ impl PgMonitorEvaluator {
             skipped: None,
             judged_window,
             attach_incoming_summary: true,
+            measured: &[],
         })
         .await
     }
 
-    /// Best-effort persistence of `oneuptime.monitor.*` / `custom.monitor.*` metrics
-    /// to ClickHouse `MetricItemV3` BEFORE evaluating criteria (`#14430` Finding 1).
-    pub(super) async fn persist_monitor_metrics(&self, input: PersistMonitorMetricsInput<'_>) {
+    /// Keeps what the check measured (`oneuptime.monitor.*` and `custom.monitor.*` metrics), as
+    /// far as it can, and answers it for the criteria that look back over time.
+    pub(super) async fn persist_monitor_metrics(
+        &self,
+        input: PersistMonitorMetricsInput<'_>,
+    ) -> Vec<MonitorMetricPoint> {
         let PersistMonitorMetricsInput {
             monitor,
             monitor_id,
@@ -784,7 +801,7 @@ impl PgMonitorEvaluator {
             now,
         } = input;
         let Some(reader) = &self.series_reader else {
-            return;
+            return Vec::new();
         };
         let retention_days = MonitorMetricRetention::shared()
             .retention_days(&self.pool, now)
@@ -802,7 +819,7 @@ impl PgMonitorEvaluator {
             retention_days,
         );
         if points.is_empty() {
-            return;
+            return points;
         }
         if let Err(err) = reader.write_monitor_metrics(&points).await {
             tracing::warn!(
@@ -812,6 +829,13 @@ impl PgMonitorEvaluator {
                 "failed to persist monitor metrics to ClickHouse"
             );
         }
+        points
+    }
+
+    /// The series that the criteria of a check read, with what the check measured in them.
+    fn series_with<'a>(&'a self, measured: &'a [MonitorMetricPoint]) -> Option<WithThisCheck<'a>> {
+        let kept = self.series_reader.as_deref()?;
+        Some(WithThisCheck::new(kept, measured))
     }
 
     /// Writes down a request as the monitor's latest
@@ -905,6 +929,7 @@ impl PgMonitorEvaluator {
             skipped,
             judged_window,
             attach_incoming_summary,
+            measured,
         } = req;
         let Some(step) = find_step_to_judge(&monitor.steps, step_id) else {
             return Ok(evaluation);
@@ -915,6 +940,7 @@ impl PgMonitorEvaluator {
             .load_criteria_in_effect_if_needed(monitor, monitor_id, step)
             .await?;
         let probe_id = id_in(response, "probeId");
+        let series = self.series_with(measured);
         let async_ctx = AsyncJudgeContext {
             monitor: JudgedMonitor {
                 monitor_type: &monitor.identity.monitor_type,
@@ -926,7 +952,9 @@ impl PgMonitorEvaluator {
             monitoring_interval: monitor.monitoring_interval.as_deref(),
             monitor_steps: &monitor.steps,
             keep_response_content: monitor.keep_response_content,
-            series_reader: self.series_reader.as_deref(),
+            series_reader: series
+                .as_ref()
+                .map(|series| series as &dyn MonitorSeriesReader),
             criteria_in_effect: criteria_in_effect.as_ref(),
             receiving_coverage: self.receiving_coverage.as_ref(),
         };

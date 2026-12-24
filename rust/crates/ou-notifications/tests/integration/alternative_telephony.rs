@@ -1,32 +1,22 @@
-//! Texts and calls through the alternative telephony providers, against a local fake
-//! provider: the request each one is sent, how it authenticates, and the ID of the
-//! message or call read from its answer as Node's `Providers/*` read it.
+//! Texts and calls through the providers that are not Twilio, against a local stand-in: what a
+//! message is known by, why one was not taken, and which servers are never asked. What each
+//! provider is asked for is held against Node in `provider_requests.rs`.
 use crate::support::{refused_url, Answer, Captured, FakeServer, TestResult};
-use aws_lc_rs::encoding::AsDer as _;
-use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use crate::telephony_support::{dispatcher_asking, loopback_dispatcher, ready_for_message};
+use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use hmac::{Hmac, Mac};
-use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::{
     build_azure_acs_recognize_payload, build_plivo_voice_xml_with_steps,
-    build_sinch_ace_dtmf_svaml, build_telnyx_texml_with_gather, verify_sip_voice_gateway_signature,
-    AlternativeCallGather, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
-    TelephonyError, TelephonyProviderKind, TwimlStep,
+    build_sinch_ace_dtmf_svaml, build_telnyx_texml_with_gather, AlternativeCallGather,
+    AlternativeProviderConfig, AlternativeTelephonyDispatcher, TelephonyError,
+    TelephonyProviderKind, TwimlStep,
 };
-use serde_json::{json, Value};
-use sha2::{Digest as _, Sha256};
+use serde_json::json;
 use std::time::Duration;
 
-fn test_rsa_private_key_pem() -> Result<String, Box<dyn std::error::Error>> {
-    let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
-    let der = key.as_der()?;
-    let b64 = STANDARD.encode(der.as_ref());
-    Ok(format!(
-        "-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----"
-    ))
-}
+type Failure = Box<dyn std::error::Error>;
 
+/// A server the tests name themselves.
 fn config(kind: TelephonyProviderKind, base: &str) -> AlternativeProviderConfig {
     AlternativeProviderConfig {
         kind,
@@ -34,646 +24,116 @@ fn config(kind: TelephonyProviderKind, base: &str) -> AlternativeProviderConfig 
         api_key: "key-1".to_owned(),
         api_secret: Some("secret-1".to_owned()),
         from: "+15550000000".to_owned(),
-        region_or_plan: None,
-        body_template: None,
-        status_callback_url: None,
-        answer_url: None,
-        voice: None,
-        locale: None,
-        use_tls: false,
         ..AlternativeProviderConfig::default()
     }
 }
 
-fn loopback_dispatcher() -> AlternativeTelephonyDispatcher {
-    AlternativeTelephonyDispatcher::new().with_ssrf_policy(SsrfPolicy {
-        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
-        ..SsrfPolicy::default()
-    })
+fn telnyx() -> Result<AlternativeProviderConfig, Failure> {
+    let settings = json!({ "fromNumber": "+15550000000" });
+    let secrets = json!({ "apiKey": "key-1" });
+    Ok(ready_for_message("Telnyx", settings, &secrets, false)?)
 }
 
-/// Dispatches through a fake provider answering `answer`; the request it got and the
-/// ID read from the answer.
-async fn dispatch_with(
-    cfg_for: impl FnOnce(&str) -> AlternativeProviderConfig,
-    is_call: bool,
-    answer: Answer,
-) -> Result<(Captured, Option<String>), Box<dyn std::error::Error>> {
-    let server = FakeServer::start(vec![answer]).await?;
-    let cfg = cfg_for(&server.base);
-    let result = loopback_dispatcher()
-        .dispatch(&cfg, "+15551112222", "Disk full on db-1", is_call)
-        .await?;
-    assert_eq!(result.provider, cfg.kind);
-    assert_eq!(result.status_code, 200);
-    Ok((server.request(0)?, result.external_id))
-}
-
-async fn dispatch_to(
-    kind: TelephonyProviderKind,
-    is_call: bool,
-    answer: Value,
-) -> Result<(Captured, Option<String>), Box<dyn std::error::Error>> {
-    dispatch_with(
-        |base| config(kind, base),
+fn template_at(url: &str, is_call: bool) -> Result<AlternativeProviderConfig, Failure> {
+    let settings = json!({ "url": url, "fromNumber": "+15550000000" });
+    Ok(ready_for_message(
+        "HTTP Template",
+        settings,
+        &json!({}),
         is_call,
-        Answer::json(200, &answer),
-    )
-    .await
+    )?)
 }
 
-// ---------------------------------------------------------------- HTTP template
-
-#[tokio::test]
-async fn http_template_fills_in_json_escaped_values() -> TestResult {
-    let (request, id) = dispatch_with(
-        |base| AlternativeProviderConfig {
-            body_template: Some(
-                r#"{"phone":"{{to}}","text":"{{message}}","sender":"{{from}}"}"#.to_owned(),
-            ),
-            from: "Ops \"Team\"".to_owned(),
-            ..config(TelephonyProviderKind::HttpTemplate, base)
-        },
-        false,
-        Answer::json(200, &json!({ "id": " tpl-1 " })),
-    )
-    .await?;
-    assert_eq!(request.path, "/");
-    assert_eq!(request.header("authorization"), "Bearer key-1");
-    assert_eq!(
-        request.json()?,
-        json!({ "phone": "+15551112222", "text": "Disk full on db-1", "sender": "Ops \"Team\"" })
-    );
-    assert_eq!(id.as_deref(), Some("tpl-1"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn http_template_has_a_default_body_and_needs_no_key() -> TestResult {
-    let (request, id) = dispatch_with(
-        |base| AlternativeProviderConfig {
-            api_key: String::new(),
-            ..config(TelephonyProviderKind::HttpTemplate, base)
-        },
-        false,
-        Answer::new(200, "queued"),
-    )
-    .await?;
-    assert_eq!(
-        request.json()?,
-        json!({ "to": "+15551112222", "from": "+15550000000", "message": "Disk full on db-1" })
-    );
-    assert_eq!(request.header("authorization"), "");
-    assert_eq!(id, None, "an answer that is not JSON names nothing");
-    Ok(())
-}
-
-// ---------------------------------------------------------------- AWS
-
-#[tokio::test]
-async fn aws_end_user_messaging_text_is_a_signed_send_text_message() -> TestResult {
-    let (request, id) = dispatch_to(
-        TelephonyProviderKind::AwsEndUserMessaging,
-        false,
-        json!({ "MessageId": "aws-msg-1" }),
-    )
-    .await?;
-    assert_eq!(request.path, "/");
-    assert_eq!(
-        request.header("x-amz-target"),
-        "PinpointSMSVoiceV2.SendTextMessage"
-    );
-    assert_eq!(request.header("content-type"), "application/x-amz-json-1.0");
-    assert!(request
-        .header("authorization")
-        .starts_with("AWS4-HMAC-SHA256 Credential=key-1/"));
-    assert!(request
-        .header("authorization")
-        .contains("/us-east-1/sms-voice/aws4_request"));
-    assert_eq!(
-        request.json()?,
-        json!({
-            "DestinationPhoneNumber": "+15551112222",
-            "OriginationIdentity": "+15550000000",
-            "MessageBody": "Disk full on db-1",
-            "MessageType": "TRANSACTIONAL"
-        })
-    );
-    assert_eq!(id.as_deref(), Some("aws-msg-1"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn aws_end_user_messaging_call_is_a_send_voice_message_in_its_region() -> TestResult {
-    let (request, _) = dispatch_with(
-        |base| AlternativeProviderConfig {
-            region_or_plan: Some("eu-west-1".to_owned()),
-            ..config(TelephonyProviderKind::AwsEndUserMessaging, base)
-        },
-        true,
-        Answer::json(200, &json!({})),
-    )
-    .await?;
-    assert_eq!(
-        request.header("x-amz-target"),
-        "PinpointSMSVoiceV2.SendVoiceMessage"
-    );
-    assert!(request
-        .header("authorization")
-        .contains("/eu-west-1/sms-voice/"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn amazon_sns_text_is_a_signed_publish() -> TestResult {
-    let (request, id) = dispatch_to(
-        TelephonyProviderKind::AmazonSns,
-        false,
-        json!({ "MessageId": "sns-1" }),
-    )
-    .await?;
-    assert_eq!(
-        request.header("content-type"),
-        "application/x-www-form-urlencoded"
-    );
-    assert!(request
-        .header("authorization")
-        .contains("/us-east-1/sns/aws4_request"));
-    assert_eq!(
-        request.form(),
-        vec![
-            ("Action".to_owned(), "Publish".to_owned()),
-            ("PhoneNumber".to_owned(), "+15551112222".to_owned()),
-            ("Message".to_owned(), "Disk full on db-1".to_owned()),
-        ]
-    );
-    assert_eq!(id.as_deref(), Some("sns-1"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn aws_request_that_cannot_be_signed_is_refused_before_sending() -> TestResult {
-    for kind in [
-        TelephonyProviderKind::AwsEndUserMessaging,
-        TelephonyProviderKind::AmazonSns,
-    ] {
-        let cfg = AlternativeProviderConfig {
-            base_url: "not a url".to_owned(),
-            ..config(kind, "")
-        };
-        let error = AlternativeTelephonyDispatcher::new()
-            .dispatch(&cfg, "+1555", "hi", false)
-            .await
-            .err()
-            .ok_or("unsigned")?;
-        assert!(matches!(error, TelephonyError::Validation(_)), "{kind:?}");
-    }
-    Ok(())
-}
-
-// ---------------------------------------------------------------- Telnyx
-
-#[tokio::test]
-async fn telnyx_text_names_its_message_by_data_id() -> TestResult {
-    let (request, id) = dispatch_to(
-        TelephonyProviderKind::Telnyx,
-        false,
-        json!({ "data": { "id": "tx-msg-1" } }),
-    )
-    .await?;
-    assert_eq!(request.path, "/v2/messages");
-    assert_eq!(request.header("authorization"), "Bearer key-1");
-    assert_eq!(
-        request.json()?,
-        json!({ "to": "+15551112222", "from": "+15550000000", "text": "Disk full on db-1" })
-    );
-    assert_eq!(id.as_deref(), Some("tx-msg-1"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn telnyx_call_uses_texml_endpoint_and_names_call_by_call_sid() -> TestResult {
-    let (request, id) = dispatch_with(
-        |base| AlternativeProviderConfig {
-            region_or_plan: Some("app-7".to_owned()),
-            status_callback_url: Some("https://oneuptime.example/cb".to_owned()),
-            ..config(TelephonyProviderKind::Telnyx, base)
-        },
-        true,
-        Answer::json(200, &json!({ "data": { "call_sid": "v3:call-1" } })),
-    )
-    .await?;
-    assert_eq!(request.path, "/v2/texml/calls/app-7");
-    let body = request.json()?;
-    assert_eq!(body["To"], "+15551112222");
-    assert_eq!(body["From"], "+15550000000");
-    assert!(body["Texml"]
-        .as_str()
-        .is_some_and(|xml| xml.contains("<Say>Disk full on db-1</Say><Hangup/>")));
-    assert_eq!(body["StatusCallback"], "https://oneuptime.example/cb");
-    assert_eq!(id.as_deref(), Some("v3:call-1"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn telnyx_call_requires_texml_application_id() -> TestResult {
-    let server = FakeServer::start(vec![]).await?;
-    let cfg = config(TelephonyProviderKind::Telnyx, &server.base);
-    let err = loopback_dispatcher()
-        .dispatch(&cfg, "+15551112222", "hi", true)
-        .await
-        .err()
-        .ok_or("expected validation error")?;
-    assert!(matches!(err, TelephonyError::Validation(_)));
-    Ok(())
-}
-
-// ---------------------------------------------------------------- Vonage
-
-#[tokio::test]
-async fn vonage_text_names_its_message_by_message_id() -> TestResult {
-    let (request, id) = dispatch_to(
-        TelephonyProviderKind::Vonage,
-        false,
-        json!({ "message-count": "1", "messages": [{ "message-id": "vg-msg-1", "status": "0" }] }),
-    )
-    .await?;
-    assert_eq!(request.path, "/sms/json");
-    assert_eq!(
-        request.json()?,
-        json!({
-            "api_key": "key-1",
-            "api_secret": "secret-1",
-            "to": "15551112222",
-            "from": "15550000000",
-            "text": "Disk full on db-1"
-        })
-    );
-    assert_eq!(id.as_deref(), Some("vg-msg-1"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn vonage_text_without_a_secret_sends_an_empty_one() -> TestResult {
-    let (request, _) = dispatch_with(
-        |base| AlternativeProviderConfig {
-            api_secret: None,
-            ..config(TelephonyProviderKind::Vonage, base)
-        },
-        false,
-        Answer::json(200, &json!({})),
-    )
-    .await?;
-    assert_eq!(request.json()?["api_secret"], "");
-    Ok(())
-}
-
-#[tokio::test]
-async fn vonage_call_signs_rs256_application_jwt_and_talks() -> TestResult {
-    let pem = test_rsa_private_key_pem()?;
-    let (request, id) = dispatch_with(
-        |base| AlternativeProviderConfig {
-            api_key: "app-vonage-1".to_owned(),
-            api_secret: Some(pem),
-            ..config(TelephonyProviderKind::Vonage, base)
-        },
-        true,
-        Answer::json(200, &json!({ "uuid": "vg-call-1", "status": "started" })),
-    )
-    .await?;
-    assert_eq!(request.path, "/v1/calls");
-    let auth = request.header("authorization");
-    let jwt = auth
-        .strip_prefix("Bearer ")
-        .ok_or("expected Bearer RS256 JWT")?;
-    let parts: Vec<&str> = jwt.split('.').collect();
-    assert_eq!(parts.len(), 3, "expected 3-segment RS256 JWT");
-    let header_json: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0])?)?;
-    assert_eq!(header_json["alg"], "RS256");
-    let claims_json: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1])?)?;
-    assert_eq!(claims_json["application_id"], "app-vonage-1");
-    assert_eq!(
-        request.json()?,
-        json!({
-            "to": [{ "type": "phone", "number": "15551112222" }],
-            "from": { "type": "phone", "number": "15550000000" },
-            "ncco": [{ "action": "talk", "text": "Disk full on db-1", "bargeIn": false }]
-        })
-    );
-    assert_eq!(id.as_deref(), Some("vg-call-1"));
-    Ok(())
-}
-
-// ---------------------------------------------------------------- Plivo
-
-#[tokio::test]
-async fn plivo_text_names_its_message_by_the_first_message_uuid() -> TestResult {
-    // Plivo answers `message_uuid` as a list (Node PlivoSmsProvider.ts reads its first).
-    let (request, id) = dispatch_to(
-        TelephonyProviderKind::Plivo,
-        false,
-        json!({ "api_id": "a", "message": "message(s) queued", "message_uuid": ["pl-msg-1"] }),
-    )
-    .await?;
-    assert_eq!(request.path, "/v1/Account/key-1/Message/");
-    assert_eq!(
-        request.header("authorization"),
-        format!("Basic {}", STANDARD.encode("key-1:secret-1"))
-    );
-    assert_eq!(
-        request.json()?,
-        json!({ "dst": "+15551112222", "src": "+15550000000", "text": "Disk full on db-1" })
-    );
-    assert_eq!(id.as_deref(), Some("pl-msg-1"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn plivo_call_sends_answer_url_without_invalid_text_field_and_names_call() -> TestResult {
-    let (request, id) = dispatch_with(
-        |base| AlternativeProviderConfig {
-            answer_url: Some(
-                "https://oneuptime.example/notification/call/plivo-answer/1".to_owned(),
-            ),
-            status_callback_url: Some(
-                "https://oneuptime.example/notification/call/plivo-cb/1".to_owned(),
-            ),
-            ..config(TelephonyProviderKind::Plivo, base)
-        },
-        true,
-        Answer::json(200, &json!({ "request_uuid": "pl-call-1" })),
-    )
-    .await?;
-    assert_eq!(request.path, "/v1/Account/key-1/Call/");
-    let body = request.json()?;
-    assert_eq!(
-        body["answer_url"],
-        "https://oneuptime.example/notification/call/plivo-answer/1"
-    );
-    assert_eq!(body["answer_method"], "POST");
-    assert_eq!(
-        body["hangup_url"],
-        "https://oneuptime.example/notification/call/plivo-cb/1"
-    );
-    assert!(
-        body.get("text").is_none(),
-        "Plivo /Call/ does not accept a text field"
-    );
-    assert_eq!(id.as_deref(), Some("pl-call-1"));
-    let (_, listed) = dispatch_with(
-        |base| AlternativeProviderConfig {
-            answer_url: Some("https://oneuptime.example/answer".to_owned()),
-            ..config(TelephonyProviderKind::Plivo, base)
-        },
-        true,
-        Answer::json(200, &json!({ "request_uuid": ["pl-call-2"] })),
-    )
-    .await?;
-    assert_eq!(listed.as_deref(), Some("pl-call-2"));
-    Ok(())
+/// Sends one SMS on `config` to a provider that answers `answer`: what it was asked, and what
+/// the message is known by.
+async fn sms_through(
+    config: &AlternativeProviderConfig,
+    answer: Answer,
+) -> Result<(Captured, Option<String>), Failure> {
+    let server = FakeServer::start(vec![answer]).await?;
+    let taken = dispatcher_asking(&server.base)?
+        .dispatch(config, "+15551112222", "Disk full on db-1", false)
+        .await?;
+    assert_eq!(taken.provider, config.kind);
+    Ok((server.request(0)?, taken.external_id))
 }
 
 #[tokio::test]
 async fn plivo_account_cannot_leave_its_path_segment() -> TestResult {
-    let (request, _) = dispatch_with(
-        |base| AlternativeProviderConfig {
-            api_key: "MA1/../x".to_owned(),
-            ..config(TelephonyProviderKind::Plivo, base)
-        },
+    let config = ready_for_message(
+        "Plivo",
+        json!({ "authId": "MA1/../x", "fromNumber": "+15550000000" }),
+        &json!({ "authToken": "token-1" }),
         false,
-        Answer::json(200, &json!({})),
-    )
-    .await?;
+    )?;
+    let (request, _) = sms_through(&config, Answer::json(200, &json!({}))).await?;
     assert_eq!(request.path, "/v1/Account/MA1%2F%2E%2E%2Fx/Message/");
     Ok(())
 }
 
-// ---------------------------------------------------------------- Azure Communication Services
-
 const AZURE_KEY: &str = "c2VjcmV0LWFjY2Vzcy1rZXktYnl0ZXM=";
-
-fn azure_signature(request: &Captured, host: &str) -> Result<String, Box<dyn std::error::Error>> {
-    let path_and_query = format!(
-        "{}?{}",
-        request.path,
-        request.query.as_deref().unwrap_or_default()
-    );
-    let string_to_sign = format!(
-        "POST\n{path_and_query}\n{};{host};{}",
-        request.header("x-ms-date"),
-        request.header("x-ms-content-sha256")
-    );
-    let mut mac = Hmac::<Sha256>::new_from_slice(&STANDARD.decode(AZURE_KEY)?)?;
-    mac.update(string_to_sign.as_bytes());
-    Ok(STANDARD.encode(mac.finalize().into_bytes()))
-}
 
 #[tokio::test]
 async fn azure_text_is_signed_with_the_access_key_never_sent() -> TestResult {
     // The access key itself went out as the Authorization header, which Azure refused.
-    let server = FakeServer::start(vec![Answer::json(
-        202,
-        &json!({ "value": [{ "to": "+15551112222", "messageId": "az-msg-1" }] }),
-    )])
-    .await?;
-    let cfg = AlternativeProviderConfig {
-        api_key: AZURE_KEY.to_owned(),
-        ..config(TelephonyProviderKind::AzureAcs, &server.base)
-    };
-    let result = loopback_dispatcher()
-        .dispatch(&cfg, "+15551112222", "Disk full on db-1", false)
-        .await?;
-    assert_eq!(result.external_id.as_deref(), Some("az-msg-1"));
-    let request = server.request(0)?;
-    assert_eq!(request.path, "/sms");
-    assert_eq!(request.query.as_deref(), Some("api-version=2021-03-07"));
-    assert_eq!(
-        request.header("x-ms-content-sha256"),
-        STANDARD.encode(Sha256::digest(&request.body))
-    );
-    assert!(chrono::DateTime::parse_from_rfc2822(request.header("x-ms-date")).is_ok());
-    let host = server.base.trim_start_matches("http://");
-    assert_eq!(
-        request.header("authorization"),
-        format!(
-            "HMAC-SHA256 SignedHeaders=x-ms-date;host;x-ms-content-sha256&Signature={}",
-            azure_signature(&request, host)?
-        )
-    );
+    let config = ready_for_message(
+        "Azure Communication Services",
+        json!({ "endpoint": "https://acme.communication.azure.com", "fromNumber": "+15550000000" }),
+        &json!({ "accessKey": AZURE_KEY }),
+        false,
+    )?;
+    let taken = json!({ "value": [{ "to": "+15551112222", "messageId": "az-msg-1" }] });
+    let (request, id) = sms_through(&config, Answer::json(202, &taken)).await?;
+    assert_eq!(id.as_deref(), Some("az-msg-1"));
     assert!(request
         .headers
         .values()
-        .all(|v| !String::from_utf8_lossy(v.as_bytes()).contains(AZURE_KEY)));
-    let body = request.json()?;
-    assert_eq!(body["from"], "+15550000000");
-    assert_eq!(body["message"], "Disk full on db-1");
-    assert_eq!(body["smsRecipients"][0]["to"], "+15551112222");
-    assert!(body["smsRecipients"][0]["repeatabilityRequestId"].is_string());
-    assert_eq!(body["smsSendOptions"]["enableDeliveryReport"], true);
+        .all(|value| !String::from_utf8_lossy(value.as_bytes()).contains(AZURE_KEY)));
+    assert!(!String::from_utf8_lossy(&request.body).contains(AZURE_KEY));
     Ok(())
 }
 
 #[tokio::test]
-async fn azure_call_sends_callback_uri_without_message_and_names_call_connection_id() -> TestResult
-{
-    let (request, id) = dispatch_with(
-        |base| AlternativeProviderConfig {
-            api_key: AZURE_KEY.to_owned(),
-            status_callback_url: Some("https://oneuptime.example/acs-events".to_owned()),
-            ..config(TelephonyProviderKind::AzureAcs, base)
-        },
-        true,
-        Answer::json(200, &json!({ "callConnectionId": "az-call-1" })),
-    )
-    .await?;
-    assert_eq!(request.path, "/calling/callConnections");
-    assert_eq!(request.query.as_deref(), Some("api-version=2024-04-15"));
-    assert_eq!(
-        request.json()?,
-        json!({
-            "targets": [{ "kind": "phoneNumber", "phoneNumber": { "value": "+15551112222" } }],
-            "sourceCallerIdNumber": { "value": "+15550000000" },
-            "callbackUri": "https://oneuptime.example/acs-events"
-        })
-    );
-    assert_eq!(id.as_deref(), Some("az-call-1"));
+async fn azure_needs_a_base64_access_key_and_an_address_of_azure() -> TestResult {
+    for (endpoint, key, word) in [
+        ("https://acme.communication.azure.com", "key-1", "base64"),
+        ("acme.communication.azure.com", AZURE_KEY, "Endpoint"),
+        ("https://azure.example.com", AZURE_KEY, "Endpoint"),
+        ("http://acme.communication.azure.com", AZURE_KEY, "Endpoint"),
+    ] {
+        let config = ready_for_message(
+            "Azure Communication Services",
+            json!({ "endpoint": endpoint, "fromNumber": "+15550000000" }),
+            &json!({ "accessKey": key }),
+            false,
+        )?;
+        let error = AlternativeTelephonyDispatcher::new()
+            .dispatch(&config, "+1555", "hi", false)
+            .await
+            .err()
+            .ok_or("sent")?;
+        assert!(
+            matches!(&error, TelephonyError::Validation(why) if why.contains(word)),
+            "{endpoint}: {error}"
+        );
+    }
     Ok(())
 }
 
+/// Node knew such a message by its log's ID too, which every provider is told.
 #[tokio::test]
-async fn azure_needs_a_base64_access_key_and_a_url() -> TestResult {
-    let dispatcher = AlternativeTelephonyDispatcher::new();
-    let not_base64 = config(TelephonyProviderKind::AzureAcs, "https://acs.example");
-    let error = dispatcher
-        .dispatch(&not_base64, "+1555", "hi", false)
-        .await
-        .err()
-        .ok_or("not base64")?;
-    assert!(matches!(&error, TelephonyError::Validation(m) if m.contains("base64")));
-    let no_url = AlternativeProviderConfig {
-        api_key: AZURE_KEY.to_owned(),
-        base_url: "acs.example".to_owned(),
-        ..not_base64
-    };
-    let error = dispatcher
-        .dispatch(&no_url, "+1555", "hi", false)
-        .await
-        .err()
-        .ok_or("no url")?;
-    assert!(matches!(&error, TelephonyError::Validation(m) if m.contains("URL")));
-    Ok(())
-}
-
-// ---------------------------------------------------------------- Sinch and SIP
-
-#[tokio::test]
-async fn sinch_text_is_a_batch_of_its_service_plan() -> TestResult {
-    let (request, id) = dispatch_with(
-        |base| AlternativeProviderConfig {
-            region_or_plan: Some("plan-9".to_owned()),
-            ..config(TelephonyProviderKind::Sinch, base)
-        },
-        false,
-        Answer::json(200, &json!({ "id": "sn-batch-1" })),
-    )
-    .await?;
-    assert_eq!(request.path, "/xms/v1/plan-9/batches");
-    assert_eq!(request.header("authorization"), "Bearer key-1");
-    assert_eq!(
-        request.json()?,
-        json!({ "from": "+15550000000", "to": ["+15551112222"], "body": "Disk full on db-1" })
-    );
-    assert_eq!(id.as_deref(), Some("sn-batch-1"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn sinch_call_signs_application_hmac_and_is_a_tts_callout() -> TestResult {
-    let (request, id) = dispatch_with(
-        |base| AlternativeProviderConfig {
-            api_key: "app-key-sinch".to_owned(),
-            api_secret: Some(AZURE_KEY.to_owned()),
-            ..config(TelephonyProviderKind::Sinch, base)
-        },
-        true,
-        Answer::json(200, &json!({ "callId": "sn-call-1" })),
-    )
-    .await?;
-    assert_eq!(request.path, "/calling/v1/callouts");
-    assert!(request
-        .header("authorization")
-        .starts_with("Application app-key-sinch:"));
-    assert!(!request.header("x-timestamp").is_empty());
-    assert_eq!(
-        request.json()?,
-        json!({
-            "method": "ttsCallout",
-            "ttsCallout": {
-                "cli": "+15550000000",
-                "destination": { "type": "number", "endpoint": "+15551112222" },
-                "locale": "en-US",
-                "text": "Disk full on db-1",
-                "enableAce": false,
-                "enableDice": true,
-                "enablePie": false
-            }
-        })
-    );
-    assert_eq!(id.as_deref(), Some("sn-call-1"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn sinch_text_without_a_plan_names_the_default_one() -> TestResult {
-    let (request, _) = dispatch_to(TelephonyProviderKind::Sinch, false, json!({})).await?;
-    assert_eq!(request.path, "/xms/v1/plan/batches");
-    Ok(())
-}
-
-#[tokio::test]
-async fn sip_voice_gateway_signs_hmac_payload_and_names_call_id() -> TestResult {
-    let (request, id) = dispatch_to(
-        TelephonyProviderKind::SipVoiceGateway,
-        true,
-        json!({ "callId": " sip-1 " }),
-    )
-    .await?;
-    assert_eq!(request.path, "/call");
-    assert_eq!(request.header("authorization"), "");
-    let raw_body = String::from_utf8(request.body.to_vec())?;
-    assert!(verify_sip_voice_gateway_signature(
-        &raw_body,
-        request.header("x-oneuptime-signature"),
-        "key-1"
-    ));
-    let body = request.json()?;
-    assert_eq!(body["to"], "+15551112222");
-    assert_eq!(body["from"], "+15550000000");
-    assert_eq!(body["message"], "Disk full on db-1");
-    assert!(body["callId"].is_string());
-    assert_eq!(id.as_deref(), Some("sip-1"));
-    Ok(())
-}
-
-// ---------------------------------------------------------------- answers and failures
-
-#[tokio::test]
-async fn an_empty_or_unnamed_id_is_no_id() -> TestResult {
+async fn a_message_the_provider_gives_no_id_is_known_by_its_log_s() -> TestResult {
     for answer in [
         json!({ "id": "   " }),
         json!({ "id": 42 }),
         json!({ "data": {} }),
         json!([]),
     ] {
-        let (_, id) = dispatch_to(TelephonyProviderKind::Telnyx, false, answer.clone()).await?;
-        assert_eq!(id, None, "{answer}");
+        let (_, id) = sms_through(&telnyx()?, Answer::json(200, &answer)).await?;
+        assert_eq!(id.as_deref(), Some("log-1"), "{answer}");
     }
-    let (_, id) = dispatch_to(
-        TelephonyProviderKind::Telnyx,
-        false,
-        json!({ "id": 42, "data": { "id": "tx-2" } }),
-    )
-    .await?;
+    let named = json!({ "id": 42, "data": { "id": " tx-2 " } });
+    let (_, id) = sms_through(&telnyx()?, Answer::json(200, &named)).await?;
     assert_eq!(id.as_deref(), Some("tx-2"), "a later field names it");
     Ok(())
 }
@@ -681,33 +141,24 @@ async fn an_empty_or_unnamed_id_is_no_id() -> TestResult {
 #[tokio::test]
 async fn a_provider_s_refusal_is_a_provider_error_with_its_status() -> TestResult {
     let server = FakeServer::start(vec![Answer::new(401, "invalid credentials")]).await?;
-    let error = loopback_dispatcher()
-        .dispatch(
-            &config(TelephonyProviderKind::Sinch, &server.base),
-            "+1555",
-            "hi",
-            false,
-        )
+    let error = dispatcher_asking(&server.base)?
+        .dispatch(&telnyx()?, "+1555", "hi", false)
         .await
         .err()
         .ok_or("refused")?;
     assert!(matches!(
         &error,
         TelephonyError::Provider { provider, status_code: 401, message }
-            if provider == "Sinch" && message == "Sinch SMS returned HTTP 401."
+            if provider == "Telnyx" && message == "Telnyx returned HTTP 401."
     ));
     Ok(())
 }
 
 #[tokio::test]
 async fn unreachable_provider_is_a_transport_error() -> TestResult {
-    let error = loopback_dispatcher()
-        .dispatch(
-            &config(TelephonyProviderKind::Telnyx, &refused_url().await?),
-            "+1555",
-            "hi",
-            false,
-        )
+    let nobody = refused_url().await?;
+    let error = dispatcher_asking(&nobody)?
+        .dispatch(&telnyx()?, "+1555", "hi", false)
         .await
         .err()
         .ok_or("unreachable")?;
@@ -722,27 +173,25 @@ async fn unreachable_provider_is_a_transport_error() -> TestResult {
 #[tokio::test]
 async fn a_request_that_cannot_be_built_is_a_configuration_error() -> TestResult {
     let dispatcher = AlternativeTelephonyDispatcher::new();
-    let bad_url = AlternativeProviderConfig {
-        base_url: "not a url".to_owned(),
-        ..config(TelephonyProviderKind::Telnyx, "")
-    };
-    let bad_key = AlternativeProviderConfig {
-        api_key: "key\nwith a line break".to_owned(),
-        ..config(
-            TelephonyProviderKind::SipVoiceGateway,
-            "https://sip.example",
-        )
-    };
-    for cfg in [bad_url, bad_key] {
+    let broken = "key\nwith a line break";
+    let settings = json!({ "fromNumber": "+15550000000" });
+    let telnyx = ready_for_message("Telnyx", settings, &json!({ "apiKey": broken }), true)?;
+    let no_address = config(TelephonyProviderKind::SipVoiceGateway, "not a url");
+    for (config, is_call) in [
+        (telnyx, false),
+        (template_at("not a url", false)?, false),
+        (template_at("not a url", true)?, true),
+        (no_address, true),
+    ] {
         let error = dispatcher
-            .dispatch(&cfg, "+1555", "hi", false)
+            .dispatch(&config, "+1555", "hi", is_call)
             .await
             .err()
             .ok_or("unbuildable")?;
         assert!(
             matches!(error, TelephonyError::Validation(_)),
-            "{:?}",
-            cfg.kind
+            "{:?}: {error}",
+            config.kind
         );
     }
     Ok(())
@@ -755,7 +204,7 @@ async fn call_text_is_fitted_longer_than_a_texts() -> TestResult {
         let server = FakeServer::start(vec![Answer::json(200, &json!({}))]).await?;
         loopback_dispatcher()
             .dispatch(
-                &config(TelephonyProviderKind::SipVoiceGateway, &server.base),
+                &template_at(&server.base, is_call)?,
                 "+1555",
                 &long,
                 is_call,
@@ -906,69 +355,71 @@ async fn unreachable_dispatch_is_a_bad_gateway() -> TestResult {
     Ok(())
 }
 
-/// Whichever provider a server is said to be, the server itself, its private networks and its
+/// Whichever server a configuration names, the server itself, its private networks and its
 /// cloud's metadata are not reached unless the installation allows it.
 #[tokio::test]
 async fn no_provider_s_server_is_reached_in_the_installations_own_network() -> TestResult {
     let server =
         FakeServer::start(vec![Answer::json(200, &json!({ "id": "should-not-hit" }))]).await?;
     let dispatcher = AlternativeTelephonyDispatcher::new();
-    let sentence = |kind: TelephonyProviderKind, why: &str| {
-        match kind {
-        TelephonyProviderKind::Gateway => "Not delivered: the URL of the SMS and call gateway is not allowed. Your administrator can see why in the server's log.".to_owned(),
-        TelephonyProviderKind::SipVoiceGateway => format!("SIP Voice Gateway: request failed (Webhook URL {why})."),
-        TelephonyProviderKind::HttpTemplate => format!("HTTP Template: request failed (Webhook URL {why})."),
-        kind => format!("{kind:?}: request failed (Webhook URL {why})."),
-    }
-    };
     let private = "points to a private network address and is not allowed. Self-hosted instances can allow this by setting ALLOW_PRIVATE_NETWORK_WEBHOOKS or PRIVATE_NETWORK_WEBHOOK_ALLOWLIST.";
     let forbidden = "points to a private, loopback, or link-local address and is not allowed.";
+    let no_web_address = "must use http or https protocol.";
 
-    for kind in [
-        TelephonyProviderKind::HttpTemplate,
-        TelephonyProviderKind::Telnyx,
-        TelephonyProviderKind::Twilio,
-        TelephonyProviderKind::Gateway,
-        TelephonyProviderKind::SipVoiceGateway,
+    for (url, why) in [
+        (server.base.as_str(), forbidden),
+        ("http://localhost:8080", forbidden),
+        ("http://127.0.0.1:9999", forbidden),
+        ("http://[::1]:8080", forbidden),
+        ("http://10.0.0.1", private),
+        ("http://172.16.0.1:3500", private),
+        ("http://192.168.1.1", private),
+        ("http://100.64.0.1:3500", private),
+        ("http://[fd00::1]:3500", private),
+        ("http://169.254.169.254/latest/meta-data/", forbidden),
+        (
+            "http://metadata.google.internal/computeMetadata/v1/",
+            forbidden,
+        ),
+        ("file:///etc/passwd", no_web_address),
     ] {
-        for (url, why) in [
-            (server.base.as_str(), forbidden),
-            ("http://localhost:8080", forbidden),
-            ("http://127.0.0.1:9999", forbidden),
-            ("http://[::1]:8080", forbidden),
-            ("http://10.0.0.1", private),
-            ("http://172.16.0.1:3500", private),
-            ("http://192.168.1.1", private),
-            ("http://100.64.0.1:3500", private),
-            ("http://[fd00::1]:3500", private),
-            ("http://169.254.169.254/latest/meta-data/", forbidden),
-            (
-                "http://metadata.google.internal/computeMetadata/v1/",
-                forbidden,
-            ),
-            ("file:///etc/passwd", "must use http or https protocol."),
+        let named = |kind| AlternativeProviderConfig {
+            base_url: url.to_owned(),
+            ..config(kind, "")
+        };
+        let gateway = "Not delivered: the URL of the SMS and call gateway is not allowed. Your administrator can see why in the server's log.".to_owned();
+        let twilio = format!("Twilio: request failed (Webhook URL {why}).");
+        let sip = format!("SIP Voice Gateway: request failed (Webhook URL {why}).");
+        let template = if why == no_web_address {
+            "HTTP Template: Endpoint URL must be a valid http:// or https:// URL.".to_owned()
+        } else {
+            format!("HTTP Template: request failed (Webhook URL {why}).")
+        };
+        for (config, is_call, sentence) in [
+            (named(TelephonyProviderKind::Gateway), false, &gateway),
+            (named(TelephonyProviderKind::Gateway), true, &gateway),
+            (named(TelephonyProviderKind::Twilio), false, &twilio),
+            (named(TelephonyProviderKind::Twilio), true, &twilio),
+            (named(TelephonyProviderKind::SipVoiceGateway), true, &sip),
+            (template_at(url, false)?, false, &template),
+            (template_at(url, true)?, true, &template),
         ] {
-            let cfg = AlternativeProviderConfig {
-                base_url: url.to_owned(),
-                ..config(kind, url)
-            };
-            for is_call in [false, true] {
-                let refused = dispatcher
-                    .dispatch(&cfg, "+15551112222", "hi", is_call)
-                    .await;
-                assert!(
-                    matches!(&refused, Err(TelephonyError::Validation(m)) if *m == sentence(kind, why)),
-                    "{kind:?} at {url}: {refused:?}"
-                );
-            }
+            let refused = dispatcher
+                .dispatch(&config, "+15551112222", "hi", is_call)
+                .await;
+            assert!(
+                matches!(&refused, Err(TelephonyError::Validation(m)) if m == sentence),
+                "{:?} at {url}: {refused:?}",
+                config.kind
+            );
         }
     }
     assert_eq!(server.hits(), 0, "nothing was sent");
     Ok(())
 }
 
-#[tokio::test]
-async fn a4_t3_16_all_six_alternative_voice_providers_emit_dtmf_gather_payloads() -> TestResult {
+#[test]
+fn a4_t3_16_the_alternative_voice_providers_ask_for_a_key_in_their_own_words() {
     let gather = AlternativeCallGather {
         num_digits: 1,
         timeout_seconds: 10,
@@ -1025,8 +476,12 @@ async fn a4_t3_16_all_six_alternative_voice_providers_emit_dtmf_gather_payloads(
         1
     );
     assert_eq!(
-        acs_rec["recognizeOptions"]["dtmfOptions"]["interToneTimeoutInSeconds"],
+        acs_rec["recognizeOptions"]["initialSilenceTimeoutInSeconds"],
         10
+    );
+    assert_eq!(
+        acs_rec["recognizeOptions"]["dtmfOptions"]["interToneTimeoutInSeconds"],
+        5
     );
 
     // 4. Sinch ACE SVAML runMenu DTMF payload
@@ -1034,90 +489,4 @@ async fn a4_t3_16_all_six_alternative_voice_providers_emit_dtmf_gather_payloads(
     assert_eq!(sinch_svaml["action"]["name"], "runMenu");
     assert_eq!(sinch_svaml["action"]["menus"][0]["maxDigits"], 1);
     assert_eq!(sinch_svaml["action"]["menus"][0]["timeoutMills"], 10_000);
-
-    // 5 & 6. Live dispatcher wire tests for Telnyx, Vonage, Sinch, Azure ACS, SIP Voice Gateway
-    let answer_json = json!({
-        "call_control_id": "c1",
-        "uuid": "u1",
-        "callId": "s1",
-        "callConnectionId": "a1"
-    });
-    let server = FakeServer::start(vec![Answer::json(200, &answer_json)]).await?;
-    let dispatcher = loopback_dispatcher();
-
-    // Telnyx call carries <Gather>
-    let mut telnyx_cfg = config(TelephonyProviderKind::Telnyx, &server.base);
-    telnyx_cfg.region_or_plan = Some("texml-app-1".to_owned());
-    telnyx_cfg.dtmf_gather = Some(gather.clone());
-    dispatcher
-        .dispatch(&telnyx_cfg, "+15551234567", "Alert", true)
-        .await?;
-    let reqs = server.requests();
-    let captured = reqs.last().ok_or("telnyx capture")?;
-    let body: Value = serde_json::from_slice(&captured.body)?;
-    assert!(body["Texml"]
-        .as_str()
-        .unwrap_or("")
-        .contains("<Gather input=\"dtmf\""));
-
-    // Vonage call carries NCCO `input` action
-    let mut vonage_cfg = config(TelephonyProviderKind::Vonage, &server.base);
-    vonage_cfg.api_secret = Some(test_rsa_private_key_pem()?);
-    vonage_cfg.dtmf_gather = Some(gather.clone());
-    dispatcher
-        .dispatch(&vonage_cfg, "+15551234567", "Alert", true)
-        .await?;
-    let reqs = server.requests();
-    let captured = reqs.last().ok_or("vonage capture")?;
-    let body: Value = serde_json::from_slice(&captured.body)?;
-    let ncco = body["ncco"].as_array().ok_or("ncco array")?;
-    assert!(ncco
-        .iter()
-        .any(|a| a["action"] == "input" && a["dtmf"]["maxDigits"] == 1));
-
-    // Sinch call switches to `customCallout` with `runMenu`
-    let mut sinch_cfg = config(TelephonyProviderKind::Sinch, &server.base);
-    sinch_cfg.api_secret = Some(STANDARD.encode(b"sinch-secret-bytes"));
-    sinch_cfg.dtmf_gather = Some(gather.clone());
-    dispatcher
-        .dispatch(&sinch_cfg, "+15551234567", "Alert", true)
-        .await?;
-    let reqs = server.requests();
-    let captured = reqs.last().ok_or("sinch capture")?;
-    let body: Value = serde_json::from_slice(&captured.body)?;
-    assert_eq!(body["method"], "customCallout");
-    assert!(body["customCallout"]["ace"]
-        .as_str()
-        .unwrap_or("")
-        .contains("runMenu"));
-
-    // Azure ACS call includes `operationContext` with dtmf gather
-    let mut acs_cfg = config(TelephonyProviderKind::AzureAcs, &server.base);
-    acs_cfg.api_key = STANDARD.encode(b"azure-acs-access-key-bytes");
-    acs_cfg.status_callback_url = Some("https://app.example.test/cb".to_owned());
-    acs_cfg.dtmf_gather = Some(gather.clone());
-    dispatcher
-        .dispatch(&acs_cfg, "+15551234567", "Alert", true)
-        .await?;
-    let reqs = server.requests();
-    let captured = reqs.last().ok_or("acs capture")?;
-    let body: Value = serde_json::from_slice(&captured.body)?;
-    assert!(body["operationContext"]
-        .as_str()
-        .unwrap_or("")
-        .contains("\"numDigits\":1"));
-
-    // SIP Voice Gateway call includes structured `dtmf` field
-    let mut sip_cfg = config(TelephonyProviderKind::SipVoiceGateway, &server.base);
-    sip_cfg.dtmf_gather = Some(gather);
-    dispatcher
-        .dispatch(&sip_cfg, "+15551234567", "Alert", true)
-        .await?;
-    let reqs = server.requests();
-    let captured = reqs.last().ok_or("sip capture")?;
-    let body: Value = serde_json::from_slice(&captured.body)?;
-    assert_eq!(body["dtmf"]["numDigits"], 1);
-    assert_eq!(body["dtmf"]["timeoutSeconds"], 10);
-
-    Ok(())
 }

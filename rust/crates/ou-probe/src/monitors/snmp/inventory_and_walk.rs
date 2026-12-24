@@ -1,5 +1,6 @@
 //! ENTITY-MIB chassis info, Fibre Channel ports, optical transceivers, and generic OID tree walk.
 
+use super::value_text::format_walk_row;
 use super::*;
 
 /// `entPhysicalTable` columns needed for chassis identity and optical transceiver correlation.
@@ -1439,89 +1440,5 @@ pub async fn walk_oid_tree(config: &SnmpPollConfig, req: &SnmpWalkRequest) -> Sn
                 return state.finish("oidLimit", true, None);
             }
         }
-    }
-}
-
-pub(super) fn format_walk_row(vb: &SnmpVarbind) -> SnmpWalkRow {
-    let data_type = vb.value.data_type();
-    match &vb.value {
-        SnmpValue::Counter64(n) => SnmpWalkRow {
-            oid: vb.oid.clone(),
-            data_type,
-            value: Value::String(n.to_string()),
-            is_hex: None,
-            is_cut: None,
-        },
-        SnmpValue::OctetString(bytes) => {
-            let is_printable = bytes
-                .iter()
-                .all(|&b| (0x20..=0x7e).contains(&b) || b == b'\n' || b == b'\r' || b == b'\t');
-            let (raw_text, is_hex) = if is_printable {
-                (String::from_utf8_lossy(bytes).into_owned(), None)
-            } else {
-                let hex_str = bytes
-                    .iter()
-                    .map(|b| format!("{b:02X}"))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                (hex_str, Some(true))
-            };
-            let (value_text, is_cut) = truncate_walk_value(&raw_text);
-            SnmpWalkRow {
-                oid: vb.oid.clone(),
-                data_type,
-                value: Value::String(value_text),
-                is_hex,
-                is_cut,
-            }
-        }
-        SnmpValue::Opaque(bytes) | SnmpValue::Unknown(_, bytes) => {
-            let hex_str = bytes
-                .iter()
-                .map(|b| format!("{b:02X}"))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let (value_text, is_cut) = truncate_walk_value(&hex_str);
-            SnmpWalkRow {
-                oid: vb.oid.clone(),
-                data_type,
-                value: Value::String(value_text),
-                is_hex: Some(true),
-                is_cut,
-            }
-        }
-        other => {
-            let scalar = other.to_json_scalar();
-            match scalar {
-                Value::String(s) => {
-                    let (value_text, is_cut) = truncate_walk_value(&s);
-                    SnmpWalkRow {
-                        oid: vb.oid.clone(),
-                        data_type,
-                        value: Value::String(value_text),
-                        is_hex: None,
-                        is_cut,
-                    }
-                }
-                v => SnmpWalkRow {
-                    oid: vb.oid.clone(),
-                    data_type,
-                    value: v,
-                    is_hex: None,
-                    is_cut: None,
-                },
-            }
-        }
-    }
-}
-
-pub(super) fn truncate_walk_value(text: &str) -> (String, Option<bool>) {
-    if text.chars().count() <= SNMP_WALK_MAX_VALUE_LENGTH {
-        (text.to_string(), None)
-    } else {
-        (
-            text.chars().take(SNMP_WALK_MAX_VALUE_LENGTH).collect(),
-            Some(true),
-        )
     }
 }

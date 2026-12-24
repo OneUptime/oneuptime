@@ -130,6 +130,11 @@ impl TestHarness {
         let mut wal_cfg = WalBatcherConfig::new(WalConfig::new(dir.path().join("wal")));
         wal_cfg.max_batch_rows = 1; // flush immediately to WAL so tests can verify durability!
         let wal = Arc::new(WalBatchWriter::open(wal_cfg)?);
+        Ok(Self::with_wal(dir, wal))
+    }
+
+    /// The service over a log of the test's own, kept in `dir`.
+    pub(crate) fn with_wal(dir: tempfile::TempDir, wal: Arc<WalBatchWriter>) -> Self {
         let switch = Arc::new(TelemetryIngestionSwitch::new(false));
         let keys = Arc::new(InMemoryKeyStore::new());
         let rpm = Arc::new(InMemoryRpmLimiter::new());
@@ -193,7 +198,7 @@ impl TestHarness {
             service_resolver: service_resolver(),
         });
 
-        Ok(Self {
+        Self {
             dir,
             switch,
             _keys: keys,
@@ -204,11 +209,11 @@ impl TestHarness {
             pipeline_cfg,
             wal,
             service,
-        })
+        }
     }
 }
 
-fn sample_logs_pb() -> Vec<u8> {
+pub(crate) fn sample_logs_pb() -> Vec<u8> {
     encode_logs_protobuf(&OtlpLogsRequest {
         resource_logs: vec![ResourceLogs {
             resource: Some(OtlpResource {

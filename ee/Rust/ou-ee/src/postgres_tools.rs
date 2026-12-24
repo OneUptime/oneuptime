@@ -3,7 +3,7 @@
 //! The Enterprise image carries the tools of each PostgreSQL major it may meet.
 
 use crate::backup_engine::said;
-use ou_config::{EnvSource, PostgresSettings};
+use ou_config::{EnvSource, PasswordFile, PostgresSettings};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
@@ -27,9 +27,10 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 /// What OneUptime's own queue holds is not restored with a backup: what waited to run when it
 /// was made has run since, and would run again. (Node's queue was in Valkey, which a backup never
 /// held.)
-const DUMP_WITHOUT_DATA_OF: [&str; 3] = [
+const DUMP_WITHOUT_DATA_OF: [&str; 4] = [
     "--exclude-table-data=public.ou_jobs",
     "--exclude-table-data=public.ou_job_dead_letters",
+    "--exclude-table-data=public.ou_job_list_items",
     "--exclude-table-data=public.ou_cron_leases",
 ];
 
@@ -145,6 +146,7 @@ pub fn pick_postgres_tool_set(
 #[derive(Debug)]
 pub struct PostgresToolEnvironment {
     variables: Vec<(&'static str, String)>,
+    password_file: Option<PasswordFile>,
     certificates: Option<tempfile::TempDir>,
 }
 
@@ -161,6 +163,7 @@ impl PostgresToolEnvironment {
                 ("PGAPPNAME", "oneuptime-backup".to_string()),
                 ("PGCONNECT_TIMEOUT", "30".to_string()),
             ],
+            password_file: None,
             certificates: None,
         };
         let Some(tls) = &settings.tls else {
@@ -190,9 +193,20 @@ impl PostgresToolEnvironment {
         Ok(made)
     }
 
-    /// The variables, as the tools read them.
-    pub fn variables(&self) -> &[(&'static str, String)] {
-        &self.variables
+    /// The same, each tool with the password `file` holds as it starts.
+    #[must_use]
+    pub fn with_password_file(mut self, file: Option<&PasswordFile>) -> Self {
+        self.password_file = file.cloned();
+        self
+    }
+
+    /// The variables, as a tool that starts now reads them.
+    pub fn variables(&self) -> Vec<(&'static str, String)> {
+        let as_now = |(name, value): &(&'static str, String)| match &self.password_file {
+            Some(file) if *name == "PGPASSWORD" => (*name, file.password()),
+            _ => (*name, value.clone()),
+        };
+        self.variables.iter().map(as_now).collect()
     }
 }
 
@@ -233,7 +247,7 @@ pub async fn run_postgres_tool(
     environment: &PostgresToolEnvironment,
 ) -> Result<Vec<u8>, String> {
     let run = tool_command(binary)
-        .envs(environment.variables().iter().cloned())
+        .envs(environment.variables())
         .args(args)
         .output();
     let output = run
@@ -255,7 +269,7 @@ pub async fn dump_to_file(
 ) -> Result<(u64, String), String> {
     let file = std::fs::File::create(to).map_err(said)?;
     let started = tool_command(pg_dump)
-        .envs(environment.variables().iter().cloned())
+        .envs(environment.variables())
         .args(["--format=custom", "--compress=6", "--no-password"])
         // Waiting on a lock longer than five minutes, it gives up rather than hold the backup.
         .arg("--lock-wait-timeout=300000")
@@ -476,8 +490,10 @@ mod tests {
         };
         let checked = PostgresToolEnvironment::new(&settings(Some(tls.clone())))?;
         let read = |environment: &PostgresToolEnvironment, name: &str| {
-            let found = environment.variables().iter().find(|(key, _)| *key == name);
-            found.map(|(_, value)| value.clone())
+            let mut variables = environment.variables().into_iter();
+            variables
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value)
         };
         assert_eq!(read(&checked, "PGSSLMODE").as_deref(), Some("verify-full"));
         assert_eq!(read(&checked, "PGSSLCERT"), None);
@@ -495,6 +511,26 @@ mod tests {
             ..tls
         })))?;
         assert_eq!(read(&unchecked, "PGSSLMODE").as_deref(), Some("require"));
+        Ok(())
+    }
+
+    /// A restore reads its backup for a while before `pg_restore` starts.
+    #[test]
+    fn each_tool_gets_the_password_its_file_holds_as_it_starts() -> TestResult {
+        let dir = tempfile::TempDir::new()?;
+        let file = dir.path().join("password");
+        std::fs::write(&file, "before")?;
+        let path = file.to_string_lossy();
+        let mut env = EnvSource::from_pairs([("DATABASE_PASSWORD_FILE", path.as_ref())]);
+        env.expand_secret_files()?;
+        let environment = PostgresToolEnvironment::new(&settings(None))?
+            .with_password_file(env.database_password_file());
+        for password in ["before", "after"] {
+            std::fs::write(&file, password)?;
+            let variables = environment.variables();
+            assert_eq!(variables.len(), 7);
+            assert_eq!(variables[3], ("PGPASSWORD", password.to_string()));
+        }
         Ok(())
     }
 

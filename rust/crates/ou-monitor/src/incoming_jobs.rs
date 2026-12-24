@@ -21,7 +21,7 @@ use crate::criteria::{check_on, filter_type};
 use crate::edge::KnownKeys;
 use crate::evaluation_summary::SkippedIncomingRequestsNote;
 use crate::evaluator::{
-    refusals, Evaluation, EvaluationError, NotEvaluatedRecord, PgMonitorEvaluator,
+    id_in, refusals, Evaluation, EvaluationError, NotEvaluatedRecord, PgMonitorEvaluator,
 };
 use crate::grouping::steps_configure_grouping;
 use crate::heartbeat_state::{
@@ -400,6 +400,17 @@ impl IngestJob for IncomingRequestJob {
     async fn apply(&self, data: &Value) -> Result<Option<Evaluation>, IngestError> {
         self.apply_at(data, Utc::now()).await
     }
+
+    async fn give_up(&self, data: &Value, error: &str) {
+        let key = data.get("secretKey").and_then(Value::as_str);
+        let column = MonitorKeyColumn::IncomingRequest;
+        let found = self
+            .keys
+            .find_monitor(column, key.unwrap_or_default(), INCOMING_REQUEST)
+            .await;
+        let monitor_id = found.ok().flatten().map(|found| found.monitor_id);
+        self.evaluator.give_up_check(monitor_id, error).await;
+    }
 }
 
 // ============================================================================
@@ -694,13 +705,9 @@ impl IncomingRequestPendingJob {
             .await
             .map_err(IngestError::Retry)?;
         if failures >= MAX_ATTEMPTS_PER_REQUEST {
-            tracing::error!(
-                request_id = %request.request_id,
-                failures,
-                error = %error,
-                "Incoming request {} failed to evaluate {failures} times, so it is skipped.",
-                request.request_id
-            );
+            self.single_job
+                .give_up(&request.payload, &error.to_string())
+                .await;
             if remove_through_on_skip {
                 self.pending_store
                     .remove_through(secret_key_hash, &request.request_id)
@@ -898,6 +905,12 @@ impl IngestJob for MonitorSweepEvaluationJob {
 
     async fn apply(&self, data: &Value) -> Result<Option<Evaluation>, IngestError> {
         self.apply_at(data, Utc::now()).await
+    }
+
+    async fn give_up(&self, data: &Value, error: &str) {
+        self.evaluator
+            .give_up_check(id_in(data, "monitorId"), error)
+            .await;
     }
 }
 

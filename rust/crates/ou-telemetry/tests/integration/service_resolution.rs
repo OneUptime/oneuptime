@@ -48,7 +48,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// A request: the key it is made with, its headers and its one resource's attributes.
 type LogsRequest<'a> = (&'a str, &'a [(&'a str, HeaderValue)], Vec<Value>);
 
-const SERVER_TOKEN: &str = "server-token";
+pub(super) const SERVER_TOKEN: &str = "server-token";
 const PINNED_TOKEN: &str = "pinned-token";
 const BROWSER_TOKEN: &str = "browser-token";
 const MOBILE_TOKEN: &str = "mobile-token";
@@ -56,17 +56,18 @@ const PAGE_ORIGIN: &str = "https://app.example.com";
 
 /// A database of the test's own holding OneUptime's schema, a project in it,
 /// and an OTLP ingest over it.
-struct Harness {
+pub(super) struct Harness {
     _dir: tempfile::TempDir,
     _db: TestPgDatabase,
-    pool: PgPool,
-    project_id: String,
+    pub(super) pool: PgPool,
+    pub(super) project_id: String,
     shared: Arc<LocalCacheBackend>,
-    wal: Arc<WalBatchWriter>,
-    app: axum::Router,
+    pub(super) wal: Arc<WalBatchWriter>,
+    pub(super) service: Arc<OtlpIngestService>,
+    pub(super) app: axum::Router,
 }
 
-async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
+pub(super) async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
     let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
     };
@@ -81,7 +82,7 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
         shared.clone(),
     ));
     let dir = tempfile::tempdir()?;
-    let (wal, app) = ingest(&dir, &project_id, resolver)?;
+    let (wal, service) = ingest(&dir, &project_id, resolver)?;
     Ok(Some(Harness {
         _dir: dir,
         _db: db,
@@ -89,7 +90,8 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
         project_id,
         shared,
         wal,
-        app,
+        app: build_otlp_http_router(Arc::clone(&service)),
+        service,
     }))
 }
 
@@ -106,7 +108,7 @@ fn key(project_id: &str, key_type: TelemetryIngestionKeyType) -> TelemetryIngest
     }
 }
 
-type Ingest = (Arc<WalBatchWriter>, axum::Router);
+type Ingest = (Arc<WalBatchWriter>, Arc<OtlpIngestService>);
 
 fn ingest(
     dir: &tempfile::TempDir,
@@ -150,7 +152,7 @@ fn ingest(
         max_decompressed_bytes: 2 * 1024 * 1024,
         service_resolver: resolver,
     });
-    Ok((wal, build_otlp_http_router(service)))
+    Ok((wal, service))
 }
 
 fn text(key: &str, value: &str) -> Value {

@@ -18,9 +18,10 @@ import ClaudeModelId from "../../Utils/LLM/ClaudeModelId";
  * (Anthropic's cache writes at the default 5-minute rate), and a model whose
  * price rises past a prompt length carries that tier too. Prices go stale as
  * vendors reprice — update them here, once, like
- * Common/Types/Billing/PayAsYouGoPricing.ts. The test
- * Tests/Types/Telemetry/LlmCostCatalog.test.ts pins every Anthropic price to
- * the official table it was copied from.
+ * Common/Types/Billing/PayAsYouGoPricing.ts, and then run
+ * Scripts/RustCodegen/GenerateLlmModelPrices.js, which copies them for the
+ * server. The test Tests/Types/Telemetry/LlmCostCatalog.test.ts pins every
+ * Anthropic price to the official table it was copied from.
  *
  * Matching (findPriceForModel):
  *

@@ -431,6 +431,27 @@ impl PgTelemetryServiceStore {
         }
     }
 
+    /// Marks a service as seen now, with what its resource says of it.
+    async fn write_service_seen(
+        &self,
+        service_id: &str,
+        facts: &[(&'static str, String)],
+    ) -> Result<(), sqlx::Error> {
+        let mut query = QueryBuilder::<Postgres>::new(
+            r#"UPDATE "Service" SET "lastSeenAt" = CURRENT_TIMESTAMP"#,
+        );
+        for (column, value) in facts {
+            query
+                .push(format!(r#", "{column}" = "#))
+                .push_bind(clamp_fact(column, value));
+        }
+        query
+            .push(r#" WHERE "_id" = "#)
+            .push_bind(service_id)
+            .push(r#"::uuid AND "deletedAt" IS NULL"#);
+        query.build().execute(&self.pool).await.map(|_| ())
+    }
+
     pub(super) async fn ensure_label_ids(
         &self,
         project_id: &str,
@@ -695,14 +716,21 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
         &self,
         project_id: &str,
         service_id: &str,
+        facts: &[(&'static str, String)],
         labels: &[String],
     ) {
-        if let Err(err) = sqlx::query(TOUCH_SERVICE_LAST_SEEN_SQL)
-            .bind(service_id)
-            .execute(&self.pool)
-            .await
-        {
-            tracing::debug!(service_id, error = %err, "Service lastSeenAt update failed");
+        let mut seen = self.write_service_seen(service_id, facts).await;
+        if let (Err(err), false) = (&seen, facts.is_empty()) {
+            // A value Postgres refuses never keeps the service from being seen.
+            tracing::warn!(
+                service_id,
+                error = %err,
+                "a service's version, environment, runtime and cloud were not written"
+            );
+            seen = self.write_service_seen(service_id, &[]).await;
+        }
+        if let Err(err) = seen {
+            tracing::warn!(service_id, error = %err, "a service was not marked as seen");
         }
         if labels.is_empty() {
             return;

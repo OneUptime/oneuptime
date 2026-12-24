@@ -747,6 +747,7 @@ impl RemediationCommandToolkit {
         let dry_cmd = PlanCommand {
             command: dry_run_text.clone(),
             timeout_in_ms: 30_000,
+            resource_command_tier: Some(CommandTier::Read),
             ..cmd.clone()
         };
         let mut conn = match self.config.pool.acquire().await {

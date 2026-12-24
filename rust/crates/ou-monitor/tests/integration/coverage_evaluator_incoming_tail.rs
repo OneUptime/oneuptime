@@ -14,6 +14,7 @@
 //! - `probe_store/tests_and_scheduling.rs` (`claim_monitor_tests_for_request` + `ProbePendingWorkHints` + monitor secrets)
 //! - `telemetry_monitor/{mod,metric_queries}.rs` (`pool()`, `Debug`, deferred receiving coverage, LLM model filter)
 
+use crate::snmp_traps::process_snmp_trap;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use ou_base_api::InMemoryAuthResolver;
@@ -62,7 +63,6 @@ use ou_monitor::probe_secrets::monitor_access;
 use ou_monitor::probe_store::PgProbeStore;
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::records::{AutoResolveTemplates, MonitorRecords, RecordKind, Resolving};
-use ou_monitor::snmp_trap_routing::process_snmp_trap;
 use ou_monitor::telemetry_monitor::TelemetryMonitorEvaluator;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -299,7 +299,11 @@ async fn js_expression_formula_per_series_and_valkey_incoming_stores() -> TestRe
     }));
     let no_body_grp = obj(json!({
         "id": "c-nb",
-        "incidentGrouping": { "groupByJSONPath": "svc", "recoveryPath": "ok", "recoveryValue": "true" }
+        "incidentGrouping": {
+            "groupByJSONPath": "requestBody.svc",
+            "resolvedWhenJSONPath": "requestBody.ok",
+            "resolvedWhenValue": "true"
+        }
     }));
     assert!(matches!(
         decide_for_matched_criteria(&json!({}), &no_body_grp, false),
@@ -911,6 +915,7 @@ async fn evaluator_email_records_owners_walk_update_traps_scoping_and_monitor_te
         criteria_id: Some("crit-em"),
         root_cause: "recovered",
         series_resolved_explicitly: false,
+        status_is_decided: false,
     };
     let recoveries = IncomingRequestRecoveries {
         fingerprints: vec!["email:none".to_string()],

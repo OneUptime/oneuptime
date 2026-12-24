@@ -146,11 +146,6 @@ const LISTED: &[(&str, usize, &str)] = &[
         "a query's label matcher, which Prometheus reads as RE2",
     ),
     (
-        "rust/crates/ou-domain-core/src/network_manufacturer.rs",
-        1,
-        "the file's own patterns",
-    ),
-    (
         "rust/crates/ou-domain-incidents/src/postmortem_note_action_items.rs",
         8,
         "patterns the file writes from parts of its own",
@@ -246,11 +241,6 @@ const LISTED: &[(&str, usize, &str)] = &[
         "the file's own patterns",
     ),
     (
-        "rust/crates/ou-telemetry/src/pipelines/log_trace_pipelines.rs",
-        1,
-        "a Grok pattern, its macros written out",
-    ),
-    (
         "rust/crates/ou-telemetry/src/pipelines/mod.rs",
         1,
         "a LIKE filter's text, escaped but for its % and _",
@@ -269,11 +259,6 @@ const LISTED: &[(&str, usize, &str)] = &[
         "rust/crates/ou-telemetry/src/stack_trace_parser.rs",
         1,
         "the file's own patterns",
-    ),
-    (
-        "rust/crates/ou-telemetry/src/validation.rs",
-        1,
-        "a metric rule's pattern, checked before it is saved",
     ),
     (
         "rust/crates/ou-workflow/src/transform.rs",

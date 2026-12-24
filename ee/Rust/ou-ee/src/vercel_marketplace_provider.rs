@@ -49,11 +49,15 @@ use ou_config::EnvSource;
 use ou_db_pg::server_products::{
     product_off_message, OffProduct, ProductKey, ServerProducts, SERVER_PRODUCTS_ENV_VAR,
 };
-use ou_db_pg::{find_table, CreateBy, InteractionProps, PgService};
+use ou_db_pg::{
+    find_table, CreateBy, DbError, DeleteBy, InteractionProps, PermissionRefreshRelay,
+    PermissionRefresher, PgService,
+};
 use ou_notifications::email_address::is_valid_email_address;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -467,8 +471,11 @@ pub struct VercelProvider {
     previous_encryption_secret: Option<String>,
     public_origin: String,
     /// The server's records, with every table's hooks: a resource's status page is made
-    /// through them, as one made in the Dashboard is. `None` makes none.
+    /// through them, as one made in the Dashboard is (`None` makes none), and somebody who left
+    /// the Vercel team is taken out of its projects.
     records: Option<Arc<PgService>>,
+    /// What builds a person's permissions again once they are out of a project.
+    permissions: PermissionRefreshRelay,
     /// The `SERVER_PRODUCTS` a master admin starts the server with, and whether telemetry
     /// ingestion is stopped: whether Status Pages is switched off is read with them.
     server_products_env: (String, bool),
@@ -515,6 +522,7 @@ impl VercelProvider {
             previous_encryption_secret: env.previous_encryption_secret(),
             public_origin: format!("{protocol}://{host}"),
             records: None,
+            permissions: PermissionRefreshRelay::new(),
             server_products_env: (
                 env.get(SERVER_PRODUCTS_ENV_VAR)
                     .unwrap_or_default()
@@ -524,10 +532,16 @@ impl VercelProvider {
         }
     }
 
-    /// The same, making a resource's status page through the server's `records`.
+    /// The same, writing what it makes and takes away through the server's `records`, and
+    /// building people's permissions again through `permissions`.
     #[must_use]
-    pub fn with_records(mut self, records: Arc<PgService>) -> Self {
+    pub fn with_records(
+        mut self,
+        records: Arc<PgService>,
+        permissions: PermissionRefreshRelay,
+    ) -> Self {
         self.records = Some(records);
+        self.permissions = permissions;
         self
     }
 
@@ -1548,9 +1562,7 @@ async fn act_on(provider: &Arc<VercelProvider>, kind: &str, payload: &Value) -> 
         "integration-configuration.removed" => uninstall(provider, &installation).await.map(|_| ()),
         "marketplace.member.changed" if payload["role"] == json!("NONE") => {
             match read_email(&payload["userEmail"]) {
-                Some(email) => remove_member(&provider.pool, &installation, &email)
-                    .await
-                    .map_err(said),
+                Some(email) => remove_member(provider, &installation, &email).await,
                 None => Ok(()),
             }
         }
@@ -1571,25 +1583,60 @@ async fn act_on(provider: &Arc<VercelProvider>, kind: &str, payload: &Value) -> 
     }
 }
 
-/// Someone left the Vercel team: they leave its OneUptime projects (`removeMember`). A team that
-/// needs somebody - the owners' - keeps its last member.
-async fn remove_member(pool: &PgPool, installation: &str, email: &str) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        r#"UPDATE "TeamMember" AS member SET "deletedAt" = NOW(), "updatedAt" = NOW()
-           FROM "User" AS person, "MarketplaceSubscription" AS purchase, "Team" AS team
-           WHERE person.email = $2 AND person."deletedAt" IS NULL
-             AND purchase."marketplace" = 'Vercel' AND purchase."externalCustomerId" = $1
-             AND purchase."deletedAt" IS NULL
-             AND member."userId" = person._id AND member."projectId" = purchase."projectId"
-             AND member."deletedAt" IS NULL AND team._id = member."teamId"
-             AND (NOT COALESCE(team."shouldHaveAtLeastOneMember", false)
-                  OR EXISTS (SELECT 1 FROM "TeamMember" AS other
-                             WHERE other."teamId" = team._id AND other."userId" <> person._id
-                               AND other."deletedAt" IS NULL))"#,
+/// Someone left the Vercel team: they leave its OneUptime projects (`removeMember`), as somebody
+/// taken out of one in the Dashboard does. What they may do there ends at once, and with it their
+/// on-call duty, what they own and how they are told of it. A project that would be left without
+/// an owner keeps them, which is logged, and the others go on. Anything else that keeps a project
+/// from letting them go is answered once the others are done, so that Vercel tells it again.
+async fn remove_member(
+    provider: &VercelProvider,
+    installation: &str,
+    email: &str,
+) -> Result<(), String> {
+    let person: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "User" WHERE "email" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
     )
-    .bind(installation)
     .bind(email)
-    .execute(pool)
+    .fetch_optional(&provider.pool)
     .await
-    .map(|_| ())
+    .map_err(said)?;
+    let Some(person) = person else {
+        return Ok(());
+    };
+    let records = provider
+        .records()
+        .ok_or("this server has no records to take a person out of a project with")?;
+    let members = find_table("TeamMember").ok_or("this server has no team members")?;
+    let purchases = provider.billing().list_purchases(installation).await?;
+    let projects: BTreeSet<Uuid> = purchases
+        .iter()
+        .filter_map(|purchase| purchase.project_id)
+        .collect();
+    let mut failure = None;
+    for project in projects {
+        let memberships = Map::from_iter([
+            ("projectId".to_string(), json!(project)),
+            ("userId".to_string(), json!(person)),
+        ]);
+        let delete = DeleteBy::new(memberships, InteractionProps::root());
+        match records.delete_by(members, delete).await {
+            Ok(_) => {}
+            Err(DbError::BadData(refusal)) => tracing::error!(
+                "User {person} left the Vercel team and stays in project {project}: {refusal}"
+            ),
+            Err(err) => {
+                failure.get_or_insert(format!(
+                    "User {person} left the Vercel team and could not be taken out of project {project}: {err}"
+                ));
+            }
+        }
+    }
+    // Once more for all of them: a project whose own refresh failed would let them in until
+    // what is kept of their permissions runs out.
+    provider
+        .permissions
+        .refresh_all_permissions(&person.to_string())
+        .await
+        .map_err(said)?;
+    failure.map_or(Ok(()), Err)
 }

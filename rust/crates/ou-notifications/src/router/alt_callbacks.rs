@@ -8,10 +8,11 @@
 //! - Call callbacks: Telnyx, Vonage, Plivo answer XML + status, Azure ACS Call
 //!   Automation, Sinch Voice (ACE/DICE SVAML), SIP Voice Gateway.
 
-use crate::router::constant_time_str_eq;
 use crate::router::stores::ProjectCallSmsConfigRecord;
+use crate::router::{constant_time_str_eq, send_checks};
 use crate::voice_sms::{
-    sign_sinch_voice_request, AlternativeProviderConfig, TelephonyProviderKind,
+    parse_secrets_object, read_json_str, sign_sinch_voice_request, AlternativeProviderConfig,
+    ProviderOwner, ProviderSettings, TelephonyProviderKind,
 };
 use aws_lc_rs::{hmac, signature};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -85,56 +86,60 @@ impl std::fmt::Debug for AltProviderCallbackSecrets {
 // Provider Type & Config Mapping (ProjectCallSMSConfig / JSON -> AlternativeProviderConfig)
 // ============================================================================
 
-/// Parses a Node `CallAndSmsProviderType` or Rust enum string into [`TelephonyProviderKind`].
+/// The provider `raw` names: as it is saved ("Azure Communication Services"), as a server's
+/// environment writes it ("azure-acs"), or as a former OneUptime saved it
+/// ("AzureCommunicationServices").
 pub fn parse_telephony_provider_kind(raw: &str) -> Option<TelephonyProviderKind> {
-    match raw.trim().to_ascii_lowercase().as_str() {
+    let name = raw.trim().to_ascii_lowercase().replace([' ', '-', '_'], "");
+    match name.as_str() {
         "twilio" => Some(TelephonyProviderKind::Twilio),
-        "callandsmsgateway" | "call_and_sms_gateway" | "call-and-sms-gateway" | "gateway" => {
-            Some(TelephonyProviderKind::Gateway)
-        }
-        "customhttp" | "httptemplate" | "http_template" | "http-template" => {
+        "gateway" | "callandsmsgateway" => Some(TelephonyProviderKind::Gateway),
+        "httptemplate" | "customhttp" | "smseagle" | "teltonika" => {
             Some(TelephonyProviderKind::HttpTemplate)
         }
         "telnyx" => Some(TelephonyProviderKind::Telnyx),
         "vonage" | "nexmo" => Some(TelephonyProviderKind::Vonage),
         "plivo" => Some(TelephonyProviderKind::Plivo),
-        "awsendusermessaging" | "aws_end_user_messaging" | "aws-end-user-messaging" => {
-            Some(TelephonyProviderKind::AwsEndUserMessaging)
+        "awsendusermessaging" | "awspinpoint" => Some(TelephonyProviderKind::AwsEndUserMessaging),
+        "amazonsns" | "awssns" | "sns" => Some(TelephonyProviderKind::AmazonSns),
+        "azurecommunicationservices" | "azureacs" | "azure" => {
+            Some(TelephonyProviderKind::AzureAcs)
         }
-        "amazonsns" | "amazon_sns" | "awssns" | "aws_sns" | "aws-sns" => {
-            Some(TelephonyProviderKind::AmazonSns)
-        }
-        "azurecommunicationservices"
-        | "azure_communication_services"
-        | "azure-communication-services"
-        | "azureacs"
-        | "azure_acs" => Some(TelephonyProviderKind::AzureAcs),
         "sinch" => Some(TelephonyProviderKind::Sinch),
-        "sipvoicegateway" | "sip_voice_gateway" | "sip-voice-gateway" => {
-            Some(TelephonyProviderKind::SipVoiceGateway)
-        }
+        "sipvoicegateway" | "sip" => Some(TelephonyProviderKind::SipVoiceGateway),
         "smpp" => Some(TelephonyProviderKind::Smpp),
         "snpp" => Some(TelephonyProviderKind::Snpp),
         _ => None,
     }
 }
 
-/// Canonical Node `CallAndSmsProviderType` string stored in `SmsLog` / `CallLog` / `ProjectCallSMSConfig`.
+/// The name a provider is saved by, in the settings and in the logs of what was sent
+/// (Node `CallAndSmsProviderType`).
 pub const fn provider_kind_db_name(kind: TelephonyProviderKind) -> &'static str {
     match kind {
         TelephonyProviderKind::Twilio => "Twilio",
-        TelephonyProviderKind::Gateway => "CallAndSmsGateway",
-        TelephonyProviderKind::HttpTemplate => "CustomHttp",
+        TelephonyProviderKind::Gateway => "Gateway",
+        TelephonyProviderKind::HttpTemplate => "HTTP Template",
         TelephonyProviderKind::Telnyx => "Telnyx",
         TelephonyProviderKind::Vonage => "Vonage",
         TelephonyProviderKind::Plivo => "Plivo",
-        TelephonyProviderKind::AwsEndUserMessaging => "AwsEndUserMessaging",
-        TelephonyProviderKind::AmazonSns => "AmazonSns",
-        TelephonyProviderKind::AzureAcs => "AzureCommunicationServices",
+        TelephonyProviderKind::AwsEndUserMessaging => "AWS End User Messaging",
+        TelephonyProviderKind::AmazonSns => "Amazon SNS",
+        TelephonyProviderKind::AzureAcs => "Azure Communication Services",
         TelephonyProviderKind::Sinch => "Sinch",
-        TelephonyProviderKind::SipVoiceGateway => "SipVoiceGateway",
-        TelephonyProviderKind::Smpp => "Smpp",
-        TelephonyProviderKind::Snpp => "Snpp",
+        TelephonyProviderKind::SipVoiceGateway => "SIP Voice Gateway",
+        TelephonyProviderKind::Smpp => "SMPP",
+        TelephonyProviderKind::Snpp => "SNPP",
+    }
+}
+
+/// What people read a provider is called (`CALL_AND_SMS_PROVIDER_CATALOG`).
+pub(crate) const fn provider_label(kind: TelephonyProviderKind) -> &'static str {
+    match kind {
+        TelephonyProviderKind::Gateway => "Custom Webhook Gateway",
+        TelephonyProviderKind::HttpTemplate => "HTTP Template (SMSEagle / Teltonika / Custom)",
+        TelephonyProviderKind::Snpp => "SNPP (Pager)",
+        other => provider_kind_db_name(other),
     }
 }
 
@@ -148,456 +153,70 @@ pub(crate) fn provider_kind_of(config: &ProjectCallSmsConfigRecord) -> Telephony
         .unwrap_or(TelephonyProviderKind::Twilio)
 }
 
-/// What the webhooks of a configuration's provider are checked with: the secret it was given for
-/// them, never one that only the requests to the provider are made with. None when it has none,
-/// and for a provider whose webhooks are checked otherwise or not at all.
+/// What the webhooks of a configuration's provider are checked with
+/// ([`ProviderSettings::webhook_secret`]).
 pub(crate) fn webhook_secret(config: &ProjectCallSmsConfigRecord) -> Option<String> {
-    let secrets = parse_secrets_object(config.provider_secrets.as_deref());
-    let secret = |name: &str| read_json_str(&secrets, &[name]);
     match provider_kind_of(config) {
         TelephonyProviderKind::Twilio => config
             .twilio_auth_token
             .clone()
             .filter(|token| !token.trim().is_empty()),
-        // A public key is no secret: the Dashboard's form saves it among the settings.
-        TelephonyProviderKind::Telnyx => secret("publicKey").or_else(|| {
-            let settings = config.provider_config.as_ref().and_then(Value::as_object)?;
-            read_json_str(settings, &["publicKey"])
-        }),
-        TelephonyProviderKind::Vonage => secret("signatureSecret"),
-        TelephonyProviderKind::Plivo => secret("authToken"),
-        TelephonyProviderKind::AwsEndUserMessaging => secret("webhookVerifyToken"),
-        TelephonyProviderKind::AzureAcs => secret("webhookSecret"),
-        TelephonyProviderKind::SipVoiceGateway => {
-            secret("gatewaySecret").or_else(|| secret("sharedSecret"))
-        }
-        _ => None,
+        kind => ProviderSettings::of(config).webhook_secret(kind),
     }
 }
 
-pub(crate) fn read_json_str(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<String> {
-    for key in keys {
-        if let Some(val) = obj.get(*key) {
-            if let Some(s) = val.as_str() {
-                let trimmed = s.trim();
-                if !trimmed.is_empty() {
-                    return Some(trimmed.to_owned());
-                }
-            } else if let Some(inner) = val
-                .as_object()
-                .and_then(|o| o.get("value"))
-                .and_then(Value::as_str)
-            {
-                let trimmed = inner.trim();
-                if !trimmed.is_empty() {
-                    return Some(trimmed.to_owned());
-                }
-            }
-        }
-    }
-    None
-}
-
-/// A number of a provider's settings, as Node's `readNumber` read it: a JSON number, or text
-/// that is one.
-pub(crate) fn read_json_number(obj: &serde_json::Map<String, Value>, key: &str) -> Option<f64> {
-    match obj.get(key)? {
-        Value::Number(number) => number.as_f64(),
-        Value::String(text) if !text.trim().is_empty() => text.trim().parse::<f64>().ok(),
-        _ => None,
-    }
-    .filter(|number| number.is_finite())
-}
-
-/// A switch of a provider's settings, as Node's `readBoolean` read it: a JSON boolean, or
-/// `true` / `false` written as text.
-fn read_json_switch(obj: &serde_json::Map<String, Value>, key: &str) -> Option<bool> {
-    match obj.get(key)? {
-        Value::Bool(switch) => Some(*switch),
-        Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
-            "true" => Some(true),
-            "false" => Some(false),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// The byte a PDU field holds of `number`, as Node's encoder wrote it (`& 0xff`).
-fn low_byte(number: f64) -> u8 {
-    (number.trunc() as i64 & 0xff) as u8
-}
-
-pub(crate) fn parse_secrets_object(raw: Option<&str>) -> serde_json::Map<String, Value> {
-    raw.and_then(|s| serde_json::from_str::<Value>(s).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
-}
-
-fn default_provider_base_url(kind: TelephonyProviderKind, region: Option<&str>) -> String {
-    match kind {
-        TelephonyProviderKind::Telnyx => "https://api.telnyx.com".to_owned(),
-        TelephonyProviderKind::Vonage => "https://api.nexmo.com".to_owned(),
-        TelephonyProviderKind::Plivo => "https://api.plivo.com".to_owned(),
-        TelephonyProviderKind::AwsEndUserMessaging => {
-            let r = region.unwrap_or("us-east-1");
-            format!("https://sms-voice.{r}.amazonaws.com")
-        }
-        TelephonyProviderKind::AmazonSns => {
-            let r = region.unwrap_or("us-east-1");
-            format!("https://sns.{r}.amazonaws.com")
-        }
-        TelephonyProviderKind::Sinch => {
-            let r = region.unwrap_or("us");
-            format!("https://{r}.sms.api.sinch.com")
-        }
-        _ => String::new(),
-    }
-}
-
-/// Converts a saved `ProjectCallSMSConfig` database row into an [`AlternativeProviderConfig`]
-/// ready for [`crate::AlternativeTelephonyDispatcher::dispatch`] (`#14109`).
+/// What a project saved for one of its providers, ready for
+/// [`crate::AlternativeTelephonyDispatcher::dispatch`] (`#14109`).
 ///
 /// Returns `None` when the row is a Twilio config or has no recognized non-Twilio provider type.
 pub fn project_call_sms_config_to_alternative_config(
     record: &ProjectCallSmsConfigRecord,
-    is_call: bool,
 ) -> Option<AlternativeProviderConfig> {
     let kind = record
         .provider_type
         .as_deref()
         .and_then(parse_telephony_provider_kind)?;
-    if kind == TelephonyProviderKind::Twilio {
-        return None;
-    }
-    let cfg = record
-        .provider_config
-        .as_ref()
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let sec = parse_secrets_object(record.provider_secrets.as_deref());
-    let config = build_alt_config_from_maps(
-        kind,
-        &cfg,
-        &sec,
-        record.twilio_call_voice.as_deref(),
-        is_call,
-    )?;
-    Some(AlternativeProviderConfig {
-        webhook_secret: webhook_secret(record),
-        ..config
-    })
+    let owner = ProviderOwner::Project {
+        project_id: record.project_id.clone(),
+        config_id: (!record.id.is_empty()).then(|| record.id.clone()),
+    };
+    AlternativeProviderConfig::from_saved(kind, owner, ProviderSettings::of(record))
 }
 
-/// Parses an inline `customProviderConfig` JSON object from `/sms/send` or `/call/make-call`.
-pub fn parse_custom_provider_config(
-    body: &Value,
-    is_call: bool,
-) -> Option<AlternativeProviderConfig> {
+/// Parses an inline `customProviderConfig` JSON object from `/sms/send` or `/call/make-call`:
+/// the settings of a project, as Node resolves them.
+pub fn parse_custom_provider_config(body: &Value) -> Option<AlternativeProviderConfig> {
     let custom = body
         .get("customProviderConfig")
         .or_else(|| body.get("custom_provider_config"))?
         .as_object()?;
     let provider_type = read_json_str(custom, &["providerType", "provider_type", "kind"])?;
     let kind = parse_telephony_provider_kind(&provider_type)?;
-    if kind == TelephonyProviderKind::Twilio {
-        return None;
-    }
-    let cfg = custom
+    let mut settings = custom
         .get("providerConfig")
         .or_else(|| custom.get("provider_config"))
         .and_then(Value::as_object)
-        .unwrap_or(custom);
-    let sec = custom
+        .unwrap_or(custom)
+        .clone();
+    if let Some(voice) = custom.get("callVoice") {
+        settings.entry("callVoice").or_insert_with(|| voice.clone());
+    }
+    let secrets = custom
         .get("providerSecrets")
         .or_else(|| custom.get("provider_secrets"))
-        .and_then(|v| {
-            v.as_object()
-                .cloned()
-                .or_else(|| v.as_str().map(|s| parse_secrets_object(Some(s))))
+        .and_then(|secrets| {
+            secrets.as_object().cloned().or_else(|| {
+                secrets
+                    .as_str()
+                    .map(|text| parse_secrets_object(Some(text)))
+            })
         })
         .unwrap_or_else(|| custom.clone());
-    let voice = read_json_str(custom, &["callVoice", "call_voice", "voice"]);
-    build_alt_config_from_maps(kind, cfg, &sec, voice.as_deref(), is_call)
-}
-
-fn build_alt_config_from_maps(
-    kind: TelephonyProviderKind,
-    cfg: &serde_json::Map<String, Value>,
-    sec: &serde_json::Map<String, Value>,
-    default_voice: Option<&str>,
-    is_call: bool,
-) -> Option<AlternativeProviderConfig> {
-    let region_or_plan = match kind {
-        TelephonyProviderKind::AwsEndUserMessaging | TelephonyProviderKind::AmazonSns => {
-            read_json_str(cfg, &["region", "awsRegion", "region_or_plan"])
-        }
-        TelephonyProviderKind::Telnyx => read_json_str(
-            cfg,
-            &[
-                "texmlApplicationId",
-                "connectionId",
-                "messagingProfileId",
-                "region_or_plan",
-            ],
-        ),
-        TelephonyProviderKind::Sinch => {
-            read_json_str(cfg, &["servicePlanId", "region", "region_or_plan"])
-        }
-        _ => read_json_str(cfg, &["region_or_plan", "region"]),
+    let owner = ProviderOwner::Project {
+        project_id: send_checks::project_of(body).unwrap_or_default(),
+        config_id: read_json_str(custom, &["configId"]),
     };
-
-    let base_url = read_json_str(
-        cfg,
-        &[
-            "baseUrl",
-            "base_url",
-            "endpoint",
-            "gatewayUrl",
-            "url",
-            "host",
-        ],
-    )
-    .map(|raw| {
-        if matches!(
-            kind,
-            TelephonyProviderKind::Smpp | TelephonyProviderKind::Snpp
-        ) && !raw.contains("://")
-        {
-            let scheme = if kind == TelephonyProviderKind::Smpp {
-                "smpp"
-            } else {
-                "snpp"
-            };
-            // Node's `readNumber(config, "port") ?? DEFAULT_*_PORT`, held to `isValidPort` as
-            // the message is sent: a port that is no integer from 1 to 65535 is written as 0,
-            // which the send refuses in Node's words.
-            let port = match read_json_number(cfg, "port") {
-                None if kind == TelephonyProviderKind::Smpp => 2775,
-                None => 444,
-                Some(port) if port.fract() == 0.0 && (1.0..=65_535.0).contains(&port) => {
-                    port as u64
-                }
-                Some(_) => 0,
-            };
-            format!("{scheme}://{raw}:{port}")
-        } else {
-            raw
-        }
-    })
-    .unwrap_or_else(|| default_provider_base_url(kind, region_or_plan.as_deref()));
-
-    let (api_key, api_secret) = match kind {
-        TelephonyProviderKind::Plivo => (
-            read_json_str(cfg, &["authId", "auth_id", "api_key"]).unwrap_or_default(),
-            read_json_str(sec, &["authToken", "auth_token", "api_secret"]),
-        ),
-        TelephonyProviderKind::Vonage if is_call => (
-            read_json_str(cfg, &["applicationId", "application_id", "api_key"]).unwrap_or_default(),
-            read_json_str(
-                sec,
-                &["privateKey", "privateKeyPem", "private_key", "api_secret"],
-            ),
-        ),
-        TelephonyProviderKind::Vonage => (
-            read_json_str(cfg, &["apiKey", "api_key"]).unwrap_or_default(),
-            read_json_str(sec, &["apiSecret", "api_secret"]),
-        ),
-        TelephonyProviderKind::AwsEndUserMessaging | TelephonyProviderKind::AmazonSns => (
-            read_json_str(sec, &["accessKeyId", "access_key_id", "api_key"])
-                .or_else(|| read_json_str(cfg, &["accessKeyId", "access_key_id"]))
-                .unwrap_or_default(),
-            read_json_str(sec, &["secretAccessKey", "secret_access_key", "api_secret"]),
-        ),
-        TelephonyProviderKind::AzureAcs => (
-            read_json_str(sec, &["accessKey", "access_key", "api_key"])
-                .or_else(|| read_json_str(cfg, &["accessKey", "api_key"]))
-                .unwrap_or_default(),
-            read_json_str(sec, &["api_secret"]),
-        ),
-        TelephonyProviderKind::Sinch if is_call => (
-            read_json_str(cfg, &["applicationKey", "application_key", "api_key"])
-                .unwrap_or_default(),
-            read_json_str(
-                sec,
-                &["applicationSecret", "application_secret", "api_secret"],
-            ),
-        ),
-        TelephonyProviderKind::Sinch => (
-            read_json_str(sec, &["apiToken", "api_token", "api_key"]).unwrap_or_default(),
-            read_json_str(sec, &["api_secret"]),
-        ),
-        TelephonyProviderKind::SipVoiceGateway => (
-            read_json_str(sec, &["gatewaySecret", "sharedSecret", "secret", "api_key"])
-                .unwrap_or_default(),
-            None,
-        ),
-        // The password as it was written, spaces and all (`readRawString`).
-        TelephonyProviderKind::Smpp => (
-            read_json_str(cfg, &["systemId", "system_id", "username", "api_key"])
-                .unwrap_or_default(),
-            sec.get("password")
-                .and_then(Value::as_str)
-                .filter(|password| !password.is_empty())
-                .map(str::to_owned)
-                .or_else(|| read_json_str(sec, &["password", "api_secret"])),
-        ),
-        // The password as it was written, spaces and all (`readRawString`).
-        TelephonyProviderKind::Snpp => (
-            read_json_str(cfg, &["loginId", "login_id", "username", "api_key"]).unwrap_or_default(),
-            sec.get("password")
-                .and_then(Value::as_str)
-                .filter(|password| !password.is_empty())
-                .map(str::to_owned)
-                .or_else(|| read_json_str(sec, &["password", "api_secret"])),
-        ),
-        _ => (
-            read_json_str(sec, &["apiKey", "api_key", "authToken", "secret"])
-                .or_else(|| read_json_str(cfg, &["apiKey", "api_key"]))
-                .unwrap_or_default(),
-            read_json_str(sec, &["apiSecret", "api_secret", "authToken"]),
-        ),
-    };
-
-    let from = read_json_str(
-        cfg,
-        &[
-            "fromNumber",
-            "from_number",
-            "from",
-            "smsFrom",
-            "sms_from",
-            "callerId",
-            "caller_id",
-        ],
-    )
-    .unwrap_or_default();
-    let voice = read_json_str(cfg, &["callVoice", "call_voice", "voice"])
-        .or_else(|| default_voice.map(str::to_owned));
-    let locale = read_json_str(
-        cfg,
-        &["locale", "language", "voiceLanguage", "voice_language"],
-    );
-    let body_template = read_json_str(cfg, &["bodyTemplate", "body_template"]);
-    let status_callback_url = read_json_str(cfg, &["statusCallbackUrl", "status_callback_url"]);
-    let answer_url = read_json_str(cfg, &["answerUrl", "answer_url"]);
-    let use_tls = cfg
-        .get("useTls")
-        .or_else(|| cfg.get("use_tls"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let timeout_ms = cfg
-        .get("timeoutMs")
-        .or_else(|| cfg.get("timeout_ms"))
-        .and_then(Value::as_u64);
-    let mut custom_ca_pem = read_json_str(cfg, &["customCaPem", "custom_ca_pem"]);
-    let mut reject_unauthorized = cfg
-        .get("rejectUnauthorized")
-        .or_else(|| cfg.get("reject_unauthorized"))
-        .and_then(Value::as_bool);
-    let mut use_tls = use_tls;
-    let mut from = from;
-    let mut smpp = crate::smpp_snpp::SmppSettings::default();
-    let mut snpp = crate::smpp_snpp::SnppSettings::default();
-    if kind == TelephonyProviderKind::Snpp {
-        // `SnppSmsProvider.sendSms`: the CA among the secrets first, switches and numbers
-        // written as text too; below zero is no wait at all, as Node's timers took it.
-        custom_ca_pem = read_json_str(sec, &["customCaPem", "custom_ca_pem"]).or(custom_ca_pem);
-        reject_unauthorized = read_json_switch(cfg, "rejectUnauthorized").or(reject_unauthorized);
-        use_tls = read_json_switch(cfg, "useTls").unwrap_or(use_tls);
-        snpp = crate::smpp_snpp::SnppSettings {
-            use_multi_line_data: read_json_switch(cfg, "useMultiLineData").unwrap_or(false),
-            timeout_ms: read_json_number(cfg, "timeoutMs").map(|ms| ms.max(0.0) as u64),
-        };
-    }
-    if kind == TelephonyProviderKind::Smpp {
-        // `SmppSmsProvider.sendSms`: the sender as `sourceAddr` (the API's) or `fromNumber` (the
-        // dashboard's), the CA among the secrets first, switches written as text too.
-        if let Some(source) = read_json_str(cfg, &["sourceAddr", "source_addr"]) {
-            from = source;
-        }
-        custom_ca_pem = read_json_str(sec, &["customCaPem", "custom_ca_pem"]).or(custom_ca_pem);
-        reject_unauthorized = read_json_switch(cfg, "rejectUnauthorized").or(reject_unauthorized);
-        use_tls = read_json_switch(cfg, "useTls").unwrap_or(use_tls);
-        smpp = crate::smpp_snpp::SmppSettings {
-            system_type: read_json_str(cfg, &["systemType", "system_type"]).unwrap_or_default(),
-            bind_mode: read_json_str(cfg, &["bindMode", "bind_mode"]),
-            // Below zero is no wait at all, as Node's timers took it.
-            enquire_link_interval_ms: read_json_number(cfg, "enquireLinkIntervalMs")
-                .map(|ms| ms.max(0.0) as u64),
-            response_timeout_ms: read_json_number(cfg, "responseTimeoutMs")
-                .map(|ms| ms.max(0.0) as u64),
-            source_addr_ton: read_json_number(cfg, "sourceAddrTon").map(low_byte),
-            source_addr_npi: read_json_number(cfg, "sourceAddrNpi").map(low_byte),
-            dest_addr_ton: read_json_number(cfg, "destAddrTon").map(low_byte),
-            dest_addr_npi: read_json_number(cfg, "destAddrNpi").map(low_byte),
-        };
-    }
-    let sip_override = if kind == TelephonyProviderKind::SipVoiceGateway {
-        let mut sip = serde_json::Map::new();
-        if let Some(host) = read_json_str(cfg, &["sipPbxHost", "sip_pbx_host"]) {
-            sip.insert("pbxHost".to_owned(), Value::String(host));
-        }
-        if let Some(port) = cfg
-            .get("sipPbxPort")
-            .or_else(|| cfg.get("sip_pbx_port"))
-            .and_then(|v| {
-                v.as_u64()
-                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
-            })
-        {
-            sip.insert("pbxPort".to_owned(), Value::from(port));
-        }
-        if let Some(transport) = read_json_str(cfg, &["sipTransport", "sip_transport"]) {
-            sip.insert("transport".to_owned(), Value::String(transport));
-        }
-        if let Some(domain) = read_json_str(cfg, &["sipDomain", "sip_domain"]) {
-            sip.insert("domain".to_owned(), Value::String(domain));
-        }
-        if let Some(username) = read_json_str(cfg, &["sipUsername", "sip_username"]) {
-            sip.insert("username".to_owned(), Value::String(username));
-        }
-        if let Some(password) = read_json_str(sec, &["sipPassword", "sip_password"]) {
-            sip.insert("password".to_owned(), Value::String(password));
-        }
-        if !from.is_empty() {
-            sip.insert("fromNumber".to_owned(), Value::String(from.clone()));
-        }
-        if sip.is_empty() {
-            None
-        } else {
-            Some(Value::Object(sip))
-        }
-    } else {
-        None
-    };
-
-    Some(AlternativeProviderConfig {
-        kind,
-        base_url,
-        api_key,
-        api_secret,
-        from,
-        region_or_plan,
-        body_template,
-        status_callback_url,
-        answer_url,
-        voice,
-        locale,
-        use_tls,
-        call_id: None,
-        actions: None,
-        dtmf_gather: None,
-        sip_override,
-        timeout_ms,
-        custom_ca_pem,
-        reject_unauthorized,
-        smpp,
-        snpp,
-        webhook_secret: None,
-        is_sensitive: false,
-    })
+    AlternativeProviderConfig::from_saved(kind, owner, ProviderSettings::new(settings, secrets))
 }
 
 /// Builds the public status-callback URL for an outbound message dispatched via an alternative provider.
@@ -966,19 +585,6 @@ pub fn map_azure_sms_status(raw: &str) -> Option<&'static str> {
     }
 }
 
-pub fn map_azure_call_event_status(event_type: &str) -> Option<&'static str> {
-    match event_type.trim() {
-        "Microsoft.Communication.CallDisconnected" | "Microsoft.Communication.PlayCompleted" => {
-            Some("Success")
-        }
-        "Microsoft.Communication.CreateCallFailed" | "Microsoft.Communication.PlayFailed" => {
-            Some("Error")
-        }
-        "Microsoft.Communication.CallConnected" => Some("Calling"),
-        _ => None,
-    }
-}
-
 pub fn map_sinch_sms_status(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "delivered" => Some("Delivered"),
@@ -1079,11 +685,13 @@ pub async fn confirm_aws_sns_subscription(subscribe_url: &str) -> bool {
     }
 }
 
+mod azure_call_events;
 mod handlers;
 
+pub use azure_call_events::handle_azure_acs_call_events;
 pub use handlers::{
-    apply_smpp_delivery_receipt, handle_aws_sms_status_callback, handle_azure_acs_call_events,
-    handle_azure_acs_sms_events, handle_plivo_answer_webhook, handle_plivo_call_status_callback,
+    apply_smpp_delivery_receipt, handle_aws_sms_status_callback, handle_azure_acs_sms_events,
+    handle_plivo_answer_webhook, handle_plivo_call_status_callback,
     handle_plivo_sms_status_callback, handle_sinch_sms_status_callback,
     handle_sinch_voice_callback, handle_sip_voice_gateway_status_callback,
     handle_telnyx_call_status_callback, handle_telnyx_sms_status_callback,
@@ -1284,7 +892,7 @@ mod tests {
     }
 
     #[test]
-    fn debug_redaction_provider_names_config_builders_and_status_mappers() {
+    fn debug_redaction_provider_names_and_status_mappers() {
         let sinch_app = SinchVoiceAppSecret {
             application_key: "app-key-1".to_owned(),
             application_secret: "top-secret-val".to_owned(),
@@ -1299,139 +907,31 @@ mod tests {
         assert!(secrets_dbg.contains("AltProviderCallbackSecrets"));
         assert!(secrets_dbg.contains("sinch_apps: 0"));
 
-        // Every provider_kind_db_name and default_provider_base_url branch
-        let all_kinds = [
-            TelephonyProviderKind::Twilio,
-            TelephonyProviderKind::Gateway,
-            TelephonyProviderKind::HttpTemplate,
-            TelephonyProviderKind::Telnyx,
-            TelephonyProviderKind::Vonage,
-            TelephonyProviderKind::Plivo,
-            TelephonyProviderKind::AwsEndUserMessaging,
-            TelephonyProviderKind::AmazonSns,
-            TelephonyProviderKind::AzureAcs,
-            TelephonyProviderKind::Sinch,
-            TelephonyProviderKind::SipVoiceGateway,
-            TelephonyProviderKind::Smpp,
-            TelephonyProviderKind::Snpp,
-        ];
-        for kind in all_kinds {
-            assert!(!provider_kind_db_name(kind).is_empty());
-            let _ = default_provider_base_url(kind, Some("eu-west-1"));
+        // Every provider is saved and logged by the name Node gave it, and is known by it again.
+        for (kind, name) in [
+            (TelephonyProviderKind::Twilio, "Twilio"),
+            (TelephonyProviderKind::Gateway, "Gateway"),
+            (TelephonyProviderKind::HttpTemplate, "HTTP Template"),
+            (TelephonyProviderKind::Smpp, "SMPP"),
+            (TelephonyProviderKind::Snpp, "SNPP"),
+            (
+                TelephonyProviderKind::AwsEndUserMessaging,
+                "AWS End User Messaging",
+            ),
+            (TelephonyProviderKind::AmazonSns, "Amazon SNS"),
+            (TelephonyProviderKind::Telnyx, "Telnyx"),
+            (TelephonyProviderKind::Vonage, "Vonage"),
+            (TelephonyProviderKind::Plivo, "Plivo"),
+            (
+                TelephonyProviderKind::AzureAcs,
+                "Azure Communication Services",
+            ),
+            (TelephonyProviderKind::Sinch, "Sinch"),
+            (TelephonyProviderKind::SipVoiceGateway, "SIP Voice Gateway"),
+        ] {
+            assert_eq!(provider_kind_db_name(kind), name);
+            assert_eq!(parse_telephony_provider_kind(name), Some(kind));
         }
-        assert!(
-            default_provider_base_url(TelephonyProviderKind::AwsEndUserMessaging, None)
-                .contains("us-east-1")
-        );
-        assert!(
-            default_provider_base_url(TelephonyProviderKind::AmazonSns, None).contains("us-east-1")
-        );
-        assert!(
-            default_provider_base_url(TelephonyProviderKind::Sinch, None)
-                .contains("us.sms.api.sinch.com")
-        );
-
-        // read_json_str wrapped {"value": "..."} and read_json_switch/number edge cases
-        let mut map = serde_json::Map::new();
-        map.insert("wrapped".to_owned(), json!({ "value": "  unwrapped  " }));
-        map.insert("blank_wrapped".to_owned(), json!({ "value": "   " }));
-        map.insert("sw_true".to_owned(), json!("TRUE"));
-        map.insert("sw_false".to_owned(), json!("false"));
-        map.insert("sw_bad".to_owned(), json!("maybe"));
-        map.insert("sw_num".to_owned(), json!(1));
-        assert_eq!(
-            read_json_str(&map, &["wrapped"]).as_deref(),
-            Some("unwrapped")
-        );
-        assert_eq!(read_json_str(&map, &["blank_wrapped"]), None);
-        assert_eq!(read_json_switch(&map, "sw_true"), Some(true));
-        assert_eq!(read_json_switch(&map, "sw_false"), Some(false));
-        assert_eq!(read_json_switch(&map, "sw_bad"), None);
-        assert_eq!(read_json_switch(&map, "sw_num"), None);
-
-        // project_call_sms_config_to_alternative_config across Vonage (SMS & Call), AWS EUM,
-        // Amazon SNS, Azure ACS, Sinch (SMS & Call), SipVoiceGateway, SMPP, SNPP (invalid port -> 0)
-        let make_rec = |ptype: &str, cfg: Value, sec: Value| ProjectCallSmsConfigRecord {
-            id: "c1".to_owned(),
-            project_id: "p1".to_owned(),
-            provider_type: Some(ptype.to_owned()),
-            twilio_account_sid: None,
-            twilio_auth_token: None,
-            twilio_primary_phone_number: None,
-            twilio_call_voice: Some("Polly.Joanna".to_owned()),
-            provider_config: Some(cfg),
-            provider_secrets: Some(sec.to_string()),
-        };
-
-        let von_call = project_call_sms_config_to_alternative_config(
-            &make_rec(
-                "Vonage",
-                json!({ "applicationId": "app-1", "fromNumber": "+15551110000" }),
-                json!({ "privateKeyPem": "PEM" }),
-            ),
-            true,
-        );
-        assert_eq!(von_call.as_ref().map(|c| c.api_key.as_str()), Some("app-1"));
-
-        let von_sms = project_call_sms_config_to_alternative_config(
-            &make_rec(
-                "Vonage",
-                json!({ "apiKey": "vk", "fromNumber": "+15551110000" }),
-                json!({ "apiSecret": "vs" }),
-            ),
-            false,
-        );
-        assert_eq!(von_sms.as_ref().map(|c| c.api_key.as_str()), Some("vk"));
-
-        let aws_eum = project_call_sms_config_to_alternative_config(
-            &make_rec(
-                "AwsEndUserMessaging",
-                json!({ "region": "us-west-2", "fromNumber": "+15551110001" }),
-                json!({ "accessKeyId": "AKIA", "secretAccessKey": "SEC" }),
-            ),
-            false,
-        );
-        assert!(aws_eum.is_some_and(|c| c.base_url.contains("us-west-2")));
-
-        let acs = project_call_sms_config_to_alternative_config(
-            &make_rec(
-                "AzureAcs",
-                json!({ "endpoint": "https://acs.example.com", "fromNumber": "+15551110002" }),
-                json!({ "accessKey": "KEY==" }),
-            ),
-            false,
-        );
-        assert_eq!(acs.as_ref().map(|c| c.api_key.as_str()), Some("KEY=="));
-
-        let sinch_call = project_call_sms_config_to_alternative_config(
-            &make_rec(
-                "Sinch",
-                json!({ "applicationKey": "sk", "fromNumber": "+15551110003" }),
-                json!({ "applicationSecret": "ss" }),
-            ),
-            true,
-        );
-        assert_eq!(sinch_call.as_ref().map(|c| c.api_key.as_str()), Some("sk"));
-
-        let sinch_sms = project_call_sms_config_to_alternative_config(
-            &make_rec(
-                "Sinch",
-                json!({ "servicePlanId": "sp-1", "fromNumber": "+15551110003" }),
-                json!({ "apiToken": "st" }),
-            ),
-            false,
-        );
-        assert_eq!(sinch_sms.as_ref().map(|c| c.api_key.as_str()), Some("st"));
-
-        let snpp_bad_port = project_call_sms_config_to_alternative_config(
-            &make_rec(
-                "Snpp",
-                json!({ "host": "pager.example.com", "port": 99999 }),
-                json!({ "password": " pw " }),
-            ),
-            false,
-        );
-        assert!(snpp_bad_port.is_some_and(|c| c.base_url.ends_with(":0")));
 
         // Status & DTMF mappers
         assert_eq!(map_sinch_sms_status("expired"), Some("Undelivered"));
@@ -1447,15 +947,6 @@ mod tests {
         assert_eq!(map_azure_sms_status("failed"), Some("Failed"));
         assert_eq!(map_azure_sms_status("pending"), Some("Sent"));
         assert_eq!(map_azure_sms_status("other"), None);
-        assert_eq!(
-            map_azure_call_event_status("Microsoft.Communication.CreateCallFailed"),
-            Some("Error")
-        );
-        assert_eq!(
-            map_azure_call_event_status("Microsoft.Communication.CallConnected"),
-            Some("Calling")
-        );
-        assert_eq!(map_azure_call_event_status("Unknown"), None);
         assert_eq!(
             map_plivo_call_status("completed", "true"),
             Some("Voicemail")

@@ -926,7 +926,8 @@ async fn wave12_reject_write_hook_jobs_reminders_monitor_pause_and_feeds_pg() ->
         .execute(&pool)
         .await?;
     let _ =
-        release_monitors_on_incident_resolve(&live_svc, &pool, s.project_id, inc_ids[0], now).await;
+        release_monitors_on_incident_resolve(&live_svc, &pool, s.project_id, inc_ids[0], now, None)
+            .await;
 
     let sm_id = Uuid::new_v4();
     sqlx::query(

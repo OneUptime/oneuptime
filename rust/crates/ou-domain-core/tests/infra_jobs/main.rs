@@ -16,6 +16,7 @@ mod discovery_imports;
 mod discovery_scans;
 mod due_connection_reads;
 mod gone_connections;
+mod inventory_items;
 mod packet_capture;
 mod site_rollups;
 mod support;

@@ -152,8 +152,8 @@ impl ModelHooks for RecordStateHooks {
 
 pub(super) struct SeededProject {
     pub(super) project_id: Uuid,
-    online_status_id: Uuid,
-    offline_status_id: Uuid,
+    pub(super) online_status_id: Uuid,
+    pub(super) offline_status_id: Uuid,
     incident_severity_id: Uuid,
     alert_severity_id: Uuid,
     incident_created_state_id: Uuid,
@@ -386,7 +386,7 @@ pub(super) async fn worker_of(
     Ok(runtime)
 }
 
-async fn seed_probe_row(
+pub(super) async fn seed_probe_row(
     pool: &PgPool,
     project_id: Uuid,
     name: &str,
@@ -420,7 +420,7 @@ async fn seed_probe_row(
     Ok(probe_id)
 }
 
-async fn attach_probe(
+pub(super) async fn attach_probe(
     pool: &PgPool,
     project_id: Uuid,
     monitor_id: Uuid,
@@ -497,6 +497,24 @@ pub(super) fn single_criteria_steps(
     })
 }
 
+/// What Node wrote for a project whose ids are of one digit each, for this project.
+pub(super) fn ids_of_project(
+    seeded: &SeededProject,
+    of_node: &Value,
+) -> Result<Value, serde_json::Error> {
+    let mut written = of_node.to_string();
+    for (digit, id) in [
+        ("1", seeded.online_status_id),
+        ("2", seeded.offline_status_id),
+        ("3", seeded.incident_severity_id),
+        ("4", seeded.alert_severity_id),
+    ] {
+        let of_digits = "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace('x', digit);
+        written = written.replace(&of_digits, &id.to_string());
+    }
+    serde_json::from_str(&written)
+}
+
 /// The steps of a monitor that one of Node's templates makes: its `config` under `config_key`,
 /// and its `criteria`, both written for a project whose ids are of one digit each.
 pub(super) fn steps_of_template(
@@ -504,17 +522,7 @@ pub(super) fn steps_of_template(
     config_key: &str,
     template: &Value,
 ) -> Result<Value, serde_json::Error> {
-    let mut criteria = template["criteria"].to_string();
-    for (digit, id) in [
-        ("1", seeded.online_status_id),
-        ("2", seeded.offline_status_id),
-        ("3", seeded.incident_severity_id),
-        ("4", seeded.alert_severity_id),
-    ] {
-        let of_template = "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace('x', digit);
-        criteria = criteria.replace(&of_template, &id.to_string());
-    }
-    let criteria: Value = serde_json::from_str(&criteria)?;
+    let criteria = ids_of_project(seeded, &template["criteria"])?;
     let mut step = json!({
         "id": "step",
         "monitorCriteria": {
@@ -2029,9 +2037,9 @@ async fn incoming_request_incident_grouping_lifecycle() -> TestResult {
                                         "autoResolveIncident": true
                                     }],
                                     "incidentGrouping": {
-                                        "groupByJSONPath": "$.requestBody.alerts[*].name",
-                                        "recoveryPath": "$.requestBody.alerts[*].status",
-                                        "recoveryValue": "resolved"
+                                        "groupByJSONPath": "requestBody.alerts[*].name",
+                                        "resolvedWhenJSONPath": "requestBody.alerts[*].status",
+                                        "resolvedWhenValue": "resolved"
                                     }
                                 }
                             }]
@@ -2312,7 +2320,7 @@ async fn set_next_check(
     Ok(())
 }
 
-async fn current_status(
+pub(super) async fn current_status(
     store: &Arc<InMemoryCoreStore>,
     monitor_id: Uuid,
 ) -> Result<String, Box<dyn Error + Send + Sync>> {

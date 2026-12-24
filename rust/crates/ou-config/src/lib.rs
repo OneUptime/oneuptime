@@ -8,6 +8,7 @@ pub mod escape;
 pub mod js;
 pub mod js_json;
 pub mod limits;
+mod password_file;
 pub mod settings_list;
 pub mod settings_read;
 pub mod setup;
@@ -18,6 +19,7 @@ pub use datastores::{
     MigrationLockSettings, PostgresSessionSettings, PostgresSettings, PostgresTls,
 };
 pub use limits::{FreePlanLimits, SourceMapLimits};
+pub use password_file::PasswordFile;
 pub use settings_read::{
     describe_setting_not_read, is_setting_read, setting_not_read, settings_not_read, settings_read,
     settings_set_and_not_read, SettingNotRead,
@@ -42,6 +44,9 @@ use thiserror::Error;
 /// `Scripts/Install/SyncPackageVersions.js` keeps at the repository's
 /// `VERSION` (`--check` fails a commit or release that drifts).
 pub const BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// PostgreSQL's password: the one setting whose file is read again while OneUptime runs.
+const DATABASE_PASSWORD: &str = "DATABASE_PASSWORD";
 
 /// Errors produced when loading or validating startup configuration.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -214,8 +219,8 @@ fn unreadable_secret_file(setting: &str, error: &io::Error, user: Option<u32>) -
     }
 }
 
-/// What the file `path` holds for `setting`, without the spaces and line breaks around it.
-fn read_secret_file(setting: &str, path: &str) -> Result<String, ConfigError> {
+/// What the file `path` holds for `setting`, as it is.
+fn secret_file_content(setting: &str, path: &str) -> Result<String, ConfigError> {
     let refused = |problem: String| ConfigError::SecretFile {
         setting: setting.to_string(),
         path: path.to_string(),
@@ -223,13 +228,12 @@ fn read_secret_file(setting: &str, path: &str) -> Result<String, ConfigError> {
     };
     let content = fs::read_to_string(path)
         .map_err(|error| refused(unreadable_secret_file(setting, &error, own_user())))?;
-    let value = content.trim();
-    if value.is_empty() {
+    if content.trim().is_empty() {
         return Err(refused(format!(
             "that file is empty. Put {setting} in it, or remove {setting}_FILE to have OneUptime use {setting}."
         )));
     }
-    Ok(value.to_string())
+    Ok(content)
 }
 
 /// Environment key-value store supporting dotenv loading and `*_FILE` secret expansion.
@@ -238,6 +242,8 @@ pub struct EnvSource {
     values: BTreeMap<String, String>,
     /// The settings read from files so far.
     secret_files: Vec<SecretFileRead>,
+    /// PostgreSQL's password, where it was read from a file.
+    database_password_file: Option<PasswordFile>,
 }
 
 impl EnvSource {
@@ -259,7 +265,7 @@ impl EnvSource {
         }
         Self {
             values,
-            secret_files: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -313,7 +319,7 @@ impl EnvSource {
     /// `SECRETS_READ_FROM_FILES` in `packages/Common/Server/Utils/SecretFiles.ts`
     /// plus `DATABASE_PASSWORD`.
     pub const SECRETS_READ_FROM_FILES: &[&str] = &[
-        "DATABASE_PASSWORD",
+        DATABASE_PASSWORD,
         "ENCRYPTION_SECRET",
         "ENCRYPTION_SECRET_PREVIOUS",
         "ONEUPTIME_SECRET",
@@ -344,7 +350,14 @@ impl EnvSource {
             let Some(path) = self.get_non_empty(&format!("{setting}_FILE")) else {
                 continue;
             };
-            let value = read_secret_file(setting, &path)?;
+            let value = if setting == DATABASE_PASSWORD {
+                let file = PasswordFile::open(&path, self.get(setting))?;
+                let password = file.last();
+                self.database_password_file = Some(file);
+                password
+            } else {
+                secret_file_content(setting, &path)?.trim().to_string()
+            };
             let read = SecretFileRead {
                 setting: setting.to_string(),
                 path,
@@ -372,6 +385,12 @@ impl EnvSource {
     /// starts.
     pub fn secret_files_read(&self) -> &[SecretFileRead] {
         &self.secret_files
+    }
+
+    /// The file PostgreSQL's password is in, once [`Self::expand_secret_files`] has read it. It
+    /// may hold another by the next connection.
+    pub fn database_password_file(&self) -> Option<&PasswordFile> {
+        self.database_password_file.as_ref()
     }
 
     /// Inserts or overwrites a key-value entry.

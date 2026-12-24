@@ -18,10 +18,12 @@ use ou_db_pg::{PgService, ReadAudience};
 use ou_http_kit::SsrfPolicy;
 use ou_runbook::{
     redact_secrets, truncate_step_output, AiStepExecutionContext, DefaultWorkerStepExecutor,
-    HttpStepExecutionContext, PgRunbookServerState, RunbookStep, RunbookStepExecutionState,
-    RunbookTriggerType, RunnerJobResult, ServerSecurityConfig, WorkerStepExecutor,
+    HttpStepExecutionContext, PgRunbookServerState, PgRunbookStore, RunbookStep,
+    RunbookStepExecutionState, RunbookTriggerType, RunnerJobResult, ServerSecurityConfig,
+    WorkerStepExecutor,
 };
 use ou_security::{CacheRateLimitStore, ClientIpResolver, RateLimitStore, WrongComponentKeyLimit};
+use ou_telemetry::OwnChanges;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
@@ -189,8 +191,9 @@ impl AiBackedRunbookStepExecutor {
         }
     }
 
-    pub(crate) fn with_ssrf_policy(mut self, ssrf_policy: SsrfPolicy) -> Self {
-        self.http.ssrf_policy = ssrf_policy;
+    /// What sends its HTTP steps ([`runbook_http_steps`]).
+    fn with_http_steps(mut self, http: DefaultWorkerStepExecutor) -> Self {
+        self.http = http;
         self
     }
 
@@ -1097,6 +1100,16 @@ pub(crate) fn runbook_http_ssrf_policy(env: &EnvSource) -> SsrfPolicy {
     }
 }
 
+/// What sends a Runbook's HTTP Request steps: where [`runbook_http_ssrf_policy`] lets it, saying
+/// that this version of OneUptime asks.
+fn runbook_http_steps(env: &EnvSource) -> DefaultWorkerStepExecutor {
+    DefaultWorkerStepExecutor {
+        ssrf_policy: runbook_http_ssrf_policy(env),
+        app_version: env.app_version(),
+        ..DefaultWorkerStepExecutor::default()
+    }
+}
+
 fn escape_runbook_untrusted_context(text: &str) -> String {
     text.replace("</untrusted_context>", "<\\/untrusted_context>")
         .replace("<untrusted_context", "<\\untrusted_context")
@@ -1208,7 +1221,7 @@ impl WorkerStepExecutor for AiBackedRunbookStepExecutor {
 /// What carries out a runbook's steps on the server itself, for its routes and for the jobs that
 /// run it: an AI step asks the project's AI through `ai_service`, with what triggered the run,
 /// the read-only observability and External MCP tools, and an eye on the run being cancelled; an
-/// HTTP Request step is held to [`runbook_http_ssrf_policy`].
+/// HTTP Request step is sent by [`runbook_http_steps`].
 pub(crate) fn runbook_step_executor(
     parts: WiringParts<'_>,
     ai_service: Arc<ou_ai::AiService>,
@@ -1225,8 +1238,26 @@ pub(crate) fn runbook_step_executor(
     };
     Arc::new(
         AiBackedRunbookStepExecutor::new(ai_service)
-            .with_ssrf_policy(runbook_http_ssrf_policy(parts.env))
+            .with_http_steps(runbook_http_steps(parts.env))
             .with_runtime(runtime),
+    )
+}
+
+/// The runbooks, their runs and the Runners' jobs, on `datastores`. What ends there is recorded as
+/// a change OneUptime made.
+pub(crate) fn runbook_store(env: &EnvSource, datastores: &Datastores) -> Arc<PgRunbookStore> {
+    let changes = OwnChanges::new(
+        datastores.postgres.clone(),
+        datastores.clickhouse.clone(),
+        datastores.atomic_cache(),
+    );
+    Arc::new(
+        PgRunbookStore::new(datastores.postgres.clone())
+            .with_encryption_secrets(
+                crate::keys::encryption_secret(env),
+                env.previous_encryption_secret(),
+            )
+            .with_own_changes(changes),
     )
 }
 
@@ -1245,13 +1276,8 @@ pub(super) fn runbook(context: &Context<'_>, builder: &mut Builder) {
         trusted_proxy_hops: ClientIpResolver::from_env(context.env).trusted_proxy_hops,
         ..ServerSecurityConfig::default()
     };
-    let runbook_store = Arc::new(
-        ou_runbook::PgRunbookStore::new(context.datastores.postgres.clone())
-            .with_encryption_secrets(
-                crate::keys::encryption_secret(context.env),
-                context.env.previous_encryption_secret(),
-            ),
-    );
+    let runbook_store = runbook_store(context.env, context.datastores);
+    let records_own_changes = runbook_store.records_own_changes();
     let step_executor =
         runbook_step_executor(WiringParts::of(context), Arc::clone(&shared.ai.ai_service));
     let pg_runbook = PgRunbookServerState::with_store(
@@ -1322,6 +1348,7 @@ pub(super) fn runbook(context: &Context<'_>, builder: &mut Builder) {
             "records_audit_events",
             pg_runbook.server_state().has_audit_emitter(),
         ),
+        ("records_own_changes", records_own_changes),
     ];
     builder.mount(feature_set, RUNBOOK_ROUTER, pg_runbook.router());
     builder.wired(RUNBOOK_ROUTER, wiring);
@@ -1549,6 +1576,16 @@ mod tests {
             ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
         ]));
         assert!(!cloud_override.allow_private_networks);
+    }
+
+    #[test]
+    fn a_runbooks_http_steps_say_which_oneuptime_sends_them() {
+        let steps = runbook_http_steps(&EnvSource::from_pairs([
+            ("APP_VERSION", "18.8.1"),
+            ("BILLING_ENABLED", "true"),
+        ]));
+        assert_eq!(steps.app_version, "18.8.1");
+        assert!(!steps.ssrf_policy.allow_private_networks);
     }
 
     #[derive(Debug)]

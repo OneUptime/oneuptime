@@ -29,6 +29,7 @@ use ou_config::{
     PostgresSettings,
 };
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseInsertSettings};
+use ou_db_pg::password_file::{follow_password_file, PasswordFileNews};
 use ou_db_pg::{PgPoolWaiters, ReadReplicaStats, ReplicaReads};
 use ou_http_kit::process_extra_certificates_pem;
 use ou_runtime::app_metrics::database::{observe_postgres_pools, DbPoolRole};
@@ -383,6 +384,15 @@ impl Datastores {
             );
             ReplicaReads::new(pool_of(&replica), Arc::new(ReadReplicaStats::default()))
         });
+        let mut pools = vec![postgres.clone()];
+        // A replica with a password of its own is not read with the primary's.
+        if env
+            .get("DATABASE_READ_REPLICA_PASSWORD")
+            .is_none_or(str::is_empty)
+        {
+            pools.extend(read_replica.as_ref().map(|replica| replica.pool().clone()));
+        }
+        follow_password_file(env, pools, PasswordFileNews::log);
         {
             let primary_pool = postgres.clone();
             let primary_waiters = postgres_waiters.clone();

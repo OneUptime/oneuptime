@@ -6,6 +6,33 @@ use super::auto_resolve::{
     RUN_TEMPLATE_CHANGES_JOB_NAME,
 };
 use super::monitor_routes::{require_project_template, require_template_target_monitor};
+use crate::infra_inventory::pg_service;
+use ou_model_hooks::saved_monitor_steps::{complete_steps, WrittenFor};
+
+/// Completes the steps a template gave `monitor`, as every other save of a monitor's steps does:
+/// a template names a host or a cluster by its name, and the monitor is tied to its own project's.
+async fn complete_steps_from_template(
+    state: &CoreDomainState,
+    monitor: &mut MonitorRecord,
+    stored: Option<&Value>,
+) -> Result<(), DomainError> {
+    let Some(pool) = state.store.pg_pool() else {
+        return Ok(());
+    };
+    let Some(steps) = monitor.monitor_steps.as_mut() else {
+        return Ok(());
+    };
+    if Some(&*steps) == stored {
+        return Ok(());
+    }
+    let service = pg_service(state, pool);
+    let written_for = WrittenFor {
+        project_id: Some(&monitor.project_id),
+        monitor_type: Some(&monitor.monitor_type),
+        stored,
+    };
+    Ok(complete_steps(&service, steps, written_for).await?)
+}
 
 /// Enqueues `MonitorTemplate:RunTemplateChanges` onto PostgreSQL `ou_jobs` (`QueueName::Worker`)
 /// whenever a `MonitorTemplateChange` row is created or retried (`#14423` Finding 3).
@@ -96,6 +123,7 @@ pub(in super::super) async fn template_sync_linked(
                     &fields,
                     provenance.as_deref(),
                 )?;
+                complete_steps_from_template(&state, &mut mon, old_steps.as_ref()).await?;
                 prepared.push((mon, old_steps));
             }
         }
@@ -177,6 +205,7 @@ pub(in super::super) async fn template_sync_one(
         &fields,
         provenance.as_deref(),
     )?;
+    complete_steps_from_template(&state, &mut mon, old_steps.as_ref()).await?;
     let new_steps = mon.monitor_steps.clone();
     state.store.upsert_monitor(mon.clone()).await?;
     let (resolved_incidents, resolved_alerts) = resolve_criteria_replaced_records(
@@ -267,6 +296,7 @@ pub(in super::super) async fn template_link_monitor(
                 &default_fields,
                 provenance.as_deref(),
             )?;
+            complete_steps_from_template(&state, &mut mon, old_steps.as_ref()).await?;
         }
         let template_name = tpl.name.clone();
         let new_steps = mon.monitor_steps.clone();

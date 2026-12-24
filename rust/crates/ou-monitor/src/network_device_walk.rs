@@ -26,6 +26,7 @@ use crate::snmp_trap_routing::find_monitors_for_network_device;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
+use ou_domain_core::infra_jobs::inventory_items::copy_refreshed_device;
 use ou_domain_core::network_endpoints::{read_walk, write_walk, Walk};
 use ou_domain_core::network_mac_learning::{learn_from_bindings, Reader};
 use ou_domain_core::network_manufacturer::refresh_manufacturer;
@@ -156,7 +157,8 @@ pub async fn process_network_device_poll(
 
     let Some(dev_row) = sqlx::query(
         r#"SELECT "projectId", "name", "hostname", "siteId", "lastWalkLog",
-                  "lastPollReceivedAt", "monitoringMethod", "snmpTables",
+                  "lastPollReceivedAt", "lastPolledAt", "refreshRequestedAt",
+                  "monitoringMethod", "snmpTables",
                   "oidTemplateId", "snmpTableSnapshot", "transceiverSnapshot",
                   "lldpNeighbors", "cdpNeighbors"
            FROM "NetworkDevice"
@@ -178,6 +180,8 @@ pub async fn process_network_device_poll(
     let site_id: Option<Uuid> = dev_row.try_get("siteId")?;
     let prev_walk_log: Option<Value> = dev_row.try_get("lastWalkLog")?;
     let last_poll_received: Option<DateTime<Utc>> = dev_row.try_get("lastPollReceivedAt")?;
+    let last_polled: Option<DateTime<Utc>> = dev_row.try_get("lastPolledAt")?;
+    let refresh_asked: Option<DateTime<Utc>> = dev_row.try_get("refreshRequestedAt")?;
     let monitoring_method: Option<String> = dev_row.try_get("monitoringMethod")?;
     let device_snmp_tables: Option<Value> = dev_row.try_get("snmpTables")?;
     let oid_template_id: Option<Uuid> = dev_row.try_get("oidTemplateId")?;
@@ -341,6 +345,9 @@ pub async fn process_network_device_poll(
                 new_walk_log: new_walk_log.as_ref(),
                 merged_table_snapshot: merged_table_snapshot.as_ref(),
                 merged_transceiver_snapshot: merged_transceiver_snapshot.as_ref(),
+                answers_a_refresh: refresh_asked.is_some_and(|asked_at| {
+                    last_polled.is_none_or(|polled_at| polled_at < asked_at)
+                }),
             },
             &mut result,
         )
@@ -446,6 +453,8 @@ struct NetworkDeviceInventorySyncInput<'a> {
     new_walk_log: Option<&'a Value>,
     merged_table_snapshot: Option<&'a Value>,
     merged_transceiver_snapshot: Option<&'a Value>,
+    /// The first poll since somebody asked to read the device again (`isFirstPollSinceRefresh`).
+    answers_a_refresh: bool,
 }
 
 async fn sync_network_device_inventory(
@@ -470,6 +479,7 @@ async fn sync_network_device_inventory(
         new_walk_log,
         merged_table_snapshot,
         merged_transceiver_snapshot,
+        answers_a_refresh,
     } = *input;
     let (interfaces_total, interfaces_up, interfaces_down) = iface_counts;
     let sys_info = snmp
@@ -629,6 +639,10 @@ async fn sync_network_device_inventory(
             }
         }
 
+        if answers_a_refresh {
+            copy_refreshed_device(pool, device_id).await;
+        }
+
         // 5. What is plugged into the device, and the MACs its ARP table teaches.
         let walked_endpoints = snmp.filter(|snmp| {
             snmp.get("fdbEntries").is_some_and(Value::is_array)
@@ -731,12 +745,9 @@ async fn fan_out_network_device_monitors(
             Ok(_) => result.monitors_evaluated += 1,
             Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
             Err(err) => {
-                tracing::warn!(
-                    monitor_id = %monitor_id,
-                    device_id = %device_id,
-                    error = %err,
-                    "network device poll monitor evaluation failed"
-                );
+                evaluator
+                    .give_up_check(Some(monitor_id), &err.to_string())
+                    .await;
             }
         }
     }

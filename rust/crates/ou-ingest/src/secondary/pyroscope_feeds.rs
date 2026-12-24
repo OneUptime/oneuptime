@@ -576,7 +576,7 @@ pub(super) async fn change_event_service(
     Ok((
         ChangeEventEntityRef {
             primary_entity_id: resolution.service_id,
-            primary_entity_type: "Service".to_string(),
+            primary_entity_type: SERVICE_ENTITY_TYPE.to_string(),
         },
         retention_days,
     ))
@@ -1479,7 +1479,7 @@ mod tests {
         let (entity, days) = change_event_service(&state, &policy.project_id, "api")
             .await
             .map_err(|_| "change_event_service failed")?;
-        assert_eq!(entity.primary_entity_type, "Service");
+        assert_eq!(entity.primary_entity_type, "OpenTelemetry");
         assert!(days > 0);
 
         let metric_row =

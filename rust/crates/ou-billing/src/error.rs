@@ -58,6 +58,16 @@ pub enum BillingError {
     /// is written again under another key.
     #[error("{0}")]
     UsageWriteOutcomeUnknown(String),
+    /// The provider refused a usage record: it counted nothing under the
+    /// record's key, now or before. Node throws the provider's own error, which
+    /// does not tell a refused record from what kept it from being written.
+    #[error("stripe api error (status {status}): {message}")]
+    UsageWriteRefused {
+        /// HTTP status code (0 when Stripe never answered).
+        status: u16,
+        /// What Stripe said went wrong.
+        message: String,
+    },
     /// Node's `SubscriptionStatusCursorMissingError`: the subscription a page
     /// of subscriptions was to start after is gone from the provider.
     #[error("Stripe has no subscription {starting_after} to carry the pass on after.")]
@@ -112,6 +122,7 @@ impl BillingError {
             | Self::InvalidInput(_)
             | Self::InvalidWebhookSignature(_)
             | Self::RequiresAction { .. }
+            | Self::UsageWriteRefused { .. }
             | Self::StripeApi { .. } => (500, None),
         }
     }
@@ -167,6 +178,11 @@ impl fmt::Debug for BillingError {
             Self::UsageWriteOutcomeUnknown(message) => f
                 .debug_tuple("UsageWriteOutcomeUnknown")
                 .field(message)
+                .finish(),
+            Self::UsageWriteRefused { status, message } => f
+                .debug_struct("UsageWriteRefused")
+                .field("status", status)
+                .field("message", message)
                 .finish(),
             Self::SubscriptionStatusCursorMissing { starting_after } => f
                 .debug_struct("SubscriptionStatusCursorMissing")
@@ -238,6 +254,13 @@ mod tests {
             (
                 BillingError::RequiresAction {
                     payment_intent_client_secret: None,
+                },
+                (500, None),
+            ),
+            (
+                BillingError::UsageWriteRefused {
+                    status: 400,
+                    message: said("Quantity too large"),
                 },
                 (500, None),
             ),
@@ -346,6 +369,14 @@ mod tests {
                 BillingError::UsageWriteOutcomeUnknown("Look it up.".into()),
                 "Look it up.",
                 "UsageWriteOutcomeUnknown(\"Look it up.\")".to_string(),
+            ),
+            (
+                BillingError::UsageWriteRefused {
+                    status: 400,
+                    message: "Quantity too large".into(),
+                },
+                "stripe api error (status 400): Quantity too large",
+                "UsageWriteRefused { status: 400, message: \"Quantity too large\" }".to_string(),
             ),
             (
                 BillingError::SubscriptionStatusCursorMissing {

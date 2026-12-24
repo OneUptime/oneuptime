@@ -1255,7 +1255,7 @@ pub(crate) fn engine_on(
     })
 }
 
-fn start_of(workflow: &str, data: Value) -> ExecuteWorkflowRequest {
+pub(crate) fn start_of(workflow: &str, data: Value) -> ExecuteWorkflowRequest {
     ExecuteWorkflowRequest {
         workflow_id: workflow.to_string(),
         workflow_log_id: None,
@@ -1345,7 +1345,8 @@ async fn what_a_run_did_before_it_waited_stays_on_its_row() -> TestResult {
     assert_eq!(running.workflow_status, "Running");
     assert_eq!(running.logs, waiting.logs);
     assert_eq!(running.steps(), waiting.steps());
-    assert_eq!(running.resume_data, None);
+    // With what it goes on with, for the server that has to take it up again.
+    assert_eq!(running.resume_data, waiting.resume_data);
 
     let ended = RunRow::read(pool, &run).await?;
     assert_eq!(ended.workflow_status, "Success");
@@ -1388,7 +1389,7 @@ async fn a_waiting_run_is_taken_off_its_wait_once() -> TestResult {
         assert_eq!(taken.len() + usize::from(swept?), 1);
 
         let row = RunRow::read(pool, &waiting.id).await?;
-        assert_eq!(row.resume_data, None);
+        assert_eq!(row.resume_data, taken.first().map(|_| state.clone()));
         assert!(row.logs.starts_with("Workflow Scheduled."), "{}", row.logs);
         for run in &taken {
             assert_eq!(row.workflow_status, "Running");

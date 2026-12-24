@@ -1051,7 +1051,8 @@ fn resolve_ee_auth(context: &EnterpriseContext<'_>) -> EeAuth {
 }
 
 /// What answers Vercel and the people it sends here: the server's records, with every table's
-/// hooks, make a resource's status page, and a project's members, as the Dashboard makes them.
+/// hooks, make a resource's status page, and add and take out a project's members, as the
+/// Dashboard does.
 fn vercel_provider(context: &EnterpriseContext<'_>) -> VercelProvider {
     let cache = context.datastores.cache.as_ref();
     VercelProvider::from_env(
@@ -1063,7 +1064,7 @@ fn vercel_provider(context: &EnterpriseContext<'_>) -> VercelProvider {
             None => Arc::new(LocalCacheBackend::new(64)),
         },
     )
-    .with_records(context.database.service())
+    .with_records(context.database.service(), context.database.permissions())
 }
 
 fn public_url_from_env(env: &EnvSource) -> String {

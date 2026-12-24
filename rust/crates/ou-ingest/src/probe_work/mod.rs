@@ -31,15 +31,8 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
-
-/// Maximum project IDs attached to one SNMPv3 credential's `signedBy` (`SnmpV3CredentialHolders.ts`).
-const MAX_SNMP_V3_CREDENTIAL_HOLDER_PROJECTS: usize = 1000;
-/// Maximum device IDs attached to one SNMPv3 credential's `signedBy`.
-const MAX_SNMP_V3_CREDENTIAL_HOLDER_DEVICES: usize = 256;
-/// Maximum site IDs attached to one SNMPv3 credential's `signedBy`.
-const MAX_SNMP_V3_CREDENTIAL_HOLDER_SITES: usize = 64;
 
 /// The most network devices one `/probe/network-device/list` call hands out,
 /// and what a probe that asks for no number is handed, when
@@ -329,22 +322,7 @@ impl PgProbeWorkStore {
             if let Some(tid) = template_id {
                 template_ids.insert(tid);
             }
-            let carrier = SnmpCredentialCarrier {
-                snmp_version: row.try_get("snmpVersion")?,
-                snmp_community_string: self.reveal_opt(row.try_get("snmpCommunityString")?),
-                snmp_port: row.try_get("snmpPort")?,
-                snmp_v3_security_level: row.try_get("snmpV3SecurityLevel")?,
-                snmp_v3_username: row.try_get("snmpV3Username")?,
-                snmp_v3_auth_protocol: row.try_get("snmpV3AuthProtocol")?,
-                snmp_v3_auth_key: self.reveal_opt(row.try_get("snmpV3AuthKey")?),
-                snmp_v3_priv_protocol: row.try_get("snmpV3PrivProtocol")?,
-                snmp_v3_priv_key: self.reveal_opt(row.try_get("snmpV3PrivKey")?),
-                legacy_snmp_v3_auth: self.reveal_json_opt(
-                    "NetworkDevice",
-                    "snmpV3Auth",
-                    row.try_get("snmpV3Auth")?,
-                ),
-            };
+            let carrier = self.device_snmp_carrier(&row)?;
             let snmp_oids = row
                 .try_get::<Option<Value>, _>("snmpOids")?
                 .and_then(|v| v.as_array().cloned())
@@ -897,8 +875,8 @@ impl PgProbeWorkStore {
     // 5. SNMP Trap Receiver (`POST /probe/snmp-trap/receiver`)
     // ------------------------------------------------------------------------
 
-    /// Syncs a probe's SNMPv3 trap receiver report onto `"Probe"."snmpTrapReceiver"`
-    /// and returns decrypted SNMPv3 users for devices and default sites assigned to `probe_id`.
+    /// Keeps what a probe reports of its trap receiver on `"Probe"."snmpTrapReceiver"`, and
+    /// gives the SNMPv3 users the receiver takes traps from.
     pub async fn sync_snmp_trap_receiver(
         &self,
         probe_id: &str,
@@ -931,247 +909,12 @@ impl PgProbeWorkStore {
             return Ok((Vec::new(), is_report_kept));
         }
 
-        // Load SNMPv3 credentials from devices assigned to this probe and credential profiles
-        // linked to those devices or sites whose default probe is this probe.
-        let device_rows = sqlx::query(
-            r#"SELECT nd."_id", nd."projectId", nd."snmpVersion", nd."snmpV3Username",
-                      nd."snmpV3SecurityLevel", nd."snmpV3AuthProtocol", nd."snmpV3AuthKey",
-                      nd."snmpV3PrivProtocol", nd."snmpV3PrivKey", nd."snmpEngineId",
-                      nd."snmpCredentialProfileId", nd."siteId"
-               FROM "NetworkDevice" nd
-               INNER JOIN "Project" p ON nd."projectId" = p."_id"
-               INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
-               WHERE nd."probeId" = $1
-                 AND nd."deletedAt" IS NULL
-                 AND p."deletedAt" IS NULL
-                 AND p."isBlocked" = false
-                 AND (pr."isGlobalProbe" = true OR pr."projectId" = nd."projectId")"#,
-        )
-        .bind(probe_uuid)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let site_profile_rows = sqlx::query(
-            r#"SELECT ns."_id", ns."projectId", ns."snmpCredentialProfileId"
-               FROM "NetworkSite" ns
-               INNER JOIN "Project" p ON ns."projectId" = p."_id"
-               INNER JOIN "Probe" pr ON ns."probeId" = pr."_id"
-               WHERE ns."probeId" = $1
-                 AND ns."snmpCredentialProfileId" IS NOT NULL
-                 AND ns."deletedAt" IS NULL
-                 AND p."deletedAt" IS NULL
-                 AND p."isBlocked" = false
-                 AND (pr."isGlobalProbe" = true OR pr."projectId" = ns."projectId")"#,
-        )
-        .bind(probe_uuid)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let mut profile_ids: HashSet<Uuid> = HashSet::new();
-        let mut site_ids: HashSet<Uuid> = HashSet::new();
-        let mut site_direct_profiles: Vec<(Uuid, Uuid, Uuid)> = Vec::new();
-        for row in &site_profile_rows {
-            if let Some(pid) = row.try_get::<Option<Uuid>, _>("snmpCredentialProfileId")? {
-                let site_id: Uuid = row.try_get("_id")?;
-                let project_id: Uuid = row.try_get("projectId")?;
-                profile_ids.insert(pid);
-                site_direct_profiles.push((site_id, project_id, pid));
-            }
-        }
-        for row in &device_rows {
-            if let Some(pid) = row.try_get::<Option<Uuid>, _>("snmpCredentialProfileId")? {
-                profile_ids.insert(pid);
-            }
-            if let Some(sid) = row.try_get::<Option<Uuid>, _>("siteId")? {
-                site_ids.insert(sid);
-            }
-        }
-        let (sites, extra_profiles) = self.load_site_chain(&site_ids).await?;
-        profile_ids.extend(extra_profiles);
-        let profiles = self.load_snmp_profiles(&profile_ids).await?;
-
-        struct CollectedV3User {
-            first_project_id: String,
-            username: String,
-            security_level: Option<String>,
-            auth_protocol: Option<String>,
-            auth_key: Option<String>,
-            priv_protocol: Option<String>,
-            priv_key: Option<String>,
-            engine_id: Option<String>,
-            project_ids: BTreeSet<String>,
-            device_ids: BTreeSet<String>,
-            site_ids: BTreeSet<String>,
-        }
-
-        type CredKey = (
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        );
-        let mut index_by_cred: HashMap<CredKey, usize> = HashMap::new();
-        let mut collected: Vec<CollectedV3User> = Vec::new();
-        let mut record_holder = |project_id: Uuid,
-                                 device_id: Option<Uuid>,
-                                 holder_site_id: Option<Uuid>,
-                                 carrier: &SnmpCredentialCarrier,
-                                 engine_id: Option<String>| {
-            let is_v3 = carrier
-                .snmp_version
-                .as_deref()
-                .is_some_and(|v| v.eq_ignore_ascii_case("V3") || v == "3");
-            if !is_v3 {
-                return;
-            }
-            let Some(username) = carrier
-                .snmp_v3_username
-                .as_deref()
-                .map(str::trim)
-                .filter(|u| !u.is_empty())
-            else {
-                return;
-            };
-            let clean_engine_id = engine_id
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let key: CredKey = (
-                username.to_string(),
-                carrier.snmp_v3_security_level.clone(),
-                carrier.snmp_v3_auth_protocol.clone(),
-                carrier.snmp_v3_auth_key.clone(),
-                carrier.snmp_v3_priv_protocol.clone(),
-                carrier.snmp_v3_priv_key.clone(),
-                clean_engine_id.clone(),
-            );
-            let proj_lower = project_id.to_string().to_ascii_lowercase();
-            let entry = if let Some(&idx) = index_by_cred.get(&key) {
-                &mut collected[idx]
-            } else {
-                let idx = collected.len();
-                index_by_cred.insert(key, idx);
-                collected.push(CollectedV3User {
-                    first_project_id: proj_lower.clone(),
-                    username: username.to_string(),
-                    security_level: carrier.snmp_v3_security_level.clone(),
-                    auth_protocol: carrier.snmp_v3_auth_protocol.clone(),
-                    auth_key: carrier.snmp_v3_auth_key.clone(),
-                    priv_protocol: carrier.snmp_v3_priv_protocol.clone(),
-                    priv_key: carrier.snmp_v3_priv_key.clone(),
-                    engine_id: clean_engine_id,
-                    project_ids: BTreeSet::new(),
-                    device_ids: BTreeSet::new(),
-                    site_ids: BTreeSet::new(),
-                });
-                &mut collected[idx]
-            };
-            entry.project_ids.insert(proj_lower);
-            if let Some(did) = device_id {
-                entry
-                    .device_ids
-                    .insert(did.to_string().to_ascii_lowercase());
-            }
-            if let Some(sid) = holder_site_id {
-                entry.site_ids.insert(sid.to_string().to_ascii_lowercase());
-            }
-        };
-
-        for row in device_rows {
-            let device_id: Uuid = row.try_get("_id")?;
-            let project_id: Uuid = row.try_get("projectId")?;
-            let profile_id: Option<Uuid> = row.try_get("snmpCredentialProfileId")?;
-            let site_id: Option<Uuid> = row.try_get("siteId")?;
-            let engine_id: Option<String> = row.try_get("snmpEngineId")?;
-            let inline = SnmpCredentialCarrier {
-                snmp_version: row.try_get("snmpVersion")?,
-                snmp_community_string: None,
-                snmp_port: None,
-                snmp_v3_security_level: row.try_get("snmpV3SecurityLevel")?,
-                snmp_v3_username: row.try_get("snmpV3Username")?,
-                snmp_v3_auth_protocol: row.try_get("snmpV3AuthProtocol")?,
-                snmp_v3_auth_key: self.reveal_opt(row.try_get("snmpV3AuthKey")?),
-                snmp_v3_priv_protocol: row.try_get("snmpV3PrivProtocol")?,
-                snmp_v3_priv_key: self.reveal_opt(row.try_get("snmpV3PrivKey")?),
-                legacy_snmp_v3_auth: None,
-            };
-            if let Some(resolved) =
-                resolve_snmp_carrier(project_id, profile_id, &inline, site_id, &sites, &profiles)
-            {
-                record_holder(project_id, Some(device_id), None, &resolved, engine_id);
-            }
-        }
-        for (site_id, project_id, pid) in site_direct_profiles {
-            if let Some((prof_proj, carrier)) = profiles.get(&pid) {
-                if *prof_proj == project_id {
-                    record_holder(project_id, None, Some(site_id), carrier, None);
-                }
-            }
-        }
-
-        let mut users: Vec<Value> = Vec::with_capacity(collected.len());
-        for entry in collected {
-            let mut obj = Map::new();
-            obj.insert("username".to_string(), Value::String(entry.username));
-            obj.insert(
-                "projectId".to_string(),
-                Value::String(entry.first_project_id),
-            );
-            if let Some(level) = entry.security_level {
-                obj.insert("securityLevel".to_string(), Value::String(level));
-            }
-            if let Some(proto) = entry.auth_protocol {
-                obj.insert("authProtocol".to_string(), Value::String(proto));
-            }
-            if let Some(k) = entry.auth_key {
-                obj.insert("authKey".to_string(), Value::String(k));
-            }
-            if let Some(proto) = entry.priv_protocol {
-                obj.insert("privProtocol".to_string(), Value::String(proto));
-            }
-            if let Some(k) = entry.priv_key {
-                obj.insert("privKey".to_string(), Value::String(k));
-            }
-            if let Some(eid) = entry.engine_id {
-                obj.insert("engineId".to_string(), Value::String(eid));
-            }
-            // Attach bounded `signedBy` credential holders (`SnmpV3CredentialHolders.ts`, #14428).
-            if !entry.project_ids.is_empty()
-                && entry.project_ids.len() <= MAX_SNMP_V3_CREDENTIAL_HOLDER_PROJECTS
-            {
-                let mut signed_by = Map::new();
-                signed_by.insert(
-                    "projectIds".to_string(),
-                    Value::Array(entry.project_ids.into_iter().map(Value::String).collect()),
-                );
-                if !entry.device_ids.is_empty()
-                    && entry.device_ids.len() <= MAX_SNMP_V3_CREDENTIAL_HOLDER_DEVICES
-                {
-                    signed_by.insert(
-                        "deviceIds".to_string(),
-                        Value::Array(entry.device_ids.into_iter().map(Value::String).collect()),
-                    );
-                }
-                if !entry.site_ids.is_empty()
-                    && entry.site_ids.len() <= MAX_SNMP_V3_CREDENTIAL_HOLDER_SITES
-                {
-                    signed_by.insert(
-                        "siteIds".to_string(),
-                        Value::Array(entry.site_ids.into_iter().map(Value::String).collect()),
-                    );
-                }
-                obj.insert("signedBy".to_string(), Value::Object(signed_by));
-            }
-            users.push(Value::Object(obj));
-        }
-
-        Ok((users, is_report_kept))
+        Ok((self.load_snmp_trap_users(probe_uuid).await?, is_report_kept))
     }
 }
 
 mod collections;
 mod data_and_snmp;
+mod snmp_trap_users;
 
 use data_and_snmp::*;

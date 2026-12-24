@@ -1,9 +1,20 @@
 //! What the endpoints that take another tool's telemetry share when they write it as
 //! OpenTelemetry (Node's `OtlpJson`).
 
+use crate::otlp_bridge::kv_str;
+use chrono::NaiveDate;
 use ou_config::js;
-use ou_telemetry::otlp_codec::{log_severity_number_from_text, AnyValue, KeyValue};
+use ou_telemetry::otlp_codec::{
+    log_severity_number_from_text, AnyValue, InstrumentationScope, KeyValue,
+};
 use serde_json::{Map, Value};
+use std::collections::HashSet;
+
+/// How deep a record's fields are read: an object below is kept as its JSON.
+pub(crate) const MAX_FIELD_LEVELS: usize = 8;
+
+/// Text longer than this is no number.
+const MAX_NUMBER_TEXT_LENGTH: usize = 64;
 
 /// The severity number of a level's word: as every log ingest reads one, and for the few words
 /// only these tools write (Datadog's `ok` and `success`, Sentry's `log`). 0, which is stored as
@@ -17,6 +28,165 @@ pub(crate) fn severity_from_word(word: &str) -> i32 {
         "log" | "ok" | "success" => 9,
         _ => 0,
     }
+}
+
+/// A value as a name: text without the white space around it, or a number. `None` when it is
+/// blank or anything else.
+pub(crate) fn name_of(value: &Value) -> Option<String> {
+    let name = match value {
+        Value::String(text) => js::trim(text).to_string(),
+        Value::Number(number) => number_text(number),
+        _ => return None,
+    };
+    (!name.is_empty()).then_some(name)
+}
+
+/// A number as JavaScript writes it, a whole one with all its digits.
+pub(crate) fn number_text(number: &serde_json::Number) -> String {
+    match (number.is_f64(), number.as_f64()) {
+        (true, Some(float)) => js::number_to_string(float),
+        _ => number.to_string(),
+    }
+}
+
+/// The time a number, or text that is one, states: seconds since the epoch, with a fraction or
+/// not, or the milli-, micro- or nanoseconds some clients send, in nanoseconds. The number's size
+/// tells its unit: past 1e11 it is no time in seconds but one in milliseconds, past 1e14
+/// microseconds, past 1e17 nanoseconds. The digits are moved, not multiplied, so none are lost.
+/// `None` for 0, for less and for anything else.
+pub(crate) fn epoch_unix_nano(value: &Value) -> Option<u64> {
+    let text = name_of(value).filter(|text| text.len() <= MAX_NUMBER_TEXT_LENGTH)?;
+    let (whole, fraction) = match text.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (text.as_str(), None),
+    };
+    let are_digits =
+        |digits: &str| !digits.is_empty() && digits.bytes().all(|digit| digit.is_ascii_digit());
+    if !are_digits(whole) || !fraction.is_none_or(are_digits) {
+        return None;
+    }
+    let magnitude: f64 = text.parse().ok()?;
+    let places = [(1e17, 9), (1e14, 6), (1e11, 3)]
+        .into_iter()
+        .find(|(above, _)| magnitude > *above)
+        .map_or(0, |(_, places)| places);
+    let (seconds, rest) = whole.split_at(whole.len().checked_sub(places)?);
+    let digits = seconds.chars().chain(
+        rest.chars()
+            .chain(fraction.unwrap_or_default().chars())
+            .chain("000000000".chars())
+            .take(9),
+    );
+    // Past the year 2262 nanoseconds do not fit what stores them.
+    let unix_nano: i64 = digits.collect::<String>().parse().ok()?;
+    u64::try_from(unix_nano)
+        .ok()
+        .filter(|unix_nano| *unix_nano > 0)
+}
+
+/// The time a value states: a number, or text that is one ([`epoch_unix_nano`]), or an ISO 8601
+/// date and time ([`iso_unix_nano`]).
+pub(crate) fn stated_unix_nano(value: &Value) -> Option<u64> {
+    epoch_unix_nano(value).or_else(|| {
+        let unix_nano = u64::try_from(iso_unix_nano(js::trim(value.as_str()?))?).ok()?;
+        (unix_nano > 0).then_some(unix_nano)
+    })
+}
+
+/// An ISO 8601 date and time as nanoseconds since the epoch: `2026-11-14T08:00:00.123456789Z`,
+/// with a space for the `T`, its seconds, its fraction and its zone optional (`Z`, `UTC`, `GMT`,
+/// `+01:00`, `+0100` or `+01`, after a space or not). Without a zone it is UTC.
+fn iso_unix_nano(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    let is = |at: usize, one_of: &[u8]| bytes.get(at).is_some_and(|byte| one_of.contains(byte));
+    let number = |from: usize, digits: usize| {
+        let digits = bytes.get(from..from + digits)?;
+        digits.iter().try_fold(0_i64, |number, digit| {
+            digit
+                .is_ascii_digit()
+                .then(|| number * 10 + i64::from(digit - b'0'))
+        })
+    };
+    let part = |from: usize| u32::try_from(number(from, 2)?).ok();
+    if !(is(4, b"-") && is(7, b"-") && is(10, b"Tt ") && is(13, b":")) {
+        return None;
+    }
+    let date = NaiveDate::from_ymd_opt(i32::try_from(number(0, 4)?).ok()?, part(5)?, part(8)?)?;
+    let (hour, minute) = (part(11)?, part(14)?);
+
+    let (mut at, mut second, mut nanos) = (16, 0, 0);
+    if is(at, b":") {
+        second = part(at + 1)?;
+        at += 3;
+        if is(at, b".,") {
+            let places = bytes
+                .get(at + 1..)?
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit())
+                .count();
+            if !(1..=12).contains(&places) {
+                return None;
+            }
+            let kept = places.min(9);
+            nanos = number(at + 1, kept)? * 10_i64.pow(u32::try_from(9 - kept).ok()?);
+            at += 1 + places;
+        }
+    }
+    if is(at, b" ") {
+        at += 1;
+    }
+    let offset_seconds = match bytes.get(at..)? {
+        b"" | b"Z" | b"z" | b"UTC" | b"GMT" => 0,
+        [sign @ (b'+' | b'-'), offset @ ..] => {
+            let minutes_at = match offset {
+                [_, _] => None,
+                [_, _, _, _] => Some(at + 3),
+                [_, _, b':', _, _] => Some(at + 4),
+                _ => return None,
+            };
+            let hours = number(at + 1, 2)?;
+            let minutes = minutes_at.map_or(Some(0), |at| number(at, 2))?;
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let seconds = hours * 3_600 + minutes * 60;
+            if *sign == b'-' {
+                -seconds
+            } else {
+                seconds
+            }
+        }
+        _ => return None,
+    };
+    let seconds = date
+        .and_hms_opt(hour, minute, second)?
+        .and_utc()
+        .timestamp()
+        - offset_seconds;
+    seconds.checked_mul(1_000_000_000)?.checked_add(nanos)
+}
+
+/// The number that `text` writes, without the white space around it, when it is one as
+/// JavaScript's `[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?` reads numbers, and finite.
+pub(crate) fn numeric_text_value(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
+        None => (unsigned, None),
+    };
+    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let mantissa_ok =
+        digits(whole) && digits(fraction) && !(whole.is_empty() && fraction.is_empty());
+    let exponent_ok = exponent.is_none_or(|exponent| {
+        let exponent = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        !exponent.is_empty() && digits(exponent)
+    });
+    (mantissa_ok && exponent_ok)
+        .then(|| text.parse::<f64>().ok())
+        .flatten()
+        .filter(|value| value.is_finite())
 }
 
 /// A field's value as an attribute's: text, a number or a boolean, and nothing for the rest. A
@@ -65,4 +235,52 @@ pub(crate) fn push_fields(
             _ => attributes.extend(scalar_value(value).map(|value| KeyValue { key, value })),
         }
     }
+}
+
+/// A trace's or a span's id as OpenTelemetry writes it: `length` hexadecimal digits in small
+/// letters, a shorter one with zeros in front. `None` for one that is longer, no hexadecimal
+/// number or 0, which stands for no id.
+pub(crate) fn normalize_hex_id(id: &str, length: usize) -> Option<String> {
+    let digits: String = id.trim().chars().filter(|digit| *digit != '-').collect();
+    if digits.is_empty()
+        || digits.len() > length
+        || !digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let id = format!("{:0>length$}", digits.to_ascii_lowercase());
+    id.bytes().any(|digit| digit != b'0').then_some(id)
+}
+
+/// The first text that is not empty, "" when all are.
+pub(crate) fn first_text<'a>(texts: impl IntoIterator<Item = &'a str>) -> String {
+    let mut texts = texts.into_iter();
+    texts
+        .find(|text| !text.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// The attributes with these names and texts, but for the empty ones.
+pub(crate) fn text_attributes<'a, T>(texts: T) -> impl Iterator<Item = KeyValue> + use<'a, T>
+where
+    T: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    texts
+        .into_iter()
+        .filter(|(_, text)| !text.is_empty())
+        .map(|(name, text)| kv_str(name, text))
+}
+
+/// Leaves out every attribute without a name or with one that another before it has.
+pub(crate) fn drop_repeated(attributes: &mut Vec<KeyValue>) {
+    let mut names = HashSet::new();
+    attributes.retain(|attribute| !attribute.key.is_empty() && names.insert(attribute.key.clone()));
+}
+
+pub(crate) fn named_scope(name: &str) -> Option<InstrumentationScope> {
+    Some(InstrumentationScope {
+        name: name.to_string(),
+        ..InstrumentationScope::default()
+    })
 }

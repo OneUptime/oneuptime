@@ -553,7 +553,7 @@ fn google_label(value: &str) -> String {
 
 /// `getRegionFromGcpLocation`: the region of a zone ("us-central1-a"), else the location
 /// itself.
-fn google_region(location: &str) -> &str {
+pub fn google_region(location: &str) -> &str {
     let Some((region, zone)) = location.rsplit_once('-') else {
         return location;
     };

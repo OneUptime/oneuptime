@@ -293,9 +293,9 @@ fn grouped_alert_steps(severity_id: Uuid) -> Value {
                                             "autoResolveIncident": true
                                         }],
                                         "incidentGrouping": {
-                                            "groupByJSONPath": "$.requestBody.service",
-                                            "recoveryPath": "$.requestBody.status",
-                                            "recoveryValue": "resolved"
+                                            "groupByJSONPath": "requestBody.service",
+                                            "resolvedWhenJSONPath": "requestBody.status",
+                                            "resolvedWhenValue": "resolved"
                                         }
                                     }
                                 }
@@ -850,6 +850,25 @@ async fn ungrouped_evaluates_newest_only_and_supports_legacy_coalesced_and_failu
         delayed_delay_secs >= 45.0,
         "final-attempt failure must schedule a ~60s delayed retry, got {delayed_delay_secs}s"
     );
+
+    // 4. A request that failed three times is given up, and the monitor's log says so (#17161).
+    let given_up = format!(
+        "SELECT logBody FROM MonitorLogV4 WHERE monitorId = '{monitor_id}'
+           AND logBody LIKE '%OneUptime failed to evaluate this check%'"
+    );
+    for (attempt, is_given_up) in [(2, false), (3, true)] {
+        let tried = pending_job
+            .apply_with_context(&json!({ "secretKeyHash": hash }), false)
+            .await;
+        assert_eq!(tried.is_ok(), is_given_up, "attempt {attempt}: {tried:?}");
+        assert_eq!(
+            pending_store.has_pending(&hash).await?,
+            !is_given_up,
+            "attempt {attempt}"
+        );
+        let said: Vec<Value> = ch_client.query_json_rows(&given_up).await?;
+        assert_eq!(said.len(), usize::from(is_given_up), "attempt {attempt}");
+    }
 
     // Cleanup Valkey keys.
     let _: i64 = valkey

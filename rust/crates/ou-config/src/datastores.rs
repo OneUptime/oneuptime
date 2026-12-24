@@ -3,7 +3,7 @@
 //! `Server/Utils/AnalyticsDatabase/ClusterConfig.ts`), so a `config.env`
 //! written for it works unchanged.
 
-use crate::{ConfigWarning, EnvSource};
+use crate::{ConfigWarning, EnvSource, PasswordFile};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -44,7 +44,8 @@ pub struct PostgresSettings {
     pub port: u16,
     /// `DATABASE_USERNAME` (default `postgres`).
     pub username: String,
-    /// `DATABASE_PASSWORD`, or the file `DATABASE_PASSWORD_FILE` names (default `password`).
+    /// `DATABASE_PASSWORD` (default `password`), or what the file `DATABASE_PASSWORD_FILE` names
+    /// held when these settings were read ([`EnvSource::database_password_file`]).
     #[serde(skip_serializing, default)]
     pub password: String,
     /// `DATABASE_NAME` (default `oneuptimedb`).
@@ -268,7 +269,9 @@ impl DatastoreConfig {
             host: text("DATABASE_HOST", "postgres"),
             port: env.parse_port("DATABASE_PORT", 5432, &mut warnings),
             username: text("DATABASE_USERNAME", "postgres"),
-            password: password("DATABASE_PASSWORD"),
+            password: env
+                .database_password_file()
+                .map_or_else(|| password("DATABASE_PASSWORD"), PasswordFile::password),
             database: text("DATABASE_NAME", "oneuptimedb"),
             tls,
             connect_timeout_ms: env

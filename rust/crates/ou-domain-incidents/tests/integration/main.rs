@@ -27,6 +27,7 @@ mod joined_people_pages_pg;
 mod live_stores_and_providers_pg;
 mod monitor_holds_pg;
 mod monitor_record_resources_pg;
+mod monitor_status_of_checks_pg;
 mod notification_methods_pg;
 mod on_call_timing_metrics_pg;
 mod on_call_world;

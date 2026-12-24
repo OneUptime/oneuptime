@@ -44,44 +44,6 @@ pub const PROMOTED_EXCEPTION_ATTRIBUTE_KEYS: [&str; 4] = [
     "exception.escaped",
 ];
 
-/// How deep a map in an event's attribute is flattened under its key, as a span's own attributes
-/// are; one nested deeper is kept as its JSON text.
-pub(super) const MAX_EVENT_ATTRIBUTE_DEPTH: usize = 8;
-
-/// An event's attributes with each map flattened under its key (`db` holding `system` is
-/// `db.system`), as Node's `TelemetryUtil.getAttributes` read an event's attributes: a key the
-/// record leaves empty is no key.
-pub(super) fn flatten_event_attributes(
-    attributes: Option<&serde_json::Map<String, serde_json::Value>>,
-) -> BTreeMap<String, &serde_json::Value> {
-    fn insert<'a>(
-        flat: &mut BTreeMap<String, &'a serde_json::Value>,
-        key: String,
-        value: &'a serde_json::Value,
-        depth: usize,
-    ) {
-        match value {
-            serde_json::Value::Object(entries) if depth < MAX_EVENT_ATTRIBUTE_DEPTH => {
-                for (child, child_value) in entries {
-                    if !child.is_empty() {
-                        insert(flat, format!("{key}.{child}"), child_value, depth + 1);
-                    }
-                }
-            }
-            _ => {
-                flat.insert(key, value);
-            }
-        }
-    }
-    let mut flat = BTreeMap::new();
-    for (key, value) in attributes.into_iter().flatten() {
-        if !key.is_empty() {
-            insert(&mut flat, key.clone(), value, 0);
-        }
-    }
-    flat
-}
-
 /// A number as a stored attribute writes it: an integer's digits, a double as its shortest text.
 pub(super) fn json_number_text(number: &serde_json::Number) -> String {
     if let Some(int) = number.as_i64() {
@@ -116,11 +78,12 @@ pub(super) fn event_attribute_text(value: &serde_json::Value) -> String {
 /// the logs ingest can mark an occurrence as found in a log. None of the span's own: the span
 /// keeps them.
 pub(super) fn span_exception_attributes(
-    event: &BTreeMap<String, &serde_json::Value>,
+    event: Option<&serde_json::Map<String, serde_json::Value>>,
     span: &SpanItemV3,
 ) -> BTreeMap<String, String> {
     let mut attributes: BTreeMap<String, String> = event
-        .iter()
+        .into_iter()
+        .flatten()
         .filter(|(key, _)| !PROMOTED_EXCEPTION_ATTRIBUTE_KEYS.contains(&key.as_str()))
         .map(|(key, value)| (key.clone(), event_attribute_text(value)))
         .collect();
@@ -137,14 +100,14 @@ pub(super) fn span_exception_attributes(
 /// value names a user as Node's `toExceptionUserId` reads one - a string, or a number as its
 /// digits; a flag, a list or a map names nobody.
 pub(super) fn span_exception_user_id(
-    event: &BTreeMap<String, &serde_json::Value>,
+    event: Option<&serde_json::Map<String, serde_json::Value>>,
     span: &SpanItemV3,
 ) -> String {
     let mut named = BTreeMap::new();
     for prefix in ["", "resource."] {
         for key in EXCEPTION_USER_ID_ATTRIBUTE_KEYS {
             let key = format!("{prefix}{key}");
-            let text = match event.get(&key) {
+            let text = match event.and_then(|attributes| attributes.get(&key)) {
                 Some(serde_json::Value::String(text)) => text.clone(),
                 Some(serde_json::Value::Number(number)) => json_number_text(number),
                 _ => continue,
@@ -218,7 +181,8 @@ pub fn extract_exceptions_with_fingerprints_from_span(
 
         let ev_nano = obj
             .get("timeUnixNano")
-            .and_then(|v| v.as_u64())
+            .and_then(|v| v.as_str())
+            .and_then(|digits| digits.parse().ok())
             .unwrap_or(span.start_time_unix_nano);
         let escaped = stored_attrs
             .and_then(|a| a.get("exception.escaped"))
@@ -227,8 +191,7 @@ pub fn extract_exceptions_with_fingerprints_from_span(
                     .or_else(|| v.as_str().and_then(|s| s.parse::<bool>().ok()))
             });
 
-        let event_attributes = flatten_event_attributes(stored_attrs);
-        let attributes = span_exception_attributes(&event_attributes, span);
+        let attributes = span_exception_attributes(stored_attrs, span);
         let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
 
         let row = ExceptionItemV3 {
@@ -247,7 +210,7 @@ pub fn extract_exceptions_with_fingerprints_from_span(
             trace_id: Some(span.trace_id.clone()),
             span_id: Some(span.span_id.clone()),
             session_id: span.session_id.clone(),
-            user_id: span_exception_user_id(&event_attributes, span),
+            user_id: span_exception_user_id(stored_attrs, span),
             duplicate_of: String::new(),
             fingerprint: fps.primary_fingerprint.clone(),
             span_name: span.name.clone(),

@@ -740,7 +740,7 @@ async fn slack_teams_voice_error_and_fallback_paths() -> TestResult {
     assert!(disp
         .dispatch(
             &AlternativeProviderConfig {
-                kind: TelephonyProviderKind::Telnyx,
+                kind: TelephonyProviderKind::SipVoiceGateway,
                 base_url: sbase,
                 api_key: "k".to_owned(),
                 api_secret: None,
@@ -749,7 +749,7 @@ async fn slack_teams_voice_error_and_fallback_paths() -> TestResult {
             },
             "+15552223333",
             "hi",
-            false,
+            true,
         )
         .await
         .is_err());

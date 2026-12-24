@@ -190,8 +190,9 @@ pub struct RegisteredRunner {
     pub version: Option<String>,
     /// Last reported host metadata.
     pub host_info: Value,
-    /// Whether the Runner reports accepting code fixes locally.
-    pub takes_code_fixes: bool,
+    /// Whether the Runner takes AI code fixes, as it said on its last heartbeat; `None` for one
+    /// that did not say, as releases before 14.0.103 do not.
+    pub takes_code_fixes: Option<bool>,
     /// Current connection status.
     pub connection_status: RunnerConnectionStatus,
     /// Last heartbeat timestamp.
@@ -933,6 +934,27 @@ impl RunbookServerState {
         let value = serde_json::from_str::<Value>(&stored).ok()?;
         RaisedLogLevel::parse(&value)
             .filter(|raise| raise.service == "runner" && raise.is_active(now))
+    }
+
+    /// Whether a project's `runner` is told to ask for AI code fixes: while a code repository
+    /// works on it (`RunnerIngressAPI.isPickedByACodeRepository`), and never the one the
+    /// Kubernetes agent chart installed. Without a database, as `runner` says.
+    pub(super) async fn works_in_a_code_repository(
+        &self,
+        runner: &RegisteredRunner,
+    ) -> Result<bool, PgRunbookStoreError> {
+        if runner.is_kubernetes_agent {
+            return Ok(false);
+        }
+        match (&self.pg_store, runner.project_id) {
+            (Some(store), Some(project_id)) => {
+                store
+                    .does_runner_work_in_a_repository(project_id, runner.id)
+                    .await
+            }
+            (Some(_), None) => Ok(false),
+            (None, _) => Ok(runner.capabilities.can_run_code_fix_tasks),
+        }
     }
 
     /// Returns agents observed calling the legacy `/runbook-agent-ingest` alias.

@@ -22,6 +22,7 @@ use std::time::Duration;
 use ou_admin::certificates::{EncryptionSecrets, PgCertificateRows};
 use ou_config::datastores::{DatastoreConfig, PostgresSettings};
 use ou_config::EnvSource;
+use ou_db_pg::password_file::{follow_password_file, PasswordFileNews};
 use ou_http_kit::process_extra_certificates_pem;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{ConnectOptions, Connection};
@@ -220,12 +221,19 @@ async fn from_database(env: Env, stop: Wait) -> i32 {
     for warning in &datastores.warnings {
         log.say(LogLevel::Warn, &warning.message);
     }
-    let options = postgres_options(&datastores.postgres);
     let connect_timeout = Duration::from_millis(datastores.postgres.connect_timeout_ms.max(1));
     let pool = PgPoolOptions::new()
         .max_connections(pool_size)
         .acquire_timeout(connect_timeout)
-        .connect_lazy_with(options.clone());
+        .connect_lazy_with(postgres_options(&datastores.postgres));
+    let say = Arc::clone(&log);
+    follow_password_file(&source, vec![pool.clone()], move |news| {
+        let level = match news {
+            PasswordFileNews::Unreadable(_) => LogLevel::Error,
+            PasswordFileNews::Changed(_) | PasswordFileNews::ReadAgain(_) => LogLevel::Info,
+        };
+        say.say(level, &news.to_string());
+    });
     let current = source
         .encryption_secret()
         .unwrap_or_else(|| DEFAULT_ENCRYPTION_SECRET.to_string());
@@ -271,7 +279,7 @@ async fn from_database(env: Env, stop: Wait) -> i32 {
         stopped(closed),
     ));
     let connect = || {
-        let options = options.clone();
+        let options = pool.connect_options();
         async move {
             match tokio::time::timeout(connect_timeout, options.connect()).await {
                 Ok(Ok(connection)) => {

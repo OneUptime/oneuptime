@@ -13,7 +13,7 @@ use crate::criteria::{
     minutes_between, JudgedMonitor, NotJudged,
 };
 use crate::infra_scoping::aggregation_bucket_seconds;
-use crate::json::truthy;
+use crate::json::{items, truthy};
 use crate::metric_eval::{
     convert_metric_unit, evaluate_metric_forecast, metric_window_shortfall, EverySeriesTimes,
     MetricForecastInput, MetricSeriesArrival, MetricWindowCoverageInput, WindowShortfall,
@@ -352,6 +352,16 @@ fn parse_float(value: Option<&Value>) -> Option<f64> {
     }
 }
 
+/// A checked value as JavaScript's `Number(value)` reads it: a text that is a number and nothing
+/// else, and `NaN` for any other.
+fn number_of(value: &Value) -> f64 {
+    match value {
+        Value::Number(number) => number.as_f64().unwrap_or(f64::NAN),
+        Value::String(text) => ou_config::js::number(text),
+        _ => f64::NAN,
+    }
+}
+
 fn format_num(value: f64) -> String {
     if value.fract() == 0.0 {
         return js_number(value);
@@ -396,44 +406,54 @@ fn cmp_bool(label: &str, value: Option<bool>, ft: &str) -> Option<String> {
     (value == wanted).then(|| format!("{label} is {wanted}."))
 }
 
-fn cmp_empty(label: &str, value: Option<&str>, ft: &str) -> Option<String> {
-    let is_empty = value.is_none_or(|s| s.trim().is_empty());
-    match ft {
-        extra_filter_type::IS_EMPTY if is_empty => Some(format!("{label} is empty.")),
-        extra_filter_type::IS_NOT_EMPTY if !is_empty => Some(format!("{label} is not empty.")),
+/// Is Empty and Is Not Empty: only what is not there at all is empty, a text of no letters or of
+/// blanks is there (`CompareCriteria.compareEmptyAndNotEmpty`).
+fn cmp_empty(label: &str, is_there: bool, ft: &str) -> Option<String> {
+    match (ft, is_there) {
+        (extra_filter_type::IS_EMPTY, false) => Some(format!("{label} is empty.")),
+        (extra_filter_type::IS_NOT_EMPTY, true) => Some(format!("{label} is not empty.")),
         _ => None,
     }
 }
 
+/// A text against the value of a filter, both as they are written: capitals count
+/// (`CompareCriteria.compareCriteriaStrings`).
 fn cmp_str(label: &str, actual: &str, threshold: Option<&Value>, ft: &str) -> Option<String> {
-    if let Some(empty_res) = cmp_empty(label, Some(actual), ft) {
-        return Some(empty_res);
-    }
-    let expected = threshold.map(val_to_string).unwrap_or_default();
-    if expected.is_empty() && matches!(ft, filter_type::CONTAINS | filter_type::NOT_CONTAINS) {
-        return None;
-    }
-    let a_low = actual.to_ascii_lowercase();
-    let e_low = expected.to_ascii_lowercase();
-    match ft {
-        filter_type::EQUAL_TO if a_low == e_low => Some(format!("{label} is equal to {expected}.")),
-        filter_type::NOT_EQUAL_TO if a_low != e_low => {
-            Some(format!("{label} is not equal to {expected}."))
-        }
-        filter_type::CONTAINS if a_low.contains(&e_low) => {
-            Some(format!("{label} contains {expected}."))
-        }
-        filter_type::NOT_CONTAINS if !a_low.contains(&e_low) => {
-            Some(format!("{label} does not contain {expected}."))
-        }
-        extra_filter_type::STARTS_WITH if a_low.starts_with(&e_low) => {
-            Some(format!("{label} starts with {expected}."))
-        }
-        extra_filter_type::ENDS_WITH if a_low.ends_with(&e_low) => {
-            Some(format!("{label} ends with {expected}."))
-        }
-        _ => None,
-    }
+    let Some(expected) = threshold
+        .filter(|value| !value.is_null())
+        .map(val_to_string)
+    else {
+        // A filter without a value: all that can be said is that the text is another one.
+        return (ft == filter_type::NOT_EQUAL_TO).then(|| format!("{label} is not equal to ."));
+    };
+    text_relation(actual, &expected, ft).map(|relation| format!("{label} {relation} {expected}."))
+}
+
+/// What a text is to the one it is compared with, when that is what a filter of the type `ft`
+/// asks for.
+fn text_relation(actual: &str, expected: &str, ft: &str) -> Option<&'static str> {
+    let (is_met, relation) = match ft {
+        filter_type::EQUAL_TO => (actual == expected, "is equal to"),
+        filter_type::NOT_EQUAL_TO => (actual != expected, "is not equal to"),
+        // Every text contains the empty one: a filter with nothing to look for finds nothing.
+        filter_type::CONTAINS => (
+            !expected.is_empty() && actual.contains(expected),
+            "contains",
+        ),
+        filter_type::NOT_CONTAINS => (
+            !expected.is_empty() && !actual.contains(expected),
+            "does not contain",
+        ),
+        extra_filter_type::STARTS_WITH => (actual.starts_with(expected), "starts with"),
+        extra_filter_type::ENDS_WITH => (actual.ends_with(expected), "ends with"),
+        _ => return None,
+    };
+    is_met.then_some(relation)
+}
+
+/// The value of a filter, unless there is none or it was left blank.
+fn written_value(threshold: Option<&Value>) -> Option<&Value> {
+    threshold.filter(|value| !val_to_string(value).is_empty())
 }
 
 fn date_at(value: Option<&Value>) -> Option<DateTime<Utc>> {
@@ -480,9 +500,6 @@ fn date_at(value: Option<&Value>) -> Option<DateTime<Utc>> {
 fn resolve_result_value_path<'a>(val: &'a Value, path: &str) -> Option<&'a Value> {
     let mut current = val;
     for piece in path.split('.') {
-        if piece.is_empty() {
-            return None;
-        }
         let (key, mut brackets) = match piece.find('[') {
             Some(idx) => (&piece[..idx], &piece[idx..]),
             None => (piece, ""),
@@ -559,11 +576,12 @@ fn judge_single_custom_code(
             parse_float(threshold),
             ft,
         ),
-        extra_check_on::ERROR => {
-            let err_str = resp.get("scriptError").and_then(Value::as_str);
-            cmp_empty(check_on, err_str, ft)
-                .or_else(|| err_str.and_then(|s| cmp_str(check_on, s, threshold, ft)))
-        }
+        extra_check_on::ERROR => cmp_error(
+            check_on,
+            resp.get("scriptError"),
+            written_value(threshold),
+            ft,
+        ),
         extra_check_on::RESULT_VALUE => {
             let result_val = resp.get("result");
             let path = filter
@@ -577,27 +595,56 @@ fn judge_single_custom_code(
                 (None, Some(_)) => None,
                 (v, None) => v,
             };
-            let target_str = target.filter(|v| !v.is_null()).map(val_to_string);
-            if let Some(res) = cmp_empty(check_on, target_str.as_deref(), ft) {
-                return Some(with_result_path_context(res, path));
-            }
-            if let Some(Value::Bool(b)) = target {
-                if let Some(res) = cmp_bool(check_on, Some(*b), ft) {
-                    return Some(with_result_path_context(res, path));
-                }
-            }
-            if let (Some(num_val), Some(num_thresh)) = (parse_float(target), parse_float(threshold))
-            {
-                if let Some(res) = cmp_num(check_on, Some(num_val), Some(num_thresh), ft) {
-                    return Some(with_result_path_context(res, path));
-                }
-            }
-            target_str
-                .and_then(|s| cmp_str(check_on, &s, threshold, ft))
+            judge_script_result(check_on, target, threshold, ft)
                 .map(|res| with_result_path_context(res, path))
         }
         _ => None,
     }
+}
+
+/// What a script returned, against a filter: a number is compared with a number, a text with a
+/// text and a boolean with True or False, never one of them as if it were another
+/// (`CustomCodeMonitorCriteria.ts`). An object or a list is only there or not.
+fn judge_script_result(
+    check_on: &str,
+    result: Option<&Value>,
+    threshold: Option<&Value>,
+    ft: &str,
+) -> Option<String> {
+    let result = result.filter(|value| !value.is_null());
+    if let Some(met) = cmp_empty(check_on, result.is_some(), ft) {
+        return Some(met);
+    }
+    let result = result?;
+    if let Value::Bool(flag) = result {
+        return cmp_bool(check_on, Some(*flag), ft);
+    }
+    let expected = written_value(threshold)?;
+    match result {
+        Value::Number(number) => match parse_float(Some(expected)) {
+            // The filter's value is no number: the result is another one, whatever it is.
+            None if ft == filter_type::NOT_EQUAL_TO => {
+                cmp_str(check_on, &number.to_string(), Some(expected), ft)
+            }
+            expected => cmp_num(check_on, number.as_f64(), expected, ft),
+        },
+        Value::String(text) => cmp_str(check_on, text, Some(expected), ft),
+        _ => None,
+    }
+}
+
+/// An error that a script, a query or a group of metrics reported, against a filter.
+fn cmp_error(
+    check_on: &str,
+    error: Option<&Value>,
+    expected: Option<&Value>,
+    ft: &str,
+) -> Option<String> {
+    let error = error.filter(|error| !error.is_null());
+    cmp_empty(check_on, error.is_some(), ft).or_else(|| {
+        let expected = expected.filter(|expected| !expected.is_null())?;
+        cmp_str(check_on, error?.as_str()?, Some(expected), ft)
+    })
 }
 
 fn judge_custom_code_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
@@ -640,10 +687,12 @@ fn judge_synthetic_filter(response: &Value, filter: &Map<String, Value>) -> Opti
         }
     }
 
+    // One answer for each browser and screen size. A step whose script is empty has run in none:
+    // nothing is known of its script then.
     let entries: Vec<&Value> = match response.get("syntheticMonitorResponse") {
         Some(Value::Array(arr)) => arr.iter().collect(),
         Some(obj @ Value::Object(_)) => vec![obj],
-        _ => vec![response],
+        _ => Vec::new(),
     };
 
     for entry in entries {
@@ -718,29 +767,23 @@ fn judge_dns_filter(response: &Value, filter: &Map<String, Value>) -> Option<Str
             if records.is_empty() {
                 return None;
             }
-            // Matches `DnsMonitorCriteria.ts`: evaluate per record (trying numeric comparison
-            // first when both threshold and record value are numeric, then string comparison),
-            // so `Not Equal To` / `Not Contains` matches when any record differs.
-            for rec in records {
-                let rec_val = rec
-                    .get("value")
-                    .map(val_to_string)
-                    .unwrap_or_else(|| val_to_string(rec));
-                let rec_type = rec.get("type").and_then(Value::as_str);
-                if let (Some(num_val), Some(num_thresh)) = (
-                    rec_val.trim().parse::<f64>().ok().filter(|v| v.is_finite()),
-                    parse_float(threshold),
-                ) {
-                    if let Some(res) = cmp_num(check_on, Some(num_val), Some(num_thresh), ft) {
-                        return Some(match rec_type {
-                            Some(t) => format!("DNS record ({t}): {res}"),
-                            None => res,
-                        });
-                    }
+            // Each record on its own (`DnsMonitorCriteria.ts`), so `Not Equal To` is met when any
+            // of them is another one: as a number when it and the filter's value are numbers,
+            // then as text.
+            let wanted = written_value(threshold)
+                .filter(|value| !number_of(value).is_nan())
+                .and_then(|value| parse_float(Some(value)));
+            for record in records {
+                let value = record.get("value").unwrap_or(record);
+                if value.is_null() || value.is_object() {
+                    continue;
                 }
-                if let Some(res) = cmp_str(check_on, &rec_val, threshold, ft) {
-                    return Some(match rec_type {
-                        Some(t) => format!("DNS record ({t}): {res}"),
+                let number = wanted.is_some().then(|| number_of(value));
+                let met = cmp_num(check_on, number, wanted, ft)
+                    .or_else(|| cmp_str(check_on, &val_to_string(value), threshold, ft));
+                if let Some(res) = met {
+                    return Some(match record.get("type").and_then(Value::as_str) {
+                        Some(kind) => format!("DNS record ({kind}): {res}"),
                         None => res,
                     });
                 }
@@ -972,7 +1015,8 @@ fn judge_domain_filter(
         extra_check_on::DOMAIN_REGISTRAR => {
             let registrar = domain
                 .and_then(|d| d.get("registrar"))
-                .and_then(Value::as_str)?;
+                .and_then(Value::as_str)
+                .filter(|registrar| !registrar.is_empty())?;
             cmp_str(check_on, registrar, threshold, ft)
         }
         extra_check_on::DOMAIN_NAME_SERVER => {
@@ -1040,23 +1084,21 @@ fn judge_sql_filter(response: &Value, filter: &Map<String, Value>) -> Option<Str
             cmp_num(check_on, rt, parse_float(threshold), ft)
         }
         extra_check_on::SQL_QUERY_SCALAR_VALUE => {
-            let scalar = sql.and_then(|s| s.get("scalarValue"));
-            if let (Some(n), Some(t)) = (parse_float(scalar), parse_float(threshold)) {
-                if let Some(res) = cmp_num(check_on, Some(n), Some(t), ft) {
-                    return Some(res);
-                }
-            }
-            let text = scalar.map(val_to_string);
-            cmp_empty(check_on, text.as_deref(), ft)
-                .or_else(|| text.and_then(|s| cmp_str(check_on, &s, threshold, ft)))
+            // Without a row, or after a query that failed, there is no value to say anything of.
+            let scalar = sql
+                .and_then(|s| s.get("scalarValue"))
+                .filter(|scalar| !scalar.is_null())?;
+            let expected = threshold.filter(|value| !value.is_null())?;
+            let number = (!scalar.is_boolean()).then(|| number_of(scalar));
+            cmp_num(check_on, number, parse_float(Some(expected)), ft)
+                .or_else(|| cmp_str(check_on, &val_to_string(scalar), Some(expected), ft))
         }
-        extra_check_on::SQL_QUERY_ERROR => {
-            let err_str = sql
-                .and_then(|s| s.get("queryError"))
-                .and_then(Value::as_str);
-            cmp_empty(check_on, err_str, ft)
-                .or_else(|| err_str.and_then(|s| cmp_str(check_on, s, threshold, ft)))
-        }
+        extra_check_on::SQL_QUERY_ERROR => cmp_error(
+            check_on,
+            sql.and_then(|s| s.get("queryError")),
+            threshold,
+            ft,
+        ),
         _ => None,
     }
 }
@@ -1090,40 +1132,27 @@ fn judge_database_filter(response: &Value, filter: &Map<String, Value>) -> Optio
             cmp_num(metric_type, val, parse_float(threshold), ft)
         }
         extra_check_on::DATABASE_COLLECTION_ERROR => {
-            let err_text = db
-                .and_then(|d| d.get("unavailableGroups"))
-                .and_then(Value::as_array)
-                .and_then(|groups| {
-                    let msgs: Vec<String> = groups
-                        .iter()
-                        .filter_map(|g| {
-                            if let Some(s) = g.as_str() {
-                                return Some(s.to_string());
-                            }
-                            let msg = g
-                                .get("message")
-                                .or_else(|| g.get("error"))
-                                .or_else(|| g.get("reason"))
-                                .and_then(Value::as_str)?;
-                            match g.get("group").and_then(Value::as_str) {
-                                Some(group) => Some(format!("{group}: {msg}")),
-                                None => Some(msg.to_string()),
-                            }
-                        })
-                        .collect();
-                    (!msgs.is_empty()).then(|| msgs.join("; "))
+            // The groups of metrics that could not be read. That the database cannot be reached
+            // is what "Database Is Online" says.
+            let issues: Vec<String> = items(db.and_then(|d| d.get("unavailableGroups")))
+                .iter()
+                .filter_map(|g| {
+                    if let Some(s) = g.as_str() {
+                        return Some(s.to_string());
+                    }
+                    let msg = g
+                        .get("message")
+                        .or_else(|| g.get("error"))
+                        .or_else(|| g.get("reason"))
+                        .and_then(Value::as_str)?;
+                    match g.get("group").and_then(Value::as_str) {
+                        Some(group) => Some(format!("{group}: {msg}")),
+                        None => Some(msg.to_string()),
+                    }
                 })
-                .or_else(|| {
-                    db.and_then(|d| {
-                        d.get("collectionError")
-                            .or_else(|| d.get("connectionError"))
-                    })
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .map(ToString::to_string)
-                });
-            cmp_empty(check_on, err_text.as_deref(), ft)
-                .or_else(|| err_text.and_then(|s| cmp_str(check_on, &s, threshold, ft)))
+                .collect();
+            let issues = (!issues.is_empty()).then(|| Value::String(issues.join("; ")));
+            cmp_error(check_on, issues.as_ref(), threshold, ft)
         }
         _ => None,
     }
@@ -1160,7 +1189,8 @@ fn judge_external_status_page_filter(
         extra_check_on::EXT_STATUS_OVERALL => {
             let status = ext
                 .and_then(|e| e.get("overallStatus"))
-                .and_then(Value::as_str)?;
+                .and_then(Value::as_str)
+                .filter(|status| !status.is_empty())?;
             cmp_str(check_on, status, threshold, ft)
         }
         extra_check_on::EXT_STATUS_COMPONENT => {
@@ -1168,8 +1198,9 @@ fn judge_external_status_page_filter(
                 .and_then(|e| e.get("componentStatuses"))
                 .and_then(Value::as_array)?;
             for comp in comps {
-                let status = comp.get("status").and_then(Value::as_str).unwrap_or("");
-                if let Some(res) = cmp_str(check_on, status, threshold, ft) {
+                let status = comp.get("status").and_then(Value::as_str);
+                let met = status.and_then(|status| cmp_str(check_on, status, threshold, ft));
+                if let Some(res) = met {
                     let name = comp
                         .get("name")
                         .and_then(Value::as_str)
@@ -1213,6 +1244,7 @@ fn judge_external_status_page_filter(
 
 mod anomalies;
 mod infra_and_network;
+mod snmp_value;
 mod telemetry;
 
 pub(crate) use anomalies::{interfaces_with_utilization, judge_interface_anomaly};
@@ -1223,8 +1255,8 @@ pub use infra_and_network::{
     to_agent_disk_path,
 };
 pub(crate) use infra_and_network::{
-    device_says_nothing_of, interface_matches_scope, is_only_missed, row_index_of_scope,
-    snmp_table_row_matches,
+    device_says_nothing_of, interface_matches_scope, is_check_of_trap, is_only_missed,
+    row_index_of_scope, snmp_table_row_matches,
 };
 use telemetry::*;
 pub(crate) use telemetry::{

@@ -797,7 +797,8 @@ pub trait MonitorStore: Send + Sync {
         monitor_id: &str,
         status_id: &str,
     ) -> Result<(), DomainError>;
-    /// The monitor's latest status event: the one that started last.
+    /// The monitor's latest status event: of those that have not ended, or of all when each
+    /// has, the one that started last.
     async fn latest_monitor_timeline_row(
         &self,
         monitor_id: &str,

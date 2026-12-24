@@ -40,7 +40,7 @@ use tokio::sync::Barrier;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn node(id: &str, component_id: &str, args: Value) -> WorkflowNode {
+pub(crate) fn node(id: &str, component_id: &str, args: Value) -> WorkflowNode {
     WorkflowNode {
         id: id.to_string(),
         component_id: component_id.to_string(),
@@ -50,7 +50,7 @@ fn node(id: &str, component_id: &str, args: Value) -> WorkflowNode {
     }
 }
 
-fn edge(from: &str, port: &str, to: &str) -> WorkflowEdge {
+pub(crate) fn edge(from: &str, port: &str, to: &str) -> WorkflowEdge {
     WorkflowEdge {
         source_node_id: from.to_string(),
         source_port_id: port.to_string(),
@@ -58,7 +58,11 @@ fn edge(from: &str, port: &str, to: &str) -> WorkflowEdge {
     }
 }
 
-fn workflow(id: &str, nodes: Vec<WorkflowNode>, edges: Vec<WorkflowEdge>) -> WorkflowDefinition {
+pub(crate) fn workflow(
+    id: &str,
+    nodes: Vec<WorkflowNode>,
+    edges: Vec<WorkflowEdge>,
+) -> WorkflowDefinition {
     WorkflowDefinition {
         id: id.to_string(),
         project_id: "project".to_string(),
@@ -75,7 +79,7 @@ fn workflow(id: &str, nodes: Vec<WorkflowNode>, edges: Vec<WorkflowEdge>) -> Wor
     }
 }
 
-fn request(workflow_id: &str) -> ExecuteWorkflowRequest {
+pub(crate) fn request(workflow_id: &str) -> ExecuteWorkflowRequest {
     ExecuteWorkflowRequest {
         workflow_id: workflow_id.to_string(),
         workflow_log_id: None,
@@ -93,7 +97,7 @@ fn request(workflow_id: &str) -> ExecuteWorkflowRequest {
     }
 }
 
-fn log_record(id: &str, workflow_id: &str, status: WorkflowStatus) -> WorkflowLogRecord {
+pub(crate) fn log_record(id: &str, workflow_id: &str, status: WorkflowStatus) -> WorkflowLogRecord {
     let now = Utc::now();
     WorkflowLogRecord {
         id: id.to_string(),
@@ -755,6 +759,7 @@ async fn workflow_jobs_go_onto_the_postgres_queue_once_and_never_retry() -> Test
         request: run,
         delay_ms: 0,
         idempotency_key: Some("run-1".to_string()),
+        is_resume: false,
     };
 
     // Without the queue's table the job cannot be written, and says so.
@@ -780,7 +785,9 @@ async fn workflow_jobs_go_onto_the_postgres_queue_once_and_never_retry() -> Test
     assert_eq!(claimed.max_attempts, 1);
     assert_eq!(claimed.payload["jobName"], "Workflow:Run");
     assert_eq!(claimed.payload["isScheduledRun"], false);
-    assert_eq!(claimed.payload["data"], serde_json::to_value(&job.request)?);
+    let mut data = serde_json::to_value(&job.request)?;
+    data["isResume"] = json!(false);
+    assert_eq!(claimed.payload["data"], data);
     let next = jobs
         .claim_next(WORKFLOW_QUEUE_NAME, "worker", lease)
         .await?;

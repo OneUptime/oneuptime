@@ -32,7 +32,12 @@ const ORIGIN: &str = "https://shop.example.com";
 const CLAIMED: &str = "orders";
 
 /// A key of `project_id` that pins what it sends to `service`.
-fn pin(h: &TestHarness, project_id: &str, key_type: TelemetryIngestionKeyType, service: &str) {
+pub(super) fn pin(
+    h: &TestHarness,
+    project_id: &str,
+    key_type: TelemetryIngestionKeyType,
+    service: &str,
+) {
     h._keys.insert_policy(
         project_id,
         TelemetryIngestionKeyPolicy {
@@ -48,13 +53,13 @@ fn pin(h: &TestHarness, project_id: &str, key_type: TelemetryIngestionKeyType, s
     );
 }
 
-fn text(key: &str, value: &str) -> Value {
+pub(super) fn text(key: &str, value: &str) -> Value {
     json!({ "key": key, "value": { "stringValue": value } })
 }
 
 /// One request of each signal from `resource`, as OTLP/JSON writes it: a log of an error, a span
 /// that recorded an exception, a metric and a profile.
-fn requests(resource: Option<&Value>) -> [(&'static str, &'static str, Value); 4] {
+pub(super) fn requests(resource: Option<&Value>) -> [(&'static str, &'static str, Value); 4] {
     let batch = |scopes: &str, records: Value| {
         let mut batch = json!({ scopes: [records] });
         if let Some(resource) = resource {
@@ -118,7 +123,7 @@ fn requests(resource: Option<&Value>) -> [(&'static str, &'static str, Value); 4
 }
 
 /// `body` of the signal at `path`, in protobuf.
-fn as_protobuf(path: &str, body: &[u8]) -> TestResult<Vec<u8>> {
+pub(super) fn as_protobuf(path: &str, body: &[u8]) -> TestResult<Vec<u8>> {
     Ok(match path {
         "/otlp/v1/logs" => encode_logs_protobuf(&decode_logs_json(body)?),
         "/otlp/v1/traces" => encode_traces_protobuf(&decode_traces_json(body)?),
@@ -132,7 +137,13 @@ fn takes_a_public_key(path: &str) -> bool {
     path != "/otlp/v1/profiles"
 }
 
-async fn post(h: &TestHarness, token: &str, path: &str, kind: &str, body: Vec<u8>) -> TestResult {
+pub(super) async fn post(
+    h: &TestHarness,
+    token: &str,
+    path: &str,
+    kind: &str,
+    body: Vec<u8>,
+) -> TestResult {
     let mut request = Request::builder()
         .method(Method::POST)
         .uri(path)
@@ -150,7 +161,7 @@ async fn post(h: &TestHarness, token: &str, path: &str, kind: &str, body: Vec<u8
 }
 
 /// Every row stored of `project`, with its table.
-async fn rows(h: &TestHarness, project: &str) -> TestResult<Vec<(String, Value)>> {
+pub(super) async fn rows(h: &TestHarness, project: &str) -> TestResult<Vec<(String, Value)>> {
     h.wal.flush_all_to_wal().await?;
     let mut rows = Vec::new();
     for record in h.wal.wal().read_pending().await? {
