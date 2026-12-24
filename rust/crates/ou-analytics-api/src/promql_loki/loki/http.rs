@@ -3,7 +3,7 @@
 //! - `/loki/loki/api/v1/query_range` (range log queries AND range metric queries)
 //! - `/loki/loki/api/v1/status/buildinfo`
 
-use super::super::answers::{instant_answer, json_response, range_answer};
+use super::super::answers::{instant_answer, range_answer};
 use super::super::*;
 use super::eval::answer_logql_metric;
 use super::labels::{logql_labels_of, matches_all_labels, row_severity_number};
@@ -26,7 +26,7 @@ pub(in crate::promql_loki) fn loki_text_error(status: StatusCode, msg: &str) -> 
         .into_response()
 }
 
-pub(super) fn loki_eval_error_response(err: PromEvalError) -> Response {
+pub(in crate::promql_loki) fn loki_eval_error_response(err: PromEvalError) -> Response {
     match err {
         PromEvalError::BadData(m) | PromEvalError::Execution(m) => {
             loki_text_error(StatusCode::BAD_REQUEST, &m)
@@ -35,6 +35,18 @@ pub(super) fn loki_eval_error_response(err: PromEvalError) -> Response {
         PromEvalError::Storage(refusal) => refusal.into_response(),
         PromEvalError::Internal(detail) => unexplained_failure(&detail, None),
     }
+}
+
+/// Answers a log query. It is worked out each time, and so counts as a query each time.
+async fn answer_log_query(req: &LokiStreamQuery<'_>) -> Response {
+    let (state, project_id) = (req.source.state, req.source.project_id);
+    let api = CompatibleQueryApi::Loki;
+    if let Err(refusal) = count_for_project(state, Counted::Query(api), project_id).await {
+        return compatible_query_refusal(api, &refusal);
+    }
+    run_loki_log_streams(req)
+        .await
+        .unwrap_or_else(loki_eval_error_response)
 }
 
 pub(super) async fn authorize_loki_caller(
@@ -207,7 +219,8 @@ pub(in crate::promql_loki) async fn loki_query(
     body: Bytes,
 ) -> Response {
     let params = MultiParams::from_raw_query_and_body(raw_query.as_deref(), &body);
-    let (project_id, filter) = match authorize_loki_caller(&state, &headers).await {
+    let api = CompatibleQueryApi::Loki;
+    let (project_id, filter) = match authorize_query(&state, &headers, api).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -250,7 +263,7 @@ pub(in crate::promql_loki) async fn loki_query(
             let forward = params
                 .get("direction")
                 .is_some_and(|d| d.eq_ignore_ascii_case("forward"));
-            run_loki_log_streams(&LokiStreamQuery {
+            answer_log_query(&LokiStreamQuery {
                 source,
                 selector: &selector,
                 start_ns,
@@ -259,12 +272,11 @@ pub(in crate::promql_loki) async fn loki_query(
                 forward,
             })
             .await
-            .unwrap_or_else(loki_eval_error_response)
         }
         LogQLAst::Metric(metric_ast) => {
             let eval_ms = (eval_ns / 1_000_000) as i64;
-            let slot = compatible_answer_slot(&CompatibleAnswerKey {
-                api: CompatibleAnswerApi::Loki,
+            let asked = CompatibleAnswerKey {
+                api,
                 route: CompatibleAnswerRoute::Query,
                 project_id: &project_id,
                 service_filter: &filter,
@@ -273,19 +285,9 @@ pub(in crate::promql_loki) async fn loki_query(
                 now_ms,
                 exact_window: Some(json!({ "timeNs": eval_ns.to_string() })),
                 parameters: json!({ "query": query_str }),
-            });
-            if let Some(answer) = get_cached_answer(&state.cache, &slot).await {
-                return json_response(answer);
-            }
-
-            let times_ms = vec![eval_ms];
-            match answer_logql_metric(source, metric_ast, times_ms, instant_answer).await {
-                Ok(answer) => {
-                    set_cached_answer(&state.cache, &slot, &answer).await;
-                    json_response(answer)
-                }
-                Err(error) => loki_eval_error_response(error),
-            }
+            };
+            let work = || answer_logql_metric(source, metric_ast, vec![eval_ms], instant_answer);
+            query_response(api, kept_answer(&state, &asked, work).await)
         }
     }
 }
@@ -297,7 +299,8 @@ pub(in crate::promql_loki) async fn loki_query_range(
     body: Bytes,
 ) -> Response {
     let params = MultiParams::from_raw_query_and_body(raw_query.as_deref(), &body);
-    let (project_id, filter) = match authorize_loki_caller(&state, &headers).await {
+    let api = CompatibleQueryApi::Loki;
+    let (project_id, filter) = match authorize_query(&state, &headers, api).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -335,7 +338,7 @@ pub(in crate::promql_loki) async fn loki_query_range(
             let forward = params
                 .get("direction")
                 .is_some_and(|d| d.eq_ignore_ascii_case("forward"));
-            run_loki_log_streams(&LokiStreamQuery {
+            answer_log_query(&LokiStreamQuery {
                 source,
                 selector: &selector,
                 start_ns,
@@ -344,7 +347,6 @@ pub(in crate::promql_loki) async fn loki_query_range(
                 forward,
             })
             .await
-            .unwrap_or_else(loki_eval_error_response)
         }
         LogQLAst::Metric(metric_ast) => {
             let start_ms = (start_ns / 1_000_000) as i64;
@@ -363,8 +365,8 @@ pub(in crate::promql_loki) async fn loki_query_range(
                 Err(msg) => return loki_text_error(StatusCode::BAD_REQUEST, msg),
             };
 
-            let slot = compatible_answer_slot(&CompatibleAnswerKey {
-                api: CompatibleAnswerApi::Loki,
+            let asked = CompatibleAnswerKey {
+                api,
                 route: CompatibleAnswerRoute::QueryRange,
                 project_id: &project_id,
                 service_filter: &filter,
@@ -376,18 +378,9 @@ pub(in crate::promql_loki) async fn loki_query_range(
                     "endNs": end_ns.to_string(),
                 })),
                 parameters: json!({ "query": query_str, "stepMs": step_ms }),
-            });
-            if let Some(answer) = get_cached_answer(&state.cache, &slot).await {
-                return json_response(answer);
-            }
-
-            match answer_logql_metric(source, metric_ast, timestamps, range_answer).await {
-                Ok(answer) => {
-                    set_cached_answer(&state.cache, &slot, &answer).await;
-                    json_response(answer)
-                }
-                Err(error) => loki_eval_error_response(error),
-            }
+            };
+            let work = || answer_logql_metric(source, metric_ast, timestamps, range_answer);
+            query_response(api, kept_answer(&state, &asked, work).await)
         }
     }
 }
