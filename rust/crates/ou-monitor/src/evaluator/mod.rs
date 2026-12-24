@@ -1384,6 +1384,7 @@ impl PgMonitorEvaluator {
 }
 
 mod every_email;
+pub use every_email::REPLY_MEMORY_NAMESPACE;
 mod held;
 mod helpers;
 mod not_judged;

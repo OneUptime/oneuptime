@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::{
     AtomicCacheBackend, AttemptPace, CacheBackend, CacheError, CacheMode, CacheScript,
-    DistributedLock, FailedSignInBound, FailedSignInCount, LocalCacheBackend, LockLease,
+    DistributedLock, FailedSignInBound, FailedSignInCount, KeptSets, LocalCacheBackend, LockLease,
     LockWhileAwayToo, PacedAttempt, PubSubBackend, PubSubEvent, ScriptAnswer, ServerCache,
     ValkeyCacheBackend, ValkeyTimeouts, ValkeyTls,
 };
@@ -29,23 +29,20 @@ use ou_config::{
     PostgresSettings,
 };
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseInsertSettings};
+use ou_db_pg::copied_values::PgCopiedValues;
 use ou_db_pg::kept_values::PgKeptValues;
 use ou_db_pg::password_file::{follow_password_file, PasswordFileNews};
+use ou_db_pg::seal::Seal;
 use ou_db_pg::tls::{tls_error, with_tls};
 use ou_db_pg::{PgPoolWaiters, ReadReplicaStats, ReplicaReads};
-use ou_domain_incidents::policy_runs::in_flight::{
-    LEVELS_IN_FLIGHT_NAMESPACE, MOVE_ONS_IN_FLIGHT_NAMESPACE, PAGES_AGAIN_IN_FLIGHT_NAMESPACE,
-    STARTED_FEEDS_PENDING_NAMESPACE,
-};
-use ou_notifications::rules::ON_CALL_RULE_CLAIM_CACHE_NAMESPACE;
 use ou_runtime::app_metrics::database::{observe_postgres_pools, DbPoolRole};
-use ou_telemetry::openstack_log_defaults;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::cache_copy::{copied_keys_start, CacheCopy};
+use crate::cache_copy::CacheCopy;
+use crate::kept_keys::{copied_keys_start, KEPT_IN_POSTGRES, KEPT_SEALED};
 use crate::AppError;
 
 /// How many connections the app's PostgreSQL pool opens at most when
@@ -58,18 +55,13 @@ pub const CLICKHOUSE_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// Default maximum entry capacity of the in-process cache in single-node mode.
 pub const LOCAL_CACHE_CAPACITY: u64 = 100_000;
 
-/// What a server without Valkey keeps in PostgreSQL and not in its memory, by the namespace of its
-/// keys: what the next server needs to finish the pages this one is killed in the middle of
-/// (#17552), and which projects were given OpenStack's log filters, so that nobody who deleted
-/// them gets them back (#17567).
-const KEPT_IN_POSTGRES: &[&str] = &[
-    LEVELS_IN_FLIGHT_NAMESPACE,
-    MOVE_ONS_IN_FLIGHT_NAMESPACE,
-    PAGES_AGAIN_IN_FLIGHT_NAMESPACE,
-    STARTED_FEEDS_PENDING_NAMESPACE,
-    ON_CALL_RULE_CLAIM_CACHE_NAMESPACE,
-    openstack_log_defaults::CACHE_NAMESPACE,
-];
+/// What seals the secrets that a server without Valkey writes to PostgreSQL.
+fn seal(env: &EnvSource) -> Seal {
+    Seal::new(
+        env.encryption_secret_or_default(),
+        env.previous_encryption_secret(),
+    )
+}
 
 /// Unified cache, atomic counter, distributed lock, and pub/sub backend active
 /// for this process: Valkey in multi-replica HA mode (`VALKEY_HOST` / `REDIS_HOST`),
@@ -146,6 +138,13 @@ impl CacheBackend for AppCache {
         match self {
             Self::Valkey(v) => v.as_valkey(),
             Self::Local(_) => None,
+        }
+    }
+
+    fn kept_set(&self, key: &str) -> Option<&dyn KeptSets> {
+        match self {
+            Self::Valkey(v) => v.kept_set(key),
+            Self::Local(l) => l.kept_set(key),
         }
     }
 }
@@ -468,12 +467,12 @@ impl Datastores {
                     max_capacity,
                     "running in single-node in-process cache/pubsub mode (zero Valkey: VALKEY_HOST/REDIS_HOST unset)"
                 );
-                let kept = Arc::new(PgKeptValues::new(postgres.clone()));
+                let kept = PgKeptValues::new(postgres.clone()).sealing(seal(env), KEPT_SEALED);
                 (
                     None,
                     Arc::new(
                         LocalCacheBackend::in_place_of_valkey(max_capacity)
-                            .keeping_in(kept, KEPT_IN_POSTGRES)
+                            .keeping_in(Arc::new(kept), KEPT_IN_POSTGRES)
                             .with_a_copy_of(copied_keys_start()),
                     ),
                 )
@@ -499,16 +498,23 @@ impl Datastores {
     }
 
     /// Goes on in a Valkey with what the server kept in PostgreSQL before it was given one
-    /// (#17552). What cannot be handed over is tried again at the next start.
-    pub async fn take_over_kept_values(&self) {
+    /// (#17552, #17582). What cannot be handed over is tried again at the next start.
+    pub async fn take_over_kept_values(&self, env: &EnvSource) {
         let Some(valkey) = &self.cache else {
             return;
         };
-        let kept = PgKeptValues::new(self.postgres.clone());
-        match kept.hand_over_to(valkey.as_ref()).await {
-            Ok(0) => {}
-            Ok(count) => tracing::info!(
-                count,
+        let kept = PgKeptValues::new(self.postgres.clone()).sealing(seal(env), KEPT_SEALED);
+        let copied = PgCopiedValues::new(self.postgres.clone());
+        let handed_over = async {
+            let kept = kept.hand_over_to(valkey.as_ref()).await?;
+            let copied = copied.hand_over_to(valkey, &seal(env)).await?;
+            Ok::<_, CacheError>((kept, copied))
+        };
+        match handed_over.await {
+            Ok((0, 0)) => {}
+            Ok((kept, copied)) => tracing::info!(
+                kept,
+                copied,
                 "Valkey has what this server kept in PostgreSQL while it had none"
             ),
             Err(error) => tracing::error!(
@@ -518,10 +524,13 @@ impl Datastores {
         }
     }
 
-    /// The copy in PostgreSQL of what a server without Valkey counts; none beside a Valkey.
-    pub fn cache_copy(&self) -> Option<CacheCopy> {
-        let is_own = self.cache.is_none();
-        is_own.then(|| CacheCopy::new(Arc::clone(&self.local_cache), self.postgres.clone()))
+    /// The copy in PostgreSQL of what a server without Valkey holds; none beside a Valkey.
+    pub fn cache_copy(&self, env: &EnvSource) -> Option<CacheCopy> {
+        let own = self
+            .cache
+            .is_none()
+            .then(|| Arc::clone(&self.local_cache))?;
+        Some(CacheCopy::new(own, self.postgres.clone(), seal(env)))
     }
 
     /// How this process shares its PostgreSQL pool between its queue jobs, the

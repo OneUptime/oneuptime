@@ -12,7 +12,7 @@ use axum::body::Bytes;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use fred::interfaces::KeysInterface;
 use ou_blob::{BlobBackendConfig, BlobError, BlobStore};
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, CacheStructures, ValkeyCacheBackend};
 use ou_config::{ClickHouseReadEndpoint, EnvSource};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use serde_json::{json, Map, Value};
@@ -267,6 +267,7 @@ async fn live_pg_ch_valkey_telemetry_executor_covers_exceptions_recording_rules_
         .with_mail_service(mail);
     if let Some(ref vk) = valkey {
         deps = deps.with_valkey(Arc::clone(vk));
+        deps.cache = vk.clone();
     }
     let exec = TelemetryExecutor::new(deps.clone());
 
@@ -1317,12 +1318,12 @@ async fn pinned_sessions_never_resurrect_gdpr_erased_data_and_retention_cleans_b
     // B. Run MaterializePinnedSessions WITH Valkey:
     //    - `erased-mat` is NEVER copied (0 `isPinnedCopy = true` rows) and its pin is deleted!
     //    - `orphan-no-chunks` and `orphan-no-header` pins are pruned!
-    let live_exec = TelemetryExecutor::new(
-        test_deps(pool.clone())
-            .with_clickhouse(ch.clone())
-            .with_valkey(Arc::clone(&vk))
-            .with_blob_store(blob_store.clone()),
-    );
+    let mut live_deps = test_deps(pool.clone())
+        .with_clickhouse(ch.clone())
+        .with_valkey(Arc::clone(&vk))
+        .with_blob_store(blob_store.clone());
+    live_deps.cache = vk.clone();
+    let live_exec = TelemetryExecutor::new(live_deps);
     let mat_ctx = WorkerJobContext::new(
         mat_spec.name,
         QueueName::Worker,
@@ -2010,39 +2011,23 @@ async fn a4_t4_06_live_trace_error_count_emits_zero_and_log_numeric_filters_non_
 }
 
 #[tokio::test]
-async fn a4_t4_07_is_session_erased_falls_back_to_local_cache_on_zero_valkey_install(
+async fn an_erased_session_is_known_with_and_without_valkey(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
-    let svc = Arc::new(ou_db_pg::PgService::new(
-        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
-        ou_db_pg::PgServiceConfig::default(),
-    ));
-    let local = Arc::new(ou_cache::LocalCacheBackend::new(128));
-    let deps = ExecutorDeps::new(pool, svc, local.clone());
-    assert!(deps.valkey.is_none());
+    for cache in ou_cache::testing::each_server_cache().await? {
+        let pool =
+            sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+        let mut deps = test_deps(pool);
+        deps.cache = cache.clone();
+        let project = Uuid::new_v4().to_string();
+        let erased = format!("replay:erased:{project}");
+        assert!(!product_analytics_and_rum::is_session_erased(&deps, &project, "sess-1").await?);
 
-    assert!(!product_analytics_and_rum::is_session_erased(&deps, "proj-a", "sess-1").await?);
-
-    // Per-member tombstone key (matching `CacheReplayValkey::add_members`)
-    local
-        .set(
-            "replay:erased:proj-a:sess-1",
-            "1".to_string(),
-            std::time::Duration::from_secs(60),
-        )
-        .await?;
-    assert!(product_analytics_and_rum::is_session_erased(&deps, "proj-a", "sess-1").await?);
-
-    // JSON set index key
-    local
-        .set(
-            "replay:erased:proj-a",
-            serde_json::to_string(&vec!["sess-2"])?,
-            std::time::Duration::from_secs(60),
-        )
-        .await?;
-    assert!(product_analytics_and_rum::is_session_erased(&deps, "proj-a", "sess-2").await?);
-    assert!(!product_analytics_and_rum::is_session_erased(&deps, "proj-a", "sess-3").await?);
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        cache.set_add_with_expiry(&erased, "sess-1", day).await?;
+        assert!(product_analytics_and_rum::is_session_erased(&deps, &project, "sess-1").await?);
+        assert!(!product_analytics_and_rum::is_session_erased(&deps, &project, "sess-2").await?);
+        cache.delete(&erased).await?;
+    }
     Ok(())
 }
 

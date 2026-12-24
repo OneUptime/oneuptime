@@ -10,6 +10,20 @@ const INSTANCE: &str = "1cd8b1e6-41ab-4e40-a4c6-b8b1a7d1f9f0";
 const USER: &str = "0123456789abcdef0123456789abcdef";
 const CLOUD_ID: &str = "7b1f8a52-1d55-4c39-9a0e-6d1b0f2f6a11";
 
+/// What a server without Valkey keeps a copy of is named by how the keys start (#17582).
+#[test]
+fn a_copy_is_kept_of_all_that_is_remembered_of_events() {
+    for namespace in [
+        FEED_NAMESPACE,
+        PENDING_NAMESPACE,
+        NOTIFIED_NAMESPACE,
+        PROBE_ACTION_NAMESPACE,
+        VERSIONED_NAMESPACE,
+    ] {
+        assert!(namespace.starts_with(EVENT_KEYS_START), "{namespace}");
+    }
+}
+
 fn at(minute: u32) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 10, 30, 10, minute, 0)
         .single()

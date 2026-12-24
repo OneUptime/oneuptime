@@ -46,6 +46,7 @@ url = { workspace = true, optional = true }
 uuid.workspace = true
 
 [dev-dependencies]
+ou-cache = { workspace = true, features = ["testing"] }
 # The integration tests use the fixtures, which only the feature builds.
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-jobs.workspace = true

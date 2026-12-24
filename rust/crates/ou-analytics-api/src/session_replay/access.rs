@@ -9,6 +9,7 @@
 use super::*;
 use crate::read_scope::{PgResourceScopeStore, ReadGrants, ResourceKinds};
 use crate::telemetry_api::{refused_as_nodes_guard, AUTHENTICATION_REQUIRED_MESSAGE};
+use ou_cache::CacheStructures;
 use ou_db_pg::{HeldPermissions, PlanType};
 use ou_wire::ExceptionCode;
 
@@ -504,19 +505,10 @@ fn expired_message(expired: &ExpiredSession) -> String {
 /// Whether a data subject request erased the session (`isSessionErased`). A cache that cannot
 /// answer cannot tell, and what the session's own rows say is answered instead.
 async fn is_session_erased(state: &AnalyticsApiState, project_id: &str, session_id: &str) -> bool {
+    let erased = format!("{ERASED_SESSIONS_KEY_PREFIX}{project_id}");
     let cache = state.cache.backend();
-    let key = format!("{ERASED_SESSIONS_KEY_PREFIX}{project_id}");
-    match cache.as_valkey() {
-        Some(valkey) => valkey
-            .set_members(&key)
-            .await
-            .is_ok_and(|erased| erased.iter().any(|id| id == session_id)),
-        // One process, one cache: a key for each session.
-        None => cache
-            .get(&format!("{key}:{session_id}"))
-            .await
-            .is_ok_and(|erased| erased.is_some()),
-    }
+    let is_erased = cache.set_contains(&erased, session_id).await;
+    is_erased.unwrap_or(false)
 }
 
 /// Holds session replay to the plan it is sold with when billing is on

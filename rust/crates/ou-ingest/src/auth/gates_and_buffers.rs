@@ -4,8 +4,8 @@ use super::*;
 use crate::aws_firehose_metrics::StreamedSeriesMemory;
 use crate::dsym::{DsymStore, DsymStoreBackend, DsymUploadWorker, PgDsymStore};
 use crate::secondary_stores::{
-    DedupClaimOutcome, DedupNamespace, DedupStore, PgSecondaryFeedStore, SecondaryFeedStore,
-    ValkeyDedupStore,
+    CacheDedupStore, DedupClaimOutcome, DedupNamespace, DedupStore, PgSecondaryFeedStore,
+    SecondaryFeedStore,
 };
 use crate::telemetry_writer::{
     WriterSheds, DEFAULT_WRITER_CONCURRENT_INSERTS, DEFAULT_WRITER_MAX_INFLIGHT_BYTES,
@@ -13,6 +13,7 @@ use crate::telemetry_writer::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_cache::ServerCache;
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_jobs::{list_job, EnqueueJob, JobError, ListItems, PgJobQueue};
 use ou_monitor::snmp_trap_queue::SNMP_TRAP_LISTS_QUEUE;
@@ -693,7 +694,7 @@ pub struct TelemetryState {
     pub dsym_store: Option<Arc<dyn DsymStoreBackend>>,
     /// Serialized off-loop worker bounding concurrent dSYM uploads (429 + Retry-After).
     pub dsym_worker: Arc<DsymUploadWorker>,
-    /// Optional distributed deduplication store (e.g. [`ValkeyDedupStore`]); overrides in-memory ledgers when set.
+    /// Optional deduplication store (e.g. [`CacheDedupStore`]); overrides in-memory ledgers when set.
     pub distributed_dedup: Option<Arc<dyn DedupStore>>,
     /// Optional production specialized-feed store (e.g. [`PgSecondaryFeedStore`]); overrides `side_effects` when set.
     pub feed_store: Option<Arc<dyn SecondaryFeedStore>>,
@@ -797,23 +798,21 @@ impl TelemetryState {
     }
 
     /// Constructs a `TelemetryState` backed by PostgreSQL (`PgJobEnqueuer`,
-    /// `PgDsymStore`, `PgSecondaryFeedStore`) and optional Valkey
-    /// (`ValkeyDedupStore`, `ValkeyStreamReadingsStore`), falling back to local
-    /// in-memory dedup/stream ledgers when Valkey is unconfigured.
+    /// `PgDsymStore`, `PgSecondaryFeedStore`) and the server's `cache`
+    /// (`CacheDedupStore`, `ValkeyStreamReadingsStore`).
     pub fn postgres(
         key_store: Arc<dyn TelemetryKeyStore>,
         ingest_buffer: Arc<dyn IngestBuffer>,
         pool: PgPool,
-        valkey: Option<fred::prelude::Client>,
+        cache: Arc<dyn ServerCache>,
         gcp_oidc: Arc<dyn GcpOidcVerifier>,
         shedding: Arc<SheddingController>,
     ) -> Self {
-        let distributed_dedup: Option<Arc<dyn DedupStore>> = valkey
-            .as_ref()
-            .map(|c| Arc::new(ValkeyDedupStore::new(c.clone())) as Arc<dyn DedupStore>);
-        let stream_readings: Option<Arc<dyn CloudStreamReadingsStore>> = valkey.as_ref().map(|c| {
-            Arc::new(ValkeyStreamReadingsStore::new(c.clone())) as Arc<dyn CloudStreamReadingsStore>
+        let stream_readings = cache.as_valkey().map(|valkey| {
+            let readings = ValkeyStreamReadingsStore::new(valkey.client().clone());
+            Arc::new(readings) as Arc<dyn CloudStreamReadingsStore>
         });
+        let distributed_dedup: Arc<dyn DedupStore> = Arc::new(CacheDedupStore::new(cache));
         let dsym_store: Arc<dyn DsymStoreBackend> = Arc::new(PgDsymStore::new(pool.clone()));
         let feed_store: Arc<dyn SecondaryFeedStore> =
             Arc::new(PgSecondaryFeedStore::new(pool.clone()));
@@ -830,7 +829,7 @@ impl TelemetryState {
             dsyms: Arc::new(DsymStore::new()),
             dsym_store: Some(dsym_store),
             dsym_worker: Arc::new(DsymUploadWorker::new()),
-            distributed_dedup,
+            distributed_dedup: Some(distributed_dedup),
             feed_store: Some(feed_store),
             vercel_marketplace_client_secret: None,
             otlp_service: None,
@@ -930,8 +929,8 @@ impl TelemetryState {
         self
     }
 
-    /// Claims a deduplication key using `distributed_dedup` (Valkey) when configured,
-    /// falling back to the per-feed in-memory [`DeduplicationLedger`] otherwise.
+    /// Claims a deduplication key in the server's cache, or in the per-feed in-memory
+    /// [`DeduplicationLedger`] of a state made without one.
     pub async fn claim_dedup(&self, namespace: DedupNamespace, key: &str) -> DedupClaimOutcome {
         if let Some(ref store) = self.distributed_dedup {
             return store.claim(namespace, key, namespace.default_ttl()).await;
@@ -947,8 +946,7 @@ impl TelemetryState {
         }
     }
 
-    /// Releases a claimed deduplication key in `distributed_dedup` (Valkey) or the
-    /// in-memory fallback ledger.
+    /// Releases a claimed deduplication key where [`Self::claim_dedup`] claimed it.
     pub async fn release_dedup(&self, namespace: DedupNamespace, key: &str) {
         if let Some(ref store) = self.distributed_dedup {
             store.release(namespace, key).await;

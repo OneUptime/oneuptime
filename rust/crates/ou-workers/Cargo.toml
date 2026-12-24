@@ -60,6 +60,7 @@ uuid.workspace = true
 flate2.workspace = true
 http.workspace = true
 http-body-util.workspace = true
+ou-cache = { workspace = true, features = ["testing"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 # An outbound proxy, and tests run again in a child process behind it.

@@ -360,7 +360,7 @@ pub(super) const HUNTRESS_UNAVAILABLE_MESSAGE: &str =
 /// Where a delivery that started a run is remembered, under its workflow and its id
 /// (`HUNTRESS_DELIVERY_CACHE_NAMESPACE`): `<namespace>-<workflow id>:<svix-id>`, the key
 /// Node's GlobalCache keeps it under.
-pub(super) const HUNTRESS_DELIVERY_CACHE_NAMESPACE: &str = "huntress-workflow-delivery";
+pub const HUNTRESS_DELIVERY_CACHE_NAMESPACE: &str = "huntress-workflow-delivery";
 
 /// How long a delivery is remembered (`HUNTRESS_DELIVERY_REMEMBERED_FOR_SECONDS`): longer
 /// than Svix sends one again, and than Huntress keeps one to send by hand.

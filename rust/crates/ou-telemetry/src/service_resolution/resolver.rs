@@ -68,7 +68,9 @@ impl TelemetryServiceResolver {
     pub fn new(store: Arc<dyn TelemetryServiceStore>, shared: Arc<dyn CacheBackend>) -> Self {
         Self {
             store,
-            change_detector: ChangeDetector::new(Arc::clone(&shared)),
+            change_detector: ChangeDetector::new(Arc::new(LocalCacheBackend::new(
+                SERVICE_RESOLUTION_CACHE_MAX_ENTRIES,
+            ))),
             shared,
             resolutions: LocalCacheBackend::new(SERVICE_RESOLUTION_CACHE_MAX_ENTRIES),
             resource_resolutions: LocalCacheBackend::new(SERVICE_RESOLUTION_CACHE_MAX_ENTRIES),
@@ -80,6 +82,13 @@ impl TelemetryServiceResolver {
             dashboard_url: DashboardUrl::default(),
             maintenance_fences: LocalCacheBackend::new(MAINTENANCE_FENCE_MAX_ENTRIES),
         }
+    }
+
+    /// The same, keeping what each service and Deployment runs in `cache`, from which all
+    /// servers, and the next one, know what is a deploy.
+    pub fn with_versions_kept_in(mut self, cache: Arc<dyn ServerCache>) -> Self {
+        self.change_detector = ChangeDetector::new(cache);
+        self
     }
 
     /// The same, with the dashboard at `dashboard_url`, for the links of the lines it writes

@@ -11,7 +11,9 @@ mod webhooks_and_triggers;
 pub(crate) use member_routes::record_trigger;
 pub use member_routes::{start_run_by_hand, RunByHandAsk};
 pub use step_samples::StepSampleRun;
-pub use webhooks_and_triggers::{recognize_webhook_handshake, WebhookHandshakeAnswer};
+pub use webhooks_and_triggers::{
+    recognize_webhook_handshake, WebhookHandshakeAnswer, HUNTRESS_DELIVERY_CACHE_NAMESPACE,
+};
 
 use member_routes::*;
 use webhooks_and_triggers::*;
