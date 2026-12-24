@@ -5,7 +5,7 @@
 use crate::client::ProbeApiClient;
 use crate::receivers::{
     accept_any, forward_with_retries, normalize_source_ip, receive_and_forward, recv_from_any,
-    RateLimiter,
+    take_one, RateLimiter,
 };
 use crate::wire::SyslogMessage;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Utc};
@@ -619,7 +619,8 @@ impl SyslogReceiver {
                         // A failed receive is skipped.
                         if let Ok((length, peer)) = received {
                             let line = String::from_utf8_lossy(&datagram[..length]);
-                            self.ingest_line(&line, peer);
+                            let take = || self.ingest_line(&line, peer);
+                            take_one("A syslog message", peer, take).await;
                         }
                     }
                     accepted = accept_any(&tcp) => self.on_tcp_accept(accepted),
@@ -686,7 +687,8 @@ async fn handle_tcp_syslog_connection(
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 for frame in framer.push(&chunk[..n]) {
-                    receiver.ingest_line(&frame, peer);
+                    let take = || receiver.ingest_line(&frame, peer);
+                    take_one("A syslog message", peer, take).await;
                 }
                 if framer.has_protocol_error() {
                     tracing::debug!(

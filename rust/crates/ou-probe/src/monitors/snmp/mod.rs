@@ -29,6 +29,7 @@ pub use value_text::trap_value_text;
 
 use crate::monitors::network::wildcard_bind_addr;
 use crate::monitors::snmp_des::{snmp_des_cbc_decrypt, snmp_des_cbc_encrypt, SNMP_DES_KEY_LEN};
+use crate::unreadable::{self, Unreadable};
 use crate::wire::{
     ArpEntry, CdpNeighbor, FdbEntry, LldpNeighbor, ProbeAttempt, SnmpDataType,
     SnmpFibreChannelPort, SnmpInterface, SnmpMonitorResponse, SnmpOidResponse, SnmpSecurityLevel,

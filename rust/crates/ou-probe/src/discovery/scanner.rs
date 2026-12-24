@@ -1009,10 +1009,10 @@ pub(super) async fn answer_for(
     scan_id: &str,
     run: impl Future<Output = ()>,
 ) {
-    if let Err(panicked) = faults::caught(run).await {
-        let why = panicked.with_place();
-        tracing::error!(scan_id, "discovery scan was ended by {why}");
-        report_discovery_failure(client, scan_id, SCAN_NOT_RUN).await;
+    let what = format!("Discovery scan {scan_id}");
+    let ran = unreadable::checking(what, unreadable::part(run)).await;
+    if ran.is_none() {
+        report_discovery_failure(client, scan_id, SCAN_NOT_FINISHED).await;
     }
 }
 
@@ -1169,9 +1169,8 @@ async fn run_and_report_discovery_scan(
     }
 }
 
-/// What is said of a scan that an error in the probe's own code ended.
-const SCAN_NOT_RUN: &str = "The probe could not finish this scan because of an error in \
-    OneUptime's own code. The error is in the probe's log: please report it.";
+/// What is said of a scan that the probe's own code failed in.
+const SCAN_NOT_FINISHED: &str = "The probe could not finish this scan. The probe's log says why.";
 
 pub(super) async fn report_discovery_failure(
     client: &ProbeApiClient,

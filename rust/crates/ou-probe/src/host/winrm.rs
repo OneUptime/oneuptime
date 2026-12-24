@@ -358,7 +358,11 @@ pub fn parse_wmi_datetime_to_ms(value: Option<&str>) -> Option<i64> {
     }
     // WMI CIM datetime: 25 chars `YYYYMMDDHHMMSS.ffffff±OOO`
     let bytes = trimmed.as_bytes();
-    if bytes.len() != 25 || bytes[14] != b'.' || (bytes[21] != b'+' && bytes[21] != b'-') {
+    if !trimmed.is_ascii()
+        || bytes.len() != 25
+        || bytes[14] != b'.'
+        || (bytes[21] != b'+' && bytes[21] != b'-')
+    {
         return None;
     }
     let year: i32 = trimmed[0..4].parse().ok()?;
@@ -1297,6 +1301,11 @@ mod tests {
         let wmi_ms = parse_wmi_datetime_to_ms(Some("20260101010000.000000+060"));
         let iso_ms = parse_wmi_datetime_to_ms(Some("2026-01-01T00:00:00Z"));
         assert_eq!(wmi_ms, iso_ms);
+        // As many bytes, some of them of letters no date has.
+        assert_eq!(
+            parse_wmi_datetime_to_ms(Some("202é101010000.000000+060")),
+            None
+        );
 
         let fault = parse_wsman_xml_response(
             r#"<s:Envelope><s:Body><s:Fault><s:Reason><s:Text xml:lang="en-US">Access is denied (0x80070005)</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>"#,
