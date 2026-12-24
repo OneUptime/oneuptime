@@ -95,16 +95,16 @@ async fn metrics_are_counted_with_and_without_a_filter() -> TestResult {
     Ok(())
 }
 
-/// A window that opens and closes within a bucket holds the bucket's rows from its start on, and
-/// none after its end.
+/// A window that opens and closes within a bar holds the bar's rows from its start on, and none
+/// after its end, however long the bars are.
 #[tokio::test]
 async fn a_chart_counts_the_rows_of_its_window() -> TestResult {
     let (_db, clickhouse) =
         ou_testkit::or_skip!(fresh_clickhouse_tables(&["LogItemV3", "ExceptionItemV3"]).await?);
     let mut logs = Vec::new();
     let mut exceptions = Vec::new();
-    // One a minute, from 10:00 to 10:19.
-    for minute in 0..20 {
+    // One a minute, from 10:00 to 11:29.
+    for minute in 0..90 {
         logs.push(row(
             minute,
             json!({ "severityText": "Error", "severityNumber": 17, "body": "disk is full" }),
@@ -127,34 +127,52 @@ async fn a_chart_counts_the_rows_of_its_window() -> TestResult {
         ("/telemetry/logs/error-pattern-correlation", "timeline"),
         ("/telemetry/exceptions/histogram", "buckets"),
     ] {
-        let answer = ask(
-            &router,
-            path,
-            Some(json!({
-                "startTime": "2026-05-14T10:03:00Z",
-                "endTime": "2026-05-14T10:16:00Z",
-                "bucketSizeInMinutes": 5,
-                "chartType": "timeseries",
-                "pattern": "disk is full",
-            })),
-        )
-        .await?;
-        let counted: Vec<(&str, u64)> = answer[buckets]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|bucket| {
-                Some((
-                    bucket["time"].as_str()?.get(11..16)?,
-                    bucket["count"].as_f64()? as u64,
-                ))
-            })
-            .collect();
-        assert_eq!(
-            counted,
-            [("10:00", 2), ("10:05", 5), ("10:10", 5), ("10:15", 2)],
-            "{path}: {answer}"
-        );
+        for (minutes, start, end, bars) in [
+            (
+                5,
+                "10:03",
+                "10:16",
+                &[("10:00", 2), ("10:05", 5), ("10:10", 5), ("10:15", 2)][..],
+            ),
+            (
+                10,
+                "10:15",
+                "10:44",
+                &[("10:10", 5), ("10:20", 10), ("10:30", 10), ("10:40", 5)],
+            ),
+            (60, "10:15", "11:00", &[("10:00", 45), ("11:00", 1)]),
+            // Inside one bar.
+            (60, "10:21", "10:24", &[("10:00", 4)]),
+            (10, "10:21", "10:24", &[("10:20", 4)]),
+        ] {
+            let answer = ask(
+                &router,
+                path,
+                Some(json!({
+                    "startTime": format!("2026-05-14T{start}:00Z"),
+                    "endTime": format!("2026-05-14T{end}:00Z"),
+                    "bucketSizeInMinutes": minutes,
+                    "chartType": "timeseries",
+                    "pattern": "disk is full",
+                })),
+            )
+            .await?;
+            let counted: Vec<(&str, u64)> = answer[buckets]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|bucket| {
+                    Some((
+                        bucket["time"].as_str()?.get(11..16)?,
+                        bucket["count"].as_f64()? as u64,
+                    ))
+                })
+                .collect();
+            assert_eq!(
+                counted, bars,
+                "{path}, bars of {minutes} minutes from {start} to {end}: {answer}"
+            );
+        }
     }
     Ok(())
 }

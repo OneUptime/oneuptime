@@ -457,7 +457,7 @@ pub(super) fn build_log_events_statement(
     span_ids: &[String],
 ) -> Statement {
     let mut stmt = Statement::from_sql(format!(
-        "SELECT ifNull(traceId, '') AS traceId, ifNull(spanId, '') AS spanId, \
+        "SELECT traceId, spanId, \
          toString(timeUnixNano) AS timeUnixNano, \
          toString(ifNull(observedTimeUnixNano, 0)) AS observedTimeUnixNano, \
          toString(_part_offset) AS rowOffset, attributes, \
@@ -493,7 +493,7 @@ pub(super) fn build_log_titles_statement(
     log_filter: &TelemetryServiceFilter,
 ) -> Statement {
     let mut stmt = Statement::from_sql(format!(
-        "SELECT ifNull(traceId, '') AS traceId, ifNull(spanId, '') AS spanId, \
+        "SELECT traceId, spanId, \
          toString(timeUnixNano) AS timeUnixNano, \
          toString(ifNull(observedTimeUnixNano, 0)) AS observedTimeUnixNano, \
          toString(_part_offset) AS rowOffset, attributes, \
