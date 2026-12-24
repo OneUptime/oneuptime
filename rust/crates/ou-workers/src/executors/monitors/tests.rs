@@ -820,6 +820,64 @@ fn template_sync_remaining_paths_and_errors() {
     );
 }
 
+/// A person's roll-out goes on while a failed payment of the project is tried again, and stops
+/// once the plan's subscription or the metered one has ended (#17243).
+#[tokio::test]
+async fn live_pg_a_persons_roll_out_goes_by_the_projects_subscriptions(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pid = Uuid::new_v4();
+    let pid_str = pid.to_string();
+    let (user, team) = (Uuid::new_v4(), Uuid::new_v4());
+    for (table, row) in [
+        ("Project", json!({ "_id": pid, "name": "Acme" })),
+        (
+            "User",
+            json!({ "_id": user, "email": "editor@example.test", "slug": "editor" }),
+        ),
+        ("Team", json!({ "_id": team, "name": "Editors" })),
+        (
+            "TeamMember",
+            json!({ "userId": user, "teamId": team, "hasAcceptedInvitation": true }),
+        ),
+        (
+            "TeamPermission",
+            json!({ "teamId": team, "permission": "EditProjectMonitor" }),
+        ),
+    ] {
+        crate::test_helpers::seed_row(&pool, &pid_str, table, row).await?;
+    }
+    let pg_service = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig::default(),
+    ));
+    let cache = Arc::new(LocalCacheBackend::new(32));
+    let deps = ExecutorDeps::new(pool.clone(), pg_service, cache).with_billing_enabled(true);
+
+    for (column, status, goes_on) in [
+        ("paymentProviderSubscriptionStatus", "past_due", true),
+        ("paymentProviderSubscriptionStatus", "unpaid", false),
+        ("paymentProviderSubscriptionStatus", "active", true),
+        ("paymentProviderMeteredSubscriptionStatus", "past_due", true),
+        (
+            "paymentProviderMeteredSubscriptionStatus",
+            "canceled",
+            false,
+        ),
+        ("paymentProviderMeteredSubscriptionStatus", "expired", false),
+    ] {
+        let set = format!(r#"UPDATE "Project" SET "{column}" = $2 WHERE "_id" = $1"#);
+        sqlx::query(sqlx::AssertSqlSafe(set))
+            .bind(pid)
+            .bind(status)
+            .execute(&pool)
+            .await?;
+        let actor = TemplateChangeActor::load(&deps, pid, Some(user), None).await;
+        assert_eq!(actor.is_ok(), goes_on, "{column} {status}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_auto_import_rules(
 ) -> Result<(), Box<dyn std::error::Error>> {

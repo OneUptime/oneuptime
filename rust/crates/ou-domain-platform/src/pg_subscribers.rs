@@ -3,17 +3,23 @@
 //! single-statement idempotent unsubscribe, page/project subscriber policies,
 //! private-user email checks, resource validation, and owner email lookup.
 
-use crate::pg_store::{failed, id_of, id_text, PgPlatformStore, SYSTEM_ACTOR};
+use crate::pg_store::{
+    failed, id_of, id_text, PgPlatformStore, STORE_UNAVAILABLE_MESSAGE, SYSTEM_ACTOR,
+};
 use crate::state::{
     NoticeRecipient, StatusPageSubscriberFull, StatusPageSubscriberPolicy,
     StatusPageSubscriberRecord, StoreResult, SubscriberMessageTemplate,
     UnsubscribedSubscriberOutcome,
 };
+use crate::PlatformError;
 use chrono::{DateTime, Utc};
+use ou_db_pg::create_limit::{self, CreateLimit};
+use ou_db_pg::DbError;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
 use std::collections::HashSet;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Mirrors Node's `SubscriptionStatusUtil.isSubscriptionActive` (`SubscriptionStatus.ts:44-63`, `A4-T3-10`):
@@ -27,6 +33,19 @@ pub(crate) fn is_subscription_status_active(status: Option<&str>) -> bool {
         raw.to_ascii_lowercase().as_str(),
         "active" | "trialing" | "past_due"
     )
+}
+
+/// Why a limit let no subscriber in, as a visitor is told: in the limit's own words, or that the
+/// database cannot be reached.
+fn not_added(err: DbError) -> PlatformError {
+    if let DbError::BadData(message) = err {
+        return PlatformError::BadData(message);
+    }
+    tracing::warn!(error = %err, "The platform store could not ask whether there is room for a subscriber.");
+    PlatformError::ServiceUnavailable {
+        message: STORE_UNAVAILABLE_MESSAGE.to_string(),
+        retry_after_secs: None,
+    }
 }
 
 impl PgPlatformStore {
@@ -173,6 +192,7 @@ impl PgPlatformStore {
     pub(crate) async fn pg_upsert_subscriber_full(
         &self,
         sub: StatusPageSubscriberFull,
+        limits: &[Arc<dyn CreateLimit>],
     ) -> StoreResult<()> {
         let (Some(sub_uuid), Some(page_uuid), Some(project_uuid)) = (
             id_of(&sub.record.id),
@@ -195,6 +215,9 @@ impl PgPlatformStore {
         let created_at = sub.created_at.unwrap_or_else(Utc::now);
 
         let mut tx = self.pool().begin().await.map_err(failed)?;
+        create_limit::decide(limits, &mut tx)
+            .await
+            .map_err(not_added)?;
         let upsert_result = sqlx::query(
             r#"INSERT INTO "StatusPageSubscriber" (
                  "_id", "projectId", "statusPageId",

@@ -7,6 +7,7 @@
 //! need, into a [`PgHookRegistry`]; the server builds one registry from every crate's and
 //! hands it to each `PgService` through `PgServiceConfig::hooks`.
 
+use crate::create_limit::CreateLimit;
 use crate::job_with_record::JobWithRecord;
 use crate::metadata::find_table;
 use crate::project_references::ProjectReferenceWrite;
@@ -95,6 +96,9 @@ pub struct CreateBy {
     /// after `create` returns and release `RecordCreatedFollowUp` itself (Node's
     /// `CreatedNotificationHold`, as the `Caller`, e.g. `ToolImportApplier::create_policy`).
     pub caller_holds_follow_up: bool,
+    /// What the create is decided by together with its `INSERT` (Node's `getCreateLimit`): its
+    /// `on_before_create` hooks add to it (`ProjectCountLimit::hold`).
+    pub limits: Vec<Arc<dyn CreateLimit>>,
 }
 
 impl CreateBy {
@@ -107,6 +111,7 @@ impl CreateBy {
             fields_left_out: Vec::new(),
             server_set_columns: PgRow::new(),
             caller_holds_follow_up: false,
+            limits: Vec::new(),
         }
     }
 }
