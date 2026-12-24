@@ -14,7 +14,7 @@ use ou_config::js_json::{self, JsValue};
 use serde_json::Value;
 
 /// A JSON value, whichever way it is held.
-pub(crate) trait JsonValue {
+pub trait JsonValue {
     /// What a list of it holds.
     type Item: JsonValue;
 
@@ -27,12 +27,18 @@ pub(crate) trait JsonValue {
 
 /// What a JSON value is.
 #[derive(Debug)]
-pub(crate) enum View<'a, Item> {
+pub enum View<'a, Item> {
+    /// `null`.
     Null,
+    /// `true` or `false`.
     Bool(bool),
+    /// A number.
     Number(f64),
+    /// A text.
     String(&'a str),
+    /// A list, with its items.
     Array(&'a [Item]),
+    /// An object.
     Object,
 }
 

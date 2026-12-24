@@ -2,8 +2,9 @@
 //! `512 KiB` head+tail log truncation matching `SecretRedaction.ts`,
 //! `SensitiveValues.ts`, and `RunWorkflow.ts`.
 
-use crate::js;
+use crate::js::{self, JsonValue, View};
 use crate::types::{WorkflowVariable, WorkflowVariableType};
+use ou_config::js_json::{self, JsObject, JsValue};
 use serde_json::{Map, Value};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -185,56 +186,95 @@ pub fn redact_secrets_from_string(text: &str, secrets: &[String]) -> String {
         .collect()
 }
 
-/// Recursively scrubs `secrets` from BOTH object keys and string values across a JSON tree.
-pub fn redact_secrets_from_json(value: &Value, secrets: &[String]) -> Value {
-    if secrets.is_empty() {
-        return value.clone();
-    }
-    match value {
-        Value::String(s) => Value::String(redact_secrets_from_string(s, secrets)),
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|item| redact_secrets_from_json(item, secrets))
-                .collect(),
-        ),
-        Value::Object(map) => {
-            let mut out = Map::new();
-            for (k, v) in map {
-                let rk = redact_secrets_from_string(k, secrets);
-                let rv = redact_secrets_from_json(v, secrets);
-                out.insert(rk, rv);
+/// A JSON value a run writes down: as its steps hand it on, or as the trace on its row holds it.
+pub trait WrittenValue: JsonValue + Clone + for<'a> From<&'a str> {
+    /// This value with each text in it, an object's keys too, as `change` writes it.
+    fn with_texts(&self, change: &dyn Fn(&str) -> String) -> Self;
+
+    /// This object with `[REDACTED]` in each field that `is_hidden` picks. A value that is not an
+    /// object stays as it is.
+    fn without_fields(&self, is_hidden: &dyn Fn(&str, &Self) -> bool) -> Self;
+}
+
+impl WrittenValue for Value {
+    fn with_texts(&self, change: &dyn Fn(&str) -> String) -> Self {
+        match self {
+            Value::String(text) => change(text).into(),
+            Value::Array(items) => items.iter().map(|item| item.with_texts(change)).collect(),
+            Value::Object(fields) => {
+                let changed = fields
+                    .iter()
+                    .map(|(key, value)| (change(key), value.with_texts(change)));
+                changed.collect::<Map<_, _>>().into()
             }
-            Value::Object(out)
+            other => other.clone(),
         }
-        other => other.clone(),
+    }
+
+    fn without_fields(&self, is_hidden: &dyn Fn(&str, &Self) -> bool) -> Self {
+        let Value::Object(fields) = self else {
+            return self.clone();
+        };
+        let kept = fields
+            .iter()
+            .map(|(key, value)| match is_hidden(key, value) {
+                true => (key.clone(), WORKFLOW_LOG_REDACTED_VALUE.into()),
+                false => (key.clone(), value.clone()),
+            });
+        kept.collect::<Map<_, _>>().into()
     }
 }
 
-/// Redacts explicitly named sensitive argument or return-value fields to `[REDACTED]`.
-pub fn redact_sensitive_fields(values: &Value, sensitive_field_ids: &[&str]) -> Value {
-    let Value::Object(map) = values else {
-        return values.clone();
-    };
-    let mut out = Map::new();
-    for (k, v) in map {
-        if sensitive_field_ids.contains(&k.as_str()) {
-            out.insert(
-                k.clone(),
-                Value::String(WORKFLOW_LOG_REDACTED_VALUE.to_string()),
-            );
-        } else {
-            out.insert(k.clone(), v.clone());
+impl WrittenValue for JsValue {
+    fn with_texts(&self, change: &dyn Fn(&str) -> String) -> Self {
+        match self {
+            JsValue::String(text) => change(text).into(),
+            JsValue::Array(items) => {
+                JsValue::Array(items.iter().map(|item| item.with_texts(change)).collect())
+            }
+            JsValue::Object(fields) => {
+                let changed = fields
+                    .iter()
+                    .map(|(key, value)| (change(&key), value.with_texts(change)));
+                changed.collect::<JsObject>().into()
+            }
+            other => other.clone(),
         }
     }
-    Value::Object(out)
+
+    fn without_fields(&self, is_hidden: &dyn Fn(&str, &Self) -> bool) -> Self {
+        let JsValue::Object(fields) = self else {
+            return self.clone();
+        };
+        let kept = fields
+            .iter()
+            .map(|(key, value)| match is_hidden(&key, value) {
+                true => (key, WORKFLOW_LOG_REDACTED_VALUE.into()),
+                false => (key, value.clone()),
+            });
+        kept.collect::<JsObject>().into()
+    }
+}
+
+/// Recursively scrubs `secrets` from BOTH object keys and string values across a JSON tree.
+pub fn redact_secrets_from_json<V: WrittenValue>(value: &V, secrets: &[String]) -> V {
+    if secrets.is_empty() {
+        return value.clone();
+    }
+    value.with_texts(&|text| redact_secrets_from_string(text, secrets))
+}
+
+/// Redacts explicitly named sensitive argument or return-value fields to `[REDACTED]`.
+pub fn redact_sensitive_fields<V: WrittenValue>(values: &V, sensitive_field_ids: &[&str]) -> V {
+    values.without_fields(&|key, _| sensitive_field_ids.contains(&key))
 }
 
 /// What one sensitive value leaves to be redacted downstream (`CarriedValue`).
 #[derive(Clone)]
 struct CarriedValue {
-    /// The value as JSON: what tells two carried values apart.
-    json: String,
+    /// The value as JSON, which tells two carried values apart: with its keys in the order they
+    /// came in, and sorted.
+    json: [String; 2],
     /// The forms the whole value takes in text.
     whole_forms: Vec<String>,
     /// Every text to take out of logs: the whole forms, then long pieces.
@@ -252,20 +292,21 @@ impl fmt::Debug for CarriedValue {
 }
 
 /// `carryValue`: text of 8 or more characters, or an object or list holding
-/// text of 32 or more, counted in UTF-16 units as Node counts them. Whole
-/// forms are written as this crate writes JSON, the form values take in its
-/// logs and traces.
-fn carried_value(value: &Value) -> Option<CarriedValue> {
-    let json = value.to_string();
+/// text of 32 or more, counted in UTF-16 units as Node counts them. A whole
+/// object is looked for in both orders its keys can have here: the one they came
+/// in, and the sorted one, in which `serde_json`'s values are written.
+fn carried_value(value: &JsValue) -> Option<CarriedValue> {
+    let sorted = Value::from(value.clone());
+    let json = [js_json::stringify(value), js::json_stringify(&sorted)];
     match value {
-        Value::String(text) => {
+        JsValue::String(text) => {
             (js::utf16_len(text) >= MIN_CARRIED_STRING_LENGTH).then(|| CarriedValue {
                 json,
                 whole_forms: vec![text.clone()],
                 texts: vec![text.clone()],
             })
         }
-        Value::Array(_) | Value::Object(_) => {
+        JsValue::Array(_) | JsValue::Object(_) => {
             let mut found = Vec::new();
             collect_json_strings(value, &mut found);
             let mut pieces: Vec<String> = Vec::new();
@@ -277,9 +318,8 @@ fn carried_value(value: &Value) -> Option<CarriedValue> {
             if pieces.is_empty() {
                 return None;
             }
-            // Holding text, the value spans lines when indented, so its
-            // indented form always differs from its compact one.
-            let whole_forms = vec![json.clone(), format!("{value:#}")];
+            let mut whole_forms = vec![json[0].clone(), js_json::stringify_indented(value)];
+            whole_forms.extend([json[1].clone(), format!("{sorted:#}")]);
             let mut texts = whole_forms.clone();
             texts.extend(pieces);
             Some(CarriedValue {
@@ -319,26 +359,25 @@ impl SensitiveValues {
     }
 
     /// Carries every field in `return_values` whose ID appears in `sensitive_field_ids`.
-    pub fn carry(&mut self, return_values: &Value, sensitive_field_ids: &[&str]) {
-        let Value::Object(map) = return_values else {
-            return;
-        };
+    pub fn carry(&mut self, return_values: &JsValue, sensitive_field_ids: &[&str]) {
         for field_id in sensitive_field_ids {
-            if let Some(val) = map.get(*field_id) {
+            if let Some(val) = return_values.get(field_id) {
                 self.carry_value(val);
             }
         }
     }
 
     /// Carries an individual JSON value if it contains redactable sensitive text.
-    pub fn carry_value(&mut self, value: &Value) {
+    pub fn carry_value(&mut self, value: &JsValue) {
         let Some(entry) = carried_value(value) else {
             return;
         };
-        if self.carried_json.insert(entry.json.clone()) {
-            self.whole_forms.extend(entry.whole_forms.iter().cloned());
-            self.carried.push(entry);
+        if self.carried_json.contains(&entry.json[0]) {
+            return;
         }
+        self.carried_json.extend(entry.json.iter().cloned());
+        self.whole_forms.extend(entry.whole_forms.iter().cloned());
+        self.carried.push(entry);
     }
 
     /// Returns `true` when no sensitive values are currently carried.
@@ -359,10 +398,12 @@ impl SensitiveValues {
     }
 
     /// Checks whether `value` equals any carried sensitive value whole (compact or pretty JSON).
-    pub fn is_carried(&self, value: &Value) -> bool {
-        match value {
-            Value::String(text) => self.whole_forms.contains(text),
-            Value::Array(_) | Value::Object(_) => self.carried_json.contains(&value.to_string()),
+    pub fn is_carried<V: WrittenValue>(&self, value: &V) -> bool {
+        match value.view() {
+            View::String(text) => self.whole_forms.contains(text),
+            View::Array(_) | View::Object => {
+                !self.is_empty() && self.carried_json.contains(&value.stringify())
+            }
             _ => false,
         }
     }
@@ -370,37 +411,26 @@ impl SensitiveValues {
     /// Replaces any top-level field of `values` that matches a carried sensitive value whole
     /// with `[REDACTED]`. Node's version takes only objects; a value that is
     /// not an object is replaced whole when it is carried.
-    pub fn redact_carried_values(&self, values: &Value) -> Value {
-        let redacted = |value: &Value| {
-            if self.is_carried(value) {
-                Value::String(WORKFLOW_LOG_REDACTED_VALUE.to_string())
-            } else {
-                value.clone()
-            }
-        };
-        match values {
-            Value::Object(map) => Value::Object(
-                map.iter()
-                    .map(|(key, value)| (key.clone(), redacted(value)))
-                    .collect(),
-            ),
-            other => redacted(other),
+    pub fn redact_carried_values<V: WrittenValue>(&self, values: &V) -> V {
+        if !matches!(values.view(), View::Object) && self.is_carried(values) {
+            return WORKFLOW_LOG_REDACTED_VALUE.into();
         }
+        values.without_fields(&|_, value| self.is_carried(value))
     }
 }
 
-fn collect_json_strings(value: &Value, into: &mut Vec<String>) {
+fn collect_json_strings(value: &JsValue, into: &mut Vec<String>) {
     match value {
-        Value::String(s) => into.push(s.clone()),
-        Value::Array(items) => {
+        JsValue::String(text) => into.push(text.clone()),
+        JsValue::Array(items) => {
             for item in items {
                 collect_json_strings(item, into);
             }
         }
-        Value::Object(map) => {
-            for (k, v) in map {
-                into.push(k.clone());
-                collect_json_strings(v, into);
+        JsValue::Object(fields) => {
+            for (key, value) in fields.iter() {
+                into.push(key);
+                collect_json_strings(value, into);
             }
         }
         _ => {}

@@ -52,11 +52,11 @@ use crate::types::{
     DEFAULT_SCRIPT_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS, WORKFLOW_MAX_RESUME_DATA_BYTES,
 };
 use chrono::{DateTime, Utc};
+use ou_config::js_json::{self, JsObject, JsValue};
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_http_kit::SsrfPolicy;
 use ou_runtime::app_metrics::automation;
 use ou_sandbox::{DnsLookup, HttpBridge, SandboxRunner};
-use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -386,7 +386,7 @@ impl WorkflowEngine {
                 request: ExecuteWorkflowRequest {
                     workflow_id: record.workflow_id.clone(),
                     workflow_log_id: Some(record.workflow_log_id.clone()),
-                    data: json!({}),
+                    data: JsObject::new().into(),
                     is_test_run: log.is_some_and(|log| log.is_test_run),
                     is_dry_run: false,
                     call_chain: Vec::new(),
@@ -413,18 +413,18 @@ impl WorkflowEngine {
 /// What a run's log keeps of what the run started with, to run it again
 /// (Node's `getRunAgainColumns`): nothing for a test of one step, or for
 /// values whose JSON is longer than `MAX_TRIGGER_VALUES_LENGTH`.
-pub(super) fn kept_trigger_values(req: &ExecuteWorkflowRequest) -> Value {
+pub(super) fn kept_trigger_values(req: &ExecuteWorkflowRequest) -> JsValue {
     if req.run_only_component_id.is_some() {
-        return Value::Null;
+        return JsValue::Null;
     }
     // `returnValues || {}`
     let values = if crate::js::is_truthy(&req.data) {
         req.data.clone()
     } else {
-        json!({})
+        JsObject::new().into()
     };
-    if crate::js::utf16_len(&crate::js::json_stringify(&values)) > MAX_TRIGGER_VALUES_LENGTH {
-        Value::Null
+    if crate::js::utf16_len(&js_json::stringify(&values)) > MAX_TRIGGER_VALUES_LENGTH {
+        JsValue::Null
     } else {
         values
     }
