@@ -31,6 +31,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 use tokio::net::TcpListener;
 
+mod account_failures;
 mod blocked_project;
 mod chat_servers_away;
 mod chat_titles;

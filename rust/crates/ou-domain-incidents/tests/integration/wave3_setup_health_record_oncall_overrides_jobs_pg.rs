@@ -58,7 +58,7 @@ use ou_workers::executors::support::ExecutorDeps;
 use ou_workers::notices_on_their_way;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -410,8 +410,8 @@ async fn setup_health_full_senders_domains_certs_workspaces_telemetry_and_fleet_
     .bind(format!("smtp-{}", smtp_id.simple()))
     .bind(json!({
         "email": {
-            "failingSince": "2026-01-02",
-            "lastFailedAt": "Mon, 02 Jan 2026 03:04:05 GMT",
+            "failingSince": "2026-01-02T03:04:05.000Z",
+            "lastFailedAt": "2026-01-02T03:04:05.000Z",
             "lastFailure": "535 Authentication failed",
             "errorCode": "EAUTH"
         }
@@ -841,6 +841,26 @@ async fn setup_health_full_senders_domains_certs_workspaces_telemetry_and_fleet_
     assert!(
         !findings.is_empty(),
         "expected multiple setup-health findings across senders/domains/workspaces/fleet"
+    );
+    // Each sender of the project's own that fails, and what it does not send.
+    let senders = findings.iter().filter_map(|finding| {
+        let check = finding["check"].as_str()?;
+        let is_a_sender =
+            check == "project_twilio_config_failing" || check == "project_smtp_config_failing";
+        is_a_sender.then_some((
+            finding["values"]["config"].as_str()?,
+            finding["reason"].as_str()?,
+        ))
+    });
+    assert_eq!(
+        senders.collect::<BTreeMap<_, _>>(),
+        BTreeMap::from([
+            ("Project Mailer", ""),
+            ("Twilio Both", "sms_and_calls"),
+            ("Twilio Call Only Part", "calls"),
+            ("Twilio Calls", "calls"),
+            ("Twilio SMS", "sms"),
+        ])
     );
 
     // Hit /setup-health/summary & /setup-health/record (valid + invalid kind + invalid uuid)

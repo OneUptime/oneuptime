@@ -1,12 +1,16 @@
 //! What Twilio says of the server's own SMS and calls after it took them (#17970), and what a mail
 //! server says of one address (#17138): what the server's admins read of it, and what a project is
-//! told that it can send. What a mail service says became of an email is read by both (#18155).
+//! told that it can send. What a mail service says became of an email is read by both (#18155), and
+//! what stops a project's own phone account or mail server by its owners (#18118).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use axum::Router;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_app::AppServer;
@@ -436,6 +440,17 @@ async fn mail_server() -> TestResult<String> {
     Ok(port)
 }
 
+/// The settings of a server that sends its email through the mail server at `port` here.
+fn emails_through(port: &str) -> [(&str, &str); 5] {
+    [
+        ("GLOBAL_EMAIL_SERVER_TYPE", "custom-smtp"),
+        ("GLOBAL_EMAIL_FROM_EMAIL", "ops@example.com"),
+        ("GLOBAL_EMAIL_FROM_NAME", "OneUptime"),
+        ("GLOBAL_EMAIL_SMTP_HOST", "127.0.0.1"),
+        ("GLOBAL_EMAIL_SMTP_PORT", port),
+    ]
+}
+
 #[test]
 fn an_address_that_is_refused_says_nothing_of_the_other_emails() -> TestResult {
     on_a_stack_of_its_own(|| async {
@@ -443,14 +458,7 @@ fn an_address_that_is_refused_says_nothing_of_the_other_emails() -> TestResult {
             return Ok(());
         };
         let port = mail_server().await?;
-        let settings = [
-            ("GLOBAL_EMAIL_SERVER_TYPE", "custom-smtp"),
-            ("GLOBAL_EMAIL_FROM_EMAIL", "ops@example.com"),
-            ("GLOBAL_EMAIL_FROM_NAME", "OneUptime"),
-            ("GLOBAL_EMAIL_SMTP_HOST", "127.0.0.1"),
-            ("GLOBAL_EMAIL_SMTP_PORT", port.as_str()),
-        ];
-        let server = world.starts(&settings).await?;
+        let server = world.starts(&emails_through(&port)).await?;
         let test_to = |to: &'static str| {
             let headers = [("cookie", world.admin.as_str())];
             let (server, to) = (&server, json!({ "toEmail": to }));
@@ -474,6 +482,152 @@ fn an_address_that_is_refused_says_nothing_of_the_other_emails() -> TestResult {
         let why = refused[0]["reason"].as_str().unwrap_or_default();
         assert!(why.contains("550 5.1.1 User unknown"), "{email}");
         assert_eq!(world.goes_out(&server).await?["email"], true);
+        Ok(())
+    })
+}
+
+/// A project's own SMS and call gateway that lets it in no more, and a mail server of its own that
+/// cannot be reached: Setup Health names both, and the project's owner gets an email about each,
+/// through the server's own mail server. The next SMS that goes out ends the first.
+#[test]
+fn what_stops_a_projects_own_senders_is_told_to_its_owner() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(world) = World::new().await? else {
+            return Ok(());
+        };
+        let answers = Arc::new(AtomicU16::new(401));
+        let gateway = {
+            let answers = Arc::clone(&answers);
+            let app = Router::new().fallback(move || {
+                let status = StatusCode::from_u16(answers.load(Ordering::SeqCst));
+                async move { status.unwrap_or_default() }
+            });
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+            let url = format!("http://{}/pages", listener.local_addr()?);
+            tokio::spawn(async move { axum::serve(listener, app).await });
+            url
+        };
+        // Its test runs in a process of its own.
+        std::env::set_var("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1");
+        sqlx::query(r#"UPDATE "Project" SET "enableSmsNotifications" = TRUE"#)
+            .execute(&world.pool)
+            .await?;
+        let account: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "ProjectCallSMSConfig" ("version", "projectId", "name", "slug",
+                   "providerType", "providerConfig", "providerSecrets")
+               VALUES (1, $1, 'Pages', 'pages', 'Gateway', $2, $3) RETURNING "_id""#,
+        )
+        .bind(world.project)
+        .bind(json!({ "url": gateway }))
+        .bind(ou_crypto::encrypt(
+            r#"{"secret":"a-gateway-secret"}"#,
+            SECRET,
+        ))
+        .fetch_one(&world.pool)
+        .await?;
+        let mail_server: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "ProjectSMTPConfig" ("version", "projectId", "name", "slug",
+                   "hostname", "port", "secure", "fromEmail", "fromName")
+               VALUES (1, $1, 'Subscribers', 'subscribers', '127.0.0.1', 25, FALSE,
+                   'status@example.com', 'Acme') RETURNING "_id""#,
+        )
+        .bind(world.project)
+        .fetch_one(&world.pool)
+        .await?;
+        let port = mail_server().await?;
+        let server = world.starts(&emails_through(&port)).await?;
+
+        let project = world.project.to_string();
+        let as_owner = [("cookie", world.owner.as_str()), ("tenantid", &project)];
+        let sends = |kind: &'static str, asked: Value| {
+            let (server, as_owner) = (&server, &as_owner);
+            async move {
+                let path = format!("/api/notification/{kind}/test");
+                let answer = post_json(&server.router, &path, &asked, as_owner).await?;
+                TestResult::Ok((answer.status, answer.body))
+            }
+        };
+        let an_sms = json!({ "callSMSConfigId": account, "toPhone": "+14155550101" });
+        let an_email = json!({ "smtpConfigId": mail_server, "toEmail": "ada@example.com" });
+        // What Setup Health says will not arrive: through which sender, and why.
+        let named = || async {
+            let path = "/api/setup-health?refresh=true";
+            let answer = get(&server.router, path, &as_owner).await?;
+            assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+            let health = answer.json()?;
+            let findings = health["findings"].as_array().ok_or("no findings")?;
+            let of_senders = findings.iter().filter(|finding| {
+                let check = finding["check"].as_str().unwrap_or_default();
+                check.starts_with("project_twilio") || check.starts_with("project_smtp")
+            });
+            let of_senders = of_senders.map(|finding| {
+                let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+                [
+                    text(&finding["level"]),
+                    text(&finding["values"]["config"]),
+                    text(&finding["details"]),
+                ]
+            });
+            TestResult::Ok(of_senders.collect::<Vec<_>>())
+        };
+        assert_eq!(named().await?, Vec::<[String; 3]>::new());
+
+        let mut expected = Vec::new();
+        for (kind, asked, config, why) in [
+            (
+                "sms",
+                &an_sms,
+                "Pages",
+                "Not delivered: the SMS and call gateway answered HTTP 401.",
+            ),
+            (
+                "smtp-config",
+                &an_email,
+                "Subscribers",
+                "SMTP server host 127.0.0.1 is not allowed: loopback address.",
+            ),
+        ] {
+            // Twice, and told of once.
+            for _ in 0..2 {
+                let (status, body) = sends(kind, asked.clone()).await?;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}: {body}");
+            }
+            expected.push(["pages_will_not_arrive", config, why].map(str::to_owned));
+            assert_eq!(named().await?, expected);
+        }
+        // The emails that the server's own mail server took.
+        let emails = || async {
+            let taken: Vec<(String, String)> = sqlx::query_as(
+                r#"SELECT "toEmail", "subject" FROM "EmailLog"
+                   WHERE "projectSmtpConfigId" IS NULL AND "status" = 'Success'
+                   ORDER BY "createdAt""#,
+            )
+            .fetch_all(&world.pool)
+            .await?;
+            TestResult::Ok(taken)
+        };
+        let started = Instant::now();
+        while emails().await?.len() < 2 && started.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let (told, subjects): (Vec<_>, Vec<_>) = emails().await?.into_iter().unzip();
+        assert!(
+            told.iter().all(|email| email.starts_with("owner-")),
+            "{told:?}"
+        );
+        assert_eq!(
+            subjects,
+            [
+                "Gateway config Pages isn't sending for Acme",
+                "SMTP config Subscribers isn't sending for Acme",
+            ]
+        );
+
+        answers.store(200, Ordering::SeqCst);
+        let (status, body) = sends("sms", an_sms).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(named().await?, expected.split_off(1));
+        assert_eq!(emails().await?.len(), 2);
         Ok(())
     })
 }

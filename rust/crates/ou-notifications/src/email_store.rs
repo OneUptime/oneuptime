@@ -24,16 +24,14 @@ use uuid::Uuid;
 
 use crate::email_log::{js_slice, EmailLogRow, MAX_EMAIL_STATUS_MESSAGE_LENGTH};
 use crate::email_logos::MAX_LOGO_FILE_BYTES;
+use crate::email_service::MailService;
 use crate::email_settings::ServerEmailSettings;
 use crate::email_templates::EmailBranding;
 use crate::handlebars::is_js_space;
 use crate::notification_records::NotificationRecords;
-use crate::sending_health::{
-    record_project_sending_outcome, record_server_sending_outcome, ProjectSenderType,
-    ProjectSendingOutcome, ProjectSendingPart, ServerSendingOutcome,
-};
+use crate::project_sending::{record_project_sending_outcome, ProjectSendingOutcome};
+use crate::sending_health::{record_server_sending_outcome, ServerSendingOutcome};
 use crate::white_label_gate::is_white_label_allowed;
-use chrono::Utc;
 
 /// The row the server's settings are saved in (`ObjectID.getZeroObjectID()`).
 pub const GLOBAL_CONFIG_ID: &str = "00000000-0000-0000-0000-000000000000";
@@ -72,14 +70,12 @@ pub trait EmailStore: NotificationRecords {
     /// (`#14455` Finding 2, `ServerSendingOutcomes`).
     async fn record_server_email_outcome(&self, _outcome: &ServerSendingOutcome) {}
 
-    /// Records a real project custom SMTP send outcome in `ProjectSMTPConfig.sendingHealth`
-    /// (`#14455` Finding 2, `ProjectSendingOutcomes`).
-    async fn record_project_smtp_outcome(
+    /// Writes down how an email through a project's own mail server went, and has the project's
+    /// owners told through `_mail` when that server starts to fail.
+    async fn record_project_email_outcome(
         &self,
-        _project_id: &str,
-        _smtp_config_id: &str,
-        _succeeded: bool,
-        _reason: Option<&str>,
+        _outcome: &ProjectSendingOutcome,
+        _mail: &MailService,
     ) {
     }
 
@@ -420,34 +416,16 @@ impl EmailStore for PgEmailStore {
         }
     }
 
-    async fn record_project_smtp_outcome(
+    async fn record_project_email_outcome(
         &self,
-        project_id: &str,
-        smtp_config_id: &str,
-        succeeded: bool,
-        reason: Option<&str>,
+        outcome: &ProjectSendingOutcome,
+        mail: &MailService,
     ) {
         let Some(pool) = self.service.primary_pool() else {
             return;
         };
-        let (Ok(pid), Ok(sid)) = (
-            Uuid::try_parse(project_id.trim()),
-            Uuid::try_parse(smtp_config_id.trim()),
-        ) else {
-            return;
-        };
-        let outcome = ProjectSendingOutcome {
-            project_id: pid,
-            sender_type: ProjectSenderType::SmtpConfig,
-            sender_id: sid,
-            part: ProjectSendingPart::Email,
-            succeeded,
-            failure_reason: reason.map(str::to_owned),
-            error_code: None,
-            at: Utc::now(),
-        };
-        if let Err(err) = record_project_sending_outcome(pool, &outcome, None).await {
-            tracing::warn!(error = %err, "Failed to record project SMTP sending outcome");
+        if let Err(error) = record_project_sending_outcome(pool, outcome, Some(mail)).await {
+            tracing::warn!(%error, "It could not be written down how a project's own mail server did");
         }
     }
 

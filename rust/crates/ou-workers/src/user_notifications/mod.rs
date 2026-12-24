@@ -554,23 +554,11 @@ pub trait SendResultObserver: Send + Sync + fmt::Debug {
     async fn send_result_written(&self, timeline_id: Uuid, status: &str, status_before: &str);
 }
 
-/// A call or an SMS that its provider did not take, and whose that is.
-struct NotTaken {
-    not_sent: NotSent,
-    failed: FailedSend,
-}
-
 /// Why a call or an SMS was not taken, `delivery` told it as OneUptime Health > Delivery counts
 /// it (Twilio's code, or the HTTP status a provider answered).
-fn failed_with(delivery: &mut DeliveryDispatch, error: &TelephonyError) -> NotTaken {
-    delivery.set_failure_reason(telephony_failure_reason(error));
-    NotTaken {
-        not_sent: NotSent {
-            why: error.to_string(),
-            another_try: error.another_try(),
-        },
-        failed: FailedSend::of_telephony(error),
-    }
+fn failed_with(delivery: &mut DeliveryDispatch, error: TelephonyError) -> TelephonyError {
+    delivery.set_failure_reason(telephony_failure_reason(&error));
+    error
 }
 
 /// The channel a direct message to a person in `workspace_type` is counted on, or `None` for

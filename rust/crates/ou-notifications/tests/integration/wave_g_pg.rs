@@ -76,10 +76,7 @@ use ou_notifications::router::stores::{
 };
 use ou_notifications::router::{EmailEventSecrets, NotificationRouterState};
 use ou_notifications::rules::UserOnCallPageStatus;
-use ou_notifications::sending_health::{
-    ProjectSenderType, ProjectSendingOutcome, ProjectSendingPart, ServerSendingChannel,
-    ServerSendingOutcome,
-};
+use ou_notifications::sending_health::{ServerSendingChannel, ServerSendingOutcome};
 use ou_notifications::slack::{markdown_to_slack_mrkdwn, SlackClient};
 use ou_notifications::smpp_snpp::parse_snpp_response_line;
 use ou_notifications::smtp_egress::EgressPolicy;
@@ -798,22 +795,6 @@ async fn notification_data_store_trait_default_methods_behave_safely() -> TestRe
     );
     store
         .record_server_sending_health(&ServerSendingOutcome::success(ServerSendingChannel::Sms))
-        .await?;
-    store
-        .record_project_call_sms_sending_health(
-            "p",
-            "c",
-            &ProjectSendingOutcome {
-                project_id: Uuid::new_v4(),
-                sender_type: ProjectSenderType::CallSmsConfig,
-                sender_id: Uuid::new_v4(),
-                part: ProjectSendingPart::Sms,
-                succeeded: true,
-                failure_reason: None,
-                error_code: None,
-                at: Utc::now(),
-            },
-        )
         .await?;
     assert_eq!(store.deactivate_push_device("tok").await?, 0);
     assert!(store.load_or_create_vapid_keys().await?.is_none());

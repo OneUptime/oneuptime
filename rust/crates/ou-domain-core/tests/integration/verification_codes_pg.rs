@@ -6,7 +6,7 @@ use super::local_service::LocalService;
 use axum::http::{Method, StatusCode};
 use ou_notifications::saved_telephony::save_server_telephony;
 use ou_testkit::or_skip;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -105,6 +105,71 @@ async fn a_code_that_does_not_go_out_is_not_said_to_be_on_its_way() -> TestResul
         assert_eq!(status, StatusCode::OK, "{kind}: {stands}");
         assert_eq!(stands["codeState"], "active", "{kind}");
     }
+    Ok(())
+}
+
+/// A project's own account that fails is still what its codes go out through, and it works again
+/// with the one that does.
+#[tokio::test]
+async fn a_code_goes_out_through_a_projects_own_account_that_failed_before() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let scene = Scene::start_on(pool.clone(), Server::default()).await?;
+    let members = scene.team("ProjectMember").await?;
+    let (olive, _) = scene.person(false, &[members]).await?;
+    let gateway = LocalService::start().await?;
+    gateway.answer("/send", StatusCode::OK, json!({}));
+    std::env::set_var("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1");
+    sqlx::query(r#"UPDATE "Project" SET "enableSmsNotifications" = TRUE"#)
+        .execute(&pool)
+        .await?;
+    let refused = json!({ "account": {
+        "failingSince": "2026-12-20T09:00:00.000Z", "lastFailedAt": "2026-12-24T09:00:00.000Z",
+        "lastFailure": "Not delivered: the SMS and call gateway answered HTTP 401.",
+    } });
+    sqlx::query(
+        r#"INSERT INTO "ProjectCallSMSConfig" ("version", "projectId", "name", "slug",
+               "providerType", "providerConfig", "providerSecrets", "isProjectDefault",
+               "sendingHealth", "failingNoticeSentToOwners")
+           VALUES (1, $1, 'Gateway', 'gateway', 'Gateway', $2, $3, TRUE, $4, TRUE)"#,
+    )
+    .bind(scene.project)
+    .bind(json!({ "url": gateway.url("/send") }))
+    .bind(ou_crypto::encrypt(
+        r#"{"secret":"a-gateway-secret"}"#,
+        SECRET,
+    ))
+    .bind(refused)
+    .execute(&pool)
+    .await?;
+    let number = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserSMS" ("_id", "version", "projectId", "userId", "phone", "isVerified",
+               "verificationCode") VALUES ($1, 1, $2, $3, $4, FALSE, 'the code before')"#,
+    )
+    .bind(number)
+    .bind(scene.project)
+    .bind(olive.id)
+    .bind(NUMBER)
+    .execute(&pool)
+    .await?;
+
+    let item = || Some(json!({ "itemId": number }));
+    let uri = "/api/user-sms/verification-status";
+    let (_, stands) = scene.ask(&olive, Method::POST, uri, item()).await?;
+    assert_eq!(stands["cannotSendReason"], Value::Null, "{stands}");
+    let uri = "/api/user-sms/resend-verification-code";
+    let (status, stands) = scene.ask(&olive, Method::POST, uri, item()).await?;
+    assert_eq!(status, StatusCode::OK, "{stands}");
+    assert_eq!(stands["codeState"], "active", "{stands}");
+
+    let (health, is_told): (Value, bool) = sqlx::query_as(
+        r#"SELECT "sendingHealth", "failingNoticeSentToOwners" FROM "ProjectCallSMSConfig""#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(health["account"].get("failingSince").is_none(), "{health}");
+    assert!(health["sms"]["lastSucceededAt"].is_string(), "{health}");
+    assert!(!is_told);
     Ok(())
 }
 
