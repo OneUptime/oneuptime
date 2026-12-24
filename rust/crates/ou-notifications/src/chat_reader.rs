@@ -14,6 +14,13 @@ use crate::chat_members::{try_find_readable, write_refusal, ChatMember, ChatRefu
 /// A row as the member reads it.
 pub(crate) type Row = Map<String, Value>;
 
+/// The server's own address, from its Dashboard's.
+pub(crate) fn server_address(dashboard_url: &str) -> Option<&str> {
+    dashboard_url
+        .trim_end_matches('/')
+        .strip_suffix("/dashboard")
+}
+
 /// Who reads in a chat, and where their project is read.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ChatReader<'a> {

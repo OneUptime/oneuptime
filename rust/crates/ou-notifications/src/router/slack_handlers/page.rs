@@ -4,38 +4,27 @@
 //! ```text
 //! /oneuptime page @nawaz The checkout API is throwing 500s
 //! ```
-//!
-//! Slack waits three seconds, so it is answered first: the page is made behind the request, as
-//! the member the Slack account is connected to, and they are told where they asked.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use axum::Json;
 use futures::future::join_all;
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use super::answer::SlackPlace;
+use super::form::{input, modal, option, plain, text_box_of, Problems};
 use super::form_origin::FormOrigin;
-use crate::chat_answers::ChatAnswer;
-use crate::chat_members::{
-    member_in_project, member_in_workspace, ChatMember, ChatRefusal, ChatWorkspace,
-};
+use crate::chat_members::{ChatMember, ChatRefusal};
 use crate::chat_pages::{
     paging, ChatPage, ChatPages, Choice, MentionedMember, MentionedPerson, PageAsked, PageForm,
     PagePlace, PageText, SubmittedPage, OBSERVERS, RESPONDERS,
 };
-use crate::router::workspace_common::{
-    bot_token_of, chat_pages_of, database_of, slack_bot_token_for_workspace, slack_client_for_state,
-};
+use crate::chat_reader::{text_of, Row};
+use crate::router::workspace_common::chat_pages_of;
 use crate::router::NotificationRouterState;
 use crate::slack::typed_text::page_tokens;
 use crate::slack::{build_slack_blocks, SlackBlockInput};
-use crate::workspace_app_outcomes::SlackRequestWorkspace;
 
 /// The form's callback id.
 pub(super) const SUBMIT_PAGE_SOMEONE: &str = "SubmitPageSomeone";
@@ -45,137 +34,63 @@ const WHO: &str = "pageTargets";
 const MESSAGE: &str = "pageMessage";
 const PAGE_AS: &str = "pageAs";
 
-/// `/oneuptime page`, as somebody ran it.
-#[derive(Debug)]
-pub(super) struct PageCommand {
-    /// What follows the command, from "page" on.
-    pub(super) text: String,
-    pub(super) slack_user_id: String,
-    pub(super) channel_id: Option<String>,
-    pub(super) channel_name: Option<String>,
-    pub(super) response_url: Option<String>,
-    /// Opens a form, for three seconds.
-    pub(super) trigger_id: Option<String>,
-}
-
-/// Runs the command behind the request. Slack shows nothing of its own for the empty answer.
-pub(super) fn run_command(
-    state: Arc<NotificationRouterState>,
-    member: ChatMember,
-    command: PageCommand,
-) -> Response {
-    ou_runtime::requests::spawn(async move {
-        let Some(bot_token) = bot_token_of(&state, member.project_id, "Slack").await else {
-            tracing::warn!(project_id = %member.project_id, "No Slack bot to answer a page with.");
-            return;
-        };
-        let place = SlackPlace {
-            slack: slack_client_for_state(&state),
-            bot_token,
-            slack_user_id: command.slack_user_id.clone(),
-            channel_id: command.channel_id.clone(),
-            thread_ts: None,
-            response_url: command.response_url.clone(),
-        };
-        if let Err(refusal) = command.run(&state, &member, &place).await {
-            refuse(&place, &refusal).await;
-        }
-    });
-    StatusCode::OK.into_response()
-}
-
-/// The form, submitted: a field left wrong is said in the form, which stays open; else the form
-/// closes and the page goes out.
-pub(super) fn submit_form(
-    state: Arc<NotificationRouterState>,
-    workspace: SlackRequestWorkspace,
-    slack_user_id: &str,
-    payload: &Value,
-) -> Response {
-    let metadata = payload
-        .pointer("/view/private_metadata")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let (value, origin) = FormOrigin::read(metadata);
-    let submitted = submitted_page(payload, value);
-    if let Some(problems) = submitted.problems() {
-        let errors: Map<String, Value> = [(WHO, problems.who), (MESSAGE, problems.message)]
-            .into_iter()
-            .filter_map(|(field, problem)| Some((field.to_owned(), json!(problem?))))
-            .collect();
-        return Json(json!({ "response_action": "errors", "errors": errors })).into_response();
-    }
-    let slack_user_id = slack_user_id.to_owned();
-    ou_runtime::requests::spawn(async move {
-        page_submitted(&state, &workspace, slack_user_id, &submitted, origin).await;
-    });
-    Json(json!({ "response_action": "clear" })).into_response()
-}
-
-/// A form's fields as Slack sends them.
-fn submitted_page(payload: &Value, value: String) -> SubmittedPage {
-    let field =
-        |name: &str, at: &str| payload.pointer(&format!("/view/state/values/{name}/{name}/{at}"));
-    let picked = field(WHO, "selected_options")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|option| Some(option.get("value")?.as_str()?.to_owned()))
-        .collect();
-    let message = field(MESSAGE, "value").and_then(Value::as_str);
-    let page_as = field(PAGE_AS, "selected_option/value").and_then(Value::as_str);
-    SubmittedPage {
-        picked,
-        message: message.unwrap_or_default().to_owned(),
-        as_observers: page_as == Some(OBSERVERS.0),
-        value,
-    }
-}
-
-async fn page_submitted(
+/// Pages whom `text` names, or opens the form. `text` is what was typed from "page" on, as Slack
+/// sends it.
+pub(super) async fn run_command(
     state: &NotificationRouterState,
-    workspace: &SlackRequestWorkspace,
-    slack_user_id: String,
-    submitted: &SubmittedPage,
-    origin: FormOrigin,
-) {
-    let Some((pool, _)) = database_of(state) else {
-        return;
+    member: &ChatMember,
+    place: &SlackPlace,
+    text: &str,
+) -> Result<(), ChatRefusal> {
+    let Some(pages) = chat_pages_of(state, member, WorkspaceType::Slack) else {
+        return Ok(());
     };
-    let workspace = ChatWorkspace::SlackRequest(workspace);
-    let auth = state.auth_resolver.as_deref();
-    let (member, bot_token) = match origin.project_id {
-        Some(project_id) => (
-            member_in_project(pool, auth, workspace, project_id, &slack_user_id).await,
-            bot_token_of(state, project_id, "Slack").await,
-        ),
-        None => (
-            member_in_workspace(pool, auth, workspace, &slack_user_id).await,
-            slack_bot_token_for_workspace(pool, state, workspace).await,
-        ),
+    let text = PageText::read(&page_tokens(text));
+    let channel_id = place.sender.channel_id.as_deref().unwrap_or_default();
+    let mentioned = mentioned_members(&pages, place, &text.people);
+    let (subject, targets, names) = match pages.asked(&text, channel_id, mentioned).await? {
+        PageAsked::Page {
+            subject,
+            targets,
+            names,
+        } => (subject, targets, names),
+        PageAsked::Form(form) => {
+            let view = view_of(&form, &place.sender.origin(member.project_id));
+            return place.open(&view, "page someone").await;
+        }
     };
-    let Some(bot_token) = bot_token else {
-        tracing::warn!("No Slack bot to answer a submitted page with.");
-        return;
+    place.answer(&paging(&names, &subject)).await;
+    let page = ChatPage {
+        targets,
+        message: &text.message,
+        subject: &subject,
+        as_observers: text.as_observers,
+        place: place_of(place),
     };
-    let place = SlackPlace {
-        slack: slack_client_for_state(state),
-        bot_token,
-        slack_user_id,
-        channel_id: origin.channel_id,
-        thread_ts: origin.thread_ts,
-        response_url: None,
+    page_and_answer(&pages, place, page).await
+}
+
+/// A sent form, or what is wrong in it. `value` is what it was opened about.
+pub(super) fn read_form(sent: &Row, value: String) -> Result<SubmittedPage, Problems> {
+    let picked = sent.get(WHO).and_then(Value::as_array);
+    let picked = picked.into_iter().flatten().filter_map(Value::as_str);
+    let submitted = SubmittedPage {
+        picked: picked.map(str::to_owned).collect(),
+        message: text_of(sent, MESSAGE).unwrap_or_default().to_owned(),
+        as_observers: text_of(sent, PAGE_AS) == Some(OBSERVERS.0),
+        value,
     };
-    let paged = match member {
-        Ok(member) => page_of_form(state, &member, &place, submitted).await,
-        Err(refusal) => Err(refusal),
-    };
-    if let Err(refusal) = paged {
-        refuse(&place, &refusal).await;
+    match submitted.problems() {
+        Some(problems) => Err([(WHO, problems.who), (MESSAGE, problems.message)]
+            .into_iter()
+            .filter_map(|(field, problem)| Some((field, problem?)))
+            .collect()),
+        None => Ok(submitted),
     }
 }
 
-async fn page_of_form(
+/// Pages what a sent form says.
+pub(super) async fn send(
     state: &NotificationRouterState,
     member: &ChatMember,
     place: &SlackPlace,
@@ -190,78 +105,9 @@ async fn page_of_form(
         message: &submitted.message,
         subject: &subject,
         as_observers: submitted.as_observers,
-        place: place_of(place, None),
+        place: place_of(place),
     };
     page_and_answer(&pages, place, page).await
-}
-
-impl PageCommand {
-    async fn run(
-        &self,
-        state: &NotificationRouterState,
-        member: &ChatMember,
-        place: &SlackPlace,
-    ) -> Result<(), ChatRefusal> {
-        let Some(pages) = chat_pages_of(state, member, WorkspaceType::Slack) else {
-            return Ok(());
-        };
-        let text = PageText::read(&page_tokens(&self.text));
-        let channel_id = self.channel_id.as_deref().unwrap_or_default();
-        let mentioned = mentioned_members(&pages, place, &text.people);
-        let (subject, targets, names) = match pages.asked(&text, channel_id, mentioned).await? {
-            PageAsked::Page {
-                subject,
-                targets,
-                names,
-            } => (subject, targets, names),
-            PageAsked::Form(form) => {
-                return self
-                    .open(place, member, &form, pages.reader.product_name)
-                    .await;
-            }
-        };
-        place.answer(&paging(&names, &subject)).await;
-        let page = ChatPage {
-            targets,
-            message: &text.message,
-            subject: &subject,
-            as_observers: text.as_observers,
-            place: place_of(place, self.channel_name.as_deref()),
-        };
-        page_and_answer(&pages, place, page).await
-    }
-
-    async fn open(
-        &self,
-        place: &SlackPlace,
-        member: &ChatMember,
-        form: &PageForm,
-        product_name: &str,
-    ) -> Result<(), ChatRefusal> {
-        let origin = FormOrigin {
-            channel_id: self.channel_id.clone(),
-            thread_ts: None,
-            project_id: Some(member.project_id),
-        };
-        let too_late = || {
-            ChatRefusal::Said(format!(
-                "{product_name} couldn't open the form to page someone in time. Please run the command again."
-            ))
-        };
-        let trigger_id = self.trigger_id.as_deref().ok_or_else(too_late)?;
-        let view = view_of(form, &origin);
-        match place
-            .slack
-            .views_open(&place.bot_token, trigger_id, &view)
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(error) => {
-                tracing::debug!(%error, "Slack did not open the form to page someone.");
-                Err(too_late())
-            }
-        }
-    }
 }
 
 /// Who was mentioned, with what tells who they are in OneUptime. Slack is asked only for somebody
@@ -298,10 +144,10 @@ async fn mentioned_members(
 }
 
 /// Where the page's progress is shown.
-fn place_of<'a>(place: &'a SlackPlace, channel_name: Option<&'a str>) -> Option<PagePlace<'a>> {
+fn place_of(place: &SlackPlace) -> Option<PagePlace<'_>> {
     Some(PagePlace {
-        channel_id: place.channel_id.as_deref()?,
-        channel_name: channel_name.unwrap_or_default(),
+        channel_id: place.sender.channel_id.as_deref()?,
+        channel_name: place.sender.channel_name.as_deref().unwrap_or_default(),
         team_id: None,
         is_chat: false,
     })
@@ -318,34 +164,8 @@ async fn page_and_answer(
     Ok(())
 }
 
-async fn refuse(place: &SlackPlace, refusal: &ChatRefusal) {
-    let why = refusal.text(ChatWorkspace::Slack(""));
-    place.answer(&ChatAnswer::plain(&why)).await;
-}
-
-fn plain(text: &str) -> Value {
-    json!({ "type": "plain_text", "text": text })
-}
-
-fn option(label: &str, value: &str) -> Value {
-    json!({ "text": plain(label), "value": value })
-}
-
 fn option_of(choice: &Choice) -> Value {
     option(&choice.label, &choice.value)
-}
-
-/// A field of the form.
-fn input(name: &str, label: &str, hint: &str, is_optional: bool, mut element: Value) -> Value {
-    element["action_id"] = json!(name);
-    json!({
-        "type": "input",
-        "block_id": name,
-        "optional": is_optional,
-        "label": plain(label),
-        "hint": plain(hint),
-        "element": element,
-    })
 }
 
 /// The form as a Slack modal.
@@ -402,7 +222,7 @@ fn view_of(form: &PageForm, origin: &FormOrigin) -> Value {
             PageForm::WHO_HINT
         ),
     };
-    blocks.push(input(WHO, PageForm::WHO_LABEL, &hint, false, who));
+    blocks.push(input(WHO, PageForm::WHO_LABEL, Some(&hint), false, who));
 
     if let Some(as_observers) = form.as_observers {
         let (responders, observers) = (
@@ -416,34 +236,28 @@ fn view_of(form: &PageForm, origin: &FormOrigin) -> Value {
             "initial_option": if as_observers { &observers } else { &responders },
         });
         let (label, hint) = (PageForm::PAGE_AS_LABEL, PageForm::PAGE_AS_HINT);
-        blocks.push(input(PAGE_AS, label, hint, false, element));
+        blocks.push(input(PAGE_AS, label, Some(hint), false, element));
     }
 
-    let max_length = form.max_message_length();
-    let mut message = json!({
-        "type": "plain_text_input",
-        "multiline": true,
-        "placeholder": plain(PageForm::MESSAGE_PLACEHOLDER),
-        "max_length": max_length,
-    });
-    if !form.message.is_empty() {
-        message["initial_value"] = json!(ou_markdown::cut_to_length(&form.message, max_length));
-    }
+    let message = text_box_of(
+        PageForm::MESSAGE_PLACEHOLDER,
+        true,
+        form.max_message_length(),
+        &form.message,
+    );
     blocks.push(input(
         MESSAGE,
         PageForm::MESSAGE_LABEL,
-        &form.message_hint,
+        Some(&form.message_hint),
         form.is_about_a_record(),
         message,
     ));
 
-    json!({
-        "type": "modal",
-        "callback_id": SUBMIT_PAGE_SOMEONE,
-        "private_metadata": origin.write(&form.value),
-        "title": plain(PageForm::TITLE),
-        "submit": plain(PageForm::SUBMIT),
-        "close": plain("Cancel"),
-        "blocks": blocks,
-    })
+    modal(
+        SUBMIT_PAGE_SOMEONE,
+        PageForm::TITLE,
+        PageForm::SUBMIT,
+        &origin.write(&form.value),
+        &blocks,
+    )
 }
