@@ -2164,6 +2164,10 @@
       "one": "{{count}} day",
       "other": "{{count}} days"
     },
+    "emails": {
+      "one": "{{count}} email",
+      "other": "{{count}} emails"
+    },
     "hostChecksEveryHour": {
       "one": "{{count}} hour",
       "other": "{{count}} hours"
@@ -2211,6 +2215,10 @@
     "onCallPages": {
       "one": "{{count}} on-call page",
       "other": "{{count}} on-call pages"
+    },
+    "onCallPolicyRuns": {
+      "one": "{{count}} on-call policy run",
+      "other": "{{count}} on-call policy runs"
     },
     "postgresDeadRows": {
       "one": "{{count}} million dead rows",
