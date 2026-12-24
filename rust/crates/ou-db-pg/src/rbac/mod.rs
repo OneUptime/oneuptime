@@ -34,6 +34,7 @@ use crate::related_columns::{
     is_read_by_every_reader_of_relation, owner_only_refusal, owner_only_relation_refusal,
     owner_only_sort_refusal, related_reach,
 };
+use crate::relation_id;
 use crate::server_products::ServerProducts;
 use crate::table_permission::{
     block_refusal_clause, column_query_refusal, column_select_refusal, column_sort_refusal,
@@ -63,6 +64,11 @@ pub const NOT_A_PROJECT_MEMBER_MESSAGE: &str =
 /// (`CreatePermission.PROJECT_REQUIRED_MESSAGE`).
 pub const PROJECT_REQUIRED_MESSAGE: &str =
     "Project ID is required. Please pass the project ID in the 'tenantid' header.";
+
+/// Why such a create whose row names another project than the request is refused
+/// (`CreatePermission.PROJECT_MISMATCH_MESSAGE`).
+pub const PROJECT_MISMATCH_MESSAGE: &str =
+    "The project ID in the request body does not match the project in the 'tenantid' header.";
 
 /// Permissions every caller of a project holds without being given them (Node's
 /// `AUTO_GRANTED_TENANT_PERMISSIONS`): holding one says nothing about a role.
@@ -1075,6 +1081,25 @@ impl ProjectsKept {
             Self::Only(ids) => ids.contains(&tenant),
             Self::AllBut(ids) => !ids.contains(&tenant),
         }
+    }
+}
+
+/// The column of `table` that names the project a record belongs to. A project has none: what
+/// stands for it is its own id.
+fn project_column(table: &PgTableDescriptor) -> Option<&'static str> {
+    table.tenant_column.filter(|&column| column != "_id")
+}
+
+/// Node's `stampTenantOnCreate`: a record made in a project is saved in that project, whatever
+/// project the request, or a hook, put on it. The project of a new project is not the request's.
+pub(crate) fn stamp_tenant_on_create(
+    table: &PgTableDescriptor,
+    data: &mut Map<String, Value>,
+    props: &InteractionProps,
+) {
+    if let Some((column, project)) = project_column(table).zip(props.normalized_tenant_id()) {
+        let project = Uuid::parse_str(&project).map_or(project, |id| id.to_string());
+        data.insert(column.to_string(), Value::String(project));
     }
 }
 

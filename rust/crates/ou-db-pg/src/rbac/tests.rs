@@ -1577,7 +1577,7 @@ fn billing_gates_multi_tenant_withholding_create_update_and_sort(
         400
     );
 
-    // 4. Cross-tenant query pin prevents reading P2 when authenticated for P1
+    // 4. A read that names P2 reads P1, the project of the request
     let p1_owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
     let p2_query = json!({"projectId": P2});
     let p2_query = p2_query.as_object().ok_or("obj")?;
@@ -1590,10 +1590,8 @@ fn billing_gates_multi_tenant_withholding_create_update_and_sort(
         DatabaseRequestType::Read,
         None,
     )?;
-    assert_eq!(
-        xtenant.branches[0].scope_predicates,
-        vec![ScopePredicate::False]
-    );
+    assert_eq!(xtenant.branches[0].query["projectId"], json!(P1));
+    assert!(xtenant.branches[0].scope_predicates.is_empty());
 
     // 5. Create strips server-owned & retired columns into fields_left_out; Update refuses them 400!
     let incident_data =
@@ -1994,21 +1992,17 @@ fn exhaustive_rbac_security_matrix() -> Result<(), Box<dyn std::error::Error>> {
             .http_status(),
         400
     );
-    // Cross-tenant projectId on create -> 422
-    assert_eq!(
-        rbac.check_create_permission(
-            incident,
-            json!({"projectId": P2, "title": "cross"})
-                .as_object()
-                .ok_or("obj")?,
-            &owner,
-            vec![]
-        )
-        .err()
-        .ok_or("422")?
-        .http_status(),
-        422
-    );
+    // Another project's id on a create -> saved in the request's project
+    for named in [
+        json!(P2),
+        json!({ "_type": "ObjectID", "value": P2 }),
+        json!("my-project"),
+    ] {
+        let sent = object(json!({ "projectId": named, "title": "cross" }));
+        let created = rbac.check_create_permission(incident, &sent, &owner, vec![])?;
+        assert_eq!(created.data["projectId"], json!(P1), "{named}");
+        assert!(created.fields_left_out.is_empty());
+    }
     // An unknown column is left out of a create, and refused in an update -> 400
     let created = rbac.check_create_permission(
         incident,
@@ -3073,7 +3067,7 @@ fn sort_permission_enforces_relation_permissions_single_and_multi_hop(
 }
 
 #[test]
-fn single_tenant_cross_tenant_filters_enforce_rbac_and_preserve_exclusions(
+fn a_request_in_one_project_reads_that_project_whatever_project_its_query_names(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let rbac = RbacEngine::new();
     let monitor = find_table("Monitor").ok_or("Monitor")?;
@@ -3135,62 +3129,42 @@ fn single_tenant_cross_tenant_filters_enforce_rbac_and_preserve_exclusions(
         "{denied_sort:?}"
     );
 
-    // 3. Authorized caller whose projectId filter excludes their own tenant MUST get ScopePredicate::False
-    //    (never silently widened back to all rows of P1).
-    for excluded_filter in [
+    // 3. Whoever may read reads the request's project, whatever the query says of the project's
+    //    column: a script sends the project of the documentation, an old one, or none (#17043).
+    for filter in [
+        json!(P1),
         json!(P2),
+        json!("my-project"),
+        Value::Null,
         json!({ "_type": "EqualTo", "value": P2 }),
         json!({ "_type": "NotEqual", "value": P1 }),
-        json!({ "_type": "NotEqualOrNull", "value": P1 }),
+        json!({ "_type": "Includes", "value": [P1, P2] }),
         json!({ "_type": "Includes", "value": [P2] }),
-        json!({ "_type": "Includes", "value": [] }),
         json!({ "_type": "IncludesNone", "value": [P1] }),
         json!({ "_type": "IsNull" }),
-        Value::Null,
+        json!({ "_type": "Search", "value": "2222" }),
     ] {
-        let q = object(json!({ "projectId": excluded_filter }));
-        let res = rbac.check_query_permissions(
-            monitor,
-            &q,
-            None,
-            None,
-            &owner,
+        let q = object(json!({ "projectId": filter, "name": "Checkout" }));
+        for op in [
             DatabaseRequestType::Read,
-            None,
-        )?;
-        assert_eq!(
-            res.branches[0].scope_predicates,
-            vec![ScopePredicate::False],
-            "expected False for excluded filter {excluded_filter}"
-        );
+            DatabaseRequestType::Update,
+            DatabaseRequestType::Delete,
+        ] {
+            let res = rbac.check_query_permissions(monitor, &q, None, None, &owner, op, None)?;
+            let asked = object(json!({ "projectId": P1, "name": "Checkout" }));
+            assert_eq!(res.branches.len(), 1);
+            assert_eq!(res.branches[0].query, asked, "{op:?} {filter}");
+            assert_eq!(res.branches[0].scope_predicates, vec![], "{op:?} {filter}");
+        }
     }
 
-    // 4. Authorized caller whose filter keeps P1 gets pinned to P1 without ScopePredicate::False.
-    for kept_filter in [
-        json!(P1),
-        json!({ "_type": "EqualTo", "value": P1 }),
-        json!({ "_type": "NotEqual", "value": P2 }),
-        json!({ "_type": "Includes", "value": [P1, P2] }),
-        json!({ "_type": "IncludesNone", "value": [P2] }),
-        json!({ "_type": "NotNull" }),
-    ] {
-        let q = object(json!({ "projectId": kept_filter }));
-        let res = rbac.check_query_permissions(
-            monitor,
-            &q,
-            None,
-            None,
-            &owner,
-            DatabaseRequestType::Read,
-            None,
-        )?;
-        assert_eq!(res.branches[0].query["projectId"], json!(P1));
-        assert!(
-            !res.branches[0]
-                .scope_predicates
-                .contains(&ScopePredicate::False),
-            "expected P1 kept for filter {kept_filter}"
-        );
+    // 4. A project asked for by its own id is that project or none, never the request's instead.
+    let project = find_table("Project").ok_or("Project")?;
+    for (id, kept) in [(P1, vec![]), (P2, vec![ScopePredicate::False])] {
+        let q = object(json!({ "_id": id }));
+        let read = DatabaseRequestType::Read;
+        let res = rbac.check_query_permissions(project, &q, None, None, &owner, read, None)?;
+        assert_eq!(res.branches[0].scope_predicates, kept, "{id}");
     }
 
     Ok(())
