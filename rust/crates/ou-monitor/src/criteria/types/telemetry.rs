@@ -33,16 +33,16 @@ fn judge_count(
     count: f64,
     response: &Value,
     filter: &Map<String, Value>,
-) -> Option<String> {
+) -> CheckJudgement {
     let ft = text_of(filter, "filterType");
     if is_anomaly_filter_type(ft) {
         return judge_count_anomaly(counted, count, response, filter);
     }
     let check_on = text_of(filter, "checkOn");
-    cmp_num(check_on, Some(count), parse_float(filter.get("value")), ft)
+    cmp_num(check_on, Some(count), parse_float(filter.get("value")), ft).into()
 }
 
-pub(super) fn judge_log_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+pub(super) fn judge_log_filter(response: &Value, filter: &Map<String, Value>) -> CheckJudgement {
     let check_on = text_of(filter, "checkOn");
     if check_on != extra_check_on::LOG_COUNT {
         tracing::warn!(
@@ -50,7 +50,7 @@ pub(super) fn judge_log_filter(response: &Value, filter: &Map<String, Value>) ->
             check_on,
             "unrecognized log monitor filter"
         );
-        return None;
+        return None.into();
     }
     let count = response
         .get("logCount")
@@ -63,7 +63,7 @@ pub(super) fn judge_log_filter(response: &Value, filter: &Map<String, Value>) ->
     judge_count(counted, count, response, filter)
 }
 
-pub(super) fn judge_trace_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+pub(super) fn judge_trace_filter(response: &Value, filter: &Map<String, Value>) -> CheckJudgement {
     let check_on = text_of(filter, "checkOn");
     if check_on != extra_check_on::SPAN_COUNT {
         tracing::warn!(
@@ -71,7 +71,7 @@ pub(super) fn judge_trace_filter(response: &Value, filter: &Map<String, Value>) 
             check_on,
             "unrecognized trace monitor filter"
         );
-        return None;
+        return None.into();
     }
     let count = response
         .get("spanCount")
@@ -88,13 +88,13 @@ pub(super) fn judge_trace_filter(response: &Value, filter: &Map<String, Value>) 
 /// asks for that is judged on the groups that went silent too.
 pub(crate) fn is_met_without_spans(filter: &Map<String, Value>) -> bool {
     text_of(filter, "checkOn") == extra_check_on::SPAN_COUNT
-        && judge_trace_filter(&json!({ "spanCount": 0 }), filter).is_some()
+        && judge_trace_filter(&json!({ "spanCount": 0 }), filter).is_met
 }
 
 pub(super) fn judge_exception_filter(
     response: &Value,
     filter: &Map<String, Value>,
-) -> Option<String> {
+) -> CheckJudgement {
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let val = match check_on {
@@ -139,7 +139,7 @@ pub(super) fn judge_exception_filter(
     if check_on == extra_check_on::EXCEPTION_COUNT && is_anomaly_filter_type(ft) {
         return judge_exception_anomaly(val.unwrap_or(0.0), response, filter);
     }
-    cmp_num(check_on, val, parse_float(filter.get("value")), ft)
+    cmp_num(check_on, val, parse_float(filter.get("value")), ft).into()
 }
 
 pub(super) fn judge_profile_filter(
@@ -674,7 +674,7 @@ pub(super) fn judge_metric_filter(
     response: &Value,
     filter: &Map<String, Value>,
     criteria_already_in_effect: bool,
-) -> Option<String> {
+) -> CheckJudgement {
     let check_on = text_of(filter, "checkOn");
     if check_on != extra_check_on::METRIC_VALUE {
         tracing::warn!(
@@ -682,13 +682,31 @@ pub(super) fn judge_metric_filter(
             check_on,
             "unrecognized metric monitor criteria filter; skipping"
         );
-        return None;
+        return None.into();
     }
+    let alias = option_text(filter.get("metricMonitorOptions"), "metricAlias");
+    let meta = resolve_metric_alias_meta(response, alias);
+    let points = extract_metric_timestamped_points(response, meta.index);
+    if is_anomaly_filter_type(text_of(filter, "filterType")) && !points.is_empty() {
+        return judge_metric_anomaly(response, filter, &meta, &points);
+    }
+    let in_effect = criteria_already_in_effect;
+    judge_metric_points(monitor_type, response, filter, &meta, points, in_effect).into()
+}
+
+/// The data points of one series, judged by anything but what is normal for them.
+fn judge_metric_points(
+    monitor_type: &str,
+    response: &Value,
+    filter: &Map<String, Value>,
+    meta: &MetricAliasMeta,
+    points: Vec<(Option<i64>, f64)>,
+    criteria_already_in_effect: bool,
+) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let options = filter.get("metricMonitorOptions");
     let alias = option_text(options, "metricAlias");
-    let meta = resolve_metric_alias_meta(response, alias);
-    let points = extract_metric_timestamped_points(response, meta.index);
 
     // Whether there is data at all: before the threshold and the no-data policy, which these two
     // do not ask for.
@@ -712,11 +730,8 @@ pub(super) fn judge_metric_filter(
     let no_data_policy = option_text(options, "onNoDataPolicy").unwrap_or("Ignore");
     let no_data = || Some("No metric data received in the evaluation window.".to_string());
     if is_anomaly_filter_type(ft) {
-        return match (points.is_empty(), no_data_policy) {
-            (false, _) => judge_metric_anomaly(response, filter, &meta, &points),
-            (true, "Trigger") if !meta.is_formula => no_data(),
-            (true, _) => None,
-        };
+        let is_told = no_data_policy == "Trigger" && !meta.is_formula;
+        return is_told.then(no_data).flatten();
     }
 
     // A criteria without a threshold never matches, whatever its no-data policy.
