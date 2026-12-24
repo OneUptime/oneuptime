@@ -21,6 +21,7 @@ use crate::read_replica::ReadReplicaRouter;
 use crate::record_privacy::{
     read_through, service_narrowing, write_narrowing, PrivateRecordColumn, ServiceRequest,
 };
+use crate::rows_kept::{rows_kept, RowsKept};
 use crate::server_products::ServerProducts;
 use crate::table_permission::column_write_refusal;
 use crate::written_rows::RowsWritten;
@@ -342,6 +343,16 @@ fn pin_query_to_rows(
 fn ids_condition(ids: &[Uuid]) -> Value {
     let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
     json!({ "_type": "Includes", "value": ids })
+}
+
+/// What a delete of `table` by `query` leaves (`rows_kept`): nothing when the query names one row
+/// by its id, which the table's own hooks judge (Node's `getOneRowIdNamedBy`).
+fn rows_a_delete_leaves(
+    table: &PgTableDescriptor,
+    query: &Map<String, Value>,
+) -> Option<&'static RowsKept> {
+    let names_one_row = query.get("_id").is_some_and(|id| extract_uuid(id).is_ok());
+    rows_kept(table.table_name).filter(|_| !names_one_row)
 }
 
 /// `branches`, each held to what the request is narrowed by too (`FindBy::narrowed_by`).

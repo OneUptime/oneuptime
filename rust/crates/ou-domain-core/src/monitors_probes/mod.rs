@@ -52,6 +52,7 @@ pub(super) use base64::Engine as _;
 pub(super) use chrono::{DateTime, Utc};
 pub(super) use ou_cache::{RenewableLockGuard, RenewableLockOptions};
 pub(super) use ou_db_pg::metadata::find_table;
+pub(super) use ou_db_pg::rows_kept::KEPT_STATUS_HISTORY_DAYS;
 pub(super) use ou_db_pg::server_products::ProductKey;
 pub(super) use ou_db_pg::table_permission::{
     assert_can_operate_on_table, check_model_permissions, check_table_level_permissions,
@@ -83,9 +84,6 @@ pub const MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE: &str = "The monitor's only s
 
 /// Node's refusal when deleting the oldest status event covering the last 90 days (`MonitorStatusEventDelete`).
 pub const MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE: &str = "The monitor's oldest status event can't be deleted while it covers part of the last 90 days: status pages would show that time gray. To replace it, add a status event that starts before it, then delete this one.";
-
-/// Days of monitor status history kept on delete (`KEPT_STATUS_HISTORY_DAYS`).
-pub const KEPT_STATUS_HISTORY_DAYS: i64 = 90;
 
 /// What a project with no plan is refused when its plan is asked
 /// (`ProjectBillingRefusals.noPlanYet`).
