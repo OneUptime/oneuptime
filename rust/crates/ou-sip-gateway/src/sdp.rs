@@ -51,6 +51,8 @@ pub struct ParsedSdpAnswer {
     pub is_srtp: bool,
     pub crypto_attributes: Vec<SdpCryptoAttribute>,
     pub direction: SdpDirection,
+    /// The names of the sound formats it lists, when G.711 is not among them.
+    pub without_g711: Option<String>,
 }
 
 impl ParsedSdpAnswer {
@@ -475,6 +477,40 @@ fn match_rtpmap(line: &str) -> Option<(&str, &str)> {
     Some((&rest[..digits_end], &name_text[..end]))
 }
 
+/// The sound formats a description may list by their number alone (RFC 3551, 6).
+const FORMATS: [(f64, &str); 8] = [
+    (0.0, "PCMU"),
+    (3.0, "GSM"),
+    (4.0, "G723"),
+    (8.0, "PCMA"),
+    (9.0, "G722"),
+    (13.0, "CN"),
+    (15.0, "G728"),
+    (18.0, "G729"),
+];
+
+/// The names of the formats `payload_types`, of which `named` have one in the description. Those
+/// for keys and for the noise between words are none.
+fn names_of(payload_types: &[f64], named: &[(f64, String)]) -> String {
+    let names: Vec<String> = payload_types
+        .iter()
+        .map(|format| {
+            let own = named.iter().find(|(number, _)| number == format);
+            let known = || FORMATS.iter().find(|(number, _)| number == format);
+            match (own, known()) {
+                (Some((_, name)), _) => name.clone(),
+                (None, Some((_, name))) => (*name).to_string(),
+                (None, None) => format!("number {format}"),
+            }
+        })
+        .filter(|name| !name.eq_ignore_ascii_case("telephone-event") && name != "CN")
+        .collect();
+    if names.is_empty() {
+        return "none".to_string();
+    }
+    names.join(", ")
+}
+
 /// Reads an SDP answer, or the offer of an inbound call (`parseSdpAnswer`):
 /// the audio's address and port, the first G.711 codec it lists (PCMU when
 /// it lists neither), its telephone-event payload type, its SDES keys, and
@@ -486,6 +522,7 @@ pub fn parse_sdp_answer(sdp: &str) -> Result<ParsedSdpAnswer, GatewayError> {
     let mut media_payload_types: Vec<f64> = Vec::new();
     let mut in_audio_section = false;
     let mut telephone_event_pt: Option<u64> = None;
+    let mut named_formats: Vec<(f64, String)> = Vec::new();
     let mut crypto_attributes = Vec::new();
     let mut direction = SdpDirection::default();
     let mut is_before_the_media = true;
@@ -526,6 +563,7 @@ pub fn parse_sdp_answer(sdp: &str) -> Result<ParsedSdpAnswer, GatewayError> {
 
         if in_audio_section {
             if let Some((pt, name)) = match_rtpmap(line) {
+                named_formats.push((js::number_from_str(pt), name.to_string()));
                 if name.to_lowercase() == "telephone-event" {
                     telephone_event_pt = Some(pt.parse::<u64>().unwrap_or(u64::MAX));
                     continue;
@@ -546,18 +584,20 @@ pub fn parse_sdp_answer(sdp: &str) -> Result<ParsedSdpAnswer, GatewayError> {
     }
 
     // The G.711 codec the peer listed first (PCMU = 0, PCMA = 8).
-    let (codec, codec_payload_type) = media_payload_types
-        .iter()
-        .find_map(|pt| {
-            if *pt == 0.0 {
-                Some((NegotiatedCodec::Pcmu, 0))
-            } else if *pt == 8.0 {
-                Some((NegotiatedCodec::Pcma, 8))
-            } else {
-                None
-            }
-        })
-        .unwrap_or((NegotiatedCodec::Pcmu, 0));
+    let g711 = media_payload_types.iter().find_map(|pt| {
+        if *pt == 0.0 {
+            Some((NegotiatedCodec::Pcmu, 0))
+        } else if *pt == 8.0 {
+            Some((NegotiatedCodec::Pcma, 8))
+        } else {
+            None
+        }
+    });
+    let without_g711 = match g711 {
+        Some(_) => None,
+        None => Some(names_of(&media_payload_types, &named_formats)),
+    };
+    let (codec, codec_payload_type) = g711.unwrap_or((NegotiatedCodec::Pcmu, 0));
 
     if remote_ip == NOWHERE {
         direction = match direction {
@@ -580,6 +620,7 @@ pub fn parse_sdp_answer(sdp: &str) -> Result<ParsedSdpAnswer, GatewayError> {
         is_srtp,
         crypto_attributes,
         direction,
+        without_g711,
     })
 }
 
@@ -616,6 +657,23 @@ mod tests {
             match_crypto_line("a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:abc!"),
             None
         );
+    }
+
+    #[test]
+    fn a_description_without_g711_says_what_it_has() -> Result<(), GatewayError> {
+        for (formats, others) in [
+            ("9 0 101", None),
+            ("8", None),
+            ("9 18 96 13 101", Some("G722, G729, opus")),
+            ("97", Some("number 97")),
+            ("101", Some("none")),
+        ] {
+            let read = parse_sdp_answer(&format!(
+                "v=0\r\nc=IN IP4 192.0.2.1\r\nm=audio 4000 RTP/AVP {formats}\r\na=rtpmap:96 opus/48000/2\r\na=rtpmap:101 telephone-event/8000\r\n"
+            ))?;
+            assert_eq!(read.without_g711.as_deref(), others, "{formats}");
+        }
+        Ok(())
     }
 
     #[test]
