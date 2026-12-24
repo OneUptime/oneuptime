@@ -14,13 +14,14 @@ use ou_workflow::{
     InMemoryWorkflowStore, LiveIntegrationBackend, OnCallPageAbout, OnCallPageBackend,
     OnCallPageRequest, OnCallPageResult, PagedPerson, WorkflowDefinition, WorkflowEdge,
     WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowJobExecutor, WorkflowLogRecord,
-    WorkflowNode, WorkflowRunAs, WorkflowStatus, WorkflowStore,
+    WorkflowNode, WorkflowRunAs, WorkflowStatus, WorkflowStepTrace, WorkflowStore,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+use crate::workflow_engine_suite::{said, wrote};
 use crate::workflow_store::{built_step, engine_on, seed_project, seed_workflow, start, RunRow};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -250,7 +251,7 @@ fn waiting_with(state: Value) -> WorkflowLogRecord {
         workflow_id: WORKFLOW.to_string(),
         workflow_status: WorkflowStatus::Waiting,
         logs: "Before the wait.".to_string(),
-        step_trace: Vec::new(),
+        step_trace: WorkflowStepTrace::default(),
         trigger_values: json!({}).into(),
         resume_data: Some(state),
         resume_at: Some(now),
@@ -297,7 +298,7 @@ async fn an_approval_node_asked_for_goes_on_with_what_was_found_before_it() -> T
                 node("late", "log", went("Nobody answered")),
             ],
             vec![
-                edge("t", "out", "js-1"),
+                edge("t", "success", "js-1"),
                 edge("js-1", "success", "appr"),
                 edge("appr", "approved", "yes"),
                 edge("appr", "rejected", "no"),
@@ -370,8 +371,8 @@ fn after_a_wait() -> (WorkflowEngine, Arc<InMemoryWorkflowStore>) {
             ),
         ],
         vec![
-            edge("t", "out", "t-1"),
-            edge("t", "out", "sleep-1"),
+            edge("t", "success", "t-1"),
+            edge("t", "success", "sleep-1"),
             edge("sleep-1", "out", "l"),
         ],
     );
@@ -413,14 +414,12 @@ async fn a_failure_before_the_wait_still_ends_the_run_as_failed() -> TestResult 
         store.save_log(waiting_with(state.clone())).await?;
         let ended = engine.execute(wake(WORKFLOW, RUN)?).await?;
         assert_eq!(ended.workflow_status, WorkflowStatus::Error, "{state}");
+        let lines = said(&ended);
+        assert_eq!(lines.first(), Some(&"Before the wait."), "{state}");
+        assert_eq!(wrote(&ended, "l"), ["Value: ", "Paged Ada"], "{state}");
         assert_eq!(
-            ended.logs.lines().collect::<Vec<_>>(),
-            [
-                "Before the wait.",
-                "Value: ",
-                "Paged Ada",
-                "The run failed: step t-1 (Text to JSON) failed, and nothing is connected to its Error output. Its entry in Steps says why.",
-            ],
+            lines.last(),
+            Some(&"The run failed: step t-1 (Text to JSON) failed, and nothing is connected to its Error output. Its entry in Steps says why."),
             "{state}"
         );
     }

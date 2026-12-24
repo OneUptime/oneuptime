@@ -71,6 +71,7 @@ use crate::record_files::{run_get_attachments_from_record, run_get_files_from_ma
 use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
 use crate::send_email::EmailSender;
 use crate::slack_channel::ConnectedSlack;
+use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 use crate::webhook_target::WebhookTarget;
 use crate::zabbix::run_zabbix_update_problem;
@@ -1604,7 +1605,7 @@ impl IntegrationBackend for LiveIntegrationBackend {
         args: &Map<String, Value>,
     ) -> Result<Value, WorkflowError> {
         match component_id {
-            "send-email" => self.email_sender().send(args, &mut Vec::new()).await,
+            "send-email" => self.email_sender().send(args, &mut StepLog::default()).await,
             "send-sms" => self.execute_send_sms(project_id, args).await,
             "make-call" | "send-call" => self.execute_make_call(project_id, args).await,
             "slack-send-message-to-channel" => self.execute_slack(project_id, args).await,

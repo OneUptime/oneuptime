@@ -13,6 +13,7 @@ use crate::components::{
     ComponentRunOutcome, FOREACH_DEFAULT_MAX_ITEMS, FOREACH_HARD_MAX_ITEMS, MAX_MADE_MB,
 };
 use crate::js;
+use crate::step_log::StepLog;
 
 /// `parseItemsList`: a list, JSON text holding one, or text with one item
 /// per line, or per comma. None when the value cannot be a list.
@@ -165,7 +166,7 @@ fn returned(results: Vec<JsValue>, joined: String) -> JsObject {
 }
 
 /// Runs the For Each step.
-pub(crate) fn run_for_each(args: &JsObject, logs: &mut Vec<String>) -> ComponentRunOutcome {
+pub(crate) fn run_for_each(args: &JsObject, logs: &mut StepLog) -> ComponentRunOutcome {
     for_each(args, logs, &TextRoom::of_megabytes(MAX_MADE_MB))
         .unwrap_or_else(|too_long| failed(format!("The results come to {too_long}.")))
 }
@@ -173,7 +174,7 @@ pub(crate) fn run_for_each(args: &JsObject, logs: &mut Vec<String>) -> Component
 /// The step, with `room` for the text of its results.
 fn for_each(
     args: &JsObject,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
     room: &TextRoom,
 ) -> Result<ComponentRunOutcome, TextTooLong> {
     let Some(mut items) = parse_items_list(args.get("items")) else {
@@ -257,10 +258,14 @@ mod tests {
 
     /// The port taken, the values returned and the log.
     fn run(args: Value) -> (String, Value, Vec<String>) {
-        let mut logs = Vec::new();
+        let mut logs = StepLog::default();
         let args: Map<String, Value> = args.as_object().cloned().unwrap_or_default();
         let outcome = run_for_each(&args.into(), &mut logs);
-        (outcome.execute_port, outcome.return_values.into(), logs)
+        (
+            outcome.execute_port,
+            outcome.return_values.into(),
+            logs.to_vec(),
+        )
     }
 
     fn results(args: Value) -> Value {
@@ -441,7 +446,12 @@ mod tests {
         let numbers: Vec<usize> = (0..200).collect();
         let too_long = |args: Value| {
             let args = args.as_object().cloned().unwrap_or_default();
-            for_each(&args.into(), &mut Vec::new(), &TextRoom::of_megabytes(1)).is_err()
+            for_each(
+                &args.into(),
+                &mut StepLog::default(),
+                &TextRoom::of_megabytes(1),
+            )
+            .is_err()
         };
         // Many items in a long template, a long item many times over, and a long delimiter.
         assert!(too_long(json!({ "items": numbers, "template": long })));

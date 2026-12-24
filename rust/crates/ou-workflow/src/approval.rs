@@ -25,6 +25,7 @@ use crate::approval_storage::InMemoryApprovalStorage;
 use crate::approval_storage::{ApprovalStorage, StoredApproval};
 use crate::components::{ComponentRunContext, ComponentRunOutcome, IntegrationBackend};
 use crate::js;
+use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 use chrono::{DateTime, SecondsFormat, Utc};
 use regex_automata::meta::Regex;
@@ -175,7 +176,10 @@ pub struct ApprovalRecord {
 }
 
 /// A date as Node keeps it (`Date.prototype.toISOString`).
-fn iso_date<S: Serializer>(at: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn iso_date<S: Serializer>(
+    at: &DateTime<Utc>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&iso_string(*at))
 }
 
@@ -591,7 +595,7 @@ impl ApprovalStore {
 }
 
 /// `Date.prototype.toISOString`.
-fn iso_string(at: DateTime<Utc>) -> String {
+pub(crate) fn iso_string(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
@@ -646,7 +650,7 @@ pub(crate) async fn run_request_approval(
 async fn request_approval(
     args: &Map<String, Value>,
     step: &ApprovalStep<'_>,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> ComponentRunOutcome {
     match decide(args, step, logs).await {
         Ok(outcome) => outcome,
@@ -680,7 +684,7 @@ async fn request_approval(
 async fn decide(
     args: &Map<String, Value>,
     step: &ApprovalStep<'_>,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> Result<ComponentRunOutcome, String> {
     let node_id = match js::js_trim(step.node_id) {
         "" => "request-approval",
@@ -740,13 +744,9 @@ fn return_values(record: &ApprovalRecord) -> Value {
 
 /// `routeForRecord`: the port of a decided request, or waiting for the
 /// time it has left.
-fn route(
-    record: &ApprovalRecord,
-    now: DateTime<Utc>,
-    logs: &mut Vec<String>,
-) -> ComponentRunOutcome {
+fn route(record: &ApprovalRecord, now: DateTime<Utc>, logs: &mut StepLog) -> ComponentRunOutcome {
     let decider = record.decided_by_user_id.as_deref().unwrap_or("approver");
-    let decided = |port: &str, reason: String, logs: &mut Vec<String>| {
+    let decided = |port: &str, reason: String, logs: &mut StepLog| {
         logs.push(reason.clone());
         ComponentRunOutcome {
             return_values: return_values(record).into(),
@@ -914,7 +914,7 @@ async fn make_request(
     step: &ApprovalStep<'_>,
     approval_id: String,
     node_id: &str,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> Result<ComponentRunOutcome, String> {
     let title = read_text(args, "title", "Title", MAX_TITLE_LENGTH)?;
     if title.is_empty() {
@@ -1122,7 +1122,7 @@ async fn notify(
     raw: &Value,
     record: &mut ApprovalRecord,
     step: &ApprovalStep<'_>,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> Result<(), String> {
     let mut delivered: Vec<String> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
@@ -1248,10 +1248,10 @@ mod tests {
             store,
             notifier,
         };
-        let mut logs = Vec::new();
+        let mut logs = StepLog::default();
         let args = args.as_object().cloned().unwrap_or_default();
         let outcome = request_approval(&args, &step, &mut logs).await;
-        (outcome, logs)
+        (outcome, logs.to_vec())
     }
 
     /// Runs the step of node `node_id` `ms` into a run that did not resume.

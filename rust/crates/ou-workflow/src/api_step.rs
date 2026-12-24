@@ -53,6 +53,7 @@ use crate::components::{
     ComponentRunContext, ComponentRunOutcome, API_COMPONENT_MAX_RESPONSE_BYTES,
 };
 use crate::js;
+use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 use crate::webhook_target::WebhookTarget;
 
@@ -155,7 +156,7 @@ fn place_id(url: Option<&JsValue>, id: Option<&JsValue>) -> Result<String, &'sta
 
 /// Get By ID's answer when the ID cannot go in the URL: logged, and the
 /// error port with the reason.
-fn id_not_placed(error: &str, logs: &mut Vec<String>) -> ComponentRunOutcome {
+fn id_not_placed(error: &str, logs: &mut StepLog) -> ComponentRunOutcome {
     logs.push(error.to_string());
     let mut outcome = ComponentRunOutcome::ok("error", JsObject::from([("error", error.into())]));
     outcome.execute_port_reason = Some(error.to_string());
@@ -1965,7 +1966,7 @@ mod tests {
                 seen_port,
                 values["response-status"].clone(),
                 values["response-body"].clone(),
-                harness.logs,
+                harness.logs.to_vec(),
             ));
             expected.push((
                 port.to_string(),
@@ -2037,7 +2038,7 @@ mod tests {
         for (args, error, logs) in cases {
             let mut harness = StepHarness::new();
             let (port, values) = seen(run(&mut harness, "api-post", with_url(args, &echo)).await?);
-            actual.push((port, values, harness.logs));
+            actual.push((port, values, harness.logs.to_vec()));
             expected.push(("error".to_string(), json!({ "error": error }), logs));
         }
         assert_eq!(actual, expected);
@@ -2065,7 +2066,7 @@ mod tests {
         let too_many =
             "The values of the answer take more than 256\u{a0}MB of memory, so it was not read.";
         assert_eq!(
-            (port.as_str(), values, harness.logs),
+            (port.as_str(), values, harness.logs.to_vec()),
             ("error", json!({ "error": too_many }), vec![])
         );
 

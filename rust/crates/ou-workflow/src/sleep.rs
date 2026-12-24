@@ -5,6 +5,7 @@ use serde_json::{json, Map, Value};
 
 use crate::components::ComponentRunOutcome;
 use crate::js;
+use crate::step_log::StepLog;
 use crate::types::MAX_SLEEP_IN_MS;
 
 /// `toNonNegativeNumber`: a number as it is, anything else read with
@@ -23,7 +24,7 @@ fn to_non_negative_number(value: Option<&Value>) -> f64 {
 }
 
 /// Runs the Sleep step: how long to suspend the run for, if at all.
-pub(crate) fn run_sleep(args: &Map<String, Value>, logs: &mut Vec<String>) -> ComponentRunOutcome {
+pub(crate) fn run_sleep(args: &Map<String, Value>, logs: &mut StepLog) -> ComponentRunOutcome {
     let days = to_non_negative_number(args.get("days"));
     let hours = to_non_negative_number(args.get("hours"));
     let minutes = to_non_negative_number(args.get("minutes"));
@@ -70,11 +71,11 @@ mod tests {
     use super::*;
 
     fn sleep(args: Value) -> (Option<u64>, Vec<String>) {
-        let mut logs = Vec::new();
+        let mut logs = StepLog::default();
         let args = args.as_object().cloned().unwrap_or_default();
         let outcome = run_sleep(&args, &mut logs);
         assert_eq!(outcome.execute_port, "out");
-        (outcome.suspend_for_ms, logs)
+        (outcome.suspend_for_ms, logs.to_vec())
     }
 
     #[test]

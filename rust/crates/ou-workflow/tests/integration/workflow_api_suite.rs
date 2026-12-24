@@ -222,18 +222,17 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
             workflow_id: "00000000-0000-4000-8000-00000000005c".to_string(),
             workflow_status: WorkflowStatus::Success,
             logs: String::new(),
-            step_trace: vec![WorkflowStepTraceEntry {
+            step_trace: std::iter::once(WorkflowStepTraceEntry {
                 node_id: "t1".to_string(),
                 component_id: "schedule".to_string(),
                 status: "Success".to_string(),
-                execute_port: "out".to_string(),
-                arguments: json!({}),
-                return_values: json!({ "safe": "ok", "apiToken": "should-be-masked" }),
-                warnings: vec![],
-                error_message: None,
-                finished_at: now,
-                stored: None,
-            }],
+                execute_port: "execute".to_string(),
+                return_values: json!({ "safe": "ok", "apiToken": "should-be-masked" }).into(),
+                started_at: now,
+                completed_at: now,
+                ..WorkflowStepTraceEntry::default()
+            })
+            .collect(),
             trigger_values: json!({ "replay": 99 }).into(),
             resume_data: None,
             resume_at: None,

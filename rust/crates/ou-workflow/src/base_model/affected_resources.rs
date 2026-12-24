@@ -28,6 +28,7 @@ use super::{locale_order, Table};
 use crate::components::{BaseModelStore, CalledAnyOf};
 use crate::js;
 use crate::principal::RunPrincipal;
+use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 
 /// The tables whose steps have the setting.
@@ -303,7 +304,7 @@ pub(crate) async fn link_affected_resources_setting(
     setting: Option<&Value>,
     store: &dyn BaseModelStore,
     principal: &RunPrincipal,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) {
     let Some(table) = Some(table_name)
         .filter(|name| TABLES_WITH_THE_SETTING.contains(name))
@@ -481,7 +482,7 @@ mod tests {
                 workflow_id: "wf-1".to_string(),
                 ..RunPrincipal::default()
             };
-            let mut log = Vec::new();
+            let mut log = StepLog::default();
             let component = format!("{}-create-one", pascal_case_to_dashes(table));
             let outcome = run_base_model_component(
                 &component,
@@ -504,7 +505,7 @@ mod tests {
                     lists.insert(field, ids.iter().map(|id| id.to_lowercase()).collect());
                 }
             }
-            Ok((lists, log))
+            Ok((lists, log.to_vec()))
         }
     }
 

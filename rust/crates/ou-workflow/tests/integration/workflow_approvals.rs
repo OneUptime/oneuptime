@@ -85,7 +85,7 @@ fn approval_workflow(is_enabled: bool) -> WorkflowDefinition {
                 node("no", "log", false, json!({ "value": "stopped" })),
             ],
             edges: vec![
-                edge("t", "out", "appr"),
+                edge("t", "success", "appr"),
                 edge("appr", "approved", "yes"),
                 edge("appr", "rejected", "no"),
             ],

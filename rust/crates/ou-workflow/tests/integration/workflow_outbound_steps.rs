@@ -12,10 +12,10 @@ use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::slack::SlackClient;
 use ou_sandbox::{DnsLookup, SandboxError};
 use ou_workflow::{
-    ExecuteWorkflowRequest, InMemoryWorkflowQueue, InMemoryWorkflowStore, IntegrationBackend,
-    LiveIntegrationBackend, RecordingIntegrationBackend, WorkflowDefinition, WorkflowEdge,
-    WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowLogRecord, WorkflowNode, WorkflowRunAs,
-    WorkflowStatus, WORKFLOW_LOG_REDACTED_VALUE,
+    serialize_step_trace, ExecuteWorkflowRequest, InMemoryWorkflowQueue, InMemoryWorkflowStore,
+    IntegrationBackend, LiveIntegrationBackend, RecordingIntegrationBackend, WorkflowDefinition,
+    WorkflowEdge, WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowLogRecord, WorkflowNode,
+    WorkflowRunAs, WorkflowStatus, WORKFLOW_LOG_REDACTED_VALUE,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -123,7 +123,7 @@ async fn outbound_steps_go_on_from_nodes_ports_and_keep_its_secrets_out_of_the_t
     let base = serve().await?;
     let echo_url = format!("{base}/echo");
     let steps = [
-        ("t", "manual", json!({}), "out"),
+        ("t", "manual", json!({}), "success"),
         (
             "get",
             "api-get",
@@ -261,14 +261,13 @@ async fn outbound_steps_go_on_from_nodes_ports_and_keep_its_secrets_out_of_the_t
     let expected: Vec<_> = steps.iter().map(|(id, _, _, port)| (*id, *port)).collect();
     assert_eq!(ports, expected);
 
-    let trace: BTreeMap<&str, (&Value, &Value)> = run
+    let trace: BTreeMap<&str, (Value, Value)> = run
         .step_trace
         .iter()
         .map(|step| {
-            (
-                step.node_id.as_str(),
-                (&step.arguments, &step.return_values),
-            )
+            let returned = step.return_values.clone().into();
+            let given = step.arguments.clone().into();
+            (step.node_id.as_str(), (given, returned))
         })
         .collect();
     let answer = |id: &str| {
@@ -288,7 +287,7 @@ async fn outbound_steps_go_on_from_nodes_ports_and_keep_its_secrets_out_of_the_t
         ]
     );
     assert_eq!(
-        trace.get("chk").map(|(_, values)| (*values).clone()),
+        trace.get("chk").map(|(_, values)| values.clone()),
         Some(
             json!({ "returnValue": { "proceed": true, "reason": "n is 42" }, "reason": "n is 42" })
         )
@@ -371,6 +370,11 @@ async fn outbound_steps_go_on_from_nodes_ports_and_keep_its_secrets_out_of_the_t
     Ok(())
 }
 
+/// What a run's page shows of it: its log and its steps.
+fn kept_of(run: &WorkflowLogRecord) -> String {
+    format!("{}\n{}", run.logs, serialize_step_trace(run))
+}
+
 /// The run of a workflow whose step `chat` posts to a chat tool's webhook, on the live backend.
 /// Its Error output goes on to the step `after`, which logs the error.
 async fn run_chat_step(
@@ -401,7 +405,7 @@ async fn run_chat_step(
                 json!({ "value": "{{local.components.chat.returnValues.error}}" }),
             ),
         ],
-        vec![edge("t", "out", "chat"), edge("chat", "error", "after")],
+        vec![edge("t", "success", "chat"), edge("chat", "error", "after")],
     ));
     engine.execute(started_by_hand()).await
 }
@@ -485,7 +489,7 @@ async fn nothing_a_run_keeps_holds_a_chat_webhooks_url() -> TestResult {
                 .ok_or("the chat step is not in the trace")?;
             assert_eq!(step.execute_port, port);
             assert_eq!(step.return_values, values);
-            let kept = serde_json::to_string(&run)?;
+            let kept = kept_of(&run);
             assert!(!kept.contains(hook), "{kept}");
             assert!(!kept.contains("INTERNAL-DETAIL"), "{kept}");
         }
@@ -503,7 +507,7 @@ async fn a_url_that_is_no_mattermost_webhooks_stops_the_run() -> TestResult {
     assert_eq!(run.workflow_status, WorkflowStatus::Error, "{}", run.logs);
     assert!(run.step_trace.iter().all(|step| step.node_id != "after"));
     assert!(run.logs.contains("Mattermost Incoming Webhook URL ends with the webhook's ID: nothing goes after it, no ? and no #."), "{}", run.logs);
-    assert!(!serde_json::to_string(&run)?.contains(hook));
+    assert!(!kept_of(&run).contains(hook));
     Ok(())
 }
 

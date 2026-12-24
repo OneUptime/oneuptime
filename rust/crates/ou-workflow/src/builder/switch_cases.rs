@@ -11,7 +11,7 @@ use super::template_syntax::{
 };
 use crate::condition::{
     effective_types, parse_switch_cases, resolve_operator, Comparison, Operator, SwitchCase,
-    ValueType,
+    ValueType, SENTENCE_VALUE_MAX_LENGTH,
 };
 
 /// The setting that holds a Switch / Case's cases (`SWITCH_ARGUMENT_IDS.cases`).
@@ -21,6 +21,7 @@ pub const SWITCH_COMPONENT_ID: &str = "switch";
 /// Its output when no case matches (`SWITCH_DEFAULT_PORT`).
 const SWITCH_DEFAULT_PORT_ID: &str = "default";
 const SWITCH_DEFAULT_PORT_TITLE: &str = "Default";
+const SWITCH_DEFAULT_PORT_DESCRIPTION: &str = "Runs next when no case matches.";
 /// How long a case's name on the canvas gets (`SWITCH_CASE_LABEL_MAX_LENGTH`).
 const SWITCH_CASE_LABEL_MAX_LENGTH: usize = 40;
 /// How much text is read for its references (`MAX_TEXT_TO_READ`).
@@ -303,6 +304,59 @@ pub(crate) fn switch_case_label(switch_case: &SwitchCase, index: usize) -> Strin
     super::shorten(&label, SWITCH_CASE_LABEL_MAX_LENGTH)
 }
 
+/// Whether a value refers to a step's value or a variable (`hasReference`).
+fn has_reference(text: &str) -> bool {
+    parse_template_expressions(&super::shorten(text, MAX_TEXT_TO_READ))
+        .iter()
+        .any(|expression| expression.kind == TemplateExpressionKind::Reference)
+}
+
+/// A case's value as a sentence quotes it (`quoteCaseValue`): a number compared as a number, and
+/// true or false compared as true or false, as they are, a reference by its name, and anything
+/// else in quotes, so that its spaces and capitals show.
+fn quote_case_value(switch_case: &SwitchCase) -> String {
+    let raw = switch_case.value.as_str();
+    if has_reference(raw) {
+        return super::shorten(&name_template_value(raw), SENTENCE_VALUE_MAX_LENGTH);
+    }
+    let reads_as_itself = match compare_types(switch_case).1 {
+        ValueType::Number => !is_blank(raw) && !crate::js::string_to_number(raw).is_nan(),
+        ValueType::Boolean => matches!(raw, "true" | "false"),
+        _ => false,
+    };
+    if reads_as_itself {
+        return raw.to_string();
+    }
+    format!("“{}”", super::shorten(raw, SENTENCE_VALUE_MAX_LENGTH))
+}
+
+/// What a case asks of the value, in If / Else's words (`describeSwitchCaseCondition`): "is equal
+/// to “Critical Incident”", "is greater than 500", "is empty". None while it does not say.
+pub(crate) fn switch_case_condition(switch_case: &SwitchCase) -> Option<String> {
+    let comparison = switch_case_comparison(switch_case)?;
+    if !comparison.uses_compare_with {
+        return Some(comparison.label.to_string());
+    }
+    (!is_blank(&switch_case.value))
+        .then(|| format!("{} {}", comparison.label, quote_case_value(switch_case)))
+}
+
+/// A case's output (`getSwitchCasePort`): its id, its name, and when it runs.
+fn switch_case_port(switch_case: &SwitchCase, index: usize) -> Port {
+    let description = match switch_case_condition(switch_case) {
+        None => "Runs next when this case matches. It is not set up yet.".to_string(),
+        Some(condition) if index == 0 => format!("Runs next when the value {condition}."),
+        Some(condition) => {
+            format!("Runs next when the value {condition} and no case above it matches.")
+        }
+    };
+    Port {
+        id: switch_case.id.clone(),
+        title: switch_case_label(switch_case, index),
+        description,
+    }
+}
+
 /// The cases a step holds, read as the runner reads them (`parseSwitchCases`); none when they
 /// are not a list.
 pub(crate) fn read_switch_cases(arguments: &Map<String, Value>) -> Option<Vec<SwitchCase>> {
@@ -316,13 +370,11 @@ pub fn switch_out_ports(arguments: &Map<String, Value>) -> Vec<Port> {
     cases
         .iter()
         .enumerate()
-        .map(|(index, switch_case)| Port {
-            id: switch_case.id.clone(),
-            title: switch_case_label(switch_case, index),
-        })
+        .map(|(index, switch_case)| switch_case_port(switch_case, index))
         .chain(std::iter::once(Port {
             id: SWITCH_DEFAULT_PORT_ID.to_string(),
             title: SWITCH_DEFAULT_PORT_TITLE.to_string(),
+            description: SWITCH_DEFAULT_PORT_DESCRIPTION.to_string(),
         }))
         .collect()
 }
@@ -427,6 +479,44 @@ mod tests {
         assert_eq!(ids, ["case-1", "case-2", "default"]);
         assert_eq!(ports[1].title, "B");
         assert_eq!(switch_out_ports(&Map::new()).len(), 1);
+    }
+
+    /// As Node's `getSwitchOutPorts` gave them.
+    #[test]
+    fn an_output_says_when_the_run_goes_that_way() {
+        let monitor = "{{local.components.incident-on-create-1.returnValues.model.monitor.name}}";
+        let arguments = json!({ "cases": [
+            { "comparison": "==", "value": "{{local.variables.token}}" },
+            { "comparison": "contains", "value": format!("api {monitor}!") },
+            { "comparison": "is empty", "value": "" },
+            { "comparison": "==", "value": "true", "compareAs": "boolean" },
+            { "comparison": "~", "value": "1" },
+            { "comparison": "==", "value": " " },
+            { "comparison": ">", "value": "500", "compareAs": "number" },
+            { "comparison": ">", "value": "five", "compareAs": "number" },
+            { "comparison": "starts with", "value": "Prod ".repeat(20) },
+        ]});
+        let ports = switch_out_ports(arguments.as_object().unwrap_or(&Map::new()));
+        let not_set_up = "Runs next when this case matches. It is not set up yet.";
+        let long = format!("starts with “Prod {}Prod…”", "Prod ".repeat(10));
+        let conditions = [
+            "contains api monitor.name!",
+            "is empty",
+            "is true",
+            "",
+            "",
+            "is greater than 500",
+            "is greater than “five”",
+            &long,
+        ];
+        let mut expected = vec!["Runs next when the value is equal to token.".to_string()];
+        expected.extend(conditions.map(|condition| match condition {
+            "" => not_set_up.to_string(),
+            _ => format!("Runs next when the value {condition} and no case above it matches."),
+        }));
+        expected.push("Runs next when no case matches.".to_string());
+        let described: Vec<&str> = ports.iter().map(|port| port.description.as_str()).collect();
+        assert_eq!(described, expected);
     }
 
     #[test]

@@ -135,7 +135,7 @@ fn trigger_and_control_flow_descriptors() -> Vec<ComponentDescriptor> {
                 is_dry_run_executable: true,
             },
             DescriptorFields {
-                out_ports: &["out"],
+                out_ports: &["execute"],
                 json_args: &[],
                 sensitive_args: &[],
                 sensitive_returns: &[],
@@ -150,7 +150,7 @@ fn trigger_and_control_flow_descriptors() -> Vec<ComponentDescriptor> {
                 is_dry_run_executable: true,
             },
             DescriptorFields {
-                out_ports: &["out"],
+                out_ports: &["success"],
                 json_args: &[],
                 sensitive_args: &[],
                 sensitive_returns: &[],

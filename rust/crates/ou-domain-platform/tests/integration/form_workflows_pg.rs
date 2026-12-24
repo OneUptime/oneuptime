@@ -86,7 +86,7 @@ impl Server {
                     node("line", "log", "Component", json!({ "value": line })),
                 ],
                 "edges": [
-                    { "source": "manual", "sourceHandle": "out", "target": "line", "targetHandle": "in" }
+                    { "source": "manual", "sourceHandle": "success", "target": "line", "targetHandle": "in" }
                 ],
             },
         });

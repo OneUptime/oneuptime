@@ -19,7 +19,7 @@ use ou_workflow::{
     PgWorkflowQueue, RecordingIntegrationBackend, ResumeState, SensitiveValues, StorageMap,
     TemplateEngine, TimeoutJobsSweeper, VariableScopeRef, WorkflowDefinition, WorkflowEdge,
     WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowLogRecord, WorkflowNode, WorkflowRunAs,
-    WorkflowRunAsAuthority, WorkflowStatus, WorkflowStore, WorkflowVariable,
+    WorkflowRunAsAuthority, WorkflowStatus, WorkflowStepTrace, WorkflowStore, WorkflowVariable,
     WorkflowVariableReference, WorkflowVariableType, DEFAULT_MAX_WORKFLOW_LOG_CHARS,
     FOREACH_HARD_MAX_ITEMS, MAX_EACH_BLOCKS_PER_EXPANSION, MAX_SLEEP_IN_MS,
     MAX_WORKFLOW_CALL_DEPTH, WORKFLOW_LOG_REDACTED_VALUE, WORKFLOW_MAX_RESUME_DATA_BYTES,
@@ -423,7 +423,7 @@ async fn dag_cycle_detection_disabled_gate_dry_run_and_unhandled_error_port(
             make_node("l2", "log", false, json!({ "value": "step2" })),
         ],
         vec![
-            make_edge("t1", "out", "l1"),
+            make_edge("t1", "success", "l1"),
             make_edge("l1", "out", "l2"),
             make_edge("l2", "out", "l1"),
         ],
@@ -522,7 +522,7 @@ async fn dag_cycle_detection_disabled_gate_dry_run_and_unhandled_error_port(
             make_node("l1", "log", false, json!({ "value": "after-dry-email" })),
         ],
         vec![
-            make_edge("t1", "out", "cond"),
+            make_edge("t1", "success", "cond"),
             make_edge("cond", "yes", "email"),
             make_edge("email", "success", "l1"),
         ],
@@ -574,8 +574,8 @@ async fn dag_cycle_detection_disabled_gate_dry_run_and_unhandled_error_port(
             ),
         ],
         vec![
-            make_edge("t1", "out", "bad-json"),
-            make_edge("t1", "out", "healthy-branch"),
+            make_edge("t1", "success", "bad-json"),
+            make_edge("t1", "success", "healthy-branch"),
         ],
     );
     store.upsert_workflow(branch_wf);
@@ -641,7 +641,7 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
             ),
         ],
         vec![
-            make_edge("t1", "out", "slp"),
+            make_edge("t1", "success", "slp"),
             make_edge("slp", "out", "js-after"),
         ],
     );
@@ -774,7 +774,7 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
             ),
         ],
         vec![
-            make_edge("t1", "out", "appr"),
+            make_edge("t1", "success", "appr"),
             make_edge("appr", "approved", "done"),
         ],
     );
@@ -943,7 +943,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
             ),
         ],
         vec![
-            make_edge("t", "out", "call-escalate"),
+            make_edge("t", "success", "call-escalate"),
             make_edge("call-escalate", "error", "call-cross"),
             make_edge("call-cross", "error", "call-ok"),
         ],
@@ -1018,7 +1018,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
                 json!({ "value": "val={{global.variables.globalSecret}}" }),
             ),
         ],
-        vec![make_edge("t", "out", "l")],
+        vec![make_edge("t", "success", "l")],
     );
     custom_wf.run_as = low_role;
     store.upsert_workflow(custom_wf);
@@ -1057,7 +1057,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
         workflow_id: "wf-1".to_string(),
         workflow_status: status,
         logs: String::new(),
-        step_trace: vec![],
+        step_trace: WorkflowStepTrace::default(),
         trigger_values: json!({}).into(),
         resume_data: resume_mins_ago.map(|_| json!({ "pendingStack": [] })),
         resume_at: resume_mins_ago.map(|m| now - ChronoDuration::minutes(m)),
@@ -1480,7 +1480,7 @@ async fn component_registry_static_builtins_schema_ir_models_and_execution(
             ),
         ],
         vec![
-            make_edge("t", "out", "sw"),
+            make_edge("t", "success", "sw"),
             make_edge("sw", "c-prod", "fe-cap"),
             make_edge("fe-cap", "success", "fe-map"),
             make_edge("fe-map", "success", "fe-flt"),
