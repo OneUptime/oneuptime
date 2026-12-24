@@ -154,10 +154,13 @@ impl PgService {
                 .has_unique_together_conflict(table, &pairs, exclude_id)
                 .await?
             {
-                let cols_joined = spec.columns.join(", ");
-                return Err(DbError::BadData(format!(
-                    "{singular} with the same {cols_joined} already exists."
-                )));
+                return Err(DbError::ValueTaken {
+                    message: spec.refusal.to_string(),
+                    key_columns: spec.columns.iter().map(ToString::to_string).collect(),
+                    constraint: None,
+                    field: None,
+                    taken_by: None,
+                });
             }
         }
 
@@ -1151,7 +1154,7 @@ mod tests {
             )
             .await;
         assert!(
-            matches!(dup_link, Err(DbError::BadData(ref m)) if m.contains("already exists")),
+            matches!(&dup_link, Err(DbError::ValueTaken { message, .. }) if message == "This API key already has this role."),
             "{dup_link:?}"
         );
         // Updating the same link row excludes itself.

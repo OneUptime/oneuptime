@@ -8,6 +8,7 @@ mod after_create_columns;
 mod changed_api_keys;
 mod databases;
 mod domains;
+mod linked_alerts;
 mod monitor_parents;
 mod monitor_steps;
 mod periods;

@@ -21,6 +21,8 @@ pub struct UniqueColumnsTogetherSpec {
     pub table_name: &'static str,
     /// Tuple of columns that together must be unique.
     pub columns: &'static [&'static str],
+    /// Why a second record with the same values is refused, in the words of its model.
+    pub refusal: &'static str,
 }
 
 /// `@UniqueNameWhenRequired` rule active when `Project.requireUniqueNames = true`.
@@ -647,406 +649,507 @@ pub const UNIQUE_COLUMNS_TOGETHER_SPECS: &[UniqueColumnsTogetherSpec] = &[
     UniqueColumnsTogetherSpec {
         table_name: "AIAgentOwnerTeam",
         columns: &["aiAgentId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this AI agent.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "AIAgentOwnerUser",
         columns: &["aiAgentId", "userId", "projectId"],
+        refusal: "This user is already an owner of this AI agent.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "AlertEpisodeOnCallRuleOwningTeam",
         columns: &["alertEpisodeOnCallRuleId", "teamId", "projectId"],
+        refusal: "This team already owns this alert episode on-call rule.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "AlertEpisodeOwnerTeam",
         columns: &["alertEpisodeId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this alert episode.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "AlertEpisodeOwnerUser",
         columns: &["alertEpisodeId", "userId", "projectId"],
+        refusal: "This user is already an owner of this alert episode.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "AlertOnCallRuleOwningTeam",
         columns: &["alertOnCallRuleId", "teamId", "projectId"],
+        refusal: "This team already owns this alert on-call rule.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "AlertOwnerTeam",
         columns: &["alertId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this alert.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "AlertOwnerUser",
         columns: &["alertId", "userId", "projectId"],
+        refusal: "This user is already an owner of this alert.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "ApiKeyCustomRole",
         columns: &["apiKeyId", "customRoleId", "projectId"],
+        refusal: "This API key already has this role.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "CephClusterOwnerTeam",
         columns: &["cephClusterId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this Ceph cluster.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "CephClusterOwnerUser",
         columns: &["cephClusterId", "userId", "projectId"],
+        refusal: "This user is already an owner of this Ceph cluster.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "CloudResourceOwnerTeam",
         columns: &["cloudResourceId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this cloud resource.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "CloudResourceOwnerUser",
         columns: &["cloudResourceId", "userId", "projectId"],
+        refusal: "This user is already an owner of this cloud resource.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "DashboardOwnerTeam",
         columns: &["dashboardId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this dashboard.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "DashboardOwnerUser",
         columns: &["dashboardId", "userId", "projectId"],
+        refusal: "This user is already an owner of this dashboard.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "DataAssetOwnerTeam",
         columns: &["dataAssetId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this table.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "DataAssetOwnerUser",
         columns: &["dataAssetId", "userId", "projectId"],
+        refusal: "This user is already an owner of this table.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "DataPipelineOwnerTeam",
         columns: &["dataPipelineId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this pipeline.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "DataPipelineOwnerUser",
         columns: &["dataPipelineId", "userId", "projectId"],
+        refusal: "This user is already an owner of this pipeline.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "DataStoreOwnerTeam",
         columns: &["dataStoreId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this data store.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "DataStoreOwnerUser",
         columns: &["dataStoreId", "userId", "projectId"],
+        refusal: "This user is already an owner of this data store.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "DatabaseServerOwnerTeam",
         columns: &["databaseServerId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this database.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "DatabaseServerOwnerUser",
         columns: &["databaseServerId", "userId", "projectId"],
+        refusal: "This user is already an owner of this database.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "DockerHostOwnerTeam",
         columns: &["dockerHostId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this Docker host.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "DockerHostOwnerUser",
         columns: &["dockerHostId", "userId", "projectId"],
+        refusal: "This user is already an owner of this Docker host.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "DockerSwarmClusterOwnerTeam",
         columns: &["dockerSwarmClusterId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this Docker Swarm cluster.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "DockerSwarmClusterOwnerUser",
         columns: &["dockerSwarmClusterId", "userId", "projectId"],
+        refusal: "This user is already an owner of this Docker Swarm cluster.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "HostOwnerTeam",
         columns: &["hostId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this host.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "HostOwnerUser",
         columns: &["hostId", "userId", "projectId"],
+        refusal: "This user is already an owner of this host.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "IncidentAlert",
         columns: &["incidentId", "alertId", "projectId"],
+        refusal: "This alert is already linked to this incident.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "IncidentEpisodeOnCallRuleOwningTeam",
         columns: &["incidentEpisodeOnCallRuleId", "teamId", "projectId"],
+        refusal: "This team already owns this incident episode on-call rule.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "IncidentEpisodeOwnerTeam",
         columns: &["incidentEpisodeId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this incident episode.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "IncidentEpisodeOwnerUser",
         columns: &["incidentEpisodeId", "userId", "projectId"],
+        refusal: "This user is already an owner of this incident episode.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "IncidentOnCallRuleOwningTeam",
         columns: &["incidentOnCallRuleId", "teamId", "projectId"],
+        refusal: "This team already owns this incident on-call rule.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "IncidentOwnerRuleOwningTeam",
         columns: &["incidentOwnerRuleId", "teamId", "projectId"],
+        refusal: "This team already owns this incident owner rule.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "IncidentOwnerTeam",
         columns: &["incidentId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this incident.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "IncidentOwnerUser",
         columns: &["incidentId", "userId", "projectId"],
+        refusal: "This user is already an owner of this incident.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "IncidentTemplateOwnerTeam",
         columns: &["incidentTemplateId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this incident template.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "IncidentTemplateOwnerUser",
         columns: &["incidentTemplateId", "userId", "projectId"],
+        refusal: "This user is already an owner of this incident template.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "IncomingCallPolicyOwnerTeam",
         columns: &["incomingCallPolicyId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this incoming call policy.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "IncomingCallPolicyOwnerUser",
         columns: &["incomingCallPolicyId", "userId", "projectId"],
+        refusal: "This user is already an owner of this incoming call policy.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "IoTFleetOwnerTeam",
         columns: &["iotFleetId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this IoT fleet.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "IoTFleetOwnerUser",
         columns: &["iotFleetId", "userId", "projectId"],
+        refusal: "This user is already an owner of this IoT fleet.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "KubernetesClusterOwnerTeam",
         columns: &["kubernetesClusterId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this Kubernetes cluster.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "KubernetesClusterOwnerUser",
         columns: &["kubernetesClusterId", "userId", "projectId"],
+        refusal: "This user is already an owner of this Kubernetes cluster.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "MessageQueueOwnerTeam",
         columns: &["messageQueueId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this queue.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "MessageQueueOwnerUser",
         columns: &["messageQueueId", "userId", "projectId"],
+        refusal: "This user is already an owner of this queue.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "MonitorGroupOwnerTeam",
         columns: &["monitorGroupId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this monitor group.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "MonitorGroupOwnerUser",
         columns: &["monitorGroupId", "userId", "projectId"],
+        refusal: "This user is already an owner of this monitor group.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "MonitorOwnerTeam",
         columns: &["monitorId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this monitor.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "MonitorOwnerUser",
         columns: &["monitorId", "userId", "projectId"],
+        refusal: "This user is already an owner of this monitor.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "NetworkDeviceOwnerTeam",
         columns: &["networkDeviceId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this network device.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "NetworkDeviceOwnerUser",
         columns: &["networkDeviceId", "userId", "projectId"],
+        refusal: "This user is already an owner of this network device.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "NetworkSiteOwnerTeam",
         columns: &["networkSiteId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this network site.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "NetworkSiteOwnerUser",
         columns: &["networkSiteId", "userId", "projectId"],
+        refusal: "This user is already an owner of this network site.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "OnCallDutyPolicyOwnerTeam",
         columns: &["onCallDutyPolicyId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this on-call policy.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "OnCallDutyPolicyOwnerUser",
         columns: &["onCallDutyPolicyId", "userId", "projectId"],
+        refusal: "This user is already an owner of this on-call policy.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "OnCallDutyPolicyScheduleOwnerTeam",
         columns: &["onCallDutyPolicyScheduleId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this on-call schedule.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "OnCallDutyPolicyScheduleOwnerUser",
         columns: &["onCallDutyPolicyScheduleId", "userId", "projectId"],
+        refusal: "This user is already an owner of this on-call schedule.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "OpenStackCloudOwnerTeam",
         columns: &["openStackCloudId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this OpenStack cloud.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "OpenStackCloudOwnerUser",
         columns: &["openStackCloudId", "userId", "projectId"],
+        refusal: "This user is already an owner of this OpenStack cloud.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "PodmanHostOwnerTeam",
         columns: &["podmanHostId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this Podman host.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "PodmanHostOwnerUser",
         columns: &["podmanHostId", "userId", "projectId"],
+        refusal: "This user is already an owner of this Podman host.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "ProbeOwnerTeam",
         columns: &["probeId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this probe.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "ProbeOwnerUser",
         columns: &["probeId", "userId", "projectId"],
+        refusal: "This user is already an owner of this probe.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "ProxmoxClusterOwnerTeam",
         columns: &["proxmoxClusterId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this Proxmox cluster.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "ProxmoxClusterOwnerUser",
         columns: &["proxmoxClusterId", "userId", "projectId"],
+        refusal: "This user is already an owner of this Proxmox cluster.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "RumApplicationOwnerTeam",
         columns: &["rumApplicationId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this RUM application.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "RumApplicationOwnerUser",
         columns: &["rumApplicationId", "userId", "projectId"],
+        refusal: "This user is already an owner of this RUM application.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "RunbookOwnerTeam",
         columns: &["runbookId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this runbook.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "RunbookOwnerUser",
         columns: &["runbookId", "userId", "projectId"],
+        refusal: "This user is already an owner of this runbook.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "RunnerOwnerTeam",
         columns: &["runnerId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this runner.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "RunnerOwnerUser",
         columns: &["runnerId", "userId", "projectId"],
+        refusal: "This user is already an owner of this runner.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "ScheduledMaintenanceOwnerTeam",
         columns: &["scheduledMaintenanceId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this maintenance event.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "ScheduledMaintenanceOwnerUser",
         columns: &["scheduledMaintenanceId", "userId", "projectId"],
+        refusal: "This user is already an owner of this maintenance event.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "ScheduledMaintenanceTemplateOwnerTeam",
         columns: &["scheduledMaintenanceTemplateId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this scheduled maintenance template.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "ScheduledMaintenanceTemplateOwnerUser",
         columns: &["scheduledMaintenanceTemplateId", "userId", "projectId"],
+        refusal: "This user is already an owner of this scheduled maintenance template.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "ServerlessFunctionOwnerTeam",
         columns: &["serverlessFunctionId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this serverless function.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "ServerlessFunctionOwnerUser",
         columns: &["serverlessFunctionId", "userId", "projectId"],
+        refusal: "This user is already an owner of this serverless function.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "ServiceLevelObjectiveOwnerTeam",
         columns: &["serviceLevelObjectiveId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this service level objective.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "ServiceLevelObjectiveOwnerUser",
         columns: &["serviceLevelObjectiveId", "userId", "projectId"],
+        refusal: "This user is already an owner of this service level objective.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "ServiceOwnerTeam",
         columns: &["serviceId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this service.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "ServiceOwnerUser",
         columns: &["serviceId", "userId", "projectId"],
+        refusal: "This user is already an owner of this service.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "ShownImage",
         columns: &["fileId", "recordTableName", "recordId"],
+        refusal: "This record is recorded as showing this image already.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "StatusPageOwnerTeam",
         columns: &["statusPageId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this status page.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "StatusPageOwnerUser",
         columns: &["statusPageId", "userId", "projectId"],
+        refusal: "This user is already an owner of this status page.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "StorageArrayOwnerTeam",
         columns: &["storageArrayId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this storage array.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "StorageArrayOwnerUser",
         columns: &["storageArrayId", "userId", "projectId"],
+        refusal: "This user is already an owner of this storage array.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "TeamCustomRole",
         columns: &["teamId", "customRoleId", "projectId"],
+        refusal: "This team already has this role.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "TeamOwnerTeam",
         columns: &["ownedTeamId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this team.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "TeamOwnerUser",
         columns: &["ownedTeamId", "userId", "projectId"],
+        refusal: "This user is already an owner of this team.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "TelemetryIngestionTeamLabelBudget",
         columns: &["projectId", "labelId"],
+        refusal: "This label already has a budget. Edit that one instead.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "TelemetryIngestionTeamLabelBudget",
         columns: &["projectId", "teamId"],
+        refusal: "This team already has a budget. Edit that one instead.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "VMwareVCenterOwnerTeam",
         columns: &["vmwareVCenterId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this vCenter.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "VMwareVCenterOwnerUser",
         columns: &["vmwareVCenterId", "userId", "projectId"],
+        refusal: "This user is already an owner of this vCenter.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "WorkflowOwnerTeam",
         columns: &["workflowId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this workflow.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "WorkflowOwnerUser",
         columns: &["workflowId", "userId", "projectId"],
+        refusal: "This user is already an owner of this workflow.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "WorkspaceHomeChoice",
         columns: &["projectId", "workspaceType", "workspaceUserId"],
+        refusal: "This chat account's Home choice of this project is recorded already.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "WorkspaceNotificationRuleOwningTeam",
         columns: &["workspaceNotificationRuleId", "teamId", "projectId"],
+        refusal: "This team already owns this workspace notification rule.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "XcpNgPoolOwnerTeam",
         columns: &["xcpNgPoolId", "teamId", "projectId"],
+        refusal: "This team is already an owner of this XCP-ng pool.",
     },
     UniqueColumnsTogetherSpec {
         table_name: "XcpNgPoolOwnerUser",
         columns: &["xcpNgPoolId", "userId", "projectId"],
+        refusal: "This user is already an owner of this XCP-ng pool.",
     },
 ];
 
@@ -1266,4 +1369,12 @@ pub fn unique_when_required_spec(table_name: &str) -> Option<&'static UniqueWhen
 /// Returns all `@UniqueNameWhenRequired` specs.
 pub const fn all_unique_when_required_specs() -> &'static [UniqueWhenRequiredSpec] {
     UNIQUE_WHEN_REQUIRED_SPECS
+}
+
+/// Why the unique index of `table_name` on `columns` refuses a second record, when they are
+/// columns its model holds unique together.
+pub(crate) fn taken_together_refusal(table_name: &str, columns: &[String]) -> Option<&'static str> {
+    unique_columns_together_specs(table_name)
+        .find(|spec| spec.columns == columns)
+        .map(|spec| spec.refusal)
 }
