@@ -10,8 +10,26 @@ pub const SUBSCRIBER_SUPPORTED_LANGUAGES: &[&str] = &[
     "en", "de", "fr", "es", "it", "pt", "nl", "da", "no", "sv", "ru", "ja", "ko", "zh-CN", "zh-TW",
     "hi", "fa", "ar",
 ];
+/// The subscribers a project on the Free plan may have when
+/// `ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN` does not say.
 pub const SUBSCRIBER_FREE_PLAN_LIMIT: u64 = 100;
+pub const FREE_PLAN_SUBSCRIBER_LIMIT_MESSAGE: &str = "You have reached the maximum allowed subscriber limit for the free plan. Please upgrade your plan to add more subscribers.";
 pub(super) const SUBSCRIBER_CONFIRMATION_TTL_HOURS: i64 = 24;
+
+/// The Free plan's limit on a project's subscribers, `allowed` of them, which the ones the team
+/// adds and the visitors who sign up are held to together.
+pub fn free_plan_subscriber_limit(
+    project_id: Uuid,
+    allowed: u64,
+) -> Result<ProjectCountLimit, DbError> {
+    Ok(ProjectCountLimit::new(
+        "free-plan-status-page-subscribers",
+        project_id,
+        table_named("StatusPageSubscriber")?,
+        allowed,
+        FREE_PLAN_SUBSCRIBER_LIMIT_MESSAGE,
+    ))
+}
 
 /// Normalizes a `StatusPageSubscriber.language` value against Node's exact 18
 /// `READER_LANGUAGE_CODES`, rejecting unknown codes.
@@ -125,7 +143,7 @@ pub(super) struct SubscriberCreateCarry {
 /// - Mints 64-hex `unsubscribeToken` and `subscriptionConfirmationToken` on create, applies
 ///   auto-confirm defaults for team-added / non-email subscribers, defaults
 ///   `sendYouHaveSubscribedMessage = true`, and soft-deletes replaced stale rows on create success.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct StatusPageSubscriberHooks {
     pub(super) billing_enabled: bool,
     /// The app's PostgreSQL, where the hooks write when a subscription was cancelled.
@@ -134,6 +152,9 @@ pub struct StatusPageSubscriberHooks {
     pub(super) messages: StatusPageSubscriberMessagesRelay,
     /// Where a subscriber's webhook may be.
     pub(super) webhook_addresses: WebhookAddresses,
+    /// The subscribers a project on the Free plan may have
+    /// (`ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN`).
+    pub(super) free_plan_limit: u64,
 }
 
 /// What an update that turns a cancelled subscription back on is told when another subscription
@@ -207,7 +228,15 @@ impl StatusPageSubscriberHooks {
             postgres,
             messages: StatusPageSubscriberMessagesRelay::default(),
             webhook_addresses: WebhookAddresses::default(),
+            free_plan_limit: SUBSCRIBER_FREE_PLAN_LIMIT,
         }
+    }
+
+    /// The same, letting a project on the Free plan have `limit` subscribers.
+    #[must_use]
+    pub const fn with_free_plan_limit(mut self, limit: u64) -> Self {
+        self.free_plan_limit = limit;
+        self
     }
 
     /// The same, a new subscriber's confirmation or welcome sent through `messages`.
@@ -504,8 +533,14 @@ impl ModelHooks for StatusPageSubscriberHooks {
         let named = resources_named(create_by.data.get(SUBSCRIBED_RESOURCES));
         Self::check_resources_are_of_their_pages(ctx, &[subscriber], &named).await?;
 
-        let (status_page, project_id, is_free_plan, is_unpaid) =
-            load_subscriber_page_and_project_policy(ctx, &status_page_id, &mut create_by).await?;
+        let (status_page, project_id) =
+            load_page_of_new_subscriber(ctx, &status_page_id, &mut create_by).await?;
+        let project = ProjectPlan::read(ctx, project_id).await?;
+        if project.is_blocked {
+            return Err(DbError::BadData(
+                "This project cannot accept new status page subscribers.".to_string(),
+            ));
+        }
 
         let contacts = extract_and_validate_subscriber_contacts(
             ctx,
@@ -515,35 +550,23 @@ impl ModelHooks for StatusPageSubscriberHooks {
         )
         .await?;
 
-        let billing_enabled = self.billing_enabled || ctx.service.rbac().is_billing_enabled;
-        if billing_enabled && !create_by.props.is_root && !create_by.props.is_master_admin {
-            if is_unpaid {
+        if self.billing_enabled || ctx.service.rbac().is_billing_enabled {
+            if project.is_unpaid {
                 return Err(DbError::BadData(
                     "Your subscription is unpaid. Please update your payment method and to add subscribers."
                         .to_string(),
                 ));
             }
-            if is_free_plan {
-                let mut cq = Map::new();
-                cq.insert("projectId".to_string(), Value::String(project_id.clone()));
-                let count = ctx
-                    .service
-                    .count_by(
-                        ctx.table,
-                        cq,
-                        None,
-                        &InteractionProps::root_no_hooks(),
-                        false,
-                    )
-                    .await?
-                    .count;
-                if count >= SUBSCRIBER_FREE_PLAN_LIMIT {
-                    return Err(DbError::BadData(
-                        "You have reached the maximum allowed subscriber limit for the free plan. Please upgrade your plan to add more subscribers."
-                            .to_string(),
-                    ));
-                }
+            if project.is_free || create_by.props.current_plan == Some(PlanType::Free) {
+                free_plan_subscriber_limit(project_id, self.free_plan_limit)?
+                    .hold(ctx, &mut create_by)
+                    .await?;
             }
+        }
+        if !project.sends_sms && contacts.iter().any(|(col, _)| *col == "subscriberPhone") {
+            return Err(DbError::BadData(format!(
+                "SMS is off in this project. {WHO_MAY_TURN_IT_ON}"
+            )));
         }
 
         let replaced_ids =
@@ -1107,11 +1130,13 @@ impl ModelHooks for CustomRoleHooks {
     }
 }
 
-async fn load_subscriber_page_and_project_policy(
+/// The status page a new subscriber is added to, and its project, which the subscriber is saved
+/// in.
+async fn load_page_of_new_subscriber(
     ctx: HookContext<'_>,
     status_page_id: &str,
     create_by: &mut CreateBy,
-) -> Result<(PgRow, String, bool, bool), DbError> {
+) -> Result<(PgRow, Uuid), DbError> {
     let Some(sp_table) = find_table("StatusPage") else {
         return Err(DbError::BadData("Status Page not found".to_string()));
     };
@@ -1159,59 +1184,7 @@ async fn load_subscriber_page_and_project_policy(
     create_by
         .data
         .insert("projectId".to_string(), Value::String(project_id.clone()));
-
-    let mut is_free_plan = create_by.props.current_plan == Some(PlanType::Free);
-    let mut is_unpaid = false;
-    if let Some(proj_table) = find_table("Project") {
-        let mut pq = Map::new();
-        pq.insert("_id".to_string(), Value::String(project_id.clone()));
-        let mut psel = Map::new();
-        psel.insert("isBlocked".to_string(), Value::Bool(true));
-        psel.insert("planName".to_string(), Value::Bool(true));
-        psel.insert(
-            "paymentProviderSubscriptionStatus".to_string(),
-            Value::Bool(true),
-        );
-        if let Some(proj) = ctx
-            .service
-            .find_by(
-                proj_table,
-                pq,
-                Some(&psel),
-                None,
-                0,
-                1,
-                &InteractionProps::root_no_hooks(),
-                false,
-            )
-            .await?
-            .rows
-            .into_iter()
-            .next()
-        {
-            if proj.get("isBlocked").and_then(Value::as_bool) == Some(true) {
-                return Err(DbError::BadData(
-                    "This project cannot accept new status page subscribers.".to_string(),
-                ));
-            }
-            if proj
-                .get("planName")
-                .and_then(Value::as_str)
-                .is_some_and(|p| p.eq_ignore_ascii_case("Free"))
-            {
-                is_free_plan = true;
-            }
-            if proj
-                .get("paymentProviderSubscriptionStatus")
-                .and_then(Value::as_str)
-                .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "unpaid" | "past_due"))
-            {
-                is_unpaid = true;
-            }
-        }
-    }
-
-    Ok((status_page, project_id, is_free_plan, is_unpaid))
+    Ok((status_page, validate_uuid(&project_id)?))
 }
 
 async fn extract_and_validate_subscriber_contacts(

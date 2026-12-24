@@ -49,8 +49,8 @@ pub use subscribe::{
     SubscribeToMeteredPlan, SubscribeToPlan, Trial,
 };
 pub use types::{
-    cloud_marketplace_display_name, BillingSubscription, Invoice, InvoiceCharge,
-    InvoiceEmailOptions, InvoicePaymentResult, MarketplaceBalanceRecharge, MarketplaceBalanceType,
-    PaymentIntentState, PaymentMethod, SubscriptionItemSpec, SubscriptionStatus,
-    SubscriptionStatusEntry, SubscriptionStatusPage,
+    cloud_marketplace_display_name, is_subscription_active, BillingSubscription, Invoice,
+    InvoiceCharge, InvoiceEmailOptions, InvoicePaymentResult, MarketplaceBalanceRecharge,
+    MarketplaceBalanceType, PaymentIntentState, PaymentMethod, SubscriptionItemSpec,
+    SubscriptionStatus, SubscriptionStatusEntry, SubscriptionStatusPage,
 };

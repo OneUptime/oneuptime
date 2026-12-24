@@ -22,9 +22,9 @@ use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::*;
 use ou_domain_platform::status_page_subscribers::{
     unsubscribe_token_matches, SubscriberMessageLimits, ALREADY_SUBSCRIBED_MESSAGE,
-    CONFIRMATION_LINK_EXPIRED_MESSAGE, EMAIL_ONLY_PRIVATE_USERS_MESSAGE, NOT_OWN_EMAIL_MESSAGE,
-    NOT_SIGNED_IN_READER_MESSAGE, ONE_CONTACT_PER_SIGN_UP_MESSAGE,
-    UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE,
+    CONFIRMATION_LINK_EXPIRED_MESSAGE, EMAIL_ONLY_PRIVATE_USERS_MESSAGE,
+    FREE_PLAN_SUBSCRIBER_LIMIT_MESSAGE, NOT_OWN_EMAIL_MESSAGE, NOT_SIGNED_IN_READER_MESSAGE,
+    ONE_CONTACT_PER_SIGN_UP_MESSAGE, UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE,
 };
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_security::{
@@ -36,6 +36,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
 #[derive(Debug, Default)]
@@ -831,6 +832,64 @@ async fn the_team_hears_when_a_subscriber_an_api_key_added_unsubscribes() -> Tes
         email: "owner@acme.test".to_string(),
     };
     assert_eq!(notices[0].recipients, [owner]);
+    Ok(())
+}
+
+/// Visitors who sign up at the same moment do not pass the hundred subscribers of the Free plan
+/// (#17243).
+#[tokio::test]
+async fn visitors_who_sign_up_together_do_not_pass_the_free_plans_limit() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, _, page_id) = seed_owned_page(&pool).await?;
+    sqlx::query(r#"UPDATE "Project" SET "planName" = 'Free' WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageSubscriber" ("projectId", "statusPageId", "subscriberEmail", "version")
+           SELECT $1, $2, 'reader' || number || '@client.test', 1 FROM generate_series(1, 95) AS number"#,
+    )
+    .bind(project_id)
+    .bind(page_id)
+    .execute(&pool)
+    .await?;
+    let config = PlatformConfig {
+        is_billing_enabled: true,
+        ..PlatformConfig::default()
+    };
+    let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    let state = PlatformDomainState::with_components(
+        config,
+        store as Arc<dyn PlatformStore>,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+    );
+    let router = common::router(Arc::new(state));
+
+    let mut sent = JoinSet::new();
+    for visitor in 0..20 {
+        let (router, page) = (
+            router.clone(),
+            format!("/api/status-page/subscribe/{page_id}"),
+        );
+        let visitor = json!({ "subscriberEmail": format!("visitor{visitor}@client.test") });
+        sent.spawn(async move { send_json(&router, Method::POST, &page, &[], &visitor).await });
+    }
+    let mut taken = 0;
+    while let Some(answer) = sent.join_next().await {
+        let answer = answer??;
+        if answer.status == StatusCode::OK {
+            taken += 1;
+        } else {
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+            assert_eq!(
+                answer.json()?["message"],
+                FREE_PLAN_SUBSCRIBER_LIMIT_MESSAGE
+            );
+        }
+    }
+    assert_eq!(taken, 5);
     Ok(())
 }
 

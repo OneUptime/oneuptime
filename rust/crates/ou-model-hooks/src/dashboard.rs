@@ -16,6 +16,8 @@
 
 use crate::js;
 use async_trait::async_trait;
+use ou_db_pg::hooks::create_limit::ProjectCountLimit;
+use ou_db_pg::query::validate_uuid;
 use ou_db_pg::relation_id;
 use ou_db_pg::{
     CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, PgRow, PlanType,
@@ -453,24 +455,15 @@ impl ModelHooks for DashboardHooks {
                 )?,
             };
             if let Some(project_id) = project_id {
-                let mut query = Map::new();
-                query.insert("projectId".to_string(), Value::String(project_id));
-                let count = ctx
-                    .service
-                    .count_by(
-                        ctx.table,
-                        query,
-                        None,
-                        &InteractionProps::root_no_hooks(),
-                        false,
-                    )
-                    .await?
-                    .count;
-                if count >= ALLOWED_DASHBOARD_COUNT_IN_FREE_PLAN {
-                    return Err(DbError::BadData(
-                        FREE_PLAN_DASHBOARD_LIMIT_MESSAGE.to_string(),
-                    ));
-                }
+                ProjectCountLimit::new(
+                    "free-plan-dashboards",
+                    validate_uuid(&project_id)?,
+                    ctx.table,
+                    ALLOWED_DASHBOARD_COUNT_IN_FREE_PLAN,
+                    FREE_PLAN_DASHBOARD_LIMIT_MESSAGE,
+                )
+                .hold(ctx, &mut create_by)
+                .await?;
             }
         }
 
