@@ -56,6 +56,11 @@ import {
   getTeamNameTakenRefusal,
 } from "../../../Types/Database/UniqueName";
 import {
+  OUTPUT_METRIC_NAME_TAKEN_BY_ANOTHER_REFUSAL,
+  OUTPUT_METRIC_NAME_TAKEN_REFUSAL,
+} from "../../../Types/Metrics/RecordingRuleOutputMetricName";
+import {
+  DASHBOARD_LANGUAGES,
   dashboardTranslator,
   readDashboardLocale,
   readDashboardLocaleAsDrawn,
@@ -587,6 +592,7 @@ describe("getErrorReader: the page's reader", () => {
         "../../Types/Database/UniqueValueTaken",
         "../../Types/Exception/RefusalWithValues",
         "../../Types/Exception/UnexplainedError",
+        "../../Types/Metrics/RecordingRuleOutputMetricName",
         "../../Types/OnCallDutyPolicy/EscalationRuleResponderOnce",
         "../../Types/SecurityCase/SecurityCasePullRequestLink",
         "../../Types/DataSecurity/DataSecurityIssuePullRequestLink",
@@ -621,6 +627,14 @@ describe("getErrorReader: the page's reader", () => {
       "../Exception/RefusalWithValues",
       "../Translator",
     ]);
+    // An output metric name another recording rule has (#18721), beside how one is made.
+    expect(importsOf("Types/Metrics/RecordingRuleOutputMetricName.ts")).toEqual(
+      [
+        "../../Utils/KeyFromName",
+        "../Exception/RefusalWithValues",
+        "../Translator",
+      ],
+    );
     /*
      * An AWS role without the project's external id (#10425): the setup
      * commands it is written from stay out of the first load.
@@ -772,6 +786,70 @@ describe("a name another team, label, on-call policy or on-call schedule has is 
         expect(said).toContain(NAME);
         expect(said).not.toContain("in this project. Pick another name.");
       }
+    },
+  );
+});
+
+describe("an output metric name another recording rule has is said in the reader's language, with that rule (#18721)", () => {
+  const METRIC: string = "http.server.error_rate";
+  const RULE: string = "HTTP errors";
+
+  const KINDS: ReadonlyArray<string> = [
+    "Metric Recording Rule",
+    "Log Recording Rule",
+    "Trace Recording Rule",
+  ];
+
+  // The server writes the kind as the middle of a sentence does.
+  const messageAbout: (kind: string) => string = (kind: string): string => {
+    return getRefusalText(OUTPUT_METRIC_NAME_TAKEN_REFUSAL, {
+      kind: kind.toLowerCase(),
+      rule: RULE,
+      metric: METRIC,
+    });
+  };
+
+  test("in English, as the server wrote it", () => {
+    expect(wordsOf(messageAbout("Log Recording Rule"))).toEqual({
+      isUnexplained: false,
+      text: `The log recording rule "HTTP errors" already has the output metric name http.server.error_rate. Give this rule another one, so that the numbers of the two rules do not mix.`,
+    });
+  });
+
+  test.each(DASHBOARD_LANGUAGES)(
+    "in %s, with that rule's kind in the same language",
+    (language: string) => {
+      const locale: Record<string, string> =
+        readDashboardLocaleAsDrawn(language);
+
+      for (const kind of KINDS) {
+        const said: string = getErrorInSentenceText({
+          message: messageAbout(kind),
+          translator: dashboardTranslator(language),
+        });
+
+        expect(said).toContain(RULE);
+        expect(said).toContain(METRIC);
+        // The kind in the middle of a sentence may start with a small letter.
+        expect(said.toLowerCase()).toContain(locale[kind]!.toLowerCase());
+        expect(said).not.toContain("{{");
+        expect(said).not.toContain("already has");
+        expect(said).not.toContain("recording rule");
+      }
+
+      expect(
+        getErrorInSentenceText({
+          message: getRefusalText(OUTPUT_METRIC_NAME_TAKEN_BY_ANOTHER_REFUSAL, {
+            metric: METRIC,
+          }),
+          translator: dashboardTranslator(language),
+        }),
+      ).toBe(
+        locale[OUTPUT_METRIC_NAME_TAKEN_BY_ANOTHER_REFUSAL.template]!.replace(
+          "{{metric}}",
+          METRIC,
+        ),
+      );
     },
   );
 });

@@ -12,7 +12,10 @@ import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import LogRecordingRule from "Common/Models/DatabaseModels/LogRecordingRule";
-import { getOutputMetricNameFromRuleName } from "Common/Types/Metrics/RecordingRuleOutputMetricName";
+import {
+  getOutputMetricNameFromRuleName,
+  isOutputMetricNameTakenRefusal,
+} from "Common/Types/Metrics/RecordingRuleOutputMetricName";
 import LogRecordingRuleDefinition, {
   LOG_RECORDING_RULE_ID_ATTRIBUTE,
   LOG_RECORDING_RULE_MAX_GROUP_BY_ATTRIBUTES,
@@ -23,7 +26,14 @@ import {
   LOG_RECORDING_RULE_EVALUATION_LAG_IN_SECONDS,
   LOG_RECORDING_RULE_MAX_CATCH_UP_IN_MINUTES,
 } from "Common/Utils/Telemetry/LogRecordingRuleWindow";
-import { getRecordingRuleAdvancedSummary } from "../../../Components/Metrics/RecordingRule/RecordingRuleForm";
+import {
+  getRecordingRuleAdvancedSummary,
+  OUTPUT_METRIC_NAME_IS_ONE_RULES_HELP,
+} from "../../../Components/Metrics/RecordingRule/RecordingRuleForm";
+import { LOG_RECORDING_RULES } from "../../../Components/Metrics/RecordingRule/RecordingRulesRoute";
+import useSharedOutputMetricNames, {
+  SharedOutputMetricNames,
+} from "../../../Components/Metrics/RecordingRule/UseSharedOutputMetricNames";
 import LogRecordingRuleDefinitionEditor from "../../../Components/Logs/RecordingRule/LogRecordingRuleDefinitionEditor";
 import ProjectUtil from "Common/UI/Utils/Project";
 import React, { FunctionComponent, ReactElement } from "react";
@@ -42,6 +52,8 @@ A log recording rule turns logs into a metric: a count of matching logs, or the 
 - **Unit**: the metric's unit, such as \`ms\`.
 
 The metric's name is made from the rule's name ("SD-WAN gateway latency" writes \`sd_wan_gateway_latency\`), unless you select **Edit** beside it and type your own, such as \`sdwan.gateway.latency.ms\`.
+
+${OUTPUT_METRIC_NAME_IS_ONE_RULES_HELP}
 
 Attribute filter keys match in any case. The numeric attribute and group-by keys must be written exactly as the logs carry them: pick them from the suggestions.
 
@@ -75,6 +87,8 @@ const LogRecordingRules: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
+  const sharedNames: SharedOutputMetricNames =
+    useSharedOutputMetricNames(LOG_RECORDING_RULES);
 
   return (
     <ModelTable<LogRecordingRule>
@@ -84,9 +98,9 @@ const LogRecordingRules: FunctionComponent<
       query={{
         projectId: ProjectUtil.getCurrentProjectId()!,
       }}
-      id="log-recording-rules-table"
+      id={LOG_RECORDING_RULES.tableId}
       name="Logs > Settings > Recording Rules"
-      userPreferencesKey="log-recording-rules-table"
+      userPreferencesKey={LOG_RECORDING_RULES.tableId}
       isDeleteable={true}
       isEditable={true}
       isCreateable={true}
@@ -102,6 +116,9 @@ const LogRecordingRules: FunctionComponent<
         description:
           "Turn logs into metrics: count matching logs, or aggregate a numeric log attribute, every minute - optionally split by log attributes. Results are written as new metric series you can chart and alert on.",
       }}
+      // Rules that shared an output metric name before one was refused (#18721).
+      topContent={sharedNames.notice}
+      onFetchSuccess={sharedNames.readRules}
       helpContent={{
         title: "How Log Recording Rules Work",
         description:
@@ -135,6 +152,7 @@ const LogRecordingRules: FunctionComponent<
           placeholder: "e.g. sdwan.gateway.latency.ms",
           description:
             "Name of the new metric this rule writes. Must be unique per project.",
+          ownsServerError: isOutputMetricNameTakenRefusal,
         }),
         // On Edit, a rule's output metric can still be renamed.
         {
@@ -146,6 +164,7 @@ const LogRecordingRules: FunctionComponent<
           required: true,
           placeholder: "e.g. sdwan.gateway.latency.ms",
           doNotShowWhenCreating: true,
+          ownsServerError: isOutputMetricNameTakenRefusal,
         },
         {
           field: { definition: true },
