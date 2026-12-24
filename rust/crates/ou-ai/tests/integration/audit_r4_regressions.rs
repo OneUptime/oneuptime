@@ -11,7 +11,7 @@ use axum::http::{Method, Request, StatusCode};
 use chrono::{Duration, Utc};
 use ou_ai::agentic::ObservabilityToolExecutor;
 use ou_ai::ai_rules::RuleEntity;
-use ou_ai::ask_ai::actions::{ask_ai_action, PermissionMode};
+use ou_ai::ask_ai::actions::PermissionMode;
 use ou_ai::ask_ai::page_context::RequestedPageContext;
 use ou_ai::ask_ai::page_infrastructure::{
     INFRASTRUCTURE_OUT_OF_VIEW_SECTION, PAGE_INFRASTRUCTURE_SECTION_HEADING,
@@ -26,13 +26,11 @@ use ou_ai::pipelines::{build_app_pipelines_router, AiState};
 use ou_ai::remediation::approve_and_execute_suggestion_pg;
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::setup_actions::plan_limits::PlanLimits;
-use ou_ai::setup_actions::SetupActionContext;
 use ou_ai::store::{AiPipelineStore, LlmLogRecord, LlmLogStatus, PgAiPipelinesStore};
 use ou_ai::toolbox::{
-    ApproveDataSecurityProposalRequest, BranchCommitResult, CodeWriteBackend,
-    CommitToBranchRequest, DataSecurityProposalBackend, DataSecurityProposalDecisionResult,
-    DismissDataSecurityProposalRequest, OpenPullRequestRequest, OpenedPullRequestResult,
-    PgClickHouseToolExecutor, ProjectScopedToolExecutor, ToolCallerContext,
+    BranchCommitResult, CodeWriteBackend, CommitToBranchRequest, OpenPullRequestRequest,
+    OpenedPullRequestResult, PgClickHouseToolExecutor, ProjectScopedToolExecutor,
+    ToolCallerContext,
 };
 use ou_ai::{apply_rules_to_new_record, ProjectBillingState};
 use ou_base_api::{InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims};
@@ -1265,50 +1263,11 @@ async fn a4_t8_06_open_code_pull_request_enforces_cap_and_records_pr_row() -> Te
     Ok(())
 }
 
-#[derive(Debug)]
-struct TwoPersonProposalBackend {
-    approvals: Arc<AtomicUsize>,
-    dismissals: Arc<AtomicUsize>,
-}
-
-#[async_trait]
-impl DataSecurityProposalBackend for TwoPersonProposalBackend {
-    async fn approve_proposal(
-        &self,
-        request: ApproveDataSecurityProposalRequest,
-    ) -> Result<DataSecurityProposalDecisionResult, String> {
-        let count = self.approvals.fetch_add(1, Ordering::SeqCst) + 1;
-        if count == 1 {
-            Ok(DataSecurityProposalDecisionResult {
-                proposal_id: request.proposal_id,
-                status: "Proposed".to_string(),
-                waits_for_second_approval: true,
-            })
-        } else {
-            Ok(DataSecurityProposalDecisionResult {
-                proposal_id: request.proposal_id,
-                status: "Applied".to_string(),
-                waits_for_second_approval: false,
-            })
-        }
-    }
-
-    async fn dismiss_proposal(
-        &self,
-        request: DismissDataSecurityProposalRequest,
-    ) -> Result<DataSecurityProposalDecisionResult, String> {
-        self.dismissals.fetch_add(1, Ordering::SeqCst);
-        Ok(DataSecurityProposalDecisionResult {
-            proposal_id: request.proposal_id,
-            status: "Dismissed".to_string(),
-            waits_for_second_approval: false,
-        })
-    }
-}
-
+/// What presses Data Security's buttons is handed to this crate by the server. Without it none of
+/// its actions is made, and none leaves anything half done.
 #[tokio::test]
-async fn a4_t8_02_decide_data_security_proposal_delegates_to_backend_and_refuses_without_backend(
-) -> TestResult {
+async fn an_action_of_data_security_without_its_button_is_refused_and_writes_nothing() -> TestResult
+{
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (project_id, user_id) = seed_project_and_user(&pool).await?;
 
@@ -1346,306 +1305,64 @@ async fn a4_t8_02_decide_data_security_proposal_delegates_to_backend_and_refuses
         shared_report_of: None,
     };
 
-    // 1. Without backend installed -> refuses cleanly and does NOT strand status = 'Approved'.
     let unwired = PgClickHouseToolExecutor::new(pool.clone(), None, caller_ctx.clone())
         .with_record_writer(Arc::clone(&pg_service), props.clone());
-    let approve_args = Map::from_iter([
+    let id = proposal_id.to_string();
+    for (action, arguments) in [
         (
-            "dataSecurityAiProposalId".to_string(),
-            json!(proposal_id.to_string()),
+            "scrub_data_security_finding",
+            json!({ "dataStoreFindingId": id }),
         ),
-        ("decision".to_string(), json!("approve")),
-        ("expectedPlanFingerprint".to_string(), json!("fp-ok")),
-    ]);
-    let err = unwired
-        .execute_observability_tool(
-            &project_id.to_string(),
+        (
+            "judge_data_security_finding",
+            json!({ "dataStoreFindingId": id, "decision": "confirm" }),
+        ),
+        (
+            "change_data_security_issue",
+            json!({ "dataSecurityIssueId": id, "change": "reopen" }),
+        ),
+        (
+            "set_data_store_owners",
+            json!({ "dataStoreId": id, "add": ["Ada"] }),
+        ),
+        (
+            "save_data_security_rule",
+            json!({ "kind": "owner", "name": "Orders", "owners": ["Ada"] }),
+        ),
+        (
+            "respond_on_data_store",
+            json!({ "dataStoreId": id, "action": "Block public access" }),
+        ),
+        (
+            "fix_data_security_issue_with_ai",
+            json!({ "dataSecurityIssueId": id }),
+        ),
+        (
             "decide_data_security_proposal",
-            &approve_args,
-        )
-        .await
-        .err()
-        .ok_or("expected error when proposal backend is not wired")?;
-    assert!(
-        err.contains("no Data Security proposal execution backend"),
-        "{err}"
-    );
-    let status_after_unwired: String =
-        sqlx::query_scalar(r#"SELECT "status" FROM "DataSecurityAiProposal" WHERE "_id" = $1"#)
-            .bind(proposal_id)
-            .fetch_one(&pool)
+            json!({ "dataSecurityAiProposalId": id, "decision": "approve" }),
+        ),
+    ] {
+        let arguments = arguments.as_object().cloned().unwrap_or_default();
+        let refused = unwired
+            .execute_observability_tool(&project_id.to_string(), action, &arguments)
             .await?;
-    assert_eq!(
-        status_after_unwired, "Proposed",
-        "must never strand proposal in Approved without execution backend"
-    );
-
-    // 2. With backend wired -> delegates two-person approval + execution + dismiss reason checks.
-    let approvals = Arc::new(AtomicUsize::new(0));
-    let dismissals = Arc::new(AtomicUsize::new(0));
-    let wired = PgClickHouseToolExecutor::new(pool.clone(), None, caller_ctx)
-        .with_record_writer(Arc::clone(&pg_service), props)
-        .with_data_security_proposal_backend(Arc::new(TwoPersonProposalBackend {
-            approvals: Arc::clone(&approvals),
-            dismissals: Arc::clone(&dismissals),
-        }));
-
-    let first = wired
-        .execute_observability_tool(
-            &project_id.to_string(),
-            "decide_data_security_proposal",
-            &approve_args,
-        )
-        .await?;
-    let first_json: Value = serde_json::from_str(&first.text)?;
-    assert_eq!(first_json["status"], json!("Proposed"));
-    assert_eq!(first_json["waitsForSecondApproval"], json!(true));
-
-    let second = wired
-        .execute_observability_tool(
-            &project_id.to_string(),
-            "decide_data_security_proposal",
-            &approve_args,
-        )
-        .await?;
-    let second_json: Value = serde_json::from_str(&second.text)?;
-    assert_eq!(second_json["status"], json!("Applied"));
-    assert_eq!(second_json["waitsForSecondApproval"], json!(false));
-    assert_eq!(approvals.load(Ordering::SeqCst), 2);
-
-    // Dismiss without reason on non-AddDataType proposal -> refused.
-    let dismiss_no_reason = Map::from_iter([
-        (
-            "dataSecurityAiProposalId".to_string(),
-            json!(proposal_id.to_string()),
-        ),
-        ("decision".to_string(), json!("dismiss")),
-    ]);
-    assert!(wired
-        .execute_observability_tool(
-            &project_id.to_string(),
-            "decide_data_security_proposal",
-            &dismiss_no_reason,
-        )
-        .await
-        .is_err());
-    assert_eq!(dismissals.load(Ordering::SeqCst), 0);
-
-    let dismiss_with_reason = Map::from_iter([
-        (
-            "dataSecurityAiProposalId".to_string(),
-            json!(proposal_id.to_string()),
-        ),
-        ("decision".to_string(), json!("dismiss")),
-        ("reason".to_string(), json!("Handled manually")),
-    ]);
-    let dismissed = wired
-        .execute_observability_tool(
-            &project_id.to_string(),
-            "decide_data_security_proposal",
-            &dismiss_with_reason,
-        )
-        .await?;
-    let dismissed_json: Value = serde_json::from_str(&dismissed.text)?;
-    assert_eq!(dismissed_json["status"], json!("Dismissed"));
-    assert_eq!(dismissals.load(Ordering::SeqCst), 1);
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn a4_t8_09_scrub_data_security_finding_enforces_scrub_impact_guard() -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let (project_id, user_id) = seed_project_and_user(&pool).await?;
-
-    let pg_service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
-    ));
-    let mut owner_props =
-        InteractionProps::for_user(user_id.to_string(), Some(project_id.to_string()));
-    owner_props.user_tenant_access_permission.insert(
-        project_id.to_string(),
-        UserTenantAccessPermission {
-            permissions: vec![UserPermission::allow("ProjectOwner")],
-            is_sso_sign_in_awaited: false,
-        },
-    );
-    let ctx = SetupActionContext {
-        project_id,
-        conversation: None,
-        props: owner_props,
-        service: Arc::clone(&pg_service),
-        pool: pool.clone(),
-        language: Some("en"),
-        planned: Vec::new(),
-        billing_enabled: false,
-        products: None,
-        public_origin: None,
-        plan_limits: PlanLimits::default(),
-        is_outside_chat: false,
-        code_tasks: None,
-        enterprise_features: None,
-        page: None,
-        project_llm: None,
-    };
-
-    let scrub = ask_ai_action("scrub_data_security_finding")
-        .ok_or("scrub_data_security_finding action missing")?;
-
-    // 1. Missing or unknown finding -> fails closed to true (always asks).
-    assert!(scrub.asks_in_every_mode(&Map::new(), &ctx).await);
-    assert!(
-        scrub
-            .asks_in_every_mode(
-                &Map::from_iter([(
-                    "dataStoreFindingId".to_string(),
-                    json!(Uuid::new_v4().to_string()),
-                )]),
-                &ctx,
-            )
-            .await
-    );
-
-    // 2. Seed a Logs DataStore + clean finding with NO readers -> does not need to always ask.
-    let log_store_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "DataStore" (
-               "_id", "version", "projectId", "name", "kind", "storeKey"
-           )
-           VALUES ($1, 1, $2, 'App Logs', 'Logs', 'logs:app')"#,
+        assert!(!refused.success, "{action}");
+        assert_eq!(
+            refused.error_message.as_deref(),
+            Some("Data Security cannot be asked here."),
+            "{action}"
+        );
+    }
+    let (proposal, runs, rules): (String, i64, i64) = sqlx::query_as(
+        r#"SELECT (SELECT "status" FROM "DataSecurityAiProposal" WHERE "_id" = $1),
+                  (SELECT COUNT(*) FROM "AIRun" WHERE "projectId" = $2),
+                  (SELECT COUNT(*) FROM "DataStoreOwnerRule" WHERE "projectId" = $2)"#,
     )
-    .bind(log_store_id)
+    .bind(proposal_id)
     .bind(project_id)
-    .execute(&pool)
+    .fetch_one(&pool)
     .await?;
-
-    let finding_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "DataStoreFinding" (
-               "_id", "version", "projectId", "dataStoreId", "findingKey", "dataTypeId", "dataTypeName",
-               "location", "confidence", "isScrubbed"
-           )
-           VALUES ($1, 1, $2, $3, 'fk-ssn', 'ssn', 'US SSN', 'attributes.customer.ssn', 'High', FALSE)"#,
-    )
-    .bind(finding_id)
-    .bind(project_id)
-    .bind(log_store_id)
-    .execute(&pool)
-    .await?;
-
-    let args = Map::from_iter([(
-        "dataStoreFindingId".to_string(),
-        json!(finding_id.to_string()),
-    )]);
-    assert!(
-        !scrub.asks_in_every_mode(&args, &ctx).await,
-        "unread log attribute should not force asksInEveryMode"
-    );
-
-    // 3. A Monitor reading `customer.ssn` -> asks in every mode!
-    let monitor_status_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "MonitorStatus" (
-               "_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "priority"
-           )
-           VALUES ($1, 1, $2, 'Operational', $3, '#00ff00', TRUE, 1)"#,
-    )
-    .bind(monitor_status_id)
-    .bind(project_id)
-    .bind(format!("ms-{}", monitor_status_id.simple()))
-    .execute(&pool)
-    .await?;
-    let monitor_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "Monitor" (
-               "_id", "version", "projectId", "name", "slug", "monitorType",
-               "currentMonitorStatusId", "monitorSteps"
-           )
-           VALUES ($1, 1, $2, 'SSN Alert Monitor', $3, 'Logs', $4, $5)"#,
-    )
-    .bind(monitor_id)
-    .bind(project_id)
-    .bind(format!("mon-{}", monitor_id.simple()))
-    .bind(monitor_status_id)
-    .bind(json!({"monitorStepsInstanceArray": [{"data": {"logMonitor": {"attributes": {"customer.ssn": "x"}}}}]}))
-    .execute(&pool)
-    .await?;
-    assert!(
-        scrub.asks_in_every_mode(&args, &ctx).await,
-        "monitor reading attribute must force asksInEveryMode"
-    );
-
-    sqlx::query(r#"UPDATE "Monitor" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
-        .bind(monitor_id)
-        .execute(&pool)
-        .await?;
-    assert!(!scrub.asks_in_every_mode(&args, &ctx).await);
-
-    // 4. A Dashboard reading `customer.ssn` -> asks in every mode!
-    let dashboard_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "Dashboard" (
-               "_id", "version", "projectId", "name", "slug", "dashboardViewConfig"
-           )
-           VALUES ($1, 1, $2, 'Checkout Dashboard', $3, $4)"#,
-    )
-    .bind(dashboard_id)
-    .bind(project_id)
-    .bind(format!("dash-{}", dashboard_id.simple()))
-    .bind(json!({"components": [{"arguments": {"filter": "customer.ssn"}}]}))
-    .execute(&pool)
-    .await?;
-    assert!(
-        scrub.asks_in_every_mode(&args, &ctx).await,
-        "dashboard reading attribute must force asksInEveryMode"
-    );
-
-    // 5. Already-scrubbed finding -> does not need to always ask (even with dashboard present).
-    sqlx::query(r#"UPDATE "DataStoreFinding" SET "isScrubbed" = TRUE WHERE "_id" = $1"#)
-        .bind(finding_id)
-        .execute(&pool)
-        .await?;
-    assert!(!scrub.asks_in_every_mode(&args, &ctx).await);
-
-    // 6. Metrics finding -> unchecked readers -> fails closed to true.
-    let metric_store_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "DataStore" (
-               "_id", "version", "projectId", "name", "kind", "storeKey"
-           )
-           VALUES ($1, 1, $2, 'App Metrics', 'Metrics', 'metrics:app')"#,
-    )
-    .bind(metric_store_id)
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    let metric_finding = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "DataStoreFinding" (
-               "_id", "version", "projectId", "dataStoreId", "findingKey", "dataTypeId", "dataTypeName",
-               "location", "confidence", "isScrubbed"
-           )
-           VALUES ($1, 1, $2, $3, 'fk-email', 'email', 'Email', 'attributes.user.email', 'High', FALSE)"#,
-    )
-    .bind(metric_finding)
-    .bind(project_id)
-    .bind(metric_store_id)
-    .execute(&pool)
-    .await?;
-    assert!(
-        scrub
-            .asks_in_every_mode(
-                &Map::from_iter([(
-                    "dataStoreFindingId".to_string(),
-                    json!(metric_finding.to_string()),
-                )]),
-                &ctx,
-            )
-            .await,
-        "metric scrub readers are unchecked and must fail closed to asksInEveryMode"
-    );
-
+    assert_eq!((proposal.as_str(), runs, rules), ("Proposed", 0, 0));
     Ok(())
 }
 
@@ -2334,7 +2051,6 @@ async fn a4_t8_07_ask_ai_turn_persists_records_seen_and_blocks_auto_run_on_unsee
         products: None,
         public_origin: None,
         plan_limits: PlanLimits::default(),
-        code_tasks: None,
         enterprise_features: None,
     };
 

@@ -463,25 +463,6 @@ impl PgClickHouseToolExecutor {
         Ok((Arc::clone(&writer.service), props))
     }
 
-    /// Reads one parent record through `PgService` under the caller's `InteractionProps`,
-    /// enforcing project isolation, table/label RBAC, and private-record visibility.
-    pub(super) async fn require_accessible_record(
-        service: &PgService,
-        props: &InteractionProps,
-        table_name: &'static str,
-        id: Uuid,
-        columns: &[&str],
-        label: &str,
-    ) -> Result<PgRow, String> {
-        let table = pg_table(table_name)?;
-        let select = pg_select(columns);
-        let found = service
-            .find_one_by_id(table, id, Some(&select), props)
-            .await
-            .map_err(|e| format_db_error(label, e))?;
-        found.ok_or_else(|| format!("{label} not found (or you do not have access to it)."))
-    }
-
     /// Where an action runs as the writer's props, pinned to the caller's project; none
     /// without a writer.
     pub(super) fn writer_context(&self) -> Option<crate::setup_actions::SetupActionContext> {
@@ -502,7 +483,6 @@ impl PgClickHouseToolExecutor {
             plan_limits: self.plan_limits.clone(),
             // An MCP client's agent draws no card: what a card offers is said in words.
             is_outside_chat: true,
-            code_tasks: self.code_tasks.clone(),
             enterprise_features: self.enterprise_features.clone(),
             page: None,
             project_llm: None,

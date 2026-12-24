@@ -113,7 +113,6 @@ async fn publish_and_add_monitors_to_status_page_cover_prepare_check_and_execute
         public_origin: Some("https://status.example.com".to_string()),
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
-        code_tasks: None,
         enterprise_features: None,
         page: None,
         project_llm: None,

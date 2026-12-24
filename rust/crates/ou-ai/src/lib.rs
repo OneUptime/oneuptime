@@ -45,6 +45,9 @@
 //! - `service`: one way for any crate to call a project's configured LLM provider, as Node's
 //!   `AIService.executeWithLogging` does: [`ProjectLlm`], and [`AiService`] over the stores.
 
+// The future of a conversation holds everything a tool may do, deeper than rustc looks unasked.
+#![recursion_limit = "256"]
+
 pub mod adaptive_autonomy;
 pub(crate) mod agent_command;
 pub mod agentic;
@@ -72,6 +75,7 @@ mod command_reach;
 mod command_switches;
 pub mod daily_limits;
 pub mod daily_usage;
+pub mod data_security_actions;
 pub mod docs_tool_reads;
 pub(crate) mod evidence_for_viewer;
 pub mod external_mcp;
