@@ -740,7 +740,7 @@ OneUptime пишет их сам, из инвентаря облака, кажд
 
 Тишина - это не восстановление. Вердикт старше двух с половиной интервалов больше не повторяется, как и всё остальное после остановки зонда, поэтому открытый инцидент остаётся открытым, а не читается как закрытый.
 
-While Keystone issues no token, a check can't read the catalog, which is what names the cloud's regions and services. `openstack_check_token_success` is then 0 for each region that the catalog named last or, if no check has had a token yet, for each region in the cloud's inventory. Until a region is known, it is one series without `openstack.region.name`, and opens one incident. A service that did not answer goes on reading 0, and a certificate goes on counting down, so what is open for them stays open until a check has a token again.
+Пока Keystone не выдаёт токен, проверка не может прочитать каталог, а именно он называет регионы и сервисы облака. Тогда `openstack_check_token_success` равен 0 для каждого региона, который каталог назвал последним, или, если токена не было ещё ни у одной проверки, для каждого региона в инвентаре облака. Пока ни один регион не известен, это одна серия без `openstack.region.name`, и она создаёт один инцидент. Сервис, который не ответил, по-прежнему показывает 0, а срок сертификата продолжает уменьшаться, поэтому то, что по ним открыто, остаётся открытым, пока у проверки снова не будет токена.
 
 ### Опора на эти серии
 
