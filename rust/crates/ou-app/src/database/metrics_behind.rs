@@ -5,7 +5,8 @@
 //! waited for that, nobody could open or acknowledge an incident for as long as ClickHouse hung,
 //! and the first page went out up to a minute late (#17211). So a hook only leaves the record's
 //! name here, and a few tasks work its metrics out and write them. What ClickHouse does not take
-//! for now is tried again until it does.
+//! for now is tried again until it does, by another server when this one stops before
+//! ([`crate::written_behind`]).
 //!
 //! The values of a project's measurements are PostgreSQL's, and the record's page shows them:
 //! those are kept before the hook returns.
@@ -20,8 +21,9 @@ use ou_domain_incidents::hooks::{
     IncidentAnalyticsMilestone, MeasuredRecordKind, MeasurementAndAnalyticsSink,
 };
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::{watch, Notify};
@@ -46,7 +48,7 @@ const PAUSE_WHILE_STOPPING: Duration = Duration::from_millis(500);
 const MOST_POSTGRES_TRIES: u32 = 10;
 
 /// Something to write for a record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum What {
     /// All its metrics, as the database has the record by then.
     Refresh,
@@ -66,10 +68,12 @@ enum What {
     Tombstone,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Work {
+/// The metrics to write for one change of a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Work {
     record: MeasuredRecordRef,
     what: What,
+    #[serde(skip)]
     postgres_tries: u32,
 }
 
@@ -78,10 +82,12 @@ struct Queue {
     waiting: VecDeque<Work>,
     /// The records a refresh waits for: another would find the same.
     to_refresh: HashSet<MeasuredRecordRef>,
-    /// The records whose metrics are being written. No two tasks write those of one record.
-    busy: HashSet<MeasuredRecordRef>,
+    /// What is being written, by record. No two tasks write the metrics of one record.
+    busy: HashMap<MeasuredRecordRef, Work>,
     /// How many tasks run.
     tasks: usize,
+    /// Whether another server writes what was left: no task here tries it again.
+    is_taken: bool,
 }
 
 impl Queue {
@@ -106,12 +112,12 @@ impl Queue {
         let at = self
             .waiting
             .iter()
-            .position(|work| !self.busy.contains(&work.record))?;
+            .position(|work| !self.busy.contains_key(&work.record))?;
         let work = self.waiting.remove(at)?;
         if work.what == What::Refresh {
             self.to_refresh.remove(&work.record);
         }
-        self.busy.insert(work.record);
+        self.busy.insert(work.record, work);
         Some(work)
     }
 
@@ -187,6 +193,32 @@ impl MetricsBehind {
         }
     }
 
+    /// Takes all that is still to be written, for another server to write
+    /// ([`Self::write_left`]). What is being written here is among it: a point written twice
+    /// counts once.
+    pub(crate) fn take(&self) -> Vec<Work> {
+        let mut queue = self.0.queue.lock();
+        queue.is_taken = true;
+        queue.to_refresh.clear();
+        let mut left: Vec<Work> = queue.busy.values().copied().collect();
+        left.extend(std::mem::take(&mut queue.waiting));
+        left
+    }
+
+    /// Writes what another server had left ([`Self::take`]). The error is one that passes, of
+    /// ClickHouse or of PostgreSQL: all of it is to be written again then.
+    pub(crate) async fn write_left(&self, left: Vec<Work>) -> Result<(), MetricsError> {
+        for work in left {
+            let Err(error) = self.0.write(work).await else {
+                continue;
+            };
+            if again(work, &error).is_some() {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     fn add(&self, record: MeasuredRecordRef, what: What) {
         let work = Work {
             record,
@@ -240,7 +272,7 @@ impl Shared {
             {
                 let mut queue = self.queue.lock();
                 queue.busy.remove(&work.record);
-                if let Some(work) = again {
+                if let Some(work) = again.filter(|_| !queue.is_taken) {
                     // Behind the others, so that one record that always fails holds up none.
                     queue.add(work);
                 }
