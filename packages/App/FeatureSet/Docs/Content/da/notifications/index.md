@@ -91,7 +91,7 @@ Når du er med i en vagtpolitik, og din opsætning ikke er færdig, viser klokke
 
 ## Når ingen regel passer
 
-Et tilkald kan nå dig for en slags og en alvorlighed, du ikke har en regel for: for eksempel en alvorlighed, der er tilføjet, efter du blev medlem. Eller hver af dine regler for den går gennem en kanal, der er slået fra, for eksempel sms i et projekt, hvor sms er slået fra. OneUptime tilkalder dig alligevel, via det, du har bekræftet:
+Et tilkald kan nå dig for en slags og en alvorlighed, du ikke har en regel for: for eksempel en alvorlighed, der er tilføjet, efter du blev medlem. Eller hver af dine regler for den går gennem en kanal, der er slået fra, for eksempel sms i et projekt, hvor sms er slået fra, eller angiver en metode, der ikke længere kan bruges, for eksempel en telefon, der ikke længere modtager notifikationer. OneUptime tilkalder dig alligevel, via det, du har bekræftet:
 
 1. Hver gratis metode, du har: push-enheder, e-mailadresser, Slack, Microsoft Teams og Mattermost. Slack og Microsoft Teams bruges kun, mens projektets forbindelse til dem virker.
 2. Har du ingen af dem, én betalt metode, i denne rækkefølge: sms, et telefonopkald, WhatsApp, Telegram. Det er den første, du har bekræftet, på en kanal, projektet har slået til.

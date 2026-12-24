@@ -377,6 +377,17 @@ const CHANNELS_OFF_CODES: Readonly<
     OnCallTestPageLineCode.ChannelsOffNothingToFallBackTo,
 };
 
+const UNUSABLE_METHODS_CODES: Readonly<
+  Record<OnCallChannelsOffEnding, OnCallTestPageLineCode>
+> = {
+  [OnCallChannelsOffEnding.FellBack]:
+    OnCallTestPageLineCode.UnusableMethodsFallsBack,
+  [OnCallChannelsOffEnding.NoFallback]:
+    OnCallTestPageLineCode.UnusableMethodsNoFallback,
+  [OnCallChannelsOffEnding.NothingToFallBackTo]:
+    OnCallTestPageLineCode.UnusableMethodsNothingToFallBackTo,
+};
+
 /*
  * What one line of the run's timeline says - a person, a team, a schedule
  * or a level - as a code with the name it is about. Null for any other line.
@@ -461,7 +472,9 @@ export function readOnCallTestPageStepLine(data: {
 
   if (channelsOff) {
     return {
-      code: CHANNELS_OFF_CODES[channelsOff.ending],
+      code: (channelsOff.hasUnusableMethod
+        ? UNUSABLE_METHODS_CODES
+        : CHANNELS_OFF_CODES)[channelsOff.ending],
       channels: channelsOff.channels as Array<OnCallPageChannel>,
     };
   }
