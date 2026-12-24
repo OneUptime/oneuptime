@@ -3031,17 +3031,25 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::CREATED);
-    // The invitation goes out from the membership's own create, as every invitation does: the
-    // server's email log names it (no mail server here, so it is logged as not sent).
-    let invitations: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "EmailLog"
-           WHERE "projectId" = $1 AND "userId" = $2 AND "templateType" = 'InviteMember.hbs'
-             AND lower("toEmail") = 'promo-ok@w3f.test'"#,
-    )
-    .bind(scim_proj)
-    .bind(u_ok)
-    .fetch_one(&pool)
-    .await?;
+    // The invitation goes out from the membership's own create, as every invitation does, once
+    // the request is answered: the server's email log names it (no mail server here, so it is
+    // logged as not sent).
+    let mut invitations: i64 = 0;
+    for _ in 0..200 {
+        invitations = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "EmailLog"
+               WHERE "projectId" = $1 AND "userId" = $2 AND "templateType" = 'InviteMember.hbs'
+                 AND lower("toEmail") = 'promo-ok@w3f.test'"#,
+        )
+        .bind(scim_proj)
+        .bind(u_ok)
+        .fetch_one(&pool)
+        .await?;
+        if invitations > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert_eq!(invitations, 1);
     let linked_uid = linked_u["id"].as_str().ok_or("linked uid")?.to_string();
 
