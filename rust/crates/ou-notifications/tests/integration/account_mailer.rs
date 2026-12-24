@@ -278,6 +278,48 @@ async fn every_account_mail_kind_renders_and_sends_through_mail_service() -> Tes
     Ok(())
 }
 
+/// An account that is ready the moment it signs up is not thanked for verifying anything: its
+/// welcome opens the Dashboard, tells the server's admin where the settings are, and sends
+/// everybody else to that admin for help.
+#[tokio::test]
+async fn an_account_that_is_ready_at_once_is_welcomed_with_what_is_true_for_it() -> TestResult {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let service = MailService::new(
+        Arc::new(StubEmailStore {
+            settings: Some(sendgrid_settings()),
+            ..StubEmailStore::default()
+        }),
+        Arc::new(StubTransports {
+            sent: Arc::clone(&sent),
+            fail_with: None,
+        }),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    );
+    let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test/");
+    let ready = "Your account is ready, and there is nothing to verify.";
+    let settings = r#"href="https://oneuptime.test/admin""#;
+    let ask = "Ask your server";
+    for (is_master_admin, said, not_said) in [(true, settings, ask), (false, ask, settings)] {
+        mailer
+            .send(AccountMail {
+                kind: AccountMailKind::AccountReady { is_master_admin },
+                to: "ada@example.com".to_string(),
+                subject: "Welcome to OneUptime. Your account is ready.".to_string(),
+                link: Some("https://oneuptime.test/dashboard".to_string()),
+            })
+            .await;
+        let html = sent.lock().pop().ok_or("no email")?.html;
+        for shown in [ready, r#"href="https://oneuptime.test/dashboard""#, said] {
+            assert!(html.contains(shown), "{shown} is not in {html}");
+        }
+        assert!(!html.contains(not_said), "{html}");
+        assert!(!html.contains("verifying your email"), "{html}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn delivery_failures_are_logged_without_leaking_the_credential_link() -> TestResult {
     let logs = Logs::capture();

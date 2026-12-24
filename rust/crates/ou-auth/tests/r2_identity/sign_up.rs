@@ -805,9 +805,12 @@ async fn self_hosted_with_configured_email_proves_address_by_email_except_first_
     assert_eq!(first["isEmailVerified"], true);
     let ready_mail = app.outbox().await?;
     assert_eq!(ready_mail.len(), 1);
+    let ready = AccountMailKind::AccountReady {
+        is_master_admin: true,
+    };
     assert_eq!(
-        ready_mail[0].subject,
-        "Welcome to OneUptime. Your account is ready."
+        (ready_mail[0].kind, ready_mail[0].subject.as_str()),
+        (ready, "Welcome to OneUptime. Your account is ready.")
     );
 
     // 2. Subsequent sign-up proves address by email, creating an unverified user.
@@ -872,9 +875,12 @@ async fn self_hosted_with_email_set_by_environment_proves_address_by_email() -> 
     assert_eq!(first["isMasterAdmin"], true);
     let mail = app.outbox().await?;
     assert_eq!(mail.len(), 1, "{mail:?}");
+    let ready = AccountMailKind::AccountReady {
+        is_master_admin: true,
+    };
     assert_eq!(
-        mail[0].subject,
-        "Welcome to OneUptime. Your account is ready."
+        (mail[0].kind, mail[0].subject.as_str()),
+        (ready, "Welcome to OneUptime. Your account is ready.")
     );
 
     // Everybody after it is not signed in until they follow the link sent to the address.
