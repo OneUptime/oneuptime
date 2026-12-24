@@ -25,6 +25,7 @@ mod file_response;
 mod hooked_platform;
 mod ical_shortlink_import_ops;
 mod import_query_conversion;
+mod jobs_from_the_queue;
 mod message_queue_topology;
 mod mounting;
 mod network_address_names_pg;
