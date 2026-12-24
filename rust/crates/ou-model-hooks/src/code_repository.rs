@@ -19,6 +19,7 @@ use ou_db_pg::{
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy, UserType,
 };
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -36,6 +37,43 @@ pub const KUBERNETES_AGENT_RUNNER_FOR_CODE_MESSAGE: &str = "This Runner is the i
 /// Refusal when a repository references a GitHub App installation not bound to its project
 /// (`GitHubInstallationBinding.assertInstallationBoundToProject`).
 pub const GITHUB_INSTALLATION_NOT_BOUND_MESSAGE: &str = "This GitHub App installation is not connected to this project. Please connect the repository from Project Settings using the GitHub App.";
+
+/// Whether AI works in a code repository of the project `project_id` on its Runner `runner_id`
+/// (`CodeRepositoryRunnerChoice.doesRunnerWorkInARepository`): a repository picks it, or it is
+/// the project's default Runner and a repository that picks no Runner, a global one neither,
+/// follows it.
+pub async fn does_runner_work_in_a_repository(
+    pool: &PgPool,
+    project_id: Uuid,
+    runner_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM "CodeRepository" repository
+               WHERE repository."projectId" = $1
+                 AND repository."deletedAt" IS NULL
+                 AND (
+                     repository."runnerId" = $2
+                     OR (
+                         repository."runnerId" IS NULL
+                         AND repository."isGlobalRunnerPicked" IS NOT TRUE
+                         AND EXISTS (
+                             SELECT 1
+                             FROM "Runner" runner
+                             WHERE runner."_id" = $2
+                               AND runner."isProjectDefault" = TRUE
+                               AND runner."deletedAt" IS NULL
+                         )
+                     )
+                 )
+           )"#,
+    )
+    .bind(project_id)
+    .bind(runner_id)
+    .fetch_one(pool)
+    .await
+}
 
 /// Whether a command column's value is a command (`isCommandSet`): text that is not blank, or any
 /// other value but none.

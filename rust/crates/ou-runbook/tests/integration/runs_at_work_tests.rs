@@ -318,7 +318,7 @@ pub(crate) async fn runner(server: &Server, project: Uuid) -> TestResult<Uuid> {
             },
             version: Some("18.8.0".to_owned()),
             host_info: json!({}),
-            takes_code_fixes: false,
+            takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
             diagnostic_log_lines: Vec::new(),
