@@ -108,6 +108,9 @@ pub struct Context<'a> {
     pub migrations: Option<&'a ou_admin::health_actions::MigrationsRunner>,
     /// Shared incoming-request Valkey/in-memory stores (`#14207`).
     pub incoming_request_stores: Option<&'a ingest::IncomingRequestStores>,
+    /// The MQTT broker of this process, when Telemetry is enabled: the same over TCP and over
+    /// WebSocket, so a device is known by its client id whichever way it connects.
+    pub mqtt_broker: Option<&'a Arc<ingest::MqttBroker>>,
 }
 
 /// What the feature sets are built from, kept until the boot mounts them.
@@ -499,7 +502,7 @@ impl Composition {
                 Some(metrics)
             })
             .await;
-        let context = Context {
+        let mut context = Context {
             config: &self.config,
             env: &self.env,
             env_names: &self.env_names,
@@ -518,8 +521,9 @@ impl Composition {
             log_levels,
             migrations: self.migrations.as_ref(),
             incoming_request_stores: Some(&incoming_request_stores),
+            mqtt_broker: None,
         };
-        let _mqtt_broker = self
+        let mqtt_broker = self
             .started
             .mqtt_broker
             .get_or_try_init(|| async {
@@ -534,6 +538,7 @@ impl Composition {
                 }
             })
             .await?;
+        context.mqtt_broker = mqtt_broker.as_ref();
         Ok(mount_with(&context, Some(Arc::clone(shared))))
     }
 
