@@ -29,7 +29,7 @@ flowchart TB
 | --- | --- |
 | Ett Twilio-konto, med dess Account SID och Auth Token | Policyns nummer och samtal går via det, och Twilio fakturerar dem till det. |
 | Planen **Growth**, på OneUptime Cloud | Ett projekt behöver den för en egen Twilio-konfiguration. |
-| En OneUptime-server som Twilio kan nå, om du kör den själv | Twilio skickar varje samtal till `https://<your host>/notification/incoming-call/voice`, och hur varje uppringning slutade till `https://<your host>/notification/incoming-call/dial-status/...`. |
+| En OneUptime-server som Twilio kan nå, om du kör den själv | Twilio skickar varje samtal till `https://<your host>/notification/incoming-call/voice`, hur varje uppringning slutade till `https://<your host>/notification/incoming-call/dial-status/...`, och att ett samtal är över till `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** påslaget i projektet | Varje teknikers nummer verifieras med en kod som skickas via SMS. |
 | Ett verifierat nummer för varje tekniker | En regel ringer bara personer som har lagt till och verifierat ett nummer för inkommande samtal i projektet. |
 
@@ -142,7 +142,7 @@ Ett nummer som redan skickar sina samtal någon annanstans säger "Currently has
 3. Klicka på **Reservera** bredvid ett nummer och bekräfta med **Reservera**. Twilio debiterar numret på ditt Twilio-konto.
 :::
 
-OneUptime ställer in numrets röst-webhook på `https://<your host>/notification/incoming-call/voice`, byggd från `HOST` och `HTTP_PROTOCOL` i en egen installation. För att flytta en policy till ett annat Twilio-konto frigör du först dess nummer: kontot kan bara ändras medan policyn inte har några.
+OneUptime ställer in numrets röst-webhook på `https://<your host>/notification/incoming-call/voice` och dess webhook för ändrad samtalsstatus på `https://<your host>/notification/incoming-call/ended`, båda byggda från `HOST` och `HTTP_PROTOCOL` i en egen installation. För att flytta en policy till ett annat Twilio-konto frigör du först dess nummer: kontot kan bara ändras medan policyn inte har några.
 
 För att frigöra ett nummer klickar du på **Frigör nummer** bredvid det och bekräftar med **Frigör nummer**.
 
@@ -197,7 +197,7 @@ Varje samtal visas på policyns sida **Samtalsloggar**, under **Grundläggande**
 | **Startad**, **Eskalerad** | Samtalet pågår fortfarande: det kom in och en telefon ringer, eller det gick vidare till en senare regel. |
 | **Slutförd** | Någon svarade, och uppringaren kopplades fram. |
 | **Inget svar** | Alla eskaleringsregler provades och ingen svarade. Uppringaren hörde ditt **Meddelande vid inget svar**. |
-| **Den som ringde lade på** | Uppringaren lade på medan en teknikers telefon ringde. |
+| **Den som ringde lade på** | Uppringaren lade på innan någon svarade. |
 | **Misslyckades** | Ingen kunde ringas upp: ingen eskaleringsregel hade en användare med jour och ett verifierat nummer för inkommande samtal (uppringaren hörde ditt **Meddelande om att ingen är tillgänglig**), eller så är **Besvara samtal** avstängt. |
 
 ## Missade samtal
@@ -270,6 +270,10 @@ En policys meddelanden är dess `greetingMessage`, `noAnswerMessage` och `noOneA
 
 :::details Samtalet besvaras, men ingen ringes upp
 Samtalsloggen säger **Misslyckades**. Kontrollera att **Besvara samtal** är påslaget under policyns **Inställningar**, att varje regels jourschema har någon med jour just nu, och att de personer som reglerna ringer har ett verifierat nummer under **Användarinställningar** > **Jourlarm och samtal** > **Inkommande telefonnummer**, i det här projektet. Regler ringer bara medlemmar i projektet.
+:::
+
+:::details En uppringare lade på, och samtalsloggen säger det först en dag senare
+Numret lades till innan OneUptime bad Twilio att meddela när ett samtal är över. Öppna numret i Twilio Console och ställ in **Call status changes** på `https://<your host>/notification/incoming-call/ended`, med HTTP POST. Utan den står ett samtal där uppringaren lägger på medan ett meddelande läses upp kvar som **Startad** eller **Eskalerad** i 26 timmar. Sedan avslutar OneUptime det i samtalsloggen och meddelar policyns ägare.
 :::
 
 :::details Samtal hamnar i röstbrevlådan

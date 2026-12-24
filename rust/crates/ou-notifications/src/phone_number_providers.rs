@@ -15,7 +15,7 @@ use crate::router::alt_callbacks::{provider_kind_db_name, provider_kind_of};
 use crate::router::stores::{call_sms_config_of, ProjectCallSmsConfigRecord};
 use crate::twilio_numbers::TwilioUse;
 use crate::voice_sms::{
-    AvailableNumberSearch, AvailablePhoneNumber, OwnedPhoneNumber, ProviderSettings,
+    AvailableNumberSearch, AvailablePhoneNumber, CallWebhooks, OwnedPhoneNumber, ProviderSettings,
     PurchasedPhoneNumber, TelephonyError, TelephonyProviderKind, TwilioClient,
 };
 
@@ -187,29 +187,29 @@ impl NumberProvider {
         }
     }
 
-    /// Buys a number and has `webhook_url` answer its calls. One that was bought but whose calls
+    /// Buys a number and has `webhooks` answer its calls. One that was bought but whose calls
     /// could not be set up is given back: it would be paid for and be in no policy.
     pub(crate) async fn purchase(
         &self,
         phone_number: &str,
-        webhook_url: &str,
+        webhooks: &CallWebhooks,
     ) -> Result<PurchasedPhoneNumber, PhoneNumberError> {
         let (bought, set_up) = match &self.0 {
             Kind::Twilio(twilio) => {
-                return Ok(twilio.purchase_number(phone_number, webhook_url).await?)
+                return Ok(twilio.purchase_number(phone_number, webhooks).await?)
             }
             Kind::Telnyx(telnyx) => {
                 let bought = telnyx.buy(phone_number).await?;
-                (bought, telnyx.answer_calls_with(webhook_url).await)
+                (bought, telnyx.answer_calls_with(webhooks).await)
             }
             Kind::Vonage(vonage) => {
                 let bought = vonage.buy(phone_number).await?;
-                let set_up = vonage.answer_calls_with(&bought.sid, webhook_url).await;
+                let set_up = vonage.answer_calls_with(&bought.sid, webhooks).await;
                 (bought, set_up)
             }
             Kind::Plivo(plivo) => {
                 let bought = plivo.buy(phone_number).await?;
-                let set_up = plivo.answer_calls_with(&bought.sid, webhook_url).await;
+                let set_up = plivo.answer_calls_with(&bought.sid, webhooks).await;
                 (bought, set_up)
             }
             Kind::Sip(_) => return Err(SipGateway::not_bought()),
@@ -221,18 +221,18 @@ impl NumberProvider {
         Ok(bought)
     }
 
-    /// Has `webhook_url` answer the calls of a number the account owns already, and returns the
+    /// Has `webhooks` answer the calls of a number the account owns already, and returns the
     /// number as the provider names it.
     pub(crate) async fn assign(
         &self,
         id: &str,
-        webhook_url: &str,
+        webhooks: &CallWebhooks,
     ) -> Result<PurchasedPhoneNumber, PhoneNumberError> {
         match &self.0 {
-            Kind::Twilio(twilio) => Ok(twilio.assign_existing_number(id, webhook_url).await?),
-            Kind::Telnyx(telnyx) => telnyx.assign(id, webhook_url).await,
-            Kind::Vonage(vonage) => vonage.assign(id, webhook_url).await,
-            Kind::Plivo(plivo) => plivo.assign(id, webhook_url).await,
+            Kind::Twilio(twilio) => Ok(twilio.assign_existing_number(id, webhooks).await?),
+            Kind::Telnyx(telnyx) => telnyx.assign(id, webhooks).await,
+            Kind::Vonage(vonage) => vonage.assign(id, webhooks).await,
+            Kind::Plivo(plivo) => plivo.assign(id, webhooks).await,
             Kind::Sip(_) => SipGateway::assign(id),
         }
     }

@@ -29,7 +29,7 @@ flowchart TB
 | --- | --- |
 | Ein Twilio-Konto mit seiner Account SID und seinem Auth Token | Die Nummern und Anrufe der Richtlinie laufen darüber, und Twilio rechnet sie darüber ab. |
 | Den Tarif **Growth** in OneUptime Cloud | Ein Projekt braucht ihn für eine eigene Twilio-Konfiguration. |
-| Einen OneUptime-Server, den Twilio erreicht, wenn Sie selbst hosten | Twilio sendet jeden Anruf an `https://<your host>/notification/incoming-call/voice` und das Ergebnis jedes Klingelns an `https://<your host>/notification/incoming-call/dial-status/...`. |
+| Einen OneUptime-Server, den Twilio erreicht, wenn Sie selbst hosten | Twilio sendet jeden Anruf an `https://<your host>/notification/incoming-call/voice`, das Ergebnis jedes Klingelns an `https://<your host>/notification/incoming-call/dial-status/...` und das Ende eines Anrufs an `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** im Projekt eingeschaltet | Die Nummer jeder Person wird mit einem per SMS gesendeten Code verifiziert. |
 | Eine verifizierte Nummer für jede Person | Eine Regel lässt nur bei Personen klingeln, die im Projekt eine Nummer für eingehende Anrufe hinzugefügt und verifiziert haben. |
 
@@ -142,7 +142,7 @@ Eine Nummer, deren Anrufe schon woandershin gehen, sagt „Currently has a webho
 3. Klicken Sie neben einer Nummer auf **Reservieren** und bestätigen Sie mit **Reservieren**. Twilio berechnet die Nummer Ihrem Twilio-Konto.
 :::
 
-OneUptime setzt den Sprach-Webhook der Nummer auf `https://<your host>/notification/incoming-call/voice`, bei einer selbst gehosteten Installation gebildet aus `HOST` und `HTTP_PROTOCOL`. Um eine Richtlinie auf ein anderes Twilio-Konto umzustellen, geben Sie zuerst ihre Nummern frei: Das Konto lässt sich nur ändern, solange die Richtlinie keine hat.
+OneUptime setzt den Sprach-Webhook der Nummer auf `https://<your host>/notification/incoming-call/voice` und ihren Webhook für Änderungen des Anrufstatus auf `https://<your host>/notification/incoming-call/ended`, bei einer selbst gehosteten Installation beide gebildet aus `HOST` und `HTTP_PROTOCOL`. Um eine Richtlinie auf ein anderes Twilio-Konto umzustellen, geben Sie zuerst ihre Nummern frei: Das Konto lässt sich nur ändern, solange die Richtlinie keine hat.
 
 Um eine Nummer freizugeben, klicken Sie daneben auf **Nummer freigeben** und bestätigen mit **Nummer freigeben**.
 
@@ -197,7 +197,7 @@ Jeder Anruf steht auf der Seite **Anrufprotokolle** der Richtlinie, unter **Grun
 | **Eingeleitet**, **Eskaliert** | Der Anruf läuft noch: Er ist eingegangen und ein Telefon klingelt, oder er ist zu einer späteren Regel weitergegangen. |
 | **Abgeschlossen** | Jemand hat abgenommen, und der Anrufer wurde durchgestellt. |
 | **Keine Antwort** | Jede Eskalationsregel wurde versucht, und niemand hat abgenommen. Der Anrufer hat Ihre **Keine-Antwort-Nachricht** gehört. |
-| **Anrufer hat aufgelegt** | Der Anrufer hat aufgelegt, während das Telefon einer Person klingelte. |
+| **Anrufer hat aufgelegt** | Der Anrufer hat aufgelegt, bevor jemand abgenommen hat. |
 | **Fehlgeschlagen** | Bei niemandem konnte es klingeln: Keine Eskalationsregel hatte eine Person in Bereitschaft mit einer verifizierten Nummer für eingehende Anrufe (der Anrufer hat Ihre **Niemand-verfügbar-Nachricht** gehört), oder **Anrufe annehmen** ist ausgeschaltet. |
 
 ## Verpasste Anrufe
@@ -270,6 +270,10 @@ Die Nachrichten einer Richtlinie sind ihre Felder `greetingMessage`, `noAnswerMe
 
 :::details Der Anruf wird angenommen, aber bei niemandem klingelt es
 Das Anrufprotokoll zeigt **Fehlgeschlagen**. Prüfen Sie, dass **Anrufe annehmen** in den **Einstellungen** der Richtlinie eingeschaltet ist, dass im Bereitschaftsplan jeder Regel gerade jemand Bereitschaft hat und dass die Personen, bei denen die Regeln klingeln lassen, unter **Benutzereinstellungen** > **Alarmierung und Anrufe** > **Eingehende Telefonnummern** eine verifizierte Nummer in diesem Projekt haben. Regeln lassen nur bei Mitgliedern des Projekts klingeln.
+:::
+
+:::details Ein Anrufer hat aufgelegt, und das Anrufprotokoll sagt es erst einen Tag später
+Die Nummer wurde hinzugefügt, bevor OneUptime Twilio darum bat, das Ende eines Anrufs zu melden. Öffnen Sie die Nummer in der Twilio-Konsole und setzen Sie **Call status changes** auf `https://<your host>/notification/incoming-call/ended`, mit HTTP POST. Ohne das bleibt ein Anruf, dessen Anrufer beim Vorlesen einer Nachricht auflegt, 26 Stunden lang auf **Eingeleitet** oder **Eskaliert**. Dann beendet OneUptime ihn im Anrufprotokoll und benachrichtigt die Eigentümer der Richtlinie.
 :::
 
 :::details Anrufe landen in der Mailbox

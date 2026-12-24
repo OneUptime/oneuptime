@@ -29,7 +29,7 @@ flowchart TB
 | --- | --- |
 | En Twilio-konto med dens Account SID og Auth Token | Politikkens numre og opkald kører på den, og Twilio fakturerer dem til den. |
 | Planen **Growth** på OneUptime Cloud | Et projekt skal have den for at få sin egen Twilio-konfiguration. |
-| En OneUptime-server, som Twilio kan nå, hvis du selv hoster den | Twilio sender hvert opkald til `https://<your host>/notification/incoming-call/voice` og udfaldet af hver opringning til `https://<your host>/notification/incoming-call/dial-status/...`. |
+| En OneUptime-server, som Twilio kan nå, hvis du selv hoster den | Twilio sender hvert opkald til `https://<your host>/notification/incoming-call/voice`, udfaldet af hver opringning til `https://<your host>/notification/incoming-call/dial-status/...`, og at et opkald er slut, til `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** slået til i projektet | Hver ingeniørs nummer bekræftes med en kode, der sendes via SMS. |
 | Et bekræftet nummer for hver ingeniør | En regel ringer kun til personer, der har tilføjet og bekræftet et nummer til indgående opkald i projektet. |
 
@@ -142,7 +142,7 @@ Et nummer, der allerede sender sine opkald et andet sted hen, siger "Currently h
 3. Klik på **Reserver** ud for et nummer, og bekræft med **Reserver**. Twilio opkræver nummeret på din Twilio-konto.
 :::
 
-OneUptime sætter nummerets voice-webhook til `https://<your host>/notification/incoming-call/voice`, bygget ud fra `HOST` og `HTTP_PROTOCOL` på en selvhostet installation. For at flytte en politik til en anden Twilio-konto skal du først frigive dens numre: kontoen kan kun ændres, mens politikken ikke har nogen.
+OneUptime sætter nummerets voice-webhook til `https://<your host>/notification/incoming-call/voice` og dets webhook for ændringer i opkaldsstatus til `https://<your host>/notification/incoming-call/ended`, begge bygget ud fra `HOST` og `HTTP_PROTOCOL` på en selvhostet installation. For at flytte en politik til en anden Twilio-konto skal du først frigive dens numre: kontoen kan kun ændres, mens politikken ikke har nogen.
 
 For at frigive et nummer skal du klikke på **Frigiv nummer** ud for det og bekræfte med **Frigiv nummer**.
 
@@ -197,7 +197,7 @@ Hvert opkald står på politikkens side **Opkaldslogs** under **Grundlæggende**
 | **Startet**, **Eskaleret** | Opkaldet er stadig i gang: det kom ind, og en telefon ringer, eller det gik videre til en senere regel. |
 | **Fuldført** | Nogen svarede, og opkalderen blev stillet igennem. |
 | **Intet svar** | Alle eskaleringsregler blev prøvet, og ingen svarede. Opkalderen hørte din **Besked ved intet svar**. |
-| **Den, der ringede, lagde på** | Opkalderen lagde på, mens en ingeniørs telefon ringede. |
+| **Den, der ringede, lagde på** | Opkalderen lagde på, før nogen svarede. |
 | **Mislykkedes** | Der kunne ikke ringes til nogen: ingen eskaleringsregel havde en bruger på vagt med et bekræftet nummer til indgående opkald (opkalderen hørte din **Besked ved ingen tilgængelige**), eller **Besvar opkald** er slået fra. |
 
 ## Ubesvarede opkald
@@ -270,6 +270,10 @@ En politiks beskeder er dens `greetingMessage`, `noAnswerMessage` og `noOneAvail
 
 :::details Opkaldet besvares, men der ringes ikke til nogen
 Opkaldsloggen siger **Mislykkedes**. Tjek, at **Besvar opkald** er slået til under politikkens **Indstillinger**, at hver regels vagtplan har nogen på vagt lige nu, og at de personer, reglerne ringer til, har et bekræftet nummer under **Brugerindstillinger** > **Tilkaldelser og opkald** > **Indgående telefonnumre** i dette projekt. Regler ringer kun til projektets medlemmer.
+:::
+
+:::details En opkalder lagde på, og opkaldsloggen siger det først en dag senere
+Nummeret blev tilføjet, før OneUptime bad Twilio om at melde, når et opkald er slut. Åbn nummeret i Twilio Console, og sæt **Call status changes** til `https://<your host>/notification/incoming-call/ended` med HTTP POST. Uden den bliver et opkald, hvor opkalderen lægger på, mens en besked læses op, stående som **Startet** eller **Eskaleret** i 26 timer. Derefter afslutter OneUptime det i opkaldsloggen og giver politikkens ejere besked.
 :::
 
 :::details Opkald ender på telefonsvareren

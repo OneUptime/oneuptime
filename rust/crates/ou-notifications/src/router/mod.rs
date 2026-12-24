@@ -821,6 +821,10 @@ fn core_notification_routes(
             post(incoming_call::handle_incoming_call_voice),
         )
         .route(
+            "/incoming-call/ended",
+            post(incoming_call::handle_incoming_call_ended),
+        )
+        .route(
             "/incoming-call/dial-status/{call_log_id}/{call_log_item_id}",
             post(incoming_call::handle_incoming_call_dial_status_path),
         )

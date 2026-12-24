@@ -19,6 +19,7 @@ use axum::Router;
 use chrono::{DateTime, TimeDelta, Utc};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::on_call_answers::{OnCallKeypadAnswers, OnCallKeypadAnswersRelay};
 use ou_notifications::router::alt_callbacks::project_call_sms_config_to_alternative_config;
 use ou_notifications::router::{
     AltProviderCallbackSecrets, NewCallLog, NotificationDataStore, NotificationRouterState,
@@ -202,9 +203,17 @@ async fn live_pg_a_call_through_the_rust_gateway_is_answered_and_its_keypad_1_ac
     let (project, user, timeline) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     seed_page(&pool, project, user, timeline).await?;
 
-    // The app's notification routes, served as the gateway reaches them.
+    // The app's notification routes, served as the gateway reaches them. The incidents domain
+    // answers the keys of a page.
+    let domain = Arc::new(RecordedAnswers {
+        acknowledges: true,
+        ..RecordedAnswers::default()
+    });
+    let keypad_answers = OnCallKeypadAnswersRelay::default();
+    assert!(keypad_answers.fill(Arc::clone(&domain) as Arc<dyn OnCallKeypadAnswers>));
     let state = Arc::new(
         NotificationRouterState {
+            keypad_answers,
             alt_callback_secrets: AltProviderCallbackSecrets {
                 sip_gateway_secrets: vec![SECRET.to_owned()],
                 ..AltProviderCallbackSecrets::default()
@@ -306,6 +315,7 @@ async fn live_pg_a_call_through_the_rust_gateway_is_answered_and_its_keypad_1_ac
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert!(message.contains("DTMF 1"), "{message}");
+    assert_eq!(*domain.asked.lock(), [("acknowledge", timeline)]);
 
     let seen = pbx_log
         .lock()

@@ -29,7 +29,7 @@ flowchart TB
 | --- | --- |
 | Account SID와 Auth Token이 있는 Twilio 계정 | 정책의 번호와 통화가 이 계정으로 운영되며, Twilio가 이 계정에 요금을 청구합니다. |
 | OneUptime Cloud의 **Growth** 요금제 | 프로젝트가 자체 Twilio 구성을 가지려면 필요합니다. |
-| 직접 호스팅한다면 Twilio가 접근할 수 있는 OneUptime 서버 | Twilio는 모든 통화를 `https://<your host>/notification/incoming-call/voice` 로, 각 호출의 결과를 `https://<your host>/notification/incoming-call/dial-status/...` 로 보냅니다. |
+| 직접 호스팅한다면 Twilio가 접근할 수 있는 OneUptime 서버 | Twilio는 모든 통화를 `https://<your host>/notification/incoming-call/voice` 로, 각 호출의 결과를 `https://<your host>/notification/incoming-call/dial-status/...` 로, 통화가 끝났다는 사실을 `https://<your host>/notification/incoming-call/ended` 로 보냅니다. |
 | 프로젝트에서 켜진 **SMS** | 각 엔지니어의 번호는 SMS로 보낸 코드로 인증합니다. |
 | 각 엔지니어의 인증된 번호 | 규칙은 프로젝트에서 수신 전화용 번호를 추가하고 인증한 사람에게만 전화합니다. |
 
@@ -142,7 +142,7 @@ OneUptime은 모든 요청에서 Twilio 구성의 Auth Token으로 Twilio의 서
 3. 번호 옆의 **예약** 을 클릭하고 **예약** 으로 확인합니다. Twilio가 번호 요금을 Twilio 계정에 청구합니다.
 :::
 
-OneUptime은 번호의 음성 webhook을 `https://<your host>/notification/incoming-call/voice` 로 설정하며, 자체 호스팅 설치에서는 `HOST` 와 `HTTP_PROTOCOL` 로 만듭니다. 정책을 다른 Twilio 계정으로 옮기려면 먼저 번호를 해제하세요. 계정은 정책에 번호가 없을 때만 바꿀 수 있습니다.
+OneUptime은 번호의 음성 webhook을 `https://<your host>/notification/incoming-call/voice` 로, 통화 상태 변경 webhook을 `https://<your host>/notification/incoming-call/ended` 로 설정하며, 자체 호스팅 설치에서는 둘 다 `HOST` 와 `HTTP_PROTOCOL` 로 만듭니다. 정책을 다른 Twilio 계정으로 옮기려면 먼저 번호를 해제하세요. 계정은 정책에 번호가 없을 때만 바꿀 수 있습니다.
 
 번호를 해제하려면 번호 옆의 **번호 해제** 를 클릭하고 **번호 해제** 로 확인합니다.
 
@@ -197,7 +197,7 @@ Twilio는 음성 합성으로 메시지를 읽어 주므로, 들리길 원하는
 | **시작됨**, **에스컬레이션됨** | 통화가 아직 진행 중입니다. 전화가 들어와 울리고 있거나, 다음 규칙으로 넘어갔습니다. |
 | **완료됨** | 누군가 받았고 발신자가 연결되었습니다. |
 | **응답 없음** | 모든 에스컬레이션 규칙을 시도했지만 아무도 받지 않았습니다. 발신자는 **응답 없음 메시지** 를 들었습니다. |
-| **발신자가 끊음** | 엔지니어의 전화가 울리는 동안 발신자가 끊었습니다. |
+| **발신자가 끊음** | 누군가 받기 전에 발신자가 끊었습니다. |
 | **실패** | 아무에게도 전화할 수 없었습니다. 어떤 에스컬레이션 규칙에도 수신 전화용 인증 번호가 있는 온콜 사용자가 없었거나(발신자는 **사용 가능한 사람 없음 메시지** 를 들었음), 정책의 **전화 받기** 가 꺼져 있습니다. |
 
 ## 부재중 전화
@@ -270,6 +270,10 @@ Twilio는 음성 합성으로 메시지를 읽어 주므로, 들리길 원하는
 
 :::details 전화는 받지만 아무에게도 전화가 가지 않습니다
 통화 로그에 **실패** 가 표시됩니다. 정책의 **설정** 에서 **전화 받기** 가 켜져 있는지, 각 규칙의 온콜 스케줄에 지금 온콜 담당자가 있는지, 규칙이 전화하는 사람들이 이 프로젝트의 **사용자 설정** > **호출 및 수신 통화** > **수신 전화번호** 에 인증된 번호를 가지고 있는지 확인하세요. 규칙은 프로젝트 구성원에게만 전화합니다.
+:::
+
+:::details 발신자가 끊었는데 통화 로그에는 하루 뒤에 표시됩니다
+이 번호는 OneUptime이 통화가 끝나면 알려 달라고 Twilio에 요청하기 전에 추가되었습니다. Twilio Console에서 번호를 열고 **Call status changes** 를 HTTP POST를 쓰는 `https://<your host>/notification/incoming-call/ended` 로 설정하세요. 설정하지 않으면, 메시지를 읽는 동안 발신자가 끊은 통화는 26시간 동안 **시작됨** 또는 **에스컬레이션됨** 상태로 남습니다. 그 뒤 OneUptime이 통화 로그에서 통화를 끝내고 정책 소유자에게 알립니다.
 :::
 
 :::details 통화가 음성 사서함으로 갑니다

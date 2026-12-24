@@ -29,7 +29,7 @@ flowchart TB
 | --- | --- |
 | 一个 Twilio 账户，及其 Account SID 和 Auth Token | 策略的号码和通话都使用它，Twilio 也向它计费。 |
 | OneUptime Cloud 上的 **Growth** 套餐 | 项目需要它才能拥有自己的 Twilio 配置。 |
-| 如果自行托管，需要一台 Twilio 能访问的 OneUptime 服务器 | Twilio 会把每通来电发送到 `https://<your host>/notification/incoming-call/voice` ，并把每次振铃的结果发送到 `https://<your host>/notification/incoming-call/dial-status/...` 。 |
+| 如果自行托管，需要一台 Twilio 能访问的 OneUptime 服务器 | Twilio 会把每通来电发送到 `https://<your host>/notification/incoming-call/voice` ，把每次振铃的结果发送到 `https://<your host>/notification/incoming-call/dial-status/...` ，并把通话结束的消息发送到 `https://<your host>/notification/incoming-call/ended` 。 |
 | 项目中已开启 **SMS** | 每位工程师的号码都通过短信发送的验证码进行验证。 |
 | 每位工程师都有已验证的号码 | 规则只会呼叫在项目中添加并验证了来电号码的人。 |
 
@@ -142,7 +142,7 @@ OneUptime 会使用 Twilio 配置的 Auth Token 校验每个请求上的 Twilio 
 3. 点击号码旁边的 **预订** ，并用 **预订** 确认。Twilio 会把号码费用记入您的 Twilio 账户。
 :::
 
-OneUptime 会把号码的语音 webhook 设为 `https://<your host>/notification/incoming-call/voice` ，在自托管安装上由 `HOST` 和 `HTTP_PROTOCOL` 构建。要把策略迁移到另一个 Twilio 账户，请先释放其号码：只有在策略没有号码时才能更改账户。
+OneUptime 会把号码的语音 webhook 设为 `https://<your host>/notification/incoming-call/voice` ，并把通话状态变化的 webhook 设为 `https://<your host>/notification/incoming-call/ended` ，在自托管安装上两者都由 `HOST` 和 `HTTP_PROTOCOL` 构建。要把策略迁移到另一个 Twilio 账户，请先释放其号码：只有在策略没有号码时才能更改账户。
 
 要释放号码，请点击其旁边的 **释放号码** ，并用 **释放号码** 确认。
 
@@ -197,7 +197,7 @@ Twilio 用文字转语音朗读这些消息，因此请按您希望听到的样�
 | **已发起** 、 **已升级** | 通话仍在进行：来电已到达、电话正在响铃，或已转到后面的规则。 |
 | **已完成** | 有人接听，来电者已接通。 |
 | **无应答** | 所有升级规则都已尝试，无人接听。来电者听到了您的 **无应答消息** 。 |
-| **来电者已挂断** | 工程师的电话正在响铃时来电者挂断了。 |
+| **来电者已挂断** | 来电者在有人接听之前挂断了。 |
 | **失败** | 无人可呼叫：没有任何升级规则有拥有已验证来电号码的值班用户（来电者听到了您的 **无人可用消息** ），或策略的 **接听来电** 已关闭。 |
 
 ## 未接来电
@@ -270,6 +270,10 @@ Twilio 用文字转语音朗读这些消息，因此请按您希望听到的样�
 
 :::details 来电已接听，但没有呼叫任何人
 通话日志显示 **失败** 。请检查策略 **设置** 中的 **接听来电** 是否已开启、每条规则的值班计划当前是否有人值班，以及规则呼叫的人是否在此项目的 **用户设置** > **呼叫与来电** > **来电号码** 下有已验证的号码。规则只呼叫项目成员。
+:::
+
+:::details 来电者挂断了，但通话日志一天后才显示
+该号码是在 OneUptime 开始要求 Twilio 通知通话结束之前添加的。在 Twilio Console 中打开该号码，把 **Call status changes** 设为 `https://<your host>/notification/incoming-call/ended` ，并使用 HTTP POST。如果不设置，来电者在朗读消息时挂断的通话会在 26 小时内一直显示为 **已发起** 或 **已升级** 。之后 OneUptime 会在通话日志中结束它，并通知策略的所有者。
 :::
 
 :::details 来电进入了语音信箱

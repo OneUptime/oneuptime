@@ -6,7 +6,9 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_markdown::{utf16_len, MAX_SMS_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN};
 use ou_notifications::tries::{Failure, Tries, WayOut};
-use ou_notifications::voice_sms::{AvailableNumberSearch, OwnedPhoneNumber, TwilioRetryPolicy};
+use ou_notifications::voice_sms::{
+    AvailableNumberSearch, CallWebhooks, OwnedPhoneNumber, TwilioRetryPolicy,
+};
 use ou_notifications::{TelephonyError, TwilioClient, TwimlStep};
 use serde_json::json;
 use std::sync::atomic::Ordering;
@@ -400,15 +402,25 @@ async fn unreadable_search_answer_is_a_transport_error() -> TestResult {
     Ok(())
 }
 
+fn webhooks() -> CallWebhooks {
+    CallWebhooks {
+        voice: "https://oneuptime.example/voice".to_owned(),
+        ended: "https://oneuptime.example/ended".to_owned(),
+    }
+}
+
+/// What Twilio is told of them.
+const WEBHOOKS: &str = "VoiceUrl=https%3A%2F%2Foneuptime.example%2Fvoice&VoiceMethod=POST&StatusCallback=https%3A%2F%2Foneuptime.example%2Fended&StatusCallbackMethod=POST";
+
 #[tokio::test]
-async fn number_is_purchased_with_its_voice_url() -> TestResult {
+async fn number_is_purchased_with_its_webhooks() -> TestResult {
     let server = FakeServer::start(vec![Answer::json(
         201,
         &json!({ "sid": "PN1", "phone_number": "+14155550100" }),
     )])
     .await?;
     let purchased = twilio(&server.base)
-        .purchase_number("4155550100", "https://oneuptime.example/voice")
+        .purchase_number("4155550100", &webhooks())
         .await?;
     assert_eq!(purchased.sid, "PN1");
     assert_eq!(purchased.phone_number, "+14155550100", "as Twilio names it");
@@ -418,22 +430,19 @@ async fn number_is_purchased_with_its_voice_url() -> TestResult {
         request.path,
         format!("/2010-04-01/Accounts/{SID}/IncomingPhoneNumbers.json")
     );
-    assert_eq!(
-        request.body,
-        "PhoneNumber=4155550100&VoiceUrl=https%3A%2F%2Foneuptime.example%2Fvoice&VoiceMethod=POST"
-    );
+    assert_eq!(request.body, format!("PhoneNumber=4155550100&{WEBHOOKS}"));
     Ok(())
 }
 
 #[tokio::test]
-async fn an_owned_number_is_told_its_voice_url() -> TestResult {
+async fn an_owned_number_is_told_its_webhooks() -> TestResult {
     let server = FakeServer::start(vec![Answer::json(
         200,
         &json!({ "sid": "PN1", "phone_number": "+14155550100", "friendly_name": "Support" }),
     )])
     .await?;
     let assigned = twilio(&server.base)
-        .assign_existing_number("PN1", "https://oneuptime.example/voice")
+        .assign_existing_number("PN1", &webhooks())
         .await?;
     assert_eq!(assigned.sid, "PN1");
     assert_eq!(assigned.phone_number, "+14155550100");
@@ -443,10 +452,7 @@ async fn an_owned_number_is_told_its_voice_url() -> TestResult {
         request.path,
         format!("/2010-04-01/Accounts/{SID}/IncomingPhoneNumbers/PN1.json")
     );
-    assert_eq!(
-        request.body,
-        "VoiceUrl=https%3A%2F%2Foneuptime.example%2Fvoice&VoiceMethod=POST"
-    );
+    assert_eq!(request.body, WEBHOOKS);
     Ok(())
 }
 
@@ -462,12 +468,12 @@ async fn an_answer_that_does_not_name_the_number_is_an_error() -> TestResult {
         let server =
             FakeServer::start(vec![Answer::json(201, &answer), Answer::json(200, &answer)]).await?;
         let client = twilio(&server.base);
-        let bought = client.purchase_number("+1555", "https://v").await;
+        let bought = client.purchase_number("+1555", &webhooks()).await;
         assert!(
             matches!(bought, Err(TelephonyError::Transport(_))),
             "{answer}"
         );
-        let assigned = client.assign_existing_number("PN1", "https://v").await;
+        let assigned = client.assign_existing_number("PN1", &webhooks()).await;
         assert!(
             matches!(assigned, Err(TelephonyError::Transport(_))),
             "{answer}"
@@ -480,7 +486,7 @@ async fn an_answer_that_does_not_name_the_number_is_an_error() -> TestResult {
 async fn purchase_refusal_is_a_provider_error() -> TestResult {
     let server = FakeServer::start(vec![Answer::new(400, "number unavailable")]).await?;
     let error = twilio(&server.base)
-        .purchase_number("+1555", "https://oneuptime.example/voice")
+        .purchase_number("+1555", &webhooks())
         .await
         .err()
         .ok_or("refused")?;

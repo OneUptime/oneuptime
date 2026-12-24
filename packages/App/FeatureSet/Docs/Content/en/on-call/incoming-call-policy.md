@@ -29,7 +29,7 @@ flowchart TB
 | --- | --- |
 | A Twilio account, with its Account SID and Auth Token | The policy's numbers and calls run on it, and Twilio bills them to it. |
 | The **Growth** plan, on OneUptime Cloud | A project needs it for its own Twilio configuration. |
-| A OneUptime server that Twilio can reach, if you host it yourself | Twilio sends every call to `https://<your host>/notification/incoming-call/voice`, and how each ring ended to `https://<your host>/notification/incoming-call/dial-status/...`. |
+| A OneUptime server that Twilio can reach, if you host it yourself | Twilio sends every call to `https://<your host>/notification/incoming-call/voice`, how each ring ended to `https://<your host>/notification/incoming-call/dial-status/...`, and that a call is over to `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** on in the project | Each engineer's number is verified with a code sent by SMS. |
 | A verified number for each engineer | A rule rings only people who added and verified a number for incoming calls in the project. |
 
@@ -142,7 +142,7 @@ A number that already sends its calls somewhere says "Currently has a webhook co
 3. Click **Reserve** next to a number, and confirm with **Reserve**. Twilio charges the number to your Twilio account.
 :::
 
-OneUptime sets the number's voice webhook to `https://<your host>/notification/incoming-call/voice`, built from `HOST` and `HTTP_PROTOCOL` on a self-hosted install. To move a policy to another Twilio account, release its numbers first: the account can change only while the policy has none.
+OneUptime sets the number's voice webhook to `https://<your host>/notification/incoming-call/voice` and its webhook for call status changes to `https://<your host>/notification/incoming-call/ended`, both built from `HOST` and `HTTP_PROTOCOL` on a self-hosted install. To move a policy to another Twilio account, release its numbers first: the account can change only while the policy has none.
 
 To release a number, click **Release Number** next to it and confirm with **Release Number**.
 
@@ -197,7 +197,7 @@ Every call is listed on the policy's **Call Logs** page, under **Basic** in its 
 | **Initiated**, **Escalated** | The call is still going: it came in and a phone is ringing, or it moved on to a later rule. |
 | **Completed** | Somebody answered, and the caller was put through. |
 | **No Answer** | Every escalation rule was tried and nobody answered. The caller heard your **No Answer Message**. |
-| **Caller Hung Up** | The caller hung up while an engineer's phone was ringing. |
+| **Caller Hung Up** | The caller hung up before anybody answered. |
 | **Failed** | Nobody could be rung: no escalation rule had an on-call user with a verified incoming call number (the caller heard your **No One Available Message**), or the policy's **Answer Calls** is off. |
 
 ## Missed calls
@@ -270,6 +270,10 @@ A policy's messages are its `greetingMessage`, `noAnswerMessage` and `noOneAvail
 
 :::details The call is answered, but nobody is rung
 The call log says **Failed**. Check that the policy's **Answer Calls** is on, under **Settings**, that each rule's on-call schedule has somebody on call right now, and that the people the rules ring have a verified number under **User Settings** > **Paging & Calls** > **Incoming Phone Numbers**, in this project. Rules ring members of the project only.
+:::
+
+:::details A caller hung up, and the call log says so a day later
+The number was added before OneUptime asked Twilio to tell it when a call is over. In the Twilio Console, open the number and set **Call status changes** to `https://<your host>/notification/incoming-call/ended`, with HTTP POST. Without it, a call whose caller hangs up while a message is read stays **Initiated** or **Escalated** for 26 hours. Then OneUptime ends it in the call log and notifies the policy's owners.
 :::
 
 :::details Calls end up in voicemail

@@ -29,7 +29,7 @@ const HOTLINE: &str = "+14155550102";
 const CALLER: &str = "+14155550999";
 const ALICE: &str = "+14155551001";
 
-/// Runs the job queued to tell of a missed call as the worker does, and answers how many it told.
+/// Runs the job `payload` names as the worker does, and answers how many it told or ended.
 pub async fn run_by_worker(
     worker: &ExecutorDeps,
     queue: &str,
@@ -40,7 +40,7 @@ pub async fn run_by_worker(
     let spec = *registry
         .extra_jobs()
         .iter()
-        .find(|spec| spec.name == TELL_OWNERS_OF_MISSED_CALL_JOB)
+        .find(|spec| payload["jobName"] == spec.name)
         .ok_or("the worker knows the job")?;
     assert_eq!(spec.queue.as_str(), queue);
     let ctx = WorkerJobContext::new(spec.name, spec.queue, payload, JobDeadline::none());
@@ -370,7 +370,7 @@ async fn the_owner_hears_of_each_call_that_reached_nobody_once() -> TestResult {
             [
                 "The caller hung up after waiting ",
                 "1. Alice Martin",
-                "Rule 1 · +14155551001 · Caller hung up while ringing after ",
+                "Rule 1 · +14155551001 · Caller hung up after ",
             ],
         ),
         (
