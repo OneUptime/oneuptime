@@ -545,7 +545,6 @@ async fn vaults_stay_empty_when_security_disabled_and_erased_user_never_rewritte
         severity_number: 13,
         attributes: BTreeMap::new(),
         sent: SentAttributes::default(),
-        attribute_keys: Vec::new(),
         trace_id: None,
         span_id: None,
         body: Some(format!(

@@ -359,8 +359,6 @@ pub fn build_gauge_metric_row_full(
         };
         string_attrs.insert(k, Value::String(s));
     }
-    let mut keys: Vec<String> = string_attrs.keys().cloned().collect();
-    keys.sort();
     json!({
         "_id": Uuid::new_v4().to_string(),
         "createdAt": ts.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
@@ -381,7 +379,6 @@ pub fn build_gauge_metric_row_full(
         "min": Value::Null,
         "max": Value::Null,
         "attributes": Value::Object(string_attrs),
-        "attributeKeys": keys,
         "entityKeys": [],
         "retentionDate": retention_dt.format("%Y-%m-%d %H:%M:%S").to_string(),
     })

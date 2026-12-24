@@ -41,7 +41,6 @@ fn log(body: &str, pairs: &[(&str, &str)]) -> LogItemV3 {
         severity_number: 9,
         attributes: attributes(pairs),
         sent: SentAttributes::default(),
-        attribute_keys: Vec::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),
         trace_id: None,
@@ -74,7 +73,6 @@ fn span(name: Option<&str>, kind: Option<&str>, pairs: &[(&str, &str)]) -> SpanI
         trace_state: None,
         attributes: attributes(pairs),
         sent: SentAttributes::default(),
-        attribute_keys: Vec::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),
         events: Vec::new(),
@@ -124,7 +122,6 @@ fn metric(name: &str, pairs: &[(&str, &str)]) -> MetricItemV3 {
         time_unix_nano: 1,
         start_time_unix_nano: None,
         attributes: attributes(pairs),
-        attribute_keys: Vec::new(),
         monitor_step_id: String::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),
@@ -347,7 +344,6 @@ fn a_remapped_attribute_lets_its_source_go_but_not_onto_itself() {
     assert_eq!(row.attributes, attributes(&[("a", "1"), ("b", "2")]));
     LogPipelineService::process_log(&mut row, &remap("a", "b", false, true));
     assert_eq!(row.attributes, attributes(&[("b", "1")]));
-    assert_eq!(row.attribute_keys, vec!["b".to_string()]);
 
     // A source not there changes nothing.
     let mut row = log("x", &[("b", "2")]);
@@ -750,10 +746,6 @@ fn metric_filters_ask_what_nodes_ask() {
 /// What `rule` leaves of the attributes `pairs` of a metric; `None` where it drops it.
 fn left_by(rule: MetricPipelineRule, pairs: &[(&str, &str)]) -> Option<BTreeMap<String, String>> {
     let row = MetricPipelineRuleService::apply_rules(metric("m", pairs), &[rule], || 0.5)?;
-    let mut keys: Vec<&String> = row.attributes.keys().collect();
-    keys.sort();
-    // The keys are written beside the attributes where a rule changed them.
-    assert!(row.attribute_keys.is_empty() || row.attribute_keys.iter().eq(keys));
     Some(row.attributes)
 }
 
@@ -1058,27 +1050,6 @@ fn a_rename_saved_without_a_name_takes_what_its_filters_match_and_without_filter
         );
         assert!(renamed_by(&rename(unnamed, vec![])).is_empty());
     }
-}
-
-#[test]
-fn metric_attribute_keys_are_in_javascripts_order() {
-    let mut add = rule(MetricPipelineRuleType::AddAttribute, Vec::new());
-    add.add_attribute_key = Some("\u{1f600}".to_string());
-    add.add_attribute_value = Some("x".to_string());
-    let row = MetricPipelineRuleService::apply_rules(
-        metric("m", &[("\u{ff5e}", "1"), ("b", "2")]),
-        &[add],
-        || 0.5,
-    );
-    // UTF-16 puts a surrogate pair (U+D83D...) before U+FF5E.
-    assert_eq!(
-        row.map(|row| row.attribute_keys),
-        Some(vec![
-            "b".to_string(),
-            "\u{1f600}".to_string(),
-            "\u{ff5e}".to_string()
-        ])
-    );
 }
 
 /// How many bytes the keys and values of a record's attributes hold.

@@ -364,7 +364,7 @@ pub fn map_syslog_facility(code: u8) -> &'static str {
     syslog_facility_label(u16::from(code))
 }
 
-/// Builds a valid 26-column ClickHouse `LogItemV3` JSON row from a raw syslog message, with
+/// Builds a valid ClickHouse `LogItemV3` JSON row from a raw syslog message, with
 /// valid `DateTime64(9)`, `createdAt`, `retentionDate`, `_id`, `timeUnixNano`, and all entity
 /// key columns. The log is stored under `time`; it was created, and is kept for
 /// `retention_days` from, `ingested_at`, as Node's syslog ingest kept it: a line a sender held
@@ -396,7 +396,6 @@ pub fn syslog_message_to_log_item_v3_row(
         .entry("syslog.severity.name".to_string())
         .or_insert_with(|| Value::String(sev_name.to_string()));
 
-    let attr_keys: Vec<String> = attributes.keys().cloned().collect();
     let time_ns = u64::try_from(time.timestamp_nanos_opt().unwrap_or(0).max(0)).unwrap_or(0);
 
     json!({
@@ -410,7 +409,6 @@ pub fn syslog_message_to_log_item_v3_row(
         "severityText": otel_text,
         "severityNumber": otel_num,
         "attributes": attributes,
-        "attributeKeys": attr_keys,
         "entityKeys": [],
         "serviceEntityKey": "",
         "hostEntityKey": "",

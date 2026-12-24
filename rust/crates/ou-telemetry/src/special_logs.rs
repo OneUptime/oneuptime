@@ -609,12 +609,10 @@ pub fn parse_kubernetes_event_from_log_body(body: &str) -> Option<ParsedKubernet
 
 /// Stamps Kubernetes Event attributes, severity (`Warning` -> 13 / `Warning`), and timestamp
 /// onto `row` (matching `OtelLogsIngestService.stampKubernetesEvent`).
-pub fn stamp_kubernetes_event(row: &mut LogItemV3, has_record_time: bool) -> bool {
-    let Some(body) = row.body.as_deref() else {
-        return false;
-    };
-    let Some(ev) = parse_kubernetes_event_from_log_body(body) else {
-        return false;
+pub fn stamp_kubernetes_event(row: &mut LogItemV3, has_record_time: bool) {
+    let body = row.body.as_deref();
+    let Some(ev) = body.and_then(parse_kubernetes_event_from_log_body) else {
+        return;
     };
 
     row.attributes
@@ -668,7 +666,6 @@ pub fn stamp_kubernetes_event(row: &mut LogItemV3, has_record_time: bool) -> boo
         row.severity_number = 9;
         row.severity_text = "Information".to_string();
     }
-    true
 }
 
 fn find_condition_status<'a>(conditions: &'a [Value], cond_type: &str) -> Option<&'a str> {
@@ -684,22 +681,19 @@ fn find_condition_status<'a>(conditions: &'a [Value], cond_type: &str) -> Option
 
 /// Stamps OpenShift `ClusterOperator` / `ClusterVersion` state and condition attributes
 /// onto `row` (matching `OpenShiftObjectAttributes.ts`).
-pub fn stamp_openshift_status(row: &mut LogItemV3) -> bool {
+pub fn stamp_openshift_status(row: &mut LogItemV3) {
     let Some(res_type) = row
         .attributes
         .get("k8s.resource.name")
         .map(|s| s.trim().to_ascii_lowercase())
     else {
-        return false;
+        return;
     };
     if res_type != "clusteroperators" && res_type != "clusterversions" {
-        return false;
+        return;
     }
-    let Some(body) = row.body.as_deref() else {
-        return false;
-    };
-    let Some(parsed) = json_in_a_record(body) else {
-        return false;
+    let Some(parsed) = row.body.as_deref().and_then(json_in_a_record) else {
+        return;
     };
     let plain = otlp_kv_json_to_plain(&parsed);
     let obj = plain
@@ -707,7 +701,7 @@ pub fn stamp_openshift_status(row: &mut LogItemV3) -> bool {
         .filter(|v| v.is_object())
         .unwrap_or(&plain);
     let Some(name) = json_str(obj, &["metadata", "name"]) else {
-        return false;
+        return;
     };
     let conditions = obj
         .get("status")
@@ -773,7 +767,7 @@ pub fn stamp_openshift_status(row: &mut LogItemV3) -> bool {
                     .insert("openshift.version.current".to_string(), v.to_string());
             }
         }
-        return true;
+        return;
     }
 
     // ClusterVersion
@@ -834,7 +828,6 @@ pub fn stamp_openshift_status(row: &mut LogItemV3) -> bool {
                 .insert("openshift.version.current".to_string(), cur.to_string());
         }
     }
-    true
 }
 
 /// Gives a notification of Proxmox VE the severity it names: its template can write only the word.
@@ -973,30 +966,27 @@ pub(crate) fn read_notification_message(message: &str) -> Option<NotificationMes
 /// later in the event name field too, so every version's diagnostics are found by one key
 /// (Node's `stampMetricKitDiagnosticEventName`). Only a name in the `metrickit.diagnostic.`
 /// namespace is read as an event's, since a `name` attribute can mean anything elsewhere.
-/// Returns whether it did.
-pub fn stamp_metrickit_diagnostic_event_name(attributes: &mut BTreeMap<String, String>) -> bool {
+pub fn stamp_metrickit_diagnostic_event_name(attributes: &mut BTreeMap<String, String>) {
     if attributes
         .get(LOG_EVENT_NAME_ATTRIBUTE)
         .is_some_and(|v| !js_trim(v).is_empty())
     {
-        return false;
+        return;
     }
-    let Some(name) = read_metrickit_diagnostic_name(attributes).map(str::to_string) else {
-        return false;
-    };
-    attributes.insert(LOG_EVENT_NAME_ATTRIBUTE.to_string(), name);
-    true
+    if let Some(name) = read_metrickit_diagnostic_name(attributes).map(str::to_string) {
+        attributes.insert(LOG_EVENT_NAME_ATTRIBUTE.to_string(), name);
+    }
 }
 
 /// Runs all special log parsers (MetricKit, Kubernetes object trim, Kubernetes Event,
 /// OpenShift status, Proxmox notifications, OpenStack log parsing + secret scrub)
-/// on `row` BEFORE drop filters and pipelines, syncing `row.attribute_keys` if changed.
+/// on `row` BEFORE drop filters and pipelines.
 /// Returns what an OpenStack notification in the record says happened.
 pub fn apply_special_log_parsers(
     row: &mut LogItemV3,
     has_record_time: bool,
 ) -> Option<OpenStackEvent> {
-    let mut dirty = stamp_metrickit_diagnostic_event_name(&mut row.attributes);
+    stamp_metrickit_diagnostic_event_name(&mut row.attributes);
 
     if is_kubernetes_object_log_record(&row.attributes) {
         if let Some(body) = row.body.as_deref() {
@@ -1006,30 +996,23 @@ pub fn apply_special_log_parsers(
         }
     }
 
-    if is_kubernetes_event_log_record(&row.attributes)
-        && stamp_kubernetes_event(row, has_record_time)
-    {
-        dirty = true;
+    if is_kubernetes_event_log_record(&row.attributes) {
+        stamp_kubernetes_event(row, has_record_time);
     }
 
-    if is_openshift_status_log_record(&row.attributes) && stamp_openshift_status(row) {
-        dirty = true;
+    if is_openshift_status_log_record(&row.attributes) {
+        stamp_openshift_status(row);
     }
 
     if proxmox_notifications::type_of(&row.attributes).is_some() {
         stamp_proxmox_notification(row);
     }
 
-    let mut openstack_event = None;
     if is_openstack_log_record(&row.attributes) {
-        openstack_event = stamp_openstack_log(row, has_record_time);
-        dirty = true;
+        stamp_openstack_log(row, has_record_time)
+    } else {
+        None
     }
-
-    if dirty {
-        row.attribute_keys = row.attributes.keys().cloned().collect();
-    }
-    openstack_event
 }
 
 #[cfg(test)]
@@ -1206,10 +1189,8 @@ mod tests {
         apply_special_log_parsers(&mut pve_row, true);
         assert_eq!(pve_row.severity_text, "Error");
         assert_eq!(pve_row.severity_number, 17);
-        assert_eq!(
-            pve_row.attribute_keys,
-            ["pve.notification.severity", "pve.notification.type"]
-        );
+        let kept = ["pve.notification.severity", "pve.notification.type"];
+        assert!(pve_row.attributes.keys().eq(kept));
 
         let cache = K8sSnapshotDedupCache::new();
         let mut attrs = BTreeMap::new();
@@ -1410,13 +1391,14 @@ mod tests {
 
         // 5. MetricKit diagnostic event name stamping.
         let mut mk_attrs = BTreeMap::new();
-        mk_attrs.insert("name".to_string(), "metrickit.diagnostic.crash".to_string());
-        assert!(stamp_metrickit_diagnostic_event_name(&mut mk_attrs));
-        assert_eq!(
-            mk_attrs.get(LOG_EVENT_NAME_ATTRIBUTE).map(String::as_str),
-            Some("metrickit.diagnostic.crash")
-        );
-        // Second call sees event.name already set.
-        assert!(!stamp_metrickit_diagnostic_event_name(&mut mk_attrs));
+        // Once it is there, the event's name stays.
+        for name in ["metrickit.diagnostic.crash", "metrickit.diagnostic.hang"] {
+            mk_attrs.insert("name".to_string(), name.to_string());
+            stamp_metrickit_diagnostic_event_name(&mut mk_attrs);
+            assert_eq!(
+                mk_attrs.get(LOG_EVENT_NAME_ATTRIBUTE).map(String::as_str),
+                Some("metrickit.diagnostic.crash")
+            );
+        }
     }
 }

@@ -191,7 +191,7 @@ async fn metric_values(
 async fn metric_rows_are_stored_as_node_builds_them() -> TestResult {
     let (_db, ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
     let project_id = uuid::Uuid::new_v4().to_string();
-    let rows = [
+    let mut rows = [
         metric_row(
             &uuid::Uuid::now_v7().to_string(),
             &project_id,
@@ -205,6 +205,9 @@ async fn metric_rows_are_stored_as_node_builds_them() -> TestResult {
             1.0,
         ),
     ];
+    // A row is sent without the keys of its attributes, and ClickHouse fills them in.
+    let without_keys = rows[1].as_object_mut().ok_or("a row")?;
+    assert!(without_keys.remove("attributeKeys").is_some());
 
     insert_metric_rows(&ch, &rows).await?;
 

@@ -879,6 +879,84 @@ async fn a_project_without_exceptions_has_none_and_a_day_before_the_cutoff_is_no
     Ok(())
 }
 
+/// ClickHouse works out the keys of a row's attributes (#12622). Of two projects that sent the
+/// same, one with the keys in its rows and one without, each is billed for as much of each product.
+async fn every_product_is_billed_as_when_rows_came_with_the_keys_of_their_attributes(
+    ch: &ClickHouseClient,
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let at = ch_time(now()? - Duration::days(1), 0);
+    let attributes = json!({"http.route": "/checkout", "größe": "XL", "empty": ""});
+    let sent = [
+        (
+            "LogItemV3",
+            json!({"time": at, "body": "checkout failed", "attributes": attributes}),
+        ),
+        (
+            "ExceptionItemV3",
+            json!({"time": at, "message": "in a log", "attributes": {"exception.source": "log"}}),
+        ),
+        (
+            "SpanItemV3",
+            json!({"startTime": at, "endTime": at, "name": "POST", "attributes": attributes}),
+        ),
+        (
+            "ExceptionItemV3",
+            json!({"time": at, "message": "in a span", "attributes": {"exception.source": "span"}}),
+        ),
+        (
+            "MetricItemV3",
+            json!({"time": at, "name": "http.server.duration", "value": 12.5, "attributes": attributes}),
+        ),
+        (
+            "SecurityEventItemV1",
+            json!({"time": at, "message": "login refused", "attributes": attributes}),
+        ),
+        (
+            "ProfileItemV3",
+            json!({"startTime": at, "profileId": "profile", "attributes": attributes}),
+        ),
+        (
+            "ProfileSampleItemV3",
+            json!({"time": at, "profileId": "profile", "labels": {"thread": "1"}}),
+        ),
+    ];
+    let mut projects = Vec::new();
+    for with_keys in [true, false] {
+        let project = seed_project(&pool, 15).await?;
+        for (table, row) in &sent {
+            let mut row = row.clone();
+            row["projectId"] = json!(project.to_string());
+            row["primaryEntityId"] = json!(project.to_string());
+            row["primaryEntityType"] = json!("Unknown");
+            row["retentionDate"] = json!(RETENTION_DATE);
+            let attributes = row["attributes"].as_object().filter(|_| with_keys);
+            if let Some(attributes) = attributes {
+                row["attributeKeys"] = attributes.keys().cloned().collect();
+            }
+            insert(ch, table, &[row]).await?;
+        }
+        projects.push(project);
+    }
+
+    let job = meter(&pool, ch, false)?;
+    run_job(&job, METER_TELEMETRY_USAGE, JobDeadline::none()).await??;
+    let mut billed = Vec::new();
+    for project in projects {
+        let usage = usage_rows(&pool, project).await?.into_iter();
+        let of_products = usage.map(|row| (row.product, row.gb, row.exception_gb));
+        billed.push(of_products.collect::<Vec<_>>());
+    }
+    let products: Vec<&str> = billed[0].iter().map(|(name, ..)| name.as_str()).collect();
+    assert_eq!(
+        products,
+        ["Logs", "Metrics", "Profiles", "Security Events", "Traces"]
+    );
+    assert!(billed[0].iter().all(|(_, gb, _)| *gb > 0.0), "{billed:?}");
+    assert_eq!(billed[0], billed[1]);
+    Ok(())
+}
+
 /// The catch-up, billing, the run's turns and the billing cutoff,
 /// each over a PostgreSQL of its own and one ClickHouse.
 #[tokio::test]
@@ -889,6 +967,7 @@ async fn staging_catches_up_bills_at_each_price_and_takes_turns() -> TestResult 
     telemetry_is_billed_for_the_days_it_is_kept(&ch).await?;
     a_run_skips_while_another_holds_its_lock_and_stops_at_its_deadline(&ch).await?;
     a_project_without_exceptions_has_none_and_a_day_before_the_cutoff_is_not_staged(&ch).await?;
+    every_product_is_billed_as_when_rows_came_with_the_keys_of_their_attributes(&ch).await?;
     Ok(())
 }
 

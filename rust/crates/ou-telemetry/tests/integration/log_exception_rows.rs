@@ -1030,7 +1030,7 @@ fn a_fault_is_the_first_of_its_event_name_and_metrickit_s_name_that_names_one() 
 fn only_a_metrickit_diagnostic_s_name_is_stamped_as_the_record_s_event() {
     use ou_telemetry::special_logs::stamp_metrickit_diagnostic_event_name;
     let mut diagnostic = attributes(&[("name", " metrickit.diagnostic.cpu_exception ")]);
-    assert!(stamp_metrickit_diagnostic_event_name(&mut diagnostic));
+    stamp_metrickit_diagnostic_event_name(&mut diagnostic);
     assert_eq!(
         diagnostic.get("event.name").map(String::as_str),
         Some("metrickit.diagnostic.cpu_exception")
@@ -1040,7 +1040,7 @@ fn only_a_metrickit_diagnostic_s_name_is_stamped_as_the_record_s_event() {
         ("event.name", "app.crash"),
         ("name", "metrickit.diagnostic.hang"),
     ]);
-    assert!(!stamp_metrickit_diagnostic_event_name(&mut named));
+    stamp_metrickit_diagnostic_event_name(&mut named);
     assert_eq!(
         named.get("event.name").map(String::as_str),
         Some("app.crash")
@@ -1052,8 +1052,8 @@ fn only_a_metrickit_diagnostic_s_name_is_stamped_as_the_record_s_event() {
         "metrickit.crash",
     ] {
         let mut other = attributes(&[("name", name)]);
-        assert!(!stamp_metrickit_diagnostic_event_name(&mut other), "{name}");
-        assert_eq!(other.get("event.name"), None);
+        stamp_metrickit_diagnostic_event_name(&mut other);
+        assert_eq!(other.get("event.name"), None, "{name}");
     }
 }
 

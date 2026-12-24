@@ -448,8 +448,6 @@ pub fn budget_metric_row(
     retention: DateTime<Utc>,
 ) -> Value {
     let at = clickhouse_date_time(ingestion);
-    let mut keys: Vec<String> = attributes.keys().cloned().collect();
-    keys.sort();
     json!({
         "_id": Uuid::now_v7().to_string(),
         "createdAt": at,
@@ -464,7 +462,6 @@ pub fn budget_metric_row(
         "timeUnixNano": (i128::from(ingestion.timestamp_millis()) * 1_000_000).to_string(),
         "startTimeUnixNano": null,
         "attributes": attributes,
-        "attributeKeys": keys,
         "isMonotonic": null,
         "count": null,
         "sum": null,

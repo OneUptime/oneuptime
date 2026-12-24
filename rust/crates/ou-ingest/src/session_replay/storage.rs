@@ -664,7 +664,6 @@ impl SessionReplayChunkStorage {
                 Value::String(carry.capabilities.join(",")),
             );
         }
-        let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
 
         let mut hm = Map::new();
         hm.insert("_id".into(), json!(Uuid::new_v4().to_string()));
@@ -759,7 +758,6 @@ impl SessionReplayChunkStorage {
         hm.insert("isLegalHold".into(), json!(false));
         hm.insert("isPinnedCopy".into(), json!(false));
         hm.insert("attributes".into(), Value::Object(attributes));
-        hm.insert("attributeKeys".into(), json!(attribute_keys));
         hm.insert("entityKeys".into(), json!(Vec::<String>::new()));
         hm.insert("retentionDate".into(), json!(retention_str));
         Value::Object(hm)

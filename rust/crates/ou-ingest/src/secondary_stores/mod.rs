@@ -581,7 +581,6 @@ fn build_pipeline_metric_row(
         "oneuptime.data.pipeline.namespace".to_string(),
         Value::String(pipeline.job_namespace.clone()),
     );
-    let attribute_keys: Vec<Value> = attributes.keys().cloned().map(Value::String).collect();
     let json_val = if !value.is_finite() {
         Value::Null
     } else if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
@@ -603,7 +602,6 @@ fn build_pipeline_metric_row(
         "timeUnixNano": time_unix_nano,
         "startTimeUnixNano": null,
         "attributes": attributes,
-        "attributeKeys": attribute_keys,
         "isMonotonic": null,
         "count": null,
         "sum": null,

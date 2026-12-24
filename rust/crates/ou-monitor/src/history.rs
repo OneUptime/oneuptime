@@ -745,8 +745,6 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
                 );
             }
             let retention = *at + ChronoDuration::days(MATCH_HISTORY_RETENTION_DAYS);
-            let mut attr_keys: Vec<String> = attrs.keys().cloned().collect();
-            attr_keys.sort();
             let row = json!({
                 "_id": Uuid::now_v7().to_string(),
                 "createdAt": at.format("%Y-%m-%d %H:%M:%S").to_string(),
@@ -758,7 +756,6 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
                 "time": at.format("%Y-%m-%d %H:%M:%S%.9f").to_string(),
                 "timeUnixNano": at.timestamp_nanos_opt().unwrap_or(0).max(0) as u64,
                 "attributes": Value::Object(attrs),
-                "attributeKeys": attr_keys,
                 "monitorStepId": step_id.unwrap_or(""),
                 "entityKeys": [format!("monitor:{monitor_id}")],
                 "serviceEntityKey": "",

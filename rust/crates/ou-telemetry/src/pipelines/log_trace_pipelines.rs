@@ -218,7 +218,6 @@ impl LogPipelineService {
             }
         }
         room.say(&log.project_id);
-        log.attribute_keys = log.attributes.keys().cloned().collect();
     }
 
     fn apply_processor(
@@ -643,7 +642,6 @@ impl TracePipelineService {
             }
         }
         room.say(&span.project_id);
-        span.attribute_keys = span.attributes.keys().cloned().collect();
         // Recompute entry span after any SpanKindRemapper change.
         span.is_entry_span = compute_is_entry_span(span.is_root_span, span.kind.as_deref());
         if !span.is_llm_span {

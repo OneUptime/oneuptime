@@ -898,7 +898,6 @@ mod tests {
             severity_number: 0,
             attributes: attrs,
             sent: SentAttributes::default(),
-            attribute_keys: Vec::new(),
             entity_keys: Vec::new(),
             scalar_entity_keys: ScalarEntityKeys::default(),
             trace_id: None,

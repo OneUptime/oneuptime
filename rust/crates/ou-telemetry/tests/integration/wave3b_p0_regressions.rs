@@ -295,10 +295,8 @@ fn special_log_parsers_handle_k8s_events_openshift_proxmox_openstack_metrickit_a
     let mut pve_row = log_record_to_row(&pve_rec, None, None, &ctx);
     apply_special_log_parsers(&mut pve_row, false);
     assert_eq!(pve_row.severity_text, "Warning");
-    assert_eq!(
-        pve_row.attribute_keys,
-        ["pve.notification.severity", "pve.notification.type"]
-    );
+    let kept = ["pve.notification.severity", "pve.notification.type"];
+    assert!(pve_row.attributes.keys().eq(kept));
 
     // 5. GenAI JSON message attributes preserved as JSON text (not flattened)
     assert!(is_genai_json_text_attribute("gen_ai.input.messages"));

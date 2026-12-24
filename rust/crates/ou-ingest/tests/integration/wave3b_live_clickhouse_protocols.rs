@@ -24,7 +24,7 @@ use hmac::{Hmac, Mac};
 use http_body_util::BodyExt as _;
 use ou_db_ch::{
     apply_clickhouse_baseline, ClickHouseBaseline, ClickHouseClient, ClickHouseConfig,
-    ClusterTarget, LocalDiskWal, WalConfig,
+    ClusterTarget, IngestBuffer, LocalDiskWal, WalConfig,
 };
 use ou_ingest::auth::{
     CloudStreamConnection, IoTDeviceCredential, OidcClaims, TelemetryKeyPolicy, TelemetryState,
@@ -36,6 +36,7 @@ use ou_ingest::wire::{snappy_compress_block, ProtoWriter};
 use ou_telemetry::auth::{BudgetLimits, InMemoryBudgetGate};
 use serde_json::{json, Value};
 use sha1::Sha1;
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::sync::Arc;
 use tempfile::tempdir;
@@ -347,6 +348,47 @@ async fn ch_count(client: &ClickHouseClient, sql: &str) -> Result<u64, Box<dyn s
         })
         .unwrap_or(0);
     Ok(c)
+}
+
+/// A table, its column of keys, and the column they are of.
+type WithKeys = (String, &'static str, &'static str);
+
+/// Stores each row that `log` holds a second time, for `project`, as it was sent before ClickHouse
+/// worked out the keys of its attributes or labels (#12622): with them. Answers the tables that
+/// have such keys.
+async fn stored_with_keys(
+    client: &ClickHouseClient,
+    log: &LocalDiskWal,
+    project: &str,
+) -> Result<BTreeSet<WithKeys>, Box<dyn std::error::Error>> {
+    let mut tables = BTreeSet::new();
+    for record in log.read_pending().await? {
+        let table = ClickHouseBaseline::embedded()?.find_object(&record.table);
+        let table = table.ok_or_else(|| format!("no table {}", record.table))?;
+        let kept = [("attributeKeys", "attributes"), ("labelKeys", "labels")]
+            .into_iter()
+            .find(|(keys, _)| table.find_column_def(keys).is_some());
+        let Some((keys, of)) = kept else {
+            continue;
+        };
+        let mut rows = String::new();
+        for line in record.payload.split(|byte| *byte == b'\n') {
+            if line.is_empty() {
+                continue;
+            }
+            let mut row: Value = serde_json::from_slice(line)?;
+            assert!(row.get(keys).is_none(), "{} is sent {keys}", record.table);
+            let attributes = row[of].as_object().into_iter().flatten();
+            row[keys] = attributes.map(|(key, _)| key.clone()).collect();
+            row["projectId"] = json!(project);
+            rows.push_str(&format!("{row}\n"));
+        }
+        client
+            .insert_json_each_row_bytes(&record.table, rows.as_bytes())
+            .await?;
+        tables.insert((record.table, keys, of));
+    }
+    Ok(tables)
 }
 
 #[tokio::test]
@@ -834,6 +876,7 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
                 "controllerKind": "deployment",
                 "controllerName": "payments-api",
                 "podName": "payments-api-1",
+                "labels": {"app": "payments-api", "team": "billing"},
                 "cpuCost": 3.0,
                 "ramCost": 2.0,
                 "totalCost": 5.0,
@@ -938,12 +981,43 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
     assert!(refusal["message"].is_string() && refusal["resetsAt"].is_string());
 
     // === FLUSH WAL TO LIVE CLICKHOUSE AND QUERY EVERY TABLE BACK ===
+    let sent_with_keys = Uuid::new_v4().to_string();
+    let tables = stored_with_keys(&ch_client, &wal, &sent_with_keys).await?;
     let report = ch_client.flush_wal_detailed(wal.as_ref()).await?;
     assert_eq!(
         report.dead_lettered_records, 0,
         "ZERO records may fail ClickHouse schema insertion!"
     );
     assert!(report.flushed_records > 0);
+
+    // Whatever came in has the keys of its attributes or labels, and is as large, to the byte, as
+    // it was when it was sent with them: a day of telemetry is billed by `byteSize(*)`.
+    let names: Vec<&str> = tables.iter().map(|(table, ..)| table.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "ChangeEventV1",
+            "ExceptionItemV3",
+            "KubernetesCostAllocationV1",
+            "LogItemV3",
+            "MetricItemV3",
+            "ProfileItemV3",
+            "SecurityEventItemV1",
+            "SpanItemV3",
+        ]
+    );
+    for (table, keys, of) in tables {
+        let stored: Vec<Value> = ch_client
+            .query_json_rows(&format!(
+                "SELECT toUInt32(count()) AS rows, toString(sum(byteSize(*))) AS bytes, \
+                 toUInt32(countIf(arraySort({keys}) = arraySort(mapKeys({of})))) AS withKeys \
+                 FROM {table} WHERE projectId IN ('{project_id}', '{sent_with_keys}') GROUP BY projectId"
+            ))
+            .await?;
+        assert_eq!(stored.len(), 2, "{table}: {stored:?}");
+        assert_eq!(stored[0], stored[1], "{table}");
+        assert_eq!(stored[0]["withKeys"], stored[0]["rows"], "{table}");
+    }
 
     // Query EVERY ClickHouse table and verify rows landed with valid retentionDate & columns!
     assert!(

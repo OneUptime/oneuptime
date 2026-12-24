@@ -1061,7 +1061,6 @@ async fn insert_findings(
                     json!(definition.header.id),
                 );
             }
-            let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
             let mut row = Map::new();
             let empty_text = [
                 "principalUser",
@@ -1129,7 +1128,6 @@ async fn insert_findings(
             row.insert("targetPort".into(), json!(0));
             row.insert("observables".into(), json!(observables));
             row.insert("attributes".into(), Value::Object(attributes));
-            row.insert("attributeKeys".into(), json!(attribute_keys));
             row.insert(
                 "retentionDate".into(),
                 json!(retention_date(now, service.retention_days)),

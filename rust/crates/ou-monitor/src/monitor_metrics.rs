@@ -1015,9 +1015,7 @@ pub fn extract_monitor_metric_points(
     out
 }
 
-/// Serializes `MonitorMetricPoint` rows into ClickHouse `JSONEachRow` NDJSON using the
-/// 21-column format compatible with BOTH 41-column production `MetricItemV3` and 21-column
-/// test `MetricItemV3` tables.
+/// The rows of `points` as `MetricItemV3` takes them, one JSON object a line.
 pub fn serialize_metric_points_ndjson(points: &[MonitorMetricPoint]) -> String {
     let mut ndjson = String::new();
     for pt in points {
@@ -1025,7 +1023,6 @@ pub fn serialize_metric_points_ndjson(points: &[MonitorMetricPoint]) -> String {
             continue;
         }
         let retention = ou_tz::later(pt.time, ChronoDuration::try_days(pt.retention_days.max(1)));
-        let attr_keys: Vec<&String> = pt.attributes.keys().collect();
         let entity_prefix = if pt.primary_entity_type == "NetworkDevice" {
             "network_device"
         } else {
@@ -1042,7 +1039,6 @@ pub fn serialize_metric_points_ndjson(points: &[MonitorMetricPoint]) -> String {
             "time": pt.time.format("%Y-%m-%d %H:%M:%S%.9f").to_string(),
             "timeUnixNano": pt.time.timestamp_nanos_opt().unwrap_or(0).max(0) as u64,
             "attributes": pt.attributes,
-            "attributeKeys": attr_keys,
             "monitorStepId": pt.monitor_step_id.as_deref().unwrap_or(""),
             "entityKeys": [format!("{entity_prefix}:{}", pt.primary_entity_id)],
             "serviceEntityKey": "",

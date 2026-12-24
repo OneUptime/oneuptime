@@ -373,7 +373,6 @@ fn log_of(message: &str) -> LogItemV3 {
         flags: None,
         attributes: BTreeMap::from([("exception.message".to_string(), message.to_string())]),
         sent: SentAttributes::default(),
-        attribute_keys: Vec::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),
         retention_date: "2099-01-01 00:00:00".to_string(),

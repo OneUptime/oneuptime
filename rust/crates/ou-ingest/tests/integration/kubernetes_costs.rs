@@ -181,9 +181,9 @@ async fn stored(clickhouse: &ClickHouseClient) -> TestResult<Vec<Value>> {
         .collect::<Result<_, _>>()?)
 }
 
-/// `rows` as they are compared, in an order of their own: without what is made anew for each and
-/// what `says_nothing`, times to the second, and numbers to nine digits, for sums are rounded
-/// where they are added up.
+/// `rows` as they are compared, in an order of their own: without what is made anew for each, the
+/// column that ClickHouse makes of the attributes, and what `says_nothing`, times to the second,
+/// and numbers to nine digits, for sums are rounded where they are added up.
 fn comparable(
     rows: &[Value],
     says_nothing: impl Fn(&Value) -> bool,
@@ -204,7 +204,8 @@ fn comparable(
         .map(|row| {
             row.iter()
                 .filter(|(name, value)| {
-                    !matches!(name.as_str(), "_id" | "createdAt") && !says_nothing(value)
+                    !matches!(name.as_str(), "_id" | "createdAt" | "attributeKeys")
+                        && !says_nothing(value)
                 })
                 .map(|(name, value)| (name.clone(), text(name, value)))
                 .collect()

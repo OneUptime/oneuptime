@@ -163,7 +163,6 @@ pub fn apply_span_repairs(row: &mut SpanItemV3) -> bool {
 fn attributes_changed(row: &mut SpanItemV3) {
     let attributes = &row.attributes;
     row.sent.own.retain(|key, _| attributes.contains_key(key));
-    row.attribute_keys = attributes.keys().cloned().collect();
     row.is_entry_span = compute_is_entry_span(row.is_root_span, row.kind.as_deref());
 }
 

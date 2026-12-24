@@ -825,7 +825,6 @@ pub fn build_snmp_trap_log_row(
         time_unix_nano,
         severity_text: TRAP_SEVERITY.to_string(),
         severity_number: 9,
-        attribute_keys: attributes.keys().cloned().collect(),
         attributes,
         sent: SentAttributes::default(),
         entity_keys: Vec::new(),
@@ -1415,7 +1414,6 @@ mod tests {
         );
         // The row's time is when the probe received the trap.
         assert_eq!(row.time, "2026-12-17 10:00:00.000000");
-        assert!(row.attribute_keys.iter().eq(row.attributes.keys()));
     }
 
     #[test]

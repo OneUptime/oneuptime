@@ -474,8 +474,6 @@ pub fn build_rows(target: &WriteTarget, deltas: &[SeriesPoint], now: DateTime<Ut
                     attributes.insert(key.to_string(), json!(value));
                 }
             }
-            let mut attribute_keys: Vec<String> = attributes.keys().cloned().collect();
-            attribute_keys.sort();
             let nanos = u64::try_from(delta.day.timestamp_nanos_opt().unwrap_or(0)).unwrap_or(0);
             json!({
                 "_id": Uuid::now_v7().to_string(),
@@ -501,7 +499,6 @@ pub fn build_rows(target: &WriteTarget, deltas: &[SeriesPoint], now: DateTime<Ut
                 "isMonotonic": false,
                 "value": delta.value,
                 "attributes": attributes,
-                "attributeKeys": attribute_keys,
                 "retentionDate": retention_date,
             })
         })

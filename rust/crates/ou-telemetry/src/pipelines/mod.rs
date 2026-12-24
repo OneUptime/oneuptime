@@ -492,6 +492,12 @@ fn text_of_attribute(attributes: &BTreeMap<String, String>, key: &str) -> String
     named.map_or_else(String::new, |(_, text)| text.clone())
 }
 
+/// The keys of a row's attributes, which ClickHouse stores in `attributeKeys`, as one text.
+fn keys_joined(attributes: &BTreeMap<String, String>) -> String {
+    let keys: Vec<&str> = attributes.keys().map(String::as_str).collect();
+    keys.join(",")
+}
+
 impl RowFieldLookup for LogItemV3 {
     fn get_field(&self, field: &str) -> String {
         if let Some(attr_key) = field.strip_prefix("attributes.") {
@@ -522,7 +528,7 @@ impl RowFieldLookup for LogItemV3 {
             "k8sClusterEntityKey" => Some(self.scalar_entity_keys.k8s_cluster_entity_key.clone()),
             "containerEntityKey" => Some(self.scalar_entity_keys.container_entity_key.clone()),
             "entityKeys" => Some(self.entity_keys.join(",")),
-            "attributeKeys" => Some(self.attribute_keys.join(",")),
+            "attributeKeys" => Some(keys_joined(&self.attributes)),
             _ => None,
         };
         match top_level {
@@ -586,7 +592,7 @@ impl RowFieldLookup for SpanItemV3 {
             "k8sClusterEntityKey" => Some(self.scalar_entity_keys.k8s_cluster_entity_key.clone()),
             "containerEntityKey" => Some(self.scalar_entity_keys.container_entity_key.clone()),
             "entityKeys" => Some(self.entity_keys.join(",")),
-            "attributeKeys" => Some(self.attribute_keys.join(",")),
+            "attributeKeys" => Some(keys_joined(&self.attributes)),
             _ => None,
         };
         match top_level {

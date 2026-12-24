@@ -239,7 +239,6 @@ impl Report {
             "nodeName": row.node,
             "providerId": row.provider_id,
             "labels": row.labels,
-            "labelKeys": row.labels.keys().collect::<Vec<_>>(),
             "currency": self.currency,
             "shipmentId": self.shipment_id,
             "shipmentChunk": self.shipment_chunk,

@@ -189,7 +189,6 @@ pub fn extract_exceptions_with_fingerprints_from_span(
             .and_then(|v| v.as_bool().or_else(|| sent_values::flag(v.as_str()?)));
 
         let attributes = span_exception_attributes(stored_attrs, span);
-        let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
 
         let row = ExceptionItemV3 {
             id: Uuid::now_v7().to_string(),
@@ -217,7 +216,6 @@ pub fn extract_exceptions_with_fingerprints_from_span(
             environment: read_deployment_environment(&span.attributes, "resource."),
             parsed_frames,
             attributes,
-            attribute_keys,
             entity_keys: span.entity_keys.clone(),
             scalar_entity_keys: span.scalar_entity_keys.clone(),
             retention_date: format_retention_date(now, retention_days),
@@ -699,7 +697,6 @@ pub fn finish_log_exception(
     );
 
     let attributes = log_exception_attributes(post_scrub_log, &severity_text, &stored_content);
-    let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
 
     let row = ExceptionItemV3 {
         id: Uuid::now_v7().to_string(),
@@ -727,7 +724,6 @@ pub fn finish_log_exception(
         environment: read_deployment_environment(&post_scrub_log.attributes, "resource."),
         parsed_frames: Some(parsed_frames),
         attributes,
-        attribute_keys,
         entity_keys: post_scrub_log.entity_keys.clone(),
         scalar_entity_keys: post_scrub_log.scalar_entity_keys.clone(),
         retention_date: format_retention_date(now, retention_days),
@@ -828,7 +824,6 @@ pub fn mark_crash_repeat(
         APPLE_CRASH_DUPLICATE_OF_ATTRIBUTE.to_string(),
         first.occurrence_id.clone(),
     );
-    row.attribute_keys = row.attributes.keys().cloned().collect();
     *fingerprints = first.fingerprints_of_repeat(fingerprints);
     row.fingerprint = fingerprints.primary_fingerprint.clone();
     stored_only.clear();
