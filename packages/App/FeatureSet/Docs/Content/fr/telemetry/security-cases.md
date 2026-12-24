@@ -56,6 +56,8 @@ Chacune de ces actions peut aussi être accordée isolément, de la création d'
 
 Chaque source ouvre des dossiers par défaut, sauf le risque des entités dans les projets créés avant lui : activez-y d'abord **Dossiers de risque** ([Risque des entités](/docs/telemetry/security-entity-risk)). Une connexion ouvre des dossiers pour **Élevé et au-dessus**, sauf si vous choisissez un autre niveau ; les alertes de niveau inférieur sont tout de même importées comme événements. **Vos journaux** fait de même pour les menaces de vos journaux.
 
+Quand plus de menaces arrivent à la fois qu'il ne peut s'ouvrir de dossiers aussitôt, les plus graves ouvrent le leur d'abord et les autres attendent. OneUptime les traite minute après minute, et **Connexions** indique combien attendent encore et depuis quand, sous la **Santé** d'un produit ou sur **Vos journaux**. Au plus 10 000 attendent pour une connexion ou pour **Vos journaux** : au-delà, les moins graves n'ouvrent aucun dossier et sont conservées uniquement comme événements. Parmi les alertes qu'un produit avait déjà quand vous l'avez connecté, seules les 200 plus graves ouvrent des dossiers.
+
 ### Comment les détections sont regroupées
 
 Une détection porte sur une entité : la valeur selon laquelle sa règle regroupe, comme l'adresse IP d'une règle de force brute, ou l'indicateur que nomme une correspondance de renseignement sur les menaces. Une détection sans entité reste isolée.

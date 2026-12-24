@@ -56,6 +56,8 @@ Jedes dieser Rechte lässt sich auch einzeln vergeben, vom Erstellen eines Falls
 
 Jede Quelle eröffnet standardmäßig Fälle, außer dem Entitätsrisiko in Projekten, die vor ihm angelegt wurden: Dort schalten Sie zuerst **Risikofälle** ein ([Entitätsrisiko](/docs/telemetry/security-entity-risk)). Eine Verbindung eröffnet Fälle für **Hoch und höher**, sofern Sie keine andere Stufe wählen; die Warnungen darunter werden weiterhin als Ereignisse importiert. **Ihre Protokolle** macht es mit den Bedrohungen in Ihren Logs genauso.
 
+Treffen mehr Bedrohungen auf einmal ein, als sofort Fälle eröffnen können, eröffnen die schwerwiegendsten ihre zuerst, und die anderen warten. OneUptime arbeitet sie Minute für Minute ab, und **Verbindungen** zeigt unter der **Integrität** eines Produkts oder bei **Ihre Protokolle**, wie viele noch warten und seit wann. Höchstens 10.000 warten für eine Verbindung oder für **Ihre Protokolle**: Die am wenigsten schwerwiegenden darüber hinaus eröffnen keinen Fall und bleiben nur als Ereignisse erhalten. Von den Warnungen, die ein Produkt schon hatte, als Sie es verbunden haben, eröffnen nur die 200 schwerwiegendsten Fälle.
+
 ### Wie Erkennungen gruppiert werden
 
 Eine Erkennung betrifft eine Entität: den Wert, nach dem ihre Regel gruppiert, etwa die IP-Adresse bei einer Brute-Force-Regel, oder den Indikator, den ein Threat-Intelligence-Treffer nennt. Eine Erkennung ohne Entität steht für sich allein.

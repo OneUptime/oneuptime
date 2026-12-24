@@ -38,6 +38,7 @@ import {
   validateConnectionRange,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityEventConnectionDiagnosticsUtil";
 import { readSecurityEventsTimeRange } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityEventsTimeRange";
+import { THREATS_WAITING_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/ThreatsWaiting/ThreatsWaitingLine";
 import { RouteUtil } from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import SecurityEventConnection from "../../../Models/DatabaseModels/SecurityEventConnection";
 import SecurityEventConnectionRun from "../../../Models/DatabaseModels/SecurityEventConnectionRun";
@@ -375,6 +376,28 @@ describe("SecurityEventConnectionDiagnostics for a Google SecOps connection", ()
       jest.mocked(ModelAPI.getItem).mock.calls[0]?.[0].select,
     ).toHaveProperty("alertingOnly", true);
     expect(API.post).not.toHaveBeenCalled();
+  });
+
+  // More alerts came at once than one poll opens cases for (#17771).
+  test("threats that wait to open their cases are told under Scheduled polling", async (): Promise<void> => {
+    const item: SecurityEventConnection = connection({
+      lastPollResult: {
+        waitingForCase: {
+          count: 10_000,
+          since: "2026-09-10T11:00:00.000Z",
+          leftOut: 250,
+        },
+      },
+    });
+    jest.mocked(ModelAPI.getItem).mockResolvedValue(item);
+    renderDiagnostics({ item });
+
+    expect(await screen.findByText(/No runs recorded yet/)).toBeInTheDocument();
+    expect(
+      within(scheduledPolling()).getByTestId(THREATS_WAITING_TEST_ID),
+    ).toHaveTextContent(
+      /^10,000 threats wait to open their cases\. The first came 1 hour ago\. OneUptime opens them minute by minute, the most severe first\. 250 less severe threats open no case, because too many wait\. They are kept as events only\.$/,
+    );
   });
 
   /*
