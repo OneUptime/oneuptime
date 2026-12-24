@@ -414,6 +414,28 @@ impl RecordFeeds {
         Ok(())
     }
 
+    /// Whether a record's feed tells of `change` in an entry written since `since`. The records an
+    /// episode took along, which its entry counts, are not compared.
+    pub async fn is_told_of(
+        &self,
+        service: &PgService,
+        change: &StateChange<'_>,
+        since: DateTime<Utc>,
+    ) -> Result<bool, DbError> {
+        let alone = StateChange {
+            members_moved: 0,
+            ..change.clone()
+        };
+        let kind = kind_of(change.record.event_type);
+        let post = self.try_state_change_post(service, &alone).await?;
+        let (Some(kind), Some(post)) = (kind, post) else {
+            return Ok(false);
+        };
+        let is_told = |said: &str| said.starts_with(&post.markdown);
+        self.has_entry_since(service, &change.record, kind.entry_type, since, is_told)
+            .await
+    }
+
     /// Draws a record's Created card and its channels' topic again, in the background, once it is
     /// in another state.
     pub async fn show_state(&self, change: &StateChange<'_>) {
