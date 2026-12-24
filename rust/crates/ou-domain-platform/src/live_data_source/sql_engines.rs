@@ -1430,6 +1430,7 @@ mod tests {
     use axum::Router;
     use chrono::TimeZone as _;
     use ou_http_kit::SsrfPolicy;
+    use ou_testkit::{FreshMySql, MySqlLogin};
     use serde_json::json;
     use tokio::net::TcpListener;
 
@@ -1634,6 +1635,30 @@ mod tests {
         );
 
         server.abort();
+        Ok(())
+    }
+
+    /// It remembers nobody's login yet, and speaks no TLS.
+    #[tokio::test]
+    async fn a_mysql_that_has_just_started_can_be_charted() -> TestResult {
+        let end = Utc::now();
+        let start = end - chrono::Duration::hours(1);
+        for account in [MySqlLogin::CachingSha2, MySqlLogin::Sha256] {
+            let database = FreshMySql::start(MySqlLogin::CachingSha2, account, None).await?;
+            let source = DataSourceRecord {
+                database_host: Some("127.0.0.1".to_string()),
+                database_port: Some(database.port()),
+                username: Some(FreshMySql::USER.to_string()),
+                password: Some(FreshMySql::PASSWORD.to_string()),
+                ..base_source("MySQL", "")
+            };
+            let exec = permissive_executor(15_000);
+            exec.test_connection(&source).await?;
+            let request = query_req("SELECT 1 AS answer", "Table", start, end);
+            let table = exec.query_mysql(&source, &request).await?;
+            assert_eq!(table.result["rows"], json!([{ "answer": "1" }]));
+            assert_eq!(database.signed_in(), 2);
+        }
         Ok(())
     }
 
