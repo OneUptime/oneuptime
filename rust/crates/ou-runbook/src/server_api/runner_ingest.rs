@@ -492,10 +492,9 @@ pub(super) async fn handle_runner_heartbeat(
         .get("hostInfo")
         .filter(|v| v.is_object() || v.is_array())
         .cloned();
-    let takes_code_fixes = body
-        .get("takesCodeFixes")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    // Left out by a release that does not say: kept as not said, so that the Runner is read by
+    // its release (`getRunnerCodeFixRefusal`), and never as one whose host turned them off.
+    let takes_code_fixes = body.get("takesCodeFixes").and_then(Value::as_bool);
 
     state.runners.write().entry(runner.id).and_modify(|rec| {
         rec.last_alive = Some(now);
@@ -549,9 +548,9 @@ pub(super) async fn handle_runner_heartbeat(
     // changes neither its capabilities nor whether it is global.
     let (caps, is_global) = (runner.capabilities, runner.is_global_runner);
     // Node's getHeartbeatAnswer: a project's Runner is told its
-    // capabilities only; a global Runner that it is one, the step types
-    // global Runners run, that it never runs AI commands, and its log level
-    // while one is raised.
+    // capabilities only, code fixes while a code repository works on it; a
+    // global Runner that it is one, the step types global Runners run, that
+    // it never runs AI commands, and its log level while one is raised.
     let answer = if is_global {
         let mut answer = json!({
             "status": "ok",
@@ -567,7 +566,20 @@ pub(super) async fn handle_runner_heartbeat(
         }
         answer
     } else {
-        json!({ "status": "ok", "capabilities": caps })
+        let can_run_code_fix_tasks = match state.works_in_a_code_repository(&runner).await {
+            Ok(works) => works,
+            Err(error) => {
+                tracing::error!(runner_id = %runner.id, %error, "could not read whether a code repository works on a Runner");
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to read the Runner's code repositories.",
+                );
+            }
+        };
+        json!({
+            "status": "ok",
+            "capabilities": RunnerCapabilitySet { can_run_code_fix_tasks, ..caps },
+        })
     };
     (StatusCode::OK, Json(answer)).into_response()
 }
@@ -1284,7 +1296,7 @@ pub(super) async fn handle_runner_disconnect(
         rec.connection_status = RunnerConnectionStatus::Disconnected;
     });
     if let Some(ref store) = state.pg_store {
-        if let Err(err) = store.mark_runner_disconnected(runner.id, now).await {
+        if let Err(err) = store.mark_runner_disconnected(runner.id).await {
             tracing::warn!(
                 runner_id = %runner.id,
                 error = %err,
@@ -1471,7 +1483,7 @@ pub(super) async fn handle_register_kubernetes_agent(
         },
         version,
         host_info: Value::Object(Map::new()),
-        takes_code_fixes: false,
+        takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(now),
         diagnostic_log_lines: Vec::new(),

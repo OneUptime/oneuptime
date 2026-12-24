@@ -184,15 +184,3 @@ fn parse_no_proxy_entry(entry: &str) -> Option<(&str, Option<u16>)> {
     }
     Some((entry, None))
 }
-
-/// Formats a sanitized proxy tunnel refusal error matching `ProxyTunnelRefusal.ts`
-/// (stripping proxy URLs/credentials and avoiding `word:` log-redaction triggers).
-pub fn format_proxy_tunnel_refusal(destination: &str, proxy_status: u16) -> String {
-    if proxy_status == 407 {
-        format!(
-            "Outbound proxy rejected credentials (HTTP 407) while connecting to {destination}; check HTTPS_PROXY, HTTP_PROXY, or ALL_PROXY."
-        )
-    } else {
-        format!("Outbound proxy refused tunnel to {destination} with HTTP {proxy_status}.")
-    }
-}

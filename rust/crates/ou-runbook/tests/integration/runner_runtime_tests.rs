@@ -673,7 +673,7 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
         },
         version: None,
         host_info: json!({}),
-        takes_code_fixes: false,
+        takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Disconnected,
         last_alive: None,
         diagnostic_log_lines: Vec::new(),

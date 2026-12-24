@@ -23,6 +23,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_base_api::wire_response::encode_row_for_wire;
 use ou_db_pg::{find_table, WorkflowTriggerEmitter, WorkflowTriggerEvent};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -212,7 +213,7 @@ impl PgWorkflowTriggerEmitter {
     /// `miscData` says what it wrote (`updatedFields`).
     async fn request_data(
         &self,
-        table: &PgTableDescriptor,
+        table: &'static PgTableDescriptor,
         event: &WorkflowTriggerEvent,
     ) -> Result<Value, sqlx::Error> {
         let mut data = Map::new();
@@ -220,6 +221,8 @@ impl PgWorkflowTriggerEmitter {
         if event.trigger == "on-update" {
             let updated_fields = self.updated_fields(table, event).await?;
             let mut misc = Map::new();
+            // `JSONFunctions.serialize(changedColumns)`: as a step hands on a record's values.
+            let updated_fields = encode_row_for_wire(table, updated_fields);
             misc.insert("updatedFields".into(), Value::Object(updated_fields));
             if event.heard_only_where_watched {
                 misc.insert("heardOnlyWhereWatched".into(), Value::Bool(true));

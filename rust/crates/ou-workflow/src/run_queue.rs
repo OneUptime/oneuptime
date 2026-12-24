@@ -451,6 +451,7 @@ pub fn workflow_run_job(
         "workflowId": run.workflow_id,
         "callChain": [],
         "runOnlyComponentId": null,
+        "isResume": false,
     });
     let queue = QueueName::Workflow;
     let mut job = EnqueueJob::new(

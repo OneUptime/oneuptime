@@ -14,14 +14,15 @@ use http_body_util::BodyExt as _;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
-    PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_jobs::PgJobQueue;
 use ou_testkit::TestPgDatabase;
 use ou_workflow::{
-    build_router, BaseModelStore, PgBaseModelStore, PgWorkflowQueue, PgWorkflowStore,
-    WorkflowEngine, WorkflowQueue, WorkflowState, WorkflowStore,
+    build_router, start_run_by_hand, BaseModelStore, PgBaseModelStore, PgWorkflowQueue,
+    PgWorkflowStore, RunByHandAsk, WorkflowEngine, WorkflowError, WorkflowQueue, WorkflowState,
+    WorkflowStore,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -33,11 +34,14 @@ type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
 const SECRET: &str = concat!("workflow-run-access", "-encryption");
 const RUN_REFUSED: &str = "You do not have permission to run this workflow.";
+const SAMPLES_REFUSED: &str = "You do not have permission to read this workflow's runs.";
 
 struct Server {
     _database: TestPgDatabase,
     pool: PgPool,
     app: Router,
+    store: Arc<dyn WorkflowStore>,
+    queue: Arc<dyn WorkflowQueue>,
     project: String,
     resolver: Arc<InMemoryAuthResolver>,
 }
@@ -85,8 +89,8 @@ impl Server {
         let state = WorkflowState {
             cluster_key: "cluster-key".to_string(),
             server_products: None,
-            store,
-            queue,
+            store: Arc::clone(&store),
+            queue: Arc::clone(&queue),
             model_store,
             engine: Arc::new(engine),
             schedule_reconciler: parking_lot::Mutex::new(std::collections::BTreeMap::new()),
@@ -100,6 +104,8 @@ impl Server {
             _database: database,
             pool,
             app: build_router(Arc::new(state)),
+            store,
+            queue,
             project,
             resolver,
         }))
@@ -186,20 +192,70 @@ impl Server {
         Ok(id)
     }
 
-    /// Run by hand, by whoever `cookie` signs in: the answer's status and message.
-    async fn run(&self, workflow: &str, cookie: &str) -> Fallible<(StatusCode, Value)> {
+    /// Posts `body` to `path`, as whoever `cookie` signs in: the answer's status and body.
+    async fn post(&self, path: &str, cookie: &str, body: Value) -> Fallible<(StatusCode, Value)> {
         let request = Request::builder()
             .method("POST")
-            .uri(format!("/workflow/manual/run/{workflow}"))
+            .uri(path)
             .header("content-type", "application/json")
             .header("tenantid", self.project.as_str())
             .header("cookie", cookie)
-            .body(Body::from(json!({ "data": {} }).to_string()))?;
+            .body(Body::from(body.to_string()))?;
         let response = self.app.clone().oneshot(request).await?;
         let status = response.status();
         let bytes = response.into_body().collect().await?.to_bytes();
-        let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        Ok((
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        ))
+    }
+
+    /// Run by hand, by whoever `cookie` signs in: the answer's status and message.
+    async fn run(&self, workflow: &str, cookie: &str) -> Fallible<(StatusCode, Value)> {
+        let path = format!("/workflow/manual/run/{workflow}");
+        let (status, body) = self.post(&path, cookie, json!({ "data": {} })).await?;
         Ok((status, body["message"].clone()))
+    }
+
+    /// Run by hand by an AI agent of a person who holds `rows`, as the MCP server starts a run.
+    async fn run_for_an_ai_agent(
+        &self,
+        workflow: &str,
+        rows: Vec<UserPermission>,
+    ) -> Result<(), WorkflowError> {
+        let mut props =
+            InteractionProps::for_user(Uuid::new_v4().to_string(), Some(self.project.as_str()));
+        props.user_tenant_access_permission.insert(
+            self.project.clone(),
+            UserTenantAccessPermission {
+                permissions: rows,
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        let ask = RunByHandAsk {
+            workflow_id: workflow.to_string(),
+            data: json!({}),
+            is_dry_run: false,
+            fail_on_unresolved_references: false,
+        };
+        start_run_by_hand(self.store.as_ref(), self.queue.as_ref(), &props, ask).await
+    }
+
+    /// A run of `workflow` that is over and can be run again: its id.
+    async fn earlier_run(&self, workflow: &str) -> Fallible<String> {
+        let id = Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"INSERT INTO "WorkflowLog"
+               (_id, version, "projectId", "workflowId", "workflowStatus", logs, "triggerValues")
+               VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'Success', '', $4)"#,
+        )
+        .bind(&id)
+        .bind(&self.project)
+        .bind(workflow)
+        .bind(json!({ "reason": "Slow checkout" }).to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
     }
 
     /// How many runs of `workflow` were written.
@@ -218,20 +274,9 @@ impl Server {
         cookie: &str,
         component_ids: &[&str],
     ) -> Fallible<(StatusCode, Value)> {
-        let request = Request::builder()
-            .method("POST")
-            .uri(format!("/workflow/step-samples/{workflow}"))
-            .header("content-type", "application/json")
-            .header("tenantid", self.project.as_str())
-            .header("cookie", cookie)
-            .body(Body::from(
-                json!({ "componentIds": component_ids }).to_string(),
-            ))?;
-        let response = self.app.clone().oneshot(request).await?;
-        let status = response.status();
-        let bytes = response.into_body().collect().await?.to_bytes();
-        let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        Ok((status, body))
+        let path = format!("/workflow/step-samples/{workflow}");
+        self.post(&path, cookie, json!({ "componentIds": component_ids }))
+            .await
     }
 
     async fn insert_log_with_trace(
@@ -322,6 +367,136 @@ async fn a_workflow_that_runs_as_project_owner_is_run_by_hand_only_by_one() -> T
     let (status, _) = server.run(&as_owner, &owner).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(server.runs_of(&as_owner).await?, 1);
+    Ok(())
+}
+
+/// Issue #17487: five permissions run a workflow by hand, and a block without labels on any of
+/// them takes running away, whatever else the person holds (`CallerPermission.holdsAnyOf`).
+#[tokio::test]
+async fn a_workflow_member_whose_team_blocks_editing_runs_no_workflow() -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    let workflow = server.workflow("Restart checkout", "Default", None).await?;
+    let earlier = server.earlier_run(&workflow).await?;
+    let run = format!("/workflow/manual/run/{workflow}");
+    let run_again = format!("/workflow/manual/run-again/{earlier}");
+    let records = format!("/workflow/run-records/{workflow}");
+
+    let blocked = vec![
+        UserPermission::allow("WorkflowMember"),
+        UserPermission::block("EditWorkflow"),
+    ];
+    let cookie = server.signed_in(blocked.clone())?;
+    for path in [&run, &run_again, &records] {
+        let (status, body) = server.post(path, &cookie, json!({})).await?;
+        assert_eq!(
+            (status, &body["message"]),
+            (StatusCode::UNPROCESSABLE_ENTITY, &json!(RUN_REFUSED)),
+            "{path}"
+        );
+    }
+    let refused = server.run_for_an_ai_agent(&workflow, blocked).await;
+    assert!(
+        matches!(&refused, Err(WorkflowError::NotAuthorized(words)) if words == RUN_REFUSED),
+        "{refused:?}"
+    );
+    assert_eq!(server.runs_of(&workflow).await?, 1, "only the earlier run");
+
+    // A block on the wildcard that edits every operational resource takes away that one alone.
+    let member = vec![
+        UserPermission::allow("WorkflowMember"),
+        UserPermission::block("EditAllOperationalResources"),
+    ];
+    let cookie = server.signed_in(member.clone())?;
+    for (path, expected) in [
+        (&run, StatusCode::OK),
+        (&run_again, StatusCode::OK),
+        // Let through: this workflow's trigger has no record to look up.
+        (&records, StatusCode::BAD_REQUEST),
+    ] {
+        let (status, body) = server.post(path, &cookie, json!({})).await?;
+        assert_eq!(status, expected, "{path}: {body}");
+    }
+    server.run_for_an_ai_agent(&workflow, member).await?;
+    assert_eq!(server.runs_of(&workflow).await?, 4);
+    Ok(())
+}
+
+/// Issue #17487: samples of a step's values are for everybody who reads the workflow's runs
+/// (`CommonAPI.assertCanReadTable` of WorkflowLog), and for nobody else.
+#[tokio::test]
+async fn who_reads_a_workflows_runs_gets_samples_of_its_steps() -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    let workflow = server.workflow("Order status", "Default", None).await?;
+    server
+        .insert_log_with_trace(
+            &workflow,
+            Utc::now(),
+            json!({
+                "steps": [{
+                    "componentId": "webhook-1",
+                    "status": "Success",
+                    "completedAt": "2026-06-01T12:05:00.000Z",
+                    "returnValues": { "status": 200 }
+                }]
+            }),
+        )
+        .await?;
+
+    for role in [
+        "ProjectOwner",
+        "ProjectAdmin",
+        "ProjectMember",
+        "Viewer",
+        "WorkflowAdmin",
+        "WorkflowMember",
+        "WorkflowViewer",
+    ] {
+        let reader = server.signed_in(vec![UserPermission::allow(role)])?;
+        let (status, body) = server
+            .step_samples(&workflow, &reader, &["webhook-1"])
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{role}: {body}");
+        assert_eq!(
+            body["samples"][0]["componentId"],
+            json!("webhook-1"),
+            "{role}: {body}"
+        );
+    }
+
+    // Reading workflows is not reading their runs, and the runs are no operational resource.
+    for permission in ["ReadWorkflow", "ReadAllOperationalResources"] {
+        let reader = server.signed_in(vec![UserPermission::allow(permission)])?;
+        let (status, body) = server
+            .step_samples(&workflow, &reader, &["webhook-1"])
+            .await?;
+        assert_eq!(
+            (status, &body["message"]),
+            (StatusCode::UNPROCESSABLE_ENTITY, &json!(SAMPLES_REFUSED)),
+            "{permission}"
+        );
+    }
+
+    // A block on one of the permissions that read runs is named.
+    let blocked = server.signed_in(vec![
+        UserPermission::allow("ReadWorkflow"),
+        UserPermission::allow("ReadWorkflowLog"),
+        UserPermission::block("WorkflowViewer")
+            .with_team(Uuid::new_v4().to_string(), Some("Contractors")),
+    ])?;
+    let (status, body) = server
+        .step_samples(&workflow, &blocked, &["webhook-1"])
+        .await?;
+    assert_eq!(
+        (status, &body["message"]),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &json!("You are not authorized to read Workflow Log because Workflow Viewer is in the \"Contractors\" team's permission block list.")
+        )
+    );
     Ok(())
 }
 
