@@ -106,7 +106,49 @@ impl World {
         };
         let ids = seed(&pool).await?;
         let svc = PgService::new(Arc::new(SqlxPgExecutor::new(pool, None)), config);
-        Ok(Some(Self { _db: db, svc, ids }))
+        let world = Self { _db: db, svc, ids };
+        world.add_what_lines_need().await?;
+        Ok(Some(world))
+    }
+
+    /// What some lines need beside one record of every kind: a list of statuses has an order, a
+    /// new maintenance event has a state to start in, and a device is somebody's.
+    async fn add_what_lines_need(&self) -> TestResult {
+        for (list, name, kind) in [
+            (
+                "IncidentPostmortemStatus",
+                "Not Started",
+                "isNotStartedStatus",
+            ),
+            ("SecurityCaseStatus", "New", "isNewStatus"),
+        ] {
+            let table = find_table(list).ok_or_else(|| format!("no table {list}"))?;
+            let first = object(json!({
+                "projectId": self.id("Project"),
+                "name": name,
+                "slug": "first",
+                "color": "#ff0000",
+                "order": 2,
+                kind: true,
+            }));
+            let root = InteractionProps::root_no_hooks();
+            let added = self.svc.create(table, first, &root, Vec::new()).await;
+            added.map_err(|error| format!("{list} {name}: {error}"))?;
+        }
+        let starts = object(json!({ "isScheduledState": true }));
+        self.give("ScheduledMaintenanceState", starts).await?;
+        let somebodys = object(json!({ "userId": self.id("User") }));
+        self.give("UserPush", somebodys).await
+    }
+
+    /// Writes `has` into the stored `record`, whatever its hooks would say.
+    async fn give(&self, record: &str, has: PgRow) -> TestResult {
+        let table = find_table(record).ok_or_else(|| format!("no table {record}"))?;
+        let query = object(json!({ "_id": self.id(record) }));
+        let has = UpdateBy::new(query, has, InteractionProps::root_no_hooks());
+        let given = self.svc.update_by(table, has).await;
+        given.map_err(|error| format!("{record} cannot have what its line says: {error}"))?;
+        Ok(())
     }
 
     fn id(&self, record: &str) -> &str {
@@ -165,16 +207,11 @@ impl World {
 
     /// What an update of the stored `record`, which has `has`, is answered.
     async fn update(&self, record: &str, has: &PgRow, written: PgRow) -> TestResult<String> {
+        if !has.is_empty() {
+            self.give(record, has.clone()).await?;
+        }
         let table = find_table(record).ok_or_else(|| format!("no table {record}"))?;
         let query = object(json!({ "_id": self.id(record) }));
-        if !has.is_empty() {
-            let root = InteractionProps::root_no_hooks();
-            let has = UpdateBy::new(query.clone(), has.clone(), root);
-            self.svc
-                .update_by(table, has)
-                .await
-                .map_err(|error| format!("{record} cannot have what its line says: {error}"))?;
-        }
         let update = UpdateBy::new(query, written, self.owner());
         Ok(match self.svc.update_by(table, update).await {
             Ok(0) => "no such record".to_string(),
@@ -217,7 +254,11 @@ fn a_value(table: &str, column: &str, sql_type: &str, age: &str) -> Value {
         ("Permission", _) => json!("ReadProjectIncident"),
         (_, "uuid") => json!("00000000-0000-4000-8000-ffffffffffff"),
         (_, "bool" | "boolean") => json!(false),
-        (_, "int2" | "int4" | "int8" | "integer" | "bigint" | "numeric" | "float8") => json!(1),
+        (
+            _,
+            "int2" | "int4" | "int8" | "smallint" | "integer" | "bigint" | "numeric" | "decimal"
+            | "float8",
+        ) => json!(1),
         (_, "timestamptz" | "timestamp" | "date") => json!("2026-03-01T10:00:00.000Z"),
         (_, "jsonb" | "json") => json!({}),
         _ => json!(format!("{age} {column}")),

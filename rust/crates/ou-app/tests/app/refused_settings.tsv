@@ -1,6 +1,6 @@
 record	field	value	writes	beside	answer starts with	left out because
 AIAgent	(any create)		create		Version is not in valid format.	#17000 checks the form of versions, links, emails and phone numbers
-AIAgentTaskPullRequest	pullRequestState	""	create		pullRequestState is required. Fill in State, then try again.	
+AIAgentTaskPullRequest	pullRequestState	""	create		pullRequestState is required. Fill in State, then try again.	any word is saved as a state
 AIPostmortemRule	criteria	"text"	create+update		Rule criteria must be an object.	
 AIPostmortemRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
 AlertCustomField	dropdownOptions	""	update	{"mapFromResourceType": "Monitor", "mapFromCustomFieldName": "mapFromCustomFieldName AlertCustomField A"}	Monitor does not have a custom field called "mapFromCustomFieldName AlertCustomField A". Create it first, or choose a different field.	
@@ -55,13 +55,13 @@ AuditLogExport	config	{}	update		Bucket is required for Amazon S3.
 AuditLogExport	destinationType	" padded "	create		Destination must be one of: Amazon S3, S3-compatible storage, Google Cloud Storage, Azure Blob Storage, Webhook or Syslog.	
 AuditLogExport	secrets	""	update		Bucket is required for Amazon S3.	
 AuditLogExport	startsAt	{"_type": "DateTime", "value": "2027-01-02T03:04:05.000Z"}	update		Export From cannot be in the future. Leave it empty to export from now on.	
-AutoRemediationRule	aiContext	12345	create+update		The AI context must be text.	
-AutoRemediationRule	criteria	"text"	create+update		Rule criteria must be an object.	
-AutoRemediationRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
+AutoRemediationRule	aiContext	12345	create+update	{"fixes": true}	The AI context must be text.	
+AutoRemediationRule	criteria	"text"	create+update	{"fixes": true}	Rule criteria must be an object.	
+AutoRemediationRule	criteria	{}	create+update	{"fixes": true}	Rule criteria schemaVersion must be 1.	
 AutoRemediationRule	fixes	null	create		Fixes must be true or false.	
 AutoRemediationRule	investigates	null	create		Investigates must be true or false.	
-AutoRemediationRule	remediationAction	""	create+update		Fix With must be one of: OneUptimeAI, Runbooks.	
-AutoRemediationRule	triggerEntityType	"   "	create		Trigger Entity Type must be one of Incident, Alert, Profile, Trace, Exception, Log, Metric, DataSecurityIssue, CloudSaving.	
+AutoRemediationRule	remediationAction	""	update		Fix With must be one of: OneUptimeAI, Runbooks.	
+AutoRemediationRule	triggerEntityType	"   "	create	{"fixes": true}	Trigger Entity Type must be one of Incident, Alert, Profile, Trace, Exception, Log, Metric, DataSecurityIssue, CloudSaving.	
 CephClusterLabelRule	criteria	"text"	update		Rule criteria must be an object.	
 CephClusterLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
 CephClusterOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
@@ -122,7 +122,7 @@ HostLabelRule	criteria	"text"	update		Rule criteria must be an object.
 HostLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
 HostOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
 HostOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
-Incident	isScopedToStatusPages	""	update		isScopedToStatusPages must be true or false.	#17298: whatever is no yes or no is refused for every switch in one place
+Incident	isScopedToStatusPages	""	update		isScopedToStatusPages must be true or false.	
 IncidentEpisode	incidentGroupingRuleId	"x"	create		Invalid ID for "incidentGroupingRuleId" in the data: "x". An ID is a UUID, such as "	the server writes this itself and leaves out what is sent
 IncidentEpisodeLabelRule	criteria	"text"	update		Rule criteria must be an object.	
 IncidentEpisodeLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
@@ -158,10 +158,10 @@ IncidentOnCallRule	workingHoursTimezone	""	update		Invalid Restriction Times	the
 IncidentOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
 IncidentOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
 IncidentPostmortemActionItem	status	null	update		An action item's status is Open, Done or WontDo, not "null".	
-IncidentPostmortemComment	isResolved	""	create+update		isResolved must be true or false.	#17298: whatever is no yes or no is refused for every switch in one place
+IncidentPostmortemComment	isResolved	""	create+update		isResolved must be true or false.	
 IncidentPostmortemComment	mentionedUserIds	"text"	create		Mentioned User IDs must be a list of the IDs of the people the comment mentions.	
-IncidentPostmortemStatus	isCompletedStatus	true	update		A postmortem is started, drafted and then completed, so the completed status ("name IncidentPostmortemStatus A") has to stay below the not started status ("Not Started").	
-IncidentPostmortemStatus	isDraftStatus	true	update		A postmortem is started, drafted and then completed, so the draft status ("name IncidentPostmortemStatus A") has to stay below the not started status ("Not Started").	
+IncidentPostmortemStatus	isCompletedStatus	true	update		A postmortem is started, drafted and then completed, so the completed status ("old name") has to stay below the not started status ("Not Started").	
+IncidentPostmortemStatus	isDraftStatus	true	update		A postmortem is started, drafted and then completed, so the draft status ("old name") has to stay below the not started status ("Not Started").	
 IncidentPrivacyRule	criteria	"text"	create+update		Rule criteria must be an object.	
 IncidentPrivacyRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
 IncidentReminderRule	criteria	null	update		Configured criteria cannot be cleared from this rule. Save an empty criteria set to match every resource.	
@@ -169,9 +169,9 @@ IncidentReminderRule	criteria	"text"	create+update		Rule criteria must be an obj
 IncidentReminderRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
 IncidentSlaRule	criteria	"text"	create+update		Rule criteria must be an object.	
 IncidentSlaRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
-IncidentTemplate	isScopedToStatusPages	""	update		isScopedToStatusPages must be true or false.	#17298: whatever is no yes or no is refused for every switch in one place
-IncomingCallLogItem	(any create)		create		status is required. Fill in Status, then try again.	
-IncomingCallLogItem	isAnswered	""	create		isAnswered must be true or false.	#17298: whatever is no yes or no is refused for every switch in one place
+IncidentTemplate	isScopedToStatusPages	""	update		isScopedToStatusPages must be true or false.	
+IncomingCallLogItem	(any create)		create		status is required. Fill in Status, then try again.	what is left out gets what the column has by itself
+IncomingCallLogItem	isAnswered	""	create		isAnswered must be true or false.	
 IncomingCallPolicy	greetingLanguage	" padded "	create+update		The greeting language " padded " is not one an incoming call can be spoken in. Choose one of en, de, fr, es, it, pt, nl, da, no, sv, ru, ja, ko, zh-CN, zh-TW, hi, ar, or leave it empty for English.	
 IncomingCallPolicy	greetingLanguage	12345	create+update		The greeting language "12345" is not one an incoming call can be spoken in. Choose one of en, de, fr, es, it, pt, nl, da, no, sv, ru, ja, ko, zh-CN, zh-TW, hi, ar, or leave it empty for English.	
 IncomingCallPolicyLabelRule	criteria	"text"	update		Rule criteria must be an object.	
@@ -193,20 +193,20 @@ LlmObservabilityConnection	secrets	{"a": 1}	create		Credentials contains an unkn
 LogRecordingRule	(any create)		create		Choose an aggregation.	
 LogRecordingRule	definition	{}	update		Choose an aggregation.	
 LogRecordingRule	definition	"text"	create+update		Definition is not valid JSON.	
-LogSavedView	columns	null	create		columns is required. Fill in Columns, then try again.	
+LogSavedView	columns	null	create		columns is required. Fill in Columns, then try again.	what is left out gets what the column has by itself
 LogScrubRule	fieldsToScrub	"   "	create+update		Fields to scrub " " is not one ingest knows, so the rule would scrub none of your logs' fields. Use one of body, attributes, both.	
 LogScrubRule	fieldsToScrub	""	create+update		Fields to scrub "" is not one ingest knows, so the rule would scrub none of your logs' fields. Use one of body, attributes, both.	
 LogScrubRule	fieldsToScrub	12345	create+update		Fields to scrub "12345" is not one ingest knows, so the rule would scrub none of your logs' fields. Use one of body, attributes, both.	
-MessageQueue	destinationName	" padded "	create		"messagingSystem MessageQueue A fz" is not a messaging system. Choose one from the list, or enter the messaging.system value your applications report: lowercase letters, digits, ".", "_" and "-", at most 64 characters.	
+MessageQueue	messagingSystem	"my queue"	create		"my queue" is not a messaging system. Choose one from the list, or enter the messaging.system value your applications report: lowercase letters, digits, ".", "_" and "-", at most 64 characters.	
 MessageQueue	messagingSystem	"   "	create		Messaging system is required. Choose the broker this queue lives on, for example Apache Kafka, RabbitMQ or Amazon SQS.	
 MessageQueueLabelRule	criteria	"text"	update		Rule criteria must be an object.	
 MessageQueueLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
 MessageQueueOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
 MessageQueueOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
-MetricType	isMonotonic	""	create		isMonotonic must be true or false.	#17298: whatever is no yes or no is refused for every switch in one place
+MetricType	isMonotonic	""	create		isMonotonic must be true or false.	
 Monitor	incomingEmailSecretKey	"x"	update		Invalid ID for "incomingEmailSecretKey" in the data: "x". An ID is a UUID, such as "	
 Monitor	incomingRequestSecretKey	"x"	update		Invalid ID for "incomingRequestSecretKey" in the data: "x". An ID is a UUID, such as "	
-Monitor	monitorSteps	"x"	create+update		Invalid monitor steps	#17033 checks the steps of a monitor
+Monitor	monitorSteps	"x"	create+update		Invalid monitor steps	
 Monitor	monitorSteps	null	update		Only Network Device, Ping, IP, Port, NTP, Website, API and SSL Certificate monitors can carry auto-provisioning provenance.	the audit had made a Manual monitor a network device's by hand, which nobody can
 Monitor	monitorType	"x"	create		Invalid monitor type "x". Valid monitor types are Manual, Website, API, Ping, Kubernetes, Docker, Host, Podman, Docker Swarm, Proxmox, OpenStack, VMware, XCP-ng, Ceph, Storage Array, IoT Device, IP, Incoming Request, Incoming Emai	
 Monitor	serverMonitorSecretKey	"x"	update		Invalid ID for "serverMonitorSecretKey" in the data: "x". An ID is a UUID, such as "	
@@ -217,20 +217,20 @@ MonitorOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.
 MonitorSecret	labels	[{"_id": "x"}]	create		Invalid ID for "labels" in the data: "x". An ID is a UUID, such as "	#17094 gives the wrong ID of a list its words
 MonitorSecret	monitors	[{"_id": "x"}]	create		Invalid ID for "monitors" in the data: "x". An ID is a UUID, such as "	#17094 gives the wrong ID of a list its words
 MonitorSecret	secretType	""	create+update		Secret type must be one of: Text, TOTP.	
-MonitorTemplate	monitorSteps	"x"	update		Invalid monitor steps	#17033 checks the steps of a monitor
+MonitorTemplate	monitorSteps	"x"	update		Invalid monitor steps	
 MonitorTemplate	monitoringInterval	" padded "	update		Invalid Monitoring Interval "padded". Expected a cron expression - use "*/5 * * * *" for every 5 minutes.	
-NetworkAlertPolicy	monitorTemplateId	null	create+update		Monitor Template is required.	#17187 checks an alert policy
-NetworkAlertPolicy	name	""	update		Name is required.	#17187 checks an alert policy
-NetworkDevice	isMacAddressLearned	""	create		isMacAddressLearned must be true or false.	#17298: whatever is no yes or no is refused for every switch in one place
+NetworkAlertPolicy	monitorTemplateId	null	create+update		Monitor Template is required.	
+NetworkAlertPolicy	name	""	update		Name is required.	
+NetworkDevice	isMacAddressLearned	""	create		isMacAddressLearned must be true or false.	
 NetworkDevice	macAddress	12345	create+update		MAC Address must be text.	
 NetworkDevice	otherAddresses	12345	create+update		Other Addresses must be text.	
 NetworkDevice	otherAddresses	" padded "	create+update		Other Addresses takes IP addresses only, separated by commas. Not an IP address: padded.	
-NetworkDeviceAutoImportRule	isEnabled	true	update		Pick a Network Device, Ping, IP, Port, NTP, Website, API or SSL Certificate monitor template: a monitor made from any other kind cannot check a device.	
-NetworkDeviceAutoImportRule	isExclusion	true	update		Exclusion rules cannot select a monitor template.	
+NetworkDeviceAutoImportRule	isEnabled	true	update	{"monitorTemplateId": {"id of": "MonitorTemplate"}}	Pick a Network Device, Ping, IP, Port, NTP, Website, API or SSL Certificate monitor template: a monitor made from any other kind cannot check a device.	
+NetworkDeviceAutoImportRule	isExclusion	true	update	{"monitorTemplateId": {"id of": "MonitorTemplate"}}	Exclusion rules cannot select a monitor template.	
 NetworkDeviceLabelRule	criteria	"text"	update		Rule criteria must be an object.	
 NetworkDeviceLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
 NetworkDeviceLinkRule	childDeviceLabels		create		childDeviceLabels is required. Fill in Child Device Labels, then try again.	
-NetworkDeviceLinkRule	parentDeviceLabels		create		parentDeviceLabels is required. Fill in Parent Device Labels, then try again.	
+NetworkDeviceLinkRule	parentDeviceLabels		create	{"childDeviceLabels": []}	parentDeviceLabels is required. Fill in Parent Device Labels, then try again.	
 NetworkDeviceNamingRule	criteria	null	update	{"ipMatchTarget": "ipMatchTarget NetworkDeviceNamingRule A"}	"ipMatchTarget NetworkDeviceNamingRule A" is not an IP address range a naming rule can match. Use a CIDR such as 10.48.145.0/24, or octet ranges such as 10.0-255.0-255.150-159, where * is any number (10.*.*.51).	
 NetworkDeviceOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
 NetworkDeviceOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
@@ -255,9 +255,9 @@ PodmanHostLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.
 PodmanHostOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
 PodmanHostOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
 Probe	(any create)		create		Version is not in valid format.	#17000 checks the form of versions, links, emails and phone numbers
-Probe	key	"   "	create		This key is a value the OneUptime repository ships ("secret", a "please-change-this-to-random-value" placeholder from config.example.env, or a blank key), which is public, so it is not stored as a probe's key. Leave the key out to	
+Probe	key	"   "	create		This key is a value the OneUptime repository ships ("secret", a "please-change-this-to-random-value" placeholder from config.example.env, or a blank key), which is public, so it is not stored as a probe's key. Leave the key out to	a blank key is one that is left out, and OneUptime makes one
 ProjectCallSMSConfig	(any create)		create		A Twilio config used for calls and SMS needs a Twilio Primary Phone Number: calls go out from it.	
-ProjectCallSMSConfig	isProjectDefault	""	create		isProjectDefault must be true or false.	#17298: whatever is no yes or no is refused for every switch in one place
+ProjectCallSMSConfig	isProjectDefault	""	create		isProjectDefault must be true or false.	
 ProjectCallSMSConfig	providerType	"   "	create+update		Provider Type must be one of "Twilio", "AWS End User Messaging", "Amazon SNS", "Telnyx", "Vonage", "Plivo", "Azure Communication Services", "Sinch", "Gateway", "HTTP Template", "SMPP", "SNPP", "SIP Voice Gateway", not " ".	
 ProjectCallSMSConfig	providerType	" padded "	create+update		Provider Type must be one of "Twilio", "AWS End User Messaging", "Amazon SNS", "Telnyx", "Vonage", "Plivo", "Azure Communication Services", "Sinch", "Gateway", "HTTP Template", "SMPP", "SNPP", "SIP Voice Gateway", not " padded ".	
 ProjectCallSMSConfig	providerType	""	create+update		Provider Type must be one of "Twilio", "AWS End User Messaging", "Amazon SNS", "Telnyx", "Vonage", "Plivo", "Azure Communication Services", "Sinch", "Gateway", "HTTP Template", "SMPP", "SNPP", "SIP Voice Gateway", not "".	
@@ -301,8 +301,8 @@ RunbookOwnerRule	criteria	"text"	update		Rule criteria must be an object.
 RunbookOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
 RunbookRule	criteria	"text"	create+update		Rule criteria must be an object.	
 RunbookRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
-RunbookVariable	isAvailableToGlobalRunners	""	update		isAvailableToGlobalRunners must be true or false.	#17298: whatever is no yes or no is refused for every switch in one place
-Runner	key	"   "	create		This key is a value the OneUptime repository ships ("secret", a "please-change-this-to-random-value" placeholder from config.example.env, or a blank key), which is public, so it is not stored as a Runner's key. Leave the key out t	
+RunbookVariable	isAvailableToGlobalRunners	""	update		isAvailableToGlobalRunners must be true or false.	
+Runner	key	"   "	create		This key is a value the OneUptime repository ships ("secret", a "please-change-this-to-random-value" placeholder from config.example.env, or a blank key), which is public, so it is not stored as a Runner's key. Leave the key out t	a blank key is one that is left out, and OneUptime makes one
 ScheduledMaintenance	sendSubscriberNotificationsOnBeforeTheEvent	[{"a": 1}]	create		Invalid Rotation	
 ScheduledMaintenance	sendSubscriberNotificationsOnBeforeTheEvent	5	update		Invalid Rotation	
 ScheduledMaintenanceLabelRule	criteria	"text"	update		Rule criteria must be an object.	
@@ -323,9 +323,9 @@ ScheduledMaintenanceTemplate	shouldStatusPageSubscribersBeNotifiedWhenEventChang
 ScheduledMaintenanceTemplate	shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing	true	update		Invalid Rotation	the row the audit wrote to held a repetition that is none, so nothing else of it could be saved
 ScheduledMaintenanceTemplate	timezone	""	update		Invalid Rotation	the row the audit wrote to held a repetition that is none, so nothing else of it could be saved
 ScheduledMaintenanceTemplate	timezone	"   "	update		The timezone must be an IANA time zone name, such as "Europe/Berlin", "America/New_York" or "UTC". Events from the template keep the same time of day there all year.	
-SecurityCaseStatus	isAcknowledgedStatus	true	update		A case is opened, taken on, contained and then closed, so the acknowledged status ("name SecurityCaseStatus A") has to stay below the new status ("New").	
-SecurityCaseStatus	isClosedStatus	true	update		A case is opened, taken on, contained and then closed, so the closed status ("name SecurityCaseStatus A") has to stay below the new status ("New").	
-SecurityCaseStatus	isContainedStatus	true	update		A case is opened, taken on, contained and then closed, so the contained status ("name SecurityCaseStatus A") has to stay below the new status ("New").	
+SecurityCaseStatus	isAcknowledgedStatus	true	update		A case is opened, taken on, contained and then closed, so the acknowledged status ("old name") has to stay below the new status ("New").	
+SecurityCaseStatus	isClosedStatus	true	update		A case is opened, taken on, contained and then closed, so the closed status ("old name") has to stay below the new status ("New").	
+SecurityCaseStatus	isContainedStatus	true	update		A case is opened, taken on, contained and then closed, so the contained status ("old name") has to stay below the new status ("New").	
 ServerlessFunctionLabelRule	criteria	"text"	update		Rule criteria must be an object.	
 ServerlessFunctionLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
 ServerlessFunctionOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
@@ -394,7 +394,7 @@ TelemetryIngestionKey	tracesDailyIngestionBudgetInGB	3000000000	create+update		T
 TelemetryIngestionKey	tracesDailyIngestionBudgetInGB	-1	create+update		Traces daily budget is invalid. A daily budget must be more than 0 GB per day. Leave it empty for no limit.	
 TelemetryIngestionKey	tracesIngestionRateLimitInMBPerSecond	3000000000	create+update		Traces rate limit is invalid. A rate limit can be at most 1,000,000 MB per second.	
 TelemetryIngestionKey	tracesIngestionRateLimitInMBPerSecond	-1	create+update		Traces rate limit is invalid. A rate limit must be more than 0 MB per second. Leave it empty for no limit.	
-TracePipelineProcessor	configuration	null	create		configuration is required. Fill in Configuration, then try again.	
+TracePipelineProcessor	configuration	null	create		configuration is required. Fill in Configuration, then try again.	what is left out gets what the column has by itself
 TraceScrubRule	fieldsToScrub	"   "	create+update		Fields to scrub " " is not one ingest knows, so the rule would scrub none of your spans' fields. Use one of name, attributes, events, all.	
 TraceScrubRule	fieldsToScrub	""	create+update		Fields to scrub "" is not one ingest knows, so the rule would scrub none of your spans' fields. Use one of name, attributes, events, all.	
 TraceScrubRule	fieldsToScrub	12345	create+update		Fields to scrub "12345" is not one ingest knows, so the rule would scrub none of your spans' fields. Use one of name, attributes, events, all.	
@@ -413,9 +413,9 @@ VMwareVCenterLabelRule	criteria	"text"	update		Rule criteria must be an object.
 VMwareVCenterLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
 VMwareVCenterOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
 VMwareVCenterOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
-VideoCallConnection	(any create)		create		Account ID is required for Zoom.	#17037 checks the settings of a video call connection
-VideoCallConnection	authMethod	""	create		Auth method must be AppCredentials. A connection made by signing in is created by signing in.	#17037 checks the settings of a video call connection
-VideoCallConnection	provider	" padded "	create		Provider must be one of Zoom, Google Meet, Microsoft Teams or Meeting link.	#17037 checks the settings of a video call connection
+VideoCallConnection	(any create)		create		Account ID is required for Zoom.	
+VideoCallConnection	authMethod	""	create		Auth method must be AppCredentials. A connection made by signing in is created by signing in.	
+VideoCallConnection	provider	" padded "	create		Provider must be one of Zoom, Google Meet, Microsoft Teams or Meeting link.	
 Workflow	incomingEmailSecretKey	"x"	update		Invalid ID for "incomingEmailSecretKey" in the data: "x". An ID is a UUID, such as "	
 Workflow	runAs	"   "	create+update		Run As is one of: Default, ProjectOwner, CustomRole.	
 Workflow	webhookSigningSecret	""	update		Paste the endpoint's signing secret from Huntress to save it.	
