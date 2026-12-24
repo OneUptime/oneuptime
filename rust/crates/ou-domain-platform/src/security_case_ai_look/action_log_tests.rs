@@ -1,6 +1,10 @@
 //! How a row of the log reads its engine's run (the table of Node's `SecurityCaseResponseLook`
 //! tests): every way a run ends, and what stays without one.
 
+use std::sync::Arc;
+
+use ou_db_pg::{PgServiceConfig, RecordingAuditEmitter, RecordingWorkflowEmitter, SqlxPgExecutor};
+
 use super::*;
 use crate::security_case_ai_look::limits::ActionReason as Reason;
 use crate::security_case_ai_look::limits::ActionStatus as Status;
@@ -259,4 +263,78 @@ fn a_step_nothing_carries_out_has_failed_after_ten_minutes() {
         let run = run("Succeeded", json!({ "status": "Succeeded" }));
         assert_eq!(settled(&over, Some(&run), now()), None, "{status:?}");
     }
+}
+
+/// The report of a close is kept as the case's closing note where nobody wrote one, and is told
+/// once, as any other change of the note is: to workflows and to the audit log.
+#[tokio::test]
+async fn a_closing_report_is_told_as_any_change_of_the_closing_note(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let [project, status, priority, case] = [(); 4].map(|()| Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r##"INSERT INTO "Project" ("_id", "version", "name", "slug")
+            VALUES ('{project}', 1, 'Shop', 'shop-{project}');
+            INSERT INTO "SecurityCaseStatus" ("_id", "version", "projectId", "name", "slug", "color", "isClosedStatus", "order")
+            VALUES ('{status}', 1, '{project}', 'Closed', 'closed', '#22c55e', TRUE, 1);
+            INSERT INTO "SecurityCasePriority" ("_id", "version", "projectId", "name", "slug", "color", "order")
+            VALUES ('{priority}', 1, '{project}', 'Medium', 'medium', '#f59e0b', 1);
+            INSERT INTO "SecurityCase" ("_id", "version", "projectId", "title", "caseNumberWithPrefix",
+                "securityCaseStatusId", "securityCasePriorityId", "closedAt")
+            VALUES ('{case}', 1, '{project}', 'Many failed sign-ins', 'SEC-7', '{status}', '{priority}', NOW())"##
+    )))
+    .execute(&pool)
+    .await?;
+    let workflows = Arc::new(RecordingWorkflowEmitter::default());
+    let audit_log = Arc::new(RecordingAuditEmitter::default());
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            workflow_emitter: Some(workflows.clone()),
+            audit_emitter: Some(audit_log.clone()),
+            ..PgServiceConfig::default()
+        },
+    );
+    let log = CaseLog {
+        pool: &pool,
+        service: &service,
+        project_id: project,
+        case_id: case,
+        ai_name: "OneUptime AI",
+        now: Utc::now(),
+    };
+    for report in ["The address is blocked.", "The address is blocked again."] {
+        log.keep_closing_note(report).await?;
+    }
+
+    let kept = json!({ "closingNote": "The address is blocked." });
+    let note: Value = sqlx::query_scalar(
+        r#"SELECT jsonb_build_object('closingNote', "closingNote") FROM "SecurityCase" WHERE "_id" = $1"#,
+    )
+    .bind(case)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(note, kept);
+    let started: Vec<(String, String, Value)> = (workflows.events().into_iter())
+        .map(|event| (event.record_id, event.trigger, Value::Object(event.data)))
+        .collect();
+    assert_eq!(
+        started,
+        vec![(case.to_string(), "on-update".to_string(), kept.clone())]
+    );
+    let recorded: Vec<(String, String, Value)> = (audit_log.updates().into_iter())
+        .map(|update| {
+            let event = update.event;
+            (
+                event.record_id,
+                event.actor_type,
+                Value::Object(update.after),
+            )
+        })
+        .collect();
+    assert_eq!(
+        recorded,
+        vec![(case.to_string(), "System".to_string(), kept)]
+    );
+    Ok(())
 }

@@ -29,6 +29,7 @@ use axum::Json;
 use chrono::{DateTime, Duration, Utc};
 use ou_code_host::allowance::EVERY_CODE_REPOSITORY;
 use ou_db_pg::server_products::ProductKey;
+use ou_db_pg::{find_table, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -1332,6 +1333,7 @@ fn verdict_of(report: &str) -> &'static str {
 /// its detector found.
 pub(crate) async fn keep_triage(
     pool: &PgPool,
+    service: Option<&PgService>,
     insight_id: Uuid,
     report: &str,
     posted: &str,
@@ -1375,20 +1377,37 @@ pub(crate) async fn keep_triage(
     .execute(pool)
     .await?;
     if verdict == "expected-denial" && insight.try_get::<bool, _>("isOpen")? {
-        sqlx::query(
-            r#"UPDATE "TelemetryException" e
-                  SET "isArchived" = TRUE, "markedAsArchivedAt" = now(), "updatedAt" = now(),
-                      "version" = e."version" + 1
-                 FROM "Project" p
-                WHERE e."_id" = $1 AND p."_id" = $2
-                  AND p."autoArchiveNonActionableExceptions" = TRUE AND e."isArchived" = FALSE"#,
+        let project_id: Uuid = insight.try_get("projectId")?;
+        let archives: Option<Option<bool>> = sqlx::query_scalar(
+            r#"SELECT "autoArchiveNonActionableExceptions" FROM "Project" WHERE "_id" = $1"#,
         )
-        .bind(exception_id)
-        .bind(insight.try_get::<Uuid, _>("projectId")?)
-        .execute(pool)
+        .bind(project_id)
+        .fetch_optional(pool)
         .await?;
+        if archives.flatten() == Some(true) {
+            archive(service, project_id, exception_id).await;
+        }
     }
     Ok(())
+}
+
+/// Archives an exception as OneUptime's own change: its activity and the audit log say so, and
+/// what counts its occurrences reads it again. One archived already is left as it is.
+async fn archive(service: Option<&PgService>, project_id: Uuid, exception_id: Uuid) {
+    let (Some(service), Some(table)) = (service, find_table("TelemetryException")) else {
+        tracing::error!(%exception_id, "AI insights: an exception could not be archived: the triage has no service to write it with");
+        return;
+    };
+    let shown = Map::from_iter([
+        ("_id".to_string(), json!(exception_id)),
+        ("projectId".to_string(), json!(project_id)),
+        ("isArchived".to_string(), json!(false)),
+    ]);
+    let archived = Map::from_iter([("isArchived".to_string(), json!(true))]);
+    let root = InteractionProps::root();
+    if let Err(error) = service.update_one_by(table, shown, archived, &root).await {
+        tracing::error!(%exception_id, %error, "AI insights: an exception could not be archived");
+    }
 }
 
 #[cfg(test)]

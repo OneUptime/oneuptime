@@ -1,6 +1,11 @@
 //! What the AI rules that fix do about an incident.
 
+use std::sync::Arc;
+
 use ou_ai::evaluate_rules_for_incident;
+use ou_db_pg::{
+    install_server_service, PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor,
+};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -91,6 +96,13 @@ async fn a_rule_starts_its_runbook_once() -> TestResult {
     })
     .await?;
     let incident = f.incident("Checkout is down").await?;
+    let audit_log = Arc::new(RecordingAuditEmitter::default());
+    let config = PgServiceConfig {
+        audit_emitter: Some(audit_log.clone()),
+        ..PgServiceConfig::default()
+    };
+    let executor = Arc::new(SqlxPgExecutor::new(f.pool.clone(), None));
+    install_server_service(Arc::new(PgService::new(executor, config)));
 
     let decided = evaluate_rules_for_incident(&f.pool, f.project, incident).await?;
     // A rule that runs its runbooks every time does not let OneUptime AI fix the incident on
@@ -115,6 +127,17 @@ async fn a_rule_starts_its_runbook_once() -> TestResult {
     .fetch_one(&f.pool)
     .await?;
     assert_eq!(queued, 1);
+    // The audit log has the run as OneUptime's.
+    let recorded: Vec<(String, String, String)> = (audit_log.events().into_iter())
+        .filter(|event| event.table_name == "RunbookExecution")
+        .map(|event| (event.operation, event.record_id, event.actor_type))
+        .collect();
+    let started = (
+        "create".to_string(),
+        execution.to_string(),
+        "System".to_string(),
+    );
+    assert_eq!(recorded, vec![started]);
     assert_eq!(
         f.feed(incident).await?,
         vec!["⚡ **AI rule \"Restart it\" automatically started runbook \"Restart checkout\".** Follow its progress on the runbook execution page."]
