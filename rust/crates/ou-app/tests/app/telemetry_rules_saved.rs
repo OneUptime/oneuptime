@@ -186,6 +186,203 @@ async fn a_metric_rules_pattern_is_checked_by_what_runs_it() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_rename_that_does_not_say_which_metric_is_refused() -> TestResult {
+    let Some(rules) = Rules::start().await? else {
+        return Ok(());
+    };
+    let table = "MetricPipelineRule";
+    let unnamed = "Enter the current name of the metric to rename under Rename From (renameFromKey), or add a filter on Metric Name. Without either, the rule does not say which metric to rename.".to_string();
+    let on_the_name =
+        json!([{ "checkOn": "Metric Name", "conditionType": "Equal To", "value": "a.name" }]);
+    let on_an_attribute =
+        json!([{ "checkOn": "Attribute", "attributeKey": "env", "conditionType": "Is Present" }]);
+    let rename = |from: Value, filters: Value| {
+        json!({
+            "ruleType": "RenameMetric", "renameFromKey": from, "renameToKey": "a.new.name",
+            "filters": filters,
+        })
+    };
+    for (rule, refusal) in [
+        (rename(json!("a.name"), json!([])), None),
+        (rename(json!("a.name"), on_an_attribute.clone()), None),
+        (rename(json!(null), on_the_name.clone()), None),
+        (rename(json!(null), json!(on_the_name.to_string())), None),
+        (rename(json!(null), json!([])), Some(&unnamed)),
+        (rename(json!("  "), json!(null)), Some(&unnamed)),
+        (rename(json!(null), on_an_attribute.clone()), Some(&unnamed)),
+        (
+            json!({ "ruleType": "RenameMetric", "renameToKey": "a.new.name" }),
+            Some(&unnamed),
+        ),
+        (json!({ "ruleType": "Drop" }), None),
+    ] {
+        let created = rules.create(table, rule.clone()).await?;
+        assert_eq!(created.err().as_ref(), refusal, "{rule}");
+    }
+
+    // A change is judged with what the rule has besides.
+    let named = rules
+        .create(table, rename(json!("a.name"), json!([])))
+        .await??;
+    let filtered = rules
+        .create(table, rename(json!(null), on_the_name))
+        .await??;
+    let drops = rules
+        .create(
+            table,
+            json!({ "ruleType": "Drop", "renameToKey": "a.new.name" }),
+        )
+        .await??;
+    let becomes_a_rename = json!({ "ruleType": "RenameMetric" });
+    for (id, change, refusal) in [
+        (&named, json!({ "renameFromKey": null }), Some(&unnamed)),
+        (&named, json!({ "renameFromKey": "another.name" }), None),
+        (&filtered, json!({ "filters": [] }), Some(&unnamed)),
+        (
+            &filtered,
+            json!({ "filters": on_an_attribute }),
+            Some(&unnamed),
+        ),
+        (
+            &filtered,
+            json!({ "filters": [], "renameFromKey": "a.name" }),
+            None,
+        ),
+        (&drops, becomes_a_rename.clone(), Some(&unnamed)),
+        (&drops, json!({ "filters": on_an_attribute }), None),
+    ] {
+        let changed = rules.update(table, id, change.clone()).await?;
+        assert_eq!(changed.err().as_ref(), refusal, "{change}");
+    }
+
+    // One saved before this was asked can still be renamed, changed and switched off, and
+    // told which metric it is for.
+    sqlx::query(r#"UPDATE "MetricPipelineRule" SET "ruleType" = 'RenameMetric' WHERE "_id" = $1"#)
+        .bind(Uuid::parse_str(&drops)?)
+        .execute(&rules.pool)
+        .await?;
+    for change in [
+        json!({ "name": "Another name", "isEnabled": false }),
+        json!({ "ruleType": "RenameMetric", "renameFromKey": null, "filters": [], "renameToKey": "b.new.name" }),
+        json!({ "renameFromKey": "a.name" }),
+    ] {
+        rules.update(table, &drops, change).await??;
+    }
+    let emptied = rules
+        .update(table, &drops, json!({ "renameFromKey": "" }))
+        .await?;
+    assert_eq!(emptied, Err(unnamed));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_metric_rule_without_what_its_type_needs_is_refused() -> TestResult {
+    let Some(rules) = Rules::start().await? else {
+        return Ok(());
+    };
+    let table = "MetricPipelineRule";
+    let no_key = "Enter the attribute to act on under Attribute Key (addAttributeKey). Without it, the rule would change nothing.";
+    let no_old_key = "Enter the attribute to rename under Rename From (renameFromKey). Without it, the rule would change nothing.";
+    let no_new_key = "Enter the attribute's new key under Rename To (renameToKey). Without it, the rule would change nothing.";
+    let no_share = "Enter the percentage of data points to keep under Sample Percentage (samplePercentage). Without it, the rule would keep all of them.";
+
+    // What each type needs, without it, and what is said then.
+    let kinds = [
+        (
+            "RedactAttribute",
+            json!({ "addAttributeKey": "user" }),
+            no_key,
+        ),
+        (
+            "RemoveAttribute",
+            json!({ "addAttributeKey": "user" }),
+            no_key,
+        ),
+        ("AddAttribute", json!({ "addAttributeKey": "tier" }), no_key),
+        (
+            "RenameAttribute",
+            json!({ "renameFromKey": "env", "renameToKey": "stage" }),
+            no_old_key,
+        ),
+        (
+            "RenameAttribute",
+            json!({ "renameToKey": "stage", "renameFromKey": "env" }),
+            no_new_key,
+        ),
+        ("Sample", json!({ "samplePercentage": 0 }), no_share),
+    ];
+    for (rule_type, needs, refusal) in &kinds {
+        let missing = match *refusal {
+            message if message == no_old_key => "renameFromKey",
+            message if message == no_new_key => "renameToKey",
+            message if message == no_share => "samplePercentage",
+            _ => "addAttributeKey",
+        };
+        let mut complete = needs.clone();
+        complete["ruleType"] = json!(rule_type);
+        let saved = rules.create(table, complete.clone()).await??;
+        let mut empty = vec![json!(null)];
+        if missing != "samplePercentage" {
+            empty.extend([json!(""), json!("  ")]);
+        }
+        for value in empty {
+            let mut lacking = complete.clone();
+            lacking[missing] = value.clone();
+            let created = rules.create(table, lacking).await?;
+            assert_eq!(created, Err((*refusal).to_string()), "{rule_type} {value}");
+            let emptied = rules
+                .update(table, &saved, json!({ missing: value }))
+                .await?;
+            assert_eq!(emptied, Err((*refusal).to_string()), "{rule_type} {value}");
+        }
+
+        // One saved before this was asked keeps its other settings open to change... The
+        // percentage alone was never missing: its column is never empty.
+        if missing == "samplePercentage" {
+            continue;
+        }
+        let column =
+            format!(r#"UPDATE "MetricPipelineRule" SET "{missing}" = NULL WHERE "_id" = $1"#);
+        sqlx::query(sqlx::AssertSqlSafe(column))
+            .bind(Uuid::parse_str(&saved)?)
+            .execute(&rules.pool)
+            .await?;
+        for change in [
+            json!({ "name": "Another name", "isEnabled": false }),
+            json!({ "ruleType": rule_type, "filters": [], missing: null }),
+        ] {
+            rules.update(table, &saved, change).await??;
+        }
+        // ...but becomes no other rule that lacks something, and works once it has it.
+        let other = if *rule_type == "AddAttribute" {
+            "RenameAttribute"
+        } else {
+            "AddAttribute"
+        };
+        let changed = rules
+            .update(table, &saved, json!({ "ruleType": other }))
+            .await?;
+        assert!(changed.is_err(), "{rule_type} became {other}");
+        rules
+            .update(table, &saved, json!({ missing: complete[missing] }))
+            .await??;
+    }
+
+    // An empty value is a value, and a key is kept without the blanks around it.
+    let added =
+        json!({ "ruleType": "AddAttribute", "addAttributeKey": " tier ", "addAttributeValue": "" });
+    let added = rules.create(table, added).await??;
+    let key = rules.saved(table, &added, "addAttributeKey").await?;
+    assert_eq!(key, json!("tier"));
+    rules
+        .update(table, &added, json!({ "addAttributeKey": "\tlevel" }))
+        .await??;
+    let key = rules.saved(table, &added, "addAttributeKey").await?;
+    assert_eq!(key, json!("level"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_output_metric_name_with_a_space_is_saved() -> TestResult {
     let Some(rules) = Rules::start().await? else {
         return Ok(());

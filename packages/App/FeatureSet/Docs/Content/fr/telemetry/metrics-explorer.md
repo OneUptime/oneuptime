@@ -70,8 +70,6 @@ Ouvrez **Paramètres d'affichage** pour choisir le **Type de graphique** (ligne,
 > [!TIP]
 > Un compteur qui ne fait que croître, comme `system.disk.io`, se lit mieux comme un taux. Activez **Convertir en taux par seconde** pour tracer la vitesse à laquelle il change plutôt que son cumul ; l'explorateur le suggère quand il repère un tel compteur.
 
-Un histogramme, comme une durée de requête, se lit d'après ce qui a été mesuré dans chaque pas du graphique, même quand votre service envoie des totaux cumulés, comme le font les SDK OpenTelemetry et Prometheus sans réglage contraire. La moyenne, le nombre et les centiles d'un pas sont ceux de ses propres requêtes, et un pas sans requête n'a ni moyenne ni centile. **Count** avec **Convertir en taux par seconde** trace les requêtes par seconde. Un total cumulé ne contient ni la valeur la plus basse ni la plus haute d'un pas, donc **Min** et **Max** les lisent dans les buckets qui s'y sont remplis, avec la précision de ces buckets.
-
 Chaque requête trace son propre graphique. Pour tracer une requête sur le même graphique que la précédente, activez **Superposer à la requête précédente** dans ses **Paramètres d'affichage**.
 
 Un graphique superposé lit son axe des valeurs de gauche dans l'unité de sa première requête, et y convertit une requête dans une autre unité du même genre, comme des mégaoctets sur un graphique en gigaoctets. Une requête dans une unité d'un autre genre, comme des octets sur un graphique en pourcentage, est tracée sur un second axe des valeurs à droite du graphique, dans sa propre unité, et la légende sous le graphique indique sur quel axe chaque série est tracée. Seul un troisième genre d'unité ne correspond à aucun des deux axes : il est tracé sur une échelle propre, sans axe, et le graphique comme l'interrupteur l'indiquent. Lisez ses valeurs dans la légende et l'info-bulle.
@@ -193,7 +191,7 @@ Redémarrez le collecteur. Chaque service dont les traces le traversent envoie a
 | --- | --- |
 | Filtre (liste d'autorisation) | Garde seulement les points de données qui correspondent, et écarte le reste. |
 | Supprimer | Écarte les points de données qui correspondent. |
-| Renommer la métrique | Renomme la métrique. |
+| Renommer la métrique | Renomme la métrique indiquée sous **Renommer depuis**, et aucune autre. Une règle sans ce nom renomme ce qui correspond à ses filtres, et rien si elle n'en a pas. |
 | Renommer l'attribut | Renomme la clé d'un attribut sur les points de données qui correspondent. |
 | Ajouter un attribut | Ajoute un attribut aux points de données qui correspondent. |
 | Supprimer l'attribut | Retire un attribut, par exemple un attribut aux valeurs trop nombreuses pour être utile. |

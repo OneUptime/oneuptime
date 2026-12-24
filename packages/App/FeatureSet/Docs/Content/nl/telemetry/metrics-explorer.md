@@ -70,8 +70,6 @@ Open **Weergave-instellingen** om het **Grafiektype** te kiezen (lijn, vlak of s
 > [!TIP]
 > Een teller die alleen maar stijgt, zoals `system.disk.io`, leest het best als snelheid. Zet **Omzetten naar snelheid per seconde** aan om te tonen hoe snel hij verandert in plaats van zijn lopende totaal; de verkenner stelt dat voor als hij zo'n teller herkent.
 
-Een histogram, zoals de duur van een verzoek, wordt gelezen uit wat er in elke stap van de grafiek is gemeten, ook wanneer uw service lopende totalen verstuurt, zoals OpenTelemetry-SDK's en Prometheus doen als hun niets anders is gezegd. Het gemiddelde, het aantal en de percentielen van een stap zijn die van de verzoeken in die stap, en een stap zonder verzoek heeft geen gemiddelde en geen percentiel. **Count** met **Omzetten naar snelheid per seconde** toont verzoeken per seconde. Een lopend totaal bevat de laagste en de hoogste waarde van een stap niet, dus **Min** en **Max** lezen die uit de buckets die erin zijn gevuld, zo nauwkeurig als de buckets zijn.
-
 Elke query tekent zijn eigen grafiek. Om een query in dezelfde grafiek als de vorige te tekenen, zet u **Over de vorige query leggen** aan in de **Weergave-instellingen** ervan.
 
 Een over elkaar gelegde grafiek leest zijn linker waardeas in de eenheid van zijn eerste query, en rekent een query in een andere eenheid van dezelfde soort daarin om, zoals megabytes in een grafiek in gigabytes. Een query in een eenheid van een andere soort, zoals bytes in een grafiek in procenten, wordt tegen een tweede waardeas aan de rechterkant van de grafiek getekend, in zijn eigen eenheid, en de legenda onder de grafiek zegt tegen welke as elke reeks wordt getekend. Alleen een derde soort eenheid past op geen van beide assen: die wordt op een eigen schaal getekend, zonder as, en de grafiek en de schakelaar zeggen dat allebei. Lees de waarden af in de legenda en de tooltip.
@@ -193,7 +191,7 @@ Start de collector opnieuw. Elke service waarvan de traces erdoorheen gaan, vers
 | --- | --- |
 | Filter (allowlist) | Houdt alleen de overeenkomende datapunten en gooit de rest weg. |
 | Verwijderen | Gooit de overeenkomende datapunten weg. |
-| Metriek hernoemen | Geeft de metriek een andere naam. |
+| Metriek hernoemen | Geeft de metriek die bij **Hernoemen vanaf** is ingevuld een andere naam, en geen andere. Een regel zonder die naam hernoemt waarop zijn filters passen, en niets als hij er geen heeft. |
 | Kenmerk hernoemen | Geeft de sleutel van een attribuut op overeenkomende datapunten een andere naam. |
 | Attribuut toevoegen | Voegt een attribuut toe aan overeenkomende datapunten. |
 | Kenmerk verwijderen | Haalt een attribuut weg, zoals een met te veel waarden om nuttig te zijn. |

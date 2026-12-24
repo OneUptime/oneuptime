@@ -758,6 +758,96 @@ fn a_metric_attribute_renamed_onto_itself_is_let_go() {
     assert_eq!(row.map(|row| row.attributes), Some(BTreeMap::new()));
 }
 
+/// A rule that renames `from` to `http.server.request.duration`.
+fn rename(from: Option<&str>, filters: Vec<MetricRuleFilter>) -> MetricPipelineRule {
+    MetricPipelineRule {
+        rename_from_key: from.map(str::to_string),
+        rename_to_key: Some("http.server.request.duration".to_string()),
+        ..rule(MetricPipelineRuleType::RenameMetric, filters)
+    }
+}
+
+/// Which of the metrics of a service in production, and of one in test, a rule renames.
+fn renamed_by(rule: &MetricPipelineRule) -> Vec<String> {
+    let names = ["http.server.duration", "\u{fc}ber.dauer", "cpu.usage"];
+    let mut renamed = Vec::new();
+    for (service, environment) in [("svc-1", "production"), ("svc-2", "test")] {
+        for name in names {
+            let row = MetricItemV3 {
+                primary_entity_id: service.to_string(),
+                ..metric(name, &[("env", environment)])
+            };
+            let stored = MetricPipelineRuleService::apply_rules(
+                row.clone(),
+                std::slice::from_ref(rule),
+                || 0.5,
+            );
+            let stored_name = stored.map(|stored| stored.name).unwrap_or_default();
+            if stored_name == "http.server.request.duration" {
+                renamed.push(format!("{environment}: {name}"));
+            } else {
+                assert_eq!(stored_name, name);
+            }
+        }
+    }
+    renamed
+}
+
+#[test]
+fn a_rename_takes_the_metric_it_names_and_no_other() {
+    use MetricFilterConditionType as C;
+    let both = [
+        "production: http.server.duration",
+        "test: http.server.duration",
+    ];
+    let in_production = [both[0]];
+    // Ingest stores a name in lower case, and people type it as they sent it.
+    for typed in ["http.server.duration", " HTTP.Server.Duration\t"] {
+        assert_eq!(renamed_by(&rename(Some(typed), vec![])), both, "{typed:?}");
+    }
+    assert_eq!(
+        renamed_by(&rename(Some("\u{dc}ber.Dauer"), vec![])),
+        ["production: \u{fc}ber.dauer", "test: \u{fc}ber.dauer"]
+    );
+    assert!(renamed_by(&rename(Some("http.server"), vec![])).is_empty());
+
+    // Its filters and its service only narrow it down.
+    let named = Some("http.server.duration");
+    let of_production = on_attribute("env", C::Equals, "production");
+    assert_eq!(
+        renamed_by(&rename(named, vec![of_production])),
+        in_production
+    );
+    let of_another = on_name(C::Equals, "cpu.usage");
+    assert!(renamed_by(&rename(named, vec![of_another])).is_empty());
+    let of_one_service = MetricPipelineRule {
+        service_id: Some("svc-1".to_string()),
+        ..rename(named, vec![])
+    };
+    assert_eq!(renamed_by(&of_one_service), in_production);
+}
+
+#[test]
+fn a_rename_saved_without_a_name_takes_what_its_filters_match_and_without_filters_nothing() {
+    use MetricFilterConditionType as C;
+    for unnamed in [None, Some(""), Some("  ")] {
+        let on_the_name = on_name(C::StartsWith, "http.server.");
+        assert_eq!(
+            renamed_by(&rename(unnamed, vec![on_the_name])),
+            [
+                "production: http.server.duration",
+                "test: http.server.duration"
+            ]
+        );
+        let on_the_attribute = on_attribute("env", C::Equals, "test");
+        assert_eq!(
+            renamed_by(&rename(unnamed, vec![on_the_attribute])).len(),
+            3
+        );
+        assert!(renamed_by(&rename(unnamed, vec![])).is_empty());
+    }
+}
+
 #[test]
 fn metric_attribute_keys_are_in_javascripts_order() {
     let mut add = rule(MetricPipelineRuleType::AddAttribute, Vec::new());
