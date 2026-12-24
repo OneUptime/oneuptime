@@ -497,11 +497,17 @@ async fn the_start_is_stamped_once_and_an_agreement_has_none() -> TestResult {
     assert_eq!(start(by_invoice).await?, None);
     // So does a cloud marketplace's.
     let on_marketplace = insert_project(&pool, "cus_market", None).await?;
-    sqlx::query(r#"UPDATE "Project" SET "billingMarketplace" = 'aws' WHERE _id = $1"#)
-        .bind(on_marketplace)
-        .execute(&pool)
-        .await?;
+    let took_over = insert_project(&pool, "cus_took_over", Some(now - Duration::days(1))).await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "billingMarketplace" = 'aws', "paymentProviderCustomerId" = NULL
+           WHERE _id = ANY($1)"#,
+    )
+    .bind([on_marketplace, took_over])
+    .execute(&pool)
+    .await?;
     assert_eq!(start(on_marketplace).await?, None);
+    // A purchase that took over from one that had ended does so from then on (#18285).
+    assert_eq!(start(took_over).await?, Some(midnight(now)));
 
     // A free plan with a card has no invoice agreement: its subscription is not asked for.
     let free = insert_project(&pool, "cus_free", Some(now - Duration::days(1))).await?;

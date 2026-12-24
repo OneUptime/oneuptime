@@ -392,8 +392,9 @@ impl PgPayAsYouGoService {
     /// (`getTelemetryBillingStartDate`): the first whole UTC day after its first
     /// authorized billing pass, since a day's usage cannot be told apart by the hour. The
     /// payment provider is asked for that moment once, and it is kept on the project. An
-    /// agreement - a reseller's, a cloud marketplace's, or a plan paid by invoice - bills
-    /// all of it.
+    /// agreement - a reseller's, or a plan paid by invoice - bills all of it. So does a cloud
+    /// marketplace's, from the moment kept on, where there is one: a purchase that took over
+    /// from one that had ended is not billed for what was used before.
     pub async fn telemetry_billing_start(
         &self,
         project_id: Uuid,
@@ -403,7 +404,7 @@ impl PgPayAsYouGoService {
         let verdict = self
             .evaluate_verdict(project_id, true, Some(provider), true, now)
             .await?;
-        if matches!(verdict, PaygVerdict::Reseller | PaygVerdict::Marketplace) {
+        if matches!(verdict, PaygVerdict::Reseller) {
             return Ok(None);
         }
         type SetupRow = (
@@ -423,6 +424,14 @@ impl PgPayAsYouGoService {
         .fetch_optional(&self.store.pool)
         .await
         .map_err(billing_err_str)?;
+        let first_whole_day_after = |started: DateTime<Utc>| {
+            let next_day = started.date_naive() + ChronoDuration::days(1);
+            next_day.and_time(NaiveTime::MIN).and_utc()
+        };
+        if matches!(verdict, PaygVerdict::Marketplace) {
+            let kept = setup.and_then(|(.., kept)| kept);
+            return Ok(kept.map(first_whole_day_after));
+        }
         let Some((Some(customer_id), plan_id, subscription_id, kept)) = setup else {
             return Err(PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE.to_string());
         };
@@ -444,8 +453,7 @@ impl PgPayAsYouGoService {
                     .map_err(billing_err_str)?
             }
         };
-        let next_day = started.date_naive() + ChronoDuration::days(1);
-        Ok(Some(next_day.and_time(NaiveTime::MIN).and_utc()))
+        Ok(Some(first_whole_day_after(started)))
     }
 
     /// Keeps when a project's metered usage starts to be billed, once: the moment kept,

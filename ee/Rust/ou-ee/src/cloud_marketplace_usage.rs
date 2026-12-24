@@ -1370,7 +1370,9 @@ impl CloudMarketplaceBilling<'_> {
             .bind(project_id)
             .bind(&stored);
             let project = Some((project_id, status));
-            if let Err(err) = write_purchase(self.pool, self.notices, still, project).await {
+            let written =
+                write_purchase(self.pool, self.notices, purchase_id, still, project).await;
+            if let Err(err) = written {
                 tracing::error!(
                     "Project {project_id} could not be given the status of marketplace purchase {purchase_id}, {stored}. {err}"
                 );
@@ -1445,21 +1447,23 @@ impl CloudMarketplaceBilling<'_> {
         .bind(new_status.map(PurchaseStatus::as_str))
         .bind(reset_usage_cursor);
         let project = purchase.project_id.zip(new_status);
-        write_purchase(self.pool, self.notices, update, project)
+        write_purchase(self.pool, self.notices, purchase.id, update, project)
             .await
             .map_err(said)
     }
 }
 
-/// Writes what a marketplace said of a purchase, `purchase`, and with it the new status of the
-/// `project` it bills, if it has one: the project's subscription columns follow its purchase
-/// (`ProjectService.setMarketplaceBillingStatus`). Both are written or neither is, so whatever
-/// stops the one, the marketplace's next word still finds a purchase to change; and a `purchase`
-/// that touches no row changes no project. Then `notices` are told, and a project paid for again
-/// has its probes' work made due now (#12697).
+/// Writes what a marketplace said of the purchase `purchase_id`, `purchase`, and with it the new
+/// status of the `project` it bills, if it has one: the project's subscription columns follow its
+/// purchase (`ProjectService.setMarketplaceBillingStatus`). Both are written or neither is, so
+/// whatever stops the one, the marketplace's next word still finds a purchase to change; and a
+/// `purchase` that touches no row changes no project, nor does late news of one that ended and
+/// that the project has left since. Then `notices` are told, and a project paid for again has its
+/// probes' work made due now (#12697).
 pub(crate) async fn write_purchase(
     pool: &PgPool,
     notices: &SubscriptionNotices,
+    purchase_id: Uuid,
     purchase: Query<'_, Postgres, PgArguments>,
     project: Option<(Uuid, PurchaseStatus)>,
 ) -> Result<(), sqlx::Error> {
@@ -1479,10 +1483,13 @@ pub(crate) async fn write_purchase(
            SET "paymentProviderSubscriptionStatus" = $2,
                "paymentProviderMeteredSubscriptionStatus" = $2,
                "updatedAt" = NOW()
-           WHERE "_id" = $1 AND "deletedAt" IS NULL AND "billingMarketplace" IS NOT NULL"#,
+           WHERE "_id" = $1 AND "deletedAt" IS NULL AND "billingMarketplace" IS NOT NULL
+             AND EXISTS (SELECT 1 FROM "MarketplaceSubscription"
+                         WHERE "_id" = $3 AND "projectId" = $1)"#,
     )
     .bind(project_id)
     .bind(status)
+    .bind(purchase_id)
     .execute(&mut *transaction)
     .await?;
     transaction.commit().await?;

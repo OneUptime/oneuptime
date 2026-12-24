@@ -193,6 +193,13 @@ Ett projekt på Free-planen behöver en betalningsmetod innan det skapar aktiva 
 Ett projekt med obetalda fakturor blir inaktivt och tas bort om de förblir obetalda. Öppna **Fakturor** och klicka på **Betala faktura** på varje som fortfarande är obetald.
 :::
 
+:::details En röd banderoll säger att köpet på en marknadsplats har upphört
+Köpet på AWS Marketplace, Microsoft Marketplace eller Google Cloud Marketplace som betalade för projektet har sagts upp. Projektet är inaktivt: ingenting i det övervakas, och allt i det finns kvar. En Projektägare eller någon med **Manage Billing** kan fortsätta med det på två sätt. Det fungerar igen direkt, och det som projektet har använt tidigare faktureras inte på nytt.
+
+- **Betala med kort.** Lägg till en betalningsmetod på sidan **Fakturering**, klicka på **Betala med kort** på kortet **Aktuell plan**, välj en plan och klicka på **Spara ändringar**. Planen debiteras kortet från och med då.
+- **Köp OneUptime igen** på en av dessa marknadsplatser, och välj det här projektet när du konfigurerar köpet.
+:::
+
 :::details Byt plan öppnar Add a Payment Method
 Projektet har ingen betalningsmetod ännu. Lägg till en och byt sedan plan.
 :::

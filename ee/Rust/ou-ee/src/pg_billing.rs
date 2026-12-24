@@ -11,6 +11,7 @@ use parking_lot::Mutex as ParkingMutex;
 use std::time::{Duration, Instant};
 
 mod mailer_and_provider;
+mod pay_by_card;
 mod payg;
 mod routes;
 mod store_core;

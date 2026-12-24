@@ -193,6 +193,13 @@ Un proyecto en el plan Free necesita un método de pago antes de crear monitores
 Un proyecto con facturas sin pagar queda inactivo, y se elimina si siguen sin pagarse. Abra **Facturas** y haga clic en **Pagar factura** en cada una que aún deba dinero.
 :::
 
+:::details Un aviso rojo dice que la compra en un marketplace ha finalizado
+Se canceló la compra en AWS Marketplace, Microsoft Marketplace o Google Cloud Marketplace que pagaba el proyecto. El proyecto está inactivo: no se monitoriza nada en él y todo lo que contiene se conserva. Un Propietario del proyecto o alguien con **Manage Billing** puede seguir con él de dos maneras. Vuelve a funcionar al momento, y lo que usó antes no se factura de nuevo.
+
+- **Pagar con tarjeta.** En la página **Facturación**, añada un método de pago, haga clic en **Pagar con tarjeta** en la tarjeta **Plan actual**, elija un plan y haga clic en **Guardar cambios**. Desde entonces, el plan se cobra en la tarjeta.
+- **Comprar OneUptime de nuevo** en uno de estos marketplaces y elegir este proyecto al configurar la compra.
+:::
+
 :::details Cambiar plan abre Añadir un método de pago
 El proyecto aún no tiene método de pago. Añada uno y después cambie el plan.
 :::

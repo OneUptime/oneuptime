@@ -28,10 +28,14 @@ use sqlx::{PgPool, Row};
 use std::fmt;
 use uuid::Uuid;
 
+mod ended_purchase;
 mod new_project;
 mod routes;
 mod seed;
 mod usage_summary;
+pub(crate) use ended_purchase::{
+    one_billing_change_at_a_time, with_an_ended_purchase, ProjectToMove,
+};
 pub use new_project::NewProjects;
 pub(crate) use new_project::{insert_marketplace_project, refuse_taken_name, MarketplaceProject};
 pub use routes::*;
@@ -186,8 +190,8 @@ enum ProjectRefusal {
 
 impl ProjectRefusal {
     /// `MarketplacePurchaseClaim.getRefusal`, in its order: billed by a marketplace
-    /// already, bought from a reseller, or chosen by somebody who may not change how it is
-    /// billed.
+    /// already, through a purchase that has not ended, bought from a reseller, or chosen by
+    /// somebody who may not change how it is billed.
     fn of(is_billed_by_marketplace: bool, is_resold: bool, may_link: bool) -> Option<Self> {
         if is_billed_by_marketplace {
             Some(Self::AlreadyBilledByMarketplace)
@@ -460,6 +464,7 @@ impl PgMarketplaceStore {
         write_purchase(
             &self.pool,
             &self.notices,
+            id,
             update,
             project_id.zip(new_status),
         )
@@ -603,8 +608,9 @@ impl PgMarketplaceStore {
     /// by the marketplace from the start; an existing one is checked again - still there, and
     /// billed by no marketplace - and moves over. The claim token is spent, the usage clock
     /// starts at `now`, and the project's card subscriptions are taken off it: a job that is
-    /// queued with the move ends each with a final invoice. Refused, keeping nothing, when
-    /// another request linked the purchase first. Answers the project.
+    /// queued with the move ends each with a final invoice. A purchase that paid for it and has
+    /// ended lets go of it, and what that one had not billed is not billed to this one. Refused,
+    /// keeping nothing, when another request linked the purchase first. Answers the project.
     pub async fn link_to_project(
         &self,
         link: PurchaseLink<'_>,
@@ -613,29 +619,20 @@ impl PgMarketplaceStore {
         let mut tx = self.pool.begin().await?;
         let (project_id, subscription_ids) = match link.target {
             LinkTarget::Existing(project_id) => {
-                let project: Option<(Option<String>, Option<String>, Option<String>)> =
-                    sqlx::query_as(
-                        r#"SELECT "billingMarketplace", "paymentProviderSubscriptionId",
-                                  "paymentProviderMeteredSubscriptionId"
-                           FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL
-                           FOR UPDATE"#,
-                    )
-                    .bind(project_id)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-                let Some((billed_by, flat, metered)) = project else {
+                let Some(project) = ProjectToMove::hold(&mut tx, project_id).await? else {
                     return Err(CompleteClaimError::BadRequest(
                         "Target project not found.".to_string(),
                     ));
                 };
-                if billed_by.is_some() {
+                if project.is_billed_by_marketplace() {
                     return Err(CompleteClaimError::BadRequest(
                         ProjectRefusal::AlreadyBilledByMarketplace
                             .words()
                             .to_string(),
                     ));
                 }
-                (project_id, [flat, metered].into_iter().flatten().collect())
+                project.leave_ended_purchase(&mut tx, link.now).await?;
+                (project_id, project.subscription_ids)
             }
             LinkTarget::New { name, plan } => {
                 let project = MarketplaceProject {
