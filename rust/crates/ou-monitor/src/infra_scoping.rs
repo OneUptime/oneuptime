@@ -35,9 +35,10 @@ const MAX_FINISHED_POD_UIDS: usize = 5_000;
 pub struct ResolvedInfraScope {
     /// Additional ClickHouse SQL predicates (`attributes[...] = ...`, `primaryEntityId IN (...)`, etc.).
     pub sql_clauses: Vec<String>,
-    /// Key-value attributes applied to every query (used to determine if anomaly baseline is narrowed).
+    /// The attributes those predicates compare. A query's own filter on one of them is left out:
+    /// it may name the resource that the monitor watched before.
     pub applied_attributes: BTreeMap<String, String>,
-    /// Resolved primary resource identifier (from PG `resourceId` or step JSON).
+    /// What the telemetry of the one resource that the monitor watches calls it now.
     pub primary_identifier: Option<String>,
     /// Optional OpenStack neutron label aliasing (`id`->`network_id`, `name`->`network_name`).
     pub is_openstack: bool,
@@ -419,69 +420,64 @@ fn attribute_name(key: &str) -> &str {
     key.strip_prefix("attributes.").unwrap_or(key)
 }
 
-/// Resolves live resource identifier from PG `"resourceId"` when set on a monitor step
-/// (`InfrastructureResourceBinding`), falling back to the step's stored identifier string.
+/// The resource a step watches, by what its telemetry calls it now, and the system a storage array
+/// is. A step without a name watches every resource of its kind.
+///
+/// A step holds the name of its resource and the id it had when the step was saved
+/// (`InfrastructureResourceBinding.ts`). The name is asked first, in any case, because the form
+/// changes nothing else when another resource is picked. The id finds a resource that was renamed
+/// since, and one that is not known at all is taken at its word.
 async fn resolve_bound_resource_identifier(
     pool: &PgPool,
     project_id: Uuid,
     mtype: &str,
     cfg: &Map<String, Value>,
-    fallback_field: &str,
+    identifier_field: &str,
 ) -> (Option<String>, Option<String>) {
-    let stored_fallback = non_empty_str(cfg.get(fallback_field)).map(ToString::to_string);
-    let stored_storage_sys = non_empty_str(cfg.get("storageSystem")).map(ToString::to_string);
-    let Some(resource_id) = stored_id(cfg.get("resourceId")).and_then(|s| Uuid::parse_str(&s).ok())
-    else {
-        return (stored_fallback, stored_storage_sys);
+    let storage_system = non_empty_str(cfg.get("storageSystem")).map(ToString::to_string);
+    let Some(saved) = non_empty_str(cfg.get(identifier_field)) else {
+        return (None, storage_system);
     };
-
-    let (table, col, extra_col) = match mtype {
-        monitor_type::HOST => ("Host", "hostIdentifier", None),
-        monitor_type::KUBERNETES => ("KubernetesCluster", "clusterIdentifier", None),
-        monitor_type::DOCKER => ("DockerHost", "hostIdentifier", None),
-        monitor_type::PODMAN => ("PodmanHost", "hostIdentifier", None),
-        monitor_type::DOCKER_SWARM => ("DockerSwarmCluster", "name", None),
-        monitor_type::PROXMOX => ("ProxmoxCluster", "name", None),
-        monitor_type::OPENSTACK => ("OpenStackCloud", "name", None),
-        monitor_type::VMWARE => ("VMwareVCenter", "name", None),
-        monitor_type::XCP_NG => ("XcpNgPool", "poolIdentifier", None),
-        monitor_type::CEPH => ("CephCluster", "name", None),
-        monitor_type::STORAGE_ARRAY => ("StorageArray", "name", Some("storageSystem")),
-        monitor_type::IOT_DEVICE => ("IoTFleet", "name", None),
-        _ => return (stored_fallback, stored_storage_sys),
+    let (table, column, system) = match mtype {
+        monitor_type::HOST => ("Host", "hostIdentifier", "NULL"),
+        monitor_type::KUBERNETES => ("KubernetesCluster", "clusterIdentifier", "NULL"),
+        monitor_type::DOCKER => ("DockerHost", "hostIdentifier", "NULL"),
+        monitor_type::PODMAN => ("PodmanHost", "hostIdentifier", "NULL"),
+        monitor_type::DOCKER_SWARM => ("DockerSwarmCluster", "name", "NULL"),
+        monitor_type::PROXMOX => ("ProxmoxCluster", "name", "NULL"),
+        monitor_type::OPENSTACK => ("OpenStackCloud", "name", "NULL"),
+        monitor_type::VMWARE => ("VMwareVCenter", "name", "NULL"),
+        monitor_type::XCP_NG => ("XcpNgPool", "poolIdentifier", "NULL"),
+        monitor_type::CEPH => ("CephCluster", "name", "NULL"),
+        monitor_type::STORAGE_ARRAY => ("StorageArray", "name", r#""storageSystem""#),
+        monitor_type::IOT_DEVICE => ("IoTFleet", "name", "NULL"),
+        _ => return (Some(saved.to_string()), storage_system),
     };
-
-    let sql = if let Some(extra) = extra_col {
-        format!(
-            r#"SELECT "{col}", "{extra}" FROM "{table}" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL LIMIT 1"#
-        )
-    } else {
-        format!(
-            r#"SELECT "{col}" FROM "{table}" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL LIMIT 1"#
-        )
-    };
-
-    match sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(resource_id)
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-    {
-        Ok(Some(row)) => {
-            let id_val: Option<String> = row
-                .try_get::<Option<String>, _>(col)
-                .ok()
-                .flatten()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let extra_val = extra_col
-                .and_then(|e| row.try_get::<Option<String>, _>(e).ok().flatten())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            (id_val.or(stored_fallback), extra_val.or(stored_storage_sys))
+    let sql = format!(
+        r#"SELECT "{column}", {system} FROM "{table}"
+           WHERE "projectId" = $1 AND (lower("{column}") = lower($2) OR "_id" = $3)
+             AND trim("{column}") <> '' AND "deletedAt" IS NULL
+           ORDER BY (lower("{column}") = lower($2)) DESC, ("_id" = $3) DESC, "createdAt" DESC
+           LIMIT 1"#
+    );
+    let found: Result<Option<(String, Option<String>)>, sqlx::Error> =
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(project_id)
+            .bind(saved)
+            .bind(stored_id(cfg.get("resourceId")).and_then(|id| Uuid::parse_str(&id).ok()))
+            .fetch_optional(pool)
+            .await;
+    match found {
+        Ok(Some((name, system))) => {
+            let system = system.filter(|system| !system.trim().is_empty());
+            return (Some(name.trim().to_string()), system.or(storage_system));
         }
-        _ => (stored_fallback, stored_storage_sys),
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(%error, "Could not read the resource that a {mtype} monitor watches.");
+        }
     }
+    (Some(saved.to_string()), storage_system)
 }
 
 fn add_scope_eq(scope: &mut ResolvedInfraScope, key: &str, val: &str) {

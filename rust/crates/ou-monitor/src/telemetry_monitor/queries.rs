@@ -1,5 +1,6 @@
 //! What Logs and Traces monitors count in ClickHouse, and which reads each other type has.
 
+use super::attribute_filters::{attribute_clauses, attributes_of, resolved_by};
 use super::count_baselines::CountedWindow;
 use super::span_groups::GroupedSpans;
 use super::*;
@@ -9,8 +10,8 @@ use crate::criteria_types::{extra_check_on, is_metric_backed_monitor_type, monit
 use crate::evaluator::EvaluationError;
 use crate::grouping::compute_series_fingerprint;
 use crate::infra_scoping::{
-    ch_in_list, ch_quote, ch_ts, extract_lookback_seconds_with_default, non_empty_str, of_services,
-    string_list, DEFAULT_LOGS_LOOKBACK_SECONDS, DEFAULT_TRACES_LOOKBACK_SECONDS,
+    ch_in_list, ch_quote, ch_ts, extract_lookback_seconds_with_default, of_services, string_list,
+    DEFAULT_LOGS_LOOKBACK_SECONDS, DEFAULT_TRACES_LOOKBACK_SECONDS,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{json, Map, Value};
@@ -71,7 +72,7 @@ impl TelemetryMonitorEvaluator {
         let mut entity_clause: Option<String> = None;
         let mut problem_clauses = Vec::new();
         let mut group_by_attrs: Vec<String> = Vec::new();
-        let mut resolved_by_attrs: Option<&Map<String, Value>> = None;
+        let mut resolved_by_attrs = Map::new();
 
         if let Some(cfg) = cfg {
             let service_ids = string_list(cfg.get("telemetryServiceIds"));
@@ -89,22 +90,19 @@ impl TelemetryMonitorEvaluator {
             if !severities.is_empty() {
                 of_severities = Some(format!("severityText IN ({})", ch_in_list(&severities)));
             }
-            if let Some(body_contains) = non_empty_str(cfg.get("body")) {
+            if let Some(body_contains) = typed_text(cfg.get("body")) {
                 problem_clauses.push(format!(
                     "positionCaseInsensitiveUTF8(ifNull(body, ''), {}) > 0",
                     ch_quote(body_contains)
                 ));
             }
-            push_attribute_clauses(&mut problem_clauses, cfg.get("attributes"));
+            problem_clauses.extend(attribute_clauses(attributes_of(cfg))?);
 
             group_by_attrs = string_list(cfg.get("groupByAttributes"))
                 .into_iter()
                 .take(MAX_GROUP_BY_ATTRS)
                 .collect();
-            resolved_by_attrs = cfg
-                .get("resolvedByAttributes")
-                .and_then(Value::as_object)
-                .filter(|m| !m.is_empty());
+            resolved_by_attrs = resolved_by(cfg);
         }
 
         let mut base_clauses = whose.clone();
@@ -130,9 +128,9 @@ impl TelemetryMonitorEvaluator {
                 .map(|i| format!("__group_{i}"))
                 .collect();
 
-            if let Some(res_attrs) = resolved_by_attrs {
+            if !resolved_by_attrs.is_empty() {
                 let mut res_clauses = base_clauses.clone();
-                push_attribute_clauses(&mut res_clauses, Some(&Value::Object(res_attrs.clone())));
+                res_clauses.extend(attribute_clauses(Some(&resolved_by_attrs))?);
 
                 let sql = format!(
                     "SELECT countIf(__isProblem = 1) AS groupCount, \
@@ -291,7 +289,7 @@ impl TelemetryMonitorEvaluator {
                     ch_in_list(&entity_keys)
                 ));
             }
-            if let Some(span_name) = non_empty_str(cfg.get("spanName")) {
+            if let Some(span_name) = typed_text(cfg.get("spanName")) {
                 other_clauses.push(format!(
                     "positionCaseInsensitiveUTF8(ifNull(name, ''), {}) > 0",
                     ch_quote(span_name)
@@ -313,7 +311,7 @@ impl TelemetryMonitorEvaluator {
                 let min_ns = (min_ms * 1_000_000.0).round() as u64;
                 other_clauses.push(format!("durationUnixNano >= {min_ns}"));
             }
-            push_attribute_clauses(&mut other_clauses, cfg.get("attributes"));
+            other_clauses.extend(attribute_clauses(attributes_of(cfg))?);
 
             group_by_attrs = string_list(cfg.get("groupByAttributes"))
                 .into_iter()

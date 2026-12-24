@@ -2,6 +2,7 @@
 //! the Events page counts them (`MonitorStepSecurityEventsMonitorUtil.toQuery`), so a watchlist
 //! it reads holds what it holds there.
 
+use super::attribute_filters::{attribute_clauses, attributes_of};
 use super::TelemetryMonitorEvaluator;
 use crate::criteria::NotJudged;
 use crate::evaluator::EvaluationError;
@@ -111,6 +112,8 @@ impl TelemetryMonitorEvaluator {
             DEFAULT_SECURITY_EVENTS_LOOKBACK_SECONDS,
         );
         let start = now - ChronoDuration::seconds(seconds);
+        // A search takes an operator that does not exist for a text.
+        attribute_clauses(asked.and_then(attributes_of))?;
         let query = asked.map_or_else(
             || events_asked_for(&Map::new(), start, now),
             |asked| events_asked_for(asked, start, now),

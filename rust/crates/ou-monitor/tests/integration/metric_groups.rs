@@ -173,6 +173,60 @@ async fn a_powerstore_alert_names_what_is_not_well() -> TestResult {
     Ok(())
 }
 
+/// Three recommended alerts ask for the platforms of their devices with "is any of". They saw no
+/// device at all.
+#[tokio::test]
+async fn a_managed_device_that_stops_checking_in_is_missed() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let three_days = 3 * 24 * 60;
+    let mut readings = Vec::new();
+    for provider in ["esper", "soti"] {
+        for (device, platform, minutes) in [
+            ("iPad 7", "ipados", three_days),
+            ("iPhone 2", "ios", 5),
+            ("Scanner 3", "android", three_days),
+            ("Kiosk 1", "windows", 5),
+        ] {
+            let attributes = json!({
+                "oneuptime.managed_device.connection.id": "connection-1",
+                "oneuptime.managed_device.is_host": "false",
+                "oneuptime.managed_device.provider": provider,
+                "oneuptime.managed_device.platform": platform,
+                "oneuptime.managed_device.name": device,
+            });
+            let gauge = json!({
+                "name": "oneuptime.managed_device.check_in.age", "metricPointType": "Gauge",
+                "value": minutes, "attributes": attributes,
+            });
+            let at = project.now - ChronoDuration::minutes(10);
+            readings.push(project.row(Uuid::nil(), "time", at, gauge));
+        }
+    }
+    project.insert("MetricItemV3", &readings).await?;
+    let alerts = include_str!("../fixtures/managed_device_alerts.json");
+    let alerts: Value = serde_json::from_str(alerts)?;
+    for (alert, device) in [
+        ("esper-apple-device-stopped-checking-in", "iPad 7"),
+        ("soti-apple-device-stopped-checking-in", "iPad 7"),
+        ("soti-device-stopped-checking-in", "Scanner 3"),
+    ] {
+        let steps = steps_of_template(&project.seeded, "metricMonitor", &alerts[alert])?;
+        let monitor = project
+            .monitor_with_steps(monitor_type::METRICS, steps)
+            .await?;
+        let opened: Vec<Value> = opened(&project, monitor, project.now)
+            .await?
+            .into_iter()
+            .map(|(labels, _)| labels)
+            .collect();
+        let quiet = json!({ "oneuptime.managed_device.name": device });
+        assert_eq!(opened, [quiet], "{alert}");
+    }
+    Ok(())
+}
+
 /// A grouped monitor whose units are all back is up again, whatever is open of them: an incident
 /// that waits for somebody to close it, or the alert that another unit is busy. Either kept the
 /// monitor offline, and its status page red, for as long as it was open.

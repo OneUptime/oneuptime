@@ -1100,29 +1100,36 @@ async fn evaluator_email_records_owners_walk_update_traps_scoping_and_monitor_te
         &pool,
         project_id,
         monitor_type::HOST,
-        Some(&obj(json!({ "resourceId": host_id.to_string() }))),
+        Some(&obj(
+            json!({ "hostIdentifier": "its-old-name", "resourceId": host_id.to_string() }),
+        )),
         None,
     )
     .await;
-    assert!(!sc_h.sql_clauses.is_empty());
+    assert_eq!(sc_h.primary_identifier.as_deref(), Some("host-id-1"));
     let sc_k = resolve_infra_scope(
         &pool,
         project_id,
         monitor_type::KUBERNETES,
-        Some(&obj(json!({ "resourceId": k8s_id.to_string() }))),
+        Some(&obj(
+            json!({ "clusterIdentifier": "its-old-name", "resourceId": k8s_id.to_string() }),
+        )),
         None,
     )
     .await;
-    assert!(!sc_k.sql_clauses.is_empty());
+    assert_eq!(sc_k.primary_identifier.as_deref(), Some("cluster-id-1"));
     let sc_s = resolve_infra_scope(
         &pool,
         project_id,
         monitor_type::STORAGE_ARRAY,
-        Some(&obj(json!({ "resourceId": sa_id.to_string() }))),
+        Some(&obj(
+            json!({ "arrayIdentifier": "its-old-name", "resourceId": sa_id.to_string() }),
+        )),
         None,
     )
     .await;
-    assert!(!sc_s.sql_clauses.is_empty());
+    assert_eq!(sc_s.primary_identifier.as_deref(), Some("Arr1"));
+    assert_eq!(sc_s.storage_system.as_deref(), Some("powermax"));
 
     // --- 6. probe_store: claim_monitor_tests_for_request with ProbePendingWorkHints + MonitorSecret ---
     let sec_id = Uuid::new_v4();

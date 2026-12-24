@@ -37,6 +37,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
 
+mod attribute_filters;
 mod count_baselines;
 mod exceptions;
 mod extra_monitors;
@@ -624,29 +625,6 @@ pub(super) fn retain_latest_per_series(points: Vec<MetricPoint>) -> Vec<MetricPo
     latest.into_values().collect()
 }
 
-pub(super) fn push_attribute_clauses(clauses: &mut Vec<String>, attrs: Option<&Value>) {
-    let Some(map) = attrs.and_then(Value::as_object) else {
-        return;
-    };
-    for (k, v) in map {
-        if k.trim().is_empty() {
-            continue;
-        }
-        let val_str = match v {
-            Value::String(s) => s.clone(),
-            Value::Number(n) => n.to_string(),
-            Value::Bool(b) => b.to_string(),
-            Value::Null => continue,
-            other => other.to_string(),
-        };
-        clauses.push(format!(
-            "attributes[{}] = {}",
-            ch_quote(k),
-            ch_quote(&val_str)
-        ));
-    }
-}
-
 pub(super) fn parse_span_status_codes(value: Option<&Value>) -> Vec<i32> {
     let Some(Value::Array(arr)) = value else {
         return Vec::new();
@@ -663,6 +641,11 @@ pub(super) fn parse_span_status_codes(value: Option<&Value>) -> Vec<i32> {
             _ => None,
         })
         .collect()
+}
+
+/// The text a step looks for, as it was typed: a space before or after it is part of it.
+pub(super) fn typed_text(saved: Option<&Value>) -> Option<&str> {
+    saved?.as_str().filter(|text| !text.is_empty())
 }
 
 pub(super) fn json_u64(v: Option<&Value>) -> Option<u64> {
@@ -775,21 +758,7 @@ mod incoming_email_and_lookback_tests {
     }
 
     #[test]
-    fn telemetry_helper_branches_cover_attributes_and_timestamps() {
-        let mut clauses = Vec::new();
-        push_attribute_clauses(
-            &mut clauses,
-            Some(&json!({
-                "s": "str",
-                "n": 42,
-                "b": true,
-                "null": null,
-                "arr": [1, 2],
-                "   ": "ignored"
-            })),
-        );
-        assert_eq!(clauses.len(), 4);
-
+    fn telemetry_helper_branches_cover_timestamps() {
         assert!(parse_optional_timestamp(Some(&json!("2026-06-15T12:00:00Z"))).is_some());
         assert!(parse_optional_timestamp(Some(&json!(1_700_000_000_000_i64))).is_some());
         assert!(
