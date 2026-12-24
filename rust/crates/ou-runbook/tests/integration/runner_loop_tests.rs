@@ -10,6 +10,8 @@ use ou_config::EnvSource;
 use ou_runbook::{RunnerConfig, RunnerRuntime};
 use ou_runtime::own_telemetry::OwnTelemetryCollector;
 use ou_runtime::{init_tracing_with_collector, LogOutput, LogStream};
+use ou_security::GLOBAL_AI_AGENT_GONE_MESSAGE;
+use ou_testkit::CapturedLog;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt as _;
@@ -36,7 +38,7 @@ fn free_port() -> Result<String, Box<dyn std::error::Error>> {
 }
 
 /// Every request the stand-in saw: its path and JSON body.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 struct Calls(Arc<Mutex<Vec<(String, Value)>>>);
 
 impl Calls {
@@ -171,6 +173,9 @@ fn origins(claim: &Value) -> Value {
 
 const HEARTBEAT: &str = "/runner-ingest/heartbeat";
 const REGISTER: &str = "/runner-ingest/register-kubernetes-agent";
+const CLAIM: &str = "/runner-ingest/claim-next-job";
+const AI_AGENT: &str = "/api/ai-agent/alive";
+const CODE_FIX: &str = "/api/ai-agent-task/get-pending-task";
 
 /// The settings of the Runner that older Kubernetes agent charts install in a cluster.
 const IN_CLUSTER: &[(&str, &str)] = &[
@@ -941,5 +946,143 @@ async fn a_runner_stopped_while_it_registers_signs_off_with_the_key_it_is_given(
     assert_eq!(left.len(), 1);
     assert_eq!(left[0]["agentKey"], "key-1");
     assert!(calls.to(HEARTBEAT).is_empty());
+    Ok(())
+}
+
+fn no_runners_key() -> (StatusCode, Value) {
+    (
+        StatusCode::BAD_REQUEST,
+        json!({"message": "Invalid agentId or agentKey"}),
+    )
+}
+
+fn nothing_to_do() -> (StatusCode, Value) {
+    (StatusCode::OK, json!({"job": null, "task": null}))
+}
+
+/// Before Runners a container of its own did a project's code fixes. The upgrade guide promises
+/// that the Runner's image goes on doing them with that container's ID and key.
+#[tokio::test]
+async fn a_runner_with_an_old_ai_agents_id_and_key_does_its_code_fixes_and_nothing_else(
+) -> TestResult {
+    let log = CapturedLog::default();
+    let _listening = log.listen();
+    let calls = run_with(
+        &[],
+        in_a_hurry,
+        Arc::new(|path: &str, _: usize| match path {
+            HEARTBEAT => no_runners_key(),
+            AI_AGENT => (
+                StatusCode::OK,
+                json!({"status": "ok", "agentKind": "AIAgent"}),
+            ),
+            _ => nothing_to_do(),
+        }),
+        |calls| !calls.to(CODE_FIX).is_empty() && calls.to(HEARTBEAT).len() >= 4,
+        Duration::from_secs(20),
+    )
+    .await?;
+    let heartbeats = calls.to(HEARTBEAT);
+    let check_ins = calls.to(AI_AGENT);
+    assert_eq!(check_ins[0]["aiAgentId"], heartbeats[0]["agentId"]);
+    assert_eq!(check_ins[0]["aiAgentKey"], heartbeats[0]["agentKey"]);
+    assert_eq!(calls.to(CODE_FIX)[0]["aiAgentId"], heartbeats[0]["agentId"]);
+    // The agent is there as long as it says so.
+    assert!(check_ins.len() + 1 >= heartbeats.len(), "{check_ins:?}");
+    assert!(calls.to(CLAIM).is_empty(), "{calls:?}");
+    let said: Vec<String> = log
+        .lines()
+        .into_iter()
+        .filter(|line| line.contains("Registered with legacy AI Agent credentials."))
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("Create a Runner under Runbooks > Runners and switch to its id and key"),
+        "{said:?}"
+    );
+    Ok(())
+}
+
+/// An ID and key that are no AI agent's either change nothing: the Runner asks for no work and
+/// sends its heartbeat again. A global AI agent's are told what to start instead, and so is
+/// whoever reads the Runner's log.
+#[tokio::test]
+async fn a_runner_whose_id_and_key_are_no_ai_agents_goes_on_as_a_runner() -> TestResult {
+    let refused = |said: &str| (StatusCode::UNAUTHORIZED, json!({ "message": said }));
+    let a_runners_own = (
+        StatusCode::OK,
+        json!({"status": "ok", "agentKind": "Runner"}),
+    );
+    for (answer, says_what_to_start) in [
+        (refused("Invalid aiAgentId or aiAgentKey."), 0),
+        (refused(GLOBAL_AI_AGENT_GONE_MESSAGE), 1),
+        (a_runners_own, 0),
+    ] {
+        let log = CapturedLog::default();
+        let _listening = log.listen();
+        let to_an_agent = answer.clone();
+        let calls = run_with(
+            &[],
+            in_a_hurry,
+            Arc::new(move |path: &str, seen: usize| match path {
+                HEARTBEAT if seen < 4 => no_runners_key(),
+                HEARTBEAT => (StatusCode::OK, granting(true, false)),
+                AI_AGENT => to_an_agent.clone(),
+                _ => nothing_to_do(),
+            }),
+            |calls| !calls.to(CLAIM).is_empty(),
+            Duration::from_secs(20),
+        )
+        .await?;
+        assert_eq!(calls.to(AI_AGENT).len(), 1, "{answer:?}");
+        assert!(calls.to(CODE_FIX).is_empty(), "{answer:?}");
+        let order = calls
+            .0
+            .lock()
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>();
+        let claimed_after = order.iter().take_while(|path| *path != CLAIM);
+        let heartbeats = claimed_after.filter(|path| *path == HEARTBEAT).count();
+        assert!(heartbeats >= 5, "{answer:?}: {order:?}");
+        let lines = log.lines();
+        let with = |text: &str| lines.iter().filter(|line| line.contains(text)).count();
+        assert_eq!(
+            with(GLOBAL_AI_AGENT_GONE_MESSAGE),
+            says_what_to_start,
+            "{answer:?}"
+        );
+        assert_eq!(with("legacy AI Agent credentials"), 0, "{answer:?}");
+        assert_eq!(
+            with("HTTP 400: Invalid agentId or agentKey"),
+            1,
+            "{answer:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Its heartbeat was refused for a while. Once one is accepted it is the Runner it is, whatever
+/// the server said of its ID and key as an AI agent's.
+#[tokio::test]
+async fn an_accepted_heartbeat_makes_a_runner_of_an_ai_agent_again() -> TestResult {
+    let calls = run_with(
+        &[],
+        in_a_hurry,
+        Arc::new(|path: &str, seen: usize| match path {
+            HEARTBEAT if seen < 3 => no_runners_key(),
+            HEARTBEAT if seen == 3 => (StatusCode::OK, granting(true, false)),
+            HEARTBEAT => no_runners_key(),
+            AI_AGENT => (StatusCode::OK, json!({"status": "ok"})),
+            _ => nothing_to_do(),
+        }),
+        |calls| !calls.to(CLAIM).is_empty() && calls.to(HEARTBEAT).len() >= 8,
+        Duration::from_secs(20),
+    )
+    .await?;
+    assert!(!calls.to(CLAIM).is_empty());
+    assert!(calls.to(HEARTBEAT).len() >= 8);
+    // Refused again later, it is not taken for an AI agent any more.
+    assert_eq!(calls.to(AI_AGENT).len(), 3);
     Ok(())
 }

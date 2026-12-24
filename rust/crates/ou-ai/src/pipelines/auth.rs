@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, HeaderName};
 use ou_base_api::{resolve_caller, AuthRequestInput};
 use ou_db_pg::{InteractionProps, UserType};
 use ou_http_kit::{SsrfError, SsrfPolicy};
-use ou_security::{ComponentKeyKind, WrongKeyRefusal};
+use ou_security::{ComponentKeyKind, WrongKeyRefusal, GLOBAL_AI_AGENT_GONE_MESSAGE};
 use ou_telemetry::exception::sha256_hex;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -436,7 +436,7 @@ pub(super) async fn authenticate_ai_agent(
     if let Some(agent) = right_agent {
         if agent.project_id.is_none() {
             return Err(AiError::Unauthorized(
-                "Global AI agents are retired; configure a global Runner instead.".to_string(),
+                GLOBAL_AI_AGENT_GONE_MESSAGE.to_string(),
             ));
         }
         return Ok(Some(agent));
