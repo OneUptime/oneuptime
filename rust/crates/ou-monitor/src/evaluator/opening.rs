@@ -8,6 +8,7 @@ use crate::grouping::PerKeyMatch;
 use crate::json::items;
 use crate::records::NamedExceptions;
 use crate::records::{OpenRecord, OwnRecords, RecordToOpen, SeriesToOpen};
+use ou_workers::executors::monitors::{not_opened_job, NotOpened};
 
 /// The series that met one criteria, in the order they were judged.
 pub(super) struct SeriesOfCriteria<'a> {
@@ -77,6 +78,9 @@ pub(super) struct ToOpen<'a> {
     pub(super) series: Vec<SeriesToOpen<'a>>,
 }
 
+/// The records that are opened of each, in their order.
+pub(super) type Planned<'a> = Vec<(&'a ToOpen<'a>, Vec<RecordToOpen<'a>>)>;
+
 /// What keeps a check from opening a record.
 pub(super) struct OpeningPass<'a> {
     /// The records still open once those that ended are resolved.
@@ -130,24 +134,48 @@ impl PgMonitorEvaluator {
     }
 
     /// Opens the records in `to_open` that are not open yet, in their order, and notes them in
-    /// the evaluation and, by record, the series each is about. What a record keeps of the
-    /// evaluation is put together only when one opens: a monitor that stays down is checked
-    /// every minute with its incident open already.
+    /// the evaluation and, by record, the series each is about. A message that is judged again
+    /// opened some of them the first time: they are its own as well.
     pub(super) async fn open_records(
         &self,
         judged: &Judged<'_>,
         pass: &OpeningPass<'_>,
         to_open: &[ToOpen<'_>],
-        summary: &MonitorEvaluationSummary,
+        summary: &mut MonitorEvaluationSummary,
         evaluation: &mut Evaluation,
         record_fingerprints: &mut HashMap<Uuid, String>,
     ) -> Result<(), EvaluationError> {
+        let mut planned = self.plan_records(judged, pass, to_open).await;
+        for (one, records) in &mut planned {
+            let opened = self
+                .records
+                .take_out_opened(one.kind, judged.monitor_id, records);
+            evaluation.opened(one.kind).extend(opened.await?);
+        }
+        self.open_planned(
+            judged,
+            pass.guard,
+            &planned,
+            summary,
+            evaluation,
+            record_fingerprints,
+        )
+        .await
+    }
+
+    /// The records in `to_open` that are not open yet.
+    pub(super) async fn plan_records<'a>(
+        &self,
+        judged: &Judged<'_>,
+        pass: &OpeningPass<'_>,
+        to_open: &'a [ToOpen<'a>],
+    ) -> Planned<'a> {
         let own_records = if items(judged.check.get(SILENT_SERIES)).is_empty() {
             OwnRecords::OfTheFirst
         } else {
             OwnRecords::AllAreSilent
         };
-        let mut planned: Vec<(&ToOpen<'_>, Vec<RecordToOpen<'_>>)> = Vec::new();
+        let mut planned = Vec::with_capacity(to_open.len());
         for one in to_open {
             let open = match one.kind {
                 RecordKind::Incident => pass.open_incidents,
@@ -177,11 +205,24 @@ impl PgMonitorEvaluator {
                     records = to_open_for(&series);
                 }
             }
-            if !records.is_empty() {
-                planned.push((one, records));
-            }
+            planned.push((one, records));
         }
-        if planned.is_empty() {
+        planned
+    }
+
+    /// Opens the `planned` records. What a record keeps of the evaluation is put together only
+    /// when one opens: a monitor that stays down is checked every minute with its incident open
+    /// already.
+    pub(super) async fn open_planned(
+        &self,
+        judged: &Judged<'_>,
+        guard: &EvaluationLockGuard,
+        planned: &Planned<'_>,
+        summary: &mut MonitorEvaluationSummary,
+        evaluation: &mut Evaluation,
+        record_fingerprints: &mut HashMap<Uuid, String>,
+    ) -> Result<(), EvaluationError> {
+        if planned.iter().all(|(_, records)| records.is_empty()) {
             return Ok(());
         }
 
@@ -209,31 +250,105 @@ impl PgMonitorEvaluator {
         let monitor = (monitor.project_id, monitor.identity.monitor_type.as_str());
         let mut exceptions = NamedExceptions::of_check(self, monitor, judged.step, judged.now);
         let mut evidence = build_record_evidence(judged, summary);
-        for (one, records) in &planned {
+        let mut not_opened = Vec::new();
+        for (one, records) in planned {
             evidence.evaluation_details = build_evaluation_details(judged, one.criteria, summary);
             let named = exceptions.for_records(one.criteria, records).await;
             judged.resources.name_exceptions(named);
             let opening = opening_of(judged, one.criteria, one.root_cause);
             for record in records {
                 // A lost lock stops all of it: another server judges the monitor now.
-                ensure_lock_held(pass.guard)?;
+                ensure_lock_held(guard)?;
                 let opened = self
                     .records
                     .open_planned_record(one.kind, &opening, record, Some(&evidence))
                     .await;
-                let Some(id) = opened else {
-                    continue;
-                };
-                if let Some(series) = record.series_fingerprint() {
-                    record_fingerprints.insert(id, series.to_string());
-                }
-                match one.kind {
-                    RecordKind::Incident => evaluation.incidents_opened.push(id),
-                    RecordKind::Alert => evaluation.alerts_opened.push(id),
+                match opened {
+                    Ok(Some(id)) => {
+                        if let Some(series) = record.series_fingerprint() {
+                            record_fingerprints.insert(id, series.to_string());
+                        }
+                        evaluation.opened(one.kind).push(id);
+                    }
+                    Ok(None) => {}
+                    // The database is away. The check is judged again, which opens the rest.
+                    Err(error) if error.may_pass() && self.records.queue().is_some() => {
+                        return Err(error.into());
+                    }
+                    // One series must not keep the others from having their record.
+                    Err(error) => {
+                        self.tell_not_opened(one.kind, &opening, record, &error)
+                            .await;
+                        let series = record.series_fingerprint();
+                        not_opened.push(record_not_opened(one.kind, series, &error, judged.now));
+                    }
                 }
             }
         }
+        summary.events.extend(not_opened);
         Ok(())
+    }
+
+    /// Says in the server's log that a record cannot be opened, and has the monitor's owners told:
+    /// nobody is paged for it.
+    async fn tell_not_opened(
+        &self,
+        kind: RecordKind,
+        opening: &Opening<'_>,
+        record: &RecordToOpen<'_>,
+        error: &RecordsError,
+    ) {
+        let (monitor_id, noun) = (opening.monitor_id, kind.noun());
+        let of_series = record.series_fingerprint();
+        let of_series = of_series.map(|series| format!(" for series {series}"));
+        let of_series = of_series.unwrap_or_default();
+        tracing::error!("{monitor_id} - Failed to create {noun}{of_series}: {error}");
+        let Some(queue) = self.records.queue() else {
+            return;
+        };
+        let what = not_opened(kind, record.title(kind, opening));
+        let notice = not_opened_job(monitor_id, &what, &record.source(kind, opening.criteria));
+        if let Err(error) = queue.enqueue(&notice).await {
+            tracing::error!(%monitor_id, %error, "The owners could not be told that an incident or alert cannot be opened");
+        }
+    }
+}
+
+/// What the owners of a monitor are told of a record with this title that is not opened.
+pub(super) fn not_opened(kind: RecordKind, title: String) -> NotOpened {
+    match kind {
+        RecordKind::Incident => NotOpened::Incident(title),
+        RecordKind::Alert => NotOpened::Alert(title),
+    }
+}
+
+/// What the monitor's log says of a record of `kind` that could not be opened, for a series or for
+/// the monitor as a whole.
+pub(super) fn record_not_opened(
+    kind: RecordKind,
+    series: Option<&str>,
+    error: &RecordsError,
+    now: DateTime<Utc>,
+) -> MonitorEvaluationEvent {
+    let (noun, title) = match kind {
+        RecordKind::Incident => ("incident", "Incident creation failed"),
+        RecordKind::Alert => ("alert", "Alert creation failed"),
+    };
+    let error = error.in_words();
+    let message = match series {
+        Some(series) => format!("Could not create an {noun} for series {series}: {error}"),
+        None => format!("Could not create an {noun}: {error}"),
+    };
+    MonitorEvaluationEvent {
+        event_type: format!("{noun}-skipped"),
+        title: title.to_string(),
+        message: Some(message),
+        at: Some(now),
+        related_status_id: None,
+        related_incident_id: None,
+        related_alert_id: None,
+        series_fingerprint: series.map(str::to_string),
+        not_evaluated_reason: None,
     }
 }
 

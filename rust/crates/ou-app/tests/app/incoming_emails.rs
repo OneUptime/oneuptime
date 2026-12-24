@@ -224,3 +224,102 @@ async fn no_row_written_of_an_email_says_where_it_was_sent_on_its_stack() -> Tes
     pool.close().await;
     Ok(())
 }
+
+#[test]
+fn what_postgresql_refused_for_a_moment_is_opened_later_and_pages_once() -> TestResult {
+    on_a_stack_of_its_own(what_postgresql_refused_is_opened_later_on_its_stack)
+}
+
+/// Issue #17754: an email comes once. PostgreSQL has no connection left just as its incident and
+/// its alert are to be written.
+async fn what_postgresql_refused_is_opened_later_on_its_stack() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let Some((database, _clickhouse)) = fresh_clickhouse_tables(&["MonitorLogV4"]).await? else {
+        return Ok(());
+    };
+    let pool = services.db.connect().await?;
+    let [project, policy] = [(); 2].map(|()| Uuid::new_v4());
+    let key = monitors(&pool, project, "nightly-backups-4712").await?;
+    let of_criteria = "value,monitorStepsInstanceArray,0,value,monitorCriteria,value,monitorCriteriaInstanceArray,0,value";
+    let refuse_the_first = |table: &str| {
+        format!(
+            r#"UPDATE "Monitor" SET "monitorSteps" = jsonb_set("monitorSteps",
+                   '{{{of_criteria},{templates},0,onCallPolicyIds}}', '["{policy}"]');
+               CREATE SEQUENCE "tries_{table}";
+               CREATE FUNCTION "refuse_{table}"() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN
+                 IF nextval('"tries_{table}"') = 1 THEN
+                   RAISE EXCEPTION 'too many clients already' USING ERRCODE = '53300';
+                 END IF;
+                 RETURN NEW;
+               END $$;
+               CREATE TRIGGER "refuse" BEFORE INSERT ON "{table}"
+               FOR EACH ROW EXECUTE FUNCTION "refuse_{table}"();"#,
+            templates = if table == "Incident" {
+                "incidents"
+            } else {
+                "alerts"
+            },
+        )
+    };
+    let setup = format!(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug")
+           VALUES ('{policy}', 1, '{project}', 'Shop', 'shop-{project}');
+           {}{}"#,
+        refuse_the_first("Incident"),
+        refuse_the_first("Alert")
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(setup))
+        .execute(&pool)
+        .await?;
+
+    let files = image()?;
+    let settings = [
+        ("CLICKHOUSE_DATABASE", database.database()),
+        ("ENCRYPTION_SECRET", ENCRYPTION_SECRET),
+        ("ONEUPTIME_SECRET", CLUSTER_KEY),
+        ("INBOUND_EMAIL_DOMAIN", DOMAIN),
+        ("INBOUND_EMAIL_WEBHOOK_SECRET", WEBHOOK_SECRET),
+    ];
+    let server = compose(&services.env(&settings), files.path(), Vec::new()).await?;
+    mounted(&server).await?;
+    let webhook = format!("/incoming-email/sendgrid/{WEBHOOK_SECRET}");
+    let email = email_to(&format!("monitor-{key}@{DOMAIN}"));
+    let answer = post_json(&server.router, &webhook, &email, &[]).await?;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+
+    let started = Instant::now();
+    loop {
+        let (opened, waiting): (Vec<i64>, i64) = sqlx::query_as(
+            r#"SELECT ARRAY[(SELECT COUNT(*) FROM "Incident"), (SELECT COUNT(*) FROM "Alert"),
+                          (SELECT COUNT("triggeredByIncidentId") FROM "OnCallDutyPolicyExecutionLog"),
+                          (SELECT COUNT("triggeredByAlertId") FROM "OnCallDutyPolicyExecutionLog")],
+                      (SELECT COUNT(*) FROM "ou_job_list_items")
+                      + (SELECT COUNT(*) FROM "ou_jobs" WHERE "status" IN ('queued', 'running')
+                           AND "queue" IN ('MonitorIngest', 'RecordCreatedFollowUp',
+                                           'monitor-waiting-message', 'monitor-waiting-record'))"#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        if opened == [1, 1, 1, 1] && waiting == 0 {
+            break;
+        }
+        assert!(
+            opened.iter().all(|count| *count < 2) && started.elapsed() < LIMIT,
+            "{opened:?} opened, {waiting} wait"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    for table in ["Incident", "Alert"] {
+        let tries: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "last_value" FROM "tries_{table}""#
+        )))
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(tries, 2, "{table}: refused once, then written");
+    }
+    pool.close().await;
+    Ok(())
+}

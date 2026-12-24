@@ -40,6 +40,9 @@ pub const MONITOR_RAW_QUEUES: [&str; 7] = [
     "probe-network-device-poll-batch",
 ];
 
+/// Where what a monitor was sent, and what it opens, waits while the database is away (`#17754`).
+const WAITING_QUEUES: [&str; 2] = ["monitor-waiting-message", "monitor-waiting-record"];
+
 static REGISTERED_RAW_QUEUES: LazyLock<RwLock<BTreeSet<String>>> =
     LazyLock::new(|| RwLock::new(BTreeSet::new()));
 
@@ -52,10 +55,10 @@ pub(crate) fn register_inspector_raw_queue(name: &str) {
 
 /// Returns all canonical built-in raw queue names (16 probe ingest + probe offline + 7 monitor/email).
 pub fn known_raw_queues() -> Vec<&'static str> {
-    let mut out = Vec::with_capacity(1 + PROBE_INGEST_RAW_QUEUES.len() + MONITOR_RAW_QUEUES.len());
-    out.push(PROBE_OFFLINE_REPORT_QUEUE);
+    let mut out = vec![PROBE_OFFLINE_REPORT_QUEUE];
     out.extend_from_slice(&PROBE_INGEST_RAW_QUEUES);
     out.extend_from_slice(&MONITOR_RAW_QUEUES);
+    out.extend_from_slice(&WAITING_QUEUES);
     out
 }
 
@@ -147,6 +150,7 @@ fn is_known_queue(name: &str) -> bool {
         || name == PROBE_OFFLINE_REPORT_QUEUE
         || PROBE_INGEST_RAW_QUEUES.contains(&name)
         || MONITOR_RAW_QUEUES.contains(&name)
+        || WAITING_QUEUES.contains(&name)
         || REGISTERED_RAW_QUEUES.read().contains(name)
 }
 

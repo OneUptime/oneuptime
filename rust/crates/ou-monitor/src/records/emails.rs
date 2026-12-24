@@ -91,7 +91,8 @@ impl MonitorRecords {
         Ok(found)
     }
 
-    /// How many of the monitor's records of `kind` emails opened in the hour before `now`.
+    /// How many of the monitor's records of `kind` emails opened in the hour before `now`, with
+    /// those that wait to be written.
     pub(crate) async fn opened_by_emails_in_the_hour(
         &self,
         kind: RecordKind,
@@ -111,15 +112,22 @@ impl MonitorRecords {
         .bind(now - ChronoDuration::hours(1))
         .fetch_one(&self.pool)
         .await?;
-        Ok(opened)
+        let waiting = self.waiting_records(monitor_id).await?;
+        let of_an_email = |record: &NewRecord| {
+            let series = record.as_open().series_fingerprint;
+            record.kind == kind && series.is_some_and(|series| series.starts_with("email:"))
+        };
+        let waiting = waiting.iter().filter(|one| of_an_email(&one.record));
+        Ok(opened + i64::try_from(waiting.count()).unwrap_or(i64::MAX))
     }
 
-    /// Adds `note`, Markdown, to an incident or alert as a private note.
+    /// Adds a note, Markdown, to an incident or alert as a private note with this id, unless it
+    /// was added already.
     pub(crate) async fn add_private_note(
         &self,
         project_id: Uuid,
         record: &EmailRecord,
-        note: &str,
+        (id, note): (Uuid, &str),
         now: DateTime<Utc>,
     ) -> Result<(), RecordsError> {
         let table = match record.kind {
@@ -127,6 +135,7 @@ impl MonitorRecords {
             RecordKind::Alert => "AlertInternalNote",
         };
         let mut data = Map::new();
+        data.insert("_id".to_string(), json!(id));
         data.insert("projectId".to_string(), json!(project_id));
         data.insert(
             record.kind.timeline_record_column().to_string(),
@@ -134,7 +143,9 @@ impl MonitorRecords {
         );
         data.insert("note".to_string(), json!(note));
         data.insert("postedAt".to_string(), json!(now.to_rfc3339()));
-        self.create(table, data, Map::new()).await?;
-        Ok(())
+        match self.create(table, data, Map::new()).await {
+            Err(error) if !is_written(&error) => Err(error.into()),
+            _ => Ok(()),
+        }
     }
 }
