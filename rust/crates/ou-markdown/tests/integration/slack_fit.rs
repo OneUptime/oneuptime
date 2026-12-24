@@ -147,6 +147,34 @@ fn cell_past_the_last_header_keeps_its_value() {
 }
 
 #[test]
+fn an_empty_cell_is_left_out_and_each_of_several_rows_begins_with_its_number() {
+    let table = "Before\n| **Service** | Status |\n| --- | --- |\n| API | |\n| | |\n| Web | Up |";
+    assert_eq!(
+        convert_markdown_tables_for_slack(&format!("{table}\n\nAfter")),
+        "Before\n_1._\n**Service:** API\n\n_3._\n**Service:** Web\n**Status:** Up\n\nAfter"
+    );
+    // A row that ends without its `|` has the same columns.
+    assert_eq!(
+        convert_markdown_tables_for_slack("| A | B |\n| --- | --- |\n| 1 | 2"),
+        "**A:** 1\n**B:** 2"
+    );
+}
+
+#[test]
+fn what_is_escaped_in_a_cell_stays_escaped() {
+    assert_eq!(
+        convert_markdown_tables_for_slack("| Name |\n| --- |\n| \\*a\\|b\\* \\[c](d) |"),
+        "**Name:** \\*a|b\\* \\[c](d)"
+    );
+}
+
+#[test]
+fn a_table_in_a_code_block_stays_a_table_until_its_own_fence_ends() {
+    let code = "````\n```\n| A |\n| --- |\n| 1 |\n````\n~~~\n| A |\n| --- |\n```\n| 1 |";
+    assert_eq!(convert_markdown_tables_for_slack(code), code);
+}
+
+#[test]
 fn split_text_that_fits_is_one_section_as_it_is_empty_text_included() {
     assert_eq!(split_slack_section_text("", 10, false), strings(&[""]));
     assert_eq!(
