@@ -94,7 +94,7 @@ async fn a_password_is_read_as_it_was_typed() -> TestResult {
     let (status, _, answer) = app.post("/api/identity/login", login(&spaced)).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let (status, _, answer) = app.post("/api/identity/login", login(&password())).await?;
-    let refused = message("Invalid login: Email or password does not match.");
+    let refused = message("Email or password does not match.");
     assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused));
 
     // Spaces alone are no password.

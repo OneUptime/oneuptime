@@ -78,6 +78,22 @@ pub(super) fn request_cookies(headers: &HeaderMap) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
+/// A refusal of a route that throws each of its refusals on Node: its words are answered in
+/// `error` ([`AuthError::into_thrown_response`]).
+pub(super) struct ThrownRefusal(AuthError);
+
+impl From<AuthError> for ThrownRefusal {
+    fn from(refusal: AuthError) -> Self {
+        Self(refusal)
+    }
+}
+
+impl IntoResponse for ThrownRefusal {
+    fn into_response(self) -> Response {
+        self.0.into_thrown_response()
+    }
+}
+
 /// Adds `cookies` as `Set-Cookie` headers; values are percent-encoded where
 /// they need it, so each makes a header value (one that could not is left
 /// out).
@@ -333,7 +349,7 @@ pub(super) async fn link_account_that_may_sign_in(
             state.config.previous_encryption_secret.as_deref(),
         )?;
         return Err(AuthError::BadData(
-            "Email or password does not match.".to_string(),
+            WRONG_EMAIL_OR_PASSWORD_MESSAGE.to_string(),
         ));
     }
     let link = AttemptedSignIn::by(SignInMethod::SignInLink);
@@ -435,7 +451,7 @@ pub(super) async fn verify_password_credentials(
             state.config.previous_encryption_secret.as_deref(),
         )?;
         return Err(AuthError::BadData(
-            "Invalid login: Email or password does not match.".to_string(),
+            WRONG_EMAIL_OR_PASSWORD_MESSAGE.to_string(),
         ));
     };
 
@@ -446,7 +462,7 @@ pub(super) async fn verify_password_credentials(
             state.config.previous_encryption_secret.as_deref(),
         )?;
         return Err(AuthError::BadData(
-            "Invalid login: Email or password does not match.".to_string(),
+            WRONG_EMAIL_OR_PASSWORD_MESSAGE.to_string(),
         ));
     }
 
@@ -466,7 +482,7 @@ pub(super) async fn verify_password_credentials(
     if !outcome.matched {
         failed(SignInFailureReason::WrongPassword);
         return Err(AuthError::BadData(
-            "Invalid login: Email or password does not match.".to_string(),
+            WRONG_EMAIL_OR_PASSWORD_MESSAGE.to_string(),
         ));
     }
     if outcome.needs_upgrade {
@@ -808,6 +824,8 @@ pub(super) async fn finish_second_step(state: &IdentityAppState, user: &mut User
     }
 }
 
+/// Which of the two is wrong is not said.
+const WRONG_EMAIL_OR_PASSWORD_MESSAGE: &str = "Email or password does not match.";
 /// Node's `TWO_FACTOR_MESSAGES` (Common/Types/Accounts/SignInMessages).
 pub(super) const TWO_FACTOR_WRONG_CODE_MESSAGE: &str =
     "That code is not right. Enter the 6-digit code your authenticator app shows now.";
