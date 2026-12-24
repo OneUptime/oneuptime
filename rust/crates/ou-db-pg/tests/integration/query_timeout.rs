@@ -5,6 +5,8 @@ use ou_db_pg::{CancelOnTimeoutPool, SqlxPgExecutor};
 use ou_testkit::{SilentRelay, TestPgDatabase};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
+use std::future::Future;
+use std::pin::pin;
 use std::time::{Duration, Instant};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -270,6 +272,82 @@ async fn transaction_statement_timeout_cancels_rolls_back_and_refuses_further_st
 
     tokio::time::timeout(Duration::from_secs(3), pool.close()).await?;
     drop(timed);
+    Ok(())
+}
+
+/// Goes away from `beginning` at the worst moment: PostgreSQL has begun the transaction in its
+/// process `pid`, and nobody has heard of it yet.
+async fn go_away_once_begun<T>(
+    beginning: impl Future<Output = T>,
+    watch: &PgPool,
+    pid: i32,
+) -> TestResult {
+    let mut beginning = pin!(beginning);
+    let give_up_at = Instant::now() + SOON;
+    loop {
+        if futures::poll!(beginning.as_mut()).is_ready() {
+            return Err("the transaction was there before anybody could go away".into());
+        }
+        // Nobody reads the answer to what was just sent.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let is_begun = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                             WHERE pid = $1 AND state = 'idle in transaction')",
+        )
+        .bind(pid)
+        .fetch_one(watch)
+        .await?;
+        if is_begun {
+            return Ok(());
+        }
+        if Instant::now() > give_up_at {
+            return Err("no transaction was begun".into());
+        }
+    }
+}
+
+/// A request whose client goes away, or a job whose time is over, can end while its transaction
+/// begins. What others write over the same connection later is no part of that transaction.
+#[tokio::test]
+async fn a_transaction_whose_caller_goes_away_while_it_begins_is_handed_to_nobody_else(
+) -> TestResult {
+    let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+    let watch = PgPool::connect(db.url()).await?;
+    sqlx::query("CREATE TABLE written_later (id INT PRIMARY KEY)")
+        .execute(&watch)
+        .await?;
+    // One connection: whoever comes next gets the one the transaction was begun on.
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(db.url())
+        .await?;
+    let timed = CancelOnTimeoutPool::new(pool.clone(), Some(LIMIT));
+
+    for (id, is_timed) in [(1, true), (2, false)] {
+        let pid = backend_pid(&timed).await?;
+        if is_timed {
+            go_away_once_begun(timed.begin(), &watch, pid).await?;
+        } else {
+            go_away_once_begun(pool.begin(), &watch, pid).await?;
+        }
+        timed
+            .execute_with(|conn| {
+                Box::pin(async move {
+                    sqlx::query("INSERT INTO written_later (id) VALUES ($1)")
+                        .bind(id)
+                        .execute(conn)
+                        .await
+                        .map(|_| ())
+                })
+            })
+            .await?;
+        let is_there: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM written_later WHERE id = $1)")
+                .bind(id)
+                .fetch_one(&watch)
+                .await?;
+        assert!(is_there, "row {id} was written, and nobody else sees it");
+    }
     Ok(())
 }
 
