@@ -9,6 +9,7 @@
 //! - `ServerProducts` enforcement via `GlobalConfig.serverProducts` toggling `"incidents"`,
 //!   `"alerts"`, and `"on-call"` across real Axum HTTP routes.
 
+use crate::readiness_pg::without_a_method;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -38,7 +39,7 @@ use ou_domain_incidents::live_ai::{
     AI_INCIDENT_INTERNAL_NOTE_FEATURE, AI_INCIDENT_POSTMORTEM_FEATURE,
     AI_INCIDENT_PUBLIC_NOTE_FEATURE,
 };
-use ou_domain_incidents::live_notifications::{LiveNotificationDispatcher, SETUP_REMINDER_SUBJECT};
+use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::policy_runs::user_on_call_pending::USER_ON_CALL_EXECUTE_PENDING;
@@ -942,7 +943,7 @@ async fn pg_user_readiness_methods_masking_undelivered_coverage_and_reminders() 
     )
     .bind(Uuid::parse_str(PROJ)?)
     .bind(Uuid::parse_str(ADA)?)
-    .bind(SETUP_REMINDER_SUBJECT)
+    .bind("Finish your on-call notification setup in Acme Corp")
     .bind(email_log_time)
     .execute(&pool)
     .await?;
@@ -1154,13 +1155,19 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
     assert!(!opted_out);
     assert_eq!(transports.sent.lock().len(), 1);
 
-    // 4. dispatch_setup_reminder loads User.email & Project.name and sends exact subject.
-    strict_dispatcher.dispatch_setup_reminder(PROJ, ADA).await?;
+    // 4. dispatch_setup_reminder names the project and goes to the person's own address.
+    let ada = without_a_method(ADA.parse()?, "ada@example.com");
+    strict_dispatcher
+        .dispatch_setup_reminder(PROJ, &ada)
+        .await?;
     {
         let sent = transports.sent.lock();
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[1].to, "ada@example.com");
-        assert_eq!(sent[1].subject, SETUP_REMINDER_SUBJECT);
+        assert_eq!(
+            sent[1].subject,
+            "Action needed: nothing can page you in Acme Corp"
+        );
         assert!(sent[1].html.contains("Acme Corp"));
     }
 
@@ -1994,7 +2001,7 @@ async fn server_products_enforces_incidents_alerts_and_oncall_write_routes() -> 
         (format!("/on-call-page/seen/incident/{INC_1}"), json!({})),
         (
             "/on-call-readiness/send-setup-reminder".to_string(),
-            json!({ "userId": ADA }),
+            json!({ "userIds": [ADA] }),
         ),
         (
             "/on-call-test-page/page-person".to_string(),
