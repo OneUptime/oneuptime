@@ -69,6 +69,7 @@ pub mod tzif;
 pub mod video_calls;
 pub mod voice_sms;
 pub mod webhook_address;
+pub mod webhook_target;
 pub mod whatsapp_setup;
 pub mod whatsapp_store;
 pub mod whatsapp_templates;

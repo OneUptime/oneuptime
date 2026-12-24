@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use axum::Router;
+use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::testing::TestCa;
-use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
+use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::voice_sms::{
     AlternativeProviderConfig, AlternativeTelephonyDispatcher, TelephonyProviderKind,
@@ -35,8 +36,16 @@ const INTERNAL: &str = "dial postgres://admin:hunter22@10.0.0.9:5432/prod: conne
 /// The dispatcher of an installation with these `ALLOW_PRIVATE_NETWORK_WEBHOOKS` and
 /// `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST`.
 fn installation(allow: Option<&str>, allowlist: Option<&str>) -> AlternativeTelephonyDispatcher {
-    AlternativeTelephonyDispatcher::new()
-        .with_ssrf_policy(ssrf_policy_from_webhook_env(allow, allowlist))
+    let settings = [
+        ("ALLOW_PRIVATE_NETWORK_WEBHOOKS", allow),
+        ("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", allowlist),
+    ];
+    let env = EnvSource::from_pairs(
+        settings
+            .into_iter()
+            .filter_map(|(name, value)| value.map(|value| (name, value))),
+    );
+    AlternativeTelephonyDispatcher::new().with_ssrf_policy(webhook_ssrf_policy(&env))
 }
 
 fn gateway_at(url: &str) -> AlternativeProviderConfig {

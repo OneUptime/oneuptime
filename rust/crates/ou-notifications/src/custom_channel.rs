@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use ou_config::{ConfigWarning, EnvSource};
+use ou_config::{should_block_private_addresses, ConfigWarning, EnvSource};
 use ou_http_kit::{SsrfPolicy, TrustRoots, WebhookAllowlist};
 use rand::RngCore;
 use rustls::pki_types::pem::PemObject;
@@ -75,15 +75,24 @@ fn allows_private_network_webhooks(allow_private_raw: Option<&str>) -> bool {
     allow_private_raw == Some("true")
 }
 
-/// Builds a webhook [`SsrfPolicy`] from `ALLOW_PRIVATE_NETWORK_WEBHOOKS` and
-/// `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` values (`#14456` Findings 3 & 4).
-pub fn ssrf_policy_from_webhook_env(
-    allow_private_raw: Option<&str>,
-    allowlist_raw: Option<&str>,
-) -> SsrfPolicy {
+/// What a project's webhooks and workflow steps may reach on this installation: public addresses,
+/// private ones with `ALLOW_PRIVATE_NETWORK_WEBHOOKS`, and whatever
+/// `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` names (`#14456`).
+///
+/// Where private addresses are blocked for the whole installation (`BILLING_ENABLED`,
+/// `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`), a refusal does not say what a host name was found to
+/// be: the people of a project are not those who run the server's network (Node's
+/// `DataSourceEgressGuard.shouldIncludeResolutionDetail`).
+pub fn webhook_ssrf_policy(env: &EnvSource) -> SsrfPolicy {
+    let mut warnings = Vec::new();
+    let is_billed = env.parse_switch("BILLING_ENABLED", false, true, &mut warnings);
+    let listed = env.get("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST");
     SsrfPolicy {
-        allow_private_networks: allows_private_network_webhooks(allow_private_raw),
-        allowlist: WebhookAllowlist::read(allowlist_raw.unwrap_or_default()).entries,
+        allow_private_networks: allows_private_network_webhooks(
+            env.get("ALLOW_PRIVATE_NETWORK_WEBHOOKS"),
+        ),
+        allowlist: WebhookAllowlist::read(listed.unwrap_or_default()).entries,
+        opaque_errors: should_block_private_addresses(env, is_billed, &mut warnings),
         ..SsrfPolicy::default()
     }
 }
@@ -106,12 +115,22 @@ pub fn webhook_allowlist_warning(env: &EnvSource) -> Option<ConfigWarning> {
     })
 }
 
-/// Builds a webhook [`SsrfPolicy`] reading `ALLOW_PRIVATE_NETWORK_WEBHOOKS` and
-/// `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` from the current process environment.
+/// [`webhook_ssrf_policy`] of the settings that `lookup` finds.
+pub fn webhook_ssrf_policy_from_lookup(lookup: impl Fn(&str) -> Option<String>) -> SsrfPolicy {
+    let settings = [
+        "ALLOW_PRIVATE_NETWORK_WEBHOOKS",
+        "PRIVATE_NETWORK_WEBHOOK_ALLOWLIST",
+        "BILLING_ENABLED",
+        "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+    ]
+    .into_iter()
+    .filter_map(|name| lookup(name).map(|value| (name, value)));
+    webhook_ssrf_policy(&EnvSource::from_pairs(settings))
+}
+
+/// [`webhook_ssrf_policy`] of this process's own environment.
 pub fn webhook_ssrf_policy_from_process_env() -> SsrfPolicy {
-    let allow = std::env::var("ALLOW_PRIVATE_NETWORK_WEBHOOKS").ok();
-    let allowlist = std::env::var("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST").ok();
-    ssrf_policy_from_webhook_env(allow.as_deref(), allowlist.as_deref())
+    webhook_ssrf_policy_from_lookup(|name| std::env::var(name).ok())
 }
 
 /// Named `{ id, name }` reference embedded in v1 custom channel payloads.
@@ -1689,14 +1708,20 @@ mod tests {
 
     #[test]
     fn webhook_ssrf_policy_parses_allow_private_and_allowlist() {
-        let strict = ssrf_policy_from_webhook_env(None, None);
+        let policy = |pairs: &[(&str, &str)]| {
+            webhook_ssrf_policy(&EnvSource::from_pairs(pairs.iter().copied()))
+        };
+        let strict = policy(&[]);
         assert!(!strict.allow_private_networks);
         assert!(strict.allowlist.is_empty());
 
-        let relaxed = ssrf_policy_from_webhook_env(
-            Some("true"),
-            Some("10.0.0.0/8, *.corp.internal, webhook.lan"),
-        );
+        let relaxed = policy(&[
+            ("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true"),
+            (
+                "PRIVATE_NETWORK_WEBHOOK_ALLOWLIST",
+                "10.0.0.0/8, *.corp.internal, webhook.lan",
+            ),
+        ]);
         assert!(relaxed.allow_private_networks);
         assert_eq!(relaxed.allowlist.len(), 3);
 
@@ -1733,7 +1758,7 @@ mod tests {
             ("192.168.0.0/16 10.0.0.0/8", "http://10.1.2.3/hooks/abc"),
             ("10.0.0.0/8", "http://[::ffff:10.1.2.3]/hooks/abc"),
         ] {
-            let policy = ssrf_policy_from_webhook_env(None, Some(entries));
+            let policy = policy(&[("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", entries)]);
             assert!(
                 policy.validate_url_and_ips(called, &private).is_ok(),
                 "{entries}"
@@ -1753,7 +1778,7 @@ mod tests {
 
         // Only `true` as written opens private addresses, as in Node: a near miss keeps them shut.
         for near_miss in ["TRUE", "True", "1", "yes", "on", " true"] {
-            let policy = ssrf_policy_from_webhook_env(Some(near_miss), None);
+            let policy = policy(&[("ALLOW_PRIVATE_NETWORK_WEBHOOKS", near_miss)]);
             assert!(!policy.allow_private_networks, "{near_miss:?}");
             assert!(
                 !allows_private_network_webhooks(Some(near_miss)),
@@ -1781,6 +1806,29 @@ mod tests {
                 message: "PRIVATE_NETWORK_WEBHOOK_ALLOWLIST has entries that are neither a host name nor an address, so they allow nothing: \"10.0.0.256\", \"host..name\". Write a host name, *.example.internal, an IP address or a range such as 10.20.0.0/16.".to_string(),
             })
         );
+    }
+
+    #[test]
+    fn a_refusal_explains_a_host_name_unless_the_installation_blocks_private_addresses() {
+        let explains = |pairs: &[(&str, &str)]| {
+            !webhook_ssrf_policy(&EnvSource::from_pairs(pairs.iter().copied())).opaque_errors
+        };
+        assert!(explains(&[]));
+        assert!(explains(&[("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true")]));
+        assert!(explains(&[(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            "false"
+        )]));
+        assert!(!explains(&[("BILLING_ENABLED", "true")]));
+        assert!(!explains(&[(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            "true"
+        )]));
+        // Webhooks that may reach private addresses do not change whose network it is.
+        assert!(!explains(&[
+            ("BILLING_ENABLED", "true"),
+            ("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true"),
+        ]));
     }
 
     #[test]

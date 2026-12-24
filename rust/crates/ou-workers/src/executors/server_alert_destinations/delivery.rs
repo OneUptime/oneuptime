@@ -14,7 +14,7 @@ use ou_http_kit::{
     sign_oneuptime_webhook, trusting_process_roots, AddressTier, SsrfError, SsrfPolicy,
     WEBHOOK_PRIVATE_NETWORK_HINT,
 };
-use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
+use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::slack::{markdown_to_slack_mrkdwn, SlackClient, SlackError};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError};
 use ou_notifications::webhook_address::{mask_webhook_address, mask_webhook_address_in};
@@ -140,12 +140,7 @@ impl DestinationPoster {
 
     /// Under the webhook settings of `env`.
     pub fn from_env(env: &EnvSource) -> Self {
-        Self::new(ssrf_policy_from_webhook_env(
-            env.get_non_empty("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
-                .as_deref(),
-            env.get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
-                .as_deref(),
-        ))
+        Self::new(webhook_ssrf_policy(env))
     }
 
     /// Waits `delays` before trying again, in place of 1s and 2s.

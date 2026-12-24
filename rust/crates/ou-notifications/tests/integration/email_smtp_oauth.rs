@@ -459,8 +459,8 @@ fn the_service_shows_no_credentials_when_printed() {
 }
 
 /// Regression test for CRITICAL #6B: default `SmtpOAuthService` MUST block
-/// loopback, RFC 1918 private, and cloud metadata token URLs via SSRF policy
-/// before any network connection is attempted.
+/// loopback, RFC 1918 private, and cloud metadata token URLs before any network
+/// connection is attempted.
 #[tokio::test]
 async fn default_oauth_service_blocks_ssrf_token_urls() -> TestResult {
     let (local_url, requests) = token_endpoint(200, token_per_request).await?;
@@ -481,9 +481,14 @@ async fn default_oauth_service_blocks_ssrf_token_urls() -> TestResult {
         let res = service
             .get_access_token(&client_credentials(blocked_url, "secret"))
             .await;
+        // Refused in the words of Node's guard, or not found where the name means nothing.
+        let is_refusal = |words: &str| {
+            words.starts_with("OAuth token URL ")
+                || words.starts_with("Could not resolve oauth token url host ")
+        };
         assert!(
-            matches!(&res, Err(EmailError::OAuth(m)) if m.contains("SSRF")),
-            "expected SSRF block for {blocked_url}, got {res:?}"
+            matches!(&res, Err(EmailError::OAuth(words)) if is_refusal(words)),
+            "expected a refusal of {blocked_url}, got {res:?}"
         );
     }
     assert!(

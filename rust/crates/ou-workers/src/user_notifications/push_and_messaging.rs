@@ -1165,9 +1165,15 @@ impl ChannelDispatcher {
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
         let req_body = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
-        let resolved_ips = resolve_url_ips(webhook_url).await;
-        let res = match resolved_ips {
-            Ok(ips) => send_signed_webhook(
+        let target = allowed_webhook_target(
+            &self.webhook_ssrf_policy,
+            self.host_resolver.as_ref(),
+            "Webhook URL",
+            webhook_url,
+        )
+        .await;
+        let res = match target {
+            Ok((_, ips)) => send_signed_webhook(
                 &self.webhook_ssrf_policy,
                 webhook_url,
                 ips,

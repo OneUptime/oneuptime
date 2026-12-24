@@ -2,13 +2,16 @@
 //! Node release's `WebhookService` kept it: the first 2,000 characters of the body it sent,
 //! marked when the rest was left out, and Node's words for the endpoint's answer.
 
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::Router;
 use ou_config::EnvSource;
-use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_http_kit::{AllowlistEntry, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT};
+use ou_notifications::smtp_egress::HostResolver;
 use ou_workers::user_notifications::{
     truncated_for_webhook_log, ChannelDispatcher, NotificationAbout,
 };
@@ -160,5 +163,78 @@ async fn a_webhook_is_kept_in_the_log_with_nodes_words_and_its_body_cut() -> Tes
             ),
         ]
     );
+    Ok(())
+}
+
+/// A DNS that knows one name, of the server's own network.
+#[derive(Debug)]
+struct OneInternalName;
+
+#[async_trait]
+impl HostResolver for OneInternalName {
+    async fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, String> {
+        match host {
+            "db.internal.example.com" => Ok(vec![IpAddr::from([10, 0, 3, 7])]),
+            _ => Err("no such host".to_string()),
+        }
+    }
+}
+
+/// `#17279`: whoever has a webhook of their own reads here why it was not sent. Where the
+/// installation blocks private addresses for everyone, that is the same for a name of the
+/// server's own network and for one that does not exist. The address is nowhere in the log.
+#[tokio::test]
+async fn the_log_tells_of_a_host_name_only_where_the_network_is_the_projects_own() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let hidden = "Webhook URL could not be reached.".to_string();
+    let explained = [
+        format!("Webhook URL resolves to a private network address and is not allowed.{WEBHOOK_PRIVATE_NETWORK_HINT}"),
+        "Webhook URL hostname could not be resolved via DNS.".to_string(),
+    ];
+    for (setting, said) in [
+        (
+            ("BILLING_ENABLED", "true"),
+            [hidden.clone(), hidden.clone()],
+        ),
+        (
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "true"),
+            [hidden.clone(), hidden],
+        ),
+        (("BILLING_ENABLED", "false"), explained),
+    ] {
+        let about = NotificationAbout {
+            project_id: Some(project(&pool).await?),
+            ..NotificationAbout::default()
+        };
+        let dispatcher = ChannelDispatcher::new(
+            pool.clone(),
+            None,
+            &EnvSource::from_pairs([setting]),
+            false,
+            "https://oneuptime.example.com",
+        )
+        .with_host_resolver(Arc::new(OneInternalName));
+        for host in ["db.internal.example.com", "db.missing.example.com"] {
+            let url = format!("https://{host}/hook");
+            let payload = json!({ "text": "short" });
+            let outcome = dispatcher
+                .send_webhook(&url, None, Some("incident.created"), &payload, &about)
+                .await;
+            assert!(!outcome.sent, "{outcome:?}");
+        }
+        let kept: Vec<(String, String)> = sqlx::query_as(
+            r#"SELECT "statusMessage", to_jsonb(log)::text
+               FROM "WebhookLog" log WHERE "projectId" = $1 ORDER BY "webhookUrl""#,
+        )
+        .bind(about.project_id)
+        .fetch_all(&pool)
+        .await?;
+        let messages: Vec<&String> = kept.iter().map(|(message, _)| message).collect();
+        assert_eq!(messages, said.iter().collect::<Vec<_>>(), "{setting:?}");
+        assert!(
+            kept.iter().all(|(_, row)| !row.contains("10.0.3.7")),
+            "{kept:?}"
+        );
+    }
     Ok(())
 }

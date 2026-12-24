@@ -39,6 +39,7 @@ use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
+use ou_http_kit::SsrfPolicy;
 use ou_workers::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec,
 };
@@ -325,13 +326,15 @@ impl EnterpriseJobExecutor {
                         .set_mailer(Some(Arc::clone(mailer)));
                 }
                 let is_billing_enabled = crate::server::is_billing_enabled(&self.ctx.env);
-                let mut ssrf_policy = self.ctx.governance_store.webhook_ssrf_policy();
-                ssrf_policy.allow_private_networks =
-                    PgGovernanceStore::audit_export_ssrf_policy_from_env(
-                        &self.ctx.env,
-                        is_billing_enabled,
-                    )
-                    .allow_private_networks;
+                let from_env = PgGovernanceStore::audit_export_ssrf_policy_from_env(
+                    &self.ctx.env,
+                    is_billing_enabled,
+                );
+                let ssrf_policy = SsrfPolicy {
+                    allow_private_networks: from_env.allow_private_networks,
+                    opaque_errors: from_env.opaque_errors,
+                    ..self.ctx.governance_store.webhook_ssrf_policy()
+                };
                 self.ctx
                     .governance_store
                     .set_webhook_ssrf_policy(ssrf_policy);

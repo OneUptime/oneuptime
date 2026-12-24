@@ -193,6 +193,12 @@ impl LLMClient {
                 .resolve(&host, port)
                 .await
                 .map_err(|err| match err {
+                    LlmError::Transport(raw) if policy.opaque_errors => {
+                        LlmError::SsrfBlocked(format_egress_refusal(
+                            cfg.llm_type,
+                            &policy.not_found(format!("could not resolve {host} - {raw}")),
+                        ))
+                    }
                     LlmError::Transport(raw) => LlmError::Transport(
                         format_provider_transport_error(cfg.llm_type, &raw, Some(timeout)),
                     ),
@@ -418,6 +424,12 @@ impl LLMClient {
                 .resolve(&host, port)
                 .await
                 .map_err(|err| match err {
+                    LlmError::Transport(raw) if policy.opaque_errors => {
+                        LlmError::SsrfBlocked(format_egress_refusal(
+                            config.llm_type,
+                            &policy.not_found(format!("could not resolve {host} - {raw}")),
+                        ))
+                    }
                     LlmError::Transport(raw) => LlmError::Transport(
                         format_provider_transport_error(config.llm_type, &raw, Some(timeout)),
                     ),

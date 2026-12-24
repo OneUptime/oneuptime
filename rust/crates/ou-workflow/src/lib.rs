@@ -14,9 +14,12 @@ mod child_workflow;
 pub mod components;
 mod condition;
 pub mod domain_steps;
+mod egress_target;
 pub mod engine;
 mod for_each;
 mod from_another_tool;
+#[cfg(test)]
+mod hidden_host_tests;
 pub mod hooks;
 mod huntress;
 mod incoming_email;

@@ -204,6 +204,7 @@ impl LinkAccess {
         Self {
             policy: SsrfPolicy {
                 allow_private_networks: !block_private,
+                opaque_errors: block_private,
                 ..SsrfPolicy::default()
             },
             user_agent: outbound_user_agent(&env.app_version()),
@@ -241,6 +242,11 @@ async fn follow(link: &str, access: &LinkAccess) -> Result<String, CalendarReadF
     }
     let mut current = Url::parse(link).map_err(|_| failed(CalendarReadError::NotAllowed))?;
     for _ in 0..=MAX_REDIRECTS {
+        // What the link itself shows is checked before its name is looked up: the answer is then
+        // the same whether the name exists or not.
+        if let Err(refusal) = access.policy.validate_url(current.as_str()) {
+            return Err(failed(no_answer(&HttpClientError::Ssrf(refusal))));
+        }
         let addresses = addresses_of(&current)
             .await
             .ok_or(failed(CalendarReadError::Unreachable))?;
@@ -254,14 +260,7 @@ async fn follow(link: &str, access: &LinkAccess) -> Result<String, CalendarReadF
             None,
         )
         .await
-        .map_err(|error| {
-            failed(match error {
-                HttpClientError::Ssrf(SsrfError::ResolutionFailed(_))
-                | HttpClientError::Transport(_) => CalendarReadError::Unreachable,
-                HttpClientError::Ssrf(_) => CalendarReadError::NotAllowed,
-                HttpClientError::ResponseTooLarge { .. } => CalendarReadError::TooLarge,
-            })
-        })?;
+        .map_err(|error| failed(no_answer(&error)))?;
         let status = answer.status.as_u16();
         let answered = |error| CalendarReadFailure {
             error,
@@ -282,6 +281,16 @@ async fn follow(link: &str, access: &LinkAccess) -> Result<String, CalendarReadF
         }
     }
     Err(failed(CalendarReadError::TooManyRedirects))
+}
+
+/// Why a calendar's server gave no answer to read.
+fn no_answer(error: &HttpClientError) -> CalendarReadError {
+    match error {
+        HttpClientError::Ssrf(SsrfError::ResolutionFailed(_) | SsrfError::Unreachable)
+        | HttpClientError::Transport(_) => CalendarReadError::Unreachable,
+        HttpClientError::Ssrf(_) => CalendarReadError::NotAllowed,
+        HttpClientError::ResponseTooLarge { .. } => CalendarReadError::TooLarge,
+    }
 }
 
 /// The addresses `url`'s host has; `None` when it has none, or could not be looked up.
@@ -806,6 +815,48 @@ mod tests {
             assert_eq!(target(location), None, "{location}");
         }
         Ok(())
+    }
+
+    /// `#17279`: whoever adds a calendar reads why it was not read, so where private addresses
+    /// are blocked for everyone, a link into the server's own network reads as one to no host.
+    #[test]
+    fn a_link_into_the_servers_network_reads_as_one_to_no_host() {
+        let failure = |setting: (&str, &str), billed: bool, address: [u8; 4]| {
+            LinkAccess::from_env(&EnvSource::from_pairs([setting]), billed)
+                .policy
+                .validate_url_and_ips("https://cal.example.com/me.ics", &[IpAddr::from(address)])
+                .err()
+                .map(|refusal| no_answer(&HttpClientError::Ssrf(refusal)))
+        };
+        for (setting, billed) in [
+            (("BILLING_ENABLED", "true"), true),
+            (("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "true"), false),
+        ] {
+            for address in [[10, 0, 3, 7], [127, 0, 0, 1]] {
+                let failure = failure(setting, billed, address);
+                assert_eq!(failure, Some(CalendarReadError::Unreachable), "{setting:?}");
+            }
+            assert_eq!(failure(setting, billed, [93, 184, 216, 34]), None);
+        }
+        let own_network = ("BILLING_ENABLED", "false");
+        assert_eq!(failure(own_network, false, [10, 0, 3, 7]), None);
+        assert_eq!(
+            failure(own_network, false, [127, 0, 0, 1]),
+            Some(CalendarReadError::NotAllowed)
+        );
+    }
+
+    /// `#17279`: a name that only a server's own network has is refused as what it is, so nobody
+    /// learns which of them exist: `localhost` does, the other does not.
+    #[tokio::test]
+    async fn a_link_to_a_name_of_the_servers_network_reads_the_same_whether_it_exists() {
+        let access =
+            LinkAccess::from_env(&EnvSource::from_pairs([("BILLING_ENABLED", "true")]), true);
+        for host in ["localhost", "no-such-name-in-this-network"] {
+            let read = follow(&format!("https://{host}/me.ics"), &access).await;
+            let failure = read.err().map(|failure| failure.error);
+            assert_eq!(failure, Some(CalendarReadError::NotAllowed), "{host}");
+        }
     }
 
     #[test]

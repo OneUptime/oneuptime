@@ -319,13 +319,13 @@ pub struct ProviderMailTransports {
 
 impl ProviderMailTransports {
     /// The mail services at their own addresses: OAuth tokens cached in `cache`, and a
-    /// project's SMTP server reached only as `egress` allows.
+    /// project's SMTP server and token URL reached only as `egress` allows.
     pub fn new(cache: Arc<dyn CacheBackend>, egress: EgressPolicy) -> Self {
         let mut aws_sts = AwsStsClient::default();
         aws_sts.set_role_check_cache(Arc::clone(&cache));
         Self {
             api: HttpMailApi::default(),
-            oauth: SmtpOAuthService::new(cache),
+            oauth: SmtpOAuthService::new(cache).with_ssrf_policy(egress.ssrf_policy()),
             egress,
             resolver: Arc::new(crate::smtp_egress::SystemResolver),
             graph_origin: MICROSOFT_GRAPH_ORIGIN.to_string(),

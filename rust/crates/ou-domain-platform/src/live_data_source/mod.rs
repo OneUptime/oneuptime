@@ -171,6 +171,7 @@ impl LiveDataSourceExecutor {
         }
         let ssrf_policy = SsrfPolicy {
             allow_private_networks: !block_private,
+            opaque_errors: block_private,
             ..SsrfPolicy::default()
         };
 

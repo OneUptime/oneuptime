@@ -2,20 +2,19 @@
 
 use super::*;
 use crate::api::{AUTHENTICATION_REQUIRED_MESSAGE, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE};
-use crate::llm::{build_llm_ssrf_policy, scrub_internal_addresses, DnsLookup};
+use crate::llm::DnsLookup;
 use crate::store::{AiAgentRecord, AiRunRecord};
 use crate::AiError;
 use axum::extract::FromRequestParts;
 use axum::http::{HeaderMap, HeaderName};
 use ou_base_api::{resolve_caller, AuthRequestInput};
 use ou_db_pg::{InteractionProps, UserType};
+use ou_http_kit::{SsrfError, SsrfPolicy};
 use ou_security::{ComponentKeyKind, WrongKeyRefusal};
 use ou_telemetry::exception::sha256_hex;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::Arc;
-use url::Url;
 
 // ============================================================================
 // 2b. Authentication, Tenant Isolation, RBAC, AI Agent Auth & SSRF Guards
@@ -519,56 +518,22 @@ pub(super) fn authorize_agent_run(
     Ok(())
 }
 
-/// Performs real DNS resolution and SSRF policy validation (`SsrfPolicy`) on
-/// an external MCP server or LLM provider URL, blocking
-/// loopback, link-local, metadata, and (unless `allow_private` is authorized)
-/// RFC 1918 private addresses.
-pub(super) async fn validate_ssrf_url(
+/// Why an LLM provider's `endpoint` is not asked, before anything is sent to it: its host is
+/// looked up with `dns`, and `policy` has to allow each address found.
+pub(super) async fn provider_address_refusal(
     dns: &dyn DnsLookup,
-    raw_url: &str,
-    allow_private: bool,
-    label: &str,
-) -> Result<(), AiError> {
-    let policy = build_llm_ssrf_policy(allow_private, Vec::new());
-    let parsed =
-        Url::parse(raw_url).map_err(|e| AiError::BadData(format!("{label} blocked: {e}")))?;
-    let scheme = parsed.scheme().to_ascii_lowercase();
-    if !policy.allowed_protocols.iter().any(|p| p == &scheme) {
-        return Err(AiError::BadData(format!(
-            "{label} blocked: disallowed protocol '{scheme}'"
-        )));
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| AiError::BadData(format!("{label} blocked: URL missing host")))?;
-    let bare_host = host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host);
-    policy.validate_hostname(bare_host).map_err(|e| {
-        AiError::BadData(format!(
-            "{label} blocked: {}",
-            scrub_internal_addresses(&e.to_string())
-        ))
-    })?;
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    let resolved_ips: Vec<IpAddr> = if let Ok(ip) = bare_host.parse::<IpAddr>() {
-        vec![ip]
-    } else {
-        dns.resolve(bare_host, port).await.map_err(|e| {
-            AiError::BadData(format!(
-                "{label} blocked: DNS resolution failed ({})",
-                scrub_internal_addresses(&e.to_string())
-            ))
-        })?
+    endpoint: &str,
+    policy: &SsrfPolicy,
+) -> Option<SsrfError> {
+    let url = match policy.validate_url(endpoint) {
+        Ok(url) => url,
+        Err(refusal) => return Some(refusal),
     };
-    policy
-        .validate_url_and_ips(raw_url, &resolved_ips)
-        .map_err(|e| {
-            AiError::BadData(format!(
-                "{label} blocked: {}",
-                scrub_internal_addresses(&e.to_string())
-            ))
-        })?;
-    Ok(())
+    let host = url.host_str().unwrap_or_default();
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let port = url.port_or_known_default().unwrap_or(443);
+    match dns.resolve(host, port).await {
+        Ok(addresses) => policy.validate_url_and_ips(endpoint, &addresses).err(),
+        Err(error) => Some(policy.not_found(format!("could not resolve {host} - {error}"))),
+    }
 }

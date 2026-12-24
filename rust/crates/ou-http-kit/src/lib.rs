@@ -8,6 +8,7 @@ pub mod content_negotiation;
 pub mod egress;
 pub mod guarded;
 pub mod metrics;
+mod outbound_target;
 pub mod proxy;
 pub mod request_host;
 pub mod ssrf;
@@ -34,6 +35,7 @@ pub use cluster_key::{
 };
 pub use guarded::{GuardedClient, NoAnswer};
 pub use metrics::MeasuredRequestExt;
+pub use outbound_target::OutboundTarget;
 pub use proxy::ProxyConfig;
 pub use request_host::{normalize_request_host, request_host};
 pub use ssrf::{
@@ -238,6 +240,16 @@ mod tests {
         assert_eq!(
             opaque_block.err().map(|e| e.to_string()),
             Some("Target could not be reached.".to_string())
+        );
+        // A name found at a refused address is not told from one that is not found (#17279).
+        let refused = custom.validate_url_and_ips(
+            "https://no-dns.example/",
+            &[IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        );
+        assert_eq!(refused, Err(SsrfError::Unreachable));
+        assert_eq!(
+            custom.not_found("no such host".to_string()),
+            SsrfError::Unreachable
         );
         let opaque_dns = custom.validate_url_and_ips("https://no-dns.example/", &[]);
         assert_eq!(

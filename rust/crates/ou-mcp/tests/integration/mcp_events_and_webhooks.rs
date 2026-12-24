@@ -459,6 +459,35 @@ async fn outbound_webhook_delivery_signs_dedups_retries_and_blocks_ssrf_rebindin
         assert!(res.is_err(), "SSRF policy must reject {label} ({ip})");
     }
 
+    // Where the installation blocks private addresses, an internal name reads as one that does
+    // not exist; elsewhere the person is told which it is, but never the address (#17279).
+    let refused = |opaque_errors: bool, found: Vec<IpAddr>| async move {
+        let policy = SsrfPolicy {
+            opaque_errors,
+            ..default_webhook_ssrf_policy()
+        };
+        let mut dns = StaticWebhookDnsResolver::new();
+        if !found.is_empty() {
+            dns = dns.with_host("db.example.com", found);
+        }
+        validate_webhook_url("https://db.example.com/hook", &dns, &policy)
+            .await
+            .map_err(|error| error.to_string())
+            .err()
+    };
+    let internal = vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))];
+    let not_reached = Some("Agent event webhook URL could not be reached.".to_string());
+    assert_eq!(refused(true, Vec::new()).await, not_reached);
+    assert_eq!(refused(true, internal.clone()).await, not_reached);
+    assert_eq!(
+        refused(false, Vec::new()).await.as_deref(),
+        Some("Agent event webhook URL hostname could not be resolved via DNS.")
+    );
+    assert_eq!(
+        refused(false, internal).await.as_deref(),
+        Some("Agent event webhook URL resolves to a private network address and is not allowed.")
+    );
+
     // Loopback-allowlisted broadcaster to test live HTTP signing, retries, and Valkey dedup.
     let valkey = connect_valkey().await;
     let project_id = format!("proj-wh-{}", Uuid::new_v4());

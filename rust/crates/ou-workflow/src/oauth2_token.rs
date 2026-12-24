@@ -34,12 +34,14 @@ use ou_http_kit::{
     CertificateCheck, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy, TlsOptions,
 };
 use ou_notifications::email_words::{replace_html_markup_as, HtmlMarkupReading};
+use ou_sandbox::TokioDnsLookup;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::{Map, Value};
 use url::Url;
 use uuid::Uuid;
 
 use crate::chat_webhook::{failure_code, ANSWER_TOO_LARGE};
+use crate::egress_target::allowed_server_addresses;
 use crate::template::{OAuth2TokenRefresher, OAuth2TokenUpdate, RefreshNowRefusal};
 use crate::types::{WorkflowError, WorkflowVariable};
 
@@ -114,6 +116,9 @@ const TOKEN_COLUMNS: [&str; 14] = [
 
 /// `WorkflowVariableType.OAuth2`.
 const OAUTH2_VARIABLE_TYPE: &str = "OAuth 2.0";
+
+/// What a refusal calls the token URL (`targetLabel`).
+const TOKEN_URL_LABEL: &str = "OAuth token URL";
 
 /// How a token is asked for (`OAuth2GrantType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -759,24 +764,16 @@ impl PinnedTokenTransport {
         let host = parsed
             .host_str()
             .ok_or_else(|| "the Token URL names no host.".to_string())?;
-        let host = host.trim_start_matches('[').trim_end_matches(']');
         let port = parsed.port_or_known_default().unwrap_or(443);
-        let addresses: Vec<IpAddr> = match host.parse::<IpAddr>() {
-            Ok(address) => vec![address],
-            Err(_) => tokio::net::lookup_host((host, port))
-                .await
-                .map_err(|error| format!("its host name {host} could not be resolved ({error})."))?
-                .map(|address| address.ip())
-                .collect(),
-        };
-        if addresses.is_empty() {
-            return Err(format!("its host name {host} resolves to no address."));
-        }
+        let server = (host, port);
+        let addresses =
+            allowed_server_addresses(TOKEN_URL_LABEL, server, &self.policy, &TokioDnsLookup)
+                .await?;
+        // The request refuses a name without a dot where private addresses are blocked, wherever
+        // the name is: said here as of any name that is not to be told about.
         self.policy
             .validate_url_and_ips(raw_url, &addresses)
-            .map_err(|error| {
-                format!("OneUptime does not send OAuth credentials there: {error}.")
-            })?;
+            .map_err(|_| format!("{TOKEN_URL_LABEL} host {host} could not be reached."))?;
         Ok(addresses)
     }
 }
