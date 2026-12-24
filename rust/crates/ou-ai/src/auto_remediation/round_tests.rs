@@ -172,3 +172,50 @@ fn get_round_checks_covers_overlapping_starts_mcp_failures_unknowns_and_run_over
     assert_eq!(checks[4].status, RoundCheckStatus::Failed);
     assert_eq!(checks[5].status, RoundCheckStatus::Stopped);
 }
+
+/// What came of a command reads the same for a cluster and for anything else (#18148): it
+/// succeeded, it ended with an error, it may have run, or it did not run.
+#[test]
+fn what_came_of_a_command_reads_the_same_on_a_cluster_and_elsewhere() {
+    for (tool, unknown) in [
+        (RUN_KUBECTL_TOOL_NAME, KUBECTL_RESULT_UNKNOWN_EVENT_PREFIX),
+        (
+            RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME,
+            INFRASTRUCTURE_RESULT_UNKNOWN_EVENT_PREFIX,
+        ),
+    ] {
+        let not_picked_up = "No command was run there: its agent did not pick it up in time.";
+        for (ended, summary, status) in [
+            (
+                "ToolCallCompleted",
+                json!({"rowCount": 1}),
+                RoundCheckStatus::Ran,
+            ),
+            (
+                "ToolCallCompleted",
+                json!({"rowCount": 0}),
+                RoundCheckStatus::Failed,
+            ),
+            (
+                "ToolCallFailed",
+                json!({"errorMessage": format!("{unknown} no result came back.")}),
+                RoundCheckStatus::Unknown,
+            ),
+            (
+                "ToolCallFailed",
+                json!({ "errorMessage": not_picked_up }),
+                RoundCheckStatus::Failed,
+            ),
+        ] {
+            let asked = Some(json!({"command": "uptime"}));
+            let events = [
+                event(1, "ToolCallStarted", Some(tool), asked, None),
+                event(2, ended, Some(tool), None, Some(summary)),
+            ];
+            let events: Vec<&AiRunEventRecord> = events.iter().collect();
+            let checks = get_round_checks(&events, true, &[]);
+            assert_eq!(checks.len(), 1, "{tool}: {ended}");
+            assert_eq!(checks[0].status, status, "{tool}: {ended}");
+        }
+    }
+}

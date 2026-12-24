@@ -22,6 +22,7 @@ use crate::agentic::{
 };
 use crate::ai_context::AiContextActivity;
 use crate::ask_ai::history::strip_fabricated_citation_markers;
+use crate::command_reach::CommandReach;
 use crate::external_mcp::toolkit::{
     McpPurpose, McpRunToolkit, McpServerAllowance, CALL_MCP_TOOL, LIST_MCP_TOOLS,
 };
@@ -33,13 +34,14 @@ use crate::investigation_engine::{
     EngineLlm, EngineTools, RunActivity, ToolResultReader,
 };
 use crate::investigation_impact::take_impact_numbers;
-use crate::investigation_report::{build_report, ReportCitation};
+use crate::investigation_report::{build_report, InfrastructureCalls, ReportCitation};
 use crate::llm::LLMMessage;
 use crate::project_llm_backend::ProjectLlmBackend;
 use crate::prompt_text::PromptOmissions;
 use crate::report_text::with_ai_context;
 use crate::run_queue::{Heartbeat, QueuedAiRun};
 use crate::run_readers::RunReaders;
+use crate::run_shared::offer_reader;
 
 /// What a security case's run is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +107,7 @@ pub struct CaseAnswer {
     /// Its report, as it wrote it.
     pub analysis: String,
     citations: Vec<ReportCitation>,
+    on_infrastructure: InfrastructureCalls,
     result: AgenticStepRunResult,
 }
 
@@ -119,6 +122,7 @@ impl CaseAnswer {
             self.result.stop_note.as_deref(),
             &self.citations,
             self.result.tool_call_count,
+            self.on_infrastructure,
             Some(self.result.model_name.as_str()),
         )
     }
@@ -238,11 +242,11 @@ impl SecurityCaseAttempt {
         }
 
         let mcp = self.mcp_servers().await;
-        // Nobody asked for the run: it runs no command on a cluster or a host.
         let mut offered = offered_tools(self.services.clickhouse.is_some());
         if mcp.is_some() {
             offered.extend([LIST_MCP_TOOLS.to_string(), CALL_MCP_TOOL.to_string()]);
         }
+        offer_reader(&mut offered);
         let addendum = mcp.as_ref().map(McpRunToolkit::addendum);
         let system = investigation_system_instructions(
             Utc::now(),
@@ -253,8 +257,11 @@ impl SecurityCaseAttempt {
         let system = with_ai_context(ai_context.as_ref(), system);
         let clickhouse = self.services.clickhouse.as_ref();
         let readers = RunReaders::known(pool, Some(service), clickhouse, question.read_for);
+        // Nobody asked for the run: it runs no command on a cluster or a host.
+        let reach = CommandReach::on(Vec::new(), Vec::new());
+        let activity = Arc::clone(&self.activity);
         let tools = Arc::new(
-            EngineTools::new(Arc::clone(&self.activity), &readers, mcp)
+            EngineTools::new(activity, &readers, reach, Arc::default(), mcp)
                 .with_result_reader(question.tool_results),
         );
         let mut step = AgenticStepRunRequest::new(
@@ -337,6 +344,7 @@ impl SecurityCaseAttempt {
         Ok(CaseAnswer {
             analysis: strip_fabricated_citation_markers(&analysis, &minted),
             citations,
+            on_infrastructure: tools.on_infrastructure(),
             result,
         })
     }

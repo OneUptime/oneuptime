@@ -210,6 +210,8 @@ fn make_fix_run(
             ai_context: "Restart pods only when safe.".to_string(),
         }],
         run_tools: Vec::new(),
+        reach: CommandReach::default(),
+        run_shared: Arc::default(),
         mcp: None,
         mcp_call_tool: Some(LLMToolDefinition {
             name: CALL_MCP_TOOL.to_string(),

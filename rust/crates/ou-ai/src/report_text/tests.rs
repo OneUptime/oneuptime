@@ -1,5 +1,5 @@
 use super::*;
-use crate::investigation_report::{build_branded_report, ReportCitation};
+use crate::investigation_report::{build_branded_report, InfrastructureCalls, ReportCitation};
 
 /// An analysis as a model writes it in a language, and what the server reads of it.
 struct Analysis {
@@ -157,6 +157,7 @@ fn posted(analysis: &str) -> String {
             citation("C2", "Traces of checkout-api"),
         ],
         2,
+        InfrastructureCalls::default(),
         Some("lab-model"),
     )
 }

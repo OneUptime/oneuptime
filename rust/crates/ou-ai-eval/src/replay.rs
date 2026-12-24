@@ -669,7 +669,12 @@ impl ReplayToolExecutor {
             });
             id
         };
-        let (fitted, _) = fit_to_frame(&answered.text_for_llm, &citation_id, answered.row_count);
+        let (fitted, _) = fit_to_frame(
+            tool_name,
+            &answered.text_for_llm,
+            &citation_id,
+            answered.row_count,
+        );
         ToolExecutionOutcome {
             success: true,
             text: frame(&citation_id, answered.row_count, &fitted),
