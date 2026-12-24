@@ -850,6 +850,11 @@ impl PgMonitorEvaluator {
         }
     }
 
+    /// What reads and writes the monitors' incidents and alerts.
+    pub(crate) fn records(&self) -> &MonitorRecords {
+        &self.records
+    }
+
     /// Reads the monitors' secrets with `key_secrets`, so that the values of the Text secrets
     /// a monitor's steps name are hidden in each check made with them before anything reads it
     /// (`MonitorCheckSecretValues`, #10825). Without it, a check is read as it came.

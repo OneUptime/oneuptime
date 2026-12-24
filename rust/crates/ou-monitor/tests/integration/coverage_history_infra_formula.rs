@@ -15,8 +15,7 @@ use ou_monitor::infra_scoping::{
     aggregation_bucket_seconds, build_scalar_metric_sql, compile_security_watchlist_clauses,
     convert_value_for_legend, default_metric_lookback_seconds, extract_group_by_keys,
     extract_lookback_seconds_with_default, fetch_kubernetes_finished_pod_uids,
-    load_absent_series_labels, metric_config_for_step, parse_rolling_time_seconds,
-    resolve_infra_scope, string_list, AbsenceKind,
+    metric_config_for_step, parse_rolling_time_seconds, resolve_infra_scope, string_list,
 };
 use ou_monitor::metric_eval::{
     convert_metric_unit, evaluate_metric_forecast, unit_conversion_factor, MetricForecastInput,
@@ -25,6 +24,7 @@ use ou_monitor::metric_formula::{
     evaluate_metric_formula, evaluate_promql_query, parse_promql_duration_secs,
     promql_evaluation_times, promql_result_to_payload, MetricPoint, NamedMetricSeries,
 };
+use ou_monitor::metric_zero_fill::ZeroFill;
 use ou_monitor::monitor_metrics::{
     extract_monitor_metric_points, names as metric_names, serialize_metric_points_ndjson,
     MonitorMetricPoint,
@@ -410,10 +410,21 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
         ),
         900
     );
-    assert_eq!(aggregation_bucket_seconds(3600), 60);
-    assert_eq!(aggregation_bucket_seconds(12 * 3600), 300);
-    assert_eq!(aggregation_bucket_seconds(3 * 86400), 3600);
-    assert_eq!(aggregation_bucket_seconds(30 * 86400), 86400);
+    // As wide as the steps of the chart of the same window, up to its last second.
+    let (minute, hour, day) = (60, 3_600, 86_400);
+    for (longest_window, step, next_step) in [
+        (3 * hour, minute, 5 * minute),
+        (12 * hour, 5 * minute, 15 * minute),
+        (day, 15 * minute, 30 * minute),
+        (3 * day, 30 * minute, hour),
+        (7 * day, hour, day),
+        (42 * day, day, 7 * day),
+        (180 * day, 7 * day, 30 * day),
+        (6 * 365 * day, 30 * day, 365 * day),
+    ] {
+        assert_eq!(aggregation_bucket_seconds(longest_window), step);
+        assert_eq!(aggregation_bucket_seconds(longest_window + 1), next_step);
+    }
     assert_eq!(extract_group_by_keys(None), Vec::<String>::new());
     let gb = extract_group_by_keys(Some(&as_obj(json!({
         "groupByAttributeKeys": ["attributes.host", "time", "name"],
@@ -589,7 +600,7 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
     assert!(!pts_ps.is_empty());
 
     // 5. Live PG: resolve_infra_metric_scope (all 12 infra types + resource filters + storage systems),
-    // load_absent_series_labels (all 12 AbsenceKinds), compile_security_watchlist_clauses, CriteriaInEffect::load_for_monitor
+    // compile_security_watchlist_clauses, CriteriaInEffect::load_for_monitor
     if let Some(pg) = TestPg::open().await? {
         for (mt, cfg_json, mname) in [
             (
@@ -684,42 +695,6 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
                 !sc.sql_clauses.is_empty() || sc.absence_kind.is_some(),
                 "{mt}"
             );
-        }
-
-        // All 12 AbsenceKind variants + multi-groupBy & mismatch
-        assert!(load_absent_series_labels(
-            &pg.pool,
-            pid,
-            &AbsenceKind::Host,
-            &["a".to_string(), "b".to_string()],
-            now
-        )
-        .await
-        .is_empty());
-        for (kind, key) in [
-            (AbsenceKind::Host, "resource.host.name"),
-            (
-                AbsenceKind::IoTDevice {
-                    fleet_identifier: "f".to_string(),
-                },
-                "device.id",
-            ),
-            (AbsenceKind::KubernetesCluster, "resource.k8s.cluster.name"),
-            (AbsenceKind::DockerHost, "oneuptime.docker.host.name"),
-            (AbsenceKind::PodmanHost, "oneuptime.podman.host.name"),
-            (
-                AbsenceKind::DockerSwarmCluster,
-                "resource.docker.swarm.cluster.name",
-            ),
-            (AbsenceKind::ProxmoxCluster, "resource.proxmox.cluster.name"),
-            (AbsenceKind::OpenStackCloud, "resource.openstack.cloud.name"),
-            (AbsenceKind::VmwareVCenter, "resource.vmware.vcenter.name"),
-            (AbsenceKind::XcpNgPool, "resource.xcp_ng.pool.id"),
-            (AbsenceKind::CephCluster, "resource.ceph.cluster.name"),
-            (AbsenceKind::StorageArray, "resource.storage.array.name"),
-            (AbsenceKind::Host, "unrelated.key"),
-        ] {
-            let _ = load_absent_series_labels(&pg.pool, pid, &kind, &[key.to_string()], now).await;
         }
 
         // Security watchlist compilation: bad fields + valid fields with exact/glob/ipv4/ipv6/observables/isNotOnList
@@ -876,12 +851,16 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
             }],
         },
     ];
-    let f_out = evaluate_metric_formula("($a + $b * 2) / ($b - 2) + -1 ^ 2 % 3 + +$b", &series)?;
+    let f_out = evaluate_metric_formula(
+        "($a + $b * 2) / ($b - 2) + -1 ^ 2 % 3 + +$b",
+        &series,
+        &ZeroFill::default(),
+    )?;
     assert!(!f_out.is_empty());
-    assert!(evaluate_metric_formula("$unknown + 1", &series).is_err());
-    assert!(evaluate_metric_formula("((a + b)", &series).is_err());
-    assert!(evaluate_metric_formula("", &series)?.is_empty());
-    assert!(evaluate_metric_formula("1 + * 2", &series).is_err());
+    assert!(evaluate_metric_formula("$unknown + 1", &series, &ZeroFill::default()).is_err());
+    assert!(evaluate_metric_formula("((a + b)", &series, &ZeroFill::default()).is_err());
+    assert!(evaluate_metric_formula("", &series, &ZeroFill::default())?.is_empty());
+    assert!(evaluate_metric_formula("1 + * 2", &series, &ZeroFill::default()).is_err());
 
     Ok(())
 }

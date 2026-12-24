@@ -1,6 +1,7 @@
 //! Judging each series of a grouped check on its own: the series of a metric query, and the
 //! groups of a log or trace search. All of them are judged, however many there are.
 
+use super::series_gone::judge_step_without_series;
 use super::*;
 use crate::anomaly::payload::METRIC_BASELINES;
 
@@ -9,7 +10,7 @@ const SERIES_BETWEEN_TURNS: usize = 64;
 
 /// What a grouped check found, as its series are read from the response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GroupedCheck {
+pub(super) enum GroupedCheck {
     /// The series of a metric query.
     Metric,
     /// The groups of a log search, each with how many logs it has.
@@ -150,7 +151,7 @@ fn shared_view(check: GroupedCheck, response: &Value) -> Map<String, Value> {
         GroupedCheck::Metric => {
             matches!(
                 key,
-                "metricResult" | "metricResultArrivals" | "seriesBreakdown"
+                "metricResult" | "metricResultArrivals" | "seriesBreakdown" | SILENT_SERIES
             )
         }
         GroupedCheck::Logs | GroupedCheck::Spans => {
@@ -191,13 +192,14 @@ fn resolved_groups(response: &Value) -> Option<Vec<String>> {
     )
 }
 
-/// Which grouped check the response is, when it is one.
+/// Which grouped check the response is, when it is one. The check of a grouped monitor lists its
+/// series also when it found none.
 fn grouped_check(kind_of_monitor: &str, response: &Value) -> Option<GroupedCheck> {
     if is_metric_backed_monitor_type(kind_of_monitor) {
-        let series = response.get("seriesBreakdown").and_then(Value::as_array);
-        return series
-            .is_some_and(|series| !series.is_empty())
-            .then_some(GroupedCheck::Metric);
+        let is_grouped = response
+            .get(GroupedCheck::Metric.list())
+            .is_some_and(Value::is_array);
+        return is_grouped.then_some(GroupedCheck::Metric);
     }
     let check = match kind_of_monitor {
         monitor_type::LOGS => GroupedCheck::Logs,
@@ -218,15 +220,32 @@ pub(super) async fn judge_step_grouped_check(
     let Some(check) = grouped_check(monitor.monitor_type, input.response) else {
         return Ok(false);
     };
+    let items = input.response.get(check.list()).and_then(Value::as_array);
     if check != GroupedCheck::Metric {
         out.verdict.explicit_resolved_fingerprints = resolved_groups(input.response);
+    } else if items.is_none_or(Vec::is_empty) {
+        judge_step_without_series(input, out).await?;
+        return Ok(true);
     }
 
-    let items = input.response.get(check.list()).and_then(Value::as_array);
-    let mut view = SeriesView::new(shared_view(check, input.response), check.own_keys());
     let mut criteria = criteria_of_step(input);
+    let judged = criteria.iter_mut().filter(|criteria| criteria.is_active);
+    let items = items.map_or(&[][..], Vec::as_slice);
+    let rows = judge_each_series(input, check, items, judged.collect()).await?;
+    write_down_series(input, out, criteria, Some(rows));
+    Ok(true)
+}
+
+/// Judges the criteria on each of the series: their rows of the Series card.
+pub(super) async fn judge_each_series(
+    input: &PerSeriesStepInput<'_>,
+    check: GroupedCheck,
+    items: &[Value],
+    mut criteria: Vec<&mut CriteriaOverSeries<'_>>,
+) -> Result<Vec<MonitorEvaluationSeriesRow>, NotJudged> {
+    let mut view = SeriesView::new(shared_view(check, input.response), check.own_keys());
     let mut rows: Vec<MonitorEvaluationSeriesRow> = Vec::new();
-    for (index, item) in items.into_iter().flatten().enumerate() {
+    for (index, item) in items.iter().enumerate() {
         if index > 0 && index % SERIES_BETWEEN_TURNS == 0 {
             tokio::task::yield_now().await;
         }
@@ -250,21 +269,20 @@ pub(super) async fn judge_step_grouped_check(
             is_keeping_status: None,
         });
     }
-    write_down_series(input, out, criteria, rows);
-    Ok(true)
+    Ok(rows)
 }
 
-/// Judges every criteria that is active on one series.
+/// Judges the criteria on one series.
 async fn judge_series(
     input: &PerSeriesStepInput<'_>,
     check: GroupedCheck,
     series: &CheckedSeries<'_>,
     view: &mut SeriesView,
-    criteria: &mut [CriteriaOverSeries<'_>],
+    criteria: &mut [&mut CriteriaOverSeries<'_>],
 ) -> Result<(), NotJudged> {
     let response = view.of(|key| check.own_value(series, key));
     let failure_cause = response.get("failureCause").and_then(Value::as_str);
-    for judged in criteria.iter_mut().filter(|criteria| criteria.is_active) {
+    for judged in criteria {
         let judged_series = JudgedSeries {
             response,
             criteria: judged.criteria,

@@ -4,16 +4,25 @@
 //!
 //! - this file: what all of them share, and the disks of a server;
 //! - `device_parts`: the parts of a network device;
-//! - `grouped`: the series and groups of a telemetry query.
+//! - `grouped`: the series and groups of a telemetry query;
+//! - `series_gone`: a metric query that found no series at all.
+//!
+//! Whether a monitor is judged so says its configuration, not what one check of it found: a
+//! device whose ports could not be read is still judged on every criteria.
 
 use super::*;
 use std::collections::HashMap;
 
 mod device_parts;
 mod grouped;
+mod series_gone;
 
 use device_parts::parts_of_device;
 use grouped::judge_step_grouped_check;
+use series_gone::NO_SERIES_MET_IT;
+pub(crate) use series_gone::{
+    counts_missing_series_as_zero, RESOURCE_STILL_REPORTS, SILENT_SERIES,
+};
 
 /// How many disks one criteria is judged on at most, and how many ports, how many optics and how
 /// many rows of each table: every kind is counted on its own, so a switch with more ports than
@@ -304,6 +313,8 @@ struct CriteriaOverSeries<'a> {
     /// it, or of the first one judged when none did.
     result: Option<MonitorEvaluationCriteriaResult>,
     hits: Vec<SeriesHit>,
+    /// Why it is met although the check has no series at all, when it is.
+    met_without_series: Option<String>,
     /// Whether it might be met on a series whose checks could not be read.
     is_undecided: bool,
 }
@@ -321,8 +332,10 @@ fn criteria_of_step<'a>(input: &PerSeriesStepInput<'a>) -> Vec<CriteriaOverSerie
                 criteria,
                 id: stored_id(criteria.get("id")).unwrap_or_default(),
                 is_active,
-                result: (!is_active).then(|| skipped_inactive_criteria_result(criteria)),
+                result: (!is_active)
+                    .then(|| not_met_result(criteria, "Skipped: outside configured active hours.")),
                 hits: Vec::new(),
+                met_without_series: None,
                 is_undecided: false,
             }
         })
@@ -348,14 +361,18 @@ impl CriteriaOverSeries<'_> {
         if self.is_undecided {
             verdict.undecided_criteria_ids.push(self.id.clone());
         }
-        summary.criteria_results.extend(self.result);
-        let Some(first) = self.hits.first() else {
+        let result = self.result;
+        summary
+            .criteria_results
+            .push(result.unwrap_or_else(|| not_met_result(self.criteria, NO_SERIES_MET_IT)));
+        let first = self.hits.first().map(|hit| hit.root_cause.clone());
+        let Some(root_cause) = first.or(self.met_without_series) else {
             return;
         };
         let met = MetCriteria {
             criteria_id: self.id.clone(),
             criteria: self.criteria.clone(),
-            root_cause: first.root_cause.clone(),
+            root_cause,
         };
         if verdict.first_met.is_none() {
             verdict.first_met = Some(met.clone());
@@ -428,9 +445,8 @@ fn series_card(
     MonitorEvaluationSeries { count, rows }
 }
 
-fn skipped_inactive_criteria_result(
-    criteria: &Map<String, Value>,
-) -> MonitorEvaluationCriteriaResult {
+/// What the monitor's log says of a criteria that was not judged on anything, and why.
+fn not_met_result(criteria: &Map<String, Value>, why: &str) -> MonitorEvaluationCriteriaResult {
     MonitorEvaluationCriteriaResult {
         criteria_id: stored_id(criteria.get("id")),
         criteria_name: criteria
@@ -442,7 +458,7 @@ fn skipped_inactive_criteria_result(
             _ => "All".to_string(),
         },
         met: false,
-        message: "Skipped: outside configured active hours.".to_string(),
+        message: why.to_string(),
         filters: Vec::new(),
     }
 }
@@ -463,50 +479,51 @@ pub(super) struct PerSeriesStepOut<'a> {
     pub(super) summary: &'a mut MonitorEvaluationSummary,
 }
 
-/// `false` when the check has no parts a criteria names: nothing is judged then.
+/// The parts a criteria names with "*" in what a check found; `None` for a criteria that names
+/// none, whatever the check found.
+type PartsOf = fn(&Map<String, Value>, &Value) -> Option<Vec<CheckedPart>>;
+
+/// `false` when the monitor is not judged part by part: nothing is judged then.
 pub(super) async fn judge_step_per_series(
     input: &PerSeriesStepInput<'_>,
     out: &mut PerSeriesStepOut<'_>,
 ) -> Result<bool, NotJudged> {
     let PerSeriesStepInput { ctx, response, .. } = *input;
-    let is_server = ctx.monitor.monitor_type == monitor_type::SERVER
-        && response.get("onlyCheckRequestReceivedAt") != Some(&Value::Bool(true));
-    if is_server && judge_step_part_by_part(input, out, disks_of_server).await? {
-        return Ok(true);
+    let is_set = |key: &str| response.get(key) == Some(&Value::Bool(true));
+    let (parts_of, has_parts): (PartsOf, bool) = match ctx.monitor.monitor_type {
+        monitor_type::SERVER => (disks_of_server, !is_set("onlyCheckRequestReceivedAt")),
+        monitor_type::NETWORK_DEVICE => {
+            let is_trap = response
+                .get("snmpTrapResponse")
+                .is_some_and(|trap| !trap.is_null());
+            (parts_of_device, !is_trap && !is_set("isStalePoll"))
+        }
+        _ => return judge_step_grouped_check(input, out).await,
+    };
+    let nothing = Value::Null;
+    let names_every_part = |criteria: &&Map<String, Value>| parts_of(criteria, &nothing).is_some();
+    if !input.instances.iter().any(names_every_part) {
+        return Ok(false);
     }
-
-    let is_walk_of_device = ctx.monitor.monitor_type == monitor_type::NETWORK_DEVICE
-        && response.get("snmpTrapResponse").is_none_or(Value::is_null)
-        && response.get("isStalePoll") != Some(&Value::Bool(true));
-    if is_walk_of_device && judge_step_part_by_part(input, out, parts_of_device).await? {
-        return Ok(true);
-    }
-
-    judge_step_grouped_check(input, out).await
+    let found = if has_parts { response } else { &nothing };
+    judge_step_part_by_part(input, out, |criteria| parts_of(criteria, found)).await?;
+    Ok(true)
 }
 
 /// Judges each criteria on every part it names with "*", and on the monitor as a whole when it
-/// names none. `false` when no part was reported that a criteria names: nothing is judged then.
+/// names none.
 async fn judge_step_part_by_part(
     input: &PerSeriesStepInput<'_>,
     out: &mut PerSeriesStepOut<'_>,
-    parts_of: fn(&Map<String, Value>, &Value) -> Option<Vec<CheckedPart>>,
-) -> Result<bool, NotJudged> {
+    parts_of: impl Fn(&Map<String, Value>) -> Option<Vec<CheckedPart>>,
+) -> Result<(), NotJudged> {
     let mut criteria = criteria_of_step(input);
     let parts: Vec<Option<Vec<CheckedPart>>> = criteria
         .iter()
-        .map(|judged| {
-            let parts = judged
-                .is_active
-                .then(|| parts_of(judged.criteria, input.response));
-            parts.flatten()
-        })
+        .map(|judged| parts_of(judged.criteria).filter(|_| judged.is_active))
         .collect();
-    if parts.iter().flatten().all(Vec::is_empty) {
-        return Ok(false);
-    }
 
-    let rows = rows_of_parts(&parts);
+    let rows = Some(rows_of_parts(&parts)).filter(|rows| !rows.is_empty());
     let context = request_context(input.ctx.monitor, input.step, input.response);
     let failure_cause = input.response.get("failureCause").and_then(Value::as_str);
     for (judged, parts) in criteria.iter_mut().zip(parts) {
@@ -535,7 +552,7 @@ async fn judge_step_part_by_part(
         }
     }
     write_down_series(input, out, criteria, rows);
-    Ok(true)
+    Ok(())
 }
 
 /// The parts' rows of the Series card, each part once: a port and the optic in it are one series.
@@ -561,11 +578,12 @@ fn named_finding(heading: &str, name: &str, finding: &str) -> String {
 }
 
 /// Puts what was judged series by series in the verdict and in the summary of the evaluation.
+/// `rows` are those of the Series card; `None` for a check that has nothing to show there.
 fn write_down_series(
     input: &PerSeriesStepInput<'_>,
     out: &mut PerSeriesStepOut<'_>,
     criteria: Vec<CriteriaOverSeries<'_>>,
-    rows: Vec<MonitorEvaluationSeriesRow>,
+    rows: Option<Vec<MonitorEvaluationSeriesRow>>,
 ) {
     let default_status = stored_id(
         input
@@ -574,8 +592,8 @@ fn write_down_series(
             .pointer("/value/defaultMonitorStatusId"),
     );
     out.verdict.per_series_mode = true;
-    out.summary.series_judged = Some(rows.len());
-    out.summary.series = Some(series_card(rows, &criteria, default_status.as_deref()));
+    out.summary.series_judged = rows.as_ref().map(Vec::len);
+    out.summary.series = rows.map(|rows| series_card(rows, &criteria, default_status.as_deref()));
     for judged in criteria {
         judged.write_down(out.verdict, out.summary);
     }

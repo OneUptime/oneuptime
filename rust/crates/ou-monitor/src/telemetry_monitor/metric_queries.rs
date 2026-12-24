@@ -5,14 +5,15 @@ use super::metric_baselines::{hours_of, BaselinesAsked, JudgedQuery, StepBaselin
 use super::*;
 use crate::anomaly::metric_history::HistoryQuery;
 use crate::anomaly::payload::{add_baselines, METRIC_BASELINES};
-use crate::criteria_types::monitor_type;
+use crate::criteria::{counts_missing_series_as_zero, RESOURCE_STILL_REPORTS, SILENT_SERIES};
+use crate::criteria_types::{is_infrastructure_monitor_type, monitor_type};
 use crate::evaluator::EvaluationError;
 use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
 use crate::infra_scoping::{
     aggregation_bucket_seconds, build_distribution_metric_sql, build_scalar_metric_sql, ch_in_list,
     ch_quote, ch_ts, compile_security_watchlist_clauses, convert_value_for_legend,
     default_metric_lookback_seconds, extract_group_by_keys, extract_lookback_seconds_with_default,
-    fetch_kubernetes_finished_pod_uids, load_absent_series_labels, load_native_units_for_metrics,
+    fetch_kubernetes_finished_pod_uids, load_metric_catalog, longest_bucket_ms,
     metric_config_for_step, names_services, non_empty_str, of_services, resolve_infra_scope,
     string_list, ResolvedInfraScope, DEFAULT_LLM_LOOKBACK_SECONDS,
     DEFAULT_PROFILES_LOOKBACK_SECONDS, DEFAULT_SECURITY_EVENTS_LOOKBACK_SECONDS,
@@ -20,8 +21,12 @@ use crate::infra_scoping::{
 };
 use crate::metric_formula::{
     evaluate_metric_formula, evaluate_promql_query, promql_result_to_payload, MetricPoint,
-    NamedMetricSeries,
+    NamedMetricSeries, PROMQL_MONITOR_MAX_SERIES,
 };
+use crate::metric_zero_fill::{is_total, MetricCatalog, ZeroFill};
+use crate::platform_metric_units::catalogue_unit;
+use crate::retry_hints::judged_criteria;
+use crate::silent_series::ExpectedSeries;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -116,19 +121,14 @@ fn narrow_profile_types_to_one_unit(
     }
 }
 
-struct MetricSeriesBreakdownInput<'a> {
-    project_id: Uuid,
-    mtype: &'a str,
-    first_scope_absence: &'a Option<crate::infra_scoping::AbsenceKind>,
-    query_group_keys: &'a [String],
-    specs: &'a [MetricQuerySpec<'a>],
-    named_series: &'a [NamedMetricSeries],
+/// What a grouped step read, to be told apart by series.
+struct GroupedRead<'a> {
     per_query_series: &'a [(String, SeriesByFingerprint)],
     parsed_formulas: &'a [(String, String)],
+    zero_fill: &'a ZeroFill,
     query_arrivals: &'a [(String, Option<QueryArrivals>)],
     baselines: &'a StepBaselines,
     judge_latest_reading: bool,
-    now: DateTime<Utc>,
 }
 
 /// What the queries of one evaluation of a metric step are read with.
@@ -142,8 +142,9 @@ struct MetricStepRead<'a> {
     bucket_secs: Option<i64>,
     /// How long one data point stands for.
     data_point_ms: i64,
-    native_units: &'a HashMap<String, String>,
-    judge_latest_reading: bool,
+    /// The keys every query is grouped by.
+    group_by: &'a [String],
+    catalog: &'a MetricCatalog,
     baselines_asked: &'a BaselinesAsked,
     judges_freshness: bool,
 }
@@ -596,7 +597,7 @@ impl TelemetryMonitorEvaluator {
 
     pub(super) async fn query_metrics(
         &self,
-        project_id: Uuid,
+        (project_id, monitor_id): (Uuid, Uuid),
         mtype: &str,
         step: &Map<String, Value>,
         now: DateTime<Utc>,
@@ -628,7 +629,7 @@ impl TelemetryMonitorEvaluator {
             });
         if let Some(promql) = promql_query {
             return self
-                .evaluate_promql_metric_step(project_id, cfg, promql, start, now)
+                .evaluate_promql_metric_step((project_id, monitor_id), cfg, promql, start, now)
                 .await;
         }
 
@@ -660,10 +661,9 @@ impl TelemetryMonitorEvaluator {
             .and_then(|vc| vc.get("queryConfigs"))
             .and_then(Value::as_array);
         let all_metric_names = collect_metric_names(query_configs, cfg);
-        let native_units =
-            load_native_units_for_metrics(&self.pool, project_id, &all_metric_names).await;
+        let catalog = load_metric_catalog(&self.pool, project_id, &all_metric_names).await;
 
-        let specs = extract_metric_query_specs(query_configs, cfg, mtype);
+        let StepQueries { specs, group_by } = queries_of_step(query_configs, cfg, mtype);
         let baselines_asked = BaselinesAsked::by_step(step, view_config);
         let step_read = MetricStepRead {
             project_id,
@@ -673,18 +673,17 @@ impl TelemetryMonitorEvaluator {
             now,
             bucket_secs,
             data_point_ms: bucket_secs.unwrap_or(lookback).saturating_mul(1_000),
-            native_units: &native_units,
-            judge_latest_reading,
+            group_by: &group_by,
+            catalog: &catalog,
             baselines_asked: &baselines_asked,
             judges_freshness: step_judges_freshness(step),
         };
-        let mut metric_results = Vec::new();
         let mut named_series: Vec<NamedMetricSeries> = Vec::new();
+        let mut counting: Vec<String> = Vec::new();
         let mut query_arrivals: Vec<(String, Option<QueryArrivals>)> = Vec::new();
         let mut complete_from_ms: Option<i64> = None;
-        let mut query_group_keys: Vec<String> = Vec::new();
         let mut per_query_series: Vec<(String, SeriesByFingerprint)> = Vec::new();
-        let any_grouped = specs.iter().any(|spec| !spec.group_by.is_empty());
+        let is_grouped = !group_by.is_empty();
         let mut baselines = StepBaselines::default();
         let mut first_scope = resolve_infra_scope(&self.pool, project_id, mtype, cfg, None).await;
         let mut finished_pods: Option<Vec<String>> = None;
@@ -698,52 +697,59 @@ impl TelemetryMonitorEvaluator {
             }
             // The latest of them: past it, every query's data is whole.
             complete_from_ms = complete_from_ms.max(read.complete_from_ms);
+            // What a read was cut by is not nothing.
+            let metric_name = spec.metric_name.as_deref().unwrap_or_default();
+            if read.complete_from_ms.is_none()
+                && catalog.is_counting(metric_name, spec.agg_type.as_deref())
+            {
+                counting.push(spec.alias.clone());
+            }
             query_arrivals.push((spec.alias.clone(), read.arrivals));
-            if !spec.group_by.is_empty() {
-                if query_group_keys.is_empty() {
-                    query_group_keys = spec.group_by.clone();
-                }
+            if is_grouped {
                 let by_series = group_points_by_fingerprint(&read.points);
                 per_query_series.push((spec.alias.clone(), by_series));
             }
-            metric_results.push(series_to_metric_result_json(&spec.alias, &read.points));
             named_series.push(NamedMetricSeries {
                 alias: spec.alias.clone(),
                 points: read.points,
-                is_grouped: !spec.group_by.is_empty(),
+                is_grouped,
             });
         }
 
         let formula_configs = view_config
             .and_then(|vc| vc.get("formulaConfigs"))
             .and_then(Value::as_array);
-        let parsed_formulas = evaluate_metric_formulas(
-            formula_configs,
-            judge_latest_reading,
-            any_grouped,
-            &mut metric_results,
-            &mut named_series,
-        )?;
+        let zero_fill = ZeroFill::new(
+            bucket_secs.map(longest_bucket_ms),
+            now.timestamp_millis(),
+            counting,
+        );
+        let parsed_formulas = named_formulas(formula_configs);
+        append_formulas(&parsed_formulas, &zero_fill, is_grouped, &mut named_series);
+        let metric_results: Vec<Value> = named_series
+            .iter()
+            .map(|series| judged_result(series, judge_latest_reading))
+            .collect();
 
-        let series_breakdown = if any_grouped {
-            self.build_metric_series_breakdown(&MetricSeriesBreakdownInput {
-                project_id,
-                mtype,
-                first_scope_absence: &first_scope.absence_kind,
-                query_group_keys: &query_group_keys,
-                specs: &specs,
-                named_series: &named_series,
-                per_query_series: &per_query_series,
-                parsed_formulas: &parsed_formulas,
-                query_arrivals: &query_arrivals,
-                baselines: &baselines,
-                judge_latest_reading,
-                now,
-            })
-            .await
-        } else {
-            Vec::new()
+        let grouped = GroupedRead {
+            per_query_series: &per_query_series,
+            parsed_formulas: &parsed_formulas,
+            zero_fill: &zero_fill,
+            query_arrivals: &query_arrivals,
+            baselines: &baselines,
+            judge_latest_reading,
         };
+        let mut series_breakdown = grouped.series();
+        let only_some = specs.iter().any(MetricQuerySpec::has_own_attributes);
+        let watched = first_scope.absence_kind.as_ref();
+        let mut silent_series = Vec::new();
+        if let Some(expected) = ExpectedSeries::of_step(mtype, step, watched, &group_by, only_some)
+            .filter(|expected| complete_from_ms.is_none() || !expected.needs_the_whole_window())
+        {
+            let reporting = series_breakdown.iter().filter_map(labels_of_entry);
+            let missing = expected.missing_among(reporting, &self.pool, project_id, now);
+            silent_series = grouped.without_data(&missing.await?);
+        }
 
         let mut payload = json!({
             "metricResult": metric_results,
@@ -752,7 +758,7 @@ impl TelemetryMonitorEvaluator {
                 "endValue": now.to_rfc3339(),
             },
             "dataPointIntervalMs": step_read.data_point_ms,
-            "nativeUnitsByMetricName": native_units,
+            "nativeUnitsByMetricName": units_by_metric_name(mtype, &specs, &catalog),
             "evaluatedAt": now.to_rfc3339(),
         });
         if let Some(obj) = payload.as_object_mut() {
@@ -762,15 +768,31 @@ impl TelemetryMonitorEvaluator {
                     Value::String(from.to_rfc3339()),
                 );
             }
+            let whole = WHOLE_MONITOR_FINGERPRINT;
             if let Some(arrivals) =
-                slot_arrivals(&query_arrivals, &parsed_formulas, WHOLE_MONITOR_FINGERPRINT)
+                slot_arrivals(&query_arrivals, &parsed_formulas, &zero_fill, whole)
             {
                 obj.insert("metricResultArrivals".to_string(), arrivals);
             }
             if let Some(vc) = view_config {
                 obj.insert("metricViewConfig".to_string(), vc.clone());
             }
-            if !series_breakdown.is_empty() {
+            if is_grouped {
+                if depends_on_heartbeat(mtype, step, &named_series, &series_breakdown) {
+                    let resource = first_scope.primary_identifier.as_deref();
+                    let window = (start, now);
+                    let reports = self.resource_still_reports(project_id, mtype, resource, window);
+                    if let Some(still_reports) = reports.await {
+                        obj.insert(RESOURCE_STILL_REPORTS.to_string(), json!(still_reports));
+                    }
+                }
+                // While others report, one that is silent is a series like them. When none does,
+                // a criteria that takes silence for a recovery must not be met by it.
+                if series_breakdown.is_empty() && !silent_series.is_empty() {
+                    obj.insert(SILENT_SERIES.to_string(), Value::Array(silent_series));
+                } else {
+                    series_breakdown.append(&mut silent_series);
+                }
                 obj.insert(
                     "seriesBreakdown".to_string(),
                     Value::Array(series_breakdown),
@@ -818,7 +840,7 @@ impl TelemetryMonitorEvaluator {
             "network_name" if is_neutron_network => "name".to_string(),
             other => other.to_string(),
         };
-        let group_by: Vec<String> = spec.group_by.iter().map(attribute_of).collect();
+        let group_by: Vec<String> = step.group_by.iter().map(attribute_of).collect();
 
         let mut scope_clauses = scope.sql_clauses.clone();
         if step.mtype == monitor_type::KUBERNETES
@@ -864,7 +886,7 @@ impl TelemetryMonitorEvaluator {
                 extra_scope_clauses: &scope_clauses,
                 aggregation_type: spec.agg_type.as_deref(),
                 group_by: &group_by,
-                labels: &spec.group_by,
+                labels: step.group_by,
             })
             .await?;
 
@@ -872,7 +894,7 @@ impl TelemetryMonitorEvaluator {
             self.read_query_arrivals(&ArrivalQuery {
                 where_clauses: &where_clauses,
                 group_by: &group_by,
-                labels: &spec.group_by,
+                labels: step.group_by,
                 points: &points,
                 window_end: step.now,
                 data_point_ms: step.data_point_ms,
@@ -882,20 +904,16 @@ impl TelemetryMonitorEvaluator {
             None
         };
 
-        let native_unit = step.native_units.get(name).map(String::as_str);
+        let native_unit = step.catalog.declared_unit(name);
         let legend_unit = spec.legend_unit.as_deref().filter(|_| !spec.has_transform);
         if let Some(legend) = legend_unit {
             for point in &mut points {
                 point.value = convert_value_for_legend(point.value, native_unit, Some(legend));
             }
         }
-        if step.judge_latest_reading && !points.is_empty() {
-            points = retain_latest_per_series(points);
-        }
-
         let windows = step.baselines_asked.of_query(place);
         if !windows.is_empty() {
-            let is_grouped = !spec.group_by.is_empty();
+            let is_grouped = !step.group_by.is_empty();
             let hours = hours_of(&points, |point| {
                 if is_grouped {
                     compute_series_fingerprint(&labels_of(point))
@@ -915,7 +933,7 @@ impl TelemetryMonitorEvaluator {
                     scope_clauses: &scope_clauses,
                     aggregation: spec.agg_type.as_deref(),
                     group_by: &group_by,
-                    labels: &spec.group_by,
+                    labels: step.group_by,
                     data_point_secs: step.data_point_ms / 1_000,
                     series: hours.values().flatten().collect::<HashSet<_>>().len(),
                     reads_only_own_rows: false,
@@ -937,7 +955,7 @@ impl TelemetryMonitorEvaluator {
 
     async fn evaluate_promql_metric_step(
         &self,
-        project_id: Uuid,
+        (project_id, monitor_id): (Uuid, Uuid),
         cfg: Option<&Map<String, Value>>,
         promql: &str,
         start: DateTime<Utc>,
@@ -946,7 +964,7 @@ impl TelemetryMonitorEvaluator {
         let service_ids = cfg
             .map(|c| string_list(c.get("telemetryServiceIds")))
             .unwrap_or_default();
-        let result = evaluate_promql_query(
+        let mut result = evaluate_promql_query(
             &self.clickhouse,
             project_id,
             promql,
@@ -956,6 +974,18 @@ impl TelemetryMonitorEvaluator {
         )
         .await
         .map_err(|err| EvaluationError::Locked(err.to_string()))?;
+        if result.series.len() > PROMQL_MONITOR_MAX_SERIES {
+            tracing::warn!(
+                monitor = %monitor_id,
+                series = result.series.len(),
+                judged = PROMQL_MONITOR_MAX_SERIES,
+                "a PromQL monitor has more series than a check judges: those with an open incident \
+                 or alert are judged first, and then the rest by their labels"
+            );
+            let records = self.evaluator.records();
+            let open = records.series_with_open_records(project_id, monitor_id);
+            result.keep_judged_series(&open.await?);
+        }
         let mut payload = promql_result_to_payload(&result, promql, now);
         if let Some(obj) = payload.as_object_mut() {
             obj.insert(
@@ -967,116 +997,6 @@ impl TelemetryMonitorEvaluator {
             );
         }
         Ok(payload)
-    }
-
-    async fn build_metric_series_breakdown(
-        &self,
-        input: &MetricSeriesBreakdownInput<'_>,
-    ) -> Vec<Value> {
-        let MetricSeriesBreakdownInput {
-            project_id,
-            mtype,
-            first_scope_absence,
-            query_group_keys,
-            specs,
-            named_series,
-            per_query_series,
-            parsed_formulas,
-            query_arrivals,
-            baselines,
-            judge_latest_reading,
-            now,
-        } = *input;
-        let mut all_series_labels: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
-        for (_, gmap) in per_query_series {
-            for (fp, (labels, _)) in gmap {
-                all_series_labels
-                    .entry(fp.clone())
-                    .or_insert_with(|| labels.clone());
-            }
-        }
-
-        // Inject absent series for expected PG resources (Host, IoT Device, Fleet).
-        let effective_absence = first_scope_absence.clone().or_else(|| {
-            if mtype == monitor_type::METRICS
-                && query_group_keys.len() == 1
-                && matches!(
-                    query_group_keys[0].as_str(),
-                    "resource.host.name" | "host.name" | "oneuptime.host.name"
-                )
-            {
-                Some(crate::infra_scoping::AbsenceKind::Host)
-            } else {
-                None
-            }
-        });
-        let mut absent_fps: HashSet<String> = HashSet::new();
-        if let Some(ref ak) = effective_absence {
-            for (fp, labels) in
-                load_absent_series_labels(&self.pool, project_id, ak, query_group_keys, now).await
-            {
-                if !all_series_labels.contains_key(&fp) {
-                    all_series_labels.insert(fp.clone(), labels);
-                    absent_fps.insert(fp);
-                }
-            }
-        }
-
-        let mut series_breakdown: Vec<Value> = Vec::new();
-        for (fp, labels) in all_series_labels {
-            let mut s_results: Vec<Value> = Vec::new();
-            let mut s_named: Vec<NamedMetricSeries> = Vec::new();
-            for spec in specs {
-                let pts = if spec.group_by.is_empty() {
-                    // Ungrouped query broadcasts to every series (e.g. total capacity denominator).
-                    named_series
-                        .iter()
-                        .find(|ns| ns.alias == spec.alias)
-                        .map(|ns| ns.points.clone())
-                        .unwrap_or_default()
-                } else {
-                    per_query_series
-                        .iter()
-                        .find(|(a, _)| a == &spec.alias)
-                        .and_then(|(_, gmap)| gmap.get(&fp))
-                        .map(|(_, pts)| pts.clone())
-                        .unwrap_or_default()
-                };
-                s_results.push(series_to_metric_result_json(&spec.alias, &pts));
-                s_named.push(NamedMetricSeries {
-                    alias: spec.alias.clone(),
-                    points: pts,
-                    is_grouped: false,
-                });
-            }
-            for (f_alias, f_expr) in parsed_formulas {
-                let mut f_pts = evaluate_metric_formula(f_expr, &s_named).unwrap_or_default();
-                if judge_latest_reading && !f_pts.is_empty() {
-                    f_pts = retain_latest_per_series(f_pts);
-                }
-                s_results.push(series_to_metric_result_json(f_alias, &f_pts));
-                s_named.push(NamedMetricSeries {
-                    alias: f_alias.clone(),
-                    points: f_pts,
-                    is_grouped: false,
-                });
-            }
-
-            let mut entry = json!({
-                "fingerprint": fp,
-                "labels": labels,
-                "aggregatedResults": s_results,
-                "isAbsent": absent_fps.contains(&fp),
-            });
-            if let Some(obj) = entry.as_object_mut() {
-                if let Some(arrivals) = slot_arrivals(query_arrivals, parsed_formulas, &fp) {
-                    obj.insert("arrivals".to_string(), arrivals);
-                }
-            }
-            add_baselines(&mut entry, METRIC_BASELINES, &baselines.of_series(&fp));
-            series_breakdown.push(entry);
-        }
-        series_breakdown
     }
 
     /// Queries ClickHouse `MetricItemV3` using distribution-aware SQL aggregation
@@ -1161,6 +1081,17 @@ impl TelemetryMonitorEvaluator {
                 attributes: attrs,
             });
         }
+        // Nothing counted in a whole window is a total of 0, which a formula can add up: a cloud
+        // writes no point for a period without a failure (`MetricWholeWindow.ts`).
+        let reads_whole_window = bucket_secs.is_none() && group_by.is_empty();
+        if points.is_empty() && reads_whole_window && is_total(aggregation_type) {
+            let end = DateTime::from_timestamp_millis(now.timestamp_millis()).unwrap_or(now);
+            points.push(MetricPoint {
+                timestamp: end.to_rfc3339(),
+                value: 0.0,
+                attributes: BTreeMap::new(),
+            });
+        }
         Ok(AggregatedMetricRead {
             points,
             where_clauses: clauses,
@@ -1189,6 +1120,97 @@ impl TelemetryMonitorEvaluator {
     }
 }
 
+impl GroupedRead<'_> {
+    /// The series that sent something in the window, each with what every query and every formula
+    /// has for it.
+    fn series(&self) -> Vec<Value> {
+        let mut labels_by_series: BTreeMap<&String, &Map<String, Value>> = BTreeMap::new();
+        for (fingerprint, (labels, _)) in self.per_query_series.iter().flat_map(|(_, all)| all) {
+            labels_by_series.entry(fingerprint).or_insert(labels);
+        }
+        let entry_of = |(fingerprint, labels): (&String, &Map<String, Value>)| {
+            let mut queries: Vec<NamedMetricSeries> = self
+                .per_query_series
+                .iter()
+                .map(|(alias, by_series)| NamedMetricSeries {
+                    alias: alias.clone(),
+                    points: by_series
+                        .get(fingerprint)
+                        .map(|(_, points)| points.clone())
+                        .unwrap_or_default(),
+                    is_grouped: false,
+                })
+                .collect();
+            append_formulas(self.parsed_formulas, self.zero_fill, false, &mut queries);
+            let results: Vec<Value> = queries
+                .iter()
+                .map(|series| judged_result(series, self.judge_latest_reading))
+                .collect();
+            let mut entry = series_entry(fingerprint, labels, results);
+            let arrivals = slot_arrivals(
+                self.query_arrivals,
+                self.parsed_formulas,
+                self.zero_fill,
+                fingerprint,
+            );
+            if let (Some(entry), Some(arrivals)) = (entry.as_object_mut(), arrivals) {
+                entry.insert("arrivals".to_string(), arrivals);
+            }
+            let normal = self.baselines.of_series(fingerprint);
+            add_baselines(&mut entry, METRIC_BASELINES, &normal);
+            entry
+        };
+        labels_by_series.into_iter().map(entry_of).collect()
+    }
+
+    /// Series with these labels that have no data for any query or formula.
+    fn without_data(&self, silent: &[Map<String, Value>]) -> Vec<Value> {
+        let queries = self.per_query_series.iter().map(|(alias, _)| alias);
+        let formulas = self.parsed_formulas.iter().map(|(alias, _)| alias);
+        let nothing: Vec<Value> = queries
+            .chain(formulas)
+            .map(|alias| series_to_metric_result_json(alias, &[]))
+            .collect();
+        silent
+            .iter()
+            .map(|labels| {
+                series_entry(&compute_series_fingerprint(labels), labels, nothing.clone())
+            })
+            .collect()
+    }
+}
+
+/// A series of the breakdown of a check (`MetricSeriesResult`).
+fn series_entry(fingerprint: &str, labels: &Map<String, Value>, results: Vec<Value>) -> Value {
+    json!({
+        "fingerprint": fingerprint,
+        "labels": labels,
+        "aggregatedResults": results,
+    })
+}
+
+/// The labels of a series of the breakdown.
+fn labels_of_entry(series: &Value) -> Option<&Map<String, Value>> {
+    series.get("labels").and_then(Value::as_object)
+}
+
+/// Whether the verdict on the check of a grouped monitor depends on whether its resource still
+/// reports: it read nothing, and a criteria counts what is missing as 0
+/// (`GroupedSeriesGone.needsResourceReport`).
+fn depends_on_heartbeat(
+    monitor_type: &str,
+    step: &Map<String, Value>,
+    read: &[NamedMetricSeries],
+    series: &[Value],
+) -> bool {
+    is_infrastructure_monitor_type(monitor_type)
+        && series.is_empty()
+        && read.iter().all(|query| query.points.is_empty())
+        && judged_criteria(step)
+            .into_iter()
+            .any(counts_missing_series_as_zero)
+}
+
 type SeriesByFingerprint = BTreeMap<String, (Map<String, Value>, Vec<MetricPoint>)>;
 
 struct MetricQuerySpec<'a> {
@@ -1196,9 +1218,21 @@ struct MetricQuerySpec<'a> {
     metric_name: Option<String>,
     filter_data: Option<&'a Map<String, Value>>,
     agg_type: Option<String>,
-    group_by: Vec<String>,
     legend_unit: Option<String>,
     has_transform: bool,
+}
+
+impl MetricQuerySpec<'_> {
+    /// Whether the query reads only the rows with an attribute it names itself
+    /// (`queriesScopeHostSubset`).
+    fn has_own_attributes(&self) -> bool {
+        let attributes = self
+            .filter_data
+            .and_then(|filters| filters.get("attributes"));
+        attributes
+            .and_then(Value::as_object)
+            .is_some_and(|attributes| !attributes.is_empty())
+    }
 }
 
 fn collect_metric_names(
@@ -1224,12 +1258,23 @@ fn collect_metric_names(
     all_metric_names
 }
 
-fn extract_metric_query_specs<'a>(
+/// The queries of a metric step.
+struct StepQueries<'a> {
+    specs: Vec<MetricQuerySpec<'a>>,
+    /// The keys every query is grouped by: those of all of them. Without that, the errors of a
+    /// service are divided by the requests of all services where only the errors say "by service",
+    /// and series by host line up with none by host and region
+    /// (`MonitorStep.getGroupByAttributeKeysFromQueryConfigs`).
+    group_by: Vec<String>,
+}
+
+fn queries_of_step<'a>(
     query_configs: Option<&'a Vec<Value>>,
     cfg: Option<&'a Map<String, Value>>,
     mtype: &str,
-) -> Vec<MetricQuerySpec<'a>> {
+) -> StepQueries<'a> {
     let mut specs: Vec<MetricQuerySpec<'a>> = Vec::new();
+    let mut group_by: Vec<String> = Vec::new();
     if let Some(configs) = query_configs {
         for (idx, qc) in configs.iter().enumerate() {
             let alias = qc
@@ -1258,10 +1303,12 @@ fn extract_metric_query_specs<'a>(
                 })
                 .map(ToString::to_string)
                 .or_else(|| (mtype == monitor_type::OPENSTACK).then(|| "Max".to_string()));
-            let mut group_by = extract_group_by_keys(query_data);
-            if group_by.is_empty() {
-                group_by = extract_group_by_keys(filter_data);
+            let mut own_keys = extract_group_by_keys(query_data);
+            if own_keys.is_empty() {
+                own_keys = extract_group_by_keys(filter_data);
             }
+            own_keys.retain(|key| !group_by.contains(key));
+            group_by.append(&mut own_keys);
             let legend_unit = qc
                 .pointer("/metricAliasData/legendUnit")
                 .and_then(Value::as_str)
@@ -1276,7 +1323,6 @@ fn extract_metric_query_specs<'a>(
                 metric_name,
                 filter_data,
                 agg_type,
-                group_by,
                 legend_unit,
                 has_transform,
             });
@@ -1288,18 +1334,17 @@ fn extract_metric_query_specs<'a>(
                     .or_else(|| non_empty_str(c.get("aggregationType")))
             })
             .map(ToString::to_string);
-        let group_by = extract_group_by_keys(cfg);
+        group_by = extract_group_by_keys(cfg);
         specs.push(MetricQuerySpec {
             alias: "a".to_string(),
             metric_name: Some(metric_name.to_string()),
             filter_data: cfg,
             agg_type,
-            group_by,
             legend_unit: None,
             has_transform: false,
         });
     }
-    specs
+    StepQueries { specs, group_by }
 }
 
 /// The labels of the series a data point is of.
@@ -1324,42 +1369,83 @@ fn group_points_by_fingerprint(points: &[MetricPoint]) -> SeriesByFingerprint {
     grouped_map
 }
 
-fn evaluate_metric_formulas(
-    formula_configs: Option<&Vec<Value>>,
-    judge_latest_reading: bool,
-    any_grouped: bool,
-    metric_results: &mut Vec<Value>,
-    named_series: &mut Vec<NamedMetricSeries>,
-) -> Result<Vec<(String, String)>, EvaluationError> {
-    let mut parsed_formulas: Vec<(String, String)> = Vec::new();
-    if let Some(fcs) = formula_configs {
-        for (idx, fc) in fcs.iter().enumerate() {
-            let alias = fc
-                .pointer("/metricAliasData/metricVariable")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-                .unwrap_or_else(|| format!("f{idx}"));
-            let formula_expr = fc
-                .pointer("/metricFormulaData/metricFormula")
-                .and_then(Value::as_str)
-                .or_else(|| fc.get("metricFormula").and_then(Value::as_str))
-                .unwrap_or_default()
-                .to_string();
-            let mut points = evaluate_metric_formula(&formula_expr, named_series)
-                .map_err(|err| EvaluationError::Locked(err.to_string()))?;
-            if judge_latest_reading && !points.is_empty() {
-                points = retain_latest_per_series(points);
-            }
-            metric_results.push(series_to_metric_result_json(&alias, &points));
-            named_series.push(NamedMetricSeries {
-                alias: alias.clone(),
-                points,
-                is_grouped: any_grouped,
-            });
-            parsed_formulas.push((alias, formula_expr));
+/// The unit each metric's values are in, by its name in lower case: as the catalogue of the
+/// monitor's platform has it, and else as the metric's source declared it. For a metric that is
+/// read twice the first query decides.
+fn units_by_metric_name(
+    mtype: &str,
+    specs: &[MetricQuerySpec<'_>],
+    catalog: &MetricCatalog,
+) -> Map<String, Value> {
+    let mut units = Map::new();
+    for spec in specs {
+        let Some(name) = spec.metric_name.as_deref() else {
+            continue;
+        };
+        let attributes = spec
+            .filter_data
+            .and_then(|filter| filter.get("attributes")?.as_object());
+        let unit = catalogue_unit(mtype, name, attributes).or(catalog.declared_unit(name));
+        if let Some(unit) = unit {
+            units
+                .entry(name.to_lowercase())
+                .or_insert_with(|| json!(unit));
         }
     }
-    Ok(parsed_formulas)
+    units
+}
+
+/// The formulas of a step in their order, each with the name that later ones and the criteria
+/// call it by.
+fn named_formulas(formula_configs: Option<&Vec<Value>>) -> Vec<(String, String)> {
+    let configs = formula_configs.into_iter().flatten().enumerate();
+    configs
+        .map(|(place, config)| {
+            let alias = config
+                .pointer("/metricAliasData/metricVariable")
+                .and_then(Value::as_str)
+                .map_or_else(|| format!("f{place}"), ToString::to_string);
+            let formula = config
+                .pointer("/metricFormulaData/metricFormula")
+                .or_else(|| config.get("metricFormula"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            (alias, formula.to_string())
+        })
+        .collect()
+}
+
+/// Works out the formulas over the queries before them. One that cannot be read has no data: the
+/// rest of the monitor is judged all the same.
+fn append_formulas(
+    formulas: &[(String, String)],
+    zero_fill: &ZeroFill,
+    is_grouped: bool,
+    named_series: &mut Vec<NamedMetricSeries>,
+) {
+    for (alias, formula) in formulas {
+        let points = evaluate_metric_formula(formula, named_series, zero_fill);
+        let points = points.unwrap_or_else(|err| {
+            tracing::error!(error = %err, alias, "Failed to evaluate a metric monitor's formula.");
+            Vec::new()
+        });
+        named_series.push(NamedMetricSeries {
+            alias: alias.clone(),
+            points,
+            is_grouped,
+        });
+    }
+}
+
+/// What the criteria read of a query or a formula: all of it, or the latest reading of each
+/// series. The formulas were worked out over all of it before.
+fn judged_result(series: &NamedMetricSeries, judges_latest_reading: bool) -> Value {
+    if judges_latest_reading {
+        let latest = retain_latest_per_series(series.points.clone());
+        series_to_metric_result_json(&series.alias, &latest)
+    } else {
+        series_to_metric_result_json(&series.alias, &series.points)
+    }
 }
 
 #[cfg(test)]
@@ -1376,7 +1462,6 @@ mod metric_queries_unit_tests {
         let grouped = group_points_by_fingerprint(&pts);
         assert_eq!(grouped.len(), 1);
 
-        let mut results = Vec::new();
         let mut named = vec![NamedMetricSeries {
             alias: "a".to_string(),
             points: pts,
@@ -1386,10 +1471,14 @@ mod metric_queries_unit_tests {
             "metricAliasData": { "metricVariable": "f1" },
             "metricFormulaData": { "metricFormula": "$a * 2" }
         })];
-        let parsed =
-            evaluate_metric_formulas(Some(&formulas), true, true, &mut results, &mut named);
-        assert!(parsed.is_ok());
-        assert_eq!(results.len(), 1);
+        let formulas = named_formulas(Some(&formulas));
+        append_formulas(&formulas, &ZeroFill::default(), true, &mut named);
+        let results: Vec<Value> = named
+            .iter()
+            .map(|series| judged_result(series, true))
+            .collect();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[1]["data"][0]["value"], 20.0);
     }
 
     #[test]

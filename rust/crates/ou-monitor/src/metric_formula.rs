@@ -15,11 +15,12 @@
 //!   and scalar constants).
 
 use crate::infra_scoping::{ch_quote, ch_ts};
+use crate::metric_zero_fill::{name_of, ZeroFill};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use thiserror::Error;
@@ -29,7 +30,7 @@ use uuid::Uuid;
 pub const PROMQL_MONITOR_MAX_EVALUATIONS: usize = 60;
 /// Base step interval for PromQL monitor evaluations in milliseconds (`PROMQL_MONITOR_STEP_MS`).
 pub const PROMQL_MONITOR_STEP_MS: i64 = 60_000;
-/// Maximum series retained per PromQL check (`PROMQL_MONITOR_MAX_SERIES`).
+/// How many series of a PromQL expression a check judges (`PROMQL_MONITOR_MAX_SERIES`).
 pub const PROMQL_MONITOR_MAX_SERIES: usize = 100;
 /// Maximum raw rows fetched per PromQL selector query.
 const MAX_PROMQL_RAW_ROWS: usize = 100_000;
@@ -379,12 +380,22 @@ pub(crate) fn formula_variables(formula: &str) -> Vec<String> {
         .collect()
 }
 
-/// Evaluates `formula` against `series` (matched by case-insensitive alias, with or
-/// without leading `$`), returning time-aligned (and group-aligned when multi-series)
-/// [`MetricPoint`] values.
+/// A series group of one variable: its labels and its points.
+type SeriesGroup<'a> = (&'a BTreeMap<String, String>, Vec<&'a MetricPoint>);
+
+/// The series groups of each variable of a formula, by the group's key.
+type GroupsByVariable<'a> = HashMap<&'a str, BTreeMap<String, SeriesGroup<'a>>>;
+
+/// Evaluates `formula` against `series` (matched by case-insensitive alias, with or without a
+/// leading `$`): a point in each step that every variable has one in, and one series for each
+/// group that the grouped variables have in common.
+///
+/// A variable that counts what happened has no point where nothing did, and `zero_fill` says
+/// where it is read as 0 instead.
 pub fn evaluate_metric_formula(
     formula: &str,
     series: &[NamedMetricSeries],
+    zero_fill: &ZeroFill,
 ) -> Result<Vec<MetricPoint>, FormulaError> {
     let trimmed = formula.trim();
     if trimmed.is_empty() {
@@ -395,23 +406,19 @@ pub fn evaluate_metric_formula(
         return Ok(Vec::new());
     }
 
-    let mut by_name: HashMap<String, &NamedMetricSeries> = HashMap::new();
-    for s in series {
-        let key = s.alias.trim().trim_start_matches('$').to_ascii_lowercase();
-        if !key.is_empty() {
-            by_name.insert(key, s);
-        }
-    }
-
-    let mut referenced: Vec<String> = Vec::new();
-    let mut seen_ref: BTreeSet<String> = BTreeSet::new();
-    for tok in &rpn {
-        if let Token::Variable(name) = tok {
+    let by_name: HashMap<String, &NamedMetricSeries> = series
+        .iter()
+        .map(|series| (name_of(&series.alias), series))
+        .filter(|(name, _)| !name.is_empty())
+        .collect();
+    let mut referenced: Vec<&str> = Vec::new();
+    for token in &rpn {
+        if let Token::Variable(name) = token {
             if !by_name.contains_key(name) {
                 return Err(FormulaError::UnknownVariable(name.clone()));
             }
-            if seen_ref.insert(name.clone()) {
-                referenced.push(name.clone());
+            if !referenced.contains(&name.as_str()) {
+                referenced.push(name);
             }
         }
     }
@@ -428,182 +435,169 @@ pub fn evaluate_metric_formula(
         };
     }
 
-    // Bucket each referenced variable by group key.
-    type GroupBucket<'a> = (BTreeMap<String, String>, Vec<&'a MetricPoint>);
-    let mut buckets: HashMap<String, BTreeMap<String, GroupBucket<'_>>> = HashMap::new();
-    let mut has_multi_group = false;
-
+    let mut groups: GroupsByVariable<'_> = HashMap::new();
     for name in &referenced {
-        let Some(s) = by_name.get(name) else {
-            continue;
-        };
-        let mut var_groups: BTreeMap<String, (BTreeMap<String, String>, Vec<&MetricPoint>)> =
-            BTreeMap::new();
-        for pt in &s.points {
-            let gk = group_key_of(&pt.attributes);
-            var_groups
-                .entry(gk)
-                .or_insert_with(|| (pt.attributes.clone(), Vec::new()))
-                .1
-                .push(pt);
+        let mut of_variable: BTreeMap<String, SeriesGroup<'_>> = BTreeMap::new();
+        for point in by_name
+            .get(*name)
+            .into_iter()
+            .flat_map(|series| &series.points)
+        {
+            let (_, points) = of_variable
+                .entry(group_key_of(&point.attributes))
+                .or_insert_with(|| (&point.attributes, Vec::new()));
+            points.push(point);
         }
-        if var_groups.len() >= 2 {
-            has_multi_group = true;
-        }
-        buckets.insert(name.clone(), var_groups);
+        groups.insert(name, of_variable);
     }
+    let points_of = |name: &str| {
+        let series = by_name.get(name);
+        series.map_or_else(Vec::new, |series| series.points.iter().collect())
+    };
 
-    if !has_multi_group {
-        // Single-series path: join by timestamp (or index fallback when timestamps differ/empty).
-        let mut var_points: HashMap<String, Vec<&MetricPoint>> = HashMap::new();
-        for name in &referenced {
-            if let Some(s) = by_name.get(name) {
-                var_points.insert(name.clone(), s.points.iter().collect());
-            }
-        }
-        let attrs = referenced
+    // A single series of every variable: joined by time alone, whatever its labels are.
+    if groups.values().all(|groups| groups.len() < 2) {
+        let labels = referenced
             .iter()
-            .filter_map(|n| by_name.get(n)?.points.first().map(|p| p.attributes.clone()))
-            .find(|a| !a.is_empty())
+            .filter_map(|name| Some(&points_of(name).first()?.attributes))
+            .find(|labels| !labels.is_empty())
+            .cloned()
             .unwrap_or_default();
-        return Ok(evaluate_pointwise(&rpn, &referenced, &var_points, &attrs));
+        let variables = referenced
+            .iter()
+            .map(|name| (*name, points_of(name), zero_fill.is_counting(name)))
+            .collect::<Vec<_>>();
+        return Ok(evaluate_pointwise(&rpn, &variables, &labels, zero_fill));
     }
 
-    // Group-aware path: intersect group keys across grouped variables; broadcast ungrouped ones.
-    let grouped_vars: Vec<String> = referenced
+    // Once a variable has several series, one whose query is grouped is matched by group even
+    // with a single one. The others are the same for every group.
+    let grouped: Vec<&str> = referenced
         .iter()
+        .copied()
         .filter(|name| {
-            let multi = buckets.get(*name).is_some_and(|g| g.len() >= 2);
-            let declared = by_name.get(*name).is_some_and(|s| s.is_grouped);
-            multi || declared
+            let is_declared = by_name.get(*name).is_some_and(|series| series.is_grouped);
+            match groups.get(name).map_or(0, BTreeMap::len) {
+                0 => false,
+                1 => is_declared,
+                _ => true,
+            }
         })
-        .cloned()
         .collect();
-
-    let mut common_keys: Option<BTreeSet<String>> = None;
-    for gv in &grouped_vars {
-        let keys: BTreeSet<String> = buckets
-            .get(gv)
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default();
-        common_keys = Some(match common_keys {
-            None => keys,
-            Some(prev) => prev.intersection(&keys).cloned().collect(),
-        });
-    }
+    let filled = filled_across_groups(&grouped, &groups, zero_fill);
+    let required: Vec<&str> = grouped
+        .iter()
+        .copied()
+        .filter(|name| !filled.contains(name))
+        .collect();
+    let keys_of = |name: &str| -> BTreeSet<&String> {
+        let groups = groups.get(name).into_iter();
+        groups.flat_map(BTreeMap::keys).collect()
+    };
+    // The groups that every variable has which must have a point, or any of the counts' own.
+    let common_keys: BTreeSet<&String> = match required.split_first() {
+        Some((first, others)) => others.iter().fold(keys_of(first), |common, name| {
+            common.intersection(&keys_of(name)).copied().collect()
+        }),
+        None => filled.iter().flat_map(|name| keys_of(name)).collect(),
+    };
 
     let mut out = Vec::new();
-    for gk in common_keys.unwrap_or_default() {
-        let mut group_attrs = BTreeMap::new();
-        let mut var_points: HashMap<String, Vec<&MetricPoint>> = HashMap::new();
-        for name in &referenced {
-            if let Some(var_groups) = buckets.get(name) {
-                if let Some((attrs, pts)) = var_groups.get(&gk) {
-                    if group_attrs.is_empty() && !attrs.is_empty() {
-                        group_attrs = attrs.clone();
-                    }
-                    var_points.insert(name.clone(), pts.clone());
-                } else if !grouped_vars.contains(name) {
-                    // Broadcast ungrouped variable across every group.
-                    if let Some((_, pts)) = var_groups.values().next() {
-                        var_points.insert(name.clone(), pts.clone());
-                    }
+    for key in common_keys {
+        let group_of = |name: &str| groups.get(name)?.get(key);
+        let labels = required
+            .iter()
+            .chain(&filled)
+            .find_map(|name| group_of(name))
+            .map(|(labels, _)| (*labels).clone())
+            .unwrap_or_default();
+        let variables = referenced
+            .iter()
+            .map(|name| {
+                let is_counting = zero_fill.is_counting(name);
+                if grouped.contains(name) {
+                    let points = group_of(name).map(|(_, points)| points.clone());
+                    let is_filled = is_counting && filled.contains(name);
+                    (*name, points.unwrap_or_default(), is_filled)
+                } else {
+                    (*name, points_of(name), is_counting)
                 }
-            }
-        }
-        out.extend(evaluate_pointwise(
-            &rpn,
-            &referenced,
-            &var_points,
-            &group_attrs,
-        ));
+            })
+            .collect::<Vec<_>>();
+        out.extend(evaluate_pointwise(&rpn, &variables, &labels, zero_fill));
     }
-
     Ok(out)
 }
 
+/// The grouped counts that are 0 in a group they have no series of: a service with requests and
+/// no failure has no series of failures. Only those that are grouped by the same attributes as
+/// the groups are: counts by service and by region are never filled into each other's.
+fn filled_across_groups<'a>(
+    grouped: &[&'a str],
+    groups: &GroupsByVariable<'_>,
+    zero_fill: &ZeroFill,
+) -> Vec<&'a str> {
+    let attributes_of = |name: &str| -> Vec<&String> {
+        let first = groups.get(name).and_then(|groups| groups.values().next());
+        first.map_or_else(Vec::new, |(labels, _)| labels.keys().collect())
+    };
+    let (counts, others): (Vec<&str>, Vec<&str>) = grouped
+        .iter()
+        .copied()
+        .partition(|name| zero_fill.is_counting(name) && !attributes_of(name).is_empty());
+    let attributes = match others.first().or(counts.first()) {
+        Some(name) => attributes_of(name),
+        None => return Vec::new(),
+    };
+    let alike: Vec<&str> = counts
+        .iter()
+        .copied()
+        .filter(|name| attributes_of(name) == attributes)
+        .collect();
+    if others.is_empty() && alike.len() < counts.len() {
+        return Vec::new();
+    }
+    alike
+}
+
+/// The formula in each step that every variable has a point in, or is read as 0 in: a variable
+/// with `true` is, where the step's points are in. Each has its name and its points.
 fn evaluate_pointwise(
     rpn: &[Token],
-    referenced: &[String],
-    var_points: &HashMap<String, Vec<&MetricPoint>>,
-    attrs: &BTreeMap<String, String>,
+    variables: &[(&str, Vec<&MetricPoint>, bool)],
+    labels: &BTreeMap<String, String>,
+    zero_fill: &ZeroFill,
 ) -> Vec<MetricPoint> {
-    let mut ts_maps: HashMap<&str, HashMap<&str, f64>> = HashMap::new();
-    let mut all_timestamps: BTreeSet<String> = BTreeSet::new();
-
-    for name in referenced {
-        let mut by_ts: HashMap<&str, f64> = HashMap::new();
-        if let Some(pts) = var_points.get(name) {
-            for pt in pts {
-                if pt.value.is_finite() {
-                    by_ts.insert(pt.timestamp.as_str(), pt.value);
-                    all_timestamps.insert(pt.timestamp.clone());
-                }
-            }
+    let mut steps: BTreeMap<&str, HashMap<String, f64>> = BTreeMap::new();
+    for (name, points, _) in variables {
+        for point in points {
+            let values = steps.entry(&point.timestamp).or_default();
+            values.insert((*name).to_string(), point.value);
         }
-        ts_maps.insert(name.as_str(), by_ts);
     }
-
     let mut out = Vec::new();
-    for ts in &all_timestamps {
-        let mut step_vals: HashMap<String, f64> = HashMap::with_capacity(referenced.len());
-        let mut complete = true;
-        for name in referenced {
-            if let Some(&v) = ts_maps.get(name.as_str()).and_then(|m| m.get(ts.as_str())) {
-                step_vals.insert(name.clone(), v);
-            } else {
-                complete = false;
-                break;
-            }
-        }
-        if complete {
-            if let Some(val) = eval_rpn(rpn, &step_vals) {
-                out.push(MetricPoint {
-                    timestamp: ts.clone(),
-                    value: val,
-                    attributes: attrs.clone(),
-                });
-            }
-        }
-    }
-
-    // If timestamps didn't align at all (e.g. different metric scrape phases or single scalar
-    // aggregates per query), fall back to aligning single-point / same-length series by index.
-    if out.is_empty() {
-        let min_len = referenced
+    for (timestamp, mut values) in steps {
+        let missing: Vec<_> = variables
             .iter()
-            .filter_map(|n| var_points.get(n).map(Vec::len))
-            .min()
-            .unwrap_or(0);
-        if min_len > 0 {
-            for idx in 0..min_len {
-                let mut step_vals: HashMap<String, f64> = HashMap::with_capacity(referenced.len());
-                let mut ts = String::new();
-                let mut complete = true;
-                for name in referenced {
-                    if let Some(pt) = var_points.get(name).and_then(|pts| pts.get(idx)) {
-                        if ts.is_empty() {
-                            ts = pt.timestamp.clone();
-                        }
-                        step_vals.insert(name.clone(), pt.value);
-                    } else {
-                        complete = false;
-                        break;
-                    }
-                }
-                if complete {
-                    if let Some(val) = eval_rpn(rpn, &step_vals) {
-                        out.push(MetricPoint {
-                            timestamp: ts,
-                            value: val,
-                            attributes: attrs.clone(),
-                        });
-                    }
-                }
-            }
+            .filter(|(name, ..)| !values.contains_key(*name))
+            .collect();
+        let is_filled = || {
+            missing.iter().all(|(.., is_counting)| *is_counting) && zero_fill.is_settled(timestamp)
+        };
+        if !missing.is_empty() && !is_filled() {
+            continue;
+        }
+        for (name, ..) in missing {
+            values.insert((*name).to_string(), 0.0);
+        }
+        if let Some(value) = eval_rpn(rpn, &values) {
+            out.push(MetricPoint {
+                timestamp: timestamp.to_string(),
+                value,
+                attributes: labels.clone(),
+            });
         }
     }
-
     out
 }
 
@@ -1169,11 +1163,39 @@ pub struct PromQLSeriesOutput {
     pub points: Vec<MetricPoint>,
 }
 
+impl PromQLSeriesOutput {
+    /// The labels its records carry, which leave out the metric's name, and their fingerprint.
+    fn identity(&self) -> (Map<String, Value>, String) {
+        let labels: Map<String, Value> = self
+            .labels
+            .iter()
+            .filter(|(name, _)| *name != "__name__")
+            .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+            .collect();
+        let fingerprint = crate::grouping::compute_series_fingerprint(&labels);
+        (labels, fingerprint)
+    }
+}
+
 /// Result of evaluating a PromQL query over ClickHouse `MetricItemV3`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PromQLResult {
     pub series: Vec<PromQLSeriesOutput>,
-    pub all_points: Vec<MetricPoint>,
+}
+
+impl PromQLResult {
+    /// Keeps the series a check judges, [`PROMQL_MONITOR_MAX_SERIES`] of them
+    /// (`limitPromQLMonitorSeries`): first those an open incident or alert is about - `open`, by
+    /// fingerprint - which would else be resolved as if they had recovered, and then the rest by
+    /// their labels, so that the same ones are judged check after check.
+    pub(crate) fn keep_judged_series(&mut self, open: &HashSet<String>) {
+        let is_open = |series: &PromQLSeriesOutput| open.contains(&series.identity().1);
+        let (mut judged, mut rest): (Vec<_>, Vec<_>) = self.series.drain(..).partition(is_open);
+        rest.sort_by(|a, b| a.labels.cmp(&b.labels));
+        judged.append(&mut rest);
+        judged.truncate(PROMQL_MONITOR_MAX_SERIES);
+        self.series = judged;
+    }
 }
 
 /// Evaluates a PromQL expression against ClickHouse `MetricItemV3` for `project_id`
@@ -1214,16 +1236,7 @@ pub async fn evaluate_promql_query(
     }
 
     let series = eval_prom_expr(client, project_id, service_ids, &expr, &eval_timestamps).await?;
-    let limited: Vec<PromQLSeriesOutput> =
-        series.into_iter().take(PROMQL_MONITOR_MAX_SERIES).collect();
-    let mut all_points = Vec::new();
-    for s in &limited {
-        all_points.extend(s.points.clone());
-    }
-    Ok(PromQLResult {
-        series: limited,
-        all_points,
-    })
+    Ok(PromQLResult { series })
 }
 
 fn eval_prom_expr<'a>(
@@ -1786,8 +1799,9 @@ async fn fetch_selector_series(
 /// expected by `MetricMonitorResponse` and `judge_metric_filter`.
 pub fn promql_result_to_payload(result: &PromQLResult, query: &str, now: DateTime<Utc>) -> Value {
     let all_data: Vec<Value> = result
-        .all_points
+        .series
         .iter()
+        .flat_map(|series| &series.points)
         .map(|p| {
             let mut obj = Map::new();
             obj.insert("timestamp".to_string(), Value::String(p.timestamp.clone()));
@@ -1802,7 +1816,6 @@ pub fn promql_result_to_payload(result: &PromQLResult, query: &str, now: DateTim
     let series_breakdown: Vec<Value> = result
         .series
         .iter()
-        .take(PROMQL_MONITOR_MAX_SERIES)
         .map(|s| {
             let pts: Vec<Value> = s
                 .points
@@ -1814,16 +1827,10 @@ pub fn promql_result_to_payload(result: &PromQLResult, query: &str, now: DateTim
                     })
                 })
                 .collect();
-            let mut label_map = Map::new();
-            for (k, v) in &s.labels {
-                if k != "__name__" {
-                    label_map.insert(k.clone(), Value::String(v.clone()));
-                }
-            }
-            let fp = crate::grouping::compute_series_fingerprint(&label_map);
+            let (labels, fingerprint) = s.identity();
             json!({
-                "fingerprint": fp,
-                "labels": label_map,
+                "fingerprint": fingerprint,
+                "labels": labels,
                 "aggregatedResults": [{ "alias": "a", "data": pts }],
             })
         })
@@ -1891,7 +1898,7 @@ mod tests {
             ],
             is_grouped: false,
         };
-        let res = evaluate_metric_formula("($A - b) / $a * 100", &[a, b]);
+        let res = evaluate_metric_formula("($A - b) / $a * 100", &[a, b], &ZeroFill::default());
         assert!(res.is_ok());
         if let Ok(pts) = res {
             assert_eq!(pts.len(), 2);
@@ -1907,7 +1914,7 @@ mod tests {
             points: vec![pt("2026-01-01T00:00:00Z", 3.0)],
             is_grouped: false,
         };
-        let res = evaluate_metric_formula("-a + 2 ^ 3 ^ 2", &[a]);
+        let res = evaluate_metric_formula("-a + 2 ^ 3 ^ 2", &[a], &ZeroFill::default());
         assert!(res.is_ok());
         if let Ok(pts) = res {
             // -3 + 2^(3^2) = -3 + 512 = 509
@@ -1929,10 +1936,10 @@ mod tests {
             is_grouped: false,
         };
         assert!(matches!(
-            evaluate_metric_formula("$a + $z", std::slice::from_ref(&a)),
+            evaluate_metric_formula("$a + $z", std::slice::from_ref(&a), &ZeroFill::default()),
             Err(FormulaError::UnknownVariable(_))
         ));
-        let div0 = evaluate_metric_formula("a / b", &[a, b]);
+        let div0 = evaluate_metric_formula("a / b", &[a, b], &ZeroFill::default());
         assert_eq!(div0, Ok(Vec::new()));
     }
 
@@ -1951,7 +1958,7 @@ mod tests {
             points: vec![pt("2026-01-01T00:00:00Z", 100.0)],
             is_grouped: false,
         };
-        let res = evaluate_metric_formula("a / b * 100", &[grouped, total]);
+        let res = evaluate_metric_formula("a / b * 100", &[grouped, total], &ZeroFill::default());
         assert!(res.is_ok());
         if let Ok(pts) = res {
             assert_eq!(pts.len(), 2);
@@ -2072,17 +2079,18 @@ mod tests {
             "1.2.3", "$", "1e+", "((1 + 2)", "1 + 2)", "1 +", "+", "1 2", "()", "1 @ 2",
         ] {
             assert!(
-                evaluate_metric_formula(bad, &[]).is_err(),
+                evaluate_metric_formula(bad, &[], &ZeroFill::default()).is_err(),
                 "expected error: {bad}"
             );
         }
         // Division / modulo by zero yields empty output (non-finite filtered out)
-        let div0 = evaluate_metric_formula("1 / 0", &[]).unwrap_or_default();
+        let div0 = evaluate_metric_formula("1 / 0", &[], &ZeroFill::default()).unwrap_or_default();
         assert!(div0.is_empty());
-        let mod0 = evaluate_metric_formula("1 % 0", &[]).unwrap_or_default();
+        let mod0 = evaluate_metric_formula("1 % 0", &[], &ZeroFill::default()).unwrap_or_default();
         assert!(mod0.is_empty());
         // Scientific notation & unary plus/minus
-        let sci = evaluate_metric_formula("+1.5e2 + -2e-1", &[]).unwrap_or_default();
+        let sci = evaluate_metric_formula("+1.5e2 + -2e-1", &[], &ZeroFill::default())
+            .unwrap_or_default();
         assert_eq!(sci.len(), 1);
 
         // PromQL parser errors

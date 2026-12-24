@@ -13,6 +13,7 @@ use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
 use crate::infra_scoping::{ch_quote, METRIC_ROW_HAS_VALUE_SQL};
 use crate::metric_eval::{MetricSeriesArrival, SeriesArrivalRead};
 use crate::metric_formula::{formula_variables, MetricPoint};
+use crate::metric_zero_fill::{name_of, ZeroFill};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -172,9 +173,9 @@ fn fingerprint_of(row: &Value, labels: &[String]) -> String {
 pub(super) fn slot_arrivals(
     queries: &[(String, Option<QueryArrivals>)],
     formulas: &[(String, String)],
+    zero_fill: &ZeroFill,
     fingerprint: &str,
 ) -> Option<Value> {
-    let name_of = |alias: &str| alias.trim().trim_start_matches('$').to_ascii_lowercase();
     let mut by_name: HashMap<String, Option<MetricSeriesArrival>> = HashMap::new();
     let mut slots: Vec<Option<MetricSeriesArrival>> = Vec::new();
     for (alias, arrivals) in queries {
@@ -187,10 +188,17 @@ pub(super) fn slot_arrivals(
         by_name.insert(name_of(alias), arrival);
     }
     for (alias, formula) in formulas {
-        let read = formula_variables(formula)
+        // While nothing happens, a query that counts what happened gets no data, and the formula
+        // is no less fresh for it: its points are timed by the other queries.
+        let (counts, others): (Vec<String>, Vec<String>) = formula_variables(formula)
             .into_iter()
-            .map(|name| by_name.get(&name_of(&name)).copied().flatten());
-        let arrival = MetricSeriesArrival::combined(read);
+            .partition(|name| zero_fill.is_counting(name));
+        let arrival_of = |name: &String| by_name.get(name).copied().flatten();
+        let arrival = if others.is_empty() {
+            MetricSeriesArrival::freshest(counts.iter().map(arrival_of))
+        } else {
+            MetricSeriesArrival::combined(others.iter().map(arrival_of))
+        };
         slots.push(arrival);
         by_name.insert(name_of(alias), arrival);
     }
