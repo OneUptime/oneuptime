@@ -16,6 +16,7 @@ use ou_telemetry::pipelines::{
     ScrubPatternType, ScrubRule, ScrubSidecars, SpanStatusMapping, TracePipeline,
     TracePipelineProcessor, TracePipelineService, TraceScrubRuleService,
 };
+use ou_testkit::on_a_server_thread;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -246,6 +247,63 @@ fn the_conversation_page_reads_a_call_as_node_does() -> TestResult {
     }
     assert!(read > 150);
     assert!(differences.is_empty(), "{}", differences.join("\n"));
+    Ok(())
+}
+
+/// A name is taken apart at its dots into a map for each of its parts. It is read on a thread with
+/// a server's stack, which parts without end would overflow: that ends the process.
+#[test]
+fn a_call_whose_answer_has_a_name_of_a_hundred_thousand_parts_is_stored() -> TestResult {
+    let parts = ".a".repeat(100_000);
+    let call = json!({
+        "gen_ai.operation.name": "chat",
+        "gen_ai.request.model": "gpt-4o",
+        "gen_ai.response.finish_reasons": ["length"],
+    });
+    let name = format!("gen_ai.output.messages{parts}");
+    let answer = json!([{ "role": "assistant", "content": "Your order", name: 1 }]);
+    let mut in_an_attribute = call.as_object().cloned().unwrap_or_default();
+    in_an_attribute.insert("gen_ai.output.messages".into(), json!(answer.to_string()));
+    let name = format!("message.message{parts}");
+    let choice = json!({
+        "name": "gen_ai.choice",
+        "attributes": { "message.content": "Your order", name: 1 },
+    });
+    let in_an_event = call.as_object().cloned().unwrap_or_default();
+    for (attributes, events) in [(in_an_attribute, vec![]), (in_an_event, vec![choice])] {
+        let issues = on_a_server_thread(move || {
+            let row = row_of(&attributes, &events, 1);
+            stored(&row, 1).0
+        })?;
+        assert_eq!(issues, vec!["cut_off"]);
+    }
+    Ok(())
+}
+
+/// A finish reason that is a text of a list that holds such a text, and so on: JSON reads each of
+/// them anew, so its own limit does not end them.
+#[test]
+fn a_call_whose_finish_reason_is_texts_in_texts_without_end_is_stored() -> TestResult {
+    let endless = (0..200).fold("content_filter".to_owned(), |inside, _| {
+        let written = inside.replace('\\', r"\u005c").replace('"', r"\u0022");
+        format!("{}\"{written}\"{}", "[".repeat(126), "]".repeat(126))
+    });
+    assert!(endless.len() < 300_000, "{} characters", endless.len());
+    let call = json!({
+        "gen_ai.operation.name": "chat",
+        "gen_ai.request.model": "gpt-4o",
+        "gen_ai.output.messages": r#"[{"role":"assistant","content":"Your order"}]"#,
+    });
+    for (key, value) in [
+        ("gen_ai.response.finish_reasons", json!([endless])),
+        ("gen_ai.response.finish_reason", json!(endless)),
+    ] {
+        let mut attributes = call.as_object().cloned().unwrap_or_default();
+        attributes.insert(key.into(), value);
+        attributes.insert("ai.response.finishReason".into(), json!(r#"[["length"]]"#));
+        let issues = on_a_server_thread(move || stored(&row_of(&attributes, &[], 1), 1).0)?;
+        assert_eq!(issues, vec!["cut_off"], "{key}");
+    }
     Ok(())
 }
 
