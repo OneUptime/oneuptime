@@ -1125,6 +1125,71 @@ async fn what_a_removal_costs_is_what_readiness_says_after_it() -> TestResult {
     Ok(())
 }
 
+/// What is left on a channel that is switched off, in the project or on the server, reaches nobody
+/// either, and the dialog is told why (#18734).
+#[tokio::test]
+async fn what_is_left_on_a_channel_that_is_off_reaches_nobody() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    // The project sends calls and no SMS, and the server sends no push.
+    let project = project(&pool).await?;
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version", "disablePushNotifications")
+           VALUES ($1, 1, true)
+           ON CONFLICT ("_id") DO UPDATE SET "disablePushNotifications" = true"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    let olga = project.person("Olga", true).await?;
+    let store = PgOnCallStore::new(pool.clone(), String::new(), None);
+    let methods = DomainPagingMethods::new(Arc::new(store.clone()));
+    let office = Office::of(&project, olga, Some(Arc::new(methods)))?;
+
+    // Each verified an address, which is removed, and has these besides.
+    let people: [(&str, &[&str], Value, Status); 3] = [
+        (
+            "Ann",
+            &["UserSMS"],
+            json!([1, "ChannelsSwitchedOff"]),
+            Status::NotReachable,
+        ),
+        (
+            "Ben",
+            &["UserSMS", "UserPush"],
+            json!([2, "ChannelsSwitchedOff"]),
+            Status::NotReachable,
+        ),
+        (
+            "Cy",
+            &["UserSMS", "UserPush", "UserCall"],
+            json!([3, "DependsOnProjectSettings"]),
+            Status::PartiallyReady,
+        ),
+    ];
+    for (name, others, left, after) in people {
+        let user = project.person(name, true).await?;
+        let address = project.email(user, &format!("{name}@pager.test")).await?;
+        for table in others {
+            if *table == "UserPush" {
+                let phone = json!({
+                    "userId": user, "deviceToken": format!("phone-{user}"), "deviceType": "iOS",
+                    "deviceName": "Phone", "isVerified": true,
+                });
+                project.row(table, phone).await?;
+            } else {
+                project.number(user, table).await?;
+            }
+        }
+        let address = ("Email", address);
+        assert_eq!(office.left_without(user, address).await?, left, "{name}");
+        office.remove(user, address).await?;
+        let user = user.to_string();
+        let person = of_member(&store, &office.project_id, &user, Utc::now()).await?;
+        assert_eq!(person.map(|person| person.status), Some(after), "{name}");
+    }
+    Ok(())
+}
+
 /// A custom channel of the server is a method that somebody has left while it pages them: one
 /// that pages everyone, or one that a rule of theirs names. Without a license for custom
 /// channels none does.

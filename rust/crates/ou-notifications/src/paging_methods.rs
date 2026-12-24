@@ -15,11 +15,14 @@ use uuid::Uuid;
 pub enum Reachability {
     /// It does, on a channel that no setting of the project turns off.
     Reachable,
-    /// Only on channels that the project can turn off.
+    /// It does, but only on channels that the project can turn off.
     DependsOnProjectSettings,
     /// It does not any more: they have no method left, or only ones whose last pages were not
     /// delivered.
     NotReachable,
+    /// It does not any more: what could reach them is on channels that are switched off, in the
+    /// project or on the server.
+    ChannelsSwitchedOff,
     /// It did not before either.
     AlreadyNotReachable,
     /// Nothing can say: they have no readiness.
