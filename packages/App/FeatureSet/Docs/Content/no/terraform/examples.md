@@ -1,6 +1,6 @@
 # Eksempler
 
-Ferdige konfigurasjoner for ressursene de fleste prosjekter starter med. Hver blokk kan brukes som den er, oppå provider-oppsettet nedenfor, bortsett fra _Et eget domene_, der domenet verifiseres mellom to kjøringer. De fleste kommer fra providerens ende-til-ende-tester, som bruker dem mot en ekte OneUptime ved hver endring.
+Ferdige konfigurasjoner for ressursene de fleste prosjekter starter med. Hver blokk kan brukes som den er, oppå provider-oppsettet nedenfor, bortsett fra _Et eget domene_, der det legges til en TXT-post mellom to kjøringer. De fleste kommer fra providerens ende-til-ende-tester, som bruker dem mot en ekte OneUptime ved hver endring.
 
 :::cards
 - [Monitorer](#monitorer): Nettsted-, API-, ping-, port-, SSL-sertifikat-, heartbeat- og manuelle monitorer.
@@ -487,9 +487,14 @@ output "domain_txt_record" {
 }
 ```
 
-Legg en TXT-post med den teksten til DNS-en for domenet. Åpne så **Prosjektinnstillinger** > **Avansert** > **Domener** i dashbordet, og klikk på **Verifiser domene** i raden for domenet. Når domenet er verifisert, legger du til statussidens domene og bruker konfigurasjonen på nytt:
+Legg til en TXT-post med denne teksten på domenet hos DNS-leverandøren din. Sett deretter `is_verified = true`, legg til statussidens domene, og kjør `terraform apply` på nytt:
 
 ```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
+}
+
 resource "oneuptime_status_page_domain" "status" {
   domain_id      = oneuptime_domain.company.id
   status_page_id = oneuptime_status_page.public.id
@@ -501,6 +506,8 @@ output "status_page_address" {
   value = oneuptime_status_page_domain.status.full_domain
 }
 ```
+
+OneUptime slår opp TXT-posten under denne kjøringen. Er den ikke der ennå, stopper kjøringen og sier hvilken post som mangler: kjør på nytt når DNS-leverandøren har publisert den. Når domenet er verifisert, forblir det verifisert, uansett hva konfigurasjonen sier.
 
 Statussiden svarer på adressen når CNAME-posten også er på plass: se [Statusside – merkevare og domener](/docs/status-pages/branding-and-domains).
 

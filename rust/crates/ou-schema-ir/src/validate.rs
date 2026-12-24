@@ -72,7 +72,7 @@ const VALID_RELATION_TYPES: &[&str] = &["many-to-one", "many-to-many", "one-to-m
 const VALID_RELATION_READERS: &[&str] = &["every-reader-of-the-relation", "column-readers"];
 
 /// Allowed `serverOwned` values for PostgreSQL columns.
-const VALID_SERVER_OWNED: &[&str] = &["always", "after-create", "shared"];
+const VALID_SERVER_OWNED: &[&str] = &["always", "after-create", "shared", "once-true"];
 
 /// Allowed ClickHouse `tableEngine` values.
 const VALID_CH_ENGINES: &[&str] = &["MergeTree", "ReplacingMergeTree", "AggregatingMergeTree"];

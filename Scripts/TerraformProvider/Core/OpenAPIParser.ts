@@ -703,6 +703,8 @@ export class OpenAPIParser {
    *     (generateResourceSchema), and its plan keeps the state's value
    *     (ResourceGenerator, StaticFiles/serverowned.go). One no create may
    *     give is OneUptime's from the start: read only.
+   *
+   * "shared" and "once-true" stay in both: people write them too.
    */
   private keepWhatOneUptimeOwns(resource: TerraformResource): void {
     const createSchema: Record<string, TerraformAttribute> | undefined =
@@ -755,6 +757,14 @@ export class OpenAPIParser {
   public static readonly SHARED_LIST_DESCRIPTION: string =
     "OneUptime adds to it too, on its own: the entries listed here are added and taken off, and every other entry stays. Left out, it keeps the entries OneUptime gives it.";
 
+  /*
+   * What the reference says of a yes that is asked for ("once-true",
+   * #18787): a domain is verified. In words true of Terraform and of the
+   * Crossplane provider.
+   */
+  public static readonly ONCE_TRUE_DESCRIPTION: string =
+    "It can become true without this too, and then stays true: a false given here is only what the record starts with, and never sets it back.";
+
   private describeWhatOneUptimeOwns(resource: TerraformResource): void {
     for (const attribute of Object.values(resource.schema)) {
       const isList: boolean =
@@ -767,7 +777,9 @@ export class OpenAPIParser {
             ? isList
               ? OpenAPIParser.SHARED_LIST_DESCRIPTION
               : OpenAPIParser.SHARED_DESCRIPTION
-            : undefined;
+            : attribute.serverOwned === "once-true"
+              ? OpenAPIParser.ONCE_TRUE_DESCRIPTION
+              : undefined;
 
       if (!sentence) {
         continue;

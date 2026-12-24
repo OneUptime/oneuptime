@@ -69,6 +69,21 @@ enum ServerOwned {
    *     gives the value at creation alone.
    */
   Shared = "shared",
+  /*
+   * A yes that is asked for (#18787): a domain is verified, a subscriber has
+   * confirmed or has unsubscribed. Whoever writes the record may ask for it
+   * once the record exists, and OneUptime, the subscriber or somebody in the
+   * dashboard may have given it before. The spec keeps it in the create and
+   * update schemas, and the providers treat it so:
+   *
+   *   - `true`, for a record that does not say so yet, is a change like any
+   *     other: the plan shows it, an update sends it, and OneUptime's refusal
+   *     is the answer - a domain whose TXT record is not there;
+   *   - `false`, or nothing, is only what a new record starts with: it never
+   *     takes the yes back from a domain somebody verified, or from a
+   *     subscriber who unsubscribed.
+   */
+  OnceTrue = "once-true",
 }
 
 export default ServerOwned;

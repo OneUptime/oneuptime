@@ -1,6 +1,6 @@
 # Ejemplos
 
-Configuraciones listas para usar para los recursos con los que empiezan la mayoría de los proyectos. Cada bloque se aplica tal cual sobre la configuración del proveedor de abajo, salvo en _Un dominio propio_, donde el dominio se verifica entre dos aplicaciones. La mayoría vienen de las pruebas de extremo a extremo del proveedor, que los aplican a una instancia real de OneUptime con cada cambio.
+Configuraciones listas para usar para los recursos con los que empiezan la mayoría de los proyectos. Cada bloque se aplica tal cual sobre la configuración del proveedor de abajo, salvo en _Un dominio propio_, donde se añade un registro TXT entre dos aplicaciones. La mayoría vienen de las pruebas de extremo a extremo del proveedor, que los aplican a una instancia real de OneUptime con cada cambio.
 
 :::cards
 - [Monitores](#monitores): Monitores de sitio web, API, ping, puerto, certificado SSL, heartbeat y manuales.
@@ -487,9 +487,14 @@ output "domain_txt_record" {
 }
 ```
 
-Añada un registro TXT con ese texto al DNS del dominio. Después abra **Ajustes del proyecto** > **Avanzado** > **Dominios** en el panel y haga clic en **Verificar dominio** en la fila del dominio. Cuando el dominio esté verificado, añada el dominio de la página de estado y aplique de nuevo:
+En su proveedor de DNS, añada al dominio un registro TXT con este texto. Después, ponga `is_verified = true`, añada el dominio de la página de estado y ejecute `terraform apply` otra vez:
 
 ```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
+}
+
 resource "oneuptime_status_page_domain" "status" {
   domain_id      = oneuptime_domain.company.id
   status_page_id = oneuptime_status_page.public.id
@@ -501,6 +506,8 @@ output "status_page_address" {
   value = oneuptime_status_page_domain.status.full_domain
 }
 ```
+
+OneUptime busca el registro TXT durante esta ejecución. Si todavía no está, la ejecución se detiene y dice qué registro falta: repítala cuando su proveedor de DNS lo haya publicado. Una vez verificado, el dominio sigue verificado, diga lo que diga la configuración.
 
 La página de estado responde en la dirección en cuanto existe también su registro CNAME: consulte [Marca y dominios de la página de estado](/docs/status-pages/branding-and-domains).
 
