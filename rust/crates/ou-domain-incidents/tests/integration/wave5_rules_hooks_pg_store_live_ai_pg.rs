@@ -934,6 +934,10 @@ async fn wave5_lifecycle_postmortem_episode_roles_and_maintenance_hooks_pg() -> 
         "startsAt".into(),
         json!((now + ChronoDuration::hours(5)).to_rfc3339()),
     );
+    sm_upd.insert(
+        "endsAt".into(),
+        json!((now + ChronoDuration::hours(6)).to_rfc3339()),
+    );
     service.update_one_by(sm_table, sm_q, sm_upd, &root).await?;
     Ok(())
 }
