@@ -11,7 +11,8 @@ use base64::engine::general_purpose::URL_SAFE;
 use base64::Engine;
 use chrono::{DateTime, Datelike, TimeZone, Utc};
 use hmac::{Hmac, Mac};
-use serde::{Deserialize, Serialize};
+use ou_openstack::instance_metrics::InstanceMetricsMode;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
@@ -509,10 +510,18 @@ pub struct OpenStackCollectionOptions {
     pub collect_project_limits: bool,
     #[serde(default)]
     pub swift_recon_addresses: Vec<String>,
-    #[serde(default)]
-    pub instance_series_mode: Option<String>,
+    #[serde(default, deserialize_with = "known_mode")]
+    pub instance_series_mode: InstanceMetricsMode,
     #[serde(default)]
     pub kept_project_ids: Vec<String>,
+}
+
+/// A word that this probe does not know yet leaves the cloud's other options as they are.
+fn known_mode<'de, D: Deserializer<'de>>(options: D) -> Result<InstanceMetricsMode, D::Error> {
+    let word = Option::<String>::deserialize(options)?;
+    Ok(word
+        .and_then(|word| InstanceMetricsMode::of(&word))
+        .unwrap_or_default())
 }
 
 /// Collection job handed out by `POST /probe/openstack/work` (`OpenStackCollectionJob`).

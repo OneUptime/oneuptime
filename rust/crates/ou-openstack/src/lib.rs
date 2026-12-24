@@ -12,6 +12,8 @@
 //!   `Capacity/GrowthForecast.ts`).
 //! - [`capacity_refresh`]: what `OpenStack:RefreshCapacity` works out of one cloud from what it
 //!   read (`OpenStackCapacityRefresh.ts`); the reads themselves are the job's.
+//! - [`instance_metrics`]: which instances' series a cloud keeps, and the busiest instances of a
+//!   hypervisor (`OpenStackInstanceMetrics.ts`).
 //! - [`usage`]: what each project used, reading by reading (`OpenStackProjectUsage.ts`).
 //! - [`price_list`]: what that comes to by a cloud's price list (`OpenStackPriceList.ts`).
 //! - [`spend`]: what the Spend page reads of it (`OpenStackSpendSnapshot.ts`).

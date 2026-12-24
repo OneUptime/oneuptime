@@ -31,6 +31,7 @@ use ou_model_hooks::packet_capture::{
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_store::PgProbeStore;
 use ou_monitor::server_process_watch::WatchedProcesses;
+use ou_probe::openstack::types::OpenStackCollectionJob;
 use ou_telemetry::auth::TelemetryIngestionSwitch;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -1046,8 +1047,9 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
         r#"INSERT INTO "OpenStackCloud"
              ("_id", "version", "projectId", "name", "slug", "collectionProbeId", "collectionMethod",
               "authUrl", "credentialKind", "applicationCredentialId", "credentialSecret",
-              "collectionIntervalInMinutes")
-           VALUES ($1, 1, $2, 'os-prod', $3, $4, 'Probe', 'https://keystone.internal:5000/v3', 'ApplicationCredential', 'app-1', $5, 3)"#,
+              "collectionIntervalInMinutes", "collectionOptions", "instanceMetricsOptions")
+           VALUES ($1, 1, $2, 'os-prod', $3, $4, 'Probe', 'https://keystone.internal:5000/v3', 'ApplicationCredential', 'app-1', $5, 3,
+                   '{"collectPorts": true}', '{"mode": "all", "projectIds": ["p1"], "aggregates": []}')"#,
     )
     .bind(os_id)
     .bind(project_id)
@@ -1081,6 +1083,11 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
             "secret": "os-cred-secret",
         })
     );
+    // A probe reads what was chosen for the cloud in the words it is saved in.
+    let options = OpenStackCollectionJob::from_json(&os_work["collections"][0])?.options;
+    assert!(options.collect_ports);
+    assert_eq!(options.kept_project_ids, ["p1"]);
+    assert_eq!(json!(options)["instanceSeriesMode"], "all");
 
     // Handed out is not collected: a page says when the last report came, and none did.
     let (collected, handed_out): (i64, i64) = sqlx::query_as(

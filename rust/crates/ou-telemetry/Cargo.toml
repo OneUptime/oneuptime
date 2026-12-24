@@ -36,6 +36,7 @@ ou-kubernetes.workspace = true
 ou-markdown.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-network-events.workspace = true
+ou-openstack.workspace = true
 # What a command OneUptime AI ran on an OpenStack cloud changed there.
 ou-resource-policy.workspace = true
 ou-runtime.workspace = true

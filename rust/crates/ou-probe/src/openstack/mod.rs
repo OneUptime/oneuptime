@@ -403,12 +403,11 @@ fn is_summary_mode_for_regions(
             instance_count += st.servers.len();
         }
     }
-    let mode = job
-        .options
-        .instance_series_mode
-        .as_deref()
-        .unwrap_or("Automatic");
-    is_openstack_summary_mode(mode, instance_count, deps.summary_mode_instance_limit)
+    is_openstack_summary_mode(
+        job.options.instance_series_mode,
+        instance_count,
+        deps.summary_mode_instance_limit,
+    )
 }
 
 fn create_project_reader(
