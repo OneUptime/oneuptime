@@ -1,0 +1,464 @@
+[
+  {
+    "name": "OneUptimeCriticalJobFailing",
+    "description": "{{messaging_operation_name}}, on the WorkerCritical queue that runs on-call paging, escalations, heartbeat, online-status and SLA checks, failed or timed out 3 times or more in 15 minutes. Pages and incidents it handles may not go out. Its errors are in the worker's logs, or in the critical workers' logs where they take the queue.",
+    "monitorType": "Metrics",
+    "monitorSteps": {
+      "_type": "MonitorSteps",
+      "value": {
+        "monitorStepsInstanceArray": [
+          {
+            "_type": "MonitorStep",
+            "value": {
+              "id": "{{id 1}}",
+              "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                  "monitorCriteriaInstanceArray": [
+                    {
+                      "_type": "MonitorCriteriaInstance",
+                      "value": {
+                        "id": "{{id 2}}",
+                        "monitorStatusId": "{{degraded status}}",
+                        "filterCondition": "Any",
+                        "filters": [
+                          {
+                            "checkOn": "Metric Value",
+                            "filterType": "Greater Than Or Equal To",
+                            "value": 3,
+                            "metricMonitorOptions": {
+                              "metricAlias": "promql",
+                              "metricAggregationType": "All Values",
+                              "onNoDataPolicy": "Ignore"
+                            }
+                          }
+                        ],
+                        "incidents": [],
+                        "alerts": [
+                          {
+                            "id": "{{id 3}}",
+                            "title": "A job that on-call paging depends on keeps failing.",
+                            "description": "{{messaging_operation_name}}, on the WorkerCritical queue that runs on-call paging, escalations, heartbeat, online-status and SLA checks, failed or timed out 3 times or more in 15 minutes. Pages and incidents it handles may not go out. Its errors are in the worker's logs, or in the critical workers' logs where they take the queue.\n\nRunbook: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimecriticaljobfailing",
+                            "alertSeverityId": {
+                              "_type": "ObjectID",
+                              "value": "{{critical severity}}"
+                            },
+                            "autoResolveAlert": true,
+                            "onCallPolicyIds": []
+                          }
+                        ],
+                        "createAlerts": true,
+                        "changeMonitorStatus": true,
+                        "createIncidents": false,
+                        "isEnabled": true,
+                        "name": "A job that on-call paging depends on keeps failing.",
+                        "description": ""
+                      }
+                    }
+                  ]
+                }
+              },
+              "requestType": "GET",
+              "metricMonitor": {
+                "queryLanguage": "PromQL",
+                "promQLQuery": "sum by (namespace, messaging_operation_name) (\n  increase(worker_job_count_total{messaging_destination_name=\"WorkerCritical\", outcome=~\"failure|timeout\"}[15m])\n)",
+                "metricViewConfig": {
+                  "queryConfigs": [],
+                  "formulaConfigs": []
+                },
+                "rollingTime": "Past 5 Minutes",
+                "telemetryServiceIds": []
+              }
+            }
+          }
+        ],
+        "defaultMonitorStatusId": "{{operational status}}"
+      }
+    }
+  },
+  {
+    "name": "OneUptimeCronFailing",
+    "description": "{{cron_job}}, in {{job}}, failed 3 times or more in 15 minutes. In a probe, these jobs fetch the monitors it checks and report that it is alive. Its errors are in that workload's logs.",
+    "monitorType": "Metrics",
+    "monitorSteps": {
+      "_type": "MonitorSteps",
+      "value": {
+        "monitorStepsInstanceArray": [
+          {
+            "_type": "MonitorStep",
+            "value": {
+              "id": "{{id 1}}",
+              "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                  "monitorCriteriaInstanceArray": [
+                    {
+                      "_type": "MonitorCriteriaInstance",
+                      "value": {
+                        "id": "{{id 2}}",
+                        "monitorStatusId": "{{degraded status}}",
+                        "filterCondition": "Any",
+                        "filters": [
+                          {
+                            "checkOn": "Metric Value",
+                            "filterType": "Greater Than Or Equal To",
+                            "value": 3,
+                            "metricMonitorOptions": {
+                              "metricAlias": "promql",
+                              "metricAggregationType": "All Values",
+                              "onNoDataPolicy": "Ignore"
+                            }
+                          }
+                        ],
+                        "incidents": [],
+                        "alerts": [
+                          {
+                            "id": "{{id 3}}",
+                            "title": "A scheduled job keeps failing.",
+                            "description": "{{cron_job}}, in {{job}}, failed 3 times or more in 15 minutes. In a probe, these jobs fetch the monitors it checks and report that it is alive. Its errors are in that workload's logs.\n\nRunbook: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimecronfailing",
+                            "alertSeverityId": {
+                              "_type": "ObjectID",
+                              "value": "{{warning severity}}"
+                            },
+                            "autoResolveAlert": true,
+                            "onCallPolicyIds": []
+                          }
+                        ],
+                        "createAlerts": true,
+                        "changeMonitorStatus": true,
+                        "createIncidents": false,
+                        "isEnabled": true,
+                        "name": "A scheduled job keeps failing.",
+                        "description": ""
+                      }
+                    }
+                  ]
+                }
+              },
+              "requestType": "GET",
+              "metricMonitor": {
+                "queryLanguage": "PromQL",
+                "promQLQuery": "sum by (namespace, job, cron_job) (\n  increase(oneuptime_cron_run_count_total{outcome=\"error\"}[15m])\n)",
+                "metricViewConfig": {
+                  "queryConfigs": [],
+                  "formulaConfigs": []
+                },
+                "rollingTime": "Past 5 Minutes",
+                "telemetryServiceIds": []
+              }
+            }
+          }
+        ],
+        "defaultMonitorStatusId": "{{operational status}}"
+      }
+    }
+  },
+  {
+    "name": "OneUptimeQueueBacklogGrowing",
+    "description": "The {{messaging_destination_name}} queue holds more than 1000 waiting jobs, and more than 30 minutes ago: the workers take them more slowly than they come. Add worker replicas, or look for a slow job in the worker's traces.",
+    "monitorType": "Metrics",
+    "monitorSteps": {
+      "_type": "MonitorSteps",
+      "value": {
+        "monitorStepsInstanceArray": [
+          {
+            "_type": "MonitorStep",
+            "value": {
+              "id": "{{id 1}}",
+              "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                  "monitorCriteriaInstanceArray": [
+                    {
+                      "_type": "MonitorCriteriaInstance",
+                      "value": {
+                        "id": "{{id 2}}",
+                        "monitorStatusId": "{{degraded status}}",
+                        "filterCondition": "Any",
+                        "filters": [
+                          {
+                            "checkOn": "Metric Value",
+                            "filterType": "Greater Than",
+                            "value": 0,
+                            "metricMonitorOptions": {
+                              "metricAlias": "promql",
+                              "metricAggregationType": "All Values",
+                              "onNoDataPolicy": "Ignore"
+                            }
+                          }
+                        ],
+                        "incidents": [],
+                        "alerts": [
+                          {
+                            "id": "{{id 3}}",
+                            "title": "A queue's backlog keeps growing.",
+                            "description": "The {{messaging_destination_name}} queue holds more than 1000 waiting jobs, and more than 30 minutes ago: the workers take them more slowly than they come. Add worker replicas, or look for a slow job in the worker's traces.\n\nRunbook: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimequeuebackloggrowing",
+                            "alertSeverityId": {
+                              "_type": "ObjectID",
+                              "value": "{{warning severity}}"
+                            },
+                            "autoResolveAlert": true,
+                            "onCallPolicyIds": []
+                          }
+                        ],
+                        "createAlerts": true,
+                        "changeMonitorStatus": true,
+                        "createIncidents": false,
+                        "isEnabled": true,
+                        "name": "A queue's backlog keeps growing.",
+                        "description": ""
+                      }
+                    }
+                  ]
+                }
+              },
+              "requestType": "GET",
+              "metricMonitor": {
+                "queryLanguage": "PromQL",
+                "promQLQuery": "(max by (namespace, messaging_destination_name) (\n  queue_size{state=\"waiting\"}\n) > 1000\nand\n(\n  max by (namespace, messaging_destination_name) (\n    queue_size{state=\"waiting\"}\n  )\n  -\n  max by (namespace, messaging_destination_name) (\n    queue_size{state=\"waiting\"} offset 30m\n  )\n) > 0) * 0 + 1",
+                "metricViewConfig": {
+                  "queryConfigs": [],
+                  "formulaConfigs": []
+                },
+                "rollingTime": "Past 15 Minutes",
+                "telemetryServiceIds": []
+              }
+            }
+          }
+        ],
+        "defaultMonitorStatusId": "{{operational status}}"
+      }
+    }
+  },
+  {
+    "name": "OneUptimeEventLoopLagHigh",
+    "description": "The event loop of {{pod}} is more than 500 ms late at p99: every request, job and timer in that process waits as long. A CPU limit that throttles the pod, or one long synchronous task, does this.",
+    "monitorType": "Metrics",
+    "monitorSteps": {
+      "_type": "MonitorSteps",
+      "value": {
+        "monitorStepsInstanceArray": [
+          {
+            "_type": "MonitorStep",
+            "value": {
+              "id": "{{id 1}}",
+              "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                  "monitorCriteriaInstanceArray": [
+                    {
+                      "_type": "MonitorCriteriaInstance",
+                      "value": {
+                        "id": "{{id 2}}",
+                        "monitorStatusId": "{{degraded status}}",
+                        "filterCondition": "Any",
+                        "filters": [
+                          {
+                            "checkOn": "Metric Value",
+                            "filterType": "Greater Than",
+                            "value": 500,
+                            "metricMonitorOptions": {
+                              "metricAlias": "promql",
+                              "metricAggregationType": "All Values",
+                              "onNoDataPolicy": "Ignore"
+                            }
+                          }
+                        ],
+                        "incidents": [],
+                        "alerts": [
+                          {
+                            "id": "{{id 3}}",
+                            "title": "A OneUptime process is too busy to answer in time.",
+                            "description": "The event loop of {{pod}} is more than 500 ms late at p99: every request, job and timer in that process waits as long. A CPU limit that throttles the pod, or one long synchronous task, does this.\n\nRunbook: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimeeventlooplaghigh",
+                            "alertSeverityId": {
+                              "_type": "ObjectID",
+                              "value": "{{warning severity}}"
+                            },
+                            "autoResolveAlert": true,
+                            "onCallPolicyIds": []
+                          }
+                        ],
+                        "createAlerts": true,
+                        "changeMonitorStatus": true,
+                        "createIncidents": false,
+                        "isEnabled": true,
+                        "name": "A OneUptime process is too busy to answer in time.",
+                        "description": ""
+                      }
+                    }
+                  ]
+                }
+              },
+              "requestType": "GET",
+              "metricMonitor": {
+                "queryLanguage": "PromQL",
+                "promQLQuery": "max by (namespace, job, pod) (\n  label_join(process_runtime_nodejs_eventloop_lag{quantile=\"p99\"}, \"pod\", \"\", \"resource_k8s_pod_name\", \"resource_host_name\")\n)",
+                "metricViewConfig": {
+                  "queryConfigs": [],
+                  "formulaConfigs": []
+                },
+                "rollingTime": "Past 10 Minutes",
+                "telemetryServiceIds": []
+              }
+            }
+          }
+        ],
+        "defaultMonitorStatusId": "{{operational status}}"
+      }
+    }
+  },
+  {
+    "name": "OneUptimeDatabaseConnectionsWaiting",
+    "description": "Queries in {{pod}} wait for a Postgres connection ({{db_pool_role}} pool), and have for 10 minutes: its pool is full. Look for slow queries, or raise the pool's size within what Postgres allows.",
+    "monitorType": "Metrics",
+    "monitorSteps": {
+      "_type": "MonitorSteps",
+      "value": {
+        "monitorStepsInstanceArray": [
+          {
+            "_type": "MonitorStep",
+            "value": {
+              "id": "{{id 1}}",
+              "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                  "monitorCriteriaInstanceArray": [
+                    {
+                      "_type": "MonitorCriteriaInstance",
+                      "value": {
+                        "id": "{{id 2}}",
+                        "monitorStatusId": "{{degraded status}}",
+                        "filterCondition": "Any",
+                        "filters": [
+                          {
+                            "checkOn": "Metric Value",
+                            "filterType": "Greater Than",
+                            "value": 0,
+                            "metricMonitorOptions": {
+                              "metricAlias": "promql",
+                              "metricAggregationType": "All Values",
+                              "onNoDataPolicy": "Ignore"
+                            }
+                          }
+                        ],
+                        "incidents": [],
+                        "alerts": [
+                          {
+                            "id": "{{id 3}}",
+                            "title": "Queries wait for a database connection.",
+                            "description": "Queries in {{pod}} wait for a Postgres connection ({{db_pool_role}} pool), and have for 10 minutes: its pool is full. Look for slow queries, or raise the pool's size within what Postgres allows.\n\nRunbook: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimedatabaseconnectionswaiting",
+                            "alertSeverityId": {
+                              "_type": "ObjectID",
+                              "value": "{{warning severity}}"
+                            },
+                            "autoResolveAlert": true,
+                            "onCallPolicyIds": []
+                          }
+                        ],
+                        "createAlerts": true,
+                        "changeMonitorStatus": true,
+                        "createIncidents": false,
+                        "isEnabled": true,
+                        "name": "Queries wait for a database connection.",
+                        "description": ""
+                      }
+                    }
+                  ]
+                }
+              },
+              "requestType": "GET",
+              "metricMonitor": {
+                "queryLanguage": "PromQL",
+                "promQLQuery": "max by (namespace, job, pod, db_pool_role) (\n  label_join(db_client_connection_count{state=\"pending\"}, \"pod\", \"\", \"resource_k8s_pod_name\", \"resource_host_name\")\n)",
+                "metricViewConfig": {
+                  "queryConfigs": [],
+                  "formulaConfigs": []
+                },
+                "rollingTime": "Past 10 Minutes",
+                "telemetryServiceIds": []
+              }
+            }
+          }
+        ],
+        "defaultMonitorStatusId": "{{operational status}}"
+      }
+    }
+  },
+  {
+    "name": "OneUptimeServerErrors",
+    "description": "More than 5% of the requests {{job}} answered in the last 5 minutes were 5xx errors. Their causes are in its logs and traces.",
+    "monitorType": "Metrics",
+    "monitorSteps": {
+      "_type": "MonitorSteps",
+      "value": {
+        "monitorStepsInstanceArray": [
+          {
+            "_type": "MonitorStep",
+            "value": {
+              "id": "{{id 1}}",
+              "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                  "monitorCriteriaInstanceArray": [
+                    {
+                      "_type": "MonitorCriteriaInstance",
+                      "value": {
+                        "id": "{{id 2}}",
+                        "monitorStatusId": "{{degraded status}}",
+                        "filterCondition": "Any",
+                        "filters": [
+                          {
+                            "checkOn": "Metric Value",
+                            "filterType": "Greater Than",
+                            "value": 0,
+                            "metricMonitorOptions": {
+                              "metricAlias": "promql",
+                              "metricAggregationType": "All Values",
+                              "onNoDataPolicy": "Ignore"
+                            }
+                          }
+                        ],
+                        "incidents": [],
+                        "alerts": [
+                          {
+                            "id": "{{id 3}}",
+                            "title": "OneUptime answers many requests with a server error.",
+                            "description": "More than 5% of the requests {{job}} answered in the last 5 minutes were 5xx errors. Their causes are in its logs and traces.\n\nRunbook: https://oneuptime.com/docs/self-hosted/monitor-oneuptime#oneuptimeservererrors",
+                            "alertSeverityId": {
+                              "_type": "ObjectID",
+                              "value": "{{warning severity}}"
+                            },
+                            "autoResolveAlert": true,
+                            "onCallPolicyIds": []
+                          }
+                        ],
+                        "createAlerts": true,
+                        "changeMonitorStatus": true,
+                        "createIncidents": false,
+                        "isEnabled": true,
+                        "name": "OneUptime answers many requests with a server error.",
+                        "description": ""
+                      }
+                    }
+                  ]
+                }
+              },
+              "requestType": "GET",
+              "metricMonitor": {
+                "queryLanguage": "PromQL",
+                "promQLQuery": "((\n  sum by (namespace, job) (\n    rate(http_server_request_count_total{status_class=\"5xx\"}[5m])\n  )\n  /\n  sum by (namespace, job) (\n    rate(http_server_request_count_total[5m])\n  )\n) > 0.05\nand\nsum by (namespace, job) (\n  rate(http_server_request_count_total[5m])\n) > 0.1) * 0 + 1",
+                "metricViewConfig": {
+                  "queryConfigs": [],
+                  "formulaConfigs": []
+                },
+                "rollingTime": "Past 10 Minutes",
+                "telemetryServiceIds": []
+              }
+            }
+          }
+        ],
+        "defaultMonitorStatusId": "{{operational status}}"
+      }
+    }
+  }
+]

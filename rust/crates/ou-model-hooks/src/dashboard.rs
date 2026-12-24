@@ -33,7 +33,7 @@ pub const FREE_PLAN_DASHBOARD_LIMIT_MESSAGE: &str =
     "Free plan can only have 1 dashboard. Please upgrade your plan.";
 
 /// The template a create's misc data names (`DASHBOARD_TEMPLATE_MISC_DATA_KEY`).
-const TEMPLATE_KEY: &str = "dashboardTemplateType";
+pub const TEMPLATE_KEY: &str = "dashboardTemplateType";
 
 /// The layouts of `DashboardTemplates.ts`, by their templates' types, with `{{id 1}}` and so on
 /// where it makes an id. `RustDashboardTemplates.test.ts` writes them and keeps them the same.

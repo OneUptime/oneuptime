@@ -226,6 +226,8 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 
 در یک پروژهٔ OneUptime، یک [مانیتور متریک‌ها](/docs/monitor/metrics-monitor) بسازید که این عبارت را بدون انتخابگر زیر نظر دارد، و مقایسهٔ آن را به **چه وقت هشدار داده شود** منتقل کنید.
 
+A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+
 ### OneUptimeCriticalJobFailing
 
 یک کار از صف `WorkerCritical` در ۱۵ دقیقه ۳ بار یا بیشتر ناموفق شد یا مهلتش به پایان رسید. این صف فراخوانی آنکال، تشدیدها، و بررسی‌های ضربان، وضعیت آنلاین و SLA را اجرا می‌کند، پس ممکن است فراخوان‌ها و حوادث فرستاده نشوند. پس از ۵ دقیقه، با شدت بحرانی، فعال می‌شود.

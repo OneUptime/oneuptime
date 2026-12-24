@@ -226,6 +226,8 @@ Sju larm som de flesta installationer vill ha, med de tröskelvärden som Helm-c
 
 I ett OneUptime-projekt skapar du en [metrikmonitor](/docs/monitor/metrics-monitor) som bevakar uttrycket, utan selektorn och med jämförelsen flyttad till **När det ska larmas**.
 
+A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+
 ### OneUptimeCriticalJobFailing
 
 Ett jobb i kön `WorkerCritical` misslyckades eller överskred tidsgränsen 3 gånger eller fler på 15 minuter. Den kön kör jourutlarmningar, eskaleringar och kontrollerna av heartbeat, onlinestatus och SLA, så utlarmningar och incidenter kanske inte går ut. Larmet utlöses efter 5 minuter, som kritiskt.
