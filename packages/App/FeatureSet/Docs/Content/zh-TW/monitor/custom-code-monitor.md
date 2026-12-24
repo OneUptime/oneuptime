@@ -231,6 +231,8 @@ return {
 | `oneuptime.getTotpCode` | 產生一次性驗證碼密鑰的目前驗證碼：`await oneuptime.getTotpCode("NAME")`。請參閱[使用監控密鑰](#使用監控密鑰)。 |
 | `setTimeout`、`clearTimeout`、`sleep(ms)` | 在指令碼中等待。延遲永遠不會超過指令碼的逾時時間。 |
 
+語言本身是完整的：目前 JavaScript 的所有功能都可以使用，`Intl` 支援所有語言和時區。刻意省略的是 `Temporal`、`WebAssembly`、`Atomics` 和模組（`import`）。`Intl.Segmenter` 用自己的詞典把中文、日文、泰文、寮文、高棉文和緬甸文的文字切分成詞，因此少見的詞的切分位置可能與瀏覽器不同。
+
 ## 注意事項
 
 - **逾時。** 執行超過 60 秒的指令碼會被停止，檢查失敗並回報 "Script execution timed out"。在自行託管的探測器上，可以用 `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` 修改這個上限。

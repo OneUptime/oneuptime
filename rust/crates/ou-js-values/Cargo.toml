@@ -1,0 +1,18 @@
+[package]
+name = "ou-js-values"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# What JavaScript makes of numbers, texts and dates (`String(0.1)`, `"ä".length`,
+# `Date.parse`), for answers that read as the Dashboard writes them. A crate of
+# its own, so that a program that runs no scripts, such as the infrastructure
+# agent, does not build the engine that runs them.
+[lints]
+workspace = true
+
+[dependencies]
+ou-config.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

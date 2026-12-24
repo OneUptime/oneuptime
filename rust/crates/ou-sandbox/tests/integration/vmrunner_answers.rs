@@ -1,8 +1,10 @@
 //! Scripts and the answers Node's VMRunner gave for them, as
 //! `{"returned", "ret", "err", "logs"}`: whether the script returned a value,
-//! which, the error it failed with and what it logged. The interpreter gives
-//! the same answers.
+//! which, the error it failed with and what it logged. The engine gives the
+//! same answers. An error names an expression as the script has it, where V8
+//! first computes `1 + 1` and turns `a !== b` around.
 
+use crate::words::without_place;
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
 use serde_json::{json, Map, Value};
 
@@ -13,7 +15,7 @@ fn answer(result: &SandboxResult) -> Value {
     if result.has_return_value {
         answer.insert("ret".to_string(), result.return_value.clone().into());
     }
-    if let Some(error) = &result.script_error {
+    if let Some(error) = without_place(result.script_error.as_deref()) {
         answer.insert("err".to_string(), json!(error));
     }
     answer.insert("logs".to_string(), json!(result.log_messages));
@@ -332,7 +334,7 @@ async fn statements_operators_and_built_ins_answer_as_in_vmrunner() -> Result<()
         ),
         (
             r#"try { (1 + 1)(); return 'no'; } catch (e) { return e.message; }"#,
-            r#"{"returned":true,"ret":"2 is not a function","logs":[]}"#,
+            r#"{"returned":true,"ret":"(1 + 1) is not a function","logs":[]}"#,
         ),
         (
             r#"try { undefined.x(); return 'no'; } catch (e) { return e.message; }"#,
@@ -344,7 +346,7 @@ async fn statements_operators_and_built_ins_answer_as_in_vmrunner() -> Result<()
         ),
         (
             r#"const o = { f: 1 }; try { o[1 + 1](); return 'no'; } catch (e) { return e.message; }"#,
-            r#"{"returned":true,"ret":"o[2] is not a function","logs":[]}"#,
+            r#"{"returned":true,"ret":"o[(1 + 1)] is not a function","logs":[]}"#,
         ),
         (
             r#"const o = { 2: 1 }; try { o[2](); return 'no'; } catch (e) { return e.message; }"#,
@@ -473,7 +475,7 @@ async fn members_and_destructuring_answer_as_in_vmrunner() -> Result<(), serde_j
         ),
         (
             r#"try { Object.fromEntries(); return 'no'; } catch (e) { return e.message; }"#,
-            r#"{"returned":true,"ret":"undefined is not iterable","logs":[]}"#,
+            r#"{"returned":true,"ret":"undefined is not iterable (cannot read property Symbol(Symbol.iterator))","logs":[]}"#,
         ),
         (
             r#"try { Object.fromEntries(5); return 'no'; } catch (e) { return e.message; }"#,
@@ -542,7 +544,7 @@ async fn built_ins_read_their_arguments_as_in_vmrunner() -> Result<(), serde_jso
         ),
         (
             r#"try { Object.fromEntries(null); return 'no'; } catch (e) { return e.message; }"#,
-            r#"{"returned":true,"ret":"undefined is not iterable","logs":[]}"#,
+            r#"{"returned":true,"ret":"object null is not iterable (cannot read property Symbol(Symbol.iterator))","logs":[]}"#,
         ),
         (
             r#"try { Object.fromEntries(true); return 'no'; } catch (e) { return e.message; }"#,
@@ -578,11 +580,11 @@ async fn built_ins_read_their_arguments_as_in_vmrunner() -> Result<(), serde_jso
         ),
         (
             r#"try { const [a] = [1].length; return a; } catch (e) { return e.message; }"#,
-            r#"{"returned":true,"ret":"number 1 is not iterable (cannot read property Symbol(Symbol.iterator))","logs":[]}"#,
+            r#"{"returned":true,"ret":"[1].length is not iterable","logs":[]}"#,
         ),
         (
             r#"try { const [a] = (() => 5)(); return a; } catch (e) { return e.message; }"#,
-            r#"{"returned":true,"ret":"number 5 is not iterable (cannot read property Symbol(Symbol.iterator))","logs":[]}"#,
+            r#"{"returned":true,"ret":"(intermediate value) is not a function or its return value is not iterable","logs":[]}"#,
         ),
         (
             r#"try { const [a] = 'x'.length; return a; } catch (e) { return e.message; }"#,
@@ -590,7 +592,7 @@ async fn built_ins_read_their_arguments_as_in_vmrunner() -> Result<(), serde_jso
         ),
         (
             r#"try { const [a] = -1; return a; } catch (e) { return e.message; }"#,
-            r#"{"returned":true,"ret":"-1 is not iterable","logs":[]}"#,
+            r#"{"returned":true,"ret":"number -1 is not iterable (cannot read property Symbol(Symbol.iterator))","logs":[]}"#,
         ),
         (
             r#"const { log } = console; log('via destructure'); return typeof log;"#,
@@ -873,7 +875,7 @@ b';"#,
         ),
         (
             r#"const f = (a, b"#,
-            r#"{"returned":false,"err":"Unexpected token '}'","logs":[]}"#,
+            r#"{"returned":false,"err":"Unexpected end of input","logs":[]}"#,
         ),
         (
             r#"let a = 1; a = ; return a;"#,
@@ -993,7 +995,7 @@ b';"#,
         ),
         (
             r#"try {} catch ("#,
-            r#"{"returned":false,"err":"Unexpected token '}'","logs":[]}"#,
+            r#"{"returned":false,"err":"Unexpected end of input","logs":[]}"#,
         ),
         (
             r#"new;"#,
@@ -1316,7 +1318,7 @@ async fn values_convert_compare_and_print_as_in_vmrunner() -> Result<(), serde_j
         ),
         (
             r#"const tries = [() => (3 - 1)(), () => (2 * 3)(), () => (1 / 2)(), () => (5 % 3)(), () => (2 ** 3)(), () => (1 < 2)(), () => (-(1))()]; return tries.map((t) => { try { t(); return 'no'; } catch (e) { return e.message; } });"#,
-            r#"{"returned":true,"ret":["2 is not a function","6 is not a function","0.5 is not a function","2 is not a function","8 is not a function","(1 < 2) is not a function","-1 is not a function"],"logs":[]}"#,
+            r#"{"returned":true,"ret":["(3 - 1) is not a function","(2 * 3) is not a function","(1 / 2) is not a function","(5 % 3) is not a function","(2 ** 3) is not a function","(1 < 2) is not a function","(-1) is not a function"],"logs":[]}"#,
         ),
         (
             r#"return [[1, 2][null], [1, 2][true], 'ab'[null], [1, 2][{}], ({ null: 5 })[null], ({ true: 6 })[true]];"#,
@@ -1404,7 +1406,7 @@ async fn values_convert_compare_and_print_as_in_vmrunner() -> Result<(), serde_j
         ),
         (
             r#"const t = [() => [1, 2][0](), () => [][0](), () => ({ a: 1 }).a(), () => (void 0)(), () => (+'1')(), () => (1 in {})(), () => (2 ** 2 ** 1)()]; return t.map((f) => { try { f(); return 'no'; } catch (e) { return e.message; } });"#,
-            r#"{"returned":true,"ret":["[1,2][0] is not a function","[][0] is not a function","{(intermediate value)}.a is not a function","(void 0) is not a function","(+\"1\") is not a function","(1 in {}) is not a function","4 is not a function"],"logs":[]}"#,
+            r#"{"returned":true,"ret":["[1,2][0] is not a function","[][0] is not a function","{(intermediate value)}.a is not a function","(void 0) is not a function","(+\"1\") is not a function","(1 in {}) is not a function","(2 ** (2 ** 1)) is not a function"],"logs":[]}"#,
         ),
         (
             r#"const x = [3]; const t = [() => [...x][0](), () => [1, [2, 3]][0]()]; return t.map((f) => { try { f(); return 'no'; } catch (e) { return e.message; } });"#,
@@ -1470,7 +1472,7 @@ async fn operators_and_urls_answer_as_in_vmrunner() -> Result<(), serde_json::Er
         ),
         (
             r#"const a = 1, b = 2; const t = [() => (a / b)(), () => (a % b)(), () => (a ** b)(), () => (a !== b)(), () => (a == b)(), () => (a != b)(), () => (a <= b)(), () => (a > b)(), () => (a >= b)(), () => (a || b)(), () => (a & b)(), () => (a | b)(), () => (a ^ b)(), () => (a << b)(), () => (a >> b)()]; return t.map((f) => { try { f(); return 'no'; } catch (e) { return e.message; } });"#,
-            r#"{"returned":true,"ret":["(a / b) is not a function","(a % b) is not a function","(a ** b) is not a function","(!(a === b)) is not a function","(a == b) is not a function","(!(a == b)) is not a function","(a <= b) is not a function","(a > b) is not a function","(a >= b) is not a function","(a || b) is not a function","(a & b) is not a function","(a | b) is not a function","(a ^ b) is not a function","(a << b) is not a function","(a >> b) is not a function"],"logs":[]}"#,
+            r#"{"returned":true,"ret":["(a / b) is not a function","(a % b) is not a function","(a ** b) is not a function","(a !== b) is not a function","(a == b) is not a function","(a != b) is not a function","(a <= b) is not a function","(a > b) is not a function","(a >= b) is not a function","(a || b) is not a function","(a & b) is not a function","(a | b) is not a function","(a ^ b) is not a function","(a << b) is not a function","(a >> b) is not a function"],"logs":[]}"#,
         ),
         (
             r#"return [+false, false * 2, false + 1, +true, true * 3, false - true, [false] == 0, -false];"#,
@@ -1520,7 +1522,7 @@ async fn loops_take_their_items_apart_as_in_vmrunner() -> Result<(), serde_json:
         (
             r#"const t = [() => { for (const { a } of [null]) {} }, () => { for (const { a } of [undefined]) {} }, () => { for (const [a] of [null]) {} }, () => { for (const [a] of [5]) {} }, () => { for (const {} of [null]) {} }, () => { const x = [null]; for (const { a } of x) {} }, () => { for (const { a } in { p: 1 }) { return a; } }, () => { for (const [a, b] in { pq: 1 }) { return [a, b]; } }];
 return t.map((f) => { try { return f() ?? 'ok'; } catch (e) { return e.name + ': ' + e.message; } });"#,
-            r#"{"returned":true,"ret":["TypeError: Cannot destructure property 'a' of '.for' as it is null.","TypeError: Cannot destructure property 'a' of '.for' as it is undefined.","TypeError: .for is not iterable","TypeError: .for is not iterable","TypeError: Cannot destructure '.for' as it is null.","TypeError: Cannot destructure property 'a' of '.for' as it is null.","ok",["p","q"]],"logs":[]}"#,
+            r#"{"returned":true,"ret":["TypeError: Cannot destructure property 'a' of 'object null' as it is null.","TypeError: Cannot destructure property 'a' of 'undefined' as it is undefined.","TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))","TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))","TypeError: Cannot destructure 'object null' as it is null.","TypeError: Cannot destructure property 'a' of 'object null' as it is null.","ok",["p","q"]],"logs":[]}"#,
         ),
         (
             r#"const out = []; for (const { a, b: c } of [{ a: 1, b: 2 }, { a: 3 }]) out.push([a, c]); return out;"#,
@@ -1561,10 +1563,7 @@ async fn args_are_the_json_the_run_was_given() {
     );
 }
 
-/// A function the script wrote prints its original source text (`() => 1`,
-/// `function f(a) { return a; }`) as V8 does (#13959); host shims without
-/// JS source print as `[Function]`. The engine's own functions print as V8
-/// prints them, as the tables above check.
+/// A function the script wrote prints its own text (#13959), and any other as V8 prints its own.
 #[tokio::test]
 async fn a_function_without_its_source_prints_as_a_function() {
     let result = SandboxRunner::new()
@@ -1580,14 +1579,14 @@ async fn a_function_without_its_source_prints_as_a_function() {
         json!([
             "() => 1",
             "function f(a) { return a; }",
-            "[Function]",
-            "[Function]",
-            "[Function]",
-            "[Function]",
-            "[Function]",
-            "[Function]",
-            "[Function]",
-            "[Function]"
+            "function setTimeout() { [native code] }",
+            "function clearTimeout() { [native code] }",
+            "function sleep() { [native code] }",
+            "function log() { [native code] }",
+            "function instance() { [native code] }",
+            "function () { [native code] }",
+            "function randomUUID() { [native code] }",
+            "function captureMetric() { [native code] }"
         ]),
         "{result:?}"
     );

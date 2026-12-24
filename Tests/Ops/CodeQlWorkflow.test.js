@@ -98,7 +98,7 @@ const DEFAULT_SETUP_MATRIX = [
  */
 const LEFT_OUT_LANGUAGES = {
   "c-cpp":
-    "The Probe's two native helpers for synthetic monitors. Default setup's C/C++ analysis failed on 15 September 2026.",
+    "The Probe's two native helpers for synthetic monitors, and what rust/crates/ou-js-engine adds to QuickJS. Default setup's C/C++ analysis failed on 15 September 2026.",
   csharp:
     "Only the example app in Examples/, which GitHub's language detection counts as documentation, so default setup never tried C#.",
   "java-kotlin":

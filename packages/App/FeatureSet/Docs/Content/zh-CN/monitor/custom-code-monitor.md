@@ -231,6 +231,8 @@ return {
 | `oneuptime.getTotpCode` | 生成一次性验证码密钥的当前验证码：`await oneuptime.getTotpCode("NAME")`。请参阅[使用监控密钥](#使用监控密钥)。 |
 | `setTimeout`、`clearTimeout`、`sleep(ms)` | 在脚本中等待。延迟永远不会超过脚本的超时时间。 |
 
+语言本身是完整的：当前 JavaScript 的所有功能都可以使用，`Intl` 支持所有语言和时区。有意省去的是 `Temporal`、`WebAssembly`、`Atomics` 和模块（`import`）。`Intl.Segmenter` 用自己的词典把中文、日文、泰文、老挝文、高棉文和缅甸文的文本切分成词，因此少见的词的切分位置可能与浏览器不同。
+
 ## 注意事项
 
 - **超时。** 运行超过 60 秒的脚本会被停止，检查失败并报告 "Script execution timed out"。在自托管的探测器上，可以用 `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` 修改该限制。

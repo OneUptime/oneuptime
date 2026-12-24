@@ -40,6 +40,42 @@ fn a_pattern_finds_what_node_finds() -> TestResult {
     Ok(())
 }
 
+/// The same patterns and texts, in a script.
+#[tokio::test]
+async fn a_scripts_pattern_finds_what_node_finds() -> TestResult {
+    let cases: Value = serde_json::from_str(NODE_PATTERNS)?;
+    let options = SandboxOptions {
+        args: json!({ "cases": cases }).into(),
+        script_timeout_ms: 60_000,
+        ..SandboxOptions::default()
+    };
+    let result = run(
+        r"const wrong = [];
+        let asked = 0;
+        const told = found =>
+            found && [found.index, [...found].map(group => group === undefined ? null : group)];
+        const ask = (pattern, flags, text, found, there) => {
+            asked++;
+            if (JSON.stringify(found) !== JSON.stringify(there)) wrong.push([pattern, flags, text, found, there]);
+        };
+        for (const [pattern, flags, texts] of args.cases) {
+            for (const [text, place, there, every] of texts) {
+                const here = new RegExp(pattern, flags + 'y');
+                here.lastIndex = place;
+                ask(pattern, flags, text, told(here.exec(text)), there);
+                const all = new RegExp(pattern, flags + 'g');
+                ask(pattern, flags, text, [...text.matchAll(all)].map(told), every);
+            }
+        }
+        return { wrong, asked };",
+        options,
+    )
+    .await;
+    assert_eq!(result.script_error, None);
+    assert_eq!(result.return_value, json!({ "wrong": [], "asked": 1_416 }));
+    Ok(())
+}
+
 #[tokio::test]
 async fn patterns_people_write_match_long_texts() {
     let result = run(
@@ -118,6 +154,8 @@ async fn a_group_holds_what_it_captured_last() {
 
 #[tokio::test]
 async fn a_match_ends_with_the_scripts_time_and_memory() {
+    // The engine itself is compiled for the first script.
+    run("return 1;", SandboxOptions::default()).await;
     // A match that is not found in time is no answer: a look-ahead that must not match would hold.
     for code in [
         "return /(?=a)(a+)+c/.test('a'.repeat(50));",
@@ -146,19 +184,16 @@ async fn a_match_ends_with_the_scripts_time_and_memory() {
     let said = small.script_error.unwrap_or_default();
     assert!(said.starts_with("Script memory limit exceeded"), "{said}");
 
-    // V8 says the same for as much that is left to try.
-    let code = format!(
-        "try {{ return {}; }} catch (error) {{ return [error instanceof RangeError, error.message]; }}",
-        tag.replace("LENGTH", "5000000")
-    );
+    // What is left to try is in the script's memory too, and counts.
     let options = SandboxOptions {
         script_timeout_ms: 60_000,
         ..SandboxOptions::default()
     };
-    let many = run(&code, options).await;
-    assert_eq!(many.script_error, None);
-    assert_eq!(
-        many.return_value,
-        json!([true, "Maximum call stack size exceeded"])
-    );
+    let many = run(
+        &format!("return {};", tag.replace("LENGTH", "5000000")),
+        options,
+    )
+    .await;
+    let said = many.script_error.unwrap_or_default();
+    assert!(said.starts_with("Script memory limit exceeded"), "{said}");
 }

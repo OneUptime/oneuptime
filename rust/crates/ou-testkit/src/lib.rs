@@ -379,7 +379,6 @@ pub fn very_many_ids() -> Vec<String> {
 /// smaller than one it gave before. This one never is.
 #[cfg(target_os = "linux")]
 pub fn most_memory_kb() -> std::io::Result<u64> {
-    static MOST: AtomicU64 = AtomicU64::new(0);
     let status = std::fs::read_to_string("/proc/self/status")?;
     let most = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
     let most = most
@@ -387,6 +386,18 @@ pub fn most_memory_kb() -> std::io::Result<u64> {
         .ok_or_else(|| std::io::Error::other("/proc/self/status has no VmHWM"))?;
     Ok(MOST.fetch_max(most, Ordering::Relaxed).max(most))
 }
+
+/// Lets [`most_memory_kb`] begin again with what the process holds now: after work that is done
+/// once and takes much, such as making the engine of the scripts ready.
+#[cfg(target_os = "linux")]
+pub fn forget_most_memory() -> std::io::Result<()> {
+    std::fs::write("/proc/self/clear_refs", "5")?;
+    MOST.store(0, Ordering::Relaxed);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+static MOST: AtomicU64 = AtomicU64::new(0);
 
 /// A ClickHouse server's address and credentials, read from `OU_TEST_CLICKHOUSE_URL`.
 #[derive(Debug, Clone, PartialEq, Eq)]

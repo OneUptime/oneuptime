@@ -12,9 +12,9 @@ use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_sandbox::{
     compute_hash_bytes, compute_hmac_bytes, generate_totp_code, random_bytes, random_int,
     random_uuid, resolve_effective_request_url, sanitize_error_message, validate_and_strip_config,
-    BoundedJsDriver, DefaultTotpProvider, DnsLookup, HashAlgorithm, HttpBridge, HttpBridgeRequest,
-    HttpBridgeResponse, HttpBudgetTracker, HttpCallSize, PinnedHttpBridge, SandboxError,
-    SandboxOptions, SandboxResult, SandboxRunner, ScriptEngineDriver, TotpProvider,
+    DefaultTotpProvider, DnsLookup, HashAlgorithm, HttpBridge, HttpBridgeRequest,
+    HttpBridgeResponse, HttpBudgetTracker, HttpCallSize, PinnedHttpBridge, QuickJsDriver,
+    SandboxError, SandboxOptions, SandboxResult, SandboxRunner, ScriptEngineDriver, TotpProvider,
     MAX_CAPTURED_METRICS, MAX_CONCURRENT_TIMERS, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES,
     MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES, MAX_LOG_BYTES, MAX_LOG_MESSAGES,
     MAX_MEMORY_LIMIT_BYTES, MAX_PENDING_HTTP_REQUESTS, MAX_RANDOM_BYTES,
@@ -119,7 +119,7 @@ impl ScriptEngineDriver for FakeWasmDriver {
 #[tokio::test]
 async fn js_language_features_closures_control_flow_and_builtins() {
     let runner = SandboxRunner::new();
-    assert_eq!(runner.engine_name(), "bounded-js");
+    assert_eq!(runner.engine_name(), "quickjs-wasm");
 
     let code = r#"
         // Line comment & block comment
@@ -320,7 +320,7 @@ async fn js_language_features_closures_control_flow_and_builtins() {
 async fn sandbox_enforces_zero_host_fs_process_require_and_sanitizes_errors() {
     let runner = SandboxRunner::new();
 
-    for forbidden in ["fs", "process", "require", "eval"] {
+    for forbidden in ["fs", "process", "require"] {
         let res = runner
             .run_code(&format!("return {forbidden};"), SandboxOptions::default())
             .await;
@@ -330,17 +330,18 @@ async fn sandbox_enforces_zero_host_fs_process_require_and_sanitizes_errors() {
             "{forbidden}"
         );
     }
-    // `Function` runs strictly inside the sandbox realm with no host access (#13959).
+    // What `Function` and `eval` run sees the sandbox and nothing of the host (#13959).
     let fn_res = runner
         .run_code(
-            "return [Function('return typeof process')(), Function('return typeof fs')(), Function('return typeof require')()];",
+            "return [Function('return typeof process')(), Function('return typeof fs')(), Function('return typeof require')(),
+                     eval('typeof process'), eval('[fs]'.slice(1, 1) + '6 * 7')];",
             SandboxOptions::default(),
         )
         .await;
     assert_eq!(fn_res.script_error, None);
     assert_eq!(
         fn_res.return_value,
-        json!(["undefined", "undefined", "undefined"])
+        json!(["undefined", "undefined", "undefined", "undefined", 42])
     );
 
     // Error message sanitization strips ASCII control chars and caps at 10,000 chars
@@ -369,13 +370,11 @@ async fn sandbox_enforces_zero_host_fs_process_require_and_sanitizes_errors() {
         .await;
     assert!(bad_str.script_error.is_some());
     let deep_parens = format!("return {}1{};", "(".repeat(140), ")".repeat(140));
-    let too_deep = runner
+    let deep = runner
         .run_code(&deep_parens, SandboxOptions::default())
         .await;
-    assert!(too_deep
-        .script_error
-        .as_deref()
-        .is_some_and(|e| e.contains("maximum depth")));
+    assert_eq!(deep.script_error, None);
+    assert_eq!(deep.return_value, json!(1));
 }
 
 #[tokio::test]
@@ -592,7 +591,7 @@ async fn sandbox_crypto_helpers_and_rfc6238_totp() -> Result<(), Box<dyn std::er
             const uuid = crypto.randomUUID();
             const ri1 = crypto.randomInt(100);
             const ri2 = crypto.randomInt(50, 60);
-            const totp = oneuptime.getTotpCode("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+            const totp = await oneuptime.getTotpCode("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
             return {
                 h,
                 macLen: mac.length,
@@ -961,7 +960,7 @@ async fn sandbox_timers_cap_100_clear_timeout_deadline_cancel_and_custom_driver(
         .await;
     assert_eq!(custom_err.script_error.as_deref(), Some("engine fault!"));
 
-    let _ = format!("{:?}", BoundedJsDriver);
+    let _ = format!("{:?}", QuickJsDriver);
 }
 
 /// A bridge with an error in its own code.
