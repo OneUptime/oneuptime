@@ -521,17 +521,7 @@ impl PgService {
         if props.is_root || props.is_master_admin || named_relations(table).is_empty() {
             return Ok(None);
         }
-        let mut named = named_ids(table, &update_by.data, asked.is_some())?;
-        // A list changed entry by entry names what it adds.
-        for (column, change) in update_by.list_changes.iter().flatten() {
-            let relation = named_relations(table)
-                .iter()
-                .find(|relation| relation.id_column.is_none() && relation.column == column);
-            if let Some(relation) = relation {
-                let added = each_once(change.add.iter().map(ToString::to_string));
-                named.entry(relation.column).or_default().extend(added);
-            }
-        }
+        let named = named_ids(table, &update_by.data, asked.is_some())?;
         let rows_kept = asked.filter(|asked| asked.still_writes_the_rows_read(update_by));
         let to_ask = match (asked, rows_kept) {
             (None, _) => named.clone(),

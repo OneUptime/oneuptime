@@ -655,13 +655,11 @@ impl ReferenceCheck {
             .collect()
     }
 
-    /// Node's `getWrittenReferences`: the records `data` names in the columns the check reads,
-    /// and the entries an update adds to its lists.
+    /// Node's `getWrittenReferences`: the records `data` names in the columns the check reads.
     fn written_references(
         &self,
         checked_by_hooks: &HashSet<&'static str>,
         data: &Map<String, Value>,
-        added: impl Fn(&str) -> Vec<String>,
     ) -> Vec<ColumnReference> {
         let mut references = Vec::new();
         let columns = self
@@ -670,10 +668,8 @@ impl ReferenceCheck {
             .iter()
             .filter(|column| !checked_by_hooks.contains(column.column));
         for column in columns {
-            let mut ids = resolve_payload_ids(data, column);
-            ids.extend(added(column.column));
             let mut seen = HashSet::new();
-            let ids = ids
+            let ids = resolve_payload_ids(data, column)
                 .into_iter()
                 .map(|id| js_trim(&id).to_string())
                 .filter(|id| !id.is_empty() && seen.insert(normalize_id(id)));
@@ -759,7 +755,7 @@ pub(crate) async fn check_create(
         props,
     };
     let checked_by_hooks = check.checked_by_hooks(hooks, write);
-    let references = check.written_references(&checked_by_hooks, &create_by.data, |_| Vec::new());
+    let references = check.written_references(&checked_by_hooks, &create_by.data);
     let project_id = props
         .tenant_id
         .clone()
@@ -801,14 +797,7 @@ pub(crate) async fn check_update(
         props: &update_by.props,
     };
     let checked_by_hooks = check.checked_by_hooks(hooks, write);
-    let list_changes = update_by.list_changes.as_ref();
-    let added = |column: &str| -> Vec<String> {
-        list_changes
-            .and_then(|changes| changes.get(column))
-            .map(|change| change.add.iter().map(ToString::to_string).collect())
-            .unwrap_or_default()
-    };
-    let references = check.written_references(&checked_by_hooks, &update_by.data, added);
+    let references = check.written_references(&checked_by_hooks, &update_by.data);
     if references.is_empty() {
         return Ok(());
     }
@@ -1223,23 +1212,19 @@ mod tests {
     }
 
     #[test]
-    fn a_write_names_its_lists_relations_list_entries_added_and_json_columns() -> TestResult {
+    fn a_write_names_its_lists_relations_and_json_columns() -> TestResult {
         let incident = find_table("Incident")
             .and_then(ReferenceCheck::of)
             .ok_or("Incident")?;
         let written = incident.written_references(
             &HashSet::from(["monitors"]),
             &data(json!({
-                "labels": ["a", {"_id": "A"}, " b "],
+                "labels": ["a", {"_id": "A"}, " b ", "c", ""],
                 "monitors": ["m"],
                 "incidentSeverityId": "s",
                 "incidentSeverity": {"_id": "s2"},
                 "title": "t",
             })),
-            |column| match column {
-                "labels" => vec!["c".to_string(), "".to_string()],
-                _ => Vec::new(),
-            },
         );
         let named: Vec<(&str, &str, &str)> = written
             .iter()
@@ -1269,7 +1254,6 @@ mod tests {
         let written = rules.written_references(
             &HashSet::new(),
             &data(json!({"episodeMemberRoleAssignments": assignments})),
-            |_| Vec::new(),
         );
         let named: Vec<(&str, &str)> = written
             .iter()
@@ -1286,7 +1270,6 @@ mod tests {
             .written_references(
                 &HashSet::new(),
                 &data(json!({"episodeMemberRoleAssignments": null})),
-                |_| Vec::new(),
             )
             .is_empty());
         Ok(())
