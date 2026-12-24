@@ -170,7 +170,7 @@ impl AiAgent {
             () = work => {}
             never = job.keep_renewing() => match never {},
         }
-        self.health.set_running_job(None);
+        self.note_job_ended();
     }
 }
 
