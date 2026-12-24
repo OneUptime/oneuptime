@@ -311,6 +311,8 @@ fn playbook_and_block_routes() -> Router<Arc<PlatformDomainState>> {
             "/security-playbook-run/block-campaign",
             post(crate::security_playbook_one_step::post_block_campaign),
         )
+        // The signing secret of a playbook's Send a webhook step.
+        .merge(crate::security_playbook_webhook::routes())
         // -- SecurityWatchlistAPI --
         .merge(crate::security_watchlists::routes::routes())
         // -- SecurityAttackCampaignAPI --

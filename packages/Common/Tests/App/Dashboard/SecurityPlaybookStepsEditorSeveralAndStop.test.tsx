@@ -21,6 +21,7 @@ import { MemoryRouter } from "react-router-dom";
 import SecurityPlaybookStepsEditor from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityPlaybook/SecurityPlaybookStepsEditor";
 import { PlaybookConnectionOption } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityPlaybook/SecurityPlaybookStepDialog";
 import { emptyStepNameLookup } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityPlaybook/SecurityPlaybookStepSummary";
+import ObjectID from "../../../Types/ObjectID";
 import { SecurityPlaybookActionType } from "../../../Types/SecurityPlaybook/SecurityPlaybookAction";
 import { SecurityPlaybookStep } from "../../../Types/SecurityPlaybook/SecurityPlaybookStep";
 import {
@@ -57,6 +58,10 @@ jest.mock("react-i18next", () => {
 });
 
 const REASON: string = "Nothing known-bad: nothing to contain";
+
+const PLAYBOOK_ID: ObjectID = new ObjectID(
+  "22222222-2222-4222-8222-222222222222",
+);
 
 const CHECK: SecurityPlaybookStep = {
   id: "check",
@@ -106,6 +111,7 @@ function renderEditor(steps: Array<SecurityPlaybookStep>): void {
   render(
     <MemoryRouter>
       <SecurityPlaybookStepsEditor
+        playbookId={PLAYBOOK_ID}
         steps={steps}
         lookup={emptyStepNameLookup()}
         connections={CONNECTIONS}
