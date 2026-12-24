@@ -5,9 +5,11 @@
 //! No line has colours: Docker and Kubernetes keep it as it is printed, and whoever searches it
 //! there looks for its level and its reference as words.
 //!
-//! No line has a credential in it ([`without_credential`]): people send their logs to others.
+//! No line has a credential in it, nor a value that the process was told to keep out
+//! ([`without_credential`]): people send their logs to others.
 
 use crate::fleet_logs::{FleetLogs, Line};
+use crate::hidden_values::hide_in_field;
 use crate::log_level::log_level_switch;
 use crate::requests::Asked;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -228,13 +230,14 @@ fn camel_case(name: &str) -> String {
     camel
 }
 
-/// What a line says under `name`, with `[REDACTED]` in the place of each credential Node's logger
-/// knew by the field's name or by its own shape.
+/// What a line says under `name`, with `[REDACTED]` in the place of each value it is to keep out,
+/// and of each credential Node's logger knew by the field's name or by its own shape. The values
+/// go first: of one that a rule takes for a credential in part, the rest would stay.
 pub(crate) fn without_credential(name: &str, value: Value) -> Value {
     if is_sensitive_log_key(name, Some(&value)) {
         return REDACTED.into();
     }
-    match value {
+    match hide_in_field(value) {
         Value::String(text) => redact_log_string(&text).into(),
         other => other,
     }
