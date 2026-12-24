@@ -1048,19 +1048,10 @@ async fn a_project_principal_converts_a_query_with_ai() -> TestResult {
     assert_needs_a_project_principal(&fx, Verb::Post, uri).await
 }
 
-/// Evaluates recommendation questions against project monitors' types & fingerprints (`#14075`).
+/// Which monitors cover which recommendations is in `recommendation_coverage.rs`.
 #[tokio::test]
-async fn recommendation_coverage_counts_the_projects_active_monitors() -> TestResult {
+async fn recommendation_coverage_needs_questions_and_somebody_of_the_project() -> TestResult {
     let fx = Fixture::new()?;
-    seed_monitors(&fx);
-    fx.store.insert_monitor(MonitorRecord {
-        monitor_steps: Some(json!({
-            "monitorStepsInstanceArray": [
-                { "monitorDestination": { "_type": "URL", "value": "https://api.acme.test/health" } }
-            ]
-        })),
-        ..monitor(MONITOR, PROJECT, "API", "API")
-    });
     let uri = "/api/monitor/recommendation-coverage";
     fx.post(uri)
         .by_owner()
@@ -1071,30 +1062,6 @@ async fn recommendation_coverage_counts_the_projects_active_monitors() -> TestRe
             StatusCode::BAD_REQUEST,
             "Send questions as a list of the recommendations you are asking about.",
         );
-    let fp = serde_json::to_string(&json!([
-        "https://api.acme.test/health",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        ""
-    ]))?;
-    let reply = fx
-        .post(uri)
-        .by_owner()
-        .json(json!({
-            "questions": [
-                { "key": "api-health", "monitorType": "API", "fingerprints": [fp] },
-                { "key": "missing-rec", "monitorType": "Website", "fingerprints": ["[\"https://none.test\",\"\",\"\",\"\",\"\",\"\",\"\",\"\"]"] }
-            ]
-        }))
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(reply.json["covered"]["api-health"], MONITOR);
-    assert!(reply.json["covered"].get("missing-rec").is_none());
     assert_needs_a_project_principal(&fx, Verb::Post, uri).await
 }
 

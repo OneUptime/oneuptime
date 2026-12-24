@@ -213,9 +213,14 @@ pub(in super::super) async fn recommendation_coverage(
         None,
     )
     .await?;
+    let types: HashSet<&str> = questions
+        .iter()
+        .map(|question| question.monitor_type.as_str())
+        .collect();
+    let types: Vec<&str> = types.into_iter().collect();
     let monitors: Vec<MonitorRecord> = state
         .store
-        .list_monitors_in_project(&project_id)
+        .list_monitors_by_name(&project_id, &types)
         .await?
         .into_iter()
         .filter(|m| reachable_ids.allows_monitor(m, &props, DatabaseRequestType::Read))
