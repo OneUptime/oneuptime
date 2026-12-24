@@ -13,11 +13,13 @@
 //!
 //! Beyond Node: a criteria with a recovery condition of its own remembers its series also when no
 //! other criteria brings the monitor back, and a check that could not read a single disk or port
-//! leaves the status as it is.
+//! leaves the status as it is. A server or device is behind the status itself too, beside its
+//! parts, once it meets what a criteria asks of it: the use of its processor, or its packet loss.
+//! It is until it meets what a criteria that brings the monitor back asks of it.
 
 use super::silent::{silent_behind_status, silent_by_fingerprint};
 use super::*;
-use crate::criteria::recovery::{names_of_series, role_of, CriteriaRole};
+use crate::criteria::recovery::{may_wait_for_series, names_of_series, role_of, CriteriaRole};
 use crate::retry_hints::has_recovery_condition;
 use std::collections::BTreeSet;
 
@@ -40,6 +42,112 @@ pub(super) struct BehindStatus {
 /// Applies the rule once every criteria is judged: a criteria that only brings the monitor back
 /// and has to wait is not met, and says for which series.
 pub(super) fn wait_for_series_behind_status(
+    input: &PerSeriesStepInput<'_>,
+    criteria: &mut [CriteriaOverSeries<'_>],
+    judged_on: JudgedOn<'_>,
+) -> BehindStatus {
+    let default = default_status(input);
+    let itself = Itself::of(input, criteria, default.as_deref());
+    itself.hold_back(criteria, default.as_deref());
+    let mut behind = wait_for_series(input, criteria, judged_on);
+
+    let sets_status = sets_status(criteria);
+    let sets_status = sets_status.map(|judged| role_of(judged.criteria, default.as_deref()));
+    if sets_status.is_none() && itself.keeps_status() {
+        let itself = SeriesOfCheck::unread(WHOLE_MONITOR_FINGERPRINT);
+        behind.keeping.push(itself);
+    }
+    let is_behind = itself.is_behind(sets_status);
+    if itself.was_behind || is_behind {
+        let after = behind.after.get_or_insert_default();
+        after.extend(is_behind.then(|| WHOLE_MONITOR_FINGERPRINT.to_string()));
+    }
+    behind
+}
+
+/// How a server or device itself stands to the status of its monitor, beside its parts. It is
+/// among those behind the status under the fingerprint of the whole monitor, which stands for no
+/// series.
+struct Itself {
+    was_behind: bool,
+    /// Whether it meets a criteria of a problem, and one waits for it to be over.
+    is_problem: bool,
+    /// Whether it met the recovery condition of the criteria that held it.
+    has_recovered: bool,
+    /// Whether it meets what a criteria that brings the monitor back asks of it; `None` when none
+    /// asks anything of it.
+    is_back: Option<bool>,
+}
+
+impl Itself {
+    fn of(
+        input: &PerSeriesStepInput<'_>,
+        criteria: &[CriteriaOverSeries<'_>],
+        default: Option<&str>,
+    ) -> Self {
+        let whole = WHOLE_MONITOR_FINGERPRINT;
+        let with_role = |role| {
+            let judged = criteria.iter();
+            judged.filter(move |judged| role_of(judged.criteria, default) == role)
+        };
+        let before = input.ctx.criteria_in_effect;
+        let is_problem = with_role(CriteriaRole::Problem)
+            .filter(|judged| judged.is_met_by_itself.is_some())
+            .any(|judged| judged.hits.iter().any(|hit| hit.fingerprint == whole));
+        let kind = input.ctx.monitor.monitor_type;
+        Self {
+            was_behind: before.is_some_and(|before| before.series_behind_status().contains(whole)),
+            is_problem: is_problem && may_wait_for_series(kind, input.step, default),
+            has_recovered: criteria
+                .iter()
+                .any(|judged| judged.recovered.iter().any(|one| one == whole)),
+            is_back: with_role(CriteriaRole::Recovery)
+                .filter_map(|judged| judged.is_met_by_itself)
+                .reduce(|is_back, is_met| is_back || is_met),
+        }
+    }
+
+    /// Whether a criteria that brings the monitor back waits for it, when it asks something of it.
+    fn is_awaited(&self) -> bool {
+        (self.was_behind || self.is_problem) && !self.has_recovered
+    }
+
+    /// Lets no criteria bring the monitor back that asks something of it which it does not meet,
+    /// whatever its parts make of the criteria.
+    fn hold_back(&self, criteria: &mut [CriteriaOverSeries<'_>], default: Option<&str>) {
+        if !self.is_awaited() {
+            return;
+        }
+        for judged in criteria {
+            let waits = judged.is_met_by_itself == Some(false) && judged.is_met();
+            if waits && role_of(judged.criteria, default) == CriteriaRole::Recovery {
+                let itself = SeriesOfCheck::unread(WHOLE_MONITOR_FINGERPRINT);
+                judged.waits = Some(describe_waiting(&[itself]));
+            }
+        }
+    }
+
+    fn keeps_status(&self) -> bool {
+        self.is_awaited() && self.is_back == Some(false)
+    }
+
+    /// Whether the next check waits for it, by what sets the status on this one.
+    fn is_behind(&self, sets_status: Option<CriteriaRole>) -> bool {
+        self.is_problem || (sets_status != Some(CriteriaRole::Recovery) && self.keeps_status())
+    }
+}
+
+/// The criteria that sets the monitor's status.
+fn sets_status<'a, 'b>(
+    criteria: &'a [CriteriaOverSeries<'b>],
+) -> Option<&'a CriteriaOverSeries<'b>> {
+    criteria
+        .iter()
+        .find(|judged| judged.stands() && changes_monitor_status(judged.criteria))
+}
+
+/// The rule for the series, which on a server or device are its parts.
+fn wait_for_series(
     input: &PerSeriesStepInput<'_>,
     criteria: &mut [CriteriaOverSeries<'_>],
     judged_on: JudgedOn<'_>,
@@ -111,11 +219,8 @@ pub(super) fn wait_for_series_behind_status(
         }
     }
 
-    let sets_status = criteria
-        .iter()
-        .find(|judged| judged.stands() && changes_monitor_status(judged.criteria));
     let mut after = judgement.after;
-    let Some(sets_status) = sets_status.map(role) else {
+    let Some(sets_status) = sets_status(criteria).map(role) else {
         let keeping = judgement.keeping.iter();
         let mut keeping: Vec<_> = keeping.filter_map(|one| names.remove(one)).collect();
         if has_read_no_part(input, criteria, judged_on) {
