@@ -10,7 +10,7 @@ use crate::pg_store::{failed, id_of};
 use crate::state::{FormRecord, PlatformDomainState};
 use crate::PlatformError;
 use chrono::{DateTime, Utc};
-use ou_crypto::decrypt;
+use ou_crypto::read_stored_value;
 use ou_db_pg::server_products::ProductKey;
 use ou_notifications::email_color;
 use serde_json::{json, Map, Value};
@@ -923,9 +923,15 @@ pub async fn notify_form_followers_of_state_change(
         if email.is_empty() {
             continue;
         }
-        let raw_token: Option<String> = frow.try_get("accessToken").ok().flatten();
-        let token = raw_token
-            .map(|enc| decrypt(&enc, &state.config.encryption_secret).unwrap_or(enc))
+        let stored_token: Option<String> = frow.try_get("accessToken").ok().flatten();
+        let token = stored_token
+            .and_then(|stored| {
+                read_stored_value(
+                    &stored,
+                    &state.config.encryption_secret,
+                    state.config.previous_encryption_secret.as_deref(),
+                )
+            })
             .unwrap_or_default();
 
         let (request_url, is_sign_in_required) = resolve_form_follow_up_link(

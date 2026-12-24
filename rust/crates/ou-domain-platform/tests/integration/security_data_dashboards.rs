@@ -794,7 +794,7 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
         StatusCode::SERVICE_UNAVAILABLE
     );
 
-    // DataSourceAPI: test, query, 100k char cap, <=100 serviceIds & <=100 seriesLabels, human-only
+    // DataSourceAPI: test, query, 100k char cap, <=100 serviceIds & <=100 seriesLabels
     assert_eq!(
         send_json(
             &router,
@@ -827,19 +827,21 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
     assert_eq!(q_ok.status, StatusCode::OK);
     assert_eq!(q_ok.json()?["resultKind"], "Table");
 
-    // API key rejected on /data-source/query (human member only)
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/data-source/query",
-            &apikey,
-            &json!({ "query": "up" })
-        )
-        .await?
-        .status,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
+    // A project API key asks a data source as a person does.
+    let apikey_q = send_json(
+        &router,
+        Method::POST,
+        "/api/data-source/query",
+        &apikey,
+        &json!({
+            "dataSourceId": ds_id,
+            "query": "up",
+            "startDate": "2026-03-01T00:00:00Z",
+            "endDate": "2026-03-01T01:00:00Z"
+        }),
+    )
+    .await?;
+    assert_eq!(apikey_q.status, StatusCode::OK);
 
     // > 100,000 char query rejected
     let huge_q = "a".repeat(DATA_SOURCE_MAX_QUERY_LENGTH + 1);
@@ -3192,7 +3194,18 @@ async fn security_cases_runs_and_feed_secrets_answer_only_roles_that_may_work_th
         .ok_or("the case")?;
     assert_eq!(case.ai_response_status, "Idle");
 
-    // A project API key changes no feed's secret either: that takes a person.
+    // A project API key that only reads changes no feed's secret either; one that may write does.
+    let ro_key = crate::common::project_api_key_headers(&project_id, true);
+    let by_ro_key = send(
+        &router,
+        Method::POST,
+        &format!("/api/security-blocklist-feed/{feed_id}/rotate-secret"),
+        &ro_key,
+        None,
+    )
+    .await?;
+    assert_eq!(by_ro_key.status, StatusCode::UNPROCESSABLE_ENTITY);
+
     let key = api_key_headers(&project_id);
     let by_key = send(
         &router,
@@ -3202,7 +3215,7 @@ async fn security_cases_runs_and_feed_secrets_answer_only_roles_that_may_work_th
         None,
     )
     .await?;
-    assert_eq!(by_key.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(by_key.status, StatusCode::OK);
 
     // A Security Admin reads the case's evidence and rotates the feed's secret.
     let security_admin = member_headers("security-admin", &project_id, "SecurityAdmin");

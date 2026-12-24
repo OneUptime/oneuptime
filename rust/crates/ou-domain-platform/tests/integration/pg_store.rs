@@ -314,7 +314,11 @@ async fn every_store_method_answers_from_the_run_store() -> TwinResult {
     assert!(store.list_burn_rate_rules("s").await?.is_empty());
     store.add_burn_rate_rules(Vec::new()).await?;
     assert!(store.list_policy_tiers("s").await?.is_empty());
-    store.add_policy_tiers(Vec::new()).await?;
+    // The database's tiers are created through its service, never by its store.
+    assert_eq!(
+        store.add_policy_tiers(Vec::new()).await.is_ok(),
+        store.pg_pool().is_none()
+    );
     assert_eq!(store.get_follow_up("Incident", "r").await?, None);
     assert_eq!(store.get_security_case("p", "c").await?, None);
     assert!(store.list_security_cases("p").await?.is_empty());
@@ -1072,9 +1076,24 @@ async fn pg_slos_burn_rate_rules_and_policy_tiers() -> TestResult {
         what_we_do: "Freeze non-emergency releases.".to_string(),
         freezes_deployments: true,
     };
-    store
-        .add_policy_tiers(vec![tier_freeze.clone(), tier_caution.clone()])
+    for tier in [&tier_freeze, &tier_caution] {
+        sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjectiveErrorBudgetPolicyTier" (
+                   "_id", "version", "projectId", "serviceLevelObjectiveId", "name",
+                   "thresholdPercentage", "whatWeDo", "freezesDeployments", "isEnabled",
+                   "createdAt", "updatedAt"
+               ) VALUES ($1::uuid, 1, $2, $3, $4, $5::float8::numeric, $6, $7, TRUE, NOW(), NOW())"#,
+        )
+        .bind(&tier.id)
+        .bind(project)
+        .bind(uptime_slo)
+        .bind(&tier.name)
+        .bind(tier.threshold_percentage)
+        .bind(&tier.what_we_do)
+        .bind(tier.freezes_deployments)
+        .execute(&pool)
         .await?;
+    }
     let tiers = store.list_policy_tiers(&uptime_slo.to_string()).await?;
     assert_eq!(tiers, vec![tier_caution, tier_freeze]);
 

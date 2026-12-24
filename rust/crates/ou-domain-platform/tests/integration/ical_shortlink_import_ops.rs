@@ -217,12 +217,12 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
         .json()?["exists"],
         false
     );
-    let rot1 = send(
+    let rot1 = send_json(
         &router,
         Method::POST,
         "/api/on-call-calendar/feed/rotate",
         &auth,
-        None,
+        &json!({}),
     )
     .await?;
     assert_eq!(rot1.status, StatusCode::OK);
@@ -448,12 +448,12 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
     drop((_p1, _p2, _p3, _p4));
 
     // 7. Rotate again -> tok1 enters 30-day grace returning 200 EMPTY VCALENDAR; after 30 days -> 404!
-    let rot2 = send(
+    let rot2 = send_json(
         &router,
         Method::POST,
         "/api/on-call-calendar/feed/rotate",
         &auth,
-        None,
+        &json!({}),
     )
     .await?;
     assert_eq!(rot2.status, StatusCode::OK);
@@ -496,12 +496,12 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
     assert_eq!(ref_oncall.status, StatusCode::OK);
     assert!(ref_oncall.json()?["refusedReason"].as_str().is_some());
     assert_eq!(
-        send(
+        send_json(
             &router,
             Method::POST,
             "/api/on-call-calendar/project-feed/publish",
             &restricted,
-            None
+            &json!({})
         )
         .await?
         .status,
@@ -519,12 +519,12 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
     assert_eq!(ref_maint.status, StatusCode::OK);
     assert!(ref_maint.json()?["refusedReason"].as_str().is_some());
     assert_eq!(
-        send(
+        send_json(
             &router,
             Method::POST,
             "/api/scheduled-maintenance-calendar/project-feed/rotate",
             &restricted,
-            None
+            &json!({})
         )
         .await?
         .status,
@@ -532,12 +532,12 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
     );
 
     // Full reader publishes schedule, on-call project, and maintenance project feeds + /my-shifts
-    let sched_pub = send(
+    let sched_pub = send_json(
         &router,
         Method::POST,
         &format!("/api/on-call-calendar/schedule-feed/{schedule_id}/publish"),
         &auth,
-        None,
+        &json!({}),
     )
     .await?;
     assert_eq!(sched_pub.status, StatusCode::OK);
@@ -560,12 +560,12 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
         StatusCode::OK
     );
 
-    let proj_pub = send(
+    let proj_pub = send_json(
         &router,
         Method::POST,
         "/api/on-call-calendar/project-feed/publish",
         &auth,
-        None,
+        &json!({}),
     )
     .await?;
     let proj_tok = proj_pub.json()?["urls"]["https"]
@@ -587,12 +587,12 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
         StatusCode::OK
     );
 
-    let maint_pub = send(
+    let maint_pub = send_json(
         &router,
         Method::POST,
         "/api/scheduled-maintenance-calendar/project-feed/publish",
         &auth,
-        None,
+        &json!({}),
     )
     .await?;
     let maint_tok = maint_pub.json()?["urls"]["https"]
@@ -972,12 +972,12 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
     );
 
     // Mint personal feed then test disabled, below plan, removed member, and simulate_render_delay_ms
-    let rot = send(
+    let rot = send_json(
         &router,
         Method::POST,
         "/api/on-call-calendar/feed/rotate",
         &auth,
-        None,
+        &json!({}),
     )
     .await?;
     let tok = rot.json()?["urls"]["https"]
@@ -1104,72 +1104,72 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
         StatusCode::OK
     );
     assert_eq!(
-        send(
+        send_json(
             &router,
             Method::POST,
             &format!("/api/on-call-calendar/schedule-feed/{sched_id}/rotate"),
             &auth,
-            None
+            &json!({})
         )
         .await?
         .status,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        send(
+        send_json(
             &router,
             Method::POST,
             &format!("/api/on-call-calendar/schedule-feed/{sched_id}/publish"),
             &auth,
-            None
+            &json!({})
         )
         .await?
         .status,
         StatusCode::OK
     );
     assert_eq!(
-        send(
+        send_json(
             &router,
             Method::POST,
             &format!("/api/on-call-calendar/schedule-feed/{sched_id}/rotate"),
             &auth,
-            None
+            &json!({})
         )
         .await?
         .status,
         StatusCode::OK
     );
     assert_eq!(
-        send(
+        send_json(
             &router,
             Method::POST,
             "/api/on-call-calendar/project-feed/rotate",
             &auth,
-            None
+            &json!({})
         )
         .await?
         .status,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        send(
+        send_json(
             &router,
             Method::POST,
             "/api/on-call-calendar/project-feed/publish",
             &auth,
-            None
+            &json!({})
         )
         .await?
         .status,
         StatusCode::OK
     );
     assert_eq!(
-        send(
+        send_json(
             &router,
             Method::POST,
             "/api/on-call-calendar/project-feed/rotate",
             &auth,
-            None
+            &json!({})
         )
         .await?
         .status,
@@ -1188,36 +1188,36 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
         StatusCode::OK
     );
     assert_eq!(
-        send(
+        send_json(
             &router,
             Method::POST,
             "/api/scheduled-maintenance-calendar/project-feed/rotate",
             &auth,
-            None
+            &json!({})
         )
         .await?
         .status,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        send(
+        send_json(
             &router,
             Method::POST,
             "/api/scheduled-maintenance-calendar/project-feed/publish",
             &auth,
-            None
+            &json!({})
         )
         .await?
         .status,
         StatusCode::OK
     );
     assert_eq!(
-        send(
+        send_json(
             &router,
             Method::POST,
             "/api/scheduled-maintenance-calendar/project-feed/rotate",
             &auth,
-            None
+            &json!({})
         )
         .await?
         .status,
@@ -1279,12 +1279,12 @@ async fn lib_principal_extraction_conflict_error_and_calendar_secret_rotation() 
     let project_id = Uuid::new_v4().to_string();
     let auth = user_headers("u-rot", &project_id);
     let r1 = common::router(state1);
-    let minted = send(
+    let minted = send_json(
         &r1,
         Method::POST,
         "/api/on-call-calendar/feed/rotate",
         &auth,
-        None,
+        &json!({}),
     )
     .await?;
     let tok = minted.json()?["urls"]["https"]
@@ -1776,12 +1776,12 @@ fn unfolding_removes_each_fold_once_left_to_right() {
 
 async fn minted_feed_token(router: &axum::Router, project_id: &str) -> TestResult<String> {
     let auth = user_headers("user-feeds", project_id);
-    let minted = send(
+    let minted = send_json(
         router,
         Method::POST,
         "/api/on-call-calendar/feed/rotate",
         &auth,
-        None,
+        &json!({}),
     )
     .await?;
     Ok(minted.json()?["urls"]["https"]
@@ -2140,12 +2140,12 @@ async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_bo
             now + Duration::days(days),
         ));
     }
-    let published = send(
+    let published = send_json(
         &router,
         Method::POST,
         "/api/scheduled-maintenance-calendar/project-feed/publish",
         &auth,
-        None,
+        &json!({}),
     )
     .await?
     .json()?;
@@ -2183,12 +2183,12 @@ async fn a_feed_with_a_broken_refresh_interval_answers_what_it_can() -> TestResu
     let project_id = Uuid::new_v4().to_string();
     store.seed_project_name(&project_id, "Acme Ops");
     let router = common::router(Arc::clone(&state));
-    let published = send(
+    let published = send_json(
         &router,
         Method::POST,
         "/api/scheduled-maintenance-calendar/project-feed/publish",
         &user_headers("user-feeds", &project_id),
-        None,
+        &json!({}),
     )
     .await?
     .json()?;
@@ -2235,12 +2235,12 @@ async fn maintenance_link(
     project_id: &str,
     action: &str,
 ) -> TestResult<String> {
-    let answer = send(
+    let answer = send_json(
         router,
         Method::POST,
         &format!("/api/scheduled-maintenance-calendar/project-feed/{action}"),
         &user_headers("user-feeds", project_id),
-        None,
+        &json!({}),
     )
     .await?
     .json()?;
@@ -2665,32 +2665,32 @@ async fn on_call_feeds_show_each_schedules_shifts_to_come_from_its_layers() -> T
     let auth = user_headers(&ola_id, &project_id);
 
     let personal = feed_path(
-        &send(
+        &send_json(
             &router,
             Method::POST,
             "/api/on-call-calendar/feed/rotate",
             &auth,
-            None,
+            &json!({}),
         )
         .await?,
     )?;
     let schedule = feed_path(
-        &send(
+        &send_json(
             &router,
             Method::POST,
             &format!("/api/on-call-calendar/schedule-feed/{primary}/publish"),
             &auth,
-            None,
+            &json!({}),
         )
         .await?,
     )?;
     let shared = feed_path(
-        &send(
+        &send_json(
             &router,
             Method::POST,
             "/api/on-call-calendar/project-feed/publish",
             &auth,
-            None,
+            &json!({}),
         )
         .await?,
     )?;
@@ -2852,12 +2852,12 @@ async fn an_on_call_feed_is_rendered_once_in_five_minutes_and_never_shows_a_sche
     let (project_id, ola_id) = (project.to_string(), ola.to_string());
     let auth = user_headers(&ola_id, &project_id);
     let feed = feed_path(
-        &send(
+        &send_json(
             &router,
             Method::POST,
             "/api/on-call-calendar/feed/rotate",
             &auth,
-            None,
+            &json!({}),
         )
         .await?,
     )?;
@@ -2922,12 +2922,12 @@ async fn an_on_call_feed_is_rendered_once_in_five_minutes_and_never_shows_a_sche
     // worked out for Ola's feed is what the project's feed shows, not worked out again.
     put_on_layer(&pool, project, primary, primary_layer, vic, 2).await?;
     let shared = feed_path(
-        &send(
+        &send_json(
             &router,
             Method::POST,
             "/api/on-call-calendar/project-feed/publish",
             &auth,
-            None,
+            &json!({}),
         )
         .await?,
     )?;
@@ -3054,12 +3054,12 @@ async fn a_shared_feed_shows_where_a_layer_means_to_cover_and_nobody_is_on_call(
     let (project_id, ola_id) = (project.to_string(), ola.to_string());
     let auth = user_headers(&ola_id, &project_id);
     let schedule = feed_path(
-        &send(
+        &send_json(
             &router,
             Method::POST,
             &format!("/api/on-call-calendar/schedule-feed/{weekend}/publish"),
             &auth,
-            None,
+            &json!({}),
         )
         .await?,
     )?;
@@ -3114,12 +3114,12 @@ async fn a_shared_feed_shows_where_a_layer_means_to_cover_and_nobody_is_on_call(
 
     // A personal feed never shows gaps.
     let personal = feed_path(
-        &send(
+        &send_json(
             &router,
             Method::POST,
             "/api/on-call-calendar/feed/rotate",
             &auth,
-            None,
+            &json!({}),
         )
         .await?,
     )?;
@@ -3549,7 +3549,10 @@ async fn feed_settings(
     path: &str,
     headers: &[(&str, &str)],
 ) -> TestResult<Value> {
-    let answer = send(router, method, path, headers, None).await?;
+    let answer = match method {
+        Method::POST => send_json(router, method, path, headers, &json!({})).await?,
+        _ => send(router, method, path, headers, None).await?,
+    };
     assert_eq!(answer.status, StatusCode::OK, "{path}: {:?}", answer.text());
     Ok(answer.json()?["settings"].clone())
 }
@@ -3598,7 +3601,7 @@ async fn a_feed_status_gives_its_feeds_settings_for_its_kind() -> TestResult {
         format!("{schedule}/publish"),
         format!("{shared}/publish"),
     ] {
-        send(&router, Method::POST, &path, &auth, None).await?;
+        send_json(&router, Method::POST, &path, &auth, &json!({})).await?;
     }
     for change in [
         r#"UPDATE "UserOnCallCalendarFeed" SET "includeCoveringShifts" = false,
@@ -3834,21 +3837,21 @@ async fn feed_status_returns_node_urls_warnings_absent_fields_and_iso_dates() ->
             "/maintenance.ics",
         ),
     ] {
-        let first = send(
+        let first = send_json(
             &public_router,
             Method::POST,
             &format!("{base_path}/{action}"),
             &auth,
-            None,
+            &json!({}),
         )
         .await?;
         assert_eq!(first.status, StatusCode::OK, "{base_path}/{action}");
-        let second = send(
+        let second = send_json(
             &public_router,
             Method::POST,
             &format!("{base_path}/rotate"),
             &auth,
-            None,
+            &json!({}),
         )
         .await?;
         assert_eq!(second.status, StatusCode::OK, "{base_path}/rotate");
@@ -4344,12 +4347,12 @@ async fn maintenance_calendar_feed_matches_node_on_postgres() -> TestResult {
     let project_id_str = project_id.to_string();
     let auth = user_headers(&user_id_str, &project_id_str);
 
-    let published = send(
+    let published = send_json(
         &router,
         Method::POST,
         "/api/scheduled-maintenance-calendar/project-feed/publish",
         &auth,
-        None,
+        &json!({}),
     )
     .await?
     .json()?;
@@ -4423,12 +4426,12 @@ async fn maintenance_calendar_feed_matches_node_on_postgres() -> TestResult {
     assert!(!unfolded.contains("SUMMARY:Too far ahead\r\n"));
 
     // Rotate link -> old link within 30d grace serves empty calendar with TEAM_CALENDAR_REPLACED_REASON.
-    let _rotated = send(
+    let _rotated = send_json(
         &router,
         Method::POST,
         "/api/scheduled-maintenance-calendar/project-feed/rotate",
         &auth,
-        None,
+        &json!({}),
     )
     .await?
     .json()?;

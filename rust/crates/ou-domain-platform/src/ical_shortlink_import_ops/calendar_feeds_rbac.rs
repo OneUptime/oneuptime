@@ -3,10 +3,10 @@
 
 use super::calendar_feeds::{build_feed_status_json, publish_or_enable_feed, rotate_existing_feed};
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
-use crate::state::{CalendarFeedKind, PlatformDomainState};
+use crate::state::{CalendarFeedKind, CallerPrincipal, PlatformDomainState};
 use crate::{
-    assert_authenticated_project_member, assert_can_write, assert_on_plan, assert_table_permission,
-    PlatformError, RequestHeaders,
+    assert_authenticated_project_member, assert_can_write, assert_credentials_present,
+    assert_on_plan, assert_table_permission, PlatformError, RequestHeaders,
 };
 use axum::extract::{Path, State};
 use axum::http::header;
@@ -30,18 +30,40 @@ const NO_PROJECT_ON_CALL_FEED_MESSAGE: &str =
 const NO_MAINTENANCE_FEED_MESSAGE: &str =
     "This project has no calendar link for scheduled maintenance yet. Publish one first.";
 
-/// Rejects form-encoded or text POST requests (`Content-Type` present and not `application/json`).
-fn reject_non_json_content_type(headers: &RequestHeaders) -> Result<(), PlatformError> {
-    let Some(raw) = headers.get(header::CONTENT_TYPE) else {
+/// Refuses a request that does not say it is JSON (`assertJsonRequest`). These routes carry no
+/// payload, so this is not about reading one: another site's page can have a browser send a form,
+/// plain text or nothing at all with a person's session, but not a JSON content type, and that is
+/// what keeps "rotate my link" from being asked for by a page they did not mean to visit. What
+/// follows the type, a charset say, does not matter.
+fn assert_json_request(headers: &RequestHeaders) -> Result<(), PlatformError> {
+    let says_json = headers.get(header::CONTENT_TYPE).is_some_and(|value| {
+        String::from_utf8_lossy(value.as_bytes())
+            .trim()
+            .to_lowercase()
+            .starts_with("application/json")
+    });
+    if says_json {
         return Ok(());
-    };
-    let ct = raw.to_str().unwrap_or("").trim().to_ascii_lowercase();
-    if !ct.is_empty() && !ct.starts_with("application/json") {
-        return Err(PlatformError::BadData(
-            "This endpoint expects a JSON request (Content-Type: application/json).".to_string(),
-        ));
     }
-    Ok(())
+    Err(PlatformError::UnsupportedMediaType(
+        "This endpoint expects a JSON request (Content-Type: application/json).".to_string(),
+    ))
+}
+
+/// What every route that publishes or rotates a calendar link asks before anything else, in
+/// Node's order: a credential, the product, a JSON request, and then a member of the project who
+/// may write.
+pub(super) async fn assert_may_ask_for_link_change(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    product: ProductKey,
+) -> Result<(CallerPrincipal, String, String), PlatformError> {
+    assert_credentials_present(headers)?;
+    state.assert_product_is_on(product).await?;
+    assert_json_request(headers)?;
+    let caller = assert_authenticated_project_member(headers)?;
+    assert_can_write(&caller.0)?;
+    Ok(caller)
 }
 
 fn validate_schedule_uuid(schedule_id: &str) -> Result<String, PlatformError> {
@@ -280,10 +302,8 @@ pub(super) async fn on_call_schedule_feed_publish(
     headers: RequestHeaders,
     Path(schedule_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    reject_non_json_content_type(&headers)?;
-    let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
-    state.assert_product_is_on(ProductKey::OnCall).await?;
-    assert_can_write(&principal)?;
+    let (principal, _user_id, project_id) =
+        assert_may_ask_for_link_change(&state, &headers, ProductKey::OnCall).await?;
     assert_on_plan(&state.config, headers.props()?, PlanType::Growth)?;
     let schedule_id = validate_schedule_uuid(&schedule_id)?;
     if state.store.pg_pool().is_some() {
@@ -346,10 +366,8 @@ pub(super) async fn on_call_schedule_feed_rotate(
     headers: RequestHeaders,
     Path(schedule_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    reject_non_json_content_type(&headers)?;
-    let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
-    state.assert_product_is_on(ProductKey::OnCall).await?;
-    assert_can_write(&principal)?;
+    let (principal, _user_id, project_id) =
+        assert_may_ask_for_link_change(&state, &headers, ProductKey::OnCall).await?;
     assert_on_plan(&state.config, headers.props()?, PlanType::Growth)?;
     let schedule_id = validate_schedule_uuid(&schedule_id)?;
     assert_table_permission(
@@ -439,10 +457,8 @@ pub(super) async fn on_call_project_feed_publish(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
-    reject_non_json_content_type(&headers)?;
-    let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
-    state.assert_product_is_on(ProductKey::OnCall).await?;
-    assert_can_write(&principal)?;
+    let (principal, _user_id, project_id) =
+        assert_may_ask_for_link_change(&state, &headers, ProductKey::OnCall).await?;
     assert_on_plan(&state.config, headers.props()?, PlanType::Growth)?;
     if !principal.reads_every_record_of(SCHEDULE_TABLE) {
         return Err(PlatformError::BadData(
@@ -513,10 +529,8 @@ pub(super) async fn on_call_project_feed_rotate(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
-    reject_non_json_content_type(&headers)?;
-    let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
-    state.assert_product_is_on(ProductKey::OnCall).await?;
-    assert_can_write(&principal)?;
+    let (principal, _user_id, project_id) =
+        assert_may_ask_for_link_change(&state, &headers, ProductKey::OnCall).await?;
     assert_on_plan(&state.config, headers.props()?, PlanType::Growth)?;
     if !principal.reads_every_record_of(SCHEDULE_TABLE) {
         return Err(PlatformError::BadData(
@@ -618,12 +632,8 @@ pub(super) async fn maintenance_project_feed_publish(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
-    reject_non_json_content_type(&headers)?;
-    let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
-    state
-        .assert_product_is_on(ProductKey::ScheduledMaintenance)
-        .await?;
-    assert_can_write(&principal)?;
+    let (principal, _user_id, project_id) =
+        assert_may_ask_for_link_change(&state, &headers, ProductKey::ScheduledMaintenance).await?;
     if !principal.reads_every_record_of("ScheduledMaintenance") {
         return Err(PlatformError::BadData(
             "You must be able to read every scheduled maintenance in the project to manage its calendar link.".to_string(),
@@ -688,12 +698,8 @@ pub(super) async fn maintenance_project_feed_rotate(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
-    reject_non_json_content_type(&headers)?;
-    let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
-    state
-        .assert_product_is_on(ProductKey::ScheduledMaintenance)
-        .await?;
-    assert_can_write(&principal)?;
+    let (principal, _user_id, project_id) =
+        assert_may_ask_for_link_change(&state, &headers, ProductKey::ScheduledMaintenance).await?;
     if !principal.reads_every_record_of("ScheduledMaintenance") {
         return Err(PlatformError::BadData(
             "You must be able to read every scheduled maintenance in the project to manage its calendar link.".to_string(),

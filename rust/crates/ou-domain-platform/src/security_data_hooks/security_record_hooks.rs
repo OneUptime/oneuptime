@@ -12,19 +12,23 @@
 //!
 //! A `SecurityPlaybookRun`'s hooks are `ou-domain-security`'s, with the engine that runs it.
 
-use super::common::{date_text, id_of, now, person_of, select, text_of, SecurityDataHookDeps};
+use super::common::{
+    date_of, date_text, id_of, now, object, person_of, select, table, text_of, SecurityDataHookDeps,
+};
 use super::network_address_block::parse as parse_address_block;
 use super::security_blocklist_jobs::{queue_reconcile, queue_reconciles, ReconcileOptions};
+use crate::security_data::BLOCKLIST_FEED_ROTATION_GRACE_HOURS;
 use async_trait::async_trait;
+use chrono::{DateTime, Duration, Utc};
 use ou_crypto::legacy_hash_bare;
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, InteractionProps, ModelHooks,
-    OnCreate, OnDelete, OnFind, OnUpdate, PgRow, UpdateBy,
+    CarryForward, CreateBy, DatabaseRequestType, DbError, DeleteBy, FindBy, HookContext,
+    InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgRow, PgService, UpdateBy,
 };
 use ou_security::log_parsers::js::{js_prefix, js_trim};
 use rand::RngCore;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
 // ============================================================================
@@ -468,6 +472,128 @@ pub fn blocklist_feed_secret_hint(secret: &str) -> String {
     } else {
         chars[chars.len() - 4..].iter().collect()
     }
+}
+
+/// A feed's new secret, for the one answer that holds it (`MadeSecurityBlocklistFeedSecret`):
+/// never printed, stored or sent again.
+pub(crate) struct MadeBlocklistFeedSecret {
+    /// The secret itself.
+    pub(crate) secret: String,
+    /// Its last four characters, to tell it by.
+    pub(crate) secret_hint: String,
+    /// Until when the secret it replaces works; `None` when it replaces none.
+    pub(crate) previous_secret_expires_at: Option<DateTime<Utc>>,
+}
+
+/// Gives the feed a new secret (`SecurityBlocklistFeedService.rotateSecret`). The secret it
+/// replaces keeps working for a day; a feed whose secret was revoked keeps none.
+///
+/// Written with the caller's props, so it asks what changing the feed always asks, of a person
+/// and of an API key alike, and is told to the audit log and to the feed's hooks. The write takes
+/// the secret it replaces from the row as it finds it: of two rotations at once, the later one
+/// keeps the secret the earlier one answered working.
+///
+/// # Errors
+///
+/// A caller who may not read or change the feed, a feed there is none of, and a failure of the
+/// database.
+pub(crate) async fn rotate_blocklist_feed_secret(
+    service: &PgService,
+    feed_id: Uuid,
+    props: &InteractionProps,
+    now: DateTime<Utc>,
+) -> Result<MadeBlocklistFeedSecret, DbError> {
+    let feeds = table("SecurityBlocklistFeed")?;
+    // The feed as the caller may read it: one they cannot is one they cannot rotate.
+    let visible = service
+        .find_one_by_id(feeds, feed_id, Some(&select(&["_id"])), props)
+        .await?;
+    if visible.is_none() {
+        let update = DatabaseRequestType::Update;
+        return Err(service
+            .get_unwritten_by_id_error(feeds, feed_id, props, update)
+            .await);
+    }
+
+    let secret = generate_blocklist_feed_secret();
+    let secret_hint = blocklist_feed_secret_hint(&secret);
+    let mut update_by = UpdateBy::by_id(feed_id, PgRow::new(), props.clone());
+    update_by.server_set_columns = object([
+        (
+            "secret",
+            json!(legacy_hash_bare(&secret, service.encryption_secret())),
+        ),
+        ("secretHint", json!(secret_hint)),
+        ("secretMadeAt", json!(date_text(now))),
+        ("revokedAt", Value::Null),
+    ]);
+    let expires_at = date_text(now + Duration::hours(BLOCKLIST_FEED_ROTATION_GRACE_HOURS));
+    update_by.row_write_sql = BTreeMap::from([
+        ("previousSecret".to_string(), r#""secret""#.to_string()),
+        (
+            "previousSecretExpiresAt".to_string(),
+            format!(r#"CASE WHEN "secret" IS NOT NULL THEN TIMESTAMPTZ '{expires_at}' END"#),
+        ),
+    ]);
+    write_blocklist_feed_secret(service, feed_id, update_by).await?;
+
+    let written = service
+        .find_one_by_id(
+            feeds,
+            feed_id,
+            Some(&select(&["previousSecretExpiresAt"])),
+            &InteractionProps::root(),
+        )
+        .await?;
+    Ok(MadeBlocklistFeedSecret {
+        secret,
+        secret_hint,
+        previous_secret_expires_at: written
+            .as_ref()
+            .and_then(|feed| feed.get("previousSecretExpiresAt"))
+            .and_then(date_of),
+    })
+}
+
+/// Ends the feed's secrets at once (`SecurityBlocklistFeedService.revokeSecret`): the current one
+/// and the one a rotation replaced. Written with the caller's props, as a rotation.
+///
+/// # Errors
+///
+/// As [`rotate_blocklist_feed_secret`].
+pub(crate) async fn revoke_blocklist_feed_secret(
+    service: &PgService,
+    feed_id: Uuid,
+    props: &InteractionProps,
+    now: DateTime<Utc>,
+) -> Result<(), DbError> {
+    let mut update_by = UpdateBy::by_id(feed_id, PgRow::new(), props.clone());
+    update_by.server_set_columns = object([
+        ("secret", Value::Null),
+        ("secretHint", Value::Null),
+        ("secretMadeAt", Value::Null),
+        ("previousSecret", Value::Null),
+        ("previousSecretExpiresAt", Value::Null),
+        ("revokedAt", json!(date_text(now))),
+    ]);
+    write_blocklist_feed_secret(service, feed_id, update_by).await
+}
+
+/// Writes a feed's secret columns, or says why the caller's write reached no feed.
+async fn write_blocklist_feed_secret(
+    service: &PgService,
+    feed_id: Uuid,
+    update_by: UpdateBy,
+) -> Result<(), DbError> {
+    let feeds = table("SecurityBlocklistFeed")?;
+    let props = update_by.props.clone();
+    if service.update_by(feeds, update_by).await? > 0 {
+        return Ok(());
+    }
+    let update = DatabaseRequestType::Update;
+    Err(service
+        .get_unwritten_by_id_error(feeds, feed_id, &props, update)
+        .await)
 }
 
 #[derive(Debug)]

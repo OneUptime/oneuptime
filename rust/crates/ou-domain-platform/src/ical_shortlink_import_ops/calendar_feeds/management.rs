@@ -1,5 +1,6 @@
 //! Authenticated calendar feed status, publish/rotate, and `/my-shifts` handlers.
 
+use super::super::calendar_feeds_rbac::assert_may_ask_for_link_change;
 use super::super::{
     calendar_token_hint, hash_calendar_feed_token, is_valid_calendar_token_shape,
     mint_calendar_feed_token, DEFAULT_ON_CALL_FUTURE_DAYS, DEFAULT_ON_CALL_PAST_DAYS,
@@ -13,8 +14,8 @@ use crate::state::{
     CalendarFeedKind, CalendarFeedRecord, CalendarFeedSchedule, PlatformDomainState, StoreResult,
 };
 use crate::{
-    assert_authenticated_project_member, assert_can_write, assert_credentials_present,
-    assert_on_plan, PlatformError, RequestHeaders,
+    assert_authenticated_project_member, assert_credentials_present, assert_on_plan, PlatformError,
+    RequestHeaders,
 };
 use axum::extract::{Query, State};
 use axum::Json;
@@ -103,16 +104,21 @@ pub(in super::super) fn build_feed_status_json(
         return absent;
     };
 
-    let token = ou_crypto::decrypt_strict(&f.encrypted_token, &state.config.encryption_secret)
-        .filter(|tok| {
-            is_valid_calendar_token_shape(tok)
-                && !f.token_hash.is_empty()
-                && bool::from(
-                    hash_calendar_feed_token(tok)
-                        .as_bytes()
-                        .ct_eq(f.token_hash.to_ascii_lowercase().as_bytes()),
-                )
-        });
+    // As every encrypted column is read: with the key before this one too while it is rotated.
+    let token = ou_crypto::read_stored_value(
+        &f.encrypted_token,
+        &state.config.encryption_secret,
+        state.config.previous_encryption_secret.as_deref(),
+    )
+    .filter(|tok| {
+        is_valid_calendar_token_shape(tok)
+            && !f.token_hash.is_empty()
+            && bool::from(
+                hash_calendar_feed_token(tok)
+                    .as_bytes()
+                    .ct_eq(f.token_hash.to_ascii_lowercase().as_bytes()),
+            )
+    });
     let needs_regeneration = token.is_none();
     let urls = token.map(|tok| {
         calendar_feed_urls::build_feed_urls(
@@ -350,9 +356,8 @@ pub(in super::super) async fn on_call_user_feed_rotate(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
-    let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
-    state.assert_product_is_on(ProductKey::OnCall).await?;
-    assert_can_write(&principal)?;
+    let (_principal, user_id, project_id) =
+        assert_may_ask_for_link_change(&state, &headers, ProductKey::OnCall).await?;
     assert_on_plan(&state.config, headers.props()?, PlanType::Growth)?;
     let feed = rotate_or_mint_feed(
         &state,

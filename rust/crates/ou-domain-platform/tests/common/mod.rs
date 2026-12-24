@@ -402,14 +402,30 @@ pub fn api_key_headers(project_id: &str) -> Vec<(&str, &str)> {
 
 /// A project API key of `project_id`, read-only when `is_read_only`.
 pub fn project_api_key_headers(project_id: &str, is_read_only: bool) -> Vec<(&str, &str)> {
+    let id = Uuid::new_v4().to_string();
+    let owner = rows("ProjectOwner", &[]).permissions;
+    api_key_holding(project_id, &id, owner, is_read_only)
+}
+
+/// The project API key `api_key_id` of `project_id`, holding `permissions`, read-only when
+/// `is_read_only`.
+pub fn api_key_holding<'a>(
+    project_id: &'a str,
+    api_key_id: &str,
+    permissions: Vec<UserPermission>,
+    is_read_only: bool,
+) -> Vec<(&'a str, &'a str)> {
     register_project(project_id);
     let key = Uuid::new_v4();
     resolver().add_project_api_key(
         key,
         project_id,
-        Uuid::new_v4().to_string(),
+        api_key_id,
         "Test API key",
-        rows("ProjectOwner", &[]),
+        UserTenantAccessPermission {
+            permissions,
+            is_sso_sign_in_awaited: false,
+        },
         is_read_only,
     );
     vec![("apikey", leak(key.to_string())), ("tenantid", project_id)]

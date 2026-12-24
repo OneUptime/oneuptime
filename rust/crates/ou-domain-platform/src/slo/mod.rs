@@ -1,6 +1,7 @@
 //! Complete Wave 5 SLO / SLI / Error Budget / Burn Rate / Policy Tier /
 //! Release Check / Monthly Report engine and Axum routes.
 
+mod recommended_policy;
 mod routes;
 
 pub use routes::routes;
@@ -1189,19 +1190,19 @@ pub fn recommended_policy_tiers() -> Vec<RecommendedPolicyTier> {
         RecommendedPolicyTier {
             name: "Caution".to_string(),
             threshold_percentage: 50.0,
-            what_we_do: "Review recent error sources and pay down reliability debt before starting risky rollouts.".to_string(),
+            what_we_do: "Half of the error budget is spent. Review risky changes before they ship, and find out what has been spending the budget.".to_string(),
             freezes_deployments: false,
         },
         RecommendedPolicyTier {
             name: "Reliability first".to_string(),
             threshold_percentage: 25.0,
-            what_we_do: "Prioritize reliability fixes and postmortem action items over new feature launches.".to_string(),
+            what_we_do: "Reliability comes first. Only reliability improvements and critical fixes ship until the budget recovers.".to_string(),
             freezes_deployments: false,
         },
         RecommendedPolicyTier {
             name: "Budget exhausted".to_string(),
             threshold_percentage: 0.0,
-            what_we_do: "Freeze non-emergency feature deployments until the error budget recovers.".to_string(),
+            what_we_do: "The error budget is spent. Freeze non-critical releases: only fixes for this SLO's reliability and security fixes ship until the budget is back.".to_string(),
             freezes_deployments: true,
         },
     ]

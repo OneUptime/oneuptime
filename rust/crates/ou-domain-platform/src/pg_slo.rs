@@ -576,57 +576,6 @@ impl PgPlatformStore {
         }
         Ok(out)
     }
-
-    pub(crate) async fn pg_add_policy_tiers(
-        &self,
-        tiers: Vec<SloErrorBudgetPolicyTierRecord>,
-    ) -> StoreResult<()> {
-        if tiers.is_empty() {
-            return Ok(());
-        }
-        let mut tx = self.pool().begin().await.map_err(failed)?;
-        for tier in &tiers {
-            let (Some(id), Some(slo_id), Some(project_id)) = (
-                id_of(&tier.id),
-                id_of(&tier.slo_id),
-                id_of(&tier.project_id),
-            ) else {
-                return Err(failed(sqlx::Error::Protocol(
-                    "An error budget policy tier's IDs must be UUIDs.".to_string(),
-                )));
-            };
-            sqlx::query(
-                r#"INSERT INTO "ServiceLevelObjectiveErrorBudgetPolicyTier" (
-                       "_id", "projectId", "serviceLevelObjectiveId", "name",
-                       "thresholdPercentage", "whatWeDo", "freezesDeployments", "isEnabled",
-                       "version", "createdByActorType", "createdAt", "updatedAt"
-                   )
-                   VALUES (
-                       $1, $2, $3, $4, $5::float8::numeric, $6, $7, true, 1, $8, now(), now()
-                   )
-                   ON CONFLICT ("_id") DO UPDATE SET
-                       "name" = EXCLUDED."name",
-                       "thresholdPercentage" = EXCLUDED."thresholdPercentage",
-                       "whatWeDo" = EXCLUDED."whatWeDo",
-                       "freezesDeployments" = EXCLUDED."freezesDeployments",
-                       "deletedAt" = NULL,
-                       "version" = "ServiceLevelObjectiveErrorBudgetPolicyTier"."version" + 1,
-                       "updatedAt" = now()"#,
-            )
-            .bind(id)
-            .bind(project_id)
-            .bind(slo_id)
-            .bind(truncate_chars(&tier.name, 100))
-            .bind(tier.threshold_percentage)
-            .bind(&tier.what_we_do)
-            .bind(tier.freezes_deployments)
-            .bind(SYSTEM_ACTOR)
-            .execute(&mut *tx)
-            .await
-            .map_err(failed)?;
-        }
-        tx.commit().await.map_err(failed)
-    }
 }
 
 /// Live ClickHouse release-check measurement for Request Success, Request Latency, and Metric

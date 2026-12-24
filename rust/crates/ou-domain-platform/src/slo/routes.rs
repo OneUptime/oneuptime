@@ -1,11 +1,11 @@
 //! HTTP route handlers for SLO release checks, monthly reports, and recommended rules/policies.
 
+use super::recommended_policy::{
+    add_recommended_policy_handler, bulk_add_recommended_policy_handler, read_slo_id,
+};
 use super::*;
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
-use crate::state::{
-    CallerPrincipal, PlatformDomainState, SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord,
-    SloRecord,
-};
+use crate::state::{CallerPrincipal, PlatformDomainState, SloBurnRateRuleRecord, SloRecord};
 use crate::{
     assert_authenticated_project_principal, assert_can_write, assert_table_permission,
     PlatformError, RequestHeaders,
@@ -710,9 +710,9 @@ pub(super) async fn monthly_report_handler(
     })))
 }
 
-const SLO_TABLE: &str = "ServiceLevelObjective";
+pub(super) const SLO_TABLE: &str = "ServiceLevelObjective";
 const BURN_RATE_RULE_TABLE: &str = "ServiceLevelObjectiveBurnRateRule";
-const POLICY_TIER_TABLE: &str = "ServiceLevelObjectiveErrorBudgetPolicyTier";
+pub(super) const POLICY_TIER_TABLE: &str = "ServiceLevelObjectiveErrorBudgetPolicyTier";
 
 const SLO_RECOMMENDED_RULES_READ_REFUSAL: &str =
     "Seeing which recommended burn rate rules an SLO is missing takes a role that can read SLO burn rate rules.";
@@ -720,7 +720,7 @@ const SLO_RECOMMENDED_RULES_CREATE_REFUSAL: &str =
     "Adding recommended burn rate rules takes a role that can create SLO burn rate rules.";
 const SLO_RECOMMENDED_POLICY_READ_REFUSAL: &str =
     "Seeing which recommended error budget policy tiers an SLO is missing takes a role that can read SLO error budget policy tiers.";
-const SLO_RECOMMENDED_POLICY_CREATE_REFUSAL: &str =
+pub(super) const SLO_RECOMMENDED_POLICY_CREATE_REFUSAL: &str =
     "Using the recommended error budget policy takes a role that can create SLO error budget policy tiers.";
 
 /// Loads an SLO strictly within the caller's RBAC, label, and ownership scope.
@@ -1204,7 +1204,7 @@ pub(super) async fn recommended_policy_handler(
         DatabaseRequestType::Read,
         SLO_RECOMMENDED_POLICY_READ_REFUSAL,
     )?;
-    let slo_id = required_body_string(&body, "serviceLevelObjectiveId")?;
+    let slo_id = read_slo_id(&body)?.to_string();
     let slo = get_slo_as_caller(&state, &headers, &principal, &project_id, &slo_id, None)
         .await?
         .ok_or_else(|| PlatformError::NotFound("Service Level Objective not found.".to_string()))?;
@@ -1217,56 +1217,6 @@ pub(super) async fn recommended_policy_handler(
         .collect();
 
     Ok(Json(json!({ "tiers": tiers })))
-}
-
-pub(super) async fn add_recommended_policy_handler(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    state.assert_product_is_on(ProductKey::Slos).await?;
-    assert_can_write(&principal)?;
-    assert_table_permission(
-        &principal,
-        POLICY_TIER_TABLE,
-        DatabaseRequestType::Create,
-        SLO_RECOMMENDED_POLICY_CREATE_REFUSAL,
-    )?;
-    let slo_id = required_body_string(&body, "serviceLevelObjectiveId")?;
-    let slo = get_slo_as_caller(
-        &state,
-        &headers,
-        &principal,
-        &project_id,
-        &slo_id,
-        Some(POLICY_TIER_TABLE),
-    )
-    .await?
-    .ok_or_else(|| PlatformError::NotFound("Service Level Objective not found.".to_string()))?;
-
-    let existing = state.store.list_policy_tiers(&slo.id).await?;
-    let standing = slo_recommended_policy_standing(&existing);
-    let mut created_records = Vec::with_capacity(standing.missing_tiers.len());
-    let mut tiers_json = Vec::with_capacity(standing.missing_tiers.len());
-    for t in standing.missing_tiers {
-        let id = Uuid::new_v4().to_string();
-        tiers_json.push(recommended_policy_tier_to_json(&t, Some(&id)));
-        created_records.push(SloErrorBudgetPolicyTierRecord {
-            id,
-            slo_id: slo.id.clone(),
-            project_id: project_id.clone(),
-            name: t.name,
-            threshold_percentage: t.threshold_percentage,
-            what_we_do: t.what_we_do,
-            freezes_deployments: t.freezes_deployments,
-        });
-    }
-    if !created_records.is_empty() {
-        state.store.add_policy_tiers(created_records).await?;
-    }
-
-    Ok(Json(json!({ "tiers": tiers_json })))
 }
 
 pub(super) async fn bulk_recommended_policy_handler(
@@ -1312,89 +1262,6 @@ pub(super) async fn bulk_recommended_policy_handler(
             "serviceLevelObjectiveId": slo_id,
             "status": status,
             "tiers": tiers,
-            "message": null,
-        }));
-    }
-    Ok(Json(json!({ "results": results })))
-}
-
-pub(super) async fn bulk_add_recommended_policy_handler(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    state.assert_product_is_on(ProductKey::Slos).await?;
-    assert_can_write(&principal)?;
-    assert_table_permission(
-        &principal,
-        POLICY_TIER_TABLE,
-        DatabaseRequestType::Create,
-        SLO_RECOMMENDED_POLICY_CREATE_REFUSAL,
-    )?;
-    let slo_ids = read_bulk_slo_ids(&body)?;
-    let mut results = Vec::with_capacity(slo_ids.len());
-    for slo_id in slo_ids {
-        let slo = match get_slo_as_caller(
-            &state,
-            &headers,
-            &principal,
-            &project_id,
-            &slo_id,
-            Some(POLICY_TIER_TABLE),
-        )
-        .await
-        {
-            Ok(Some(slo)) => slo,
-            Ok(None) | Err(PlatformError::NotAuthorized(_)) => {
-                results.push(refused_bulk_result(&slo_id, "tiers"));
-                continue;
-            }
-            Err(err) => return Err(err),
-        };
-        let existing = state.store.list_policy_tiers(&slo.id).await?;
-        let standing = slo_recommended_policy_standing(&existing);
-        if !is_slo_recommended_policy_offered(standing.state) {
-            let status = if standing.state == SloRecommendedPolicyState::OwnPolicy {
-                "OwnPolicy"
-            } else {
-                "NothingMissing"
-            };
-            results.push(json!({
-                "serviceLevelObjectiveId": slo_id,
-                "status": status,
-                "tiers": [],
-                "message": null,
-            }));
-            continue;
-        }
-        let mut created_records = Vec::with_capacity(standing.missing_tiers.len());
-        let mut tiers_json = Vec::with_capacity(standing.missing_tiers.len());
-        for t in standing.missing_tiers {
-            let id = Uuid::new_v4().to_string();
-            tiers_json.push(recommended_policy_tier_to_json(&t, Some(&id)));
-            created_records.push(SloErrorBudgetPolicyTierRecord {
-                id,
-                slo_id: slo.id.clone(),
-                project_id: project_id.clone(),
-                name: t.name,
-                threshold_percentage: t.threshold_percentage,
-                what_we_do: t.what_we_do,
-                freezes_deployments: t.freezes_deployments,
-            });
-        }
-        let status = if created_records.is_empty() {
-            "NothingMissing"
-        } else {
-            "Added"
-        };
-        if !created_records.is_empty() {
-            state.store.add_policy_tiers(created_records).await?;
-        }
-        results.push(json!({
-            "serviceLevelObjectiveId": slo_id,
-            "status": status,
-            "tiers": tiers_json,
             "message": null,
         }));
     }
