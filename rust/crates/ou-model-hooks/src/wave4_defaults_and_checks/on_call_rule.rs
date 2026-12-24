@@ -12,13 +12,12 @@ mod when_to_page;
 
 use super::project_id_of;
 use crate::deps::AiFirstResponderHandoffRelay;
-use crate::js;
+use crate::{js, project_records};
 use async_trait::async_trait;
-use ou_db_pg::metadata::find_table;
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::{
-    relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
-    ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
+    relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, ModelHooks, OnCreate,
+    OnDelete, OnUpdate, PgRow, UpdateBy,
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -28,9 +27,6 @@ use when_to_page::AFTER_ONEUPTIME_AI;
 
 /// The field of an alert rule's conditions that names people and teams.
 const OWNERS_FIELD: &str = "alertOwners";
-
-/// At most how many rows of a project a lookup reads.
-const LIMIT_PER_PROJECT: u32 = 10_000;
 
 /// Why the pages AI held go to people, on each page's run.
 const RULE_STOPPED_HOLDING: &str = "The on-call rule no longer lets OneUptime AI respond first.";
@@ -130,60 +126,13 @@ async fn check_owners_named(
                 .filter(|id| !kept.contains(id) && Uuid::parse_str(id).is_ok()),
         );
     }
-    let mut found = HashSet::new();
-    for (table, column) in [("Team", "_id"), ("TeamMember", "userId")] {
-        let ids: BTreeSet<&String> = to_find.iter().filter(|id| !found.contains(*id)).collect();
-        if !ids.is_empty() {
-            found.extend(ids_of_project(ctx, project_id, table, column, &ids).await?);
-        }
-    }
+    let found = project_records::owners(ctx.service, project_id, &to_find).await?;
     match to_find.iter().find(|id| !found.contains(*id)) {
         None => Ok(()),
         Some(id) => Err(DbError::BadData(format!(
             "An owner condition names a person or team that is not in this project: {id}. Pick people and teams of the project."
         ))),
     }
-}
-
-/// Those of `ids` that `column` of the project's rows of `table` holds.
-async fn ids_of_project(
-    ctx: HookContext<'_>,
-    project_id: &str,
-    table: &str,
-    column: &str,
-    ids: &BTreeSet<&String>,
-) -> Result<Vec<String>, DbError> {
-    let Some(table) = find_table(table) else {
-        return Ok(Vec::new());
-    };
-    let query = Map::from_iter([
-        ("projectId".to_string(), json!(project_id)),
-        (
-            column.to_string(),
-            json!({"_type": "Includes", "value": ids}),
-        ),
-    ]);
-    let select = Map::from_iter([(column.to_string(), Value::Bool(true))]);
-    let props = InteractionProps::root();
-    let found = ctx
-        .service
-        .find_by(
-            table,
-            query,
-            Some(&select),
-            None,
-            0,
-            LIMIT_PER_PROJECT,
-            &props,
-            false,
-        )
-        .await?;
-    Ok(found
-        .rows
-        .iter()
-        .filter_map(|row| row.get(column).and_then(relation_id::read))
-        .map(|id| as_stored(&id))
-        .collect())
 }
 
 // ============================================================================
