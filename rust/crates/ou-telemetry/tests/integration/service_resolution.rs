@@ -448,6 +448,43 @@ async fn a_resource_that_names_no_service_is_filed_under_its_project() -> TestRe
     Ok(())
 }
 
+/// What people do in an app is kept from its first log on. One that has it switched off stays off.
+#[tokio::test]
+async fn an_app_found_in_its_telemetry_sends_product_analytics_events() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    sqlx::query(
+        r#"INSERT INTO "RumApplication" ("projectId", name, slug, "appIdentifier", version)
+           VALUES ($1::uuid, 'older-ios', 'older-ios', 'older-ios', 1)"#,
+    )
+    .bind(&h.project_id)
+    .execute(&h.pool)
+    .await?;
+    for name in ["shop-ios", "older-ios"] {
+        let app = vec![
+            text("service.name", name),
+            text("os.name", "iOS"),
+            text("telemetry.sdk.language", "swift"),
+        ];
+        let (status, _, _) = post_logs(&h.app, MOBILE_TOKEN, &[], logs(&[app])).await?;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let switches: Vec<(String, bool)> = sqlx::query_as(
+        r#"SELECT "appIdentifier", "isProductAnalyticsEnabled" FROM "RumApplication"
+           WHERE "projectId" = $1::uuid ORDER BY "appIdentifier""#,
+    )
+    .bind(&h.project_id)
+    .fetch_all(&h.pool)
+    .await?;
+    assert_eq!(
+        switches,
+        [
+            ("older-ios".to_string(), false),
+            ("shop-ios".to_string(), true)
+        ]
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_keys_pin_and_the_service_name_header_name_the_service() -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);

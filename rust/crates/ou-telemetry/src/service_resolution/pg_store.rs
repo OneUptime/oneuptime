@@ -368,6 +368,11 @@ impl PgTelemetryServiceStore {
         if !seen.is_empty() {
             query.push(r#", "otelCollectorStatus""#);
         }
+        // `applyNewApplicationDefaults`: on for a new application, though not by the column.
+        let sends_product_analytics = kind == NonServiceResourceKind::RumApplication;
+        if sends_product_analytics {
+            query.push(r#", "isProductAnalyticsEnabled""#);
+        }
         query
             .push(r#", "version", "createdByActorType") VALUES ("#)
             .push_bind(project_id)
@@ -380,6 +385,9 @@ impl PgTelemetryServiceStore {
         }
         if !seen.is_empty() {
             query.push(", 'connected'");
+        }
+        if sends_product_analytics {
+            query.push(", TRUE");
         }
         query.push(
             r#", 1, 'System') RETURNING "_id"::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#,

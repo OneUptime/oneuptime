@@ -5,10 +5,14 @@ mod record_actors;
 
 use ou_db_ch::ClickHouseClient;
 use ou_domain_platform::security_event_rows::project_retention_days;
+use ou_model_hooks::rum_application::{put_page_paths_right, SETTINGS_WITH_PAGE_PATHS};
 use ou_model_hooks::DashboardUrl;
 use ou_monitor::snmp_trap_routing::SnmpTrapHistory;
 use ou_telemetry::named_logs::NamedLogFiler;
 use ou_workers::ExecutorDeps;
+use serde_json::{Map, Value};
+use sqlx::types::Json;
+use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 /// The days an earlier build kept every security event sent to OneUptime, whatever its project
@@ -34,6 +38,7 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
         "Repair:RecordsSayWhichKeyOrAssistantMadeThem" => {
             Some(record_actors::say_who_made_records(deps).await)
         }
+        "Repair:ReplayPagePathsThatMatchNoPage" => Some(put_replay_page_paths_right(deps).await),
         _ => None,
     }
 }
@@ -111,6 +116,53 @@ async fn keep_security_events_as_long_as_their_project(deps: &ExecutorDeps) -> R
     tracing::info!(
         projects = kept_longer.len(),
         "Security events stored with 30 days are kept as long as their projects keep them."
+    );
+    Ok(())
+}
+
+/// An earlier build stored the page paths of session replay's settings without a check, and one
+/// without its "/" matches no page: "Never record these pages" did not keep it out. They are put
+/// right once ("checkout" is "/checkout"). Where a path does not say which page was meant, the log
+/// names its application.
+async fn put_replay_page_paths_right(deps: &ExecutorDeps) -> Result<(), String> {
+    let settings = SETTINGS_WITH_PAGE_PATHS.map(|column| format!(r#"'{column}', "{column}""#));
+    let applications: Vec<(Uuid, Json<Map<String, Value>>)> =
+        sqlx::query_as(AssertSqlSafe(format!(
+            r#"SELECT "_id", jsonb_build_object({}) FROM "RumApplication" WHERE "deletedAt" IS NULL"#,
+            settings.join(", ")
+        )))
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut put_right = 0;
+    for (application, Json(stored)) in applications {
+        let right = put_page_paths_right(&stored);
+        if !right.unclear.is_empty() {
+            tracing::warn!(
+                rum_application = %application,
+                paths = ?right.unclear,
+                "Session replay settings of a RUM application name a page by a path that matches none. Correct it under Settings > Session Replay."
+            );
+        }
+        for (column, value) in right.settings {
+            // Not over what somebody saved meanwhile.
+            put_right += sqlx::query(AssertSqlSafe(format!(
+                r#"UPDATE "RumApplication"
+                   SET "{column}" = $2, "updatedAt" = now(), "version" = "version" + 1
+                   WHERE "_id" = $1 AND "{column}" = $3"#
+            )))
+            .bind(application)
+            .bind(Json(value))
+            .bind(Json(stored.get(&column)))
+            .execute(&deps.pool)
+            .await
+            .map_err(|error| error.to_string())?
+            .rows_affected();
+        }
+    }
+    tracing::info!(
+        settings = put_right,
+        "Page paths of session replay that matched no page are put right."
     );
     Ok(())
 }
