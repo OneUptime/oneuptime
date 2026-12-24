@@ -3542,7 +3542,6 @@ dependencies = [
  "bytes",
  "chrono",
  "flate2",
- "fred",
  "futures",
  "hex",
  "http",

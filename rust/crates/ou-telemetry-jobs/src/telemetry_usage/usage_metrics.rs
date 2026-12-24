@@ -17,8 +17,7 @@ use crate::rum::replay_budget_metrics::monitor_metric_retention_days;
 use crate::telemetry_usage::billed::TELEMETRY_USAGE_METRIC_NAMES;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use fred::clients::Client;
-use fred::interfaces::ClientLike;
+use ou_cache::CacheBackend;
 use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::ClickHouseClient;
 use ou_telemetry::ingest_attribution::counter::{
@@ -159,7 +158,7 @@ pub struct UsageSweepSummary {
 struct UsageSweep<'a> {
     deps: &'a ExecutorDeps,
     clickhouse: &'a ClickHouseClient,
-    valkey: &'a Client,
+    cache: &'a dyn CacheBackend,
     publishing: HashSet<Uuid>,
     now: DateTime<Utc>,
     retention_date: DateTime<Utc>,
@@ -177,7 +176,7 @@ impl UsageSweep<'_> {
         bucket_id: i64,
         project_ids: &[String],
     ) -> Result<Option<u64>, String> {
-        let usage = match read_usage(self.valkey, bucket_id, project_ids).await {
+        let usage = match read_usage(self.cache, bucket_id, project_ids).await {
             Ok(usage) => usage,
             Err(error) => {
                 tracing::warn!(%error, "TelemetryIngestAttributionCounter: could not read {} project(s)' usage in bucket {bucket_id}", project_ids.len());
@@ -227,7 +226,7 @@ impl UsageSweep<'_> {
                 .map_err(|error| error.to_string())?;
             self.register_metric_name(services).await;
         }
-        if let Err(error) = delete_usage(self.valkey, bucket_id, project_ids).await {
+        if let Err(error) = delete_usage(self.cache, bucket_id, project_ids).await {
             tracing::warn!(%error, "TelemetryIngestAttributionCounter: could not forget bucket {bucket_id}'s published usage");
         }
         Ok(Some(rows_written))
@@ -274,19 +273,11 @@ pub async fn publish_all(
         pages_failed: 0,
         rows_written: 0,
     };
-    let Some(valkey) = deps
-        .valkey
-        .as_ref()
-        .map(|valkey| valkey.client())
-        .filter(|client| client.is_connected())
-    else {
-        summary.stop_reason = "counters-unavailable";
-        return Ok(summary);
-    };
+    let cache = &*deps.cache;
     let mut sweep = UsageSweep {
         deps,
         clickhouse,
-        valkey,
+        cache,
         // Read now, and its failure the run's: a project taken for one that
         // publishes nothing would have its counts forgotten.
         publishing: read_usage_metric_projects(&deps.pool).await?,
@@ -297,7 +288,7 @@ pub async fn publish_all(
     let stop_at = now + ChronoDuration::seconds(SWEEP_DEADLINE_SECONDS);
     let mut consecutive_failed = 0;
     for bucket_id in finished_bucket_ids(now) {
-        let projects = match list_usage_projects(valkey, bucket_id).await {
+        let projects = match list_usage_projects(cache, bucket_id).await {
             Ok(projects) => projects,
             Err(error) => {
                 tracing::warn!(%error, "TelemetryIngestAttributionCounter: could not list the projects that counted usage in bucket {bucket_id}");
