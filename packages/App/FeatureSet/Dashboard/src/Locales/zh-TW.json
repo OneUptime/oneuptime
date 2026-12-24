@@ -70264,5 +70264,6 @@
   "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.": "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.",
   "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.",
   "Hides whole values": "隱藏整個值",
-  "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime 無法執行此規則的模式，因此該規則會將其讀取的每個值整個隱藏。請編輯模式，或刪除該規則。"
+  "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime 無法執行此規則的模式，因此該規則會將其讀取的每個值整個隱藏。請編輯模式，或刪除該規則。",
+  "Why No Probe Can Check This Monitor": "沒有探測器可以檢查此監測器的原因"
 }

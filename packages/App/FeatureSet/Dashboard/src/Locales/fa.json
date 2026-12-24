@@ -70264,5 +70264,6 @@
   "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.": "دستگاه نمونه اختیاری برای مرور OIDها و جدول‌ها هنگام نوشتن معیارها. برای اتصال هر مانیتور به دستگاه خودش، این فیلد را خالی بگذارید.",
   "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "اختیاری. برای اتصال هر مانیتور به دستگاه خودش هنگام واردکردن یا همگام‌سازی سیاست هشدار، این فیلد را خالی بگذارید.",
   "Hides whole values": "مقدارها را کامل پنهان می‌کند",
-  "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime نمی‌تواند الگوی این قاعده را اجرا کند، بنابراین قاعده هر مقداری را که می‌خواند به‌طور کامل پنهان می‌کند. الگو را ویرایش کنید یا قاعده را حذف کنید."
+  "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime نمی‌تواند الگوی این قاعده را اجرا کند، بنابراین قاعده هر مقداری را که می‌خواند به‌طور کامل پنهان می‌کند. الگو را ویرایش کنید یا قاعده را حذف کنید.",
+  "Why No Probe Can Check This Monitor": "چرا هیچ پرابی نمی‌تواند این مانیتور را بررسی کند"
 }
