@@ -177,6 +177,20 @@ async fn an_absence_of_more_than_a_day_is_nobodys_silence() -> TestResult {
     Ok(())
 }
 
+/// The jobs run as soon as the server starts, before it has said that it receives again. That can
+/// take a while where ClickHouse starts more slowly.
+#[tokio::test]
+async fn a_server_that_starts_after_hours_calls_nothing_offline_at_once() -> TestResult {
+    let left_at = Utc::now() - Duration::hours(5);
+    let Some(watched) = Watched::last_heard_from(left_at).await? else {
+        return Ok(());
+    };
+    watched.received(&[(600, 300)]).await?;
+    watched.look().await?;
+    assert!(watched.offline().await?.is_empty());
+    Ok(())
+}
+
 /// Telemetry waits in a queue that is behind, so a host may have reported long since. Probes,
 /// Runners and AI agents are written down as they report: their silence is theirs.
 #[tokio::test]
