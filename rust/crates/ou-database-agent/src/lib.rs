@@ -15,9 +15,9 @@
 //!   and the probe do.
 
 pub mod catalog;
+pub mod check_types;
 #[cfg(feature = "openssl")]
 pub mod connection_string;
-pub mod check_types;
 pub mod js;
 pub mod reader;
 pub mod rows;
