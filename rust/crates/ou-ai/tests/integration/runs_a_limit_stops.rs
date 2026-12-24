@@ -21,7 +21,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-type Failure = Box<dyn std::error::Error>;
+pub(crate) type Failure = Box<dyn std::error::Error>;
 type TestResult = Result<(), Failure>;
 
 const DASHBOARD: &str = "https://oneuptime.example.com/dashboard";
@@ -33,7 +33,7 @@ const FOUND: &str = "**Summary** — checkout fails since its pool is exhausted 
 
 /// What the model says when it is asked.
 #[derive(Debug, Clone)]
-enum Reply {
+pub(crate) enum Reply {
     /// Calls these tools, with these arguments.
     Tools(Vec<(&'static str, Value)>),
     /// Answers.
@@ -42,14 +42,14 @@ enum Reply {
     SaysFirst(&'static str),
 }
 
-fn tool(name: &'static str, arguments: Value) -> Reply {
+pub(crate) fn tool(name: &'static str, arguments: Value) -> Reply {
     Reply::Tools(vec![(name, arguments)])
 }
 
 /// A model that gives the replies it is scripted, each after a while. As a real provider's
 /// call, one that is given less time than it takes is cut off; and offered no tools, it answers.
 #[derive(Debug, Default)]
-struct Scripted {
+pub(crate) struct Scripted {
     replies: Mutex<VecDeque<(Duration, Reply)>>,
     asked: Mutex<Vec<AiLogRequest>>,
     /// The tokens a call costs.
@@ -65,7 +65,7 @@ trait OnCall: std::fmt::Debug + Send + Sync {
 }
 
 impl Scripted {
-    fn new(replies: Vec<(Duration, Reply)>) -> Self {
+    pub(crate) fn new(replies: Vec<(Duration, Reply)>) -> Self {
         Self {
             replies: Mutex::new(replies.into()),
             tokens: 100,
@@ -73,7 +73,7 @@ impl Scripted {
         }
     }
 
-    fn asked(&self) -> Vec<AiLogRequest> {
+    pub(crate) fn asked(&self) -> Vec<AiLogRequest> {
         self.asked.lock().clone()
     }
 }
@@ -177,7 +177,7 @@ impl ProjectLlm for Scripted {
 
 /// The limits a project set, with the links to their settings.
 #[derive(Debug)]
-struct Limits(AIAgentRunLimits);
+pub(crate) struct Limits(pub(crate) AIAgentRunLimits);
 
 impl Limits {
     fn time(source: AIRunTimeLimitSource) -> Arc<Self> {
@@ -706,14 +706,14 @@ async fn the_same_call_that_returns_something_new_is_no_circle() -> TestResult {
 }
 
 /// A project whose checkout has an incident, on PostgreSQL.
-struct Shop {
-    pool: PgPool,
-    project: Uuid,
-    incident: Uuid,
+pub(crate) struct Shop {
+    pub(crate) pool: PgPool,
+    pub(crate) project: Uuid,
+    pub(crate) incident: Uuid,
 }
 
 impl Shop {
-    async fn new(pool: PgPool) -> Result<Self, Failure> {
+    pub(crate) async fn new(pool: PgPool) -> Result<Self, Failure> {
         let project: Uuid = sqlx::query_scalar(
             r#"INSERT INTO "Project" (version, name, slug, "enableAi") VALUES (1, 'Shop', $1, TRUE)
                RETURNING "_id""#,
@@ -754,7 +754,7 @@ impl Shop {
     }
 
     /// An investigation of the incident, taken by a worker.
-    async fn investigation(&self) -> Result<Uuid, Failure> {
+    pub(crate) async fn investigation(&self) -> Result<Uuid, Failure> {
         Ok(sqlx::query_scalar(
             r#"INSERT INTO "AIRun" (version, "projectId", "runType", status, "triggeredByIncidentId", "startedAt")
                VALUES (1, $1, 'Investigation', 'Running', $2, now()) RETURNING "_id""#,
@@ -766,7 +766,7 @@ impl Shop {
     }
 
     /// Runs `run` to its end, with `model` and `limits`.
-    async fn work_on(
+    pub(crate) async fn work_on(
         &self,
         run: Option<Uuid>,
         model: &Arc<Scripted>,
@@ -786,7 +786,7 @@ impl Shop {
     }
 
     /// The report on the incident's timeline.
-    async fn report(&self) -> Result<Option<String>, Failure> {
+    pub(crate) async fn report(&self) -> Result<Option<String>, Failure> {
         Ok(sqlx::query_scalar(
             r#"SELECT "feedInfoInMarkdown" FROM "IncidentFeed"
                 WHERE "incidentId" = $1 AND "feedInfoInMarkdown" LIKE '%Investigated automatically%'"#,
@@ -797,7 +797,7 @@ impl Shop {
     }
 
     /// How a run ended: its status, which attempt it was on, and its error.
-    async fn end_of(&self, run: Uuid) -> Result<(String, i32, Option<String>), Failure> {
+    pub(crate) async fn end_of(&self, run: Uuid) -> Result<(String, i32, Option<String>), Failure> {
         Ok(sqlx::query_as(
             r#"SELECT status, COALESCE("attemptCount", 0), "errorMessage" FROM "AIRun" WHERE "_id" = $1"#,
         )

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use ou_model_hooks::js;
+use ou_model_hooks::resource_ai_access::last_command::{self, CommandPlace, EndedCommand};
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
@@ -20,13 +21,15 @@ use super::cloud_targets::{check_change, ChangeCheck};
 use super::command_plan::{CommandRun, CommandRunStatus, CommandStepType, PlanCommand};
 use super::iso_time;
 use super::suggestion::Suggestion;
+use crate::agent_command::Place;
 use crate::command_switches::{self, Switch};
 use crate::judged_command::JudgedCommand;
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
+use crate::run_shared::{CommandTime, CLAIM_WINDOW_MS};
 use crate::toolbox::AI_COMMANDS_OFF_ENQUEUE_MESSAGE;
 
 /// How long an agent has to take a job.
-const CLAIM_TIMEOUT_SECONDS: i64 = 60;
+const CLAIM_TIMEOUT_SECONDS: i64 = CLAIM_WINDOW_MS / 1_000;
 /// What a job is given beyond its agent's time to take it and its command's to run.
 const WAIT_SLACK_SECONDS: i64 = 5;
 /// How long a read of an object may take.
@@ -96,6 +99,27 @@ const COLUMNS: &str = r#""_id", "status", "output", "exitCode", "errorMessage", 
     ("claimedAt" IS NOT NULL OR "startedAt" IS NOT NULL OR "assignedAgentId" IS NOT NULL) AS "wasTaken""#;
 
 impl AgentJob {
+    /// One that ended as `status` says, for a test: what it exited with, what it printed, and
+    /// why it failed. An agent took it.
+    #[cfg(test)]
+    pub(crate) fn ended(
+        status: &str,
+        exit_code: Option<i32>,
+        output: &str,
+        why: Option<&str>,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            status: status.to_string(),
+            output: Some(output.to_string()),
+            exit_code,
+            error_message: why.map(str::to_string),
+            was_taken: true,
+            claim_deadline_at: None,
+            lease_expires_at: None,
+        }
+    }
+
     fn of_row(row: &PgRow) -> Result<Self, sqlx::Error> {
         Ok(Self {
             id: row.try_get("_id")?,
@@ -181,6 +205,37 @@ impl AgentJob {
         }
     }
 
+    /// Why its command failed, as its agent said it.
+    pub(crate) fn why(&self) -> String {
+        self.error_message
+            .as_deref()
+            .map(str::trim)
+            .filter(|message| !message.is_empty())
+            .map_or_else(
+                || format!("Command ended with status {}.", self.status),
+                str::to_string,
+            )
+    }
+
+    /// Records what the ended job says of the access to `place` in the project, where it started
+    /// `program`: what the AI agent page there shows of the last command.
+    pub(crate) async fn record_access(
+        &self,
+        pool: &PgPool,
+        project_id: Uuid,
+        place: CommandPlace,
+        program: &str,
+    ) {
+        let ended = EndedCommand {
+            status: &self.status,
+            exit_code: self.exit_code,
+            output: self.output.as_deref().unwrap_or_default(),
+            error_message: self.error_message.as_deref().unwrap_or_default(),
+            program,
+        };
+        last_command::record(pool, project_id, place, &ended, &self.why()).await;
+    }
+
     /// Writes how the job went on `run`, the run of a command or, where `is_undo`, of its undo
     /// (`settleFromJob`).
     pub fn settle(&self, run: &mut CommandRun, is_undo: bool, now: DateTime<Utc>) {
@@ -219,30 +274,66 @@ fn stored_output(output: &str) -> String {
     )
 }
 
-/// Waits for the job `id` of `command`, or of its undo, to end (`pollUntilTerminal`).
+/// Waits for the job `id` of `command`, or of its undo, to end (`pollUntilTerminal`), and records
+/// what it says of the access to where it ran.
 pub async fn wait_until_ended(
     pool: &PgPool,
     id: Uuid,
     command: &PlanCommand,
 ) -> Result<AgentJob, sqlx::Error> {
-    wait(pool, id, command.timeout_in_ms, &|is_waiting, is_silent| {
+    let time = CommandTime::whole(command.timeout_in_ms);
+    let ended = wait(pool, id, time, &|is_waiting, is_silent| {
         silence(command, is_waiting, is_silent)
     })
-    .await
+    .await?;
+    if let Some(place) = place_of(command).recorded() {
+        // The job knows its project, and what it started: an undo may start another program.
+        let of_job: Option<(Uuid, Option<String>)> = sqlx::query_as(
+            r#"SELECT "projectId", "payload" ->> 'program' FROM "RunnerJob" WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+        if let Some((project_id, program)) = of_job {
+            let program = program.unwrap_or_default();
+            ended.record_access(pool, project_id, place, &program).await;
+        }
+    }
+    Ok(ended)
+}
+
+/// Where `command` runs, as what is said of it names the place.
+pub(crate) fn place_of(command: &PlanCommand) -> Place {
+    let id = |text: Option<&str>| id_of(text).unwrap_or_default();
+    match (command.step_type, command.resource_type) {
+        (CommandStepType::Kubectl, _) => Place::cluster(
+            id(command.kubernetes_cluster_id.as_deref()),
+            command.kubernetes_cluster_name_snapshot.clone(),
+        ),
+        (CommandStepType::ResourceCommand, Some(kind)) => Place::resource(
+            kind.to_policy_type(),
+            id(command.resource_id.as_deref()),
+            command.resource_name_snapshot.clone(),
+        ),
+        _ => Place::runner(
+            id(Some(&command.runner_id)),
+            command.runner_name_snapshot.clone(),
+        ),
+    }
 }
 
 /// Waits for the job `id` to end, giving up on it when no agent takes it, when the one that did
-/// goes quiet, and when its time is over: the job then says `why`, by whether it still waited
+/// goes quiet, and when its `time` is over: the job then says `why`, by whether it still waited
 /// for an agent and whether its agent went quiet.
-async fn wait(
+pub(crate) async fn wait(
     pool: &PgPool,
     id: Uuid,
-    timeout_in_ms: i64,
+    time: CommandTime,
     why: &(dyn Fn(bool, bool) -> String + Send + Sync),
 ) -> Result<AgentJob, sqlx::Error> {
     let gives_up_at = Utc::now()
-        + chrono::Duration::seconds(CLAIM_TIMEOUT_SECONDS + WAIT_SLACK_SECONDS)
-        + chrono::Duration::milliseconds(timeout_in_ms);
+        + chrono::Duration::seconds(WAIT_SLACK_SECONDS)
+        + chrono::Duration::milliseconds(time.claim_window_ms + time.timeout_ms);
     loop {
         let job = AgentJob::read(pool, id)
             .await?
@@ -329,10 +420,15 @@ pub async fn read_through_agent(
     let Some(job) = job else {
         return Ok(None);
     };
-    let answer = wait(pool, job, i64::from(READ_TIMEOUT_MS), &|_, _| {
+    let time = CommandTime::whole(i64::from(READ_TIMEOUT_MS));
+    let answer = wait(pool, job, time, &|_, _| {
         "The cluster's Kubernetes AI agent did not answer this read in time.".to_string()
     })
     .await?;
+    let place = CommandPlace::Cluster(cluster);
+    answer
+        .record_access(pool, fix.project_id, place, "kubectl")
+        .await;
     Ok(Some(answer))
 }
 

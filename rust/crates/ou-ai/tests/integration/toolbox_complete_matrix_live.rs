@@ -1143,12 +1143,13 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
         "resourceId": cloud_acct_id.to_string(),
         "command": "cloud describe arn:aws:ec2:us-east-1:999888777666:instance/i-0123456789abcdef0",
     }));
-    let no_reader_err = unwired
+    let no_reader = unwired
         .execute_observability_tool(&pstr, "run_infrastructure_command", &cloud_args)
-        .await
-        .err()
-        .ok_or("expected no-reader err")?;
-    assert!(no_reader_err.contains("does not read cloud accounts live"));
+        .await?;
+    assert!(
+        !no_reader.success && no_reader.text.contains("does not read cloud accounts live"),
+        "{no_reader:?}"
+    );
 
     let bad_cloud = PgClickHouseToolExecutor::new(
         pool.clone(),
@@ -1156,10 +1157,10 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
         caller(project_id, Some(user_id), true),
     )
     .with_cloud_live_reader(Arc::new(ScriptCloudLiveReader { ok: false }));
-    assert!(bad_cloud
+    let failed = bad_cloud
         .execute_observability_tool(&pstr, "run_infrastructure_command", &cloud_args)
-        .await
-        .is_err());
+        .await?;
+    assert!(!failed.success && failed.details.is_none(), "{failed:?}");
 
     let ok_cloud = PgClickHouseToolExecutor::new(
         pool.clone(),

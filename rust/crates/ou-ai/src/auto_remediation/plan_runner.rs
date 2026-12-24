@@ -32,6 +32,7 @@ use serde_json::{json, Map, Value};
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use uuid::Uuid;
 
+use crate::command_reach::CommandReach;
 use crate::external_mcp::toolkit::{McpPurpose, McpRunToolkit, McpServerAllowance};
 use crate::governance::AI_REMEDIATION_PLANNING_FEATURE;
 use crate::investigation::{Attempt, ExecutedInvestigationResult, QueuedRunServices};
@@ -369,6 +370,8 @@ pub(crate) async fn execute_plan(
         additional_instructions,
         ai_context_rules: rule_ai_context(pool, project_id, fix.auto_remediation_rule_id).await,
         run_tools: vec![Arc::new(ExplainNoFixTool) as Arc<dyn RunTool>],
+        reach: CommandReach::default(),
+        run_shared: Arc::default(),
         mcp,
         mcp_call_tool: None,
         preferred_provider,

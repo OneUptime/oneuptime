@@ -37,19 +37,20 @@ async fn round(answer: Answer) -> TestResult<Option<Round>> {
     .await
 }
 
-/// What the agent was asked to read, and as what.
+/// What the agent was asked to read, and as what, and whether for this fix.
 async fn reads(round: &Round) -> TestResult<Vec<(String, String, bool)>> {
     let rows = sqlx::query(
-        r#"SELECT script, origin, "autoRemediationSuggestionId" IS NULL AS "isNoCommandOfAFix"
+        r#"SELECT script, origin, "autoRemediationSuggestionId" = $1 AS "isForThisFix"
            FROM "RunnerJob" WHERE script LIKE 'openstack dry-run %' ORDER BY "createdAt""#,
     )
+    .bind(round.fix.id)
     .fetch_all(&round.pool)
     .await?;
     let read = |row: &sqlx::postgres::PgRow| {
         Ok((
             row.try_get("script")?,
             row.try_get("origin")?,
-            row.try_get("isNoCommandOfAFix")?,
+            row.try_get("isForThisFix")?,
         ))
     };
     Ok(rows
@@ -103,7 +104,8 @@ async fn an_evacuation_is_proposed_with_which_instances_it_touches_and_whose() -
         })
     );
 
-    // It was read as an investigation reads, not as a command of the fix.
+    // It was read as an investigation reads, not as a command of the fix, and names the fix:
+    // it is none of the commands an hour allows the project's investigations.
     let read = evacuation().replace("openstack ", "openstack dry-run ");
     assert_eq!(
         reads(&round).await?,

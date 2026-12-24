@@ -59,10 +59,25 @@ impl JudgedCommand {
         })
     }
 
+    /// The command as people are shown it.
+    pub(crate) fn shown(&self) -> &str {
+        &self.shown
+    }
+
+    /// The program it starts.
+    pub(crate) fn program(&self) -> &str {
+        &self.program
+    }
+
+    /// Whether it changes nothing.
+    pub(crate) fn only_reads(&self) -> bool {
+        self.tier == "Read"
+    }
+
     /// The same command, or why an investigation leaves it: it would change `what` ("the
     /// cluster").
     pub(crate) fn that_only_reads(self, what: &str) -> Result<Self, String> {
-        if self.tier == "Read" {
+        if self.only_reads() {
             return Ok(self);
         }
         Err(format!(
