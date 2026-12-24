@@ -95,7 +95,7 @@ Et nivå der ingen av varslingene ble levert, hoppes også over med en gang. Nå
 - et anrop som ringte, men ikke ble besvart: Det nådde telefonen;
 - en person der reglene fortsatt har noe å sende, for eksempel et anrop etter 5 minutter, eller en varsling som gjentas til den bekreftes.
 
-En varsling som sendes på nytt etter en feil, regnes ikke som mislykket før det siste forsøket mislykkes. Det siste nivået i policyen venter alltid ut ventetiden sin før policyen starter på nytt eller stopper, så en telefon som er av, varsles ikke igjen innen ett minutt. Varslingen stopper som vanlig når hendelsen eller varselet er bekreftet eller løst.
+En melding som ikke går ut fordi leverandøren ikke svarer, regnes også som mislykket: policyen går videre, og OneUptime fortsetter å prøve å sende den til varslingen er besvart, i høyst ett døgn. Det siste nivået i policyen venter alltid ut ventetiden sin før policyen starter på nytt eller stopper, så en telefon som er av, varsles ikke igjen innen ett minutt. Varslingen stopper som vanlig når hendelsen eller varselet er bekreftet eller løst.
 
 For å gjenta en policy klikker du på **Rediger** på kortet **Gjentakelsespolicy**, velger **Start på nytt fra Level 1** og angir **Hvor mange ganger til?**.
 
