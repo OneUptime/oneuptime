@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, LazyLock};
 use uuid::Uuid;
 
@@ -119,12 +119,13 @@ pub struct CreateRefusal {
 #[async_trait]
 pub trait CreateGate: Send + Sync {
     /// Whether the caller `props` names may go on to create a `table` record, in the request
-    /// that came with `headers`.
+    /// that came with `headers` over a connection from `peer`.
     async fn before_create(
         &self,
         table: &'static PgTableDescriptor,
         props: &InteractionProps,
         headers: &HeaderMap,
+        peer: Option<IpAddr>,
     ) -> Result<(), CreateRefusal>;
 }
 
@@ -172,6 +173,19 @@ impl BaseApiState {
     }
 }
 
+/// The address of the connection a request came over: the client's own, where it reaches the
+/// server without a proxy.
+struct Peer(Option<IpAddr>);
+
+impl<S: Send + Sync> FromRequestParts<S> for Peer {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Infallible> {
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+        Ok(Self(peer.map(|ConnectInfo(address)| address.ip())))
+    }
+}
+
 /// Where a request came from: what a change to an account tells its owner.
 struct AskedFrom(RequestOrigin);
 
@@ -182,8 +196,7 @@ impl FromRequestParts<BaseApiState> for AskedFrom {
         parts: &mut Parts,
         state: &BaseApiState,
     ) -> Result<Self, Infallible> {
-        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
-        let peer = peer.map(|ConnectInfo(address)| address.ip());
+        let Peer(peer) = Peer::from_request_parts(parts, state).await?;
         Ok(Self(state.request_origins.read(&parts.headers, peer)))
     }
 }
@@ -275,10 +288,11 @@ impl BaseApiRouter {
             // POST <path> (createItem)
             let create_route = post(
                 move |State(st): State<BaseApiState>,
+                      peer: Peer,
                       headers: HeaderMap,
                       Query(qp): Query<HashMap<String, String>>,
                       body: Bytes| async move {
-                    handle_create(&st, table, headers, qp, body).await
+                    handle_create(&st, table, peer, headers, qp, body).await
                 },
             );
             let create_route = if crud_create_uses_large_body_limit(crud_path) {
