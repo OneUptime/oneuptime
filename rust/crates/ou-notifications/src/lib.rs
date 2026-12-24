@@ -48,6 +48,7 @@ pub mod public_note_approval;
 pub mod push_receipts;
 pub mod push_support;
 pub(crate) mod record_channels;
+pub use record_channels::notification_text::notification_line;
 pub use record_channels::rule_test::{test_rule, RuleTestError};
 pub mod remediation_approval;
 pub mod rollup_category;
