@@ -226,7 +226,7 @@ Siete alertas que quieren la mayoría de las instalaciones, con los umbrales que
 
 En un proyecto de OneUptime, crea un [monitor de métricas](/docs/monitor/metrics-monitor) que vigile la expresión, sin el selector y con su comparación trasladada a **Cuándo alertar**.
 
-A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+Un proyecto de OneUptime no tiene la etiqueta `pod`. Donde una expresión agrupa por ella, escribe en su lugar `resource_k8s_pod_name`, o `resource_host_name` fuera de Kubernetes, y cada proceso recibe su propia alerta.
 
 ### OneUptimeCriticalJobFailing
 

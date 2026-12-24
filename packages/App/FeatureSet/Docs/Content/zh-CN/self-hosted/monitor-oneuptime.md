@@ -226,7 +226,7 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 
 在 OneUptime 项目中，创建一个监视该表达式的[指标监视器](/docs/monitor/metrics-monitor)，去掉选择器，并把其中的比较移到 **何时发出警报** 中。
 
-A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+OneUptime 项目中没有 `pod` 标签。表达式按它分组的地方，请改写为 `resource_k8s_pod_name`，在 Kubernetes 之外则写 `resource_host_name`，这样每个进程都会有自己的警报。
 
 ### OneUptimeCriticalJobFailing
 
