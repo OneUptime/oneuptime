@@ -55,6 +55,8 @@ flowchart TB
 
 新規インストールは `postgres:17` を実行します: `npm start` は、PostgreSQL が初めて起動する前に `config.env` に `POSTGRES_VERSION=17` を設定します。`config.env` に `POSTGRES_VERSION` がないインストールは、[PostgreSQL を新しいメジャーバージョンに移す](#postgresql-を新しいメジャーバージョンに移す) のとおり `npm run upgrade-postgres` が PostgreSQL 17 と `postgres-17` ボリュームに移すまで、`postgres:15` を実行します。スタンドアロン・クイックスタートは `postgres:15` を実行します。
 
+Valkey がない場合、`app` は Valkey が保持するはずのものを自分のメモリーに保持します。停止するときにそれを PostgreSQL に書き込むので、OneUptime を再起動しても更新しても何も失われません。強制終了されたりサーバーが故障したりしても、呼び出そうとしていた人は全員呼び出されます。失われるのは一部の集計の最後の数秒だけで、その瞬間にサインインしていた人は最初からやり直します。後から OneUptime に Valkey を用意すると、次の起動時に、保持していたものがそこへ移されます。
+
 > [!NOTE]
 > `valkey` サービスを実行するには、`config.env` で `COMPOSE_PROFILES` に `ha` を加え、`VALKEY_HOST=valkey` を設定します。このサービスは、Redis 7.2 の BSD ライセンスのフォークである [Valkey](https://valkey.io) を実行し、`VALKEY_*` 設定で構成します。Redis プロトコルを話すサーバーならどれでも動作します。必要ならマネージド Redis に `VALKEY_HOST` を向けてください。これらの設定は 13.0.0 までは `REDIS_*` という名前でした。古い名前も引き続き読み込まれ、コンテナーは引き続きホスト名 `redis` にも応答します。古い `config.env` を編集する必要はありません。その `VALKEY_HOST` または `REDIS_HOST` が `valkey` サービスを指していて、それを起動するものがないとき、`npm start` はその設定を空にし、そのことを表示します。
 

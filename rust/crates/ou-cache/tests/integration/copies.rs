@@ -4,9 +4,13 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use fred::prelude::KeysInterface;
+use ou_cache::testing::each_server_cache;
 use ou_cache::{
-    AtomicCacheBackend, CacheBackend, CacheStructures, CopiedKey, CopiedValue, LocalCacheBackend,
+    AtomicCacheBackend, CacheBackend, CacheScript, CacheStructures, CopiedKey, CopiedValue,
+    DistributedLock, LocalCacheBackend, LockLease, ScriptAnswer,
 };
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -15,11 +19,6 @@ const HOUR: Duration = Duration::from_secs(3600);
 /// A server's own cache, of whose keys that start with `counts:` a copy is kept.
 fn server() -> LocalCacheBackend {
     LocalCacheBackend::new(100).with_a_copy_of(["counts:"])
-}
-
-/// All of it that changed.
-fn changed(cache: &LocalCacheBackend) -> Vec<CopiedKey> {
-    cache.changed(|_| true)
 }
 
 fn keys(copies: &[CopiedKey]) -> Vec<&str> {
@@ -47,7 +46,7 @@ async fn the_next_process_holds_what_this_one_left() -> TestResult {
         .await?;
     first.set("session:1", "a secret".to_string(), HOUR).await?;
 
-    let copies = changed(&first);
+    let copies = first.changed();
     assert_eq!(
         keys(&copies),
         [
@@ -58,7 +57,7 @@ async fn the_next_process_holds_what_this_one_left() -> TestResult {
             "counts:text"
         ]
     );
-    assert!(changed(&first).is_empty(), "each change is told once");
+    assert!(first.changed().is_empty(), "each change is told once");
 
     let next = server();
     assert_eq!(next.take_back(copies), 5);
@@ -80,13 +79,13 @@ async fn the_next_process_holds_what_this_one_left() -> TestResult {
 async fn a_key_that_is_gone_does_not_come_back() -> TestResult {
     let first = server();
     first.set("counts:gone", "1".to_string(), HOUR).await?;
-    changed(&first);
+    first.changed();
     first.delete("counts:gone").await?;
     let gone = CopiedKey {
         key: "counts:gone".to_string(),
         value: None,
     };
-    assert_eq!(changed(&first), std::slice::from_ref(&gone));
+    assert_eq!(first.changed(), std::slice::from_ref(&gone));
 
     let expired = CopiedKey {
         key: "counts:expired".to_string(),
@@ -130,10 +129,11 @@ async fn what_cannot_be_read_and_what_is_older_is_left_out() -> TestResult {
 async fn a_copy_that_failed_is_made_the_next_time() -> TestResult {
     let server = server();
     server.set("counts:1", "1".to_string(), HOUR).await?;
-    let not_written = changed(&server);
+    let not_written = server.changed();
     server.not_copied(not_written);
     server.set("counts:1", "2".to_string(), HOUR).await?;
-    let told: Vec<Option<String>> = changed(&server)
+    let told: Vec<Option<String>> = server
+        .changed()
         .into_iter()
         .map(|copy| copy.value.map(|value| value.text))
         .collect();
@@ -143,20 +143,154 @@ async fn a_copy_that_failed_is_made_the_next_time() -> TestResult {
     without_a_copy
         .set("counts:1", "1".to_string(), HOUR)
         .await?;
-    assert!(changed(&without_a_copy).is_empty());
+    assert!(without_a_copy.changed().is_empty());
     Ok(())
 }
 
-/// What nobody asked for yet is told whoever asks for it.
+/// What was taken in once is remembered by a lock that nobody gives back. The next process takes
+/// it in no second time.
 #[tokio::test]
-async fn a_change_waits_until_it_is_asked_for() -> TestResult {
-    let server = server();
-    for key in ["counts:hour", "counts:day"] {
-        server.set(key, "1".to_string(), HOUR).await?;
+async fn a_lock_that_is_a_memory_outlives_the_process() -> TestResult {
+    let first = server();
+    let seen = first.acquire("counts:seen", HOUR).await?;
+    let seen = seen.ok_or("nobody has seen it")?;
+    assert!(first.acquire("counts:seen", HOUR).await?.is_none());
+    assert!(first.acquire("a-job", HOUR).await?.is_some());
+    let copies = first.changed();
+    assert_eq!(keys(&copies), ["counts:seen"]);
+
+    let next = server();
+    next.take_back(copies);
+    assert!(next.acquire("counts:seen", HOUR).await?.is_none());
+    assert!(next.acquire("a-job", HOUR).await?.is_some(), "it ended");
+
+    // It is a lock all the same: extended and given back by who holds it.
+    assert!(next.extend(&seen, HOUR).await?);
+    let somebody_else = LockLease {
+        token: "another".to_string(),
+        ..seen.clone()
+    };
+    assert!(!next.extend(&somebody_else, HOUR).await?);
+    assert!(!next.release(&somebody_else).await?);
+    assert!(next.release(&seen).await?);
+    assert!(!next.extend(&seen, HOUR).await?);
+    assert!(next.acquire("counts:seen", HOUR).await?.is_some());
+    Ok(())
+}
+
+/// As the server stops, what no copy is kept of is written down too, but for what is over soon:
+/// first what lasts longest, in case there is no time for all of it.
+#[tokio::test]
+async fn the_rest_is_written_down_at_the_end() -> TestResult {
+    let first = server();
+    for (key, ttl) in [
+        ("counts:1", HOUR),
+        ("session:1", HOUR),
+        ("session:2", HOUR * 24),
+        ("a-code", HOUR / 120),
+    ] {
+        first.set(key, key.to_string(), ttl).await?;
     }
-    let hour = server.changed(|key| key == "counts:hour");
-    assert_eq!(keys(&hour), ["counts:hour"]);
-    assert_eq!(keys(&changed(&server)), ["counts:day"]);
-    assert!(changed(&server).is_empty());
+    let rest = first.without_a_copy(HOUR / 60);
+    assert_eq!(rest, ["session:2", "session:1"]);
+
+    let next = server();
+    assert_eq!(next.take_back(first.written(rest)), 2);
+    assert_eq!(next.get("session:1").await?.as_deref(), Some("session:1"));
+    let left = next.written(vec!["session:1".to_string(), "session:3".to_string()]);
+    let left: Vec<Option<Duration>> = left
+        .into_iter()
+        .map(|key| key.value.map(|value| value.left))
+        .collect();
+    assert!(
+        matches!(left[..], [Some(left), None] if left <= HOUR && left > HOUR - HOUR / 60),
+        "{left:?}"
+    );
+    Ok(())
+}
+
+/// Adds `ARGV[2]` to the sorted set `KEYS[1]` with the score `ARGV[1]`.
+static SCORE: CacheScript = CacheScript::new(
+    "return redis.call('ZADD', KEYS[1], ARGV[1], ARGV[2])",
+    |own, input| {
+        own.zadd(input.key(1), input.score(1), input.arg(2))?;
+        Ok(ScriptAnswer::Integer(1))
+    },
+);
+
+/// How many members of the sorted set `KEYS[1]` score `ARGV[1]` or more.
+static SCORED: CacheScript = CacheScript::new(
+    "return redis.call('ZCOUNT', KEYS[1], ARGV[1], '+inf')",
+    |own, input| {
+        let count = own.zcount_from(input.key(1), input.score(1))?;
+        Ok(ScriptAnswer::Integer(i64::try_from(count).unwrap_or(0)))
+    },
+);
+
+/// A server that is given a Valkey goes on there with what it held itself: each kind of value,
+/// for as long as it had left. What Valkey has already is newer.
+#[tokio::test]
+async fn a_valkey_takes_over_what_a_server_held_itself() -> TestResult {
+    let cache = each_server_cache().await?.pop().ok_or("no cache")?;
+    let Some(valkey) = cache.as_valkey() else {
+        return Ok(());
+    };
+    let server = server();
+    let start = format!("counts:{}", Uuid::new_v4());
+    let key = |name: &str| format!("{start}:{name}");
+    server.set(&key("text"), "é\n\"".to_string(), HOUR).await?;
+    server.set(&key("known"), "old".to_string(), HOUR).await?;
+    server.increment_with_expiry(&key("number"), HOUR).await?;
+    for field in 0..2_500 {
+        server
+            .hash_increment_with_expiry(&key("hash"), &field.to_string(), field, HOUR)
+            .await?;
+    }
+    server.set_add_with_expiry(&key("set"), "a", HOUR).await?;
+    for item in ["one", "two", "three"] {
+        server
+            .list_push_front_kept(&key("list"), item, 10, HOUR)
+            .await?;
+    }
+    let entries = ["first".to_string(), "second".to_string()];
+    server
+        .stream_add_capped_with_expiry(&key("stream"), "say", &entries, 10, HOUR)
+        .await?;
+    for (score, member) in [("1.5", "low"), ("1798131234567", "high")] {
+        let args = vec![score.to_string(), member.to_string()];
+        server.run_script(&SCORE, vec![key("scores")], args).await?;
+    }
+    valkey.set(&key("known"), "new".to_string(), HOUR).await?;
+
+    assert_eq!(valkey.take_over(server.changed()).await?, 7);
+    let text = valkey.get(&key("text")).await?;
+    assert_eq!(text.as_deref(), Some("é\n\""));
+    assert_eq!(valkey.get(&key("known")).await?.as_deref(), Some("new"));
+    let number = valkey.increment_with_expiry(&key("number"), HOUR).await?;
+    assert_eq!(number, 2);
+    assert_eq!(
+        valkey.hash_entries(&key("hash")).await?,
+        server.hash_entries(&key("hash")).await?
+    );
+    assert!(cache.set_contains(&key("set"), "a").await?);
+    assert_eq!(
+        valkey.list_range(&key("list"), 0, -1).await?,
+        ["three", "two", "one"]
+    );
+    assert_eq!(
+        cache.xrevrange(&key("stream"), "+", "-", 10).await?,
+        server.xrevrange(&key("stream"), "+", "-", 10).await?
+    );
+    for (from, count) in [("1.6", 1), ("1.5", 2)] {
+        let scored = cache.run_script(&SCORED, vec![key("scores")], vec![from.to_string()]);
+        assert_eq!(scored.await?.convert::<i64>()?, count, "{from}");
+    }
+    let left: i64 = valkey.client().pttl(key("hash")).await?;
+    let hour = i64::try_from(HOUR.as_millis())?;
+    assert!(left > hour - 60_000 && left <= hour, "{left}");
+
+    for name in cache.keys_starting_with(&start).await? {
+        cache.delete(&name).await?;
+    }
     Ok(())
 }
