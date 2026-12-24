@@ -66,21 +66,22 @@ pub(crate) struct ExceptionHistory<'a> {
 }
 
 impl ExceptionHistory<'_> {
-    /// What is normal for a window of `window_seconds` that ends at `window_end`.
+    /// What is normal for a window of `window_seconds` that ends at `window_end`. `None` for one
+    /// of a week or more, which no earlier week can be compared with: it is never judged.
     pub(crate) async fn read(
         &self,
         counted: &CountedExceptions<'_>,
         window_end: DateTime<Utc>,
         window_seconds: i64,
         window_days: u32,
-    ) -> Result<ExceptionBaseline, HistoryError> {
+    ) -> Result<Option<ExceptionBaseline>, HistoryError> {
         let window_seconds = window_seconds.max(1);
         let weeks_since = |history_start: DateTime<Utc>| {
             earlier_weeks(window_end, window_seconds, window_days, history_start)
         };
         // The same clock hours are read for an hour, however far the history reaches.
         let Some(newest) = weeks_since(DateTime::UNIX_EPOCH).first().copied() else {
-            return Ok(ExceptionBaseline::of(&[], window_days, window_seconds));
+            return Ok(None);
         };
         let mut left_out: Vec<&str> = counted.left_out.iter().map(String::as_str).collect();
         left_out.sort_unstable();
@@ -91,13 +92,13 @@ impl ExceptionHistory<'_> {
             left_out.join("\n"),
         );
         if let Some(kept) = self.kept.get(&key) {
-            return Ok(*kept);
+            return Ok(Some(*kept));
         }
         let weeks = weeks_since(self.history_start(counted, window_end).await?);
         let counts = self.read_weeks(counted, &weeks, window_seconds).await?;
         let baseline = ExceptionBaseline::of(&counts, window_days, window_seconds);
         self.kept.keep(&key, &Arc::new(baseline), 1, KEPT_FOR);
-        Ok(baseline)
+        Ok(Some(baseline))
     }
 
     /// The count of each window of each week, the empty ones included.

@@ -14,7 +14,10 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// Runs a queued job as the worker does, and answers how many monitors it changed.
-async fn run(deps: &ExecutorDeps, job: EnqueueJob) -> Result<u64, Box<dyn std::error::Error>> {
+pub(super) async fn run(
+    deps: &ExecutorDeps,
+    job: EnqueueJob,
+) -> Result<u64, Box<dyn std::error::Error>> {
     let (_, mut registry) = WorkerRuntime::default_in_memory_executors();
     register_executors(&mut registry, deps);
     let name = job.payload["jobName"].as_str().ok_or("a job's name")?;
@@ -33,7 +36,7 @@ async fn run(deps: &ExecutorDeps, job: EnqueueJob) -> Result<u64, Box<dyn std::e
 
 /// Someone in a team of the project, whose verified address is `email` and who has the emails
 /// about their probes on, as everyone does until they turn them off.
-async fn person(pool: &PgPool, project: Uuid, email: &str) -> Result<Uuid, sqlx::Error> {
+pub(super) async fn person(pool: &PgPool, project: Uuid, email: &str) -> Result<Uuid, sqlx::Error> {
     let team: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Team" (version, "projectId", name, slug) VALUES (1, $1, $2, $2) RETURNING _id"#,
     )
@@ -66,7 +69,7 @@ async fn person(pool: &PgPool, project: Uuid, email: &str) -> Result<Uuid, sqlx:
 }
 
 /// A synthetic monitor owned by `owner`, checked by a probe that was last handed it at `handed`.
-async fn monitor(
+pub(super) async fn monitor(
     pool: &PgPool,
     project: Uuid,
     owner: Uuid,

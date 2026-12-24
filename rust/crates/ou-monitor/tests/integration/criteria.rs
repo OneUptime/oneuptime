@@ -504,6 +504,13 @@ impl MonitorSeriesReader for FailingSeriesReader {
         Err("simulated ClickHouse samples connection reset".to_string())
     }
 
+    async fn read_interface_baselines(
+        &self,
+        _query: &InterfaceHistoryQuery<'_>,
+    ) -> Result<BTreeMap<String, HourBaseline>, String> {
+        Err("simulated ClickHouse baseline timeout".to_string())
+    }
+
     async fn record_match_history(
         &self,
         _project_id: Uuid,
@@ -1744,11 +1751,13 @@ async fn audit5_metric_coverage_anomaly_forecast_percentile_and_snmp_utilization
                 // A Monday, 12:00.
                 "hour": { "day": "2026-06-15", "hourOfWeek": 12 },
                 "normal": {
-                    "sampleCount": 480.0,
-                    "mean": 100.0,
-                    "stddev": 80.0,
-                    "isReliable": true,
-                    "leftFlatHistory": false
+                    "known": {
+                        "sampleCount": 480.0,
+                        "mean": 100.0,
+                        "stddev": 80.0,
+                        "isReliable": true,
+                        "leftFlatHistory": false
+                    }
                 }
             }]
         })
@@ -1850,6 +1859,10 @@ async fn audit5_metric_coverage_anomaly_forecast_percentile_and_snmp_utilization
             json!({ "value": { "monitorCriteriaInstanceArray": [{ "value": criteria }] } });
         json!({ "id": "step-ports", "monitorCriteria": criteria })
     };
+    let unread_context = AsyncJudgeContext {
+        series_reader: Some(&FailingSeriesReader),
+        ..device_context
+    };
     // Any interface, each of them on its own, and one of them.
     for scope in [
         json!({}),
@@ -1870,6 +1883,16 @@ async fn audit5_metric_coverage_anomaly_forecast_percentile_and_snmp_utilization
         );
         let (usual, _) = judge_step_async(&device_context, step, &device(16.0)).await?;
         assert!(usual.first_met.is_none(), "16 % on eth1 with {scope}");
+        assert!(usual.undecided_criteria_ids.is_empty(), "{scope}");
+        // Whether 88 % is normal for eth1 is not known while its history cannot be read (#17765).
+        let (unread, log) = judge_step_async(&unread_context, step, &device(88.0)).await?;
+        assert!(unread.first_met.is_none(), "{scope}");
+        assert_eq!(unread.undecided_criteria_ids, ["crit-ports"], "{scope}");
+        assert_eq!(
+            log.criteria_results[0].filters[0].message,
+            "What is normal at this hour of the week could not be read, so this was not judged.",
+            "{scope}"
+        );
     }
     let reads = std::mem::take(&mut *history.interface_reads.lock());
     assert!(
