@@ -105,6 +105,7 @@ mod status_page_badge;
 mod status_page_contents;
 mod status_page_listing_monitors;
 mod status_page_master_page;
+mod status_page_shared_reads_pg;
 mod status_page_subscriber_sms_pg;
 mod status_page_test_report;
 mod status_page_uptime_pg;

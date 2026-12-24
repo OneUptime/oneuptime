@@ -87,6 +87,7 @@ use ou_domain_platform::data_security::linked_fixes::{
     DataSecurityLinkedFixStarterRelay, DataSecurityLinkedFixes,
 };
 use ou_domain_platform::security_case_pull_request_follower::ShippedLinkDeploysRelay;
+use ou_domain_platform::status_page_content::{self, StatusPageGenerations};
 use ou_frontend_host::uploaded_certificates::register_uploaded_certificate_hooks;
 use ou_model_hooks::resource_rules::{install_new_resource_rules, NewResourceRules};
 use ou_model_hooks::{
@@ -979,6 +980,22 @@ pub struct AppDatabase {
     pub(super) rehash_on_use: Arc<RehashOnUse>,
     /// When the projects' scrub rules, drop filters, pipelines and prices last changed.
     pub(super) telemetry_config: Arc<TelemetryConfigVersions>,
+    /// What says that something left a project's status pages.
+    pub(super) status_page_generations: Arc<StatusPageGenerations>,
+}
+
+/// What says that something left a project's status pages: every write through `hooks` that can
+/// take something off them is announced to every server.
+fn announced_status_page_writes(
+    datastores: &Datastores,
+    hooks: &mut PgHookRegistry,
+) -> Result<Arc<StatusPageGenerations>, HookRegistryError> {
+    let generations = Arc::new(StatusPageGenerations::new(
+        datastores.cache_backend(),
+        Some(datastores.pubsub_backend()),
+    ));
+    status_page_content::announce_writes(hooks, &generations)?;
+    Ok(generations)
 }
 
 impl AppDatabase {
@@ -1107,6 +1124,7 @@ impl AppDatabase {
         }
         enterprise::register_model_hooks(module, &mut hooks)?;
         let telemetry_config = announced_telemetry_config(datastores, &mut hooks)?;
+        let status_page_generations = announced_status_page_writes(datastores, &mut hooks)?;
         let realtime_model_emitter = Arc::new(RealtimeModelEventEmitter::new(&bus));
         let realtime_emitter: Arc<dyn RealtimeEventEmitter> =
             Arc::clone(&realtime_model_emitter) as Arc<dyn RealtimeEventEmitter>;
@@ -1302,6 +1320,7 @@ impl AppDatabase {
             workflow_runs: runs,
             rehash_on_use,
             telemetry_config,
+            status_page_generations,
         })
     }
 
@@ -1314,6 +1333,12 @@ impl AppDatabase {
     /// by, and every write of that configuration made here is told to.
     pub fn telemetry_config(&self) -> Arc<TelemetryConfigVersions> {
         Arc::clone(&self.telemetry_config)
+    }
+
+    /// What says that something left a project's status pages: told of every write through
+    /// [`Self::service`], and asked before a page kept from an earlier read is shown.
+    pub fn status_page_generations(&self) -> Arc<StatusPageGenerations> {
+        Arc::clone(&self.status_page_generations)
     }
 
     /// Shared server-side product analytics, outbound marketing event dispatcher, and
