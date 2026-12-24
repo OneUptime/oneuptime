@@ -74,6 +74,20 @@ impl CloudApi {
         }
     }
 
+    /// Gives back the number at `path`. One the provider no longer knows was given back already.
+    pub(super) async fn give_back(
+        &self,
+        path: &str,
+        refusal: impl Fn(StatusCode, &Value) -> String,
+    ) -> Result<(), PhoneNumberError> {
+        let (status, answer) = self.answer_of(Method::DELETE, path, Sent::Nothing).await?;
+        if status.is_success() || status == StatusCode::NOT_FOUND {
+            Ok(())
+        } else {
+            Err(PhoneNumberError::Refused(refusal(status, &answer)))
+        }
+    }
+
     /// Asks again, twice at most, when the provider is busy or failing, or was not reached.
     async fn answer_of(
         &self,

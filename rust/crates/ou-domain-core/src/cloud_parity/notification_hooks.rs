@@ -473,25 +473,9 @@ impl ModelHooks for ProjectCallSMSConfigHooks {
                     }
                 }
                 if let Some(id) = extract_uuid_value(row.get("_id")) {
-                    // Release rented Twilio numbers attached to this config (`#14454` Finding 6)
-                    // and detach incoming call policy references before deletion.
-                    if let Err(err) =
-                        release_twilio_numbers_for_call_sms_config(pool, ctx.service, id).await
-                    {
-                        tracing::warn!(
-                            config_id = %id,
-                            error = %err,
-                            "Best-effort Twilio phone number release failed on ProjectCallSMSConfig delete"
-                        );
-                    }
-                    let _ = sqlx::query(
-                        r#"UPDATE "IncomingCallPolicy"
-                           SET "projectCallSMSConfigId" = NULL
-                           WHERE "projectCallSMSConfigId" = $1"#,
-                    )
-                    .bind(id)
-                    .execute(pool)
-                    .await;
+                    // Its numbers go back to the provider first. One that cannot keeps it: without
+                    // its credentials the number would be paid for on, and never be given back.
+                    release_twilio_numbers_for_call_sms_config(pool, ctx.service, id).await?;
                 }
             }
         }
