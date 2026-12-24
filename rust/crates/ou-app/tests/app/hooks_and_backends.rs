@@ -1953,8 +1953,9 @@ async fn ai_billing_and_billing_provider_relay_cover_all_error_mappings_and_forw
     // 5. MailServerTestEmail
     let test_mailer = MailServerTestEmail::new(mail);
     assert_eq!(format!("{test_mailer:?}"), "MailServerTestEmail");
-    let test_mail_res = test_mailer.send_test_email("admin@example.com").await;
-    assert!(test_mail_res.is_object());
+    let test_mail = test_mailer.send_test_email("admin@example.com").await?;
+    assert_eq!(test_mail["channel"], "email");
+    assert_eq!(test_mail["to"], "admin@example.com");
     Ok(())
 }
 

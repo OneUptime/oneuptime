@@ -255,12 +255,12 @@ struct StubTestEmail {
 
 #[async_trait]
 impl ServerTestEmail for StubTestEmail {
-    async fn send_test_email(&self, to: &str) -> Value {
+    async fn send_test_email(&self, to: &str) -> Result<Value, String> {
         let mut ans = self.answer.clone();
         if let Some(obj) = ans.as_object_mut() {
             obj.entry("to".to_string()).or_insert_with(|| json!(to));
         }
-        ans
+        Ok(ans)
     }
 }
 
