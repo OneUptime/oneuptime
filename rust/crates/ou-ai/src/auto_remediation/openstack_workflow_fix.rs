@@ -8,7 +8,7 @@
 //! finished `AIRun` (`runType: RemediationExecution`, `status: Completed`,
 //! `codeFixRecommendation: NotRecommended`, `triggeredByAutoRemediationSuggestionId`) written as
 //! root — and announced on the alert/incident feed and in its Slack/Microsoft Teams channels
-//! with approval buttons ([`announce_proposed_plan`]).
+//! with approval buttons (`announce_proposed_plan`).
 //!
 //! Nothing here executes a write command or auto-approves the suggestion, whatever the cloud's
 //! `aiRemediationMode` is.
@@ -45,7 +45,9 @@ use super::command_plan::{CommandPlan, PlanExecutionStatus};
 use super::command_tools::{
     CommandToolkitConfig, RemediationCommandToolkit, ResourceTarget, ToolkitMode,
 };
+use super::earlier_fixes::add_track_records;
 use super::execution_runner::announce_proposed_plan;
+use super::plan_feed::Proposer;
 use super::resource_type::AiResourceType;
 use super::suggestion::{Subject, Suggestion, SuggestionType};
 use super::target_access::{
@@ -380,7 +382,7 @@ async fn build_workflow_command_plan(
     let toolkit = RemediationCommandToolkit::new(CommandToolkitConfig {
         pool: remediation.pool.clone(),
         clickhouse: remediation.clickhouse.clone(),
-        suggestion: placeholder_suggestion,
+        suggestion: placeholder_suggestion.clone(),
         run_id,
         created_at: now,
         mode: ToolkitMode::Suggest,
@@ -418,6 +420,7 @@ async fn build_workflow_command_plan(
 
     let mut plan = toolkit.propose_one_command(&cmd_args).await?;
     plan.execution_status = Some(PlanExecutionStatus::NotStarted);
+    add_track_records(remediation, &placeholder_suggestion, &mut plan).await;
     Ok(plan)
 }
 
@@ -547,7 +550,8 @@ async fn record_and_announce_workflow_suggestion(
         verification_note: None,
         auto_resolve_on_recovery: false,
     };
-    announce_proposed_plan(remediation, &created_suggestion, plan, None, true).await;
+    let proposer = Proposer::Workflow(created_suggestion.rule_name_snapshot.as_deref());
+    announce_proposed_plan(remediation, &created_suggestion, plan, proposer).await;
     Ok(suggestion_id)
 }
 
