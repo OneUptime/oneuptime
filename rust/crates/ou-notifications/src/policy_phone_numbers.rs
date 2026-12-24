@@ -8,7 +8,9 @@
 
 use chrono::{SecondsFormat, Utc};
 use ou_db_pg::typed_values::phone;
-use ou_db_pg::{find_table, DbError, DeleteBy, InteractionProps, PgRow, PgService};
+use ou_db_pg::{
+    find_table, relation_id, DbError, DeleteBy, InteractionProps, PgRow, PgService, UpdateBy,
+};
 use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -21,6 +23,9 @@ use crate::voice_sms::PurchasedPhoneNumber;
 const NUMBERS: &str = "IncomingCallPolicyPhoneNumber";
 const POLICIES: &str = "IncomingCallPolicy";
 
+/// The names of a policy's account in a write.
+const ACCOUNT: [&str; 2] = ["projectCallSMSConfigId", "projectCallSMSConfig"];
+
 /// What of a number is kept on its policy too, and under which column there.
 const KEPT_ON_POLICY: [(&str, &str); 5] = [
     ("phoneNumber", "routingPhoneNumber"),
@@ -31,6 +36,7 @@ const KEPT_ON_POLICY: [(&str, &str); 5] = [
 ];
 
 const ALREADY_ATTACHED: &str = "This phone number is already attached to an incoming call policy. Release it before attaching it again.";
+const RELEASE_FIRST: &str = "Release all phone numbers before changing the Twilio configuration.";
 const NOT_MIGRATED: &str = "The existing phone number on this policy could not be migrated. Please repair or remove it before adding another number.";
 
 /// The country a number's calling code is of (`Phone.getCountryCodeFromPhoneNumber`).
@@ -169,6 +175,54 @@ impl<'a> PolicyNumbers<'a> {
             )
             .await?;
         Ok(row.is_some())
+    }
+
+    /// Refuses an update that gives a policy another account than the one its first number is of,
+    /// or none. The number would go on being answered and paid for through an account that looks
+    /// unused, and be given back to the provider when somebody deletes that.
+    pub(crate) async fn check_account_stays(
+        &self,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if !relation_id::is_present(&update_by.data, &ACCOUNT) {
+            return Ok(());
+        }
+        let account = relation_id::read_consistent(&update_by.data, &ACCOUNT, "Call/SMS Config")?
+            .and_then(|id| Uuid::try_parse(&id).ok());
+        let own = ["routingPhoneNumber", "callProviderPhoneNumberId"];
+        let columns = select(["_id", "projectCallSMSConfigId"].into_iter().chain(own));
+        let policies = find_table(POLICIES).ok_or_else(table_missing)?;
+        let mut moved = self
+            .service
+            .find_rows_and_hold_update_to_them(policies, update_by, &columns)
+            .await?;
+        moved.retain(|policy| id_field(policy, "projectCallSMSConfigId") != account);
+        if moved.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<Uuid> = moved
+            .iter()
+            .filter_map(|policy| id_field(policy, "_id"))
+            .collect();
+        let of_them = json!({ "_type": "Includes", "value": ids });
+        let numbers = self
+            .numbers(where_all([("incomingCallPolicyId", of_them)]))
+            .await?;
+        let may_move = |policy: &PgRow| {
+            let id = id_field(policy, "_id");
+            match numbers.iter().find(|number| Some(number.policy_id) == id) {
+                Some(first) => first.account_id == account,
+                // An older release kept a policy's number on the policy alone.
+                None => own
+                    .iter()
+                    .all(|column| pg_string_field(policy, column).is_none()),
+            }
+        };
+        if moved.iter().all(may_move) {
+            Ok(())
+        } else {
+            Err(DbError::BadData(RELEASE_FIRST.to_owned()))
+        }
     }
 
     /// The numbers of a policy, the oldest first.
