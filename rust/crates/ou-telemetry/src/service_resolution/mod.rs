@@ -42,7 +42,7 @@ use async_trait::async_trait;
 use axum::http::HeaderMap;
 use chrono::Utc;
 use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
-use ou_config::EnvSource;
+use ou_config::{each_once, EnvSource};
 use ou_databases::endpoint::Scope;
 use ou_databases::evidence::Evidence;
 use ou_databases::resolver::{shown_name, FALLBACK_NAME as DATABASE_FALLBACK_NAME};
@@ -140,6 +140,8 @@ const HOST_OPENSTACK_LINK_CACHE_NAMESPACE: &str = "host-openstack-link";
 /// `HOST_OPENSTACK_LINK_CACHE_EXPIRY_SECONDS`.
 const HOST_OPENSTACK_LINK_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_LABEL_NAME_LENGTH: usize = 100;
+/// How many labels a resource may give a project. People write them by hand, a few for an agent.
+pub const MAX_LABELS_OF_A_RESOURCE: usize = 100;
 /// How long a resolution is kept, in this process and in the shared cache.
 pub const SERVICE_RESOLUTION_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 /// How many resolutions this process keeps.
@@ -579,33 +581,26 @@ pub fn not_a_host_reason(attributes: &[KeyValue]) -> Option<&'static str> {
 }
 
 /// Extracts `oneuptime.label.<dimension>=<value>` resource attributes into
-/// `<dimension>:<value>` project label names (`OneuptimeLabel.extractOneuptimeLabelNames`).
+/// `<dimension>:<value>` project label names, the first [`MAX_LABELS_OF_A_RESOURCE`] of them
+/// (`OneuptimeLabel.extractOneuptimeLabelNames`).
 pub fn extract_oneuptime_label_names(attributes: &[KeyValue]) -> Vec<String> {
-    let mut out = Vec::new();
-    for kv in attributes {
-        let Some(rest) = kv.key.strip_prefix(ONEUPTIME_LABEL_ATTRIBUTE_PREFIX) else {
-            continue;
+    let name_of = |attribute: &KeyValue| {
+        let rest = attribute
+            .key
+            .strip_prefix(ONEUPTIME_LABEL_ATTRIBUTE_PREFIX)?;
+        let AnyValue::String(value) = &attribute.value else {
+            return None;
         };
-        let dimension = js_trim(rest);
-        if dimension.is_empty() {
-            continue;
+        let (dimension, value) = (js_trim(rest), js_trim(value));
+        if dimension.is_empty() || value.is_empty() {
+            return None;
         }
-        let AnyValue::String(raw_val) = &kv.value else {
-            continue;
-        };
-        let value = js_trim(raw_val);
-        if value.is_empty() {
-            continue;
-        }
-        let name: String = format!("{dimension}:{value}")
-            .chars()
-            .take(MAX_LABEL_NAME_LENGTH)
-            .collect();
-        if !out.contains(&name) {
-            out.push(name);
-        }
-    }
-    out
+        let name = format!("{dimension}:{value}");
+        Some(name.chars().take(MAX_LABEL_NAME_LENGTH).collect::<String>())
+    };
+    let mut names = each_once(attributes.iter().filter_map(name_of));
+    names.truncate(MAX_LABELS_OF_A_RESOURCE);
+    names
 }
 
 /// The entity a resource's rows are filed under.

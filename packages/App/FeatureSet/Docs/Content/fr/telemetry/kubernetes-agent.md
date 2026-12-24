@@ -780,7 +780,7 @@ oneuptime:
 clusterName: prod
 ```
 
-Les étiquettes sont comparées sans tenir compte de la casse : une étiquette `Production` existante que vous avez créée à la main est donc réutilisée plutôt que dupliquée, et l'agent ne supprime jamais les étiquettes ajoutées dans OneUptime.
+Les étiquettes sont comparées sans tenir compte de la casse : une étiquette `Production` existante que vous avez créée à la main est donc réutilisée plutôt que dupliquée, et l'agent ne supprime jamais les étiquettes ajoutées dans OneUptime. Un cluster donne au plus 100 étiquettes, et les suivantes sont laissées de côté.
 
 ## Traces applicatives et métriques HTTP via eBPF (désactivées par défaut)
 
