@@ -48,10 +48,13 @@ mod github_connect_state_valkey;
 mod github_pg_valkey;
 mod guided_setup_run_pg;
 mod infra_inventory_pg;
+mod invited_phone_pg;
 mod leaving_a_project_cleanup_pg;
 mod leaving_a_project_pg;
 mod live_clients_pg;
 mod local_service;
+#[path = "../logged/mod.rs"]
+mod logged;
 mod model_hooks;
 mod monitor_probe_ties_pg;
 mod monitor_status_lock;

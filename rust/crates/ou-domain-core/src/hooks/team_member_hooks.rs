@@ -1,5 +1,6 @@
 //! TeamMemberHooks and membership/invitation lifecycle.
 
+use super::invited_phone::{add_invited_phone, read_invited_phone, InvitedPhone};
 use super::*;
 
 /// Set to `false` in the `miscDataProps` of OneUptime's own create of a pending membership: no
@@ -138,6 +139,7 @@ impl TeamMemberHooks {
 
 pub(super) struct TeamMemberCreateCarry {
     pub(super) permit: Option<InvitationPermit>,
+    pub(super) phone: Option<InvitedPhone>,
 }
 
 pub(super) fn invitation_limit_refusal(error: AuthError) -> DbError {
@@ -465,6 +467,8 @@ impl ModelHooks for TeamMemberHooks {
             }
         }
 
+        let invited_phone = read_invited_phone(&create_by)?;
+
         // Look up existing user by email BEFORE seat-limit checks (so refused invites
         // never leave an orphan User row behind, matching `TeamMemberService.onBeforeCreate`).
         let (mut target_user_id, invitation_address) =
@@ -574,10 +578,20 @@ impl ModelHooks for TeamMemberHooks {
         };
 
         // Create a placeholder User account if invited by email and no account exists yet.
+        let mut is_new_account = false;
         if target_user_id.is_none() {
             if let Some(ref email) = invited_email {
-                match create_placeholder_invited_user(ctx, email, invited_name.as_deref()).await {
-                    Ok(created_id) => target_user_id = created_id,
+                let invitee = NewAccount {
+                    email,
+                    name: invited_name.as_deref(),
+                    phone: invited_phone.as_deref(),
+                    invited_by: create_by.props.user_id.as_deref(),
+                };
+                match create_placeholder_invited_user(ctx, invitee).await {
+                    Ok(created_id) => {
+                        is_new_account = created_id.is_some();
+                        target_user_id = created_id;
+                    }
                     Err(err) => {
                         if let (Some(ref limits), Some(permit)) =
                             (&self.message_limits, invitation_permit)
@@ -624,15 +638,16 @@ impl ModelHooks for TeamMemberHooks {
             create_by.data.remove("inviteeEmail");
         }
 
-        match invitation_permit {
-            Some(permit) => Ok(OnCreate::with_carry_forward(
-                create_by,
-                CarryForward::new(TeamMemberCreateCarry {
-                    permit: Some(permit),
+        Ok(OnCreate::with_carry_forward(
+            create_by,
+            CarryForward::new(TeamMemberCreateCarry {
+                permit: invitation_permit,
+                phone: invited_phone.map(|number| InvitedPhone {
+                    number,
+                    is_new_account,
                 }),
-            )),
-            None => Ok(OnCreate::new(create_by)),
-        }
+            }),
+        ))
     }
 
     async fn on_create_error(
@@ -658,10 +673,10 @@ impl ModelHooks for TeamMemberHooks {
         on_create: &mut OnCreate,
         mut created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let invitation_permit = on_create
+        let (invitation_permit, invited_phone) = on_create
             .carry_forward
             .take::<TeamMemberCreateCarry>()
-            .and_then(|carry| carry.permit);
+            .map_or((None, None), |carry| (carry.permit, carry.phone));
         let project_id = created
             .get("projectId")
             .and_then(ou_db_pg::relation_id::read);
@@ -700,6 +715,10 @@ impl ModelHooks for TeamMemberHooks {
                         .after_team_members_changed(&[project])
                         .await;
                 }
+            }
+            if let Some(phone) = invited_phone.filter(|it| it.is_new_account || is_accepted) {
+                let inviter = &on_create.create_by.props;
+                add_invited_phone(ctx, &phone, project_id, user_id, inviter).await;
             }
         }
 
@@ -1721,11 +1740,19 @@ async fn check_project_seat_limits(
     Ok(())
 }
 
+/// The account of an invited person who has none.
+struct NewAccount<'a> {
+    email: &'a str,
+    name: Option<&'a str>,
+    phone: Option<&'a str>,
+    invited_by: Option<&'a str>,
+}
+
 async fn create_placeholder_invited_user(
     ctx: HookContext<'_>,
-    email: &str,
-    invited_name: Option<&str>,
+    account: NewAccount<'_>,
 ) -> Result<Option<String>, DbError> {
+    let NewAccount { email, name, .. } = account;
     let Some(user_table) = find_table("User") else {
         return Ok(None);
     };
@@ -1733,10 +1760,18 @@ async fn create_placeholder_invited_user(
     user_data.insert("email".to_string(), Value::String(email.to_string()));
     user_data.insert("isEmailVerified".to_string(), Value::Bool(false));
     user_data.insert("isMasterAdmin".to_string(), Value::Bool(false));
-    if let Some(name) = invited_name {
+    if let Some(name) = name {
         user_data.insert("name".to_string(), Value::String(name.to_string()));
     }
-    let slug_base: String = invited_name
+    if let Some(phone) = account.phone {
+        user_data.insert("companyPhoneNumber".to_string(), json!(phone));
+        let typed_by_admin = "isCompanyPhoneNumberAddedByAdmin".to_string();
+        user_data.insert(typed_by_admin, Value::Bool(true));
+    }
+    if let Some(inviter) = account.invited_by {
+        user_data.insert("createdByUserId".to_string(), json!(inviter));
+    }
+    let slug_base: String = name
         .unwrap_or_else(|| email.split('@').next().unwrap_or("user"))
         .chars()
         .map(|c| {

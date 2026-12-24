@@ -3814,6 +3814,7 @@ dependencies = [
  "ou-runtime",
  "ou-schema-ir",
  "ou-security",
+ "ou-setup",
  "ou-telemetry",
  "ou-testkit",
  "ou-tz",

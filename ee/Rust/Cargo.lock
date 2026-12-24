@@ -3553,6 +3553,7 @@ dependencies = [
  "ou-runtime",
  "ou-schema-ir",
  "ou-security",
+ "ou-setup",
  "ou-telemetry",
  "ou-tz",
  "ou-wire",
