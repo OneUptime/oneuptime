@@ -26,7 +26,7 @@ use crate::catalog::{
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::owner_added::{self, OwnerAddedSpec};
-use crate::executors::owner_events;
+use crate::executors::owner_events::{self, date_for};
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::owner_dispatch::{
     all_owner_notification_jobs, build_owner_notification_probe, owner_delivery_left_alone_since,
@@ -42,7 +42,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_markdown::email::render_email_markdown;
 use ou_notifications::email_templates::EmailEnvelope;
-use ou_notifications::telephony_config::{build_notification_sms, format_time_in_user_preference};
+use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_from_map, WhatsAppTemplateId};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
@@ -381,10 +381,6 @@ pub(crate) async fn load_user_locale_prefs(pool: &PgPool, user_id: Uuid) -> User
 /// The language `user_id` reads OneUptime in, when they chose one.
 pub(crate) async fn load_user_language(pool: &PgPool, user_id: Uuid) -> Option<String> {
     load_user_locale_prefs(pool, user_id).await.language
-}
-
-fn format_user_time(dt: DateTime<Utc>, prefs: &UserLocalePrefs) -> String {
-    format_time_in_user_preference(dt, prefs.timezone.as_deref(), prefs.clock_format.as_deref())
 }
 
 pub(crate) fn build_whatsapp_payload(
@@ -1047,7 +1043,7 @@ pub async fn build_incident_reminder_request_by_id(
     vars.insert("resourcesAffected".to_string(), Value::String(affected));
     vars.insert(
         "declaredAt".to_string(),
-        Value::String(format_user_time(declared_at, &prefs)),
+        Value::String(date_for(declared_at, &prefs)),
     );
     vars.insert(
         "openDuration".to_string(),
@@ -1228,7 +1224,7 @@ pub async fn build_alert_reminder_request_by_id(
     );
     vars.insert(
         "createdAt".to_string(),
-        Value::String(format_user_time(created_at, &prefs)),
+        Value::String(date_for(created_at, &prefs)),
     );
     vars.insert(
         "openDuration".to_string(),
@@ -1396,7 +1392,7 @@ pub async fn build_scheduled_maintenance_reminder_request_by_id(
     vars.insert("resourcesAffected".to_string(), Value::String(affected));
     vars.insert(
         "openedAt".to_string(),
-        Value::String(format_user_time(opened_at, &prefs)),
+        Value::String(date_for(opened_at, &prefs)),
     );
     vars.insert(
         "openDuration".to_string(),
@@ -1553,6 +1549,93 @@ mod tests {
             Some(id)
         );
         assert_eq!(OwnerDeliveryOutcome::AlreadyFailed.delivered_id(), None);
+    }
+
+    /// The reminders write when the record began as the email about the new record does: in
+    /// Node's six zones, or in the zone and on the clock its reader chose (#17421).
+    #[tokio::test]
+    async fn a_reminder_says_when_the_record_began_as_the_other_emails_to_owners_do(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project = seed_row(&pool, "", "Project", json!({ "name": "Acme" })).await?;
+        let ana = seed_row(&pool, "", "User", json!({ "email": "ana@example.com" })).await?;
+        let ben = seed_row(
+            &pool,
+            "",
+            "User",
+            json!({ "email": "ben@example.com", "timezone": "Europe/Berlin", "clockFormat": "24-hour" }),
+        )
+        .await?;
+        let mut of_kinds = Map::new();
+        for table in [
+            "IncidentSeverity",
+            "AlertSeverity",
+            "IncidentState",
+            "AlertState",
+            "ScheduledMaintenanceState",
+        ] {
+            let row = json!({ "name": "Open", "color": "#f59e0b", "order": 1 });
+            let id = seed_row(&pool, &project, table, row).await?;
+            of_kinds.insert(table.to_string(), json!(id));
+        }
+        let now = "2027-01-05T00:00:00Z".parse::<DateTime<Utc>>()?;
+        let project_id = Uuid::parse_str(&project)?;
+        let six_zones = "Dec 24, 2026, 10:15 AM UTC<br/>Dec 24, 2026, 10:15 AM GMT<br/>\
+            Dec 24, 2026, 5:15 AM EST<br/>Dec 24, 2026, 2:15 AM PST<br/>\
+            Dec 24, 2026, 3:45 PM IST<br/>Dec 24, 2026, 9:15 PM AEDT";
+        for (began, reader, expected) in [
+            ("2026-12-24T10:15:00Z", &ana, six_zones),
+            ("2026-12-24T10:15:00Z", &ben, "Dec 24, 2026, 11:15 CET"),
+            ("2026-07-01T10:15:00Z", &ben, "Jul 1, 2026, 12:15 CEST"),
+        ] {
+            let reader = Uuid::parse_str(reader)?;
+            let incident = json!({
+                "title": "Checkout down", "declaredAt": began,
+                "incidentSeverityId": of_kinds["IncidentSeverity"],
+                "currentIncidentStateId": of_kinds["IncidentState"],
+            });
+            let alert = json!({
+                "title": "Queue lag", "createdAt": began,
+                "alertSeverityId": of_kinds["AlertSeverity"],
+                "currentAlertStateId": of_kinds["AlertState"],
+            });
+            let maintenance = json!({
+                "title": "Upgrade", "startsAt": began, "endsAt": now,
+                "currentScheduledMaintenanceStateId": of_kinds["ScheduledMaintenanceState"],
+            });
+            let url = "https://oneuptime.example.com";
+            let id = Uuid::parse_str(&seed_row(&pool, &project, "Incident", incident).await?)?;
+            let of_incident = build_incident_reminder_request_by_id(
+                &pool, url, project_id, id, reader, false, now,
+            )
+            .await
+            .ok_or("the incident's reminder")?;
+            let id = Uuid::parse_str(&seed_row(&pool, &project, "Alert", alert).await?)?;
+            let of_alert =
+                build_alert_reminder_request_by_id(&pool, url, project_id, id, reader, false, now)
+                    .await
+                    .ok_or("the alert's reminder")?;
+            let id = seed_row(&pool, &project, "ScheduledMaintenance", maintenance).await?;
+            let of_maintenance = build_scheduled_maintenance_reminder_request_by_id(
+                &pool,
+                url,
+                project_id,
+                Uuid::parse_str(&id)?,
+                reader,
+                false,
+                now,
+            )
+            .await
+            .ok_or("the maintenance event's reminder")?;
+            for (reminder, when) in [
+                (of_incident, "declaredAt"),
+                (of_alert, "createdAt"),
+                (of_maintenance, "openedAt"),
+            ] {
+                assert_eq!(reminder.email_envelope.vars[when], expected, "{when}");
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test]
