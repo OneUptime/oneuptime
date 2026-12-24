@@ -94,15 +94,17 @@ pub const OPENSTACK_DEFAULT_SCRUB_RULES: [OpenStackDefaultScrubRule; 4] = [
     },
 ];
 
-/// What says a project was given its defaults (`openstack-log-defaults-<projectId>`).
-const CACHE_KEY_PREFIX: &str = "openstack-log-defaults-";
+/// The namespace of what says a project was given its defaults
+/// (`openstack-log-defaults-<projectId>`). It has to outlive the server: whoever deleted the
+/// defaults would get them back.
+pub const CACHE_NAMESPACE: &str = "openstack-log-defaults";
 
 /// Until the cache is flushed: a project with these never needs asking again.
 const REMEMBERED_FOR: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
 
 /// The cache key that says `project_id` was given its defaults.
 pub fn remembered_key(project_id: &str) -> String {
-    format!("{CACHE_KEY_PREFIX}{project_id}")
+    format!("{CACHE_NAMESPACE}-{project_id}")
 }
 
 /// Gives `project_id` its OpenStack defaults the first time its OpenStack logs arrive

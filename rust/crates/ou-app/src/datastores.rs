@@ -40,6 +40,7 @@ use ou_domain_incidents::policy_runs::in_flight::{
 use ou_http_kit::process_extra_certificates_pem;
 use ou_notifications::rules::ON_CALL_RULE_CLAIM_CACHE_NAMESPACE;
 use ou_runtime::app_metrics::database::{observe_postgres_pools, DbPoolRole};
+use ou_telemetry::openstack_log_defaults;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::PgPool;
 use tokio::sync::mpsc;
@@ -59,13 +60,15 @@ pub const LOCAL_CACHE_CAPACITY: u64 = 100_000;
 
 /// What a server without Valkey keeps in PostgreSQL and not in its memory, by the namespace of its
 /// keys: what the next server needs to finish the pages this one is killed in the middle of
-/// (#17552).
+/// (#17552), and which projects were given OpenStack's log filters, so that nobody who deleted
+/// them gets them back (#17567).
 const KEPT_IN_POSTGRES: &[&str] = &[
     LEVELS_IN_FLIGHT_NAMESPACE,
     MOVE_ONS_IN_FLIGHT_NAMESPACE,
     PAGES_AGAIN_IN_FLIGHT_NAMESPACE,
     STARTED_FEEDS_PENDING_NAMESPACE,
     ON_CALL_RULE_CLAIM_CACHE_NAMESPACE,
+    openstack_log_defaults::CACHE_NAMESPACE,
 ];
 
 /// Unified cache, atomic counter, distributed lock, and pub/sub backend active
