@@ -70,6 +70,13 @@ pub struct ProbeProxy {
     all: Option<Url>,
 }
 
+/// What a request connects to: its proxy, else the host of its URL.
+pub(crate) struct FirstHop<'a> {
+    pub(crate) host: &'a str,
+    pub(crate) port: u16,
+    pub(crate) is_proxy: bool,
+}
+
 impl ProbeProxy {
     /// The proxies `env` names. A proxy setting that is no URL at all stops
     /// the probe, as one Node.js could not read stopped the Node probe; a URL
@@ -179,16 +186,29 @@ impl ProbeProxy {
         }
         let proxy = self.clone();
         builder.proxy(reqwest::Proxy::custom(move |url| {
-            proxy
-                .proxy_for(url)
-                .or_else(|| {
-                    proxy
-                        .all
-                        .as_ref()
-                        .filter(|_| proxy.bypass_entry(url).is_none())
-                })
-                .cloned()
+            proxy.oneuptime_proxy_for(url).cloned()
         }))
+    }
+
+    /// The proxy that a request to OneUptime at `url` goes through, if any.
+    pub(crate) fn oneuptime_proxy_for(&self, url: &Url) -> Option<&Url> {
+        let for_every_scheme = || {
+            let all = self.all.as_ref();
+            all.filter(|_| self.bypass_entry(url).is_none())
+        };
+        self.proxy_for(url).or_else(for_every_scheme)
+    }
+
+    /// Where the connection for a request to OneUptime at `url` goes first.
+    pub(crate) fn first_hop<'a>(&'a self, url: &'a Url) -> FirstHop<'a> {
+        let proxy = self.oneuptime_proxy_for(url);
+        let first = proxy.unwrap_or(url);
+        let host = first.host_str().unwrap_or_default();
+        FirstHop {
+            host: host.trim_start_matches('[').trim_end_matches(']'),
+            port: first.port_or_known_default().unwrap_or(80),
+            is_proxy: proxy.is_some(),
+        }
     }
 }
 
