@@ -670,7 +670,7 @@ const PersonalCalendarFeedCard: FunctionComponent<ComponentProps> = (
               },
               title: "Include shifts I cover for others",
               description:
-                "Shifts you hold because an override names you as the cover.",
+                "Adds the shifts an override gives you on schedules you are not in. Those on your own schedules are always included.",
               fieldType: FormFieldSchemaType.Toggle,
               required: false,
             },

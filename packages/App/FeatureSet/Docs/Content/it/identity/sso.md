@@ -70,7 +70,7 @@ Ti serve l'autorizzazione ad aggiungere provider SSO — **Proprietario del prog
    - Inserisci l'**Emittente** (Entity ID) del tuo provider di identità
    - Incolla il **Certificato pubblico** del tuo provider di identità
    - Nel passaggio **Accesso**, **Team** parte dal team dei membri del progetto: chi accede per la prima volta entra in questi team. Sono accettati solo i team in cui potresti invitare qualcuno: un team che dà più accesso di quello che hai viene indicato sotto **Team**
-   - Tutto il resto è già compilato sotto **Altri campi**: il **Metodo di firma** (`RSA-SHA256`), il **Metodo di digest** (`SHA256`) e una descrizione ("Sign in with" seguito dal nome). Modificali solo se il tuo provider di identità lo richiede
+   - Tutto il resto è già compilato sotto **Altri campi**: il **Metodo di firma** (`RSA-SHA256`), il **Metodo di digest** (`SHA256`) e una descrizione ("Sign in with" seguito dal nome). I due metodi sono solo un'annotazione per te: ogni risposta indica come è firmata e OneUptime la verifica con il certificato
 
 3. **Ottenere i metadati SSO di OneUptime**
    - Il salvataggio apre la finestra **Configurazione SSO**. Puoi riaprirla con il pulsante **Visualizza configurazione SSO**
@@ -241,7 +241,7 @@ L'SSO di OneUptime usa SAML 2.0 e funziona con qualsiasi provider di identità c
 1. Recupera l'**URL di accesso** (il suo endpoint SSO), l'**Emittente** (il suo Entity ID) e il **Certificato pubblico** (il suo certificato di firma X.509) del tuo provider di identità. Se il tuo IdP li mostra solo dopo che esiste un'applicazione, crea l'applicazione usando il tuo indirizzo OneUptime come URL provvisori.
 2. In OneUptime, crea il provider con quei valori e copia l'**Identificatore (Entity ID)** e la **URL di risposta (URL dell'Assertion Consumer Service)** dalla finestra **Configurazione SSO** (o da **Visualizza configurazione SSO**).
 3. Nell'applicazione SAML del tuo provider di identità, imposta l'**Assertion Consumer Service URL / Reply URL** e l'**Entity ID / Audience URI** sui valori di OneUptime, e il **Name ID Format** sull'indirizzo email.
-4. Il **Metodo di firma** (`RSA-SHA256`) e il **Metodo di digest** (`SHA256`) sono già impostati sotto **Altri campi**; modificali solo se il tuo provider di identità firma in modo diverso
+4. Il **Metodo di firma** (`RSA-SHA256`) e il **Metodo di digest** (`SHA256`) sono già impostati sotto **Altri campi**; sono solo un'annotazione per te, perché ogni risposta indica come è firmata
 5. Attiva **Abilitato** per il provider e provalo con il link della scheda **Link di accesso SSO**.
 :::
 :::

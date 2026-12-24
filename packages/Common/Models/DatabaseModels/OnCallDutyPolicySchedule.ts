@@ -312,7 +312,7 @@ export default class OnCallDutyPolicySchedule extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Timezone",
     description:
-      "IANA timezone this schedule's restriction and hand-off wall-clock times are interpreted in. When empty, times are interpreted in the server's local timezone (legacy behavior).",
+      "IANA timezone this schedule's restriction and hand-off wall-clock times are interpreted in. When empty, times are interpreted in UTC.",
     example: "America/New_York",
   })
   public timezone?: Timezone = undefined;

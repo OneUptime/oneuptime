@@ -65,7 +65,7 @@ pub const NO_POLICY_LINE: &str =
     "Not attached to any escalation policy, so it will not page anyone.";
 /// The zone of a schedule set in none (`LEGACY_TIMEZONE_NOTE`).
 pub const LEGACY_TIMEZONE_NOTE: &str =
-    "schedule has no timezone set (expanded in the server's zone, as paging does)";
+    "schedule has no timezone set (expanded in UTC, as paging does)";
 
 /// The feed is turned off (`FEED_DISABLED_REASON`).
 pub const FEED_DISABLED_REASON: &str = "This calendar feed is turned off in OneUptime. Turn it back on from the Calendar Feed settings to see shifts here again.";

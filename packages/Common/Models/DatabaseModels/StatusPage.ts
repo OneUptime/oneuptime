@@ -3668,7 +3668,7 @@ export default class StatusPage extends BaseModel {
     type: TableColumnType.VeryLongText,
     title: "IP Whitelist",
     description:
-      "IP Whitelist for this Status Page. One IP per line. Only used if the status page is private.",
+      "The networks this status page can be opened from, whoever it is open to: one IPv4 or IPv6 address, or one IPv4 range in CIDR notation (such as 10.0.0.0/8), per line. IPv6 ranges are not supported. Leave it empty to allow any network.",
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,

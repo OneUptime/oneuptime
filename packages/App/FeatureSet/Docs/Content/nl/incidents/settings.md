@@ -439,7 +439,7 @@ Een paar opties die de meeste metingen nooit wijzigen, zijn ingeklapt onder **Me
 - **Samenvatting van de grafiek** is hoe **Grafiek bekijken** veel incidenten samenvat: standaard **Gemiddelde**, of **Mediaan**, het 90e, 95e of 99e percentiel, **Langste** of **Kortste**.
 - **Tonen op incidentpagina's** zet de meting op de kaart **Metingen** op de pagina van elk incident (zie hieronder). Het staat standaard aan; zet het uit voor een meting die je alleen in een grafiek wilt. Waarschuwingen en gepland onderhoud noemen het **Tonen op waarschuwingspagina's** en **Tonen op pagina's van onderhoudsgebeurtenissen**.
 
-Een meting bewerken voegt een schakelaar **Ingeschakeld** toe: zet die uit om te stoppen met het meten van incidenten. De getallen die al zijn vastgelegd, blijven behouden.
+Een meting bewerken voegt een schakelaar **Ingeschakeld** toe: zet die uit om te stoppen met het meten van incidenten. De getallen ervan verdwijnen uit de grafieken en van de pagina's van de incidenten, ook van eerdere, totdat je die weer aanzet.
 
 ### Wat een meting rapporteert
 

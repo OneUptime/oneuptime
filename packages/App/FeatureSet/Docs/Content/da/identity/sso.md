@@ -70,7 +70,7 @@ Du skal have tilladelse til at tilføje SSO-udbydere — **Projektejer**, **Proj
    - Indtast **Udsteder** (Entity ID) fra din identitetsudbyder
    - Indsæt **Offentligt certifikat** fra din identitetsudbyder
    - I trinnet **Login** starter **Teams** med dit projekts medlemsteam: personer, der logger ind for første gang, kommer med i disse teams. Kun teams, du selv kunne invitere nogen til, accepteres: et team, der giver mere adgang, end du har, nævnes under **Teams**
-   - Resten er allerede udfyldt under **Flere felter**: **Signaturmetode** (`RSA-SHA256`), **Digest-metode** (`SHA256`) og en beskrivelse ("Sign in with" og navnet). Ændr dem kun, hvis din identitetsudbyder kræver det
+   - Resten er allerede udfyldt under **Flere felter**: **Signaturmetode** (`RSA-SHA256`), **Digest-metode** (`SHA256`) og en beskrivelse ("Sign in with" og navnet). De to metoder er kun en note til dig: hvert svar siger selv, hvordan det er signeret, og OneUptime kontrollerer det med certifikatet
 
 3. **Hent OneUptimes SSO-metadata**
    - Når du gemmer, åbnes dialogen **SSO-konfiguration**. Du kan åbne den igen med knappen **Vis SSO-konfiguration**
@@ -241,7 +241,7 @@ OneUptimes SSO bruger SAML 2.0 og fungerer med enhver kompatibel identitetsudbyd
 1. Hent din identitetsudbyders **Log på-URL** (dens SSO-endepunkt), **Udsteder** (dens Entity ID) og **Offentligt certifikat** (dens X.509-signeringscertifikat). Hvis din IdP først viser dem, når der findes en applikation, så opret applikationen med din OneUptime-adresse som midlertidige URL'er.
 2. Opret udbyderen i OneUptime med disse værdier, og kopiér **Identifikator (Entity ID)** og **Svar-URL (Assertion Consumer Service-URL)** fra dialogen **SSO-konfiguration** (eller via **Vis SSO-konfiguration**).
 3. Sæt **Assertion Consumer Service URL / Reply URL** og **Entity ID / Audience URI** til OneUptimes værdier i din identitetsudbyders SAML-applikation, og sæt **Name ID Format** til e-mailadresse.
-4. **Signaturmetode** (`RSA-SHA256`) og **Digest-metode** (`SHA256`) er allerede angivet under **Flere felter**; ændr dem kun, hvis din identitetsudbyder signerer anderledes
+4. **Signaturmetode** (`RSA-SHA256`) og **Digest-metode** (`SHA256`) er allerede angivet under **Flere felter**; de er kun en note til dig, da hvert svar selv siger, hvordan det er signeret
 5. Slå **Aktiveret** til for udbyderen, og test den med linket i kortet **SSO-loginlink**.
 :::
 :::

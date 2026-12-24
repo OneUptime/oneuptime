@@ -34,7 +34,7 @@ Meld u aan als master-admin en kies **Admin-dashboard** in uw gebruikersmenu. Ga
 :::tabs
 @tab SAML
 - Klik op **SAML-provider toevoegen**.
-- Voer een **Naam**, de **Aanmeldings-URL** en de **Uitgever** van uw identiteitsprovider in en plak het certificaat in het veld **Openbaar certificaat**. De rest staat al ingevuld onder **Meer velden**: de **Handtekeningmethode** (`RSA-SHA256`), de **Digest-methode** (`SHA256`) en een beschrijving (`Sign in with` en de naam). Wijzig ze alleen als uw IdP dat vraagt. Bij het opslaan opent de pagina van de provider.
+- Voer een **Naam**, de **Aanmeldings-URL** en de **Uitgever** van uw identiteitsprovider in en plak het certificaat in het veld **Openbaar certificaat**. De rest staat al ingevuld onder **Meer velden**: de **Handtekeningmethode** (`RSA-SHA256`), de **Digest-methode** (`SHA256`) en een beschrijving (`Sign in with` en de naam). De twee methoden zijn alleen een notitie voor u: elk antwoord zegt zelf hoe het is ondertekend, en OneUptime controleert het met het certificaat. Bij het opslaan opent de pagina van de provider.
 @tab OpenID Connect
 - Klik op **OIDC-provider toevoegen**.
 - Voer een **Naam**, de **Uitgever-URL** en de **Client-ID** en het **Client-secret** van de app in die u in uw IdP hebt geregistreerd. De discovery-URL van de IdP in **Uitgever-URL** plakken werkt ook. De rest staat al ingevuld onder **Meer velden**: de **Discovery-URL** (de uitgever gevolgd door `/.well-known/openid-configuration`), de **Bereiken** (`openid email profile`), de claimnamen `email` en `name`, en een beschrijving (`Sign in with` en de naam). Wijzig ze alleen als uw IdP dat vraagt. Bij het opslaan opent de pagina van de provider.

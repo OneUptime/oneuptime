@@ -228,7 +228,7 @@ export default class IncidentPostmortemComment extends BaseModel {
     required: false,
     title: "Mentioned User IDs",
     description:
-      "IDs of the people the comment mentions, each told once. Only members of the project who can read the incident are kept.",
+      "IDs of the people the comment mentions, each told once. Only members of the project are kept, and one who cannot read the incident is not told.",
   })
   public mentionedUserIds?: Array<string> = undefined;
 

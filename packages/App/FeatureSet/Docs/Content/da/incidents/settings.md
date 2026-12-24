@@ -439,7 +439,7 @@ Nogle få muligheder, som de fleste målinger aldrig ændrer, er foldet sammen u
 - **Diagramopsummering** er, hvordan **Vis diagram** opsummerer mange hændelser: **Gennemsnit** som standard, eller **Median**, 90., 95. eller 99. percentil, **Længste** eller **Korteste**.
 - **Vis på hændelsessider** sætter målingen på kortet **Målinger** på hver hændelses side (se nedenfor). Den er slået til som standard; slå den fra for en måling, du kun vil have i et diagram. Advarsler og planlagt vedligeholdelse kalder den **Vis på advarselssider** og **Vis på sider for vedligeholdelseshændelser**.
 
-At redigere en måling tilføjer en kontakt **Aktiveret**: slå den fra for at holde op med at måle hændelser. De tal, der allerede er registreret, bevares.
+At redigere en måling tilføjer en kontakt **Aktiveret**: slå den fra for at holde op med at måle hændelser. Dens tal forsvinder fra diagrammerne og fra hændelsernes sider, også for tidligere hændelser, indtil du slår den til igen.
 
 ### Hvad en måling rapporterer
 

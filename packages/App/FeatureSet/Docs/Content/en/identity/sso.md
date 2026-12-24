@@ -70,7 +70,7 @@ You need permission to add SSO providers — **Project Owner**, **Project Admin*
    - Enter the **Issuer** (Entity ID) from your identity provider
    - Paste the **Public Certificate** from your identity provider
    - On the **Sign-in** step, **Teams** starts on your project's members team: people who sign in for the first time join these teams. Only teams you could invite someone to are accepted: a team that gives more access than you have is named under **Teams**
-   - Everything else is filled in under **More fields**: the **Signature Method** (`RSA-SHA256`), the **Digest Method** (`SHA256`) and a description ("Sign in with" and the name). Change them only if your identity provider needs it
+   - Everything else is filled in under **More fields**: the **Signature Method** (`RSA-SHA256`), the **Digest Method** (`SHA256`) and a description ("Sign in with" and the name). The two methods are only a note for you: each response says how it is signed, and OneUptime checks it with the certificate
 
 3. **Get OneUptime SSO Metadata**
    - Saving opens the **SSO Configuration** dialog. You can open it again with the **View SSO Config** button
@@ -241,7 +241,7 @@ OneUptime's SSO uses SAML 2.0 and works with any compliant identity provider:
 1. Get your identity provider's **Sign On URL** (its SSO endpoint), **Issuer** (its entity ID) and **Public Certificate** (its X.509 signing certificate). If your IdP shows them only once an application exists, create the application with your OneUptime address as temporary URLs.
 2. In OneUptime, create the provider with those values, and copy the **Identifier (Entity ID)** and **Reply URL (Assertion Consumer Service URL)** from the **SSO Configuration** dialog (or **View SSO Config**).
 3. In your identity provider's SAML application, set the **Assertion Consumer Service URL / Reply URL** and the **Entity ID / Audience URI** to OneUptime's values, and the **Name ID Format** to email address.
-4. The **Signature Method** (`RSA-SHA256`) and **Digest Method** (`SHA256`) are already set under **More fields**; change them only if your identity provider signs differently
+4. The **Signature Method** (`RSA-SHA256`) and **Digest Method** (`SHA256`) are already set under **More fields**; they are only a note for you, as each response says how it is signed
 5. Turn **Enabled** on for the provider, and test it with the link in the **SSO Sign-in Link** card.
 :::
 :::

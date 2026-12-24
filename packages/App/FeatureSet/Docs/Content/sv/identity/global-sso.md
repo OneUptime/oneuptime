@@ -34,7 +34,7 @@ Logga in som master admin och välj **Administratörspanel** i användarmenyn. G
 :::tabs
 @tab SAML
 - Klicka på **Lägg till SAML-leverantör**.
-- Ange ett **Namn**, **Inloggnings-URL** och **Utfärdare** från din identitetsleverantör, och klistra in **Offentligt certifikat**. Resten är redan ifyllt under **Fler fält**: **Signaturmetod** (`RSA-SHA256`), **Digest-metod** (`SHA256`) och en beskrivning (`Sign in with` och namnet). Ändra dem bara om din IdP kräver det. När du sparar öppnas leverantörens sida.
+- Ange ett **Namn**, **Inloggnings-URL** och **Utfärdare** från din identitetsleverantör, och klistra in **Offentligt certifikat**. Resten är redan ifyllt under **Fler fält**: **Signaturmetod** (`RSA-SHA256`), **Digest-metod** (`SHA256`) och en beskrivning (`Sign in with` och namnet). De två metoderna är bara en anteckning för dig: varje svar säger själv hur det är signerat, och OneUptime kontrollerar det med certifikatet. När du sparar öppnas leverantörens sida.
 @tab OpenID Connect
 - Klicka på **Lägg till OIDC-leverantör**.
 - Ange ett **Namn**, **Utfärdar-URL** samt **Klient-ID** och **Klienthemlighet** för appen du har registrerat i din IdP. Det fungerar också att klistra in IdP:ns discovery-URL i **Utfärdar-URL**. Resten är redan ifyllt under **Fler fält**: **Discovery-URL** (utfärdaren följd av `/.well-known/openid-configuration`), **Omfattningar** (`openid email profile`), anspråksnamnen `email` och `name` och en beskrivning (`Sign in with` och namnet). Ändra dem bara om din IdP kräver det. När du sparar öppnas leverantörens sida.

@@ -4648,7 +4648,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Number,
     title: "Incident Investigation Time Limit (Minutes)",
     description:
-      "Stop an incident AI investigation after this many minutes and report what it found. Unset (the default) means no time limit — the investigation runs until it is done.",
+      "Stop an incident AI investigation after this many minutes and report what it found. Unset (the default) means the project's AI Run Time Limit, which is 120 minutes unless it is set.",
     example: 15,
   })
   public incidentAiInvestigationTimeLimitInMinutes?: number = undefined;
@@ -4671,7 +4671,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Number,
     title: "Alert Investigation Time Limit (Minutes)",
     description:
-      "Stop an alert AI investigation after this many minutes and report what it found. Unset (the default) means no time limit — the investigation runs until it is done.",
+      "Stop an alert AI investigation after this many minutes and report what it found. Unset (the default) means the project's AI Run Time Limit, which is 120 minutes unless it is set.",
     example: 15,
   })
   public alertAiInvestigationTimeLimitInMinutes?: number = undefined;

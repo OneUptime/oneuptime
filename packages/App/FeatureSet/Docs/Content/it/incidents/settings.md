@@ -439,7 +439,7 @@ Alcune opzioni che la maggior parte delle misurazioni non cambia mai sono ripieg
 - **Riepilogo del grafico** è il modo in cui **Visualizza grafico** riassume molti incidenti: **Media** per impostazione predefinita, oppure **Mediana**, il 90°, 95° o 99° percentile, **La più lunga** o **La più breve**.
 - **Mostra nelle pagine degli incidenti** mette la misurazione nella scheda **Misurazioni** della pagina di ogni incidente (vedete più sotto). È attivo per impostazione predefinita; disattivatelo per una misurazione che volete solo in un grafico. Avvisi e manutenzione programmata lo chiamano **Mostra nelle pagine degli avvisi** e **Mostra nelle pagine degli eventi di manutenzione**.
 
-Modificare una misurazione aggiunge un interruttore **Abilitato**: disattivatelo per smettere di misurare gli incidenti. I numeri già registrati vengono mantenuti.
+Modificare una misurazione aggiunge un interruttore **Abilitato**: disattivatelo per smettere di misurare gli incidenti. I suoi numeri scompaiono dai grafici e dalle pagine degli incidenti, anche passati, finché non lo riattivate.
 
 ### Che cosa riporta una misurazione
 

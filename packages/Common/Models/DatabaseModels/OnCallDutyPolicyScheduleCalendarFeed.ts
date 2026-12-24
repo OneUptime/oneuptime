@@ -337,7 +337,7 @@ export default class OnCallDutyPolicyScheduleCalendarFeed extends BaseModel {
     defaultValue: 2,
     title: "Past Days",
     description:
-      "How many days of past shifts the feed includes. Past shifts reflect the current rotation, not who was actually paged.",
+      "How many days of past shifts the feed includes: 0 to 60, and a number outside of that is saved as the nearest of the two. Past shifts reflect the current rotation, not who was actually paged.",
     example: 2,
   })
   public pastDays?: number = undefined;
@@ -352,7 +352,8 @@ export default class OnCallDutyPolicyScheduleCalendarFeed extends BaseModel {
     type: TableColumnType.Number,
     defaultValue: 90,
     title: "Future Days",
-    description: "How many days of upcoming shifts the feed includes.",
+    description:
+      "How many days of upcoming shifts the feed includes: 7 to 180, and a number outside of that is saved as the nearest of the two.",
     example: 90,
   })
   public futureDays?: number = undefined;

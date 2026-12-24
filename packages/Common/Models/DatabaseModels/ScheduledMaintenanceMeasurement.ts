@@ -666,7 +666,8 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     required: true,
     type: TableColumnType.Boolean,
     title: "Is Enabled",
-    description: "Whether this measurement is computed for maintenance events",
+    description:
+      "Whether maintenance events are measured by it. While it is off, its numbers are neither on charts nor on the events' pages, past ones included. They come back when it is on again.",
     defaultValue: true,
     isDefaultValueColumn: true,
   })

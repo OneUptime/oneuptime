@@ -969,7 +969,7 @@ export default class StatusPageSubscriber extends BaseModel {
     type: TableColumnType.JSON,
     title: "Subscribed to Event Types",
     description:
-      "Which event types is the subscriber subscribed to (like Incidents, Maintenance Events, Announcements)",
+      'The kinds of events the subscriber hears of, by name: "Incident", "Announcement" and "Scheduled Event" (a maintenance event). Used while Is Subscribed to All Event Types is off, on a status page that lets subscribers choose.',
   })
   public statusPageEventTypes?: Array<StatusPageEventType> = undefined;
 
