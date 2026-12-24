@@ -1,401 +1,22 @@
-//! Keystone login, OpenStack service HTTP calls, change-fact readers, and guarded command execution.
+//! What a command does with a cloud: a read, a change and what it touches, and the dry run that
+//! says so without making it.
 
+use super::connection::{
+    resolve_openstack_read_connection, resolve_openstack_write_connection, OpenStackConnection,
+};
+use super::session::{
+    CloudSession, NoAnswer, OpenStackRuntime, OpenStackServiceCall, ServiceResponse, TimeLimit,
+    MAX_OPENSTACK_RESPONSE_BYTES,
+};
 use super::*;
 use ou_resource_policy::openstack::OpenStackChangeReach;
-use reqwest::Client;
 use tokio::time::Instant;
 
 /// How much of a service's own words about a refusal is said.
 const MAX_API_MESSAGE_CHARS: usize = 500;
 
-// ---------------------------------------------------------------------------
-// Direct HTTP Keystone + OpenStack Service Client
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone)]
-pub(super) struct KeystoneSession {
-    token: String,
-    endpoints: HashMap<OpenStackApiService, String>,
-    /// Where they are, and every region of the cloud.
-    region: Option<String>,
-    regions: BTreeSet<String>,
-}
-
-pub(super) fn build_http_client(
-    conn: &OpenStackConnection,
-    timeout: Duration,
-) -> Result<reqwest::Client, String> {
-    let mut builder = crate::framework::agent_http_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .timeout(timeout)
-        .danger_accept_invalid_certs(!conn.verify_tls);
-
-    if let Some(ca_path) = &conn.ca_file {
-        let pem = fs::read(ca_path)
-            .map_err(|e| format!("Failed to read OpenStack CA file {ca_path}: {e}"))?;
-        let cert = reqwest::Certificate::from_pem(&pem)
-            .map_err(|e| format!("Invalid OpenStack CA certificate {ca_path}: {e}"))?;
-        builder = builder.add_root_certificate(cert);
-    }
-
-    builder
-        .build()
-        .map_err(|e| format!("Failed to construct OpenStack HTTP client: {e}"))
-}
-
-pub(super) fn build_keystone_auth_body(cred: &OpenStackCredential) -> Value {
-    match cred {
-        OpenStackCredential::ApplicationCredential { id, secret } => json!({
-            "auth": {
-                "identity": {
-                    "methods": ["application_credential"],
-                    "application_credential": {
-                        "id": id,
-                        "secret": secret
-                    }
-                }
-            }
-        }),
-        OpenStackCredential::Password {
-            username,
-            password,
-            user_domain_name,
-            user_domain_id,
-            project_name,
-            project_id,
-            project_domain_name,
-            project_domain_id,
-        } => {
-            let mut user = Map::new();
-            user.insert("name".to_string(), Value::String(username.clone()));
-            user.insert("password".to_string(), Value::String(password.clone()));
-            if let Some(id) = user_domain_id {
-                user.insert("domain".to_string(), json!({ "id": id }));
-            } else {
-                user.insert(
-                    "domain".to_string(),
-                    json!({ "name": user_domain_name.as_deref().unwrap_or("Default") }),
-                );
-            }
-
-            let mut auth = Map::new();
-            auth.insert(
-                "identity".to_string(),
-                json!({
-                    "methods": ["password"],
-                    "password": { "user": Value::Object(user) }
-                }),
-            );
-
-            if project_id.is_some() || project_name.is_some() {
-                let mut project = Map::new();
-                if let Some(pid) = project_id {
-                    project.insert("id".to_string(), Value::String(pid.clone()));
-                } else if let Some(pname) = project_name {
-                    project.insert("name".to_string(), Value::String(pname.clone()));
-                    if let Some(pdid) = project_domain_id {
-                        project.insert("domain".to_string(), json!({ "id": pdid }));
-                    } else {
-                        project.insert(
-                            "domain".to_string(),
-                            json!({ "name": project_domain_name.as_deref().unwrap_or("Default") }),
-                        );
-                    }
-                }
-                auth.insert(
-                    "scope".to_string(),
-                    json!({ "project": Value::Object(project) }),
-                );
-            }
-            json!({ "auth": Value::Object(auth) })
-        }
-    }
-}
-
-pub(super) async fn keystone_login(
-    client: &reqwest::Client,
-    conn: &OpenStackConnection,
-) -> Result<KeystoneSession, String> {
-    let url = format!("{}/auth/tokens", conn.auth_url.trim_end_matches('/'));
-    let body = build_keystone_auth_body(&conn.credential);
-    let resp = client
-        .post(&url)
-        .header(ACCEPT, "application/json")
-        .header(CONTENT_TYPE, "application/json")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Keystone login failed: {e}"))?;
-
-    let status = resp.status();
-    let token = resp
-        .headers()
-        .get("x-subject-token")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let raw_bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Failed reading Keystone login body: {e}"))?;
-    if !status.is_success() {
-        let preview = String::from_utf8_lossy(&raw_bytes);
-        return Err(format!(
-            "Keystone login returned HTTP {}: {}",
-            status.as_u16(),
-            redact_openstack_text(preview.trim())
-        ));
-    }
-    let token = token.ok_or_else(|| "Keystone response missing X-Subject-Token".to_string())?;
-    let parsed: Value = serde_json::from_slice(&raw_bytes)
-        .map_err(|e| format!("Invalid JSON in Keystone login response: {e}"))?;
-
-    let catalog = parsed
-        .get("token")
-        .and_then(|t| t.get("catalog"))
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
-    let all_services = [
-        OpenStackApiService::Compute,
-        OpenStackApiService::Placement,
-        OpenStackApiService::Network,
-        OpenStackApiService::Volume,
-        OpenStackApiService::Image,
-        OpenStackApiService::Identity,
-        OpenStackApiService::Sharev2,
-        OpenStackApiService::Dns,
-        OpenStackApiService::ObjectStore,
-        OpenStackApiService::Database,
-        OpenStackApiService::Metric,
-    ];
-
-    let region_of =
-        |endpoint: &Value| text_of(endpoint, "region_id").or_else(|| text_of(endpoint, "region"));
-    let regions: BTreeSet<String> = catalog
-        .iter()
-        .filter_map(|entry| entry.get("endpoints")?.as_array())
-        .flatten()
-        .filter_map(region_of)
-        .collect();
-    let region = conn
-        .region_name
-        .clone()
-        .or_else(|| regions.first().cloned());
-
-    let mut endpoints = HashMap::new();
-    for service in all_services {
-        'svc: for wanted_type in service.catalog_types() {
-            for entry in &catalog {
-                if entry.get("type").and_then(Value::as_str) != Some(*wanted_type) {
-                    continue;
-                }
-                let eps = entry
-                    .get("endpoints")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let picked = eps.iter().find(|ep| {
-                    let iface_ok = ep.get("interface").and_then(Value::as_str)
-                        == Some(conn.endpoint_interface.as_str());
-                    iface_ok && (region.is_none() || region_of(ep) == region)
-                });
-                if let Some(ep_url) = picked.and_then(|e| e.get("url")).and_then(Value::as_str) {
-                    endpoints.insert(service, to_service_base_url(service, ep_url));
-                    break 'svc;
-                }
-            }
-        }
-    }
-
-    Ok(KeystoneSession {
-        token,
-        endpoints,
-        region,
-        regions,
-    })
-}
-
-pub(super) struct ServiceResponse {
-    status: u16,
-    body_text: String,
-    json: Option<Value>,
-}
-
-pub(super) struct OpenStackServiceCall<'a> {
-    pub(super) service: OpenStackApiService,
-    pub(super) method: &'a str,
-    pub(super) path: &'a str,
-    pub(super) query: &'a BTreeMap<String, String>,
-    pub(super) extra_headers: &'a BTreeMap<String, String>,
-    pub(super) microversion: Option<&'a str>,
-    pub(super) body: Option<&'a Value>,
-}
-
-/// Why a call got no answer.
-struct NoAnswer {
-    message: String,
-    /// Whether the request went out: the cloud may then have done what it asks.
-    may_have_been_sent: bool,
-}
-
-/// What stops a call before anything of it is sent.
-impl From<String> for NoAnswer {
-    fn from(message: String) -> Self {
-        Self {
-            message,
-            may_have_been_sent: false,
-        }
-    }
-}
-
-pub(super) async fn call_openstack_service(
-    client: &reqwest::Client,
-    session: &KeystoneSession,
-    call: OpenStackServiceCall<'_>,
-) -> Result<ServiceResponse, String> {
-    send_openstack_call(client, session, call)
-        .await
-        .map_err(|no_answer| no_answer.message)
-}
-
-async fn send_openstack_call(
-    client: &reqwest::Client,
-    session: &KeystoneSession,
-    call: OpenStackServiceCall<'_>,
-) -> Result<ServiceResponse, NoAnswer> {
-    let OpenStackServiceCall {
-        service,
-        method,
-        path,
-        query,
-        extra_headers,
-        microversion,
-        body,
-    } = call;
-    let base = session.endpoints.get(&service).ok_or_else(|| {
-        let name = format!("{} ({})", service.display_name(), service.as_str());
-        let Some(region) = &session.region else {
-            return format!("Service {name} is not present in the Keystone catalog");
-        };
-        let regions: Vec<&str> = session.regions.iter().map(String::as_str).collect();
-        format!(
-            "Service {name} is not present in the Keystone catalog of region {region}. Regions in the catalog: {}. Name another with --os-region-name.",
-            regions.join(", ")
-        )
-    })?;
-
-    let mut url = if path.is_empty() {
-        base.clone()
-    } else {
-        format!(
-            "{}/{}",
-            base.trim_end_matches('/'),
-            path.trim_start_matches('/')
-        )
-    };
-    if !query.is_empty() {
-        let qs = query
-            .iter()
-            .map(|(k, v)| {
-                format!(
-                    "{}={}",
-                    utf8_percent_encode(k, URL_ENCODE_SET),
-                    utf8_percent_encode(v, URL_ENCODE_SET)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("&");
-        url.push('?');
-        url.push_str(&qs);
-    }
-
-    let mut headers = HeaderMap::new();
-    headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
-    let token_hdr = HeaderValue::from_str(&session.token)
-        .map_err(|_| "Keystone token contains invalid HTTP header characters".to_string())?;
-    headers.insert("x-auth-token", token_hdr);
-
-    match service {
-        OpenStackApiService::Compute => {
-            let mv = microversion.unwrap_or(WANTED_COMPUTE_MICROVERSION);
-            if let Ok(v) = HeaderValue::from_str(&format!("compute {mv}")) {
-                headers.insert("openstack-api-version", v);
-            }
-            if let Ok(v) = HeaderValue::from_str(mv) {
-                headers.insert("x-openstack-nova-api-version", v);
-            }
-        }
-        OpenStackApiService::Volume => {
-            if let Ok(v) = HeaderValue::from_str(&format!("volume {VOLUME_MICROVERSION}")) {
-                headers.insert("openstack-api-version", v);
-            }
-        }
-        OpenStackApiService::Placement => {
-            if let Ok(v) = HeaderValue::from_str(&format!("placement {PLACEMENT_MICROVERSION}")) {
-                headers.insert("openstack-api-version", v);
-            }
-        }
-        OpenStackApiService::Sharev2 => {
-            if let Ok(v) =
-                HeaderValue::from_str(&format!("shared-file-system {MANILA_MICROVERSION}"))
-            {
-                headers.insert("openstack-api-version", v.clone());
-                headers.insert("x-openstack-manila-api-version", v);
-            }
-        }
-        _ => {}
-    }
-
-    for (k, v) in extra_headers {
-        if let (Ok(name), Ok(val)) = (
-            reqwest::header::HeaderName::from_bytes(k.as_bytes()),
-            HeaderValue::from_str(v),
-        ) {
-            headers.insert(name, val);
-        }
-    }
-
-    let req_method = reqwest::Method::from_bytes(method.as_bytes())
-        .map_err(|e| format!("Invalid HTTP method {method}: {e}"))?;
-    let mut builder = client.request(req_method, &url).headers(headers);
-    if let Some(json_body) = body {
-        builder = builder.json(json_body);
-    }
-
-    let resp = builder.send().await.map_err(|e| NoAnswer {
-        may_have_been_sent: !(e.is_connect() || e.is_builder()),
-        message: format!("OpenStack {} request failed: {e}", service.display_name()),
-    })?;
-    let after_it_was_sent = |message: String| NoAnswer {
-        message,
-        may_have_been_sent: true,
-    };
-    let status = resp.status().as_u16();
-    let bytes = resp.bytes().await.map_err(|e| {
-        after_it_was_sent(format!(
-            "Failed reading {} response body: {e}",
-            service.display_name()
-        ))
-    })?;
-    if bytes.len() > MAX_OPENSTACK_RESPONSE_BYTES {
-        return Err(after_it_was_sent(format!(
-            "{} response exceeded 8 MiB safety limit",
-            service.display_name()
-        )));
-    }
-    let body_text = String::from_utf8_lossy(&bytes).into_owned();
-    let json = serde_json::from_slice::<Value>(&bytes).ok();
-    Ok(ServiceResponse {
-        status,
-        body_text,
-        json,
-    })
-}
-
 /// The text `key` of `row`, where it has one.
-fn text_of(row: &Value, key: &str) -> Option<String> {
+pub(super) fn text_of(row: &Value, key: &str) -> Option<String> {
     let text = row.get(key).and_then(Value::as_str)?;
     (!text.is_empty()).then(|| text.to_string())
 }
@@ -433,11 +54,10 @@ impl ChangeFacts {
     }
 }
 
-/// The reads a change and its dry run make, with the read credential, until `deadline`.
+/// The reads a change and its dry run make, with the read credential, in the time they have.
 struct ChangeReader<'a> {
-    client: &'a Client,
-    session: &'a KeystoneSession,
-    deadline: Instant,
+    cloud: &'a CloudSession<'a>,
+    time: TimeLimit,
 }
 
 impl ChangeReader<'_> {
@@ -462,17 +82,23 @@ impl ChangeReader<'_> {
             microversion: None,
             body: None,
         };
-        let name = service.display_name();
-        let sending = call_openstack_service(self.client, self.session, call);
-        let answer = tokio::time::timeout_at(self.deadline, sending)
+        let answer = self
+            .cloud
+            .call(&call, self.time)
             .await
-            .map_err(|_| format!("{name} did not answer GET {path} in time."))??;
+            .map_err(|no_answer| no_answer.message)?;
         if !(200..300).contains(&answer.status) {
             return Err(describe_refusal(service, "GET", path, &answer));
         }
+        let name = service.display_name();
+        let problem = if answer.is_cut {
+            "longer than the agent reads"
+        } else {
+            "not JSON"
+        };
         answer
             .json
-            .ok_or_else(|| format!("{name}'s answer to GET {path} is not JSON."))
+            .ok_or_else(|| format!("{name}'s answer to GET {path} is {problem}."))
     }
 
     /// The instance `id`. Nova shows one to anybody but an administrator only in their own
@@ -648,10 +274,10 @@ impl ChangeReader<'_> {
             .collect();
         let mut names = HashMap::new();
         for id in ids.into_iter().take(OPENSTACK_REACH_MAX_LISTED_PROJECTS) {
-            if Instant::now() >= self.deadline {
+            if self.time.left().is_zero() {
                 break;
             }
-            let path = format!("/projects/{}", utf8_percent_encode(id, URL_ENCODE_SET));
+            let path = format!("/projects/{id}");
             let read = self.get(OpenStackApiService::Identity, &path, &[]).await;
             let name = read
                 .ok()
@@ -664,105 +290,118 @@ impl ChangeReader<'_> {
     }
 }
 
-/// Executes a [`GuardedCommand`] for `AiResourceType::OpenStackCloud` directly against
-/// OpenStack REST endpoints using the configured read/write credentials.
+/// Runs one guarded `openstack` command as calls to the cloud's own APIs.
 pub async fn execute_openstack_guarded_command(
     config: &ResourceAiConfig,
     env: &EnvSource,
     guarded: &GuardedCommand,
 ) -> ResourceCommandExecutionResult {
-    let refused_prefix = refusal_prefix(Some(AiResourceType::OpenStackCloud));
-    let parsed = match parse_openstack_argv(&guarded.argv) {
-        OpenStackParseOutcome::Allowed(req) => req,
-        OpenStackParseOutcome::Denied(reason) => {
-            return ResourceCommandExecutionResult {
-                success: false,
-                exit_code: -1,
-                stdout: String::new(),
-                stderr: String::new(),
-                truncated: false,
-                error: Some(format!("{refused_prefix}: {reason}.")),
-            };
-        }
-    };
+    execute_with(config, env, guarded, &OpenStackRuntime::real(config)).await
+}
 
-    let mut read_conn = match resolve_openstack_read_connection(env) {
-        Ok(c) => c,
-        Err(err) => {
-            return ResourceCommandExecutionResult {
-                success: false,
-                exit_code: -1,
-                stdout: String::new(),
-                stderr: String::new(),
-                truncated: false,
-                error: Some(format!("{refused_prefix}: {err}")),
-            };
+/// A command that every check allowed, and what it is run with.
+struct Prepared {
+    request: OpenStackApiRequest,
+    read: OpenStackConnection,
+    /// What makes the change, where it is one.
+    write: Option<OpenStackConnection>,
+}
+
+/// Why the executor refuses a command that every check of the guard allowed, by its own
+/// settings: nothing is sent.
+pub(crate) fn prepare_refusal(env: &EnvSource, guarded: &GuardedCommand) -> Option<String> {
+    prepare(env, guarded).err()
+}
+
+/// What a command becomes, or why it is refused (`prepare`).
+fn prepare(env: &EnvSource, guarded: &GuardedCommand) -> Result<Prepared, String> {
+    let refused = refusal_prefix(Some(AiResourceType::OpenStackCloud));
+    let shown = &guarded.display_command;
+    // The analysis that gave the command its tier: its words are not read a second way.
+    let request = match parse_openstack_argv(&guarded.argv) {
+        OpenStackParseOutcome::Allowed(request) => *request,
+        OpenStackParseOutcome::Denied(reason) => {
+            return Err(format!(
+                "{refused}: its openstack translation refuses \"{shown}\": {reason}."
+            ));
         }
     };
+    let (is_read, tier) = (
+        guarded.tier == ResourceCommandTier::Read,
+        guarded.tier.as_str(),
+    );
+    if is_read != (request.method == "GET") {
+        let method = &request.method;
+        return Err(format!("{refused}: its policy reads \"{shown}\" as {tier} and as a {method}, which never go together, so it does not run."));
+    }
+    let change = match &request.dry_run_of {
+        Some(of) => &of.change,
+        None => &request.change,
+    };
+    if change.is_none() && (!is_read || request.dry_run_of.is_some()) {
+        return Err(format!("{refused}: \"{shown}\" is {tier}, and is none of the changes this agent makes, so it does not run."));
+    }
+    let with_prefix = |problem: String| format!("{refused}: {problem}");
+    let mut read = resolve_openstack_read_connection(env).map_err(with_prefix)?;
     // What the command says of a region comes before what the agent was set up with: a host can
     // have the same name in two.
-    if let Some(region) = &parsed.region_name {
-        read_conn.region_name = Some(region.clone());
+    if request.region_name.is_some() {
+        read.region_name.clone_from(&request.region_name);
     }
+    let write = if is_read {
+        None
+    } else {
+        Some(resolve_openstack_write_connection(env, &read).map_err(with_prefix)?)
+    };
+    Ok(Prepared {
+        request,
+        read,
+        write,
+    })
+}
 
+pub(super) async fn execute_with(
+    config: &ResourceAiConfig,
+    env: &EnvSource,
+    guarded: &GuardedCommand,
+    runtime: &OpenStackRuntime,
+) -> ResourceCommandExecutionResult {
     let started = Instant::now();
-    let timeout = Duration::from_millis(guarded.timeout_in_ms.max(1_000));
-    let read_client = match build_http_client(&read_conn, timeout) {
-        Ok(c) => c,
-        Err(err) => {
-            return ResourceCommandExecutionResult {
-                success: false,
-                exit_code: -1,
-                stdout: String::new(),
-                stderr: String::new(),
-                truncated: false,
-                error: Some(err),
-            };
-        }
+    let Prepared {
+        request,
+        read,
+        write,
+    } = match prepare(env, guarded) {
+        Ok(prepared) => prepared,
+        Err(refusal) => return never_ran(refusal),
     };
-
-    let read_session = match keystone_login(&read_client, &read_conn).await {
-        Ok(s) => s,
-        Err(err) => {
-            return ResourceCommandExecutionResult {
-                success: false,
-                exit_code: -1,
-                stdout: String::new(),
-                stderr: String::new(),
-                truncated: false,
-                error: Some(err),
-            };
-        }
+    let time = TimeLimit::since(
+        started,
+        Duration::from_millis(guarded.timeout_in_ms.max(1_000)),
+    );
+    let read_cloud = match CloudSession::new(runtime, &read) {
+        Ok(cloud) => cloud,
+        Err(problem) => return never_ran(problem),
     };
-
     let run = |change| ChangeRun {
         env,
         config,
         guarded,
         change,
-        read_conn: &read_conn,
-        read_client: &read_client,
-        read_session: &read_session,
-        refused_prefix: &refused_prefix,
+        read: &read,
+        read_cloud: &read_cloud,
         started,
-        timeout,
+        time,
     };
-
-    // 1. Dry run (`openstack dry-run <change>`).
-    if let Some(inner) = parsed.dry_run_of.as_deref() {
-        return match inner.change.as_ref() {
-            Some(change) => execute_openstack_dry_run(run(change)).await,
-            None => never_ran(format!("{refused_prefix}: dry-run target is not a change")),
-        };
+    // `openstack dry-run <change>`
+    let dry_run_of = request.dry_run_of.as_deref();
+    if let Some(change) = dry_run_of.and_then(|inner| inner.change.as_ref()) {
+        return execute_openstack_dry_run(run(change)).await;
     }
-
-    // 2. Write change (`SafeWrite` / `RiskyWrite`).
-    if let Some(change) = parsed.change.as_ref() {
-        return execute_openstack_write_change(run(change), &parsed).await;
+    if let (Some(change), Some(write)) = (&request.change, &write) {
+        return execute_openstack_write_change(run(change), &request, write, runtime).await;
     }
-
-    // 3. Regular Read route (`GET`).
-    execute_openstack_read_route(&read_client, &read_session, &parsed).await
+    execute_openstack_read_route(&read_cloud, &request, time).await
 }
 
 /// A change to make, or to say what it would touch.
@@ -771,21 +410,18 @@ struct ChangeRun<'a> {
     config: &'a ResourceAiConfig,
     guarded: &'a GuardedCommand,
     change: &'a OpenStackChange,
-    read_conn: &'a OpenStackConnection,
-    read_client: &'a Client,
-    read_session: &'a KeystoneSession,
-    refused_prefix: &'a str,
+    read: &'a OpenStackConnection,
+    read_cloud: &'a CloudSession<'a>,
     started: Instant,
-    timeout: Duration,
+    time: TimeLimit,
 }
 
 impl ChangeRun<'_> {
     /// Reads what the change touches, for at most `time` since the command started.
     fn reader(&self, time: Duration) -> ChangeReader<'_> {
         ChangeReader {
-            client: self.read_client,
-            session: self.read_session,
-            deadline: self.started + time,
+            cloud: self.read_cloud,
+            time: TimeLimit::since(self.started, time),
         }
     }
 
@@ -846,7 +482,7 @@ impl ChangeRun<'_> {
                 &self.config.write_targets,
             )
         })
-        .or_else(|| resolve_openstack_write_connection(self.env, self.read_conn).err())
+        .or_else(|| resolve_openstack_write_connection(self.env, self.read).err())
         .or_else(|| {
             let name = &running?.name;
             Some(format!("Nova only takes an evacuation once the instance's host is down, and nova-compute on {name} reads up. Evacuating a host that is alive would run an instance twice."))
@@ -856,7 +492,7 @@ impl ChangeRun<'_> {
 
 /// `openstack dry-run <change>`: every read a change makes first, and no change (`runDryRun`).
 async fn execute_openstack_dry_run(run: ChangeRun<'_>) -> ResourceCommandExecutionResult {
-    let reader = run.reader(run.timeout);
+    let reader = run.reader(run.time.whole);
     let facts = reader.facts(run.change, true).await;
     let project_names = reader.project_names(&facts).await;
     let reach = run.reach(&facts, &project_names, run.would_be_refused(&facts));
@@ -896,21 +532,19 @@ fn never_ran(error: String) -> ResourceCommandExecutionResult {
 async fn execute_openstack_write_change(
     run: ChangeRun<'_>,
     request: &OpenStackApiRequest,
+    write: &OpenStackConnection,
+    runtime: &OpenStackRuntime,
 ) -> ResourceCommandExecutionResult {
     let ChangeRun {
         config,
         guarded,
         change,
-        refused_prefix,
         ..
     } = run;
-    let write_conn = match resolve_openstack_write_connection(run.env, run.read_conn) {
-        Ok(c) => c,
-        Err(err) => return never_ran(format!("{refused_prefix}: {err}")),
-    };
+    let refused_prefix = refusal_prefix(Some(AiResourceType::OpenStackCloud));
 
     // Half of its time at most to read, however many instances it names: the rest is the calls'.
-    let facts = run.reader(run.timeout / 2).facts(change, false).await;
+    let facts = run.reader(run.time.whole / 2).facts(change, false).await;
     if let Some(problem) = facts.problems.first() {
         return never_ran(format!(
             "{refused_prefix}: it could not read what \"{}\" would touch, so it changed nothing. {problem}",
@@ -927,16 +561,11 @@ async fn execute_openstack_write_change(
         return never_ran(format!("{refused_prefix}: {scope_refusal}"));
     }
 
-    let write_client = match build_http_client(&write_conn, run.timeout) {
-        Ok(c) => c,
-        Err(err) => return never_ran(err),
+    let write_cloud = match CloudSession::new(runtime, write) {
+        Ok(cloud) => cloud,
+        Err(problem) => return never_ran(problem),
     };
-    let write_session = match keystone_login(&write_client, &write_conn).await {
-        Ok(s) => s,
-        Err(err) => return never_ran(err),
-    };
-
-    let made = make_change(&run, request, &write_client, &write_session).await;
+    let made = make_change(&write_cloud, request, run.time).await;
     if !made.may_have_happened {
         return never_ran(
             made.failure.unwrap_or_else(|| {
@@ -989,10 +618,9 @@ struct ChangeMade {
 
 /// Sends the calls of a change, one after the other, for as long as it has time.
 async fn make_change(
-    run: &ChangeRun<'_>,
+    cloud: &CloudSession<'_>,
     request: &OpenStackApiRequest,
-    client: &Client,
-    session: &KeystoneSession,
+    time: TimeLimit,
 ) -> ChangeMade {
     let service = request.service.display_name();
     let mut made = ChangeMade {
@@ -1010,20 +638,7 @@ async fn make_change(
             microversion: request.microversion.as_deref(),
             body: request.body.as_ref(),
         };
-        let sending = send_openstack_call(client, session, call);
-        let answer = tokio::time::timeout_at(run.started + run.timeout, sending)
-            .await
-            .unwrap_or_else(|_| {
-                Err(NoAnswer {
-                    message: format!(
-                        "Killed (timeout {}ms): no answer for {service}'s {} {path} in time.",
-                        run.timeout.as_millis(),
-                        request.method
-                    ),
-                    may_have_been_sent: true,
-                })
-            });
-        match answer {
+        match cloud.call(&call, time).await {
             Ok(answer) if (200..300).contains(&answer.status) => {
                 made.may_have_happened = true;
                 made.lines.push(format!(
@@ -1067,7 +682,7 @@ fn describe_refusal(
     let service = service.display_name();
     let is_change = method != "GET";
     let advice = match answer.status {
-        401 => format!(" {service} did not accept the token of the {} credential: check that {service}'s keystonemiddleware can validate tokens, and that the credential's access rules, where it has any, name this path.", if is_change { "write" } else { "read" }),
+        401 => format!(" {service} did not accept the token of the {} credential. Check that {service}'s keystonemiddleware can validate tokens, and that the credential's access rules, where it has any, name this path.", if is_change { "write" } else { "read" }),
         403 if is_change => " The write credential may not make this change. The OpenStack agent's README says how to give it the least it needs, on each way of deploying a cloud.".to_string(),
         403 => " The read credential may not read this. The OpenStack agent's README says what each level of access sees.".to_string(),
         404 => format!(" This cloud has no such thing, or {service} here does not have this API."),
@@ -1090,7 +705,7 @@ fn describe_refusal(
 
 /// What a service's error answer says (`readApiErrorMessage`): Nova and Cinder wrap it in the
 /// error's own name, Neutron in NeutronError, Keystone in error and Placement in errors.
-fn read_api_error_message(body: &Value) -> Option<String> {
+pub(super) fn read_api_error_message(body: &Value) -> Option<String> {
     let said = |of: &Value, key: &str| of.get(key).and_then(Value::as_str).map(str::to_string);
     let text = match body.pointer("/errors/0") {
         Some(first) => [said(first, "title"), said(first, "detail")]
@@ -1115,37 +730,48 @@ fn read_api_error_message(body: &Value) -> Option<String> {
 }
 
 async fn execute_openstack_read_route(
-    read_client: &Client,
-    read_session: &KeystoneSession,
+    cloud: &CloudSession<'_>,
     parsed: &OpenStackApiRequest,
+    time: TimeLimit,
 ) -> ResourceCommandExecutionResult {
-    let resp = match call_openstack_service(
-        read_client,
-        read_session,
-        OpenStackServiceCall {
-            service: parsed.service,
-            method: &parsed.method,
-            path: &parsed.path,
-            query: &parsed.query,
-            extra_headers: &parsed.headers,
-            microversion: parsed.microversion.as_deref(),
-            body: None,
-        },
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(err) => {
+    let call = OpenStackServiceCall {
+        service: parsed.service,
+        method: &parsed.method,
+        path: &parsed.path,
+        query: &parsed.query,
+        extra_headers: &parsed.headers,
+        microversion: parsed.microversion.as_deref(),
+        body: None,
+    };
+    let resp = match cloud.call(&call, time).await {
+        Ok(answer) => answer,
+        Err(NoAnswer {
+            message,
+            may_have_been_sent,
+        }) => {
+            let result = never_ran(message);
+            // The cloud was asked, which the output says: a result without any reads as a
+            // command that never ran.
+            let stderr = result.error.clone().filter(|_| may_have_been_sent);
             return ResourceCommandExecutionResult {
-                success: false,
-                exit_code: -1,
-                stdout: String::new(),
-                stderr: String::new(),
-                truncated: false,
-                error: Some(err),
+                stderr: stderr.unwrap_or_default(),
+                ..result
             };
         }
     };
+    if resp.is_cut {
+        let service = parsed.service.display_name();
+        let limit = MAX_OPENSTACK_RESPONSE_BYTES / (1024 * 1024);
+        let message = format!("{service}'s answer is longer than the {limit} MiB the agent reads. Ask for less, e.g. with --limit.");
+        return ResourceCommandExecutionResult {
+            success: false,
+            exit_code: 1,
+            stdout: String::new(),
+            stderr: message.clone(),
+            truncated: false,
+            error: Some(format!("Exit code 1: {message}")),
+        };
+    }
 
     if !(200..300).contains(&resp.status) {
         let msg = format!(
@@ -1216,3 +842,6 @@ pub fn format_resource_output(result: &ResourceCommandExecutionResult) -> String
     }
     parts.join("\n")
 }
+
+#[cfg(test)]
+mod tests;

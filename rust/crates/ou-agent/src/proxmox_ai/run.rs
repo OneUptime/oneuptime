@@ -4,8 +4,8 @@ use super::connection::{PveConnection, PveNode, PVE_API_BASE_PATH};
 use super::render::text_value;
 use super::{finish, redact_text, shown_answer, words, PveCall};
 use crate::direct_http::{
-    direct_transport, file_problem, DirectError, DirectRequest, DirectResponse, DirectTransport,
-    FailureKind, Trust,
+    direct_transport, encode_params, encode_path, file_problem, DirectError, DirectRequest,
+    DirectResponse, DirectTransport, FailureKind, Trust,
 };
 use crate::resource_ai::{never_ran, ResourceAiConfig, ResourceCommandExecutionResult};
 use crate::xcp_ng_ai::json::shorten;
@@ -15,7 +15,6 @@ use ou_resource_policy::proxmox::{
     parse_proxmox_command, ProxmoxApiMethod, ProxmoxApiRequest, PVESH_PROGRAM,
 };
 use parking_lot::Mutex;
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -38,18 +37,6 @@ pub(super) const TASK_WAIT_HEADROOM: Duration = Duration::from_millis(1_500);
 
 /// The most lines of a failed task's log that are printed.
 pub(super) const MAX_TASK_LOG_LINES: usize = 50;
-
-/// What `encodeURIComponent` leaves as it is.
-const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'!')
-    .remove(b'~')
-    .remove(b'*')
-    .remove(b'\'')
-    .remove(b'(')
-    .remove(b')');
 
 /// The endpoint of the node that answered this agent last.
 static ANSWERED_LAST: LazyLock<Arc<Mutex<Option<String>>>> = LazyLock::new(Arc::default);
@@ -127,28 +114,16 @@ impl PveEnvelope {
     }
 }
 
-/// `application/x-www-form-urlencoded`, as a query and as a body.
-fn encode_params(params: &[(String, String)]) -> String {
-    let encoded = |text: &str| utf8_percent_encode(text, URI_COMPONENT).to_string();
-    let pairs: Vec<String> = params
-        .iter()
-        .map(|(name, value)| format!("{}={}", encoded(name), encoded(value)))
-        .collect();
-    pairs.join("&")
+/// The parameters of a request, as a read's query and as a change's body.
+fn params_of(request: &ProxmoxApiRequest) -> String {
+    encode_params(request.params.iter().map(|(name, value)| (name, value)))
 }
 
-/// The path of a request on a node, with the parameters of a read as its query. Each segment is
-/// encoded on its own: a task's id holds ":", "@" and "!".
+/// The path of a request on a node, with the parameters of a read as its query.
 fn request_path(request: &ProxmoxApiRequest) -> String {
-    let segments: Vec<String> = request
-        .path
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .map(|segment| utf8_percent_encode(segment, URI_COMPONENT).to_string())
-        .collect();
-    let path = format!("{PVE_API_BASE_PATH}/{}", segments.join("/"));
+    let path = format!("{PVE_API_BASE_PATH}{}", encode_path(&request.path));
     if request.method == ProxmoxApiMethod::Get && !request.params.is_empty() {
-        format!("{path}?{}", encode_params(&request.params))
+        format!("{path}?{}", params_of(request))
     } else {
         path
     }
@@ -329,7 +304,7 @@ impl PveRuntime {
         ];
         let (method, body) = match request.method {
             ProxmoxApiMethod::Get => (Method::GET, None),
-            ProxmoxApiMethod::Post => (Method::POST, Some(encode_params(&request.params))),
+            ProxmoxApiMethod::Post => (Method::POST, Some(params_of(request))),
         };
         if let Some(body) = &body {
             let form = "application/x-www-form-urlencoded".to_string();
