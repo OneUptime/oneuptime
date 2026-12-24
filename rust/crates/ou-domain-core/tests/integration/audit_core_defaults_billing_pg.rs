@@ -40,8 +40,8 @@ use ou_db_pg::testing::{fresh_pool, owed_notices};
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, DeleteBy, HookContext,
     InteractionProps, ModelHooks, OnDelete, PermissionRefreshRelay, PgHookRegistry, PgRow,
-    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, StepsLeft, UpdateBy,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_core::billing_projects::{
     billing_error_to_domain, format_usd_amount_text, PlanChanged, ProjectBillingHooks,
@@ -68,7 +68,7 @@ use ou_domain_core::project_defaults::{
     assert_project_telemetry_retention_within_limit, assert_public_note_approval_can_turn_on,
     assert_require_on_call_policy_can_turn_on, check_numbers_start_above_highest,
     check_security_case_ai_hold_priority, count_incoming_request_secrets,
-    end_on_call_time_logs_for_team, leave_project,
+    end_on_call_time_logs_for_team, leave_project, LeftProject,
 };
 use ou_domain_core::{
     build_router, CoreDomainConfig, CoreDomainState, DomainError, GitHubAppConfig, GitHubClient,
@@ -853,15 +853,10 @@ async fn leave_project_respects_smallint_post_resolved_states_and_cleans_resourc
     let service = make_service(pool);
     let rosters = ScheduleRosterRefresherRelay::new();
 
-    // Invalid UUIDs safely return default report / 0
+    // Invalid UUIDs safely return 0
     assert_eq!(
         end_on_call_time_logs_for_team(pool, "bad", "bad", "bad").await,
         0
-    );
-    assert!(
-        !leave_project(&service, &rosters, "bad", "bad", true)
-            .await
-            .ran
     );
 
     let project_id = insert_project(pool, "LeaveCo").await?;
@@ -1083,9 +1078,16 @@ async fn leave_project_respects_smallint_post_resolved_states_and_cleans_resourc
     .await?;
 
     // Run leave_project (user has 0 remaining accepted memberships)
-    let (user, project) = (user_id.to_string(), project_id.to_string());
-    let report = leave_project(&service, &rosters, &user, &project, true).await;
+    let person = LeftProject {
+        user_id,
+        project_id,
+        had_joined: true,
+        at: Utc::now(),
+    };
+    let left = StepsLeft::default();
+    let report = leave_project(&service, &rosters, &person, &left).await;
     assert!(report.ran);
+    assert!(!left.are_any());
     assert_eq!(report.ended_time_logs, 1);
     assert!(report.personal_feed_disabled);
     assert_eq!(report.rotated_shared_feeds, 1);
@@ -1130,11 +1132,8 @@ async fn leave_project_respects_smallint_post_resolved_states_and_cleans_resourc
     .bind(user_id)
     .execute(pool)
     .await?;
-    assert!(
-        !leave_project(&service, &rosters, &user, &project, true)
-            .await
-            .ran
-    );
+    let report = leave_project(&service, &rosters, &person, &left).await;
+    assert!(!report.ran && !left.are_any());
 
     Ok(())
 }

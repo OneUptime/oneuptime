@@ -1,8 +1,13 @@
 //! Who is out of a project once memberships of theirs are deleted.
 
+use super::{leave_project, LeftProject};
 use async_trait::async_trait;
+use chrono::Utc;
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::reads_with_delete::ReadsWithDelete;
-use ou_db_pg::{DbError, PostgresErrorTranslator};
+use ou_db_pg::{DbError, PgService, PostgresErrorTranslator, StepsLeft};
+use ou_model_hooks::ScheduleRosterRefresherRelay;
+use ou_workers::after_a_change::settle;
 use parking_lot::Mutex;
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,9 +32,10 @@ pub(super) fn is_out(had_joined: bool, has_joined: Option<bool>) -> bool {
 #[derive(Debug)]
 pub(crate) struct WhoLeft {
     people: BTreeSet<PersonOfProject>,
-    /// Who of them had a membership before the delete, and whether they had joined; once it is
-    /// through, those of them alone who are out.
-    found: Mutex<BTreeMap<PersonOfProject, bool>>,
+    /// Who of them had a membership before the delete, and whether they had joined.
+    had: Mutex<BTreeMap<PersonOfProject, bool>>,
+    /// Once the delete is through, those of them who are out, each with the job that goes with it.
+    left: Mutex<Vec<(LeftProject, JobWithRecord)>>,
 }
 
 impl WhoLeft {
@@ -37,13 +43,26 @@ impl WhoLeft {
     pub(crate) fn of(people: impl IntoIterator<Item = PersonOfProject>) -> Self {
         Self {
             people: people.into_iter().collect(),
-            found: Mutex::default(),
+            had: Mutex::default(),
+            left: Mutex::default(),
         }
     }
 
-    /// Who left which project, and whether they had joined it: nobody before the delete is done.
-    pub(crate) fn take(&self) -> BTreeMap<PersonOfProject, bool> {
-        std::mem::take(&mut *self.found.lock())
+    /// Takes away what each of those who are out leaves behind ([`leave_project`]), once the
+    /// delete is through. What could not be done is left to the job that went with the delete.
+    pub(crate) async fn clean_up(
+        &self,
+        service: &PgService,
+        rosters: &ScheduleRosterRefresherRelay,
+    ) {
+        let who_left = std::mem::take(&mut *self.left.lock());
+        for (person, job) in who_left {
+            let left = StepsLeft::default();
+            leave_project(service, rosters, &person, &left).await;
+            if let Some(pool) = service.primary_pool() {
+                settle(pool, &job, &left).await;
+            }
+        }
     }
 
     fn people_and_projects(&self) -> (Vec<Uuid>, Vec<Uuid>) {
@@ -95,15 +114,30 @@ impl ReadsWithDelete for WhoLeft {
         .await
         .map_err(read_error)?;
         let had = self.memberships(connection).await?;
-        *self.found.lock() = had;
+        *self.had.lock() = had;
         Ok(())
     }
 
     async fn after(&self, connection: &mut PgConnection) -> Result<(), DbError> {
-        let have = self.memberships(connection).await?;
-        self.found
-            .lock()
-            .retain(|person, had_joined| is_out(*had_joined, have.get(person).copied()));
+        let have = self.memberships(&mut *connection).await?;
+        let had = std::mem::take(&mut *self.had.lock());
+        let mut left = Vec::new();
+        for (person, had_joined) in had {
+            if !is_out(had_joined, have.get(&person).copied()) {
+                continue;
+            }
+            let (user_id, project_id) = person;
+            let person = LeftProject {
+                user_id,
+                project_id,
+                had_joined,
+                at: Utc::now(),
+            };
+            let job = person.job();
+            job.queue_on(&mut *connection).await.map_err(read_error)?;
+            left.push((person, job));
+        }
+        *self.left.lock() = left;
         Ok(())
     }
 }
