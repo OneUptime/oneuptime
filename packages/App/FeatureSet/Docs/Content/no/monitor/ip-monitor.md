@@ -103,6 +103,8 @@ En ny IP-monitor starter med to kriterier:
 
 Kriterier sjekkes fra topp til bunn, og det første som samsvarer, avgjør hva som skjer. Når ingen samsvarer, viser monitoren standardstatusen sin: **I drift**, med mindre du velger en annen under **Flere felt** under kriteriene.
 
+En adresse som ikke svarer på noen av ekkoforespørslene, har et pakketap på 100 %, så et kriterium for **Pakketap (i %)** samsvarer også. Sett det under kriteriet for **Er tilkoblet**, slik at adressen merkes som offline og ikke bare som redusert. Står det over, sjekker OneUptime likevel kriteriet for **Er tilkoblet** først når det ikke kommer noe svar tilbake.
+
 ### Evaluering over en tidsperiode
 
 **Evaluer disse kriteriene over en tidsperiode** er en avkrysningsboks under et filter, som tilbys for **Er tilkoblet**, **Svartid (i ms)**, **Pakketap (i %)**, **Jitter (i ms)** og **Er tidsavbrudd for forespørsel**. Slå den på for å vurdere et vindu av tidligere sjekker i stedet for bare den siste: velg en aggregering under **Evaluer** og et vindu fra 2 minutter til 24 timer under **For de siste**.
@@ -153,7 +155,9 @@ Sonden som kjørte sjekken, har ingen IPv6-tilkobling; feilmeldingen sier det. K
 :::
 
 :::details Pakketap og jitter er tomme
-Sonden som kjørte sjekken, kan ikke sende ping, så den sjekket i stedet TCP-port `80`, som ikke måler noen av dem. Kjør monitoren på en sonde som får sende ICMP.
+Hvis bare jitter er tom, svarte adressen ikke på noen av ekkoforespørslene: pakketapet er 100 %, og uten svar er det ingen jitter.
+
+Hvis begge er tomme, sendte sonden ingen ping. En sonde som ikke kan sende ping, sjekker i stedet TCP-port `80`, som ikke måler noen av dem. Kjør monitoren på en sonde som får sende ICMP.
 :::
 
 ## Neste steg
