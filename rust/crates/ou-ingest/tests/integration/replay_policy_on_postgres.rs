@@ -1,15 +1,16 @@
 //! Session replay's policies and liveness on Node's own rows: the
 //! `RumApplication` an application identifier names, read as Node's
-//! `SessionReplayGateCache` reads it and made on first sight as Node's
-//! `findOrCreateByAppIdentifier` makes it; the project's kill key on
-//! Valkey; and an application seen alive written as Node's
+//! `SessionReplayGateCache` reads it, made on first sight as Node's
+//! `findOrCreateByAppIdentifier` makes it and read again as soon as it
+//! changes; and an application seen alive written as Node's
 //! `ResourceHeartbeat` writes it, gated on Valkey across processes.
 use crate::logged::Logged;
 use async_trait::async_trait;
-use fred::prelude::{Builder, Expiration, KeysInterface};
+use fred::prelude::{Builder, KeysInterface};
 use ou_billing::SubscriptionPlans;
 use ou_cache::generations::dispatch_bump_message;
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::testing::ValkeyAway;
+use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_db_pg::{
     find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy,
@@ -21,7 +22,7 @@ use ou_ingest::replay_policy::{
     SessionReplayPolicyResolution, SessionReplayPolicySource,
 };
 use ou_ingest::replay_valkey::{ReplayValkey, ValkeyReplay};
-use ou_model_hooks::rum_application::replay_gate::{kill_key, REPLAY_SETTINGS_NAMESPACE};
+use ou_model_hooks::rum_application::replay_gate::REPLAY_SETTINGS_NAMESPACE;
 use ou_model_hooks::rum_application::replay_plan::ReplayPlans;
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_telemetry::ttl_cache::ManualClock;
@@ -397,18 +398,20 @@ async fn an_application_first_seen_is_made_as_node_makes_it() -> TestResult {
     Ok(())
 }
 
+/// A policy is kept a minute. A server that hears of no change still asks every second which
+/// generation the project's settings are of, and the server that saves a change writes a new one.
 #[tokio::test]
-async fn a_policy_is_kept_a_minute_and_a_kill_key_felt_within_five_seconds() -> TestResult {
+async fn a_policy_is_kept_a_minute_and_a_change_elsewhere_felt_within_a_second() -> TestResult {
     let Some(db) = db().await? else {
         return Ok(());
     };
-    let Some((backend, valkey)) = valkey().await? else {
+    let Some((backend, _)) = valkey().await? else {
         return Ok(());
     };
     let (pool, project) = (&db.pool, db.project_id.as_str());
     let clock = ManualClock::new();
     let source = Arc::new(PgSessionReplayPolicySource::new(pool.clone()));
-    let gate = SessionReplayGate::new(source.clone(), Some(valkey), clock.clone());
+    let gate = SessionReplayGate::new(source.clone(), Some(backend.clone()), clock.clone());
     assert!(
         format!("{gate:?}").starts_with("SessionReplayGate { source: PgSessionReplayPolicySource")
     );
@@ -424,7 +427,7 @@ async fn a_policy_is_kept_a_minute_and_a_kill_key_felt_within_five_seconds() -> 
         Some(100.0)
     );
 
-    // A change is read once the minute is up.
+    // A change that nobody is told of is read once the minute is up.
     execute(
         pool,
         r#"UPDATE "RumApplication" SET "sessionReplaySamplePercentage" = 50 WHERE "_id" = $1::uuid"#,
@@ -441,37 +444,34 @@ async fn a_policy_is_kept_a_minute_and_a_kill_key_felt_within_five_seconds() -> 
         Some(50.0)
     );
 
-    // The project's kill key, read at most every five seconds.
-    let key = kill_key(project);
-    let _: Option<String> = backend
-        .client()
-        .set(&key, "1", Some(Expiration::EX(300)), None, false)
+    // One that another server saved, once the second is up.
+    execute(
+        pool,
+        r#"UPDATE "RumApplication" SET "sessionReplaySamplePercentage" = 25 WHERE "_id" = $1::uuid"#,
+        &shop,
+    )
+    .await?;
+    let generation = format!("{REPLAY_SETTINGS_NAMESPACE}-{project}");
+    let kept_for = Duration::from_secs(300);
+    backend
+        .set(&generation, "saved elsewhere".to_string(), kept_for)
         .await?;
     assert_eq!(
         sample(&gate.resolve_policy(project, "shop").await?),
         Some(50.0)
     );
-    clock.advance(Duration::from_millis(5_001));
-    assert_eq!(
-        gate.resolve_policy(project, "shop").await?,
-        refused(SessionReplayPolicyRefusal::ProjectKilled)
-    );
-    let _: u64 = backend.client().del(&key).await?;
-    assert_eq!(
-        gate.resolve_policy(project, "shop").await?,
-        refused(SessionReplayPolicyRefusal::ProjectKilled)
-    );
-    clock.advance(Duration::from_millis(5_001));
+    clock.advance(Duration::from_millis(1_001));
     assert_eq!(
         sample(&gate.resolve_policy(project, "shop").await?),
-        Some(50.0)
+        Some(25.0)
     );
+    backend.delete(&generation).await?;
 
-    // A kill key that cannot be read kills nothing.
-    let unread = SessionReplayGate::new(source, Some(unreachable_valkey()?), clock.clone());
+    // While Valkey does not answer, a server goes by the rows it reads.
+    let alone = SessionReplayGate::new(source, Some(Arc::new(ValkeyAway)), clock);
     assert_eq!(
-        sample(&unread.resolve_policy(project, "shop").await?),
-        Some(50.0)
+        sample(&alone.resolve_policy(project, "shop").await?),
+        Some(25.0)
     );
     Ok(())
 }
@@ -483,9 +483,6 @@ async fn a_policy_is_kept_a_minute_and_a_kill_key_felt_within_five_seconds() -> 
 #[tokio::test]
 async fn recording_begins_and_stops_with_the_plan() -> TestResult {
     let Some(db) = db().await? else {
-        return Ok(());
-    };
-    let Some((backend, valkey)) = valkey().await? else {
         return Ok(());
     };
     let (pool, project) = (&db.pool, db.project_id.as_str());
@@ -506,7 +503,7 @@ async fn recording_begins_and_stops_with_the_plan() -> TestResult {
     let source = PgSessionReplayPolicySource::new(pool.clone());
     let billed = source.clone().on_plans(ReplayPlans::sold(plans));
     let clock = ManualClock::new();
-    let gate = SessionReplayGate::new(Arc::new(billed), Some(valkey), clock.clone());
+    let gate = SessionReplayGate::new(Arc::new(billed), None, clock.clone());
     let shop = insert_app(pool, project, "shop").await?;
     let move_to = |plan: Option<&'static str>| {
         sqlx::query(r#"UPDATE "Project" SET "paymentProviderPlanId" = $1 WHERE "_id" = $2::uuid"#)
@@ -542,99 +539,99 @@ async fn recording_begins_and_stops_with_the_plan() -> TestResult {
         assert_eq!(policy_id(&resolution), Some(shop.clone()), "{plan:?}");
     }
 
-    // The project's kill key ends its events too, on every plan.
-    let key = kill_key(project);
-    let _: Option<String> = backend
-        .client()
-        .set(&key, "1", Some(Expiration::EX(300)), None, false)
-        .await?;
-    clock.advance(Duration::from_millis(5_001));
-    let killed = gate.resolve_policy(project, "shop").await?;
-    let _: u64 = backend.client().del(&key).await?;
-    assert_eq!(killed, refused(SessionReplayPolicyRefusal::ProjectKilled));
+    // The project's own switch ends its events too, on every plan.
+    execute(
+        pool,
+        r#"UPDATE "Project" SET "isSessionReplayAllowed" = false WHERE "_id" = $1::uuid"#,
+        project,
+    )
+    .await?;
+    clock.advance(Duration::from_millis(60_001));
+    let off = gate.resolve_policy(project, "shop").await?;
+    assert_eq!(off, refused(SessionReplayPolicyRefusal::ProjectNotAllowed));
     Ok(())
 }
 
-/// A project that lets its applications record.
-const ALLOWED: ProjectReplay = ProjectReplay {
-    is_allowed: true,
-    is_in_plan: true,
-};
-
-/// A server that hears of no change goes on with the settings it has.
-#[derive(Debug)]
-struct OldSettings(Option<RumApplicationRow>);
-
-#[async_trait]
-impl SessionReplayPolicySource for OldSettings {
-    async fn project_replay(&self, _: &str) -> Result<Option<ProjectReplay>, PolicyReadError> {
-        Ok(Some(ALLOWED))
+/// What each server says to a recorder of `application` that runs: nothing, or why it stops.
+async fn refusals(
+    servers: &[SessionReplayGate; 2],
+    project: &str,
+    application: &str,
+) -> Result<[Option<SessionReplayPolicyRefusal>; 2], PolicyReadError> {
+    let mut said = [None; 2];
+    for (server, said) in servers.iter().zip(&mut said) {
+        let resolution = server.resolve_running_policy(project, application).await?;
+        assert_eq!(resolution.policy.is_none(), resolution.refusal.is_some());
+        *said = resolution.refusal;
     }
-
-    async fn find_application(
-        &self,
-        _: &str,
-        _: &str,
-    ) -> Result<Option<RumApplicationRow>, PolicyReadError> {
-        Ok(self.0.clone())
-    }
-
-    async fn create_application(&self, _: &str, _: &str) -> Result<(), PolicyReadError> {
-        Ok(())
-    }
+    Ok(said)
 }
 
-/// Whoever switches the recording off, for an application or the whole project, or deletes the
-/// application, has nothing more recorded: at once by the server that saved it, and within six
-/// seconds by one that did not hear of it. Switched on again, it is recorded as soon.
+/// Whoever switches the recording off for an application, or deletes it, stops the recorders of
+/// that one, and whoever switches it off for the project stops all of them: at once, on every
+/// server that keeps the policies, and as soon again when it is switched on (#20649).
 #[tokio::test]
-async fn replay_that_is_switched_off_stops_at_once() -> TestResult {
+async fn a_replay_switch_stops_what_it_is_for_at_once_and_nothing_else() -> TestResult {
     let Some(db) = db().await? else {
         return Ok(());
     };
-    let Some((backend, valkey)) = valkey().await? else {
+    let Some((backend, _)) = valkey().await? else {
         return Ok(());
     };
     let (pool, project) = (&db.pool, db.project_id.as_str());
-    let shop = insert_app(pool, project, "shop").await?;
+    insert_app(pool, project, "shop").await?;
+    let office = insert_app(pool, project, "office").await?;
     let source = Arc::new(PgSessionReplayPolicySource::new(pool.clone()));
-    let old = Arc::new(OldSettings(source.find_application(project, "shop").await?));
+    // Its clock stands still: nothing that is kept runs out.
     let clock = ManualClock::new();
-    let saved_it = SessionReplayGate::new(source, Some(valkey.clone()), clock.clone());
-    let another = SessionReplayGate::new(old, Some(valkey), clock.clone());
+    let server = || SessionReplayGate::new(source.clone(), Some(backend.clone()), clock.clone());
+    let servers = [server(), server()];
     let service = hooked_service(pool, Some(backend.clone()))?;
     let root = InteractionProps::root();
+    for application in ["shop", "office"] {
+        assert_eq!(refusals(&servers, project, application).await?, [None; 2]);
+    }
 
-    for (table, id, column) in [
-        ("RumApplication", shop.as_str(), "isSessionReplayEnabled"),
-        ("Project", project, "isSessionReplayAllowed"),
+    let of_office = ("RumApplication", office.as_str(), "isSessionReplayEnabled");
+    let of_project = ("Project", project, "isSessionReplayAllowed");
+    let itself = Some(SessionReplayPolicyRefusal::ApplicationNotEnabled);
+    let its_project = Some(SessionReplayPolicyRefusal::ProjectNotAllowed);
+    for ((table, id, switch), is_on, in_shop, in_office) in [
+        (of_office, false, None, itself),
+        (of_office, true, None, None),
+        (of_project, false, its_project, its_project),
+        (of_project, true, None, None),
     ] {
         let table = find_table(table).ok_or("no such table")?;
-        for gate in [&saved_it, &another] {
-            assert!(policy_id(&gate.resolve_policy(project, "shop").await?).is_some());
-        }
-        for is_on in [false, true] {
-            let data = json!({ column: is_on });
-            let data = data.as_object().cloned().unwrap_or_default();
-            let update = UpdateBy::by_id(Uuid::parse_str(id)?, data, root.clone());
-            assert_eq!(service.update_by(table, update).await?, 1);
-            let resolved = saved_it.resolve_policy(project, "shop").await?;
-            assert_eq!(resolved.policy.is_some(), is_on, "{column} {is_on}");
-            clock.advance(Duration::from_secs(6));
-            let resolved = another.resolve_policy(project, "shop").await?;
-            assert_eq!(resolved.policy.is_some(), is_on, "{column} {is_on}");
+        let data = json!({ switch: is_on });
+        let data = data.as_object().cloned().unwrap_or_default();
+        let update = UpdateBy::by_id(Uuid::parse_str(id)?, data, root.clone());
+        assert_eq!(service.update_by(table, update).await?, 1);
+        for (application, expected) in [("shop", in_shop), ("office", in_office)] {
+            assert_eq!(
+                refusals(&servers, project, application).await?,
+                [expected; 2],
+                "{application}: {switch} {is_on}"
+            );
         }
     }
 
     let table = find_table("RumApplication").ok_or("no such table")?;
-    let delete = DeleteBy::by_id(Uuid::parse_str(&shop)?, root);
+    let delete = DeleteBy::by_id(Uuid::parse_str(&office)?, root);
     assert_eq!(service.delete_by(table, delete).await?, 1);
-    // A recorder that still runs has the application made anew, which records nothing yet either.
-    let killed = refused(SessionReplayPolicyRefusal::ProjectKilled);
-    assert_eq!(saved_it.resolve_policy(project, "shop").await?, killed);
-    clock.advance(Duration::from_secs(6));
-    assert_eq!(another.resolve_policy(project, "shop").await?, killed);
-    let _: u64 = backend.client().del(&kill_key(project)).await?;
+    let unknown = Some(SessionReplayPolicyRefusal::ApplicationUnknown);
+    assert_eq!(refusals(&servers, project, "office").await?, [unknown; 2]);
+    assert_eq!(refusals(&servers, project, "shop").await?, [None; 2]);
+    // The pages that were open did not bring it back. The next one that opens makes it anew, and
+    // every server takes what it sends at once.
+    let [first, second] = &servers;
+    let made = policy_id(&first.resolve_policy(project, "office").await?);
+    assert!(
+        made.as_ref().is_some_and(|made| *made != office),
+        "{made:?}"
+    );
+    let on_the_other = second.resolve_running_policy(project, "office").await?;
+    assert_eq!(policy_id(&on_the_other), made);
     Ok(())
 }
 
@@ -647,7 +644,10 @@ async fn a_policy_read_while_it_changed_is_not_kept() -> TestResult {
     #[async_trait]
     impl SessionReplayPolicySource for Changing {
         async fn project_replay(&self, _: &str) -> Result<Option<ProjectReplay>, PolicyReadError> {
-            Ok(Some(ALLOWED))
+            Ok(Some(ProjectReplay {
+                is_allowed: true,
+                is_in_plan: true,
+            }))
         }
 
         async fn find_application(

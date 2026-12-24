@@ -6,8 +6,8 @@
 //!
 //! Each case runs on the policies' rows in memory and on Node's own tables
 //! in PostgreSQL, their rows as Node writes them; what Node keeps on Valkey
-//! (targets, kill keys, byte counters) runs on the test Valkey. Configs are
-//! held to what Node's code printed for the same rows
+//! (targets, byte counters) runs on the test Valkey. Configs are held to
+//! what Node's code printed for the same rows
 //! (`fixtures/node_session_replay.json`).
 use crate::logged::Logged;
 use axum::body::{Body, Bytes};
@@ -272,7 +272,7 @@ async fn build(backend: Backend, options: Options) -> Result<Option<Replay>, Fai
     let state = SessionReplayState::new(
         keys,
         storage,
-        SessionReplayGate::new(source, replay_valkey.clone(), Arc::new(SystemClock)),
+        SessionReplayGate::new(source, None, Arc::new(SystemClock)),
         liveness,
         replay_valkey.or_else(|| Some(kept.clone())),
         RecorderArtifacts::new(dist.path()),
@@ -993,6 +993,19 @@ async fn chunks_are_gated_as_node_gates_them(backend: Backend) -> TestResult {
     );
     replay.buffer.set_backpressure(None);
 
+    // An application that is switched off, and one that is not there: a chunk makes none.
+    let off = json!({ "isSessionReplayEnabled": false });
+    replay.put_app("off", &off, 43).await?;
+    for (application, reason) in [
+        ("off", "application-not-enabled"),
+        ("gone", "application-unknown"),
+        ("gone", "application-unknown"),
+    ] {
+        let headers = for_app(application);
+        let sent = chunk(application, "s", 0, json!({}));
+        let answer = send(&replay.app, post(CHUNK, &borrowed(&headers), sent)?).await?;
+        assert_eq!(directive(&answer), stop("0", reason));
+    }
     // A project that does not allow replay.
     let Some(refused) = build(backend, Options::default()).await? else {
         return Ok(());
@@ -1007,7 +1020,7 @@ async fn chunks_are_gated_as_node_gates_them(backend: Backend) -> TestResult {
         )?,
     )
     .await?;
-    assert_eq!(directive(&answer), stop("0", "not-enabled"));
+    assert_eq!(directive(&answer), stop("0", "project-not-allowed"));
     Ok(())
 }
 
@@ -1015,6 +1028,7 @@ async fn a_chunks_key_is_checked_before_its_body_is_read(backend: Backend) -> Te
     let Some(replay) = build(backend, Options::default()).await? else {
         return Ok(());
     };
+    replay.put_app("shop", &json!({}), 42).await?;
     let shop = for_app("shop");
     // A body however large is not read for a key that is not taken.
     let answer = send(
@@ -1613,6 +1627,7 @@ async fn a_chunk_is_taken_though_its_application_cannot_be_marked_alive() -> Tes
     else {
         return Ok(());
     };
+    replay.put_app("shop", &json!({}), 42).await?;
     let (logged, _guard) = Logged::start();
     let answer = send(
         &replay.app,

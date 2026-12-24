@@ -19,7 +19,8 @@ use ou_db_ch::{
     WalRecord,
 };
 use ou_db_pg::{
-    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+    find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    SqlxPgExecutor, UpdateBy,
 };
 use ou_ingest::auth::{InMemoryTelemetryKeyStore, TelemetryKeyPolicy};
 use ou_ingest::replay_artifacts::RecorderArtifacts;
@@ -31,7 +32,6 @@ use ou_ingest::session_replay::{
     self, derive_identified_user_key, SessionReplayChunkStorage, SessionReplaySettings,
     SessionReplayState,
 };
-use ou_model_hooks::rum_application::replay_gate::kill_key;
 use ou_model_hooks::rum_application::replay_plan::ReplayPlans;
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_telemetry::auth::{
@@ -241,7 +241,7 @@ impl Shop {
             ),
             SessionReplayGate::new(
                 Arc::new(PgSessionReplayPolicySource::new(pool.clone()).on_plans(plans)),
-                Some(Arc::clone(&replay_valkey)),
+                Some(valkey.clone()),
                 Arc::new(SystemClock),
             ),
             Arc::new(InMemoryApplicationLiveness::new()),
@@ -336,6 +336,22 @@ impl Shop {
     async fn forget(&self, keys: &[String]) -> TestResult {
         let _: i64 = self.valkey.client().del(keys.to_vec()).await?;
         Ok(())
+    }
+
+    /// The service that writes as the Dashboard and the API do.
+    fn service(&self) -> Result<PgService, AnyError> {
+        let deps = ModelHookDeps::default()
+            .with_postgres(self.pool.clone())
+            .with_cache(self.valkey.clone());
+        let mut hooks = PgHookRegistry::new();
+        register_model_hooks(&mut hooks, &deps)?;
+        Ok(PgService::new(
+            Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                ..PgServiceConfig::default()
+            },
+        ))
     }
 }
 
@@ -845,33 +861,79 @@ async fn a_batch_not_taken_says_why_and_files_nothing() -> TestResult {
     shop.forget(&[shop.claim_of('a')]).await
 }
 
+/// An open page's next batch hears of a switch as soon as somebody turned it, and which one it was.
+/// The page of an application that was deleted does not bring it back.
 #[tokio::test]
 async fn an_application_that_is_off_tells_its_recorders_to_stop() -> TestResult {
     let shop =
         ou_testkit::or_skip!(Shop::open(json!({ "isProductAnalyticsEnabled": false })).await?);
-    assert_eq!(
-        shop.send(&[], &batch('a')).await?,
-        (
-            StatusCode::NO_CONTENT,
-            "product-analytics-not-enabled".to_string()
-        )
-    );
+    let send = |batch_id: char| {
+        let mut sent = batch(batch_id);
+        sent["events"] = json!([{ "kind": "session", "at": Utc::now().timestamp_millis() }]);
+        let shop = &shop;
+        async move { shop.send(&[], &sent).await }
+    };
+    let taken = (StatusCode::ACCEPTED, "accepted".to_string());
+    let stopped = |reason: &str| (StatusCode::NO_CONTENT, reason.to_string());
+    assert_eq!(send('0').await?, stopped("product-analytics-not-enabled"));
 
-    // So does one whose project's replay an operator switched off.
-    let killed = ou_testkit::or_skip!(Shop::open(json!({})).await?);
-    let kill = kill_key(&killed.project.to_string());
-    let _: () = killed
-        .valkey
-        .client()
-        .set(&kill, "1", None, None, false)
+    let service = shop.service()?;
+    let root = InteractionProps::root();
+    let application = |switch: &str, is_on: bool| {
+        let id = shop.application;
+        ("RumApplication", id, json!({ switch: is_on }))
+    };
+    let project = |is_on: bool| {
+        let id = shop.project;
+        ("Project", id, json!({ "isSessionReplayAllowed": is_on }))
+    };
+    for (batch_id, (table, id, switched), answer) in [
+        (
+            '1',
+            application("isProductAnalyticsEnabled", true),
+            taken.clone(),
+        ),
+        (
+            '2',
+            application("isSessionReplayEnabled", false),
+            stopped("application-not-enabled"),
+        ),
+        (
+            '3',
+            application("isSessionReplayEnabled", true),
+            taken.clone(),
+        ),
+        ('4', project(false), stopped("project-not-allowed")),
+        ('5', project(true), taken),
+    ] {
+        let table = find_table(table).ok_or("no such table")?;
+        let data = switched.as_object().cloned().unwrap_or_default();
+        let update = UpdateBy::by_id(id, data, root.clone());
+        assert_eq!(service.update_by(table, update).await?, 1);
+        assert_eq!(send(batch_id).await?, answer, "{switched}");
+    }
+
+    let table = find_table("RumApplication").ok_or("no such table")?;
+    let delete = DeleteBy::by_id(shop.application, root);
+    assert_eq!(service.delete_by(table, delete).await?, 1);
+    assert_eq!(send('6').await?, stopped("application-unknown"));
+    let applications: i64 =
+        sqlx::query_scalar(r#"SELECT count(*) FROM "RumApplication" WHERE "projectId" = $1"#)
+            .bind(shop.project)
+            .fetch_one(&shop.pool)
+            .await?;
+    assert_eq!(applications, 0);
+
+    let kept: Vec<Value> = shop
+        .ch
+        .query_json_rows(&format!(
+            "SELECT kind FROM RumProductAnalyticsEventV1 WHERE projectId = '{}'",
+            shop.project
+        ))
         .await?;
-    let answer = killed.send(&[], &batch('a')).await?;
-    killed.forget(&[kill]).await?;
-    assert_eq!(
-        answer,
-        (StatusCode::NO_CONTENT, "project-killed".to_string())
-    );
-    Ok(())
+    assert_eq!(kept, ["session"; 3].map(|kind| json!({ "kind": kind })));
+    shop.forget(&['1', '3', '5'].map(|batch_id| shop.claim_of(batch_id)))
+        .await
 }
 
 /// An application added under Real User Monitoring is recorded from its first visitor on: nobody
@@ -884,20 +946,11 @@ async fn an_application_added_on_the_page_has_its_first_events_stored() -> TestR
         .bind(shop.application)
         .execute(&shop.pool)
         .await?;
-    let mut hooks = PgHookRegistry::new();
-    let deps = ModelHookDeps::default().with_postgres(shop.pool.clone());
-    register_model_hooks(&mut hooks, &deps)?;
-    let service = PgService::new(
-        Arc::new(SqlxPgExecutor::new(shop.pool.clone(), None)),
-        PgServiceConfig {
-            hooks,
-            ..PgServiceConfig::default()
-        },
-    );
     let table = find_table("RumApplication").ok_or("no such table")?;
     let row = json!({ "projectId": shop.project, "name": APP, "appIdentifier": APP });
     let row = row.as_object().cloned().unwrap_or_default();
-    let added = service
+    let added = shop
+        .service()?
         .create(table, row, &InteractionProps::root(), Vec::new())
         .await?;
 

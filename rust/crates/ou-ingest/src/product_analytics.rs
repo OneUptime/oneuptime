@@ -771,7 +771,7 @@ async fn decide_batch(
     }
     let resolution = state
         .gate
-        .resolve_policy(project_id, app_identifier)
+        .resolve_running_policy(project_id, app_identifier)
         .await
         .map_err(|error| {
             tracing::error!(%error, "could not read a RUM application's product analytics policy");

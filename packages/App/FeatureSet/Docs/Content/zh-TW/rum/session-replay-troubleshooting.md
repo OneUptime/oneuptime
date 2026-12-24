@@ -163,7 +163,7 @@ OneUptimeReplay.captureSession("installation test");
 | `config-accepted` | 策略已被接受。詳細資料就是完整的策略 — `captureTrigger` 、 `samplePercentage` 、 `consentMode` 、 `maskingMode` 。 |
 | `config-field-defaulted` | 伺服器沒有傳送某個策略欄位（詳細資料中會寫出）的值，因此這個錄製器使用了產品預設值。僅供參考：通常是伺服器比錄製器舊。如果儀表板顯示該欄位是另一個值，請更新 OneUptime。 |
 | `config-value-unrecognised` | 伺服器傳送了這個版本的錄製器不認得的值，因此它退回最安全的值 — 這可能與儀表板顯示的值不同。通常是某個頁面仍在執行上一次部署的錄製器。 |
-| `directive-stop` | 伺服器要求這個錄製器放棄錄製。請檢查應用程式的錄製健康狀態，看是否有預算、速率限制或緊急開關。 |
+| `directive-stop` | 伺服器要求這個錄製器放棄錄製。請檢查應用程式的錄製健康狀態，看是否有預算、速率限制或已關閉的開關。 |
 
 #### 設定取得狀態
 
@@ -182,7 +182,7 @@ OneUptimeReplay.captureSession("installation test");
 
 | 值 | 處理 |
 | --- | --- |
-| `not-enabled-for-application` | 這個 RUM 應用程式關閉了工作階段重播、識別碼與任何應用程式都不相符，或者專案不允許使用重播。 `disabledDetail` 會說明是哪一種： `application-not-enabled` （該應用程式的開關）、 `project-not-allowed` （位於 **真實使用者監測 → 設定 → 工作階段重播** 下的專案層級開關）、 `application-unknown` （沒有應用程式使用這個 `appIdentifier` — 請在應用程式的 **重播政策** 頁面上核對拼字），或 `project-killed` （此部署上維運人員的緊急開關）。 `plan-not-included` 指專案在 OneUptime Cloud 上的方案：工作階段重播需要 Growth 方案，低於它時不會錄製任何內容，也不會收費，而產品分析事件仍會被接收。專案使用該方案後，錄製會自動開始。 |
+| `not-enabled-for-application` | 這個 RUM 應用程式關閉了工作階段重播、識別碼與任何應用程式都不相符，或者專案不允許使用重播。 `disabledDetail` 會說明是哪一種： `application-not-enabled` （該應用程式的開關）、 `project-not-allowed` （位於 **真實使用者監測 → 設定 → 工作階段重播** 下的專案層級開關），或 `application-unknown` （沒有應用程式使用這個 `appIdentifier` — 請在應用程式的 **重播政策** 頁面上核對拼字）。 `plan-not-included` 指專案在 OneUptime Cloud 上的方案：工作階段重播需要 Growth 方案，低於它時不會錄製任何內容，也不會收費，而產品分析事件仍會被接收。專案使用該方案後，錄製會自動開始。 |
 | `budget-exhausted` | 專案的每日位元組預算或應用程式的每月預算已經用完，因此錄製器被告知不要錄製，而不是上傳會被拒絕的區塊。 `disabledDetail` 為 `project-daily-budget-exhausted` 或 `app-monthly-budget-exhausted` ， `budgetResetsAt` 會說明何時解除。請在 **重播政策** 頁面上提高預算，或等待重設。 |
 | `recorder-not-built` | **該部署沒有錄製器成品。** 用戶端無法修正這個問題。產生 `packages/App/FeatureSet/BrowserRecorder/public/dist/manifest.json` 的建置沒有執行，或者其輸出從未進入正在執行的映像。請重新建置並重新部署 OneUptime 應用程式。對於重播從未正常運作過的自行託管安裝，這就是典型的答案。 |
 | `disabled-by-default` | 此部署關閉了工作階段重播，自行託管的伺服器出廠時即是如此（`SESSION_REPLAY_ENABLED_BY_DEFAULT=false`）。在 Docker Compose 上，請在 `config.env` 中將其設為 `true`，或在 Helm 值中設定 `sessionReplay.enabledByDefault: true` — 並先設定 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`，因為重播是你最重的資料表。請參閱 [自行託管說明](/docs/telemetry/session-replay#自行託管說明)。 |
@@ -272,7 +272,7 @@ OneUptimeReplay.captureSession("installation test");
 | 狀態 | 意義 |
 | --- | --- |
 | `202` | 已接受並排入佇列等待儲存。如果它還帶有原因為 `session-chunk-cap` 的 `directive: "stop"` ，表示這個請求中位於每個工作階段上限內的區塊已經抵達，之後的內容將永遠不會抵達 — 這是一個長時間開啟的分頁達到了工作階段能容納的上限，而不是錯誤。 |
-| `204` | 已收到，但刻意不儲存。204 沒有本文，因此指示透過標頭傳遞：當錄製器應該放棄錄製時（重播已關閉、未被取樣、預算超標、達到上限）， `x-oneuptime-replay-directive` 為 `stop` ；當只有這個請求被拒絕時為 `continue` ，而 `x-oneuptime-replay-reason` 帶有原因。隨 `continue` 傳回的是 `consent-required` ：同意模式為 _Require explicit_ ，而頁面尚未呼叫 `grantConsent()` ，因此錄製器繼續錄製並會再次嘗試。原因詞彙表為 `ingest-disabled` 、 `instance-not-offering-replay` 、 `policy-unavailable` 、 `not-enabled` 、 `origin-not-allowed` 、 `session-chunk-cap` 、 `not-sampled` 、 `rate-limited` 、 `rate-counter-unavailable` 、 `budget-exhausted` 、 `budget-counter-unavailable` 、 `app-monthly-budget-exhausted` 與 `consent-required` ， **健康狀況** 頁面會依名稱統計它們。 `plan-not-included` 不在那裡統計：只要專案的方案不包含工作階段重播，它就會與 `stop` 一起傳回，而 **健康狀況** 頁面會直接說明這一點（請參閱 [disabledReason](#disabledreason) ）。 |
+| `204` | 已收到，但刻意不儲存。204 沒有本文，因此指示透過標頭傳遞：當錄製器應該放棄錄製時（重播已關閉、未被取樣、預算超標、達到上限）， `x-oneuptime-replay-directive` 為 `stop` ；當只有這個請求被拒絕時為 `continue` ，而 `x-oneuptime-replay-reason` 帶有原因。隨 `continue` 傳回的是 `consent-required` ：同意模式為 _Require explicit_ ，而頁面尚未呼叫 `grantConsent()` ，因此錄製器繼續錄製並會再次嘗試。原因詞彙表為 `ingest-disabled` 、 `instance-not-offering-replay` 、 `policy-unavailable` 、 `application-not-enabled`（計為 `not-enabled`）、 `origin-not-allowed` 、 `session-chunk-cap` 、 `not-sampled` 、 `rate-limited` 、 `rate-counter-unavailable` 、 `budget-exhausted` 、 `budget-counter-unavailable` 、 `app-monthly-budget-exhausted` 與 `consent-required` ， **健康狀況** 頁面會依名稱統計它們。另有三種原因會與 `stop` 一起傳回，但不在那裡統計： `project-not-allowed` （專案層級開關已關閉）、 `application-unknown` （頁面開啟期間應用程式被刪除）和 `plan-not-included` （專案的方案不包含工作階段重播，而 **健康狀況** 頁面會直接說明這一點）。請參閱 [disabledReason](#disabledreason) 。 |
 | `400` | 無法處理該框架，同一建置的下一個框架也同樣無法處理，因此本文帶有 `directive: "stop"` 、一個 `message` 和一個穩定的 `error` 代碼： `empty-body` 、 `missing-envelope` 、 `envelope-too-large` 、 `malformed-envelope` 、 `unsupported-wire-version` 、 `truncated-payload` 、 `too-many-frames` 、 `app-identifier-mismatch` 、 `missing-app-identifier` 、 `invalid-mobile-app-identifier` 、 `unsupported-recorder-kind` 、 `recorder-kind-mismatch` 或 `chunk-index-malformed` （ `chunkIndex` 遺失、為負、為小數或不合理）。其中每一個都會立即結束錄製，並記錄為 `server-directive` 和 `recorder-stopped-by-server` 。幾乎總是改寫請求的 Proxy，或錄製器與伺服器的版本不一致。 |
 | `401` | 擷取金鑰錯誤、已撤銷、已到期或屬於另一個專案。 |
 | `403` 加 `origin-not-allowed` | 頁面的來源不在擷取金鑰或應用程式的允許清單中； `message` 說明是兩者中的哪一個。這是終止性的 — 錄製器不會重試。 |

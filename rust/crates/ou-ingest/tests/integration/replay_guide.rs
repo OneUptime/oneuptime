@@ -322,8 +322,8 @@ async fn the_guide_names_each_refusal_of_the_configuration() -> TestResult {
     Ok(())
 }
 
-/// What a session is not recorded for, though its key may send: the guide says of each switch, and
-/// of the project's plan (#20436), what it is. The plan ends the recording of an open page too.
+/// What a session is not recorded for, though its key may send: the guide names each switch, and
+/// the project's plan (#20436), as a page that opens hears of it and as one that is open does.
 #[test]
 fn the_guide_says_what_keeps_an_application_from_being_recorded() -> TestResult {
     let row = |heading: &str, start: &str| {
@@ -331,20 +331,20 @@ fn the_guide_says_what_keeps_an_application_from_being_recorded() -> TestResult 
         rows.find(|(first, _)| *first == start)
             .map(|(_, text)| text)
     };
-    let details = row("#### disabledReason", "`not-enabled-for-application`");
-    let details = details.ok_or("no row of the switches")?;
+    let opened = row("#### disabledReason", "`not-enabled-for-application`");
+    let opened = opened.ok_or("no row of the switches")?;
+    let open = row("#### chunk POST statuses", "`204`").ok_or("no row of a 204")?;
     for refusal in [
         Refusal::ApplicationNotEnabled,
         Refusal::ProjectNotAllowed,
         Refusal::ApplicationUnknown,
-        Refusal::ProjectKilled,
         Refusal::PlanNotIncluded,
     ] {
         let code = format!("`{}`", refusal.as_str());
-        assert!(details.contains(&code), "{code}");
+        for text in [opened, open] {
+            assert!(text.contains(&code), "{code}: {text}");
+        }
     }
-    let unstored = row("#### chunk POST statuses", "`204`").ok_or("no row of a 204")?;
-    assert!(unstored.contains(Refusal::PlanNotIncluded.as_str()));
     Ok(())
 }
 

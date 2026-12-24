@@ -23,9 +23,9 @@
 //! - Session Replay and Product Analytics (`ou_ingest::session_replay`,
 //!   `ou_ingest::product_analytics`): `/session-replay/*` and
 //!   `/telemetry/session-replay/*` backed by PostgreSQL `RumApplication`
-//!   policies, Valkey or single-node `AppCache` byte counters & kill switches,
-//!   `ou-blob` large chunk offload, ClickHouse metadata inserts, and the image's
-//!   `BrowserRecorder` bundle.
+//!   policies, Valkey or single-node `AppCache` byte counters, `ou-blob` large
+//!   chunk offload, ClickHouse metadata inserts, and the image's `BrowserRecorder`
+//!   bundle.
 //! - Monitor Ingest (`ou_ingest::monitor_ingest`): `ServerMonitorIngest` and
 //!   `IncomingRequestIngest` backed by PostgreSQL `Monitor` rows, `AppCache`
 //!   edge cache & wrong-secret rate limiting, and `PgJobEnqueuer`.
@@ -1395,8 +1395,8 @@ fn log_setting_warnings(warnings: &[ConfigWarning]) {
 
 /// The session replay routes on `context`'s stores: PostgreSQL `RumApplication`
 /// policies and liveness, [`PgBillingProjectAdmission`], Valkey or single-node
-/// `AppCache` byte counters and kill switches, `ou-blob` chunk offload,
-/// ClickHouse metadata inserts, and the image's `BrowserRecorder` artifacts.
+/// `AppCache` byte counters, `ou-blob` chunk offload, ClickHouse metadata
+/// inserts, and the image's `BrowserRecorder` artifacts.
 pub fn session_replay_router(context: &Context<'_>) -> Router {
     let pool = context.datastores.postgres.clone();
     let key_store = telemetry_key_store(context);
@@ -1437,7 +1437,7 @@ pub fn session_replay_router(context: &Context<'_>) -> Router {
     };
     let gate = SessionReplayGate::new(
         Arc::new(PgSessionReplayPolicySource::new(pool.clone()).on_plans(plans)),
-        Some(Arc::clone(&replay_valkey)),
+        Some(context.datastores.cache_backend()),
         Arc::clone(&clock),
     );
     let liveness: Arc<dyn ApplicationLiveness> = Arc::new(RumApplicationLiveness::new(

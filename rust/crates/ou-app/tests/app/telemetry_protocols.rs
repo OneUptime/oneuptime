@@ -42,7 +42,7 @@ use uuid::Uuid;
 
 use crate::support::{
     compose, composition, get, image, master_admin_cookie, mounted, on_a_stack_of_its_own,
-    post_json, rows_once, send, signing_key, Services, TestResult, LIMIT,
+    post_json, request, rows_once, send, signing_key, Services, TestResult, LIMIT,
 };
 
 const ENCRYPTION_SECRET: &str = concat!("telemetry-protocols-", "encryption-0123456789");
@@ -224,6 +224,31 @@ impl Installation {
         .bind(kind)
         .fetch_one(&self.pool)
         .await?)
+    }
+}
+
+/// A person who may do everything in an installation's project, signed in.
+struct Person {
+    cookie: String,
+    project: String,
+}
+
+impl Person {
+    async fn of(installation: &Installation) -> TestResult<Self> {
+        let settings = settings(installation.database.database());
+        let env = installation.services.env(&settings);
+        Ok(Self {
+            cookie: master_admin_cookie(&installation.pool, &env).await?,
+            project: installation.project.to_string(),
+        })
+    }
+
+    fn headers(&self) -> [(&str, &str); 3] {
+        [
+            ("host", "oneuptime.example.com"),
+            ("cookie", &self.cookie),
+            ("tenantid", &self.project),
+        ]
     }
 }
 
@@ -906,12 +931,151 @@ fn a_used_up_replay_budget_opens_the_alert_it_is_watched_with() -> TestResult {
     })
 }
 
+/// An open page of an application, as its recorder speaks for it.
+struct Page<'a> {
+    installation: &'a Installation,
+    application: &'static str,
+}
+
+impl Page<'_> {
+    fn recorder(&self) -> [(&str, &str); 2] {
+        [
+            ("x-oneuptime-token", &self.installation.key),
+            ("x-oneuptime-app-identifier", self.application),
+        ]
+    }
+
+    /// Why the next page that opens is not recorded; nothing when it is.
+    async fn opens(&self) -> TestResult<Option<String>> {
+        let path = "/telemetry/session-replay/v1/config";
+        let answer = get(&self.installation.server.router, path, &self.recorder()).await?;
+        let config = answer.json()?;
+        let reason = config["disabledDetail"].as_str().map(str::to_string);
+        assert_eq!(config["enabled"], reason.is_none(), "{config}");
+        Ok(reason)
+    }
+
+    /// Why this page stops, as its recording is told and as its events are; nothing when the
+    /// server keeps both.
+    async fn goes_on(&self) -> TestResult<[Option<String>; 2]> {
+        let id = || Uuid::new_v4().simple().to_string();
+        let session = id();
+        let piece = json!({
+            "v": 1, "appIdentifier": self.application, "sessionId": session, "tabId": "t",
+            "chunkIndex": 0, "payloadEncoding": "identity", "payloadBytes": 2,
+            "consentState": "Granted",
+        });
+        let now = Utc::now().timestamp_millis();
+        let events = json!({
+            "v": 1, "batchId": id(), "sessionId": session, "consentState": "Granted",
+            "sentAt": now, "events": [{ "kind": "session", "at": now }],
+        });
+        let sent = [
+            ("chunk", format!("{piece}\n[]")),
+            ("events", events.to_string()),
+        ];
+        let mut stops = [None, None];
+        for ((kind, body), stops) in sent.into_iter().zip(&mut stops) {
+            let path = format!("/telemetry/session-replay/v1/{kind}");
+            let mut request = request(Method::POST, &path, &self.recorder())?;
+            *request.body_mut() = Body::from(body);
+            let answer = send(&self.installation.server.router, request).await?;
+            *stops = match answer.status {
+                StatusCode::ACCEPTED => None,
+                StatusCode::NO_CONTENT => {
+                    Some(answer.header("x-oneuptime-replay-reason").to_string())
+                }
+                status => return Err(format!("{kind}: {status} {}", answer.body).into()),
+            };
+        }
+        Ok(stops)
+    }
+}
+
+/// Whoever switches Session Replay off for an application, or deletes it, ends what the open
+/// pages of that one send: the project's other applications are recorded and counted as before.
+/// The project's own switch ends them all. A page is told which switch it was, and what is
+/// switched on again is recorded at once (#20649).
+#[test]
+fn a_replay_switch_stops_the_pages_it_is_for_and_no_others() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let tables = [
+            "RumSessionV1",
+            "RumSessionChunkV1",
+            "RumProductAnalyticsEventV1",
+            "MetricItemV3",
+        ];
+        let Some(installation) = Installation::with(&tables).await? else {
+            return Ok(());
+        };
+        let person = Person::of(&installation).await?;
+        let [shop, office] = ["shop", "office"].map(|application| Page {
+            installation: &installation,
+            application,
+        });
+        // The first page that opens adds its application.
+        for page in [&shop, &office] {
+            assert_eq!(page.opens().await?, None);
+            assert_eq!(page.goes_on().await?, [None, None]);
+        }
+        let mut kept = 2;
+
+        let id: Uuid = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "RumApplication" WHERE "projectId" = $1 AND "appIdentifier" = 'office'"#,
+        )
+        .bind(installation.project)
+        .fetch_one(&installation.pool)
+        .await?;
+        let of_office = (format!("rum-application/{id}"), "isSessionReplayEnabled");
+        let id = installation.project;
+        let of_project = (format!("project/{id}"), "isSessionReplayAllowed");
+        let (itself, its_project) = ("application-not-enabled", "project-not-allowed");
+        for ((path, switch), is_on, in_shop, in_office) in [
+            (&of_office, false, None, Some(itself)),
+            (&of_office, true, None, None),
+            (&of_project, false, Some(its_project), Some(its_project)),
+            (&of_project, true, None, None),
+        ] {
+            let path = format!("/api/{path}/update-item");
+            let change = json!({ "data": { *switch: is_on } });
+            installation.post(&path, &person.headers(), &change).await?;
+            for (page, reason) in [(&shop, in_shop), (&office, in_office)] {
+                let reason = reason.map(str::to_string);
+                let both = [reason.clone(), reason.clone()];
+                let of = page.application;
+                assert_eq!(page.goes_on().await?, both, "{of}: {change}");
+                assert_eq!(page.opens().await?, reason, "{of}: {change}");
+                kept += usize::from(reason.is_none());
+            }
+        }
+
+        let path = format!("/api/{}/delete-item", of_office.0);
+        installation
+            .post(&path, &person.headers(), &json!({}))
+            .await?;
+        let gone = ["application-unknown"; 2].map(|reason| Some(reason.to_string()));
+        assert_eq!(office.goes_on().await?, gone);
+        // The next page that opens adds it anew.
+        assert_eq!(office.opens().await?, None);
+        for page in [&shop, &office] {
+            assert_eq!(page.goes_on().await?, [None, None]);
+        }
+        kept += 2;
+
+        for table in ["RumSessionChunkV1", "RumProductAnalyticsEventV1"] {
+            let stored = format!("SELECT sessionId FROM {table}");
+            let stored = rows_once(&installation.clickhouse, &stored, kept).await?;
+            assert_eq!(stored.len(), kept, "{table}");
+        }
+        Ok(())
+    })
+}
+
 /// An Android device of an installation, and a person who asks for its logs.
 struct Device<'a> {
     installation: &'a Installation,
     host: Uuid,
-    cookie: String,
-    project: String,
+    person: Person,
 }
 
 impl<'a> Device<'a> {
@@ -923,22 +1087,11 @@ impl<'a> Device<'a> {
         .bind(installation.project)
         .fetch_one(&installation.pool)
         .await?;
-        let settings = settings(installation.database.database());
-        let env = installation.services.env(&settings);
         Ok(Self {
             installation,
             host,
-            cookie: master_admin_cookie(&installation.pool, &env).await?,
-            project: installation.project.to_string(),
+            person: Person::of(installation).await?,
         })
-    }
-
-    fn person(&self) -> [(&str, &str); 3] {
-        [
-            ("host", "oneuptime.example.com"),
-            ("cookie", &self.cookie),
-            ("tenantid", &self.project),
-        ]
     }
 
     /// The id of a session the person asks for.
@@ -950,7 +1103,13 @@ impl<'a> Device<'a> {
             "note": "Why does the printer app stop?",
         } });
         let router = &self.installation.server.router;
-        let asked = post_json(router, "/api/host-log-session", &session, &self.person()).await?;
+        let asked = post_json(
+            router,
+            "/api/host-log-session",
+            &session,
+            &self.person.headers(),
+        )
+        .await?;
         assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
         let id = asked.json()?["_id"].as_str().ok_or("no id")?.parse()?;
         Ok(id)
@@ -1045,7 +1204,12 @@ fn a_log_session_moves_on_with_its_device_and_its_lines_are_a_file() -> TestResu
                 .fetch_one(&installation.pool)
                 .await?;
         let lines = format!("/api/host-log-session/{session}/lines");
-        let file = get(&installation.server.router, &lines, &device.person()).await?;
+        let file = get(
+            &installation.server.router,
+            &lines,
+            &device.person.headers(),
+        )
+        .await?;
         assert_eq!(file.status, StatusCode::OK, "{}", file.body);
         let printed = begins.format("%m-%d %H:%M:%S%.3f");
         let crashed = (begins + TimeDelta::milliseconds(250)).format("%m-%d %H:%M:%S%.3f");

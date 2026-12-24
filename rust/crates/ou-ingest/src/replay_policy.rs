@@ -2,28 +2,28 @@
 //! `SessionReplayGateCache` and the settings it reads, from the project's
 //! switch and plan and the application's `RumApplication` row.
 //!
-//! A policy is kept a minute (`POLICY_CACHE_TTL_MS`), whatever it said. A
-//! change is felt sooner (`ou_model_hooks::rum_application::replay_gate`): a
-//! process that hears of it forgets the project's policies, and one that does
-//! not still reads the project's kill key, which an application switched off
-//! sets, at most every five seconds.
+//! A policy is kept a minute (`POLICY_CACHE_TTL_MS`), whatever it said, and only
+//! until one of the rows it is read from changes: that starts a new generation
+//! of the project's settings (`ou_model_hooks::rum_application::replay_gate`),
+//! which every server hears of, or else asks for every second.
 
 use crate::replay_artifacts::js_number;
-use crate::replay_valkey::ReplayValkey;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_cache::generations::{register_listener, GenerationBumpListener};
+use ou_cache::CacheBackend;
 use ou_config::js::{trim as trim_js, utf16_len as js_length};
 use ou_db_pg::Slug;
+use ou_model_hooks::cache_generations::DEFAULT_GENERATION_TTL;
 use ou_model_hooks::resource_rules::{
     apply_rules_to_discovered_resource, queue_rules_of_discovered_resource,
 };
 use ou_model_hooks::rum_application::normalize_user_property_keys;
-use ou_model_hooks::rum_application::replay_gate::{kill_key, REPLAY_SETTINGS_NAMESPACE};
+use ou_model_hooks::rum_application::replay_gate::REPLAY_SETTINGS_NAMESPACE;
 use ou_model_hooks::rum_application::replay_plan::ReplayPlans;
 use ou_model_hooks::rum_application::replay_settings::{
     read_allowed_origins, read_capture_trigger, read_consent_mode, read_masking_mode, StoredTexts,
 };
+use ou_telemetry::cache_generations::CacheGenerations;
 use ou_telemetry::ttl_cache::{CacheClock, TtlCache};
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -32,17 +32,14 @@ use sqlx::types::Json;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
 use uuid::Uuid;
 
 /// How long a policy is kept (`POLICY_CACHE_TTL_MS`).
 pub const POLICY_CACHE_TTL: Duration = Duration::from_secs(60);
-/// How long a kill key's reading is kept (`KILL_KEY_CACHE_TTL_MS`).
-pub const KILL_KEY_CACHE_TTL: Duration = Duration::from_secs(5);
-/// How many policies, and kill keys, a process keeps (`MAX_POLICY_CACHE_ENTRIES`).
+/// How many policies a process keeps (`MAX_POLICY_CACHE_ENTRIES`).
 pub const MAX_POLICY_CACHE_ENTRIES: usize = 10_000;
 /// An application's sample percentage when its row has none.
 pub const DEFAULT_SESSION_REPLAY_SAMPLE_PERCENTAGE: f64 = 100.0;
@@ -58,10 +55,8 @@ pub enum SessionReplayPolicyRefusal {
     ProjectNotAllowed,
     /// The application has replay switched off.
     ApplicationNotEnabled,
-    /// No application could be found or made.
+    /// There is no such application.
     ApplicationUnknown,
-    /// The project's kill key is set.
-    ProjectKilled,
     /// The project's plan does not include recordings: nobody in it could open one.
     PlanNotIncluded,
     /// The request named no application.
@@ -75,7 +70,6 @@ impl SessionReplayPolicyRefusal {
             Self::ProjectNotAllowed => "project-not-allowed",
             Self::ApplicationNotEnabled => "application-not-enabled",
             Self::ApplicationUnknown => "application-unknown",
-            Self::ProjectKilled => "project-killed",
             Self::PlanNotIncluded => "plan-not-included",
             Self::IdentifierMissing => "app-identifier-missing",
         }
@@ -357,25 +351,22 @@ pub trait SessionReplayPolicySource: Send + Sync + fmt::Debug {
 }
 
 /// The policy of `app_identifier` in the project, read as Node's `loadPolicy`
-/// reads it: an application of a project that allows replay is made on
-/// first sight.
-pub async fn load_policy(
+/// reads it. In a project that allows replay, an application first seen is made
+/// if its recorder is `starting`.
+async fn load_policy(
     source: &dyn SessionReplayPolicySource,
     project_id: &str,
     app_identifier: &str,
+    starting: bool,
 ) -> Result<SessionReplayPolicyResolution, PolicyReadError> {
-    let Some(project) = source.project_replay(project_id).await? else {
+    let project = source.project_replay(project_id).await?;
+    let Some(project) = project.filter(|project| project.is_allowed) else {
         return Ok(SessionReplayPolicyResolution::refused(
             SessionReplayPolicyRefusal::ProjectNotAllowed,
         ));
     };
     let mut app = source.find_application(project_id, app_identifier).await?;
-    if app.is_none() {
-        if !project.is_allowed {
-            return Ok(SessionReplayPolicyResolution::refused(
-                SessionReplayPolicyRefusal::ProjectNotAllowed,
-            ));
-        }
+    if app.is_none() && starting {
         source
             .create_application(project_id, app_identifier)
             .await?;
@@ -386,11 +377,6 @@ pub async fn load_policy(
             SessionReplayPolicyRefusal::ApplicationUnknown,
         ));
     };
-    if !project.is_allowed {
-        return Ok(SessionReplayPolicyResolution::refused(
-            SessionReplayPolicyRefusal::ProjectNotAllowed,
-        ));
-    }
     if app.view.get("isSessionReplayEnabled") != Some(&Value::Bool(true)) {
         return Ok(SessionReplayPolicyResolution::refused(
             SessionReplayPolicyRefusal::ApplicationNotEnabled,
@@ -492,44 +478,20 @@ fn signal_ids_by_name(signals: &[CustomSignal]) -> BTreeMap<String, String> {
     ids
 }
 
-/// What a process keeps of the projects' policies and kill keys, until it hears that a
-/// project's settings changed.
-struct Kept {
-    policies: Mutex<TtlCache<SessionReplayPolicyResolution>>,
-    kills: Mutex<TtlCache<bool>>,
-    // Moves on with every change: a policy read before one is not kept after it.
-    changes: AtomicU64,
-}
-
-impl GenerationBumpListener for Kept {
-    fn namespace(&self) -> &str {
-        REPLAY_SETTINGS_NAMESPACE
-    }
-
-    /// Forgets the project's policies and its kill key (`clearCache`).
-    fn apply_remote_bump(&self, project_id: &str, _token: &str) {
-        self.changes.fetch_add(1, Ordering::SeqCst);
-        self.policies
-            .lock()
-            .delete_prefix(&policy_key(project_id, ""));
-        self.kills.lock().delete(project_id);
-    }
-
-    /// Nothing is kept for longer because changes are heard of.
-    fn clear_shared(&self) {}
-}
-
-/// What a policy is kept under.
-fn policy_key(project_id: &str, app_identifier: &str) -> String {
-    format!("{project_id}:{}", app_identifier.to_lowercase())
+/// A policy as a server keeps it.
+#[derive(Clone)]
+struct KeptPolicy {
+    resolution: SessionReplayPolicyResolution,
+    /// The generation of its project's settings when it was read.
+    generation: String,
 }
 
 /// Session replay's policies, kept as Node's `SessionReplayGateCache` keeps them.
 pub struct SessionReplayGate {
     source: Arc<dyn SessionReplayPolicySource>,
-    valkey: Option<Arc<dyn ReplayValkey>>,
+    generations: CacheGenerations,
     clock: Arc<dyn CacheClock>,
-    kept: Arc<Kept>,
+    policies: Mutex<TtlCache<KeptPolicy>>,
 }
 
 impl fmt::Debug for SessionReplayGate {
@@ -541,34 +503,54 @@ impl fmt::Debug for SessionReplayGate {
 }
 
 impl SessionReplayGate {
-    /// The policies `source` reads, killed by the keys in `valkey` (none
-    /// reads no project as killed, as Node without Valkey does).
+    /// The policies `source` reads. `cache` is the one that the hooks of their rows tell of a
+    /// change; without it, a change made elsewhere is felt once a policy's minute is over.
     pub fn new(
         source: Arc<dyn SessionReplayPolicySource>,
-        valkey: Option<Arc<dyn ReplayValkey>>,
+        cache: Option<Arc<dyn CacheBackend>>,
         clock: Arc<dyn CacheClock>,
     ) -> Self {
-        let kept = Arc::new(Kept {
-            policies: Mutex::new(TtlCache::new(MAX_POLICY_CACHE_ENTRIES)),
-            kills: Mutex::new(TtlCache::new(MAX_POLICY_CACHE_ENTRIES)),
-            changes: AtomicU64::new(0),
-        });
-        let listener: Weak<dyn GenerationBumpListener> = Arc::<Kept>::downgrade(&kept);
-        register_listener(listener);
         Self {
             source,
-            valkey,
+            generations: CacheGenerations::new(
+                REPLAY_SETTINGS_NAMESPACE,
+                "session replay settings",
+                DEFAULT_GENERATION_TTL,
+                cache,
+                None,
+                Arc::clone(&clock),
+            ),
             clock,
-            kept,
+            policies: Mutex::new(TtlCache::new(MAX_POLICY_CACHE_ENTRIES)),
         }
     }
 
-    /// The policy of `app_identifier` in the project (`resolvePolicy`); an
-    /// error when its rows could not be read.
+    /// The policy of `app_identifier` in the project (`resolvePolicy`), for a recorder that
+    /// starts: an application first seen is made. An error when its rows could not be read.
     pub async fn resolve_policy(
         &self,
         project_id: &str,
         app_identifier: &str,
+    ) -> Result<SessionReplayPolicyResolution, PolicyReadError> {
+        self.resolve(project_id, app_identifier, true).await
+    }
+
+    /// The same for a recorder that runs, by what it sends. Its application was there when it
+    /// started: one that is not there now was deleted since, and no recorder that still runs
+    /// brings it back.
+    pub async fn resolve_running_policy(
+        &self,
+        project_id: &str,
+        app_identifier: &str,
+    ) -> Result<SessionReplayPolicyResolution, PolicyReadError> {
+        self.resolve(project_id, app_identifier, false).await
+    }
+
+    async fn resolve(
+        &self,
+        project_id: &str,
+        app_identifier: &str,
+        starting: bool,
     ) -> Result<SessionReplayPolicyResolution, PolicyReadError> {
         let app_identifier = trim_js(app_identifier);
         if app_identifier.is_empty() {
@@ -576,50 +558,25 @@ impl SessionReplayGate {
                 SessionReplayPolicyRefusal::IdentifierMissing,
             ));
         }
-        let cache_key = policy_key(project_id, app_identifier);
-        let cached = self.kept.policies.lock().get(&cache_key, self.clock.now());
-        let resolution = match cached {
-            Some(cached) => cached,
-            None => {
-                let changes = self.kept.changes.load(Ordering::SeqCst);
-                let loaded = load_policy(self.source.as_ref(), project_id, app_identifier).await?;
-                let mut policies = self.kept.policies.lock();
-                if changes == self.kept.changes.load(Ordering::SeqCst) {
-                    let now = self.clock.now();
-                    policies.set(&cache_key, loaded.clone(), POLICY_CACHE_TTL, now);
-                }
-                loaded
-            }
-        };
-        if resolution.events_policy().is_some() && self.is_project_killed(project_id).await {
-            return Ok(SessionReplayPolicyResolution::refused(
-                SessionReplayPolicyRefusal::ProjectKilled,
-            ));
+        let key = format!("{project_id}:{}", app_identifier.to_lowercase());
+        // Read before the rows: what changes while they are read is read again.
+        let generation = self.generations.get(project_id).await;
+        let kept = self.policies.lock().get(&key, self.clock.now());
+        if let Some(kept) = kept.filter(|kept| kept.generation == generation) {
+            return Ok(kept.resolution);
+        }
+        let source = self.source.as_ref();
+        let resolution = load_policy(source, project_id, app_identifier, starting).await?;
+        // The next recorder that starts makes an unknown application, on any server.
+        if resolution.refusal != Some(SessionReplayPolicyRefusal::ApplicationUnknown) {
+            let kept = KeptPolicy {
+                resolution: resolution.clone(),
+                generation,
+            };
+            let now = self.clock.now();
+            self.policies.lock().set(&key, kept, POLICY_CACHE_TTL, now);
         }
         Ok(resolution)
-    }
-
-    /// Whether the project's kill key is set (`isProjectKilled`): read at
-    /// most every five seconds, and not set when it cannot be read.
-    async fn is_project_killed(&self, project_id: &str) -> bool {
-        if let Some(killed) = self.kept.kills.lock().get(project_id, self.clock.now()) {
-            return killed;
-        }
-        let killed = match &self.valkey {
-            None => false,
-            Some(valkey) => match valkey.get(&kill_key(project_id)).await {
-                Ok(value) => value.is_some(),
-                Err(err) => {
-                    tracing::warn!("SessionReplayGateCacheStore: could not read the kill key for project {project_id}: {err}");
-                    false
-                }
-            },
-        };
-        self.kept
-            .kills
-            .lock()
-            .set(project_id, killed, KILL_KEY_CACHE_TTL, self.clock.now());
-        killed
     }
 }
 

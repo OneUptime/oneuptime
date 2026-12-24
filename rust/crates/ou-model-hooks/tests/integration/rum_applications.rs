@@ -1,7 +1,7 @@
 //! A RUM application as the Dashboard and the API write it (Node's `RumApplicationService`), on
 //! a real PostgreSQL: a new one sends product analytics events (#17171), its session replay and
 //! product analytics settings are checked on every write and stored as the recorders read them
-//! (#17172, #17862), and a recording that is switched off stops on every server at once (#17173).
+//! (#17172, #17862), and every server hears of a change of them at once (#17173, #20649).
 //! The plan that opens a recording is the plan that makes one (#20436).
 
 use crate::support::{refusal, TestResult, World};
@@ -13,7 +13,7 @@ use ou_cache::generations::{register_listener, GenerationBumpListener};
 use ou_cache::{CacheBackend, PubSubBackend};
 use ou_db_pg::InteractionProps;
 use ou_model_hooks::cache_generations::CACHE_GENERATIONS_PUBSUB_CHANNEL;
-use ou_model_hooks::rum_application::replay_gate::{kill_key, REPLAY_SETTINGS_NAMESPACE};
+use ou_model_hooks::rum_application::replay_gate::REPLAY_SETTINGS_NAMESPACE;
 use ou_model_hooks::rum_application::replay_plan::{includes_replay, ReplayPlans};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -329,31 +329,39 @@ async fn applications_made_with_the_switch_off_get_it_on_at_the_upgrade() -> Tes
     Ok(())
 }
 
-/// What this server was told of: the projects whose session replay settings changed.
+/// What this server was told of: the projects whose session replay settings changed, each with
+/// their new generation.
 #[derive(Default)]
-struct Told(Mutex<Vec<String>>);
+struct Told(Mutex<Vec<(String, String)>>);
 
 impl GenerationBumpListener for Told {
     fn namespace(&self) -> &str {
         REPLAY_SETTINGS_NAMESPACE
     }
 
-    fn apply_remote_bump(&self, project: &str, _: &str) {
-        self.0.lock().push(project.to_string());
+    fn apply_remote_bump(&self, project: &str, generation: &str) {
+        let told = (project.to_string(), generation.to_string());
+        self.0.lock().push(told);
     }
 
     fn clear_shared(&self) {}
 }
 
-/// The writes that switch a recording off have the project's recordings refused, any other
-/// change of the replay settings ends that, and no other write touches it.
+/// Every change of what an application records or counts, its deletion and the project's own
+/// switch start one new generation of the project's settings, and no other write does. This
+/// server hears of it, the others are told, and one that does not listen reads it.
 #[tokio::test]
-async fn switching_session_replay_off_is_felt_by_every_server_and_on_again_too() -> TestResult {
+async fn every_server_learns_of_a_change_of_the_replay_settings() -> TestResult {
     let world = ou_testkit::or_skip!(World::new().await?);
     let (owner, root) = (world.as_owner(), InteractionProps::root());
-    let shop = world
-        .create(TABLE, named(&world, "shop", None), &owner)
-        .await?;
+    let mut applications = Vec::new();
+    for name in ["shop", "admin"] {
+        let row = named(&world, name, None);
+        applications.push(world.create(TABLE, row, &owner).await?);
+    }
+    let [shop, admin] = applications[..] else {
+        return Err("two applications".into());
+    };
     let told = Arc::new(Told::default());
     let listener: Weak<dyn GenerationBumpListener> = Arc::<Told>::downgrade(&told);
     register_listener(listener);
@@ -362,79 +370,96 @@ async fn switching_session_replay_off_is_felt_by_every_server_and_on_again_too()
         .subscribe(CACHE_GENERATIONS_PUBSUB_CHANNEL)
         .await?;
     let project_id = world.project.to_string();
-    let key = kill_key(&project_id);
-    let (off, on) = (Some("1"), None);
+    let key = format!("{REPLAY_SETTINGS_NAMESPACE}-{project_id}");
+    // The generations of this project that this server heard of, the newest last.
+    let heard = || -> Vec<String> {
+        let told = told.0.lock();
+        let of_project = told.iter().filter(|(project, _)| *project == project_id);
+        of_project
+            .map(|(_, generation)| generation.clone())
+            .collect()
+    };
+
     let application = |data: Value| (TABLE, shop, data);
     let project = |data: Value| ("Project", world.project, data);
-    for ((table, id, data), props, expected, is_told) in [
+    for ((table, id, data), props, is_new) in [
         (
             application(json!({"isSessionReplayEnabled": false})),
             &owner,
-            off,
             true,
         ),
         (
             application(json!({"description": "The shop"})),
             &owner,
-            off,
             false,
         ),
         (
             application(json!({"isSessionReplayEnabled": true})),
             &owner,
-            on,
             true,
         ),
         // Written by OneUptime itself, which names no project.
         (
-            application(json!({"isSessionReplayEnabled": false})),
+            application(json!({"sessionReplayMaskingMode": "MaskAllText"})),
             &root,
-            off,
             true,
         ),
         (
-            application(json!({"sessionReplayMaskingMode": "MaskAllText"})),
-            &root,
-            on,
+            application(json!({"isProductAnalyticsEnabled": false})),
+            &owner,
+            true,
+        ),
+        (
+            application(json!({"productAnalyticsUserPropertyKeys": ["plan"]})),
+            &owner,
             true,
         ),
         (
             project(json!({"isSessionReplayAllowed": false})),
             &owner,
-            off,
             true,
         ),
-        (project(json!({"name": "Acme shops"})), &owner, off, false),
+        (project(json!({"name": "Acme shops"})), &owner, false),
         (
             project(json!({"isSessionReplayAllowed": true})),
             &owner,
-            on,
             true,
         ),
     ] {
-        told.0.lock().clear();
+        let before = heard();
         world.update(table, &[id], data.clone(), props).await?;
-        assert_eq!(world.cache.get(&key).await?.as_deref(), expected, "{data}");
-        assert_eq!(told.0.lock().contains(&project_id), is_told, "{data}");
+        let after = heard();
+        assert_eq!(after.len(), before.len() + usize::from(is_new), "{data}");
+        assert_eq!(
+            world.cache.get(&key).await?.as_ref(),
+            after.last(),
+            "{data}"
+        );
     }
-    world.delete(TABLE, &[shop], &root).await?;
-    assert_eq!(world.cache.get(&key).await?.as_deref(), off);
+    for (application, props) in [(admin, &owner), (shop, &root)] {
+        let before = heard().len();
+        world.delete(TABLE, &[application], props).await?;
+        let after = heard();
+        assert_eq!(after.len(), before + 1);
+        assert_eq!(world.cache.get(&key).await?.as_ref(), after.last());
+    }
 
-    // The other servers are told what this one was.
-    let first = async {
-        while let Some(message) = announced.recv().await {
-            let message: Value = serde_json::from_str(&message).unwrap_or_default();
-            if message[0] == REPLAY_SETTINGS_NAMESPACE {
-                return message[1].clone();
+    // The other servers are told what this one heard.
+    let expected = heard();
+    let others = async {
+        let mut others = Vec::new();
+        while others.len() < expected.len() {
+            let message = announced.recv().await?;
+            let message: Value = serde_json::from_str(&message).ok()?;
+            if message[0] == REPLAY_SETTINGS_NAMESPACE && message[1] == project_id.as_str() {
+                others.push(message[2].as_str()?.to_string());
             }
         }
-        json!(null)
+        Some(others)
     };
     let limit = std::time::Duration::from_secs(10);
-    assert_eq!(
-        tokio::time::timeout(limit, first).await?,
-        project_id.as_str()
-    );
+    let others = tokio::time::timeout(limit, others).await?;
+    assert_eq!(others, Some(expected));
     Ok(())
 }
 
