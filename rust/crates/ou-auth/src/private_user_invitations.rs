@@ -12,22 +12,30 @@
 //!   the cap with a 503 that names nobody else's invitations.
 //! - The link sets the user's first password, good for a day: the same link a password reset
 //!   sends. Its token is only ever mailed; the hooks store its hash.
+//!
+//! The address a status page's private user had is told in the same way that it was changed, in the
+//! page's language (`PrivateUserEmailAddressChangedNotice`, #10156): it names only a part of the
+//! new address, and holds no link, as somebody else may read the old mailbox.
 
 use crate::account_mail::StatusPageEmailDelivery;
+use crate::account_mail::{mask_email_address, PageAddressChangedMail};
 use crate::account_mail::{AccountMailer, ExtendedAccountMail, ExtendedAccountMailKind};
 use crate::invitation_email_window::{
     InvitationEmailWindow, InvitationEmailWindowClaim, DEFAULT_INVITATION_EMAIL_WINDOW_SECONDS,
 };
 use crate::message_limits::{InvitationPermit, MessageLimits};
 use crate::passkeys::ChallengeStore;
+use crate::request_origin::{EmailReader, RequestOriginEmailVars};
 use crate::store::{IdentityStore, PrivateResourceKind};
 use crate::AuthError;
 use async_trait::async_trait;
+use chrono::Utc;
 use ou_db_pg::private_user_invitations::{
-    InvitationCount, InvitationDecision, PrivateUserInvitation, PrivateUserInvitations,
-    PrivateUserResource,
+    InvitationCount, InvitationDecision, PrivateUserAddressChange, PrivateUserInvitation,
+    PrivateUserInvitations, PrivateUserResource,
 };
 use ou_db_pg::DbError;
+use ou_i18n::{to_supported_language, DEFAULT_LANGUAGE};
 use std::sync::Arc;
 
 /// The private users' invitations, counted in `limits` and sent through `mailer`.
@@ -240,6 +248,50 @@ impl PrivateUserInvitations for IdentityPrivateUserInvitations {
                 status_page_delivery,
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
+            })
+            .await;
+    }
+
+    async fn tell_previous_address(&self, change: PrivateUserAddressChange) {
+        let private_user_id = change.private_user_id;
+        let kind = PrivateResourceKind::StatusPage;
+        let read = self
+            .store
+            .find_private_resource_details(kind, &change.status_page_id)
+            .await;
+        let details = match read {
+            Ok(Some(details)) => details,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::error!(%private_user_id, %error, "A status page's private user was not told that their address was changed: the page could not be read.");
+                return;
+            }
+        };
+        let page = details.config;
+        let language = change.language.as_deref().and_then(to_supported_language);
+        let language = language.filter(|language| *language != DEFAULT_LANGUAGE);
+        let reader = EmailReader {
+            timezone: None,
+            clock_format: None,
+            language,
+        };
+        let changed_at = RequestOriginEmailVars::written_for(reader, None, Utc::now()).requested_at;
+        self.mailer
+            .send_page_address_changed(PageAddressChangedMail {
+                to: change.previous_email,
+                private_user_id,
+                page_name: page.name.trim().to_string(),
+                page_url: page.public_url,
+                project_id: page.project_id,
+                delivery: StatusPageEmailDelivery {
+                    status_page_id: page.resource_id,
+                    logo_url: details.logo_url,
+                    smtp_config_id: details.smtp_config_id,
+                },
+                masked_address: mask_email_address(&change.new_email),
+                changed_by: change.changed_by,
+                changed_at,
+                language: language.map(str::to_string),
             })
             .await;
     }
