@@ -129,7 +129,11 @@ impl ChannelDispatcher {
         about: &NotificationAbout,
         presentation: &PushPresentation,
     ) -> ChannelDeliveryOutcome {
-        let mut delivery = self.start_delivery(DeliveryChannel::Push, about);
+        let channel = DeliveryChannel::Push;
+        if let Some(refused) = self.refuse_for_blocked_project(channel, about).await {
+            return refused;
+        }
+        let mut delivery = self.start_delivery(channel, about);
         let outcome = self
             .send_push_measured(
                 target,
@@ -1127,6 +1131,9 @@ impl ChannelDispatcher {
         payload: &Value,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
+        if let Some(refused) = self.refuse_for_blocked_project(channel, about).await {
+            return refused;
+        }
         let (config, provider) = if channel == DeliveryChannel::Webhook {
             (DeliveryConfig::Project, DeliveryProvider::Webhook)
         } else {

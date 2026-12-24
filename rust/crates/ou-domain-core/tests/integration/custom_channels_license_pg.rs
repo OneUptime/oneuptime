@@ -373,6 +373,33 @@ async fn any_member_tests_a_channel_that_is_on_in_a_project_of_theirs() -> TestR
     Ok(())
 }
 
+/// A person's own test is sent in their project: none goes out while an admin of the server has
+/// it blocked, and the answer says so (#17186).
+#[tokio::test]
+async fn nobody_tests_a_channel_in_a_blocked_project() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = world(pool).await?;
+    sqlx::query(r#"UPDATE "Project" SET "isBlocked" = true WHERE "_id" = $1"#)
+        .bind(world.project)
+        .execute(&world.pool)
+        .await?;
+    let app = world.app(Arc::new(CustomChannelsLicensed));
+    let body = json!({ "customNotificationChannelId": world.channel, "projectId": world.project });
+    let uri = "/api/custom-notification-channel/test";
+    let (status, answer) = world.post(&app, uri, &world.olga_jwt, body).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer,
+        json!({
+            "ok": false,
+            "responseStatusCode": 403,
+            "statusMessage": "Custom Channel not sent: This project has been blocked. Please contact your administrator.",
+        })
+    );
+    assert_eq!(world.delivery_health().await?, None);
+    Ok(())
+}
+
 /// Olga is on call for the project's only policy, which an enabled incident rule runs, and has
 /// no way to be reached but the channel that pages everyone: a policy pages somebody only while
 /// custom channels are active (Node's welcome checklist read readiness, which counts no custom
