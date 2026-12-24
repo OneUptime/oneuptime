@@ -4,7 +4,7 @@
 pub(super) use base64::engine::general_purpose::STANDARD;
 pub(super) use base64::Engine as _;
 pub(super) use chrono::{DateTime, Utc};
-pub(super) use ou_http_kit::trusting_process_roots;
+pub(super) use ou_http_kit::{parse_retry_after, trusting_process_roots};
 pub(super) use ou_markdown::{
     chunk_slack_section_text, convert_markdown_tables_for_slack, cut_to_length, fit_text_to_length,
     is_slack_inline_image_supported, split_slack_section_text, ChatInlineImages, ChatMarkdownPiece,
@@ -27,8 +27,10 @@ pub(super) use url::Url;
 pub(super) use crate::workspace_message_time;
 pub(super) use crate::workspace_messaging::{ChannelMessage, MAX_CHANNEL_HISTORY_PAGES};
 
+mod channel_names;
 mod client;
 
+pub use channel_names::{NamedSlackChannel, SlackChannelNames};
 pub use client::*;
 
 const UPLOAD_ALT_TEXT_MAX_LENGTH: usize = 1_000;

@@ -97,6 +97,7 @@ mod server_email_credentials_checks;
 mod signed_webhook;
 mod sip_voice_gateway_contract;
 mod slack_blocks;
+mod slack_channels_by_name_pg;
 mod slack_client;
 mod slack_teams_e2e;
 mod slack_teams_goldens;

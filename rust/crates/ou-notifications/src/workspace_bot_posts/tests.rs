@@ -68,19 +68,6 @@ fn a_post_is_one_markdown_text_for_mattermost() {
 }
 
 #[test]
-fn a_channel_the_connection_keeps_is_used_unless_it_is_another_workspaces() {
-    let misc = json!({
-        "channelCache": { "ops": { "id": "C1", "name": "ops", "teamId": "T1" } }
-    });
-    let kept =
-        |team: Option<&str>| cached_slack_channel(&misc, "ops", team).map(|channel| channel.id);
-    assert_eq!(kept(None).as_deref(), Some("C1"));
-    assert_eq!(kept(Some("T1")).as_deref(), Some("C1"));
-    assert_eq!(kept(Some("T2")), None);
-    assert_eq!(cached_slack_channel(&misc, "dev", None), None);
-}
-
-#[test]
 fn teams_card_with_inline_image_drops_inter_paragraph_blank_lines_before_image() {
     let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     let card = teams_card(

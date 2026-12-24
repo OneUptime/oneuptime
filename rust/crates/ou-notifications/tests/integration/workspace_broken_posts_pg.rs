@@ -5,7 +5,7 @@
 //! schema (`OU_TEST_PG_URL`; skipped without it), against one local fake that answers as the
 //! three of them do and refuses what a test tells it to.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -39,7 +39,7 @@ use sqlx::{PgPool, Row};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(crate) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const TENANT: &str = "11111111-2222-4333-8444-555555555555";
 const TEAM: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
@@ -51,8 +51,16 @@ const DASHBOARD: &str = "https://ou.test/dashboard";
 /// What the fake answers, and the refusals it was told to give: the first whose words are all
 /// in a request - `METHOD path`, its bearer token, its body - is its answer.
 #[derive(Debug, Default)]
-struct Workspaces {
+pub(crate) struct Workspaces {
     refusals: Vec<(Vec<String>, u16, Value)>,
+    /// How many more requests to a path are asked to come back a second later.
+    pub(crate) too_many: HashMap<&'static str, usize>,
+    /// The channels Slack lists, by their ids and names.
+    pub(crate) slack_channels: Vec<(String, String)>,
+    /// The Slack channels that were deleted, by their ids.
+    pub(crate) deleted: Vec<String>,
+    /// What was asked, as `refusals` reads it.
+    pub(crate) asked: Vec<String>,
 }
 
 type Shared = Arc<Mutex<Workspaces>>;
@@ -92,6 +100,21 @@ async fn answer(
         .unwrap_or_default()
         .to_string();
     let request = format!("{method} {path} {token} {body}");
+    shared.lock().asked.push(request.clone());
+    let too_many = shared
+        .lock()
+        .too_many
+        .get_mut(path.as_str())
+        .filter(|times| **times > 0)
+        .map(|times| *times -= 1);
+    if too_many.is_some() {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("retry-after", "1")],
+            Json(json!({ "ok": false, "error": "ratelimited" })),
+        )
+            .into_response();
+    }
     if let Some((_, status, refusal)) = shared
         .lock()
         .refusals
@@ -102,10 +125,39 @@ async fn answer(
         return (status, Json(refusal.clone())).into_response();
     }
     let ok = |answer: Value| Json(answer).into_response();
+    let is_deleted = |id: &Value| {
+        shared
+            .lock()
+            .deleted
+            .iter()
+            .any(|gone| *id == gone.as_str())
+    };
     match (method.as_str(), path.as_str()) {
-        ("POST", "/api/conversations.list") => ok(json!({ "ok": true, "channels": [
-            { "id": "C_OPS", "name": "ops" }, { "id": "C_EXEC", "name": "exec" },
-        ] })),
+        ("POST", "/api/conversations.list") => {
+            let number = |key: &str| body[key].as_str().and_then(|n| n.parse::<usize>().ok());
+            let from = number("cursor").unwrap_or_default();
+            let to = from + number("limit").unwrap_or(100);
+            let channels = shared.lock().slack_channels.clone();
+            let page: Vec<Value> = channels
+                .iter()
+                .take(to)
+                .skip(from)
+                .map(|(id, name)| json!({ "id": id, "name": name }))
+                .collect();
+            let next = if to < channels.len() {
+                to.to_string()
+            } else {
+                String::new()
+            };
+            ok(json!({
+                "ok": true, "channels": page, "response_metadata": { "next_cursor": next },
+            }))
+        }
+        ("POST", "/api/conversations.members" | "/api/chat.postMessage")
+            if is_deleted(&body["channel"]) =>
+        {
+            ok(json!({ "ok": false, "error": "channel_not_found" }))
+        }
         ("POST", "/api/conversations.members") => ok(json!({ "ok": true, "members": ["U_BOT"] })),
         ("POST", "/api/chat.postMessage") => {
             ok(json!({ "ok": true, "channel": body["channel"], "ts": "1.1" }))
@@ -178,11 +230,11 @@ impl MailTransports for ToMailbox {
 
 // ------------------------------------------------------------- the projects
 
-struct World {
+pub(crate) struct World {
     _database: ou_testkit::TestPgDatabase,
-    pool: PgPool,
+    pub(crate) pool: PgPool,
     service: Arc<PgService>,
-    workspaces: Shared,
+    pub(crate) workspaces: Shared,
     mailbox: Arc<Mailbox>,
     base: String,
     notice: BrokenNotice,
@@ -208,7 +260,7 @@ fn broken(reason: &str) -> Mark {
 }
 
 impl World {
-    async fn new() -> TestResult<Option<Self>> {
+    pub(crate) async fn new() -> TestResult<Option<Self>> {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -217,6 +269,10 @@ impl World {
             .ensure_schema()
             .await?;
         let workspaces = Shared::default();
+        workspaces.lock().slack_channels = vec![
+            ("C_OPS".to_string(), "ops".to_string()),
+            ("C_EXEC".to_string(), "exec".to_string()),
+        ];
         let app = Router::new()
             .fallback(answer)
             .with_state(Arc::clone(&workspaces));
@@ -297,7 +353,7 @@ impl World {
     }
 
     /// What posts as projects' bots, through the fake.
-    fn posts(&self) -> WorkspaceBotPosts {
+    pub(crate) fn posts(&self) -> WorkspaceBotPosts {
         WorkspaceBotPosts::new(self.pool.clone(), Arc::clone(&self.service))
             .with_slack_client(SlackClient::new(format!("{}/api", self.base), false))
             .with_teams_client(self.teams_client())
@@ -307,7 +363,7 @@ impl World {
     }
 
     /// What posts about records in their rules' channels, through the fake.
-    fn engine(&self) -> LiveWorkspaceMessaging {
+    pub(crate) fn engine(&self) -> LiveWorkspaceMessaging {
         LiveWorkspaceMessaging::new(
             self.pool.clone(),
             Arc::clone(&self.service),
@@ -321,7 +377,7 @@ impl World {
     }
 
     /// A project, its owner, an admin, and a member who holds neither.
-    async fn project(&self, name: &str) -> TestResult<Uuid> {
+    pub(crate) async fn project(&self, name: &str) -> TestResult<Uuid> {
         let project = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, $2, $3)"#,
@@ -391,7 +447,12 @@ impl World {
     }
 
     /// Connects the project to a workspace, with `token` as its bot's: its connection's id.
-    async fn connect(&self, project: Uuid, workspace: &str, token: &str) -> TestResult<Uuid> {
+    pub(crate) async fn connect(
+        &self,
+        project: Uuid,
+        workspace: &str,
+        token: &str,
+    ) -> TestResult<Uuid> {
         let (token, workspace_project_id, misc_data) = match workspace {
             "Slack" => (token.to_string(), "T_ACME", json!({ "botUserId": "U_BOT" })),
             "MicrosoftTeams" => (
@@ -436,7 +497,12 @@ impl World {
     }
 
     /// A rule of the project for incidents, posting in the existing channels it names.
-    async fn rule(&self, project: Uuid, workspace: &str, channels: &str) -> TestResult<Uuid> {
+    pub(crate) async fn rule(
+        &self,
+        project: Uuid,
+        workspace: &str,
+        channels: &str,
+    ) -> TestResult<Uuid> {
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "WorkspaceNotificationRule" ("_id", "version", "projectId", "name",
@@ -453,7 +519,7 @@ impl World {
         Ok(id)
     }
 
-    async fn incident(&self, project: Uuid) -> TestResult<WorkspaceRecord> {
+    pub(crate) async fn incident(&self, project: Uuid) -> TestResult<WorkspaceRecord> {
         let (id, state, severity) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         sqlx::query(
             r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color",
@@ -532,7 +598,7 @@ impl World {
     }
 }
 
-fn created(incident: &WorkspaceRecord) -> WorkspaceMessage {
+pub(crate) fn created(incident: &WorkspaceRecord) -> WorkspaceMessage {
     let mut message = WorkspaceMessage::new(incident.clone(), "Checkout is down");
     message.announces_record = true;
     message.update_kinds = Some(vec![WorkspaceUpdateKind::Created]);
@@ -540,7 +606,7 @@ fn created(incident: &WorkspaceRecord) -> WorkspaceMessage {
     message
 }
 
-fn note(incident: &WorkspaceRecord) -> WorkspaceMessage {
+pub(crate) fn note(incident: &WorkspaceRecord) -> WorkspaceMessage {
     let mut message = WorkspaceMessage::new(incident.clone(), "📄 posted a note");
     message.update_kinds = Some(vec![WorkspaceUpdateKind::PrivateNotes]);
     message

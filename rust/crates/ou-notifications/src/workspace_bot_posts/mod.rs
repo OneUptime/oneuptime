@@ -68,8 +68,8 @@ pub(super) use crate::matrix_markdown::{matrix_content, MatrixPiece};
 pub(super) use crate::mattermost_text::message_text;
 pub(super) use crate::slack::{
     markdown_to_slack_mrkdwn, slack_blocks_of_long_message,
-    trim_trailing_blank_lines_outside_fence, BuiltSlackBlocks, SlackBlockInput, SlackButton,
-    SlackClient, SlackError, SlackReply,
+    trim_trailing_blank_lines_outside_fence, BuiltSlackBlocks, NamedSlackChannel, SlackBlockInput,
+    SlackButton, SlackChannelNames, SlackClient, SlackError, SlackReply,
 };
 pub(super) use crate::teams::{
     validate_graph_next_link, MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError,
@@ -101,7 +101,7 @@ const TEAMS_CARD_BUDGET_IN_BYTES: usize = 80 * 1024;
 /// The most pages of a Microsoft Graph list read (`MICROSOFT_TEAMS_MAX_PAGES`).
 const MICROSOFT_TEAMS_MAX_PAGES: usize = 500;
 
-/// The most pages of Slack channels, or of a channel's members, read for one name (`maxPages`).
+/// The most pages of a Slack channel's members read for one person (`maxPages`).
 const SLACK_MAX_PAGES: usize = 500;
 
 /// How many of a Mattermost team's channels are asked for at a time (`CHANNELS_PER_PAGE`).
@@ -569,6 +569,20 @@ impl Channel {
             membership_type: None,
         }
     }
+}
+
+impl From<NamedSlackChannel> for Channel {
+    fn from(found: NamedSlackChannel) -> Self {
+        Self {
+            team_id: found.team_id,
+            ..Self::new(&found.id, &found.name)
+        }
+    }
+}
+
+/// Whether Slack has no such channel, or none the bot can see.
+fn is_slack_channel_gone(error: &SlackError) -> bool {
+    matches!(error, SlackError::Api { code, .. } if code == "channel_not_found")
 }
 
 /// Whether OneUptime's app is in a Microsoft Teams team, as far as can be told
@@ -1305,7 +1319,7 @@ impl WorkspaceBotPosts {
         };
         match workspace_type {
             WorkspaceType::Slack => self
-                .find_slack_channel(project_id, &auth, channel_name, team_id, None)
+                .find_slack_channel(project_id, &auth, channel_name, team_id)
                 .await
                 .map(|channel| channel.is_some())
                 .map_err(|not_posted| not_posted.reason),
@@ -1343,18 +1357,11 @@ impl WorkspaceBotPosts {
         posts: &mut WorkspaceChannelPosts<'_>,
     ) -> Result<BotPostResponse, NotPosted> {
         let token = auth.auth_token.as_str();
-        let organization = organization::get_of_connection(
-            &self.pool,
-            &self.slack,
-            project_id,
-            &auth.workspace_project_id,
-            token,
-            &auth.misc_data,
-            false,
-        )
-        .await;
+        let organization = self.slack_organization(project_id, auth).await;
+        let names = self.slack_channel_names(project_id, auth);
         let mut response = BotPostResponse::default();
-        let mut channels: Vec<Channel> = Vec::new();
+        // Each with the name the connection kept it under, when it was not looked for now.
+        let mut channels: Vec<(Channel, Option<&str>)> = Vec::new();
         for channel_name in post.channel_names {
             let name = channel_name.strip_prefix('#').unwrap_or(channel_name);
             if let Some(reason) = slack_workspace_not_added_for(organization.as_ref(), post.team_id)
@@ -1369,11 +1376,15 @@ impl WorkspaceBotPosts {
                 );
                 continue;
             }
-            match self
-                .find_slack_channel(project_id, auth, name, post.team_id, organization.as_ref())
-                .await?
+            match names
+                .find(name, post.team_id, organization.as_ref())
+                .await
+                .map_err(slack_did_not_answer)?
             {
-                Some(channel) => channels.push(channel),
+                Some(found) => {
+                    let kept_as = found.was_kept.then_some(name);
+                    channels.push((found.into(), kept_as));
+                }
                 // The rule's channel takes none of its posts (#12939).
                 None => {
                     posts.record_channel_not_found(None);
@@ -1388,17 +1399,16 @@ impl WorkspaceBotPosts {
         }
         for channel_id in post.channel_ids {
             // A channel Slack will not name is posted in all the same, under its id.
-            channels.push(
-                match self.slack.conversations_info(token, channel_id).await {
-                    Ok(info) => Channel::new(&info.id, &info.name),
-                    Err(err) => {
-                        tracing::debug!(error = %err, %channel_id, "Slack did not name a channel.");
-                        Channel::new(channel_id, channel_id)
-                    }
-                },
-            );
+            let channel = match self.slack.conversations_info(token, channel_id).await {
+                Ok(info) => Channel::new(&info.id, &info.name),
+                Err(err) => {
+                    tracing::debug!(error = %err, %channel_id, "Slack did not name a channel.");
+                    Channel::new(channel_id, channel_id)
+                }
+            };
+            channels.push((channel, None));
         }
-        channels.retain(|channel| post.goes_to(channel));
+        channels.retain(|(channel, _)| post.goes_to(channel));
         let inputs = slack_inputs(post.blocks, post.mentions);
         let without_images = slack_blocks_of_long_message(&inputs, &HashMap::new());
         let images = if channels.is_empty() {
@@ -1416,12 +1426,40 @@ impl WorkspaceBotPosts {
             .get("botUserId")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        for channel in channels {
+        for (mut channel, kept_as) in channels {
             let mut attempt = posts.start_post();
-            match self
+            let mut posted = self
                 .post_slack_blocks(token, bot_user_id, &channel, &blocks, &without_images, post)
-                .await
-            {
+                .await;
+            let is_gone = posted.as_ref().is_err_and(is_slack_channel_gone);
+            if let Some(name) = kept_as.filter(|_| is_gone) {
+                // Deleted since the connection kept it, and maybe made again.
+                match names
+                    .find_instead_of(&channel.id, name, post.team_id, organization.as_ref())
+                    .await
+                {
+                    Ok(Some(found)) => {
+                        channel = found.into();
+                        if !post.goes_to(&channel) {
+                            attempt.end(DeliveryOutcome::NotSent);
+                            continue;
+                        }
+                        posted = self
+                            .post_slack_blocks(
+                                token,
+                                bot_user_id,
+                                &channel,
+                                &blocks,
+                                &without_images,
+                                post,
+                            )
+                            .await;
+                    }
+                    Ok(None) => {}
+                    Err(err) => posted = Err(err),
+                }
+            }
+            match posted {
                 Ok((channel_id, parts, is_thread_gone)) => {
                     attempt.end(DeliveryOutcome::Sent);
                     let posted_in = Channel {
@@ -1570,102 +1608,72 @@ impl WorkspaceBotPosts {
         channel_name: &str,
         team_id: Option<&str>,
     ) -> Result<Option<Channel>, String> {
-        self.find_slack_channel(project_id, auth, channel_name, team_id, None)
+        self.find_slack_channel(project_id, auth, channel_name, team_id)
             .await
             .map_err(|err| err.reason)
     }
 
-    /// A Slack channel by its name (`getWorkspaceChannelByName`): the one the connection
-    /// keeps, else the first the bot can see by that name - in the workspace named, or in
-    /// each, for a project connected to a whole Enterprise organization (refreshing stale
-    /// workspaces from Slack first).
+    /// A Slack channel by its name, as [`SlackChannelNames::find`] finds it - in the workspace
+    /// named, or in each, for a project connected to a whole Enterprise organization.
     async fn find_slack_channel(
         &self,
         project_id: Uuid,
         auth: &ProjectAuth,
         channel_name: &str,
         team_id: Option<&str>,
-        known_organization: Option<&organization::OrganizationConnection>,
     ) -> Result<Option<Channel>, NotPosted> {
-        let wanted = channel_name
-            .strip_prefix('#')
-            .unwrap_or(channel_name)
-            .to_lowercase();
-        let refreshed = match known_organization {
-            Some(org) => Some(org.clone()),
-            None => {
-                organization::get_of_connection(
-                    &self.pool,
-                    &self.slack,
-                    project_id,
-                    &auth.workspace_project_id,
-                    &auth.auth_token,
-                    &auth.misc_data,
-                    false,
-                )
-                .await
-            }
-        };
-        if let Some(reason) = slack_workspace_not_added_for(refreshed.as_ref(), team_id) {
+        let organization = self.slack_organization(project_id, auth).await;
+        if let Some(reason) = slack_workspace_not_added_for(organization.as_ref(), team_id) {
             return Err(NotPosted::refused(
                 reason,
                 Some(PostRefusal::of_channel(SLACK_WORKSPACE_NOT_ADDED_ERROR)),
             ));
         }
-        if let Some(cached) = cached_slack_channel(&auth.misc_data, &wanted, team_id) {
-            return Ok(Some(cached));
-        }
-        let organization = refreshed;
-        let workspaces: Vec<Option<String>> = match (&organization, team_id) {
-            (Some(_), Some(team_id)) => vec![Some(team_id.to_string())],
-            (Some(organization), None) => organization::workspace_ids_to_search(organization, None)
-                .into_iter()
-                .map(Some)
-                .collect(),
-            (None, _) => vec![None],
-        };
-        for workspace in workspaces {
-            let mut cursor: Option<String> = None;
-            for _ in 0..SLACK_MAX_PAGES {
-                let listed = self
-                    .slack
-                    .conversations_list_in(
-                        &auth.auth_token,
-                        "public_channel,private_channel",
-                        workspace.as_deref(),
-                        cursor.as_deref(),
-                    )
-                    .await;
-                let (channels, next) = match listed {
-                    Ok(page) => page,
-                    // A workspace that does not answer is looked past to the next one.
-                    Err(err) if organization.is_some() => {
-                        tracing::warn!(error = %err, "A workspace of a Slack organization did not list its channels.");
-                        break;
-                    }
-                    Err(err) => {
-                        return Err(NotPosted::refused(
-                            describe_slack_error(&err),
-                            of_slack(&err),
-                        ))
-                    }
-                };
-                if let Some(found) = channels
-                    .into_iter()
-                    .find(|channel| channel.name.to_lowercase() == wanted)
-                {
-                    let mut channel = Channel::new(&found.id, &found.name);
-                    channel.team_id = workspace;
-                    return Ok(Some(channel));
-                }
-                match next {
-                    Some(next) => cursor = Some(next),
-                    None => break,
-                }
-            }
-        }
-        Ok(None)
+        self.slack_channel_names(project_id, auth)
+            .find(channel_name, team_id, organization.as_ref())
+            .await
+            .map(|found| found.map(Channel::from))
+            .map_err(slack_did_not_answer)
     }
+
+    /// The channels of the project's Slack connection, by their names.
+    fn slack_channel_names<'a>(
+        &'a self,
+        project_id: Uuid,
+        auth: &'a ProjectAuth,
+    ) -> SlackChannelNames<'a> {
+        SlackChannelNames {
+            slack: &self.slack,
+            kept_in: Some((&self.pool, project_id)),
+            workspace_project_id: &auth.workspace_project_id,
+            auth_token: &auth.auth_token,
+            misc_data: &auth.misc_data,
+        }
+    }
+
+    /// The Slack Enterprise organization the project is connected to, when it is a whole one: its
+    /// workspaces are read from Slack again when that was long ago.
+    async fn slack_organization(
+        &self,
+        project_id: Uuid,
+        auth: &ProjectAuth,
+    ) -> Option<organization::OrganizationConnection> {
+        organization::get_of_connection(
+            &self.pool,
+            &self.slack,
+            project_id,
+            &auth.workspace_project_id,
+            &auth.auth_token,
+            &auth.misc_data,
+            false,
+        )
+        .await
+    }
+}
+
+/// Why a message is not posted when Slack does not say which channels it has.
+fn slack_did_not_answer(error: SlackError) -> NotPosted {
+    NotPosted::refused(describe_slack_error(&error), of_slack(&error))
 }
 
 #[cfg(test)]
