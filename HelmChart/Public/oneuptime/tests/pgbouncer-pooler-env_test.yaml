@@ -64,6 +64,131 @@ tests:
             name: DATABASE_POOLER
           any: true
 
+  # What needs a session of its own (#17260): the connection each process that
+  # runs background jobs hears of new jobs on. The app asks this PgBouncer for
+  # it by the name oneuptime_session, which leads to the same database.
+  - it: hands out whole sessions as oneuptime_session, whatever the pool mode
+    templates:
+      - templates/pgbouncer.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    set:
+      pgbouncer:
+        enabled: true
+      postgresql.auth.database: statusdb
+    asserts:
+      - matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: '(?m)^pool_mode = transaction$'
+      - matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: "(?m)^oneuptime_session = host=ou-postgresql\\S* port=5432 dbname='statusdb' pool_mode=session min_pool_size=0$"
+
+  - it: leads oneuptime_session to CloudNativePG's database when that runs PostgreSQL
+    templates:
+      - templates/pgbouncer.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    set:
+      pgbouncer:
+        enabled: true
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.database: clusterdb
+    asserts:
+      - matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: "(?m)^oneuptime_session = host=ou-postgresql-cnpg-rw\\S* port=5432 dbname='clusterdb' pool_mode=session min_pool_size=0$"
+
+  - it: leads oneuptime_session around a pooler of the provider's
+    templates:
+      - templates/pgbouncer.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    set:
+      pgbouncer:
+        enabled: true
+      postgresql.enabled: false
+      externalPostgres.host: pooled.example.com
+      externalPostgres.port: 6543
+      externalPostgres.database: status
+      externalPostgres.direct.host: postgres.example.com
+      externalPostgres.password: made-up
+    asserts:
+      - matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: '(?m)^\* = host=pooled\.example\.com port=6543'
+      - matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: "(?m)^oneuptime_session = host=postgres\\.example\\.com port=5432 dbname='status' pool_mode=session min_pool_size=0$"
+
+  - it: gives the app and the migrate Job PostgreSQL's own address when externalPostgres.host is a pooler
+    templates:
+      - templates/app.yaml
+      - templates/migrate-job.yaml
+    set:
+      postgresql.enabled: false
+      externalPostgres.host: pooled.example.com
+      externalPostgres.direct.host: postgres.example.com
+      externalPostgres.direct.port: 5433
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_DIRECT_HOST
+            value: postgres.example.com
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_DIRECT_PORT
+            value: "5433"
+      - template: templates/migrate-job.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_DIRECT_HOST
+            value: postgres.example.com
+
+  # Behind the chart's PgBouncer the app asks that for a session, and only the
+  # Job, which goes around it, needs the address.
+  - it: gives the address to the migrate Job alone behind the chart's PgBouncer
+    templates:
+      - templates/app.yaml
+      - templates/migrate-job.yaml
+    set:
+      pgbouncer:
+        enabled: true
+      postgresql.enabled: false
+      externalPostgres.host: pooled.example.com
+      externalPostgres.direct.host: postgres.example.com
+      externalPostgres.password: made-up
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: DATABASE_DIRECT_HOST
+      - template: templates/migrate-job.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_DIRECT_HOST
+            value: postgres.example.com
+
   - it: tells nothing to the migrate Job, which bypasses PgBouncer
     templates:
       - templates/migrate-job.yaml
