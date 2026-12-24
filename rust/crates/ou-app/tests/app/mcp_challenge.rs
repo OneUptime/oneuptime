@@ -48,6 +48,7 @@ fn mcp_server() -> McpState {
         KEY,
         ApiKeyIdentity {
             project_id: Some(PROJECT.to_string()),
+            key_id: None,
             key_name: "Key".to_string(),
             permissions: Vec::new(),
             can_write: false,
