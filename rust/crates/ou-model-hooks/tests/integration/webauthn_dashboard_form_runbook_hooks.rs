@@ -7,8 +7,8 @@ use ou_cache::LocalCacheBackend;
 use ou_crypto::ENCRYPTED_VALUE_PREFIX;
 use ou_db_pg::service::{
     CountByGroupExecRequest, CountByGroupResult, CountExecRequest, DeleteExecRequest,
-    FindExecRequest, InsertExecRequest, LockListExecRequest, LockedList, PgExecutor,
-    UpdateExecRequest,
+    FindExecRequest, InsertExecRequest, InsertExecResult, LockListExecRequest, LockedList,
+    PgExecutor, UpdateExecRequest,
 };
 use ou_db_pg::{
     CreateBy, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService,
@@ -1277,7 +1277,7 @@ impl PgExecutor for NoPoolExecutor {
         self.0.count_by_group(req).await
     }
 
-    async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError> {
+    async fn insert(&self, req: &InsertExecRequest) -> Result<InsertExecResult, DbError> {
         self.0.insert(req).await
     }
 

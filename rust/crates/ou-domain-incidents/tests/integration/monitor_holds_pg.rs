@@ -390,6 +390,12 @@ impl World {
 
     /// Runs the job that gives back the monitors nothing pauses, as a server does: how many.
     async fn run_job(&self) -> TestResult<u64> {
+        self.run_job_of_its_own("Monitor:GiveBackMonitorsNothingPauses")
+            .await
+    }
+
+    /// Runs a job that Node did not have, as a server does: how many records it changed.
+    async fn run_job_of_its_own(&self, name: &str) -> TestResult<u64> {
         let cache = Arc::new(LocalCacheBackend::new(100));
         let deps = ExecutorDeps::new(self.pool.clone(), self.service.clone(), cache);
         let mut registry = DomainExecutorRegistry::ported_only();
@@ -398,7 +404,7 @@ impl World {
             .extra_jobs()
             .iter()
             .copied()
-            .find(|job| job.name == "Monitor:GiveBackMonitorsNothingPauses")
+            .find(|job| job.name == name)
             .ok_or("no such job")?;
         assert!(registry.runs(job));
         let context = WorkerJobContext::new(job.name, job.queue, json!({}), JobDeadline::none());
@@ -1209,5 +1215,39 @@ async fn a_monitor_an_event_left_paused_is_given_back_by_the_job() -> TestResult
     assert_eq!(world.run_job().await?, 1);
     assert_eq!(world.status_of(monitor).await?, world.operational);
     assert_eq!(world.pauses_of(monitor).await?, (false, false));
+    Ok(())
+}
+
+/// An incident that is open while its timeline says "Resolved", as an earlier version left it when
+/// PostgreSQL failed in the middle of the change (#17760). The job resolves it, and its monitor is
+/// checked again.
+#[tokio::test]
+async fn a_monitor_is_checked_again_once_its_incident_follows_its_timeline() -> TestResult {
+    let world = ou_testkit::or_skip!(World::start().await?);
+    let monitor = world.monitor("Shop", world.operational).await?;
+    let more = json!({ "changeMonitorStatusToId": world.down });
+    let incident = world.declare(&world.owner(), &[monitor], more).await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentStateTimeline"
+             ("version", "projectId", "incidentId", "incidentStateId", "startsAt")
+           VALUES (1, $1, $2, $3, now())"#,
+    )
+    .bind(world.project)
+    .bind(incident)
+    .bind(world.incident_resolved)
+    .execute(&world.pool)
+    .await?;
+    world.minutes_go_by().await?;
+    sqlx::query(r#"UPDATE "Incident" SET "updatedAt" = now() - INTERVAL '5 minutes'"#)
+        .execute(&world.pool)
+        .await?;
+    assert_eq!(world.pauses_of(monitor).await?, (true, false));
+    assert_eq!(world.status_of(monitor).await?, world.down);
+
+    let put_right = "Incident:KeepCurrentStateConsistent";
+    assert_eq!(world.run_job_of_its_own(put_right).await?, 1);
+    assert_eq!(world.pauses_of(monitor).await?, (false, false));
+    assert_eq!(world.status_of(monitor).await?, world.operational);
+    assert_eq!(world.holds(incident).await?, Some(false));
     Ok(())
 }
