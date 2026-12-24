@@ -2,7 +2,7 @@
 //! out, and a URL as Express writes it into a `Location` header.
 
 use ou_domain_platform::state::{PlatformConfig, StatusPageDomainRecord};
-use ou_domain_platform::status_pages_forms::{encode_url, status_page_url, usable_custom_domain};
+use ou_domain_platform::status_pages_forms::{encode_url, status_page_url};
 
 fn domain(full_domain: &str, ssl: bool, custom: bool, cname: bool) -> StatusPageDomainRecord {
     StatusPageDomainRecord {
@@ -24,28 +24,30 @@ fn the_domain_a_page_is_linked_by_is_picked_as_node_picks_it() {
     let unverified_own = domain("unverified.example.test", false, true, false);
     let provisioned = domain("ssl.example.test", true, false, false);
     let nameless = domain("", true, false, true);
+    let link = |domains: &[StatusPageDomainRecord], issues_certificates: bool| {
+        let config = PlatformConfig {
+            host: "oneuptime.example.test".to_string(),
+            issues_free_custom_domain_certificates: issues_certificates,
+            ..PlatformConfig::default()
+        };
+        status_page_url(&config, "page", domains)
+    };
+    let on_oneuptime = "https://oneuptime.example.test/status-page/page";
 
     let all = [
         nameless.clone(),
         pointing.clone(),
         unverified_own.clone(),
         own_certificate.clone(),
-        provisioned.clone(),
+        provisioned,
     ];
-    assert_eq!(usable_custom_domain(&all, true), Some(&provisioned));
-    let without_ssl = [
-        pointing.clone(),
-        unverified_own.clone(),
-        own_certificate.clone(),
-    ];
-    assert_eq!(
-        usable_custom_domain(&without_ssl, true),
-        Some(&own_certificate)
-    );
-    let only_pointing = [unverified_own, pointing.clone()];
-    assert_eq!(usable_custom_domain(&only_pointing, false), Some(&pointing));
-    assert_eq!(usable_custom_domain(&only_pointing, true), None);
-    assert_eq!(usable_custom_domain(&[nameless], false), None);
+    assert_eq!(link(&all, true), "https://ssl.example.test");
+    let without_ssl = [pointing.clone(), unverified_own.clone(), own_certificate];
+    assert_eq!(link(&without_ssl, true), "https://own.example.test");
+    let only_pointing = [unverified_own, pointing];
+    assert_eq!(link(&only_pointing, false), "https://cname.example.test");
+    assert_eq!(link(&only_pointing, true), on_oneuptime);
+    assert_eq!(link(&[nameless], false), on_oneuptime);
 }
 
 /// HTTPS for a domain with a certificate, else as the installation is
