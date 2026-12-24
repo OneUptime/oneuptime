@@ -386,10 +386,8 @@ pub async fn process_network_device_poll(
         });
         if !points.is_empty() {
             let ndjson = serialize_metric_points_ndjson(&points);
-            if let Err(err) = ch
-                .insert_json_each_row_bytes("MetricItemV3", ndjson.as_bytes())
-                .await
-            {
+            // Behind the walk: the monitors of the device are judged after it (#17211).
+            if let Err(err) = ch.insert_behind("MetricItemV3", ndjson.into_bytes()).await {
                 tracing::warn!(
                     device_id = %device_id,
                     point_count = points.len(),
