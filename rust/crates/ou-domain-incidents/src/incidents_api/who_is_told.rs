@@ -755,15 +755,15 @@ async fn evaluate_who_is_told_policy(
 }
 
 /// Builds Dashboard's full `WhoIsToldResult` JSON (`packages/Common/Types/Monitor/WhoIsTold.ts`
-/// + `WhoIsToldApi.ts:isWhoIsToldResult`) for a saved or draft monitor (`#14416` Row 6).
+/// and `WhoIsToldApi.ts:isWhoIsToldResult`) for a saved monitor, or for one not saved yet, with
+/// what its draft says besides (`#14416` Row 6).
 pub(super) async fn build_full_who_is_told_json(
     state: &IncidentsDomainState,
     props: &InteractionProps,
     project_id: &str,
     monitor: &MonitorSummary,
-    is_draft: bool,
+    new_monitor: Option<&NewMonitor>,
     refreshed: bool,
-    extra_fields: Option<(&str, &str)>,
 ) -> Result<(Value, Vec<Value>, Vec<String>, bool, usize), DomainError> {
     if let Some(pool) = state.incidents_store.pg_pool() {
         let summary = who_is_told_pg::resolve_monitor_who_is_told_pg(
@@ -773,9 +773,8 @@ pub(super) async fn build_full_who_is_told_json(
             who_is_told_pg::WhoIsToldMonitorRequest {
                 project_id,
                 monitor,
-                is_draft,
+                new_monitor,
                 refreshed,
-                extra_fields,
             },
         )
         .await?;
@@ -973,10 +972,6 @@ pub(super) async fn build_full_who_is_told_json(
     payload.insert("refreshed".to_string(), json!(refreshed));
     payload.insert("policies".to_string(), Value::Array(acc.compat_policies));
     payload.insert("statusPageIds".to_string(), json!(monitor.status_page_ids));
-    if let Some((monitor_type, name)) = extra_fields {
-        payload.insert("monitorType".to_string(), json!(monitor_type));
-        payload.insert("name".to_string(), json!(name));
-    }
 
     Ok((
         Value::Object(payload),
@@ -985,105 +980,6 @@ pub(super) async fn build_full_who_is_told_json(
         acc.has_hidden_policy,
         acc.reachable_user_ids.len(),
     ))
-}
-
-pub(super) async fn who_is_told_draft(
-    State(state): State<Arc<IncidentsDomainState>>,
-    headers: HeaderMap,
-    body: Option<Json<Value>>,
-) -> Result<Response, DomainError> {
-    let body_map = parse_body_obj(body);
-    let props = authenticate_http(
-        state.auth_resolver.as_ref(),
-        &headers,
-        HashMap::new(),
-        HashMap::new(),
-        Some(body_map.clone()),
-    )
-    .await?;
-    let (project_id, _) = assert_authenticated_project_member(&props)?;
-
-    // `readDraftFromBody`: a type that is one of `MonitorType`'s, and the saved monitor's ID
-    // when the draft edits one.
-    let monitor_type = body_map
-        .get("monitorType")
-        .and_then(Value::as_str)
-        .filter(|s| MONITOR_TYPES.contains(s))
-        .ok_or_else(|| {
-            DomainError::BadData("Send the monitor's type as monitorType.".to_string())
-        })?;
-    let saved_monitor_id = match body_map.get("monitorId") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(id)) if id.is_empty() => None,
-        Some(Value::String(id)) if is_uuid_text(id) => Some(id.to_lowercase()),
-        Some(_) => {
-            return Err(DomainError::BadData(
-                "Send monitorId as the monitor's ID, or leave it out for a monitor not saved yet."
-                    .to_string(),
-            ));
-        }
-    };
-
-    let steps = body_map
-        .get("monitorSteps")
-        .filter(|v| v.is_object())
-        .ok_or_else(|| {
-            DomainError::BadData("Send the monitor's steps as monitorSteps.".to_string())
-        })?;
-
-    // Optional legacy `onCallPolicyIds` array alongside real Dashboard `monitorStepsInstanceArray`.
-    let fallback_policy_ids =
-        parse_uuid_list(steps.get("onCallPolicyIds"), "onCallPolicyIds", 100)?;
-
-    // `WhoIsToldService.getDraftMonitor`: a saved monitor is read with the caller's props;
-    // seeing who a new one tells takes what creating it takes (`checkCallerMayCreate`).
-    let existing_monitor = if let Some(ref monitor_id) = saved_monitor_id {
-        Some(read_monitor_as_caller(&state, &props, &project_id, monitor_id).await?)
-    } else {
-        assert_credential_can_write(&props)?;
-        MONITOR_CREATE.assert_held(&props, &project_id, "create")?;
-        None
-    };
-
-    let draft_name = body_map
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let draft_monitor = MonitorSummary {
-        id: saved_monitor_id
-            .clone()
-            .unwrap_or_else(|| Uuid::new_v4().to_string()),
-        project_id: project_id.clone(),
-        name: draft_name.clone(),
-        monitor_type: monitor_type.to_string(),
-        status_page_ids: existing_monitor
-            .as_ref()
-            .map(|m| m.status_page_ids.clone())
-            .unwrap_or_default(),
-        monitor_group_ids: existing_monitor
-            .as_ref()
-            .map(|m| m.monitor_group_ids.clone())
-            .unwrap_or_default(),
-        on_call_policy_ids: fallback_policy_ids,
-        monitor_steps: Some(steps.clone()),
-        default_severity_id: existing_monitor
-            .as_ref()
-            .and_then(|m| m.default_severity_id.clone()),
-    };
-
-    let (result, _, _, _, _) = build_full_who_is_told_json(
-        &state,
-        &props,
-        &project_id,
-        &draft_monitor,
-        true,
-        false,
-        Some((monitor_type, &draft_name)),
-    )
-    .await?;
-
-    Ok(json_no_cache(&result))
 }
 
 pub(super) async fn who_is_told_monitor(
@@ -1107,16 +1003,8 @@ pub(super) async fn who_is_told_monitor(
     let refreshed = query
         .get("refresh")
         .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
-    let (result, _, _, _, _) = build_full_who_is_told_json(
-        &state,
-        &props,
-        &project_id,
-        &monitor,
-        false,
-        refreshed,
-        None,
-    )
-    .await?;
+    let (result, _, _, _, _) =
+        build_full_who_is_told_json(&state, &props, &project_id, &monitor, None, refreshed).await?;
 
     Ok(json_no_cache(&result))
 }
@@ -1152,7 +1040,7 @@ pub(crate) async fn monitor_who_is_told(
 ) -> Result<Value, DomainError> {
     let monitor = read_monitor_as_caller(state, props, project_id, monitor_id).await?;
     let (result, _, _, _, _) =
-        build_full_who_is_told_json(state, props, project_id, &monitor, false, false, None).await?;
+        build_full_who_is_told_json(state, props, project_id, &monitor, None, false).await?;
     Ok(result)
 }
 
@@ -1210,8 +1098,7 @@ pub(super) async fn who_is_told_monitor_group(
     let mut monitor_results = Vec::with_capacity(monitors.len());
     for m in monitors {
         let (_, breaks, policy_names, has_hidden_policy, reachable_people_count) =
-            build_full_who_is_told_json(&state, &props, &project_id, &m, false, false, None)
-                .await?;
+            build_full_who_is_told_json(&state, &props, &project_id, &m, None, false).await?;
         if !breaks.is_empty() {
             monitors_with_breaks_count = monitors_with_breaks_count.saturating_add(1);
         }

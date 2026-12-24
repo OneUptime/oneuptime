@@ -4,7 +4,7 @@
 //! `getEpisodeTexts`), the severity of what opened it, and the labels the rule and the episode
 //! label rules give it (`WhoIsToldService.resolveEpisode`, `matchEpisodeWithLabels`).
 
-use super::model::RecordKind;
+use super::model::{RecordKind, Rule};
 use super::record_rules::RecordRule;
 use crate::rules::{columns_match, texts_meet};
 use crate::state::DomainError;
@@ -40,6 +40,15 @@ pub struct EpisodeRule {
     pub policy_ids: Vec<String>,
     /// A label rule's labels to add.
     pub labels_to_add: Vec<String>,
+}
+
+impl From<&EpisodeRule> for Rule {
+    fn from(rule: &EpisodeRule) -> Self {
+        Self {
+            id: rule.id.clone(),
+            name: rule.name.clone(),
+        }
+    }
 }
 
 fn failed(what: &'static str) -> impl FnOnce(sqlx::Error) -> DomainError {
@@ -438,37 +447,54 @@ pub fn plan_new_episode(rule: &RecordRule, opened_by: &OpenedBy<'_>) -> PlannedE
     }
 }
 
-/// The labels an episode holds once its episode label rules have run, and the on-call rules
-/// that match it then (`matchEpisodeWithLabels`, breaks only): every label rule is matched on
-/// the episode as it opens; the labels they add that it lacked are added, and its on-call rules
-/// that page a policy are matched.
-pub fn match_episode<'a>(
+/// Gives an episode the labels its episode label rules add (`matchEpisodeWithLabels`): every rule
+/// is matched on the episode as it opens, and the labels they add that it lacked are added. The
+/// rules that add one it lacked, in the order they were read.
+pub fn add_rule_labels(
     kind: RecordKind,
-    mut episode: PlannedEpisode,
+    episode: &mut PlannedEpisode,
     label_rules: &[EpisodeRule],
-    on_call_rules: &'a [EpisodeRule],
-) -> Vec<&'a EpisodeRule> {
+) -> Vec<Rule> {
     let had: Vec<String> = episode
         .label_ids
         .iter()
         .map(|id| id.to_lowercase())
         .collect();
     let mut added: Vec<String> = Vec::new();
+    let mut adding: Vec<Rule> = Vec::new();
     for rule in label_rules {
-        if !episode_rule_matches(kind, rule, &episode) {
+        if !episode_rule_matches(kind, rule, episode) {
             continue;
         }
-        for id in &rule.labels_to_add {
-            if !id.is_empty() && !had.contains(&id.to_lowercase()) && !added.contains(id) {
+        let mut lacked = rule
+            .labels_to_add
+            .iter()
+            .filter(|id| !id.is_empty() && !had.contains(&id.to_lowercase()))
+            .peekable();
+        if lacked.peek().is_some() {
+            adding.push(Rule::from(rule));
+        }
+        for id in lacked {
+            if !added.contains(id) {
                 added.push(id.clone());
             }
         }
     }
     episode.label_ids.extend(added);
+    adding
+}
+
+/// The episode on-call rules that page a policy and match the episode, in the order they were
+/// read (`getMatchingRules`).
+pub fn matching_episode_rules<'a>(
+    kind: RecordKind,
+    episode: &PlannedEpisode,
+    on_call_rules: &'a [EpisodeRule],
+) -> Vec<&'a EpisodeRule> {
     on_call_rules
         .iter()
         .filter(|rule| !rule.policy_ids.is_empty())
-        .filter(|rule| episode_rule_matches(kind, rule, &episode))
+        .filter(|rule| episode_rule_matches(kind, rule, episode))
         .collect()
 }
 
@@ -599,7 +625,10 @@ mod tests {
             severity_id: "minor".to_string(),
             label_ids: vec!["ep".to_string()],
         };
-        let labelling = [episode_rule(None, &[], &["prod"])];
+        let labelling = |id: &str, labels: &[&str]| EpisodeRule {
+            id: id.to_string(),
+            ..episode_rule(None, &[], labels)
+        };
         let by_label = episode_rule(
             Some(
                 json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [
@@ -613,15 +642,34 @@ mod tests {
         );
         let silent = episode_rule(None, &[], &[]);
         let rules = [by_label.clone(), silent];
+        let matching = |kind: RecordKind, episode: &PlannedEpisode| {
+            matching_episode_rules(kind, episode, &rules).len()
+        };
+        assert_eq!(matching(RecordKind::Alert, &episode), 0);
+        let mut labelled = episode.clone();
+        let adding = add_rule_labels(
+            RecordKind::Alert,
+            &mut labelled,
+            &[
+                labelling("same", &["EP"]),
+                labelling("new", &["ep", "prod"]),
+                labelling("again", &["prod"]),
+            ],
+        );
+        assert_eq!(labelled.label_ids, vec!["ep", "prod"]);
         assert_eq!(
-            match_episode(RecordKind::Alert, episode.clone(), &labelling, &rules),
+            adding
+                .iter()
+                .map(|rule| rule.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["new", "again"],
+            "one that brings a label it has adds none"
+        );
+        assert_eq!(
+            matching_episode_rules(RecordKind::Alert, &labelled, &rules),
             vec![&rules[0]]
         );
-        assert_eq!(
-            match_episode(RecordKind::Alert, episode.clone(), &[], &rules),
-            Vec::<&EpisodeRule>::new()
-        );
         // An incident episode's rules ask its incident severities.
-        assert!(match_episode(RecordKind::Incident, episode, &labelling, &rules).is_empty());
+        assert_eq!(matching(RecordKind::Incident, &labelled), 0);
     }
 }
