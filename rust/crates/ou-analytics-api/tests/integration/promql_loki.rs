@@ -176,7 +176,7 @@ fn logql_parser_and_sql_compiler() -> Result<(), Box<dyn std::error::Error>> {
                 pl,
                 start,
                 end,
-            );
+            )?;
             assert!(stmt.sql.contains("lowerUTF8(coalesce(severityText"));
             assert!(stmt.sql.contains("position(coalesce(body, '')"));
             assert!(stmt.sql.contains("match(coalesce(body"));
@@ -601,7 +601,7 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
                 &pl,
                 s,
                 e,
-            );
+            )?;
         }
     }
 
@@ -1079,6 +1079,57 @@ async fn a_compatible_read_is_refused_as_nodes_guard_and_handler_refuse_it(
         }
     }
     assert_eq!(mock.request_count(), 0);
+    Ok(())
+}
+
+/// A part of the logs is a wrong answer, unless it is all a query asks for.
+#[tokio::test]
+async fn an_answer_that_breaks_off_among_the_logs_is_an_error(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| {
+        let row = |log: u64| {
+            json!({
+                "timeUnixNano": (1_577_836_800_000_000_000 + log).to_string(),
+                "body": format!("line {log}"),
+                "severityText": "",
+                "severityNumber": 9,
+                "attributes": { "job": "api" },
+            })
+        };
+        let mut answer = ndjson(&(0..250).map(row).collect::<Vec<_>>());
+        answer.push_str("{\"exception\": \"Code: 999. DB::Exception: The replica is gone\"}\n");
+        (200, answer)
+    })
+    .await?;
+    let router = mock.router()?;
+    for (query, limit, lines) in [
+        (r#"{job="api"}"#, 1_000, None),
+        (r#"{job="api"}"#, 251, None),
+        (r#"{job="api"}"#, 250, Some(250)),
+        (r#"{job="api"}"#, 10, Some(10)),
+        (r#"{job="api"} |~ "line .*7""#, 1_000, None),
+        (
+            r#"count_over_time({job="api"} | job="api" [1h])"#,
+            1_000,
+            None,
+        ),
+        (r#"count_over_time({job="api"}[1h])"#, 1_000, None),
+    ] {
+        let range = json!({
+            "query": query, "limit": limit, "start": 1_577_836_800, "end": 1_577_840_400
+        });
+        let path = "/loki/loki/api/v1/query_range";
+        let (status, answer) =
+            send_json(&router, Method::POST, path, &owner_headers(), Some(range)).await?;
+        let Some(lines) = lines else {
+            assert!(!status.is_success(), "{query} {limit}: {answer}");
+            continue;
+        };
+        assert_eq!(status, StatusCode::OK, "{query} {limit}: {answer}");
+        let answer: Value = serde_json::from_str(&answer)?;
+        let found = answer["data"]["result"][0]["values"].as_array();
+        assert_eq!(found.map(Vec::len), Some(lines), "{query} {limit}");
+    }
     Ok(())
 }
 

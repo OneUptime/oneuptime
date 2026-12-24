@@ -7,6 +7,7 @@
 use super::super::*;
 use super::labels::to_logql_label_name;
 use ou_config::{TextRoom, TextTooLong};
+use regex_automata::meta::Regex;
 use std::collections::btree_map::Entry;
 
 pub(super) const LOGQL_ERROR_LABEL: &str = "__error__";
@@ -86,10 +87,50 @@ pub enum LogPipelineStage {
 }
 
 /// Rich line filter supporting Loki 3 `or`-joined values (`|= "error" or "fatal"`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(super) struct RichLineFilter {
     pub(super) op: LineFilterOp,
     pub(super) values: Vec<String>,
+    /// The values, compiled, of a filter that takes regular expressions.
+    patterns: Vec<Regex>,
+}
+
+impl RichLineFilter {
+    pub(super) const fn of(op: LineFilterOp) -> Self {
+        Self {
+            op,
+            values: Vec::new(),
+            patterns: Vec::new(),
+        }
+    }
+
+    /// Adds what `or` joins to the filter, or says that it is no regular expression.
+    pub(super) fn add(
+        &mut self,
+        value: String,
+        patterns: &mut QueryPatterns,
+    ) -> Result<(), String> {
+        if matches!(self.op, LineFilterOp::Regex | LineFilterOp::NotRegex) {
+            self.patterns.push(patterns.of_lines(&value)?);
+        }
+        self.values.push(value);
+        Ok(())
+    }
+
+    fn keeps(&self, line: &str) -> bool {
+        let contains = || {
+            self.values
+                .iter()
+                .any(|value| line.contains(value.as_str()))
+        };
+        let is_match = || self.patterns.iter().any(|pattern| pattern.is_match(line));
+        match self.op {
+            LineFilterOp::Contains => contains(),
+            LineFilterOp::NotContains => !contains(),
+            LineFilterOp::Regex => is_match(),
+            LineFilterOp::NotRegex => !is_match(),
+        }
+    }
 }
 
 /// Numeric / duration / bytes comparison operator in a LogQL label filter.
@@ -113,11 +154,11 @@ pub(super) enum LogQLValueKind {
 
 /// Boolean label-filter expression (`a="1" and (latency > 1s or size >= 1KiB)`). The filters one
 /// word joins stand side by side: only brackets nest.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(super) enum LogQLLabelFilterExpr {
     And(Vec<LogQLLabelFilterExpr>),
     Or(Vec<LogQLLabelFilterExpr>),
-    Match(LabelMatcher),
+    Match(CompiledMatcher),
     Compare {
         label: String,
         op: LogQLCompareOp,
@@ -135,7 +176,7 @@ pub(super) enum LogQLUnwrapConversion {
 }
 
 /// `| unwrap [duration|bytes](label)` plus optional post-unwrap label filters (`| __error__=""`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(super) struct LogQLUnwrap {
     pub(super) label: String,
     pub(super) conversion: LogQLUnwrapConversion,
@@ -143,7 +184,7 @@ pub(super) struct LogQLUnwrap {
 }
 
 /// Full ordered pipeline stage in a LogQL log selector (`LogQLStage`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(super) enum RichLogStage {
     LineFilter(RichLineFilter),
     Json,
@@ -442,19 +483,6 @@ pub(in crate::promql_loki) fn parse_logfmt_pairs(
     Ok(pairs)
 }
 
-fn eval_line_filter(lf: &RichLineFilter, line: &str) -> bool {
-    let matched = lf.values.iter().any(|pat| match lf.op {
-        LineFilterOp::Contains | LineFilterOp::NotContains => line.contains(pat.as_str()),
-        LineFilterOp::Regex | LineFilterOp::NotRegex => {
-            simple_regex_full_match(&format!(".*(?:{pat}).*"), line)
-        }
-    });
-    match lf.op {
-        LineFilterOp::Contains | LineFilterOp::Regex => matched,
-        LineFilterOp::NotContains | LineFilterOp::NotRegex => !matched,
-    }
-}
-
 fn eval_label_filter_expr(expr: &LogQLLabelFilterExpr, labels: &mut LabelMap) -> bool {
     match expr {
         LogQLLabelFilterExpr::And(parts) => parts
@@ -463,15 +491,7 @@ fn eval_label_filter_expr(expr: &LogQLLabelFilterExpr, labels: &mut LabelMap) ->
         LogQLLabelFilterExpr::Or(parts) => parts
             .iter()
             .any(|part| eval_label_filter_expr(part, labels)),
-        LogQLLabelFilterExpr::Match(m) => {
-            let actual = labels.get(&m.name).map(String::as_str).unwrap_or("");
-            match m.op {
-                MatchOp::Eq => actual == m.value,
-                MatchOp::Neq => actual != m.value,
-                MatchOp::RegexEq => simple_regex_full_match(&m.value, actual),
-                MatchOp::RegexNeq => !simple_regex_full_match(&m.value, actual),
-            }
-        }
+        LogQLLabelFilterExpr::Match(matcher) => matcher.accepts(labels),
         LogQLLabelFilterExpr::Compare {
             label,
             op,
@@ -553,8 +573,8 @@ pub(super) fn run_rich_pipeline(
 ) -> Result<Option<(String, LabelMap)>, TextTooLong> {
     for stage in stages {
         match stage {
-            RichLogStage::LineFilter(lf) => {
-                if !eval_line_filter(lf, &body) {
+            RichLogStage::LineFilter(filter) => {
+                if !filter.keeps(&body) {
                     return Ok(None);
                 }
             }

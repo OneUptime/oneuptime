@@ -1,63 +1,265 @@
 //! What a selector's label matchers keep, read as Prometheus reads them: a pattern has to match a
 //! whole value, and a label that is not there is an empty one.
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
 use regex_automata::meta::{self, Regex};
 use regex_automata::nfa::thompson::WhichCaptures;
-use regex_automata::util::syntax;
+use regex_automata::util::captures::Captures;
+use regex_syntax::hir::{Hir, Look};
 
 use super::metric_names::{to_promql_label_name, LabelMap, METRIC_NAME_LABEL};
+use super::re2::{ends_in_a_quote, read_re2, PatternProblem, Re2Pattern};
 use super::{LabelMatcher, MatchOp, VectorSelector};
 
-/// How much memory one pattern may take once it is compiled.
+/// How much memory a pattern may take once it is compiled that only one value is matched with.
 const PATTERN_BYTES: usize = 256 * 1024;
 
-/// How much all the patterns of one selector may take. Grafana writes every value picked for a
-/// variable into one pattern, so there is room for some thousands of names.
-const SELECTOR_PATTERN_BYTES: usize = 10 * 1024 * 1024;
+/// How much all patterns of one query, or of one request's selectors, may take together. Grafana
+/// writes every value picked for a variable into one pattern, so there is room for some thousands
+/// of names.
+const QUERY_PATTERN_BYTES: usize = 16 * 1024 * 1024;
 
-/// Anchors a PromQL/LogQL label regex to full-string match (`^(?:...)$`) so
-/// ClickHouse's `match()` behaves identically to Prometheus RE2 semantics.
-pub fn anchor_promql_regex(pattern: &str) -> String {
-    format!("^(?:{pattern})$")
+/// How much of it a small pattern counts for.
+const LEAST_PATTERN_BYTES: usize = 64 * 1024;
+
+/// How much memory reading them may take, before they are compiled one by one.
+const READING_BYTES: usize = 32 * 1024 * 1024;
+
+/// How much memory a pattern may work with while texts are matched: so much, and more for each of
+/// its bytes. One with thousands of names is hundreds of times slower when it has too little.
+const WORKING_BYTES: usize = 256 * 1024;
+const WORKING_BYTES_PER_BYTE: usize = 128;
+
+const PATTERNS_TOO_LARGE: &str = "The regular expressions of this query are too large together. \
+     Use fewer or shorter ones, or = where a label has to have one value.";
+
+/// `pattern` as ClickHouse's `match()` is asked it.
+///
+/// Before it runs a pattern, ClickHouse searches for a text that every match has. It takes a wrong
+/// one from brackets that begin with `]`, and where a repeat follows a quote or a character of
+/// several bytes (`caf\u{e9}?`), and then finds too little. It takes none if there is an
+/// alternative, even one that nothing matches.
+pub(in crate::promql_loki) fn pattern_for_clickhouse(pattern: &str) -> Cow<'_, str> {
+    let is_misread = ["[]", "[^]", "\\Q"]
+        .iter()
+        .any(|part| pattern.contains(part));
+    if pattern.is_ascii() && !is_misread {
+        return Cow::Borrowed(pattern);
+    }
+    // An open quote would take what follows for its own characters.
+    let quote_end = if ends_in_a_quote(pattern) { "\\E" } else { "" };
+    Cow::Owned(format!("(?:{pattern}{quote_end}|[^\\s\\S])"))
 }
 
-/// Compiles `pattern` to match whole texts, within `max_bytes`. While a text is matched it takes more
-/// memory for each of the `groups` it keeps, which `max_bytes` does not count: only a pattern with
-/// few groups may keep them.
-fn compile_pattern(pattern: &str, max_bytes: usize, groups: WhichCaptures) -> Option<Regex> {
-    Regex::builder()
-        .syntax(
-            syntax::Config::new()
-                .dot_matches_new_line(true)
-                .nest_limit(64),
-        )
-        .configure(
+/// The same for a pattern that has to match the whole value of a label.
+pub(in crate::promql_loki) fn anchor_promql_regex(pattern: &str) -> String {
+    format!("^(?:{})$", pattern_for_clickhouse(pattern))
+}
+
+/// What a pattern has to match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Reach {
+    /// All of a label's value.
+    Whole,
+    /// Some part of a line.
+    Part,
+}
+
+/// Compiles `pattern`, `length` bytes as it was written, within `max_bytes`. While a text is
+/// matched it takes more memory for each of the `groups` it keeps, which `max_bytes` does not
+/// count: only a pattern with few groups may keep them.
+fn compile_pattern(
+    pattern: Hir,
+    reach: Reach,
+    length: usize,
+    max_bytes: usize,
+    groups: WhichCaptures,
+) -> Result<Regex, PatternProblem> {
+    let pattern = match reach {
+        Reach::Whole => Hir::concat(vec![Hir::look(Look::Start), pattern, Hir::look(Look::End)]),
+        Reach::Part => pattern,
+    };
+    let compile = |working_bytes: usize| {
+        let mut builder = Regex::builder();
+        builder.configure(
             meta::Config::new()
                 .which_captures(groups)
                 .nfa_size_limit(Some(max_bytes))
-                .dfa_size_limit(Some(PATTERN_BYTES)),
-        )
-        .build(&anchor_promql_regex(pattern))
-        .ok()
+                .dfa_size_limit(Some(PATTERN_BYTES))
+                .hybrid_cache_capacity(working_bytes),
+        );
+        builder.build_from_hir(&pattern).map_err(|error| {
+            if error.size_limit().is_some() {
+                PatternProblem::TooLarge
+            } else {
+                PatternProblem::NoPattern(error.to_string())
+            }
+        })
+    };
+    let working_bytes = WORKING_BYTES + length.saturating_mul(WORKING_BYTES_PER_BYTE);
+    let compiled = compile(working_bytes)?;
+    let bytes = compiled.memory_usage();
+    if bytes > working_bytes {
+        // A short pattern can be a large one: `.{1,500}`.
+        return compile(2 * bytes);
+    }
+    Ok(compiled)
 }
 
-/// Compiles a size-bounded, full-string anchored PromQL/LogQL regular expression
-/// (`^(?:<pattern>)$` with dot-matches-newline, matching Prometheus/RE2 semantics) that keeps its
-/// groups. Count them before a text is matched with it.
-pub(in crate::promql_loki) fn compile_anchored_prom_regex(pattern: &str) -> Option<Regex> {
-    compile_pattern(pattern, PATTERN_BYTES, WhichCaptures::All)
+fn read_alone(pattern: &str) -> Result<Re2Pattern, PatternProblem> {
+    let mut bytes_left = READING_BYTES;
+    read_re2(pattern, &mut bytes_left)
 }
 
-/// Full-string anchored PromQL/LogQL regex matcher backed by bounded `regex-automata`.
-pub(in crate::promql_loki) fn simple_regex_full_match(pattern: &str, text: &str) -> bool {
-    compile_pattern(pattern, PATTERN_BYTES, WhichCaptures::Implicit)
-        .is_some_and(|re| re.is_match(text))
+/// The pattern of a label matcher, to be asked about whole values. None if it is no regular
+/// expression, or takes more than `max_bytes`.
+pub fn compile_label_pattern(pattern: &str, max_bytes: usize) -> Option<Regex> {
+    let read = read_alone(pattern).ok()?;
+    let (length, groups) = (pattern.len(), WhichCaptures::Implicit);
+    compile_pattern(read.matches, Reach::Whole, length, max_bytes, groups).ok()
+}
+
+/// The pattern of a `label_replace()`, to be matched with whole values.
+#[derive(Debug)]
+pub(in crate::promql_loki) struct GroupedPattern {
+    pattern: Regex,
+    /// The names of its groups, from the first one on: a name may begin with a digit, and several
+    /// groups may have the same.
+    group_names: Vec<Option<String>>,
+}
+
+impl GroupedPattern {
+    /// Compiles `pattern` if it has no more than `max_groups`.
+    ///
+    /// # Errors
+    ///
+    /// Why it is none, as the end of a sentence.
+    pub(in crate::promql_loki) fn of(pattern: &str, max_groups: usize) -> Result<Self, String> {
+        let compiled = read_alone(pattern).and_then(|read| {
+            if read.group_names.len() > max_groups {
+                let reason = format!("it has more than {max_groups} groups");
+                return Err(PatternProblem::NoPattern(reason));
+            }
+            let (length, groups) = (pattern.len(), WhichCaptures::All);
+            Ok(Self {
+                pattern: compile_pattern(
+                    read.matches,
+                    Reach::Whole,
+                    length,
+                    PATTERN_BYTES,
+                    groups,
+                )?,
+                group_names: read.group_names,
+            })
+        });
+        compiled.map_err(|problem| match problem {
+            PatternProblem::NoPattern(reason) => reason,
+            PatternProblem::TooLarge => "it is too large".to_string(),
+        })
+    }
+
+    /// What its groups have of `value`, if it matches that.
+    pub(in crate::promql_loki) fn groups_of(&self, value: &str) -> Option<Captures> {
+        let mut groups = self.pattern.create_captures();
+        self.pattern.captures(value, &mut groups);
+        groups.is_match().then_some(groups)
+    }
+
+    /// What the group with this number or name has of `value`, or nothing.
+    pub(in crate::promql_loki) fn group<'a>(
+        &self,
+        name: &str,
+        groups: &Captures,
+        value: &'a str,
+    ) -> &'a str {
+        let is_number = name.bytes().all(|digit| digit.is_ascii_digit());
+        let span = if is_number && (name == "0" || !name.starts_with('0')) {
+            name.parse()
+                .ok()
+                .and_then(|number| groups.get_group(number))
+        } else {
+            let mut named = (1..).zip(&self.group_names);
+            // The first one of that name that matched something.
+            named.find_map(|(number, own)| {
+                groups
+                    .get_group(number)
+                    .filter(|_| own.as_deref() == Some(name))
+            })
+        };
+        span.map_or("", |span| &value[span.start..span.end])
+    }
+}
+
+/// The regular expressions of one query, or of one request's selectors: each is compiled once,
+/// and all of them have a limit together.
+#[derive(Debug)]
+pub(in crate::promql_loki) struct QueryPatterns {
+    bytes_left: usize,
+    reading_bytes_left: usize,
+    compiled: BTreeMap<(Reach, String), Regex>,
+}
+
+impl Default for QueryPatterns {
+    fn default() -> Self {
+        Self {
+            bytes_left: QUERY_PATTERN_BYTES,
+            reading_bytes_left: READING_BYTES,
+            compiled: BTreeMap::new(),
+        }
+    }
+}
+
+impl QueryPatterns {
+    /// `pattern`, to be matched with a whole value of the label called `label`.
+    fn of_label(&mut self, pattern: &str, label: &str) -> Result<Regex, String> {
+        self.compile(pattern, Reach::Whole, || {
+            format!("the label \"{label}\" can be matched with")
+        })
+    }
+
+    /// `pattern`, to be looked for in log lines.
+    pub(in crate::promql_loki) fn of_lines(&mut self, pattern: &str) -> Result<Regex, String> {
+        self.compile(pattern, Reach::Part, || {
+            "that lines can be searched with".to_string()
+        })
+    }
+
+    /// Compiles `pattern`, or says that it is not a regular expression `needed_for` this.
+    fn compile(
+        &mut self,
+        pattern: &str,
+        reach: Reach,
+        needed_for: impl FnOnce() -> String,
+    ) -> Result<Regex, String> {
+        let key = (reach, pattern.to_string());
+        if let Some(compiled) = self.compiled.get(&key) {
+            return Ok(compiled.clone());
+        }
+        let compiled = read_re2(pattern, &mut self.reading_bytes_left).and_then(|read| {
+            let (length, groups) = (pattern.len(), WhichCaptures::Implicit);
+            compile_pattern(read.matches, reach, length, self.bytes_left, groups)
+        });
+        let compiled = compiled.map_err(|problem| match problem {
+            PatternProblem::TooLarge => PATTERNS_TOO_LARGE.to_string(),
+            PatternProblem::NoPattern(reason) => format!(
+                "\"{pattern}\" is not a regular expression {}: {reason}.",
+                needed_for()
+            ),
+        })?;
+        let bytes = compiled.memory_usage().max(LEAST_PATTERN_BYTES);
+        let bytes_left = self.bytes_left.checked_sub(bytes);
+        self.bytes_left = bytes_left.ok_or_else(|| PATTERNS_TOO_LARGE.to_string())?;
+        self.compiled.insert(key, compiled.clone());
+        Ok(compiled)
+    }
 }
 
 /// A matcher with its pattern compiled, to be asked about any number of values.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(in crate::promql_loki) struct CompiledMatcher {
-    /// The label as a series has it: a query may write the attribute's own key
+    /// The label as a series or a log has it: a query may write the attribute's own key
     /// (`resource.service.name`).
     pub(in crate::promql_loki) label: String,
     pub(in crate::promql_loki) op: MatchOp,
@@ -66,28 +268,27 @@ pub(in crate::promql_loki) struct CompiledMatcher {
 }
 
 impl CompiledMatcher {
-    fn of(matcher: &LabelMatcher, max_bytes: usize) -> Result<Self, String> {
+    /// `matcher`, asked about what is called `label`. Or that its pattern is none.
+    pub(in crate::promql_loki) fn of(
+        matcher: &LabelMatcher,
+        label: String,
+        patterns: &mut QueryPatterns,
+    ) -> Result<Self, String> {
         let pattern = match matcher.op {
             MatchOp::Eq | MatchOp::Neq => None,
             MatchOp::RegexEq | MatchOp::RegexNeq => {
-                let pattern = compile_pattern(&matcher.value, max_bytes, WhichCaptures::Implicit);
-                Some(pattern.ok_or_else(|| {
-                    format!(
-                        "\"{}\" is not a regular expression the label \"{}\" can be matched with.",
-                        matcher.value, matcher.name
-                    )
-                })?)
+                Some(patterns.of_label(&matcher.value, &matcher.name)?)
             }
         };
         Ok(Self {
-            label: to_promql_label_name(&matcher.name),
+            label,
             op: matcher.op,
             value: matcher.value.clone(),
             pattern,
         })
     }
 
-    fn accepts(&self, value: &str) -> bool {
+    fn accepts_value(&self, value: &str) -> bool {
         let is_match = match &self.pattern {
             Some(pattern) => pattern.is_match(value),
             None => value == self.value,
@@ -98,36 +299,51 @@ impl CompiledMatcher {
         }
     }
 
-    /// Whether it keeps the series that do not have its label.
+    /// Whether it keeps what has these labels.
+    pub(in crate::promql_loki) fn accepts(&self, labels: &LabelMap) -> bool {
+        self.accepts_value(labels.get(&self.label).map_or("", String::as_str))
+    }
+
+    /// Whether it keeps what does not have its label.
     pub(in crate::promql_loki) fn accepts_none(&self) -> bool {
-        self.accepts("")
+        self.accepts_value("")
+    }
+
+    /// Whether it asks for a value with `=` or `=~`.
+    pub(in crate::promql_loki) fn asks_for_a_value(&self) -> bool {
+        matches!(self.op, MatchOp::Eq | MatchOp::RegexEq) && !self.accepts_none()
     }
 }
 
 /// A selector's matchers, its metric name one of them, with their patterns compiled once.
-#[derive(Debug)]
+#[derive(Debug, Clone, Default)]
 pub(in crate::promql_loki) struct SelectorTest {
-    matchers: Vec<CompiledMatcher>,
+    pub(in crate::promql_loki) matchers: Vec<CompiledMatcher>,
 }
 
 impl SelectorTest {
     /// Compiles `selector`, or says which of its patterns is none.
     pub(in crate::promql_loki) fn of(selector: &VectorSelector) -> Result<Self, String> {
+        Self::within(selector, &mut QueryPatterns::default())
+    }
+
+    /// Compiles `selector` with the `patterns` of its query.
+    pub(in crate::promql_loki) fn within(
+        selector: &VectorSelector,
+        patterns: &mut QueryPatterns,
+    ) -> Result<Self, String> {
         let name = selector.metric_name.as_ref().map(|name| LabelMatcher {
             name: METRIC_NAME_LABEL.to_string(),
             op: MatchOp::Eq,
             value: name.clone(),
         });
-        let mut bytes_left = SELECTOR_PATTERN_BYTES;
-        let mut matchers = Vec::with_capacity(selector.matchers.len() + 1);
-        for matcher in name.iter().chain(&selector.matchers) {
-            let compiled = CompiledMatcher::of(matcher, bytes_left)?;
-            if let Some(pattern) = &compiled.pattern {
-                bytes_left = bytes_left.saturating_sub(pattern.memory_usage());
-            }
-            matchers.push(compiled);
-        }
-        Ok(Self { matchers })
+        let matchers = name.iter().chain(&selector.matchers);
+        let matchers = matchers.map(|matcher| {
+            CompiledMatcher::of(matcher, to_promql_label_name(&matcher.name), patterns)
+        });
+        Ok(Self {
+            matchers: matchers.collect::<Result<_, _>>()?,
+        })
     }
 
     /// The matchers of every label but the metric's name.
@@ -150,22 +366,18 @@ impl SelectorTest {
         self.matchers
             .iter()
             .filter(|matcher| matcher.label == METRIC_NAME_LABEL)
-            .all(|matcher| matcher.accepts(name))
+            .all(|matcher| matcher.accepts_value(name))
     }
 
-    /// Whether it keeps a series with these labels.
+    /// Whether it keeps what has these labels.
     pub(in crate::promql_loki) fn accepts(&self, labels: &LabelMap) -> bool {
-        self.matchers
-            .iter()
-            .all(|matcher| matcher.accepts(labels.get(&matcher.label).map_or("", String::as_str)))
+        self.matchers.iter().all(|matcher| matcher.accepts(labels))
     }
 
-    /// Whether one of its matchers asks for a value with `=` or `=~`. Loki reads no logs for a
-    /// selector without one.
+    /// Whether one of its matchers asks for a value. Loki reads no logs for a selector without
+    /// one.
     pub(in crate::promql_loki) fn asks_for_a_value(&self) -> bool {
-        self.matchers.iter().any(|matcher| {
-            matches!(matcher.op, MatchOp::Eq | MatchOp::RegexEq) && !matcher.accepts_none()
-        })
+        self.matchers.iter().any(CompiledMatcher::asks_for_a_value)
     }
 
     /// Whether it would keep every series of every metric: none of its matchers refuses an empty
@@ -301,7 +513,10 @@ mod tests {
         ));
         assert_eq!(
             refused.err().as_deref(),
-            Some("\"a(\" is not a regular expression the label \"job\" can be matched with.")
+            Some(
+                "\"a(\" is not a regular expression the label \"job\" can be matched with: \
+                 a \"(\" in it is not closed."
+            )
         );
 
         let pods: Vec<String> = (0..5_000)
@@ -317,20 +532,43 @@ mod tests {
                 kept
             );
         }
-        // Together the patterns of a selector stay within what one may take.
-        let many: Vec<LabelMatcher> = (0..64)
-            .map(|label| matcher(&format!("l{label}"), MatchOp::RegexEq, "(a{100}){100}"))
-            .collect();
-        assert!(SelectorTest::of(&selector(None, &many)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn the_patterns_of_a_query_have_a_limit_together_and_the_same_one_counts_once() -> TestResult {
+        // Some four megabytes each, written for a number of labels.
+        let test = |patterns: &mut QueryPatterns, count: usize| {
+            let pattern = "(a{1000})".repeat(count);
+            let matchers: Vec<_> = (0..10)
+                .map(|label| matcher(&format!("l{label}"), MatchOp::RegexEq, &pattern))
+                .collect();
+            SelectorTest::within(&selector(None, &matchers), patterns)
+        };
+        let mut patterns = QueryPatterns::default();
+        test(&mut patterns, 100)?;
+        test(&mut patterns, 101)?;
+        assert_eq!(patterns.compiled.len(), 2);
+        let refused = (102..106).find_map(|count| test(&mut patterns, count).err());
+        assert_eq!(refused.as_deref(), Some(PATTERNS_TOO_LARGE));
+        // What is no pattern is said to be none, however little room is left.
+        assert_eq!(
+            patterns.of_lines("a(").err().as_deref(),
+            Some(
+                "\"a(\" is not a regular expression that lines can be searched with: \
+                 a \"(\" in it is not closed."
+            )
+        );
         Ok(())
     }
 
     #[test]
     fn a_matcher_takes_no_memory_for_the_groups_of_its_pattern() -> TestResult {
         // It has too many states, and the value is too long, for the engines that never keep them.
-        let pattern = format!("{}a{{80000}}|b+", "(a)".repeat(100));
+        let pattern = format!("{}{}|b+", "(a)".repeat(100), "a{1000}".repeat(80));
         let written = matcher("job", MatchOp::RegexEq, &pattern);
-        let compiled = CompiledMatcher::of(&written, SELECTOR_PATTERN_BYTES)?;
+        let mut patterns = QueryPatterns::default();
+        let compiled = CompiledMatcher::of(&written, "job".to_string(), &mut patterns)?;
         let pattern = compiled.pattern.ok_or("a matcher without its pattern")?;
         let mut memory = pattern.create_cache();
         let value = "b".repeat(200);
@@ -338,7 +576,22 @@ mod tests {
             .search_half_with(&mut memory, &Input::new(&value))
             .is_some());
         let taken = memory.memory_usage();
-        assert!(taken < SELECTOR_PATTERN_BYTES, "{taken} bytes");
+        assert!(taken < QUERY_PATTERN_BYTES, "{taken} bytes");
         Ok(())
+    }
+
+    #[test]
+    fn clickhouse_is_asked_in_a_form_it_does_not_misread() {
+        for (pattern, asked) in [
+            (r#"{"level":"error""#, r#"{"level":"error""#),
+            (r"[\w-.]+", r"[\w-.]+"),
+            ("caf\u{e9}?", "(?:caf\u{e9}?|[^\\s\\S])"),
+            ("[]a]x", r"(?:[]a]x|[^\s\S])"),
+            (r"\Qa.b\E?", r"(?:\Qa.b\E?|[^\s\S])"),
+            (r"\Qa.b", r"(?:\Qa.b\E|[^\s\S])"),
+        ] {
+            assert_eq!(pattern_for_clickhouse(pattern), asked);
+            assert_eq!(anchor_promql_regex(pattern), format!("^(?:{asked})$"));
+        }
     }
 }

@@ -3,15 +3,15 @@
 
 use super::super::*;
 use super::labels::{
-    append_label_value_matcher_sql, label_value_sql, logql_labels_of, matches_all_labels,
-    row_severity_number, DETECTED_LEVEL_SQL,
+    append_label_value_matcher_sql, label_value_sql, logql_labels_of, row_severity_number,
+    DETECTED_LEVEL_SQL,
 };
 use super::parser::{LogMetricFn, LogQLMetricAst, LogQLRangeAgg};
 use super::pipeline::{
     room_for_lines, run_log_unwrap, run_rich_pipeline, series_of, too_much_of_lines, RichLogStage,
     LOGQL_ERROR_LABEL,
 };
-use super::source::{LogSource, LOG_COLUMNS};
+use super::source::{LogRows, LogSource, LOG_COLUMNS};
 use super::windows::{SeriesTally, Tally, Windows};
 use ou_config::TextRoom;
 
@@ -79,11 +79,12 @@ fn collect_needed_labels(expr: &RichPromExpr, out: &mut BTreeMap<String, Vec<Str
     }
 }
 
-fn equality_labels(matchers: &[LabelMatcher]) -> LabelMap {
+fn equality_labels(stream: &SelectorTest) -> LabelMap {
     let mut out = LabelMap::new();
-    for m in matchers {
+    for m in &stream.matchers {
         if m.op == MatchOp::Eq {
-            out.entry(m.name.clone()).or_insert_with(|| m.value.clone());
+            out.entry(m.label.clone())
+                .or_insert_with(|| m.value.clone());
         }
     }
     out
@@ -231,7 +232,7 @@ fn answer_range(
         return Ok(Vec::new());
     }
     Ok(vec![RawSeries {
-        labels: equality_labels(&range.selector.matchers),
+        labels: equality_labels(&range.selector.stream),
         samples,
         stale_timestamps_ms: Vec::new(),
     }])
@@ -265,7 +266,7 @@ fn counts_statement(
     }
     stmt.push_sql(" FROM ");
     source.append_logs(&mut stmt, &range.selector, windows.logs());
-    for matcher in &range.selector.matchers {
+    for matcher in &range.selector.stream.matchers {
         append_label_value_matcher_sql(&mut stmt, matcher);
     }
     windows.append_filter(&mut stmt);
@@ -299,36 +300,39 @@ async fn count_at_source(
     source: LogSource<'_>,
     range: &LogQLRangeAgg,
     times_ms: &[i64],
-    needed_labels: Option<&[String]>,
-    room: &TextRoom,
+    needed_labels: Option<Vec<String>>,
+    room: Arc<TextRoom>,
 ) -> Result<RangeLogs, PromEvalError> {
     let windows = Windows::of(range, times_ms)?;
     let needed_labels = if range.op == LogMetricFn::AbsentOverTime {
-        Some(&[][..])
+        Some(Vec::new())
     } else {
         needed_labels
     };
-    let stmt = counts_statement(source, range, windows, needed_labels);
+    let stmt = counts_statement(source, range, windows, needed_labels.as_deref());
+    let stages = range.selector.stages.clone();
 
-    let mut rows = source.rows(&stmt).await?;
-    let mut read = 0_usize;
-    let mut tallies: BTreeMap<String, (LabelMap, SeriesTally)> = BTreeMap::new();
-    while let Some(row) = rows.next().await? {
-        read += 1;
-        if read > MAX_COUNTS {
-            return Err(PromEvalError::Execution(
-                "the query counts more than 200,000 label sets and time buckets. Aggregate it, \
-                 such as sum by (level) (...), add label matchers, or shorten the time range."
-                    .to_string(),
-            ));
+    let count = move |rows: &mut LogRows<'_>| {
+        let mut read = 0_usize;
+        let mut tallies: BTreeMap<String, (LabelMap, SeriesTally)> = BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            read += 1;
+            if read > MAX_COUNTS {
+                return Err(PromEvalError::Execution(
+                    "the query counts more than 200,000 label sets and time buckets. Aggregate \
+                     it, such as sum by (level) (...), add label matchers, or shorten the time \
+                     range."
+                        .to_string(),
+                ));
+            }
+            let mut labels = counted_labels(&row, needed_labels.as_deref());
+            apply_drop_keep(&stages, &mut labels);
+            let tally = series_of(&mut tallies, labels, &room).map_err(too_much_of_lines)?;
+            tally.add(&row);
         }
-        let mut labels = counted_labels(&row, needed_labels);
-        apply_drop_keep(&range.selector.stages, &mut labels);
-        let tally = series_of(&mut tallies, labels, room).map_err(too_much_of_lines)?;
-        tally.add(&row);
-    }
-
-    Ok(RangeLogs::Counted(tallies.into_values().collect()))
+        Ok(RangeLogs::Counted(tallies.into_values().collect()))
+    };
+    source.work_through(&stmt, count).await
 }
 
 /// When a log was written, in milliseconds rounded up.
@@ -351,7 +355,7 @@ fn log_sample(
         row_severity_number(row),
         row.get("severityText").and_then(Value::as_str),
     );
-    if !matches_all_labels(&labels, &range.selector.matchers) {
+    if !range.selector.stream.accepts(&labels) {
         return Ok(None);
     }
     let body = row.get("body").and_then(Value::as_str).unwrap_or("");
@@ -394,37 +398,39 @@ async fn read_logs(
     source: LogSource<'_>,
     range: &LogQLRangeAgg,
     times_ms: &[i64],
-    room: &TextRoom,
+    room: Arc<TextRoom>,
 ) -> Result<RangeLogs, PromEvalError> {
     let windows = Windows::of(range, times_ms)?;
     let mut stmt = Statement::from_sql(format!("SELECT {LOG_COLUMNS} FROM "));
     source.append_logs(&mut stmt, &range.selector, windows.logs());
     windows.append_filter(&mut stmt);
     stmt.push_sql(&format!(" LIMIT {}", MAX_LINES.saturating_add(1)));
+    let range = range.clone();
 
-    let mut rows = source.rows(&stmt).await?;
-    let mut read = 0_usize;
-    let mut logs: BTreeMap<String, (LabelMap, Vec<LogSample>)> = BTreeMap::new();
-    while let Some(row) = rows.next().await? {
-        read += 1;
-        if read > MAX_LINES {
-            return Err(PromEvalError::Execution(
-                "the query reads more than 100,000 log lines. Add label matchers or line \
-                 filters, shorten the time range, or count with line filters alone, which \
-                 OneUptime counts where the logs are."
-                    .to_string(),
-            ));
+    let read = move |rows: &mut LogRows<'_>| {
+        let mut read = 0_usize;
+        let mut logs: BTreeMap<String, (LabelMap, Vec<LogSample>)> = BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            read += 1;
+            if read > MAX_LINES {
+                return Err(PromEvalError::Execution(
+                    "the query reads more than 100,000 log lines. Add label matchers or line \
+                     filters, shorten the time range, or count with line filters alone, which \
+                     OneUptime counts where the logs are."
+                        .to_string(),
+                ));
+            }
+            if let Some((labels, sample)) = log_sample(&row, &range, &room)? {
+                let of_series = series_of(&mut logs, labels, &room);
+                of_series.map_err(too_much_of_lines)?.push(sample);
+            }
         }
-        if let Some((labels, sample)) = log_sample(&row, range, room)? {
-            let of_series = series_of(&mut logs, labels, room);
-            of_series.map_err(too_much_of_lines)?.push(sample);
+        for (_, samples) in logs.values_mut() {
+            samples.sort_by_key(|sample| sample.ts_ms);
         }
-    }
-    for (_, samples) in logs.values_mut() {
-        samples.sort_by_key(|sample| sample.ts_ms);
-    }
-
-    Ok(RangeLogs::Read(logs.into_values().collect()))
+        Ok(RangeLogs::Read(logs.into_values().collect()))
+    };
+    source.work_through(&stmt, read).await
 }
 
 /// Reads the logs of a metric query's range aggregations, and answers with what `answer_of` makes
@@ -438,14 +444,15 @@ pub(super) async fn answer_logql_metric(
     let mut needed = BTreeMap::new();
     collect_needed_labels(&query.expr, &mut needed);
     // For what all of them make of their logs, and for the labels they keep.
-    let room = room_for_lines();
+    let room = Arc::new(room_for_lines());
     let mut logs = Vec::with_capacity(query.ranges.len());
     for range in &query.ranges {
+        let room = Arc::clone(&room);
         logs.push(if is_counted_at_source(range) {
-            let labels = needed.get(&range.series_name).map(Vec::as_slice);
-            count_at_source(source, range, &times_ms, labels, &room).await?
+            let labels = needed.remove(&range.series_name);
+            count_at_source(source, range, &times_ms, labels, room).await?
         } else {
-            read_logs(source, range, &times_ms, &room).await?
+            read_logs(source, range, &times_ms, room).await?
         });
     }
 
