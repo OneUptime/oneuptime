@@ -15,8 +15,8 @@ use ou_workflow::components::{BaseModelStore, CalledAnyOf};
 use ou_workflow::principal::{RunAsGrant, RunAsKind, RunPrincipal};
 use ou_workflow::{
     ExecuteWorkflowRequest, InMemoryWorkflowQueue, InMemoryWorkflowStore, PgBaseModelStore,
-    WorkflowDefinition, WorkflowEdge, WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowNode,
-    WorkflowRunAs, WorkflowStatus,
+    WorkflowDefinition, WorkflowEdge, WorkflowEngine, WorkflowError, WorkflowGraph,
+    WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowStatus,
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -94,6 +94,17 @@ fn texts(value: &Value) -> Vec<String> {
     items
         .filter_map(|item| Some(item.as_str()?.to_string()))
         .collect()
+}
+
+/// The ID of the record a [`Place::run`] that went well opened.
+fn opened_by(run: &WorkflowLogRecord) -> Fallible<String> {
+    assert_eq!(run.workflow_status, WorkflowStatus::Success, "{}", run.logs);
+    let step = run.step_trace.iter().find(|step| step.node_id == "open");
+    let step = step.ok_or("the step did not run")?;
+    let id = step.return_values["model"]["_id"].as_str();
+    Ok(id
+        .ok_or_else(|| format!("no record: {}", run.logs))?
+        .to_string())
 }
 
 /// A project, and an engine whose steps act on it.
@@ -192,14 +203,13 @@ impl Place {
         Ok(template)
     }
 
-    /// Runs a workflow whose one step is the table's Create One: what its record is linked to,
-    /// and what the run's log says of it.
-    async fn create(
+    /// Runs a workflow whose one step is the table's Create One.
+    async fn run(
         &self,
         table: &str,
         lists: &Value,
         mut settings: Map<String, Value>,
-    ) -> Fallible<(Links, Vec<String>)> {
+    ) -> Fallible<WorkflowLogRecord> {
         let mut record = self.given.get(table).cloned().ok_or("table")?;
         record.extend(object(lists));
         settings.insert("json".to_string(), Value::Object(record));
@@ -257,16 +267,24 @@ impl Place {
                 fail_on_unresolved_references: false,
             })
             .await?;
-        assert_eq!(run.workflow_status, WorkflowStatus::Success, "{}", run.logs);
-        let opened = run.step_trace.iter().find(|step| step.node_id == "open");
-        let opened = opened.ok_or("the step did not run")?;
-        let id = opened.return_values["model"]["_id"].as_str();
-        let id = id.ok_or_else(|| format!("no record: {}", run.logs))?;
+        Ok(run)
+    }
+
+    /// The record a [`Self::run`] opened: what it is linked to, and what the run's log says of
+    /// it.
+    async fn create(
+        &self,
+        table: &str,
+        lists: &Value,
+        settings: Map<String, Value>,
+    ) -> Fallible<(Links, Vec<String>)> {
+        let run = self.run(table, lists, settings).await?;
+        let id = opened_by(&run)?;
         let said = run.logs.lines().filter_map(|line| {
             let start = line.find("Affected Resources:")?;
             Some(line[start..].to_string())
         });
-        Ok((self.links(table, id).await?, said.collect()))
+        Ok((self.links(table, &id).await?, said.collect()))
     }
 
     /// Everything a record is linked to, monitors too.
@@ -364,6 +382,42 @@ async fn a_resource_is_found_among_any_number_of_others() -> Fallible<()> {
         ["Affected Resources: linked host host 1000, host host 1001."]
     );
     assert_eq!(links["hosts"].len(), 2);
+    Ok(())
+}
+
+/// An entry of a list that names no record by its ID links nothing, and the incident is opened
+/// all the same (#17668). An ID that is none still stops it.
+#[tokio::test]
+async fn an_entry_without_an_id_stops_no_incident() -> Fallible<()> {
+    let Some(place) = start(RbacEngine::new()).await? else {
+        return Ok(());
+    };
+    let host = json!({ "projectId": place.project, "name": "Core-01" });
+    let host = insert(&place.pool, "Host", host).await?;
+    let lists = json!({
+        "hosts": [host, { "name": "Core-01" }, { "_id": null }, { "_id": host }],
+        "monitors": ["Checkout"],
+    });
+    let run = place.run("Incident", &lists, Map::new()).await?;
+    let links = place.links("Incident", &opened_by(&run)?).await?;
+    assert_eq!(
+        links,
+        Links::from([("hosts".to_string(), BTreeSet::from([host]))])
+    );
+    for said in [
+        "hosts: 3 entries name no record by their ID and were left out.",
+        "monitors: 1 entry names no record by its ID and was left out.",
+    ] {
+        assert!(run.logs.contains(said), "{}", run.logs);
+    }
+
+    let lists = json!({ "hosts": [{ "_id": "Core-01" }] });
+    let run = place.run("Incident", &lists, Map::new()).await?;
+    assert_eq!(run.workflow_status, WorkflowStatus::Error, "{}", run.logs);
+    let opened: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM \"Incident\"")
+        .fetch_one(&place.pool)
+        .await?;
+    assert_eq!(opened, 1);
     Ok(())
 }
 
