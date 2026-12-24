@@ -238,6 +238,8 @@ pub(super) async fn collect_redshift(
             seconds_since_read: reads.as_ref().and_then(|m| m.get(&key).copied()),
             columns: None,
             is_change_time_from_data: None,
+            columns_not_read: None,
+            entity_set_name: None,
         });
     }
 
