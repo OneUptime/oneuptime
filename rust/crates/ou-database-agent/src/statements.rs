@@ -491,20 +491,21 @@ fn with_segments(
     )
 }
 
-/// SQL dialect nuances for read-only statement validation: comment openers,
-/// dollar-quoted strings, and bracketed identifiers.
+/// SQL dialect nuances for read-only statement validation: comments, dollar-quoted strings,
+/// bracketed identifiers, and where a word or a statement begins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SqlReadOnlyDialect {
-    /// PostgreSQL and compatible engines (Redshift, CockroachDB): `--`, `/* */`,
-    /// `'...'`/`"..."`, and `$tag$...$tag$` dollar-quoted strings (refused in custom checks).
+    /// PostgreSQL and compatible engines (Redshift, CockroachDB): `--`, which a carriage return
+    /// ends as well, `/* */`, `'...'`/`"..."`, and `$tag$...$tag$` dollar-quoted strings.
     Postgres,
     /// MySQL / MariaDB: `--` only starts a line comment when followed by an ASCII blank or control
     /// character, or EOF; `#` starts a line comment; `/* */`; `'...'`/`"..."`/`\`...\``.
     MySql,
     /// ClickHouse: `--` and `#` line comments, `/* */`, `'...'`/`"..."`/`\`...\``.
     ClickHouse,
-    /// SQL Server / Dataverse T-SQL: `--`, `/* */`, `'...'`/`"..."`, and `[...]` bracketed
-    /// identifiers (with `]]` escape).
+    /// SQL Server / Dataverse T-SQL: `--`, which a carriage return ends as well, `/* */`,
+    /// `'...'`/`"..."`, and `[...]` bracketed identifiers (with `]]` escape). A word may follow a
+    /// number without a blank, and a query is one `SELECT` alone ([`beyond_one_select`]).
     MsSql,
     /// Oracle: `--`, `/* */`, `'...'`/`"..."`.
     Oracle,
@@ -651,6 +652,10 @@ const NESTED_COMMENT_REFUSAL: &str =
     "Take out the comment inside a comment: databases read it in two ways.";
 const COMMENT_START_REFUSAL: &str = "Begin a comment with -- and a blank: without the blank, or \
      with # or //, databases read it in two ways.";
+const NUMBER_SIGN_REFUSAL: &str = "Begin a comment after a currency sign ($) or an unfinished \
+     number (5e) on a new line: databases read -- there in two ways.";
+const LINE_END_REFUSAL: &str = "End each line with a line feed (LF or CR LF): databases read a \
+     carriage return (CR) alone in two ways.";
 const DOLLAR_QUOTE_REFUSAL: &str =
     "Write a text between single quotes ('), not between dollar signs ($$).";
 const BRACKET_REFUSAL: &str = "Close every square bracket, and leave quotes and comments out of \
@@ -673,6 +678,34 @@ fn skip_quoted(chars: &[char], at: usize, quote: char) -> Option<usize> {
         i += 1;
     }
     None
+}
+
+fn is_of_a_word(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+/// Skips the rest of a comment that ends with its line, from `at`.
+fn skip_line(
+    chars: &[char],
+    at: usize,
+    dialect: SqlReadOnlyDialect,
+) -> Result<usize, &'static str> {
+    let mut i = at;
+    while i < chars.len() && chars[i] != '\n' {
+        if chars[i] == '\r' {
+            let is_alone = chars.get(i + 1).is_some_and(|next| *next != '\n');
+            match dialect {
+                SqlReadOnlyDialect::Postgres | SqlReadOnlyDialect::MsSql => return Ok(i),
+                SqlReadOnlyDialect::MySql | SqlReadOnlyDialect::ClickHouse => {}
+                SqlReadOnlyDialect::Oracle | SqlReadOnlyDialect::Generic if is_alone => {
+                    return Err(LINE_END_REFUSAL);
+                }
+                SqlReadOnlyDialect::Oracle | SqlReadOnlyDialect::Generic => {}
+            }
+        }
+        i += 1;
+    }
+    Ok(i)
 }
 
 /// Skips a `/* ... */` block comment starting at `at`. Refuses the comments that a database runs
@@ -718,6 +751,53 @@ fn skip_mssql_bracket_identifier(chars: &[char], at: usize) -> Option<usize> {
     None
 }
 
+/// Skips the number that begins at `at`, as SQL Server reads it: whole, with a fraction, with an
+/// exponent, or hexadecimal.
+fn skip_mssql_number(chars: &[char], at: usize) -> usize {
+    let skip = |from: usize, is_digit: fn(&char) -> bool| {
+        from + chars
+            .iter()
+            .skip(from)
+            .take_while(|ch| is_digit(ch))
+            .count()
+    };
+    if chars.get(at) == Some(&'0') && matches!(chars.get(at + 1), Some('x' | 'X')) {
+        return skip(at + 2, char::is_ascii_hexdigit);
+    }
+    let mut end = skip(at, char::is_ascii_digit);
+    if chars.get(end) == Some(&'.') {
+        end = skip(end + 1, char::is_ascii_digit);
+    }
+    if matches!(chars.get(end), Some('e' | 'E')) {
+        end = skip(end + 1, char::is_ascii_digit);
+    }
+    end
+}
+
+/// Whether SQL Server reads a minus after `before` as the sign of a number that `before` ends in,
+/// as in `$-5`, `$ -5` and `5e-1`. No comment begins with that minus, whatever follows it.
+fn ends_in_mssql_number_without_its_sign(before: &str) -> bool {
+    let is_digit = |ch: char| ch.is_ascii_digit();
+    let is_in_a_name =
+        |text: &str| text.ends_with(|ch: char| is_of_a_word(ch) || matches!(ch, '@' | '#'));
+    let money = before.trim_end_matches(' ');
+    let is_money = match money.strip_suffix('$') {
+        Some(rest) => !is_in_a_name(rest),
+        None => money.ends_with(|ch: char| !ch.is_ascii() && !is_of_a_word(ch)),
+    };
+    let has_exponent = before
+        .strip_suffix(|ch: char| matches!(ch, 'e' | 'E'))
+        .is_some_and(|number| {
+            let rest = number.trim_end_matches(is_digit);
+            let has_digits = rest.len() < number.len();
+            match rest.strip_suffix('.') {
+                Some(whole) => has_digits || whole.ends_with(is_digit),
+                None => has_digits && !is_in_a_name(rest),
+            }
+        });
+    is_money || has_exponent
+}
+
 /// Returns `true` when `chars[at..]` begins a PostgreSQL/Snowflake dollar-quoted string
 /// delimiter (`$$` or `$tag$` where `tag` matches PostgreSQL `dolq_start`/`dolq_cont`).
 /// Positional parameters (`$1`) and single-dollar identifiers (`v$session`) return `false`.
@@ -746,6 +826,15 @@ fn is_dollar_quote_tag(chars: &[char], at: usize) -> bool {
         i += 1;
     }
     false
+}
+
+/// Skips a PostgreSQL `$tag$...$tag$` text starting at `at`, or none when it never closes.
+fn skip_dollar_quote(chars: &[char], at: usize) -> Option<usize> {
+    let body = at + 2 + chars.iter().skip(at + 1).position(|ch| *ch == '$')?;
+    let tag = &chars[at..body];
+    let rest = &chars[body..];
+    let end = rest.windows(tag.len()).position(|window| window == tag)?;
+    Some(body + end + tag.len())
 }
 
 /// In [`SqlReadOnlyDialect::Generic`], returns `true` when a `[...]` bracketed span at `at`
@@ -805,8 +894,9 @@ pub fn has_balanced_parens(stripped_sql: &str) -> bool {
 /// Dialect-aware comment and literal blanker: blanks comments, string literals, and quoted
 /// identifiers in one pass using `dialect`'s lexing rules so comments inside quotes, quotes
 /// inside comments, or dialect-specific syntax (`#`, MySQL `--<non-ws>`, PostgreSQL `$tag$`,
-/// SQL Server `[...]`) cannot smuggle stacked statements or write keywords. What cannot be read
-/// in one way alone is refused, with a sentence that says why.
+/// SQL Server `[...]`) cannot smuggle stacked statements or write keywords. A word that `dialect`
+/// begins right after a number has a blank before it in what is left. What cannot be read in one
+/// way alone is refused, with a sentence that says why.
 pub fn strip_sql_comments_and_literals_for_dialect(
     sql: &str,
     dialect: SqlReadOnlyDialect,
@@ -837,12 +927,12 @@ pub fn strip_sql_comments_and_literals_for_dialect(
                 SqlReadOnlyDialect::Generic if !mysql_sep => {
                     return Err(COMMENT_START_REFUSAL.to_string());
                 }
+                SqlReadOnlyDialect::MsSql if ends_in_mssql_number_without_its_sign(&out) => {
+                    return Err(NUMBER_SIGN_REFUSAL.to_string());
+                }
                 _ => {
                     out.push(' ');
-                    i += 2;
-                    while i < chars.len() && chars[i] != '\n' {
-                        i += 1;
-                    }
+                    i = skip_line(&chars, i + 2, dialect)?;
                     continue;
                 }
             }
@@ -851,10 +941,7 @@ pub fn strip_sql_comments_and_literals_for_dialect(
             match dialect {
                 SqlReadOnlyDialect::MySql | SqlReadOnlyDialect::ClickHouse => {
                     out.push(' ');
-                    i += 1;
-                    while i < chars.len() && chars[i] != '\n' {
-                        i += 1;
-                    }
+                    i = skip_line(&chars, i + 1, dialect)?;
                     continue;
                 }
                 SqlReadOnlyDialect::Generic => {
@@ -864,6 +951,10 @@ pub fn strip_sql_comments_and_literals_for_dialect(
                 | SqlReadOnlyDialect::MsSql
                 | SqlReadOnlyDialect::Oracle => {}
             }
+        }
+        // Outside quotes it goes on with a hexadecimal number in the next line, or is money.
+        if ch == '\\' && dialect == SqlReadOnlyDialect::MsSql {
+            return Err(BACKSLASH_REFUSAL.to_string());
         }
         if ch == '/' && next == Some('/') && dialect == SqlReadOnlyDialect::Generic {
             return Err(COMMENT_START_REFUSAL.to_string());
@@ -880,7 +971,27 @@ pub fn strip_sql_comments_and_literals_for_dialect(
             )
             && is_dollar_quote_tag(&chars, i)
         {
-            return Err(DOLLAR_QUOTE_REFUSAL.to_string());
+            // After a name or a number the dollar sign may be a part of it, and what is not ASCII is
+            // a part of a name.
+            let is_in_a_word = |last: char| is_of_a_word(last) || last == '$' || !last.is_ascii();
+            if dialect == SqlReadOnlyDialect::Generic || out.ends_with(is_in_a_word) {
+                return Err(DOLLAR_QUOTE_REFUSAL.to_string());
+            }
+            out.push_str("''");
+            i = skip_dollar_quote(&chars, i).ok_or(OPEN_END_REFUSAL)?;
+            continue;
+        }
+        if ch.is_ascii_digit()
+            && dialect == SqlReadOnlyDialect::MsSql
+            && !out.ends_with(is_of_a_word)
+        {
+            let end = skip_mssql_number(&chars, i);
+            out.extend(&chars[i..end]);
+            if chars.get(end).copied().is_some_and(is_of_a_word) {
+                out.push(' ');
+            }
+            i = end;
+            continue;
         }
         if ch == '[' {
             match dialect {
@@ -914,6 +1025,154 @@ pub fn strip_sql_comments_and_literals_for_dialect(
     Ok(out)
 }
 
+/// The words that begin a statement of SQL Server. As a name each needs square brackets. `MERGE`
+/// is not among them, as it names a way to join too: whoever checks a query refuses it with the
+/// other words that write.
+const MSSQL_STATEMENTS: [&str; 46] = [
+    "add",
+    "alter",
+    "backup",
+    "begin",
+    "break",
+    "bulk",
+    "checkpoint",
+    "close",
+    "commit",
+    "continue",
+    "create",
+    "dbcc",
+    "deallocate",
+    "declare",
+    "delete",
+    "deny",
+    "drop",
+    "exec",
+    "execute",
+    "goto",
+    "grant",
+    "if",
+    "insert",
+    "kill",
+    "lineno",
+    "open",
+    "print",
+    "raiserror",
+    "readtext",
+    "reconfigure",
+    "restore",
+    "return",
+    "revert",
+    "revoke",
+    "rollback",
+    "save",
+    "set",
+    "setuser",
+    "shutdown",
+    "truncate",
+    "update",
+    "updatetext",
+    "use",
+    "waitfor",
+    "while",
+    "writetext",
+];
+
+/// Whether SQL Server may read `ch` as a part of a name.
+fn is_of_mssql_name(ch: char) -> bool {
+    ch.is_ascii_alphanumeric()
+        || matches!(ch, '_' | '@' | '#' | '$')
+        || !(ch.is_ascii() || ch.is_whitespace())
+}
+
+/// The label that `stripped`, a query without its comments and quotes, has for SQL Server. In
+/// parentheses a colon stands between a key and its value.
+fn mssql_label(stripped: &str) -> Option<&str> {
+    let mut depth = 0i32;
+    for (at, byte) in stripped.bytes().enumerate() {
+        depth += i32::from(byte == b'(') - i32::from(byte == b')');
+        if byte != b':' || depth > 0 {
+            continue;
+        }
+        let (before, after) = (&stripped[..at], &stripped[at + 1..]);
+        if !before.ends_with(':') && !after.starts_with(':') {
+            let name = before.trim_end_matches(is_of_a_word);
+            return Some(&stripped[name.len()..=at]);
+        }
+    }
+    None
+}
+
+/// What `stripped`, a query without its comments and quotes, holds for SQL Server besides one
+/// `SELECT` or `WITH`: another first word, the word that begins a statement, a label, or the
+/// `NEXT VALUE FOR` that takes a number from a sequence, which no rollback gives back. The other
+/// databases take one statement alone, in a session that only reads.
+pub fn beyond_one_select(stripped: &str, dialect: SqlReadOnlyDialect) -> Option<&str> {
+    if dialect != SqlReadOnlyDialect::MsSql {
+        return None;
+    }
+    let begin = stripped.trim_start();
+    let first = &begin[..begin.len() - begin.trim_start_matches(is_of_mssql_name).len()];
+    let reads = ["", "select", "with"];
+    if !reads.iter().any(|word| word.eq_ignore_ascii_case(first)) {
+        return Some(first);
+    }
+    if let Some(label) = mssql_label(stripped) {
+        return Some(label);
+    }
+    let words = ascii_words(stripped);
+    let is_any = |index: Option<usize>, names: &[&str]| {
+        let word = index.and_then(|index| words.get(index));
+        word.is_some_and(|(_, word)| names.iter().any(|name| name.eq_ignore_ascii_case(word)))
+    };
+    let (mut depth, mut is_read_to, mut selects, mut open_cases) = (0i32, 0, 0, 0u32);
+    for (index, &(at, word)) in words.iter().enumerate() {
+        for bracket in stripped[is_read_to..at].bytes() {
+            depth += i32::from(bracket == b'(') - i32::from(bracket == b')');
+        }
+        is_read_to = at;
+        let before = stripped[..at].trim_end();
+        let is_after = |names: &[&str]| {
+            let last = &before[before.trim_end_matches(is_of_mssql_name).len()..];
+            names.iter().any(|name| name.eq_ignore_ascii_case(last))
+        };
+        let (this, next) = (Some(index), Some(index + 1));
+        if is_any(this, &["next"]) && is_any(next, &["value"]) && is_any(Some(index + 2), &["for"])
+        {
+            let (at_for, _) = words[index + 2];
+            return Some(&stripped[at..at_for + "for".len()]);
+        }
+        // As in `OPTION (USE HINT ('...'))`.
+        let is_hint = is_any(this, &["use"]) && depth > 0;
+        // `CASE ... END conversation` names a column.
+        let is_whole = !stripped[..at].ends_with(is_of_mssql_name)
+            && !stripped[at + word.len()..].starts_with(is_of_mssql_name);
+        if is_any(this, &["case"]) && is_whole {
+            open_cases += 1;
+        }
+        let ends = is_any(this, &["end"]);
+        let ends_conversation = ends && open_cases == 0 && is_any(next, &["conversation"]);
+        if ends {
+            open_cases = open_cases.saturating_sub(1);
+        }
+        // `OFFSET 5 ROWS FETCH NEXT 5 ROWS ONLY` reads no cursor.
+        let reads_cursor = is_any(this, &["fetch"])
+            && !(is_after(&["row", "rows"])
+                && is_any(next, &["first", "next"])
+                && !is_any(Some(index + 2), &["from"]));
+        if (is_any(this, &MSSQL_STATEMENTS) && !is_hint) || ends_conversation || reads_cursor {
+            return Some(word);
+        }
+        let joins = &["union", "all", "except", "intersect"];
+        if depth <= 0 && is_any(this, &["select"]) && !is_after(joins) {
+            selects += 1;
+            if selects > 1 {
+                return Some(word);
+            }
+        }
+    }
+    None
+}
+
 /// Validates a custom read-only SQL query under `dialect`: one `SELECT` or `WITH` statement, no
 /// second statement after a semicolon outside a string, balanced parentheses, and no words that
 /// change data or run side effects.
@@ -942,7 +1201,7 @@ pub fn check_custom_sql_for_dialect(
     if !has_balanced_parens(without_strings) {
         return refuse(UNBALANCED_PARENS_REFUSAL);
     }
-    if holds_write_word(without_strings) {
+    if holds_write_word(without_strings) || beyond_one_select(without_strings, dialect).is_some() {
         return refuse(WRITE_REFUSAL);
     }
     Ok(sql.to_string())
@@ -1226,6 +1485,46 @@ pub(crate) const READ_AS_MYSQL: [(&str, &str, Option<i64>); 20] = [
     ),
 ];
 
+/// As [`READ_AS_MYSQL`], for PostgreSQL.
+#[cfg(test)]
+pub(crate) const READ_AS_POSTGRESQL: [(&str, &str, Option<i64>); 15] = [
+    ("SELECT 5 -- 3", "SELECT 5  ", Some(5)),
+    ("SELECT 5--3\n+ 1", "SELECT 5 \n+ 1", Some(6)),
+    ("SELECT 5 -- 3\r+ 1", "SELECT 5  \r+ 1", Some(6)),
+    ("SELECT 5 -- 3\r\n+ 1", "SELECT 5  \r\n+ 1", Some(6)),
+    ("SELECT 5 -- 3\u{85}+ 1", "SELECT 5  ", Some(5)),
+    ("SELECT 5 # 3", "SELECT 5 # 3", Some(6)),
+    ("SELECT 5 /* 3 -- */ + 1", "SELECT 5   + 1", Some(6)),
+    (
+        "SELECT LENGTH('-- it''s $$ /*')",
+        "SELECT LENGTH('')",
+        Some(13),
+    ),
+    (
+        "SELECT LENGTH($$-- it's; /*$$)",
+        "SELECT LENGTH('')",
+        Some(11),
+    ),
+    ("SELECT LENGTH($a$ $$ $b$a$)", "SELECT LENGTH('')", Some(6)),
+    (
+        "SELECT LENGTH($\u{e9}1$;$\u{e9}1$)",
+        "SELECT LENGTH('')",
+        Some(1),
+    ),
+    ("SELECT $$a$$ 'b'", "SELECT '' ''", None),
+    ("SELECT $1", "SELECT $1", None),
+    (
+        "SELECT a$b FROM (SELECT 5 AS a$b) AS t",
+        "SELECT a$b FROM (SELECT 5 AS a$b) AS t",
+        Some(5),
+    ),
+    (
+        "SELECT \"a'-- b\" FROM (SELECT 5 AS \"a'-- b\") AS t",
+        "SELECT \"\" FROM (SELECT 5 AS \"\") AS t",
+        Some(5),
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1414,7 +1713,8 @@ mod tests {
         )
         .is_ok());
 
-        // Postgres: `#` is a JSONB/XOR operator (NOT a comment!), `$tag$` refused, `$1` allowed.
+        // Postgres: `#` is a JSONB/XOR operator (NOT a comment!), `$tag$` quotes a text, `$1` is a
+        // parameter.
         assert!(check_custom_sql_for_dialect(
             "SELECT data #>> '{a}' FROM orders",
             SqlReadOnlyDialect::Postgres
@@ -1434,7 +1734,7 @@ mod tests {
             "SELECT $tag$hello$tag$",
             SqlReadOnlyDialect::Postgres
         )
-        .is_err());
+        .is_ok());
         assert!(check_custom_sql_for_dialect(
             "SELECT arr['k'] FROM orders WHERE id = $1",
             SqlReadOnlyDialect::Postgres
@@ -1494,6 +1794,91 @@ mod tests {
     }
 
     #[test]
+    fn comments_and_quoted_text_are_read_as_postgresql_reads_them() {
+        for (sql, left, _) in READ_AS_POSTGRESQL {
+            let read =
+                strip_sql_comments_and_literals_for_dialect(sql, SqlReadOnlyDialect::Postgres);
+            assert_eq!(read.as_deref(), Ok(left), "{sql:?}");
+        }
+    }
+
+    /// SQL Server needs no semicolon between two statements. In the other databases a word that
+    /// begins one there may be a name.
+    #[test]
+    fn only_one_select_of_sql_server_is_taken() {
+        let (sql_server, others) = (
+            SqlReadOnlyDialect::MsSql,
+            [
+                SqlReadOnlyDialect::Postgres,
+                SqlReadOnlyDialect::MySql,
+                SqlReadOnlyDialect::Generic,
+            ],
+        );
+        for word in MSSQL_STATEMENTS {
+            let sql = format!("SELECT 5 AS a {word}");
+            assert_eq!(beyond_one_select(&sql, sql_server), Some(word));
+            for other in others {
+                assert_eq!(beyond_one_select(&sql, other), None, "{word}");
+            }
+        }
+        for (sql, word) in [
+            ("SELECT 5 AS a SELECT 6", Some("SELECT")),
+            (
+                "WITH a AS (SELECT 5 AS b) SELECT b FROM a Select 6",
+                Some("Select"),
+            ),
+            ("SELECT NEXT VALUE  FOR numbers", Some("NEXT VALUE  FOR")),
+            ("SELECT 5 AS a USE hint", Some("USE")),
+            ("SELECT$a 5", Some("SELECT$a")),
+            ("\n select@a 5", Some("select@a")),
+            ("SELECT\u{e9} 5", Some("SELECT\u{e9}")),
+            ("SELECT5 AS a", Some("SELECT5")),
+            ("SELECT 5 AS a@union SELECT 6", Some("SELECT")),
+            ("SELECT COUNT(ALL '') SELECT 6", Some("SELECT")),
+            ("SELECT 5 AS a end conversation ''", Some("end")),
+            ("SELECT 5 AS #case END CONVERSATION ''", Some("END")),
+            ("SELECT 5 AS case$ END CONVERSATION ''", Some("END")),
+            (
+                "SELECT CASE WHEN 5 = 5 THEN 6 END END CONVERSATION ''",
+                Some("END"),
+            ),
+            ("SELECT 5 AS a FETCH NEXT FROM b", Some("FETCH")),
+            ("SELECT 5 AS a FROM rows FETCH NEXT FROM b", Some("FETCH")),
+            ("SELECT 5 AS a next:", Some("next:")),
+            ("SELECT (5) \u{e9}t\u{e9}:SELECT 6", Some("\u{e9}t\u{e9}:")),
+            ("SELECT 5 UNION SELECT 6 UNION ALL SELECT 7", None),
+            ("SELECT 5 EXCEPT SELECT 6 INTERSECT SELECT 7", None),
+            ("SELECT (SELECT 5) WHERE 5 IN (SELECT 5)", None),
+            (
+                "WITH a AS (SELECT 5 AS b) SELECT b FROM a UNION SELECT 6",
+                None,
+            ),
+            (
+                "SELECT a FROM t ORDER BY a OFFSET 5 ROWS FETCH NEXT 5 ROWS ONLY",
+                None,
+            ),
+            (
+                "SELECT a FROM t ORDER BY a OFFSET (5) ROW FETCH FIRST 5 ROW ONLY",
+                None,
+            ),
+            ("SELECT CASE WHEN a = 5 THEN 6 END FROM t", None),
+            (
+                "SELECT CASE CASE a WHEN 5 THEN 6 END WHEN 6 THEN 7 END conversation FROM t",
+                None,
+            ),
+            ("SELECT JSON_OBJECT('':a), geography::Point(1, 2, 3)", None),
+            ("SELECT name FROM ::fn_helpcollations()", None),
+            ("SELECT a FROM t OPTION (USE HINT (''))", None),
+            ("SELECT a FROM t OPTION (RECOMPILE, USE PLAN '')", None),
+            ("SELECT AI_GENERATE_EMBEDDINGS(a USE MODEL b) FROM t", None),
+            ("SELECT* FROM t", None),
+            ("SELECT value, updated, is_set, [] FROM t", None),
+        ] {
+            assert_eq!(beyond_one_select(sql, sql_server), word, "{sql}");
+        }
+    }
+
+    #[test]
     fn comments_and_quoted_text_are_read_as_mysql_reads_them() {
         for (sql, left, _) in READ_AS_MYSQL {
             assert_eq!(
@@ -1515,7 +1900,7 @@ mod tests {
 
     #[test]
     fn what_databases_read_in_two_ways_is_refused_and_says_so() {
-        use SqlReadOnlyDialect::{Generic, MsSql, MySql, Postgres};
+        use SqlReadOnlyDialect::{Generic, MsSql, MySql, Oracle, Postgres};
         for (dialect, sql, why) in [
             (MySql, "SELECT 'it\\'s'", BACKSLASH_REFUSAL),
             (MySql, "SELECT \"a\\\"b\"", BACKSLASH_REFUSAL),
@@ -1529,10 +1914,22 @@ mod tests {
             (MySql, "SELECT 'a", OPEN_END_REFUSAL),
             (MySql, "SELECT `a", OPEN_END_REFUSAL),
             (MsSql, "SELECT [a", OPEN_END_REFUSAL),
+            (MsSql, "SELECT 5e--1", NUMBER_SIGN_REFUSAL),
+            (MsSql, "SELECT 5.E-- one", NUMBER_SIGN_REFUSAL),
+            (MsSql, "SELECT.5e--1", NUMBER_SIGN_REFUSAL),
+            (MsSql, "SELECT $--1", NUMBER_SIGN_REFUSAL),
+            (MsSql, "SELECT (\u{20ac}  -- one\n5)", NUMBER_SIGN_REFUSAL),
+            (MsSql, "SELECT 0x5\\\n5", BACKSLASH_REFUSAL),
             (MySql, "SELECT 1\0", ZERO_CHARACTER_REFUSAL),
             (Generic, "SELECT 1 # one", COMMENT_START_REFUSAL),
             (Generic, "SELECT 1 // one", COMMENT_START_REFUSAL),
-            (Postgres, "SELECT $$a$$", DOLLAR_QUOTE_REFUSAL),
+            (Generic, "SELECT 1 -- one\r+ 1", LINE_END_REFUSAL),
+            (Oracle, "SELECT 1 -- one\r+ 1", LINE_END_REFUSAL),
+            (Generic, "SELECT $$a$$", DOLLAR_QUOTE_REFUSAL),
+            (Postgres, "SELECT a$b$ FROM c$b$", DOLLAR_QUOTE_REFUSAL),
+            (Postgres, "SELECT 1$$a$$", DOLLAR_QUOTE_REFUSAL),
+            (Postgres, "SELECT \u{a0}$$a$$", DOLLAR_QUOTE_REFUSAL),
+            (Postgres, "SELECT $a$ $b$", OPEN_END_REFUSAL),
             (Generic, "SELECT [a'b]", BRACKET_REFUSAL),
         ] {
             assert_eq!(
@@ -1540,6 +1937,25 @@ mod tests {
                 Err(DatabaseAgentRefusal(why.to_string())),
                 "{sql:?}"
             );
+        }
+        // The minus is no sign there: after a name, a number that is whole, and in a new line.
+        for sql in [
+            "SELECT a$ -- one",
+            "SELECT t.e--one",
+            "SELECT 0x5e--one",
+            "SELECT a5e--one\nFROM t",
+            "SELECT 5e1--one",
+            "SELECT $5 -- one",
+            "SELECT $\n-- one",
+            "SELECT 5 AS [$] -- one",
+            "SELECT 5 -- in \u{20ac}\n -- one",
+        ] {
+            assert!(check_custom_sql_for_dialect(sql, MsSql).is_ok(), "{sql:?}");
+        }
+        // Windows ends a line with both.
+        for dialect in [Generic, Oracle, MsSql, Postgres, MySql] {
+            let sql = "SELECT 1 -- one\r\n+ 1 -- two\r";
+            assert!(check_custom_sql_for_dialect(sql, dialect).is_ok());
         }
         // A comment that says something loud is still a comment.
         for sql in ["SELECT 1 /* ! */", "SELECT 1 /* Mind! */", "SELECT 1 /**/"] {

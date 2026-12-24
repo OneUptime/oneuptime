@@ -114,7 +114,8 @@ impl PgSession {
         }
     }
 
-    /// Runs a query and reads its rows.
+    /// Runs a query and reads its rows. The server prepares it, and of those it takes one
+    /// statement alone.
     pub(crate) async fn fetch(&mut self, sql: &str) -> Result<Vec<JsRow>, DbError> {
         self.fetch_into(sql, RowsRead::kept()).await
     }
@@ -176,11 +177,11 @@ impl PgSession {
             config.statement_timeout_whole_ms()
         ))
         .await?;
-        self.execute(&format!(
+        let declaration = format!(
             "DECLARE {CURSOR} NO SCROLL CURSOR FOR {}",
             runnable_query(query)
-        ))
-        .await?;
+        );
+        self.fetch(&declaration).await?;
         let fetch = format!("FETCH FORWARD {} FROM {CURSOR}", max_rows + 1);
         self.fetch_into(&fetch, RowsRead::counted()).await
     }

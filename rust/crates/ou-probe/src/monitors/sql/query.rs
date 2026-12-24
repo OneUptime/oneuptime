@@ -163,10 +163,13 @@ pub(crate) async fn execute_sql_query(
     }
 }
 
-/// Why the TS probe refused to run the step at all, before connecting: the query, the
-/// engine, or Windows authentication on an engine without it.
+/// Why the step is not run at all, before connecting: the engine, Windows authentication on an
+/// engine without it, or the query, which is read by the rules of the engine.
 fn refusal(config: &SqlQueryConfig) -> Option<String> {
-    rejection_reason(&config.query).or_else(|| config.connection.runnable_engine().err())
+    match config.connection.runnable_engine() {
+        Ok(engine) => rejection_reason(&config.query, engine),
+        Err(reason) => Some(reason),
+    }
 }
 
 /// Runs the query on the step's engine.

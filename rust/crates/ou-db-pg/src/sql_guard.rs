@@ -46,7 +46,7 @@ pub fn strip_leading_sql_comments(sql: &str) -> &str {
         let before = rest.len();
         if let Some(comment) = rest.strip_prefix("--") {
             rest = comment
-                .find('\n')
+                .find(['\n', '\r'])
                 .map_or("", |end| &comment[end + 1..])
                 .trim();
         }
@@ -96,7 +96,7 @@ fn emit_range(chars: &[char], out: &mut String, start: usize, end: usize, blank:
 }
 
 fn is_pg_ident_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_' || ch == '$'
+    !ch.is_ascii() || ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$')
 }
 
 fn is_escape_string_prefix(chars: &[char], quote_index: usize) -> bool {
@@ -158,7 +158,7 @@ pub fn scan_postgres_sql(sql: &str, handling: PgSqlLiteralHandling) -> Result<St
         if current == '-' && next == Some('-') {
             let end = chars[index..]
                 .iter()
-                .position(|c| *c == '\n')
+                .position(|c| matches!(*c, '\n' | '\r'))
                 .map_or(chars.len(), |at| index + at);
             index = emit_range(&chars, &mut out, index, end, true);
         } else if current == '/' && next == Some('*') {
@@ -207,6 +207,9 @@ pub fn scan_postgres_sql(sql: &str, handling: PgSqlLiteralHandling) -> Result<St
             .then(|| dollar_tag(&chars, index))
             .flatten()
         {
+            if index > 0 && is_pg_ident_char(chars[index - 1]) {
+                return Err("Put a blank before a text between dollar signs ($$), and double quotes around a name with dollar signs.".to_string());
+            }
             let tag_len = tag.chars().count();
             let body: String = chars[index + tag_len..].iter().collect();
             let Some(at) = body.find(&tag) else {
@@ -333,6 +336,26 @@ mod tests {
         assert!(!stripped.contains(';'));
         assert!(!stripped.contains("COMMIT"));
         assert!(strip_postgres_literals_and_comments("SELECT $tag$unterminated").is_err());
+
+        // A comment ends with its line, whichever character that ends with.
+        for comment in ["SELECT 1 -- a\n+ b", "SELECT 1 -- a\r+ b"] {
+            let stripped = strip_postgres_literals_and_comments(comment)?;
+            assert!(stripped.contains("+ b") && !stripped.contains('a'));
+        }
+        assert_eq!(first_sql_keyword("-- a\rSELECT 1"), "SELECT");
+
+        // After a name or a number the dollar sign may be a part of it.
+        for unclear in [
+            "SELECT a$$b$$",
+            "SELECT 1$$b$$",
+            "SELECT \u{e9}$$b$$",
+            "SELECT \u{a0}$$b$$",
+        ] {
+            assert!(
+                strip_postgres_literals_and_comments(unclear).is_err(),
+                "{unclear}"
+            );
+        }
 
         // BlankStrings blanks single quotes while keeping double-quoted identifiers.
         let quoted_ident = r#"SELECT "pg_read_file"('/etc/passwd'), 'pg_read_file()'"#;
