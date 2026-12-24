@@ -40,6 +40,7 @@ mod schedules;
 mod setup_reminder;
 mod test_page;
 mod test_page_preview;
+mod test_page_result;
 mod timeline;
 
 pub use keypad_ladder_holidays::mobile_oncall_contract_routes;
@@ -51,6 +52,8 @@ use schedules::*;
 use setup_reminder::readiness_send_setup_reminder;
 use test_page::*;
 use test_page_preview::{test_page_preview, TestPreview};
+pub(crate) use test_page_result::read_test_page_result;
+use test_page_result::test_page_result;
 use timeline::*;
 
 use crate::call_keypad::{answer_keypad_press, KeypadPress};

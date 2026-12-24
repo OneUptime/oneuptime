@@ -87,6 +87,7 @@ use super::records_seen::{
     records_seen_in_turn, RecordSeen,
 };
 use super::store::{AskAiStore, FinishedAnswer, ProjectAiSettings, RunCounts, RunEvent};
+use super::test_page_notes::note_test_pages;
 use super::tool_choice::{self, QuestionTools};
 use super::tools::citation_label;
 use action_gate::{is_mcp_change, TurnActionGate};
@@ -1200,11 +1201,12 @@ async fn initial_messages(
         Some(_) => (None, MAX_SHARED_THREAD_HISTORY_MESSAGES),
         None => (Some(request.user_id), MAX_HISTORY_MESSAGES),
     };
-    let (history, total) = turn
+    let (mut history, total) = turn
         .deps
         .store
         .history(request.project_id, request.conversation_id, reader, limit)
         .await?;
+    note_test_pages(&request.props, request.project_id, &mut history).await;
     let fetched = history.len();
     let replayer = if request.shared_thread.is_some() {
         replay_shared

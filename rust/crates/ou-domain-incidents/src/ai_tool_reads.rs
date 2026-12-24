@@ -6,7 +6,9 @@
 //!   finding with the page that fixes it ([`crate::setup_health::tool`]);
 //! - `who_is_told`: who a monitor - named by its id, its name or its address - tells when it goes
 //!   down (`WhoIsToldService.getForMonitor`), in the card's words
-//!   ([`crate::who_is_told::for_model`]).
+//!   ([`crate::who_is_told::for_model`]);
+//! - what became of a test page that was sent from an answer of Ask AI, as the Dashboard's result
+//!   of it says (`OnCallTestPageService.getResult`).
 //!
 //! The app installs it at boot ([`ou_ai::incidents_tool_reads::install_incidents_tool_reader`]).
 
@@ -24,6 +26,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::incidents_api::monitor_who_is_told;
+use crate::oncall_api::read_test_page_result;
 use crate::readiness;
 use crate::setup_health::service::answer_for_caller;
 use crate::setup_health::tool::tool_data;
@@ -238,6 +241,22 @@ impl IncidentsToolReader for IncidentsAiToolReader {
         )
         .await
         .map_err(|error| error.to_string())
+    }
+
+    async fn test_page_result(
+        &self,
+        project_id: Uuid,
+        props: &InteractionProps,
+        execution_log_id: Uuid,
+    ) -> Result<Map<String, Value>, String> {
+        // Whoever asks, in the project they ask in: the result itself says who may read it.
+        let asker = InteractionProps {
+            tenant_id: Some(project_id.to_string()),
+            ..props.clone()
+        };
+        read_test_page_result(&self.state, &asker, &execution_log_id.to_string())
+            .await
+            .map_err(|error| error.to_string())
     }
 }
 

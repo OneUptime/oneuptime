@@ -9,6 +9,10 @@
 //! And how pages reach somebody, by On-Call Readiness, which `set_up_paging` tells the person
 //! it pages.
 //!
+//! And what became of a test page that was sent from an answer of Ask AI
+//! (`OnCallTestPageService.getResult`), which no tool asks for: Ask AI reads it with the
+//! conversation so far (`ask_ai::test_page_notes`).
+//!
 //! The reading is `ou-domain-incidents`' (Setup Health's findings and the pages that fix them;
 //! the monitor's whole chain); this crate does not depend on it, so the app installs it at boot
 //! ([`install_incidents_tool_reader`]). A server that installed none says so and reads nothing.
@@ -22,7 +26,7 @@ use async_trait::async_trait;
 use ou_db_pg::InteractionProps;
 use ou_notifications::paging_methods::Reach;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::agentic::{ReadDetails, ToolExecutionOutcome};
@@ -37,6 +41,10 @@ pub const WHO_IS_TOLD: &str = "who_is_told";
 /// What a server that reads none of these answers.
 pub const NOT_READ_HERE: &str =
     "This server does not read Setup Health or who is told for OneUptime AI, so nothing was read.";
+
+/// What a server that reads no test pages for Ask AI answers.
+pub(crate) const NO_TEST_PAGES_READ_HERE: &str =
+    "This server does not read test pages for OneUptime AI.";
 
 /// The page of the project's Setup Health (`SETUP_HEALTH_DASHBOARD_PATH`).
 const SETUP_HEALTH_PAGE: &str = "/dashboard/:projectId/home/setup-health";
@@ -133,6 +141,18 @@ pub trait IncidentsToolReader: Send + Sync + std::fmt::Debug {
     /// How pages reach `user_id`, as On-Call Readiness says it; `None` for anybody who is no
     /// member of the project (`OnCallReadinessService.getReadinessForUser`).
     async fn reach_of(&self, project_id: Uuid, user_id: Uuid) -> Result<Option<Reach>, String>;
+
+    /// What became of the test page whose run is `execution_log_id`, as it stands now, in the
+    /// fields the Dashboard draws it from (`OnCallTestPageService.getResult`): only for a
+    /// `props` that may read it.
+    async fn test_page_result(
+        &self,
+        _project_id: Uuid,
+        _props: &InteractionProps,
+        _execution_log_id: Uuid,
+    ) -> Result<Map<String, Value>, String> {
+        Err(NO_TEST_PAGES_READ_HERE.to_string())
+    }
 }
 
 static READER: OnceLock<Arc<dyn IncidentsToolReader>> = OnceLock::new();
