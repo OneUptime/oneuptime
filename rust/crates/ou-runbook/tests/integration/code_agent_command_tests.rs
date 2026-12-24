@@ -3,8 +3,8 @@
 
 use ou_runbook::code_agent::describe_command_timeout;
 use ou_runbook::{
-    CodeAgentError, CodeAgentWorkspaceGuard, ReproductionStateMachine, RunnerSandboxConfig,
-    RunnerSandboxDriver, SecretRedactor, WorkspaceToolRuntime,
+    CodeAgentError, ReproductionStateMachine, RunnerSandboxConfig, RunnerSandboxDriver,
+    SecretRedactor, WorkingCopy, WorkspaceToolRuntime,
 };
 use serde_json::json;
 use std::path::Path;
@@ -14,12 +14,12 @@ use tempfile::TempDir;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn runtime(dir: &Path) -> Result<WorkspaceToolRuntime, CodeAgentError> {
-    Ok(WorkspaceToolRuntime::new(
-        CodeAgentWorkspaceGuard::new(dir)?,
+async fn runtime(dir: &Path) -> Result<WorkspaceToolRuntime, CodeAgentError> {
+    WorkspaceToolRuntime::new(
+        WorkingCopy::open(dir).await?,
         RunnerSandboxDriver::new(RunnerSandboxConfig::default()),
         Arc::new(SecretRedactor::new()),
-    ))
+    )
 }
 
 async fn run_command(runtime: &mut WorkspaceToolRuntime, command: &str) -> (String, bool) {
@@ -38,7 +38,7 @@ async fn run_command(runtime: &mut WorkspaceToolRuntime, command: &str) -> (Stri
 async fn a_failing_command_is_a_result_the_model_reads() -> TestResult {
     // Node: a command's exit code is a result, not a failure of the tool.
     let dir = TempDir::new()?;
-    let mut runtime = runtime(dir.path())?;
+    let mut runtime = runtime(dir.path()).await?;
     assert_eq!(
         run_command(&mut runtime, "echo built; echo broken >&2; exit 3").await,
         ("Exit code: 3\nbuilt\nbroken".to_string(), false)
@@ -60,7 +60,9 @@ async fn a_command_out_of_time_is_a_result_that_says_what_to_do() -> TestResult 
     let dir = TempDir::new()?;
     // Five seconds, so that what the command prints first is printed before
     // its time is up however loaded the machine is.
-    let mut runtime = runtime(dir.path())?.with_command_timeout(Duration::from_secs(5));
+    let mut runtime = runtime(dir.path())
+        .await?
+        .with_command_timeout(Duration::from_secs(5));
     assert_eq!(
         run_command(&mut runtime, "echo started; sleep 60").await,
         (
@@ -100,7 +102,7 @@ async fn a_command_gets_the_runners_environment_without_its_secrets() -> TestRes
     std::env::set_var("ONEUPTIME_RUNNER_PROBE_KEY", "runner-secret");
     std::env::set_var("ONEUPTIME_GIT_ACCESS_TOKEN", "git-secret");
     let dir = TempDir::new()?;
-    let mut runtime = runtime(dir.path())?;
+    let mut runtime = runtime(dir.path()).await?;
     assert_eq!(
         run_command(
             &mut runtime,
