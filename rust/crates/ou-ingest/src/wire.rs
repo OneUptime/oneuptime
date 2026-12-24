@@ -217,6 +217,9 @@ pub enum WireCodecError {
     /// ClickHouse ingest buffer write error.
     #[error("ingest buffer error: {0}")]
     Buffer(#[from] ClickHouseError),
+    /// It was read, but cannot be stored now.
+    #[error("{0}")]
+    NotStored(String),
 }
 
 // ============================================================================
@@ -1354,7 +1357,7 @@ pub fn map_wire_codec_error(err: WireCodecError) -> Response {
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             format!("Unsupported Content-Encoding: {enc}."),
         ),
-        WireCodecError::Buffer(_) => {
+        WireCodecError::Buffer(_) | WireCodecError::NotStored(_) => {
             json_refusal_with_retry_after(StatusCode::SERVICE_UNAVAILABLE, "Ingest buffer busy.", 5)
         }
         other => json_refusal(StatusCode::BAD_REQUEST, other.to_string()),

@@ -195,7 +195,7 @@ OneUptime 會在 CONNECT 階段以傳回碼 4（bad username or password）拒�
 
 ### 使用 Last Will 偵測離線
 
-在 `oneuptime/<fleet>/<device>/status` 上註冊一個酬載為 `offline` 的 MQTT Last Will。如果裝置停止運作或從網路中斷線，OneUptime 會在其工作階段結束的那一刻為它發布 `iot_device_up = 0`，進而觸發內建的 Device Offline 警示範本，並在清單中將該裝置標記為停止運作，不需要輪詢。連線後向同一個主題發布 `online`，裝置就會再次顯示為運作中。裝置發布的任何讀數也都算作在線，因此持續傳送讀數的裝置無需再次發布狀態即可保持在線。
+在 `oneuptime/<fleet>/<device>/status` 上註冊一個酬載為 `offline` 的 MQTT Last Will。如果裝置停止運作或從網路中斷線，OneUptime 會在其工作階段結束的那一刻為它發布 `iot_device_up = 0`，進而觸發內建的 Device Offline 警示範本，並在清單中將該裝置標記為停止運作，不需要輪詢。如果到那時裝置已帶著這個 Last Will 重新連線，就不會被回報為離線。連線後向同一個主題發布 `online`，裝置就會再次顯示為運作中。裝置發布的任何讀數也都算作在線，因此持續傳送讀數的裝置無需再次發布狀態即可保持在線。
 
 ### 範例
 
@@ -265,6 +265,8 @@ client.publish(
 ### 限制和傳遞
 
 - 該端點只接收讀數：訂閱會被拒絕（SUBACK 失敗），保留的訊息也不會被儲存。
+- 該端點支援 MQTT 3.1 和 3.1.1。設定為 MQTT 5 的用戶端會在 CONNECT 階段以傳回碼 1 遭到拒絕（unacceptable protocol version）。
+- 請為每個用戶端指定自己的用戶端 ID：用戶端連線時，使用相同 ID 的較早連線會被關閉。
 - 擷取為至少一次。使用 QoS 1 可讓 OneUptime 確認每次發布；在確認遺失後，QoS 1 或 2 的重新傳送可能會產生重複的資料點。
 - 超過 128 KB 或包含超過 100 個指標的發布會被捨棄，而宣告超過這個大小的封包會導致連線關閉。
 - 發布到這些主題以外的訊息或酬載格式錯誤的訊息會被接受然後捨棄，因為 MQTT 3.1.1 沒有針對單一訊息的錯誤。OneUptime 會記錄一則附有原因的警告（`MQTT: dropped publish to …`）。
@@ -332,7 +334,7 @@ exporters:
 :::
 
 :::details MQTT 連線遭拒，並顯示 "bad username or password"
-OneUptime 會在 CONNECT 階段以傳回碼 4 拒絕錯誤的認證。請檢查密碼是否為未被停用或過期的有效擷取金鑰；對於已註冊的裝置，則檢查是否為該認證的密鑰，並以其 **MQTT Username** 作為使用者名稱。瀏覽器金鑰在 MQTT 上會被拒絕。
+OneUptime 會在 CONNECT 階段以傳回碼 4 拒絕錯誤的認證。請檢查密碼是否為未被停用或過期的有效擷取金鑰；對於已註冊的裝置，則檢查是否為該認證的密鑰，並以其 **MQTT Username** 作為使用者名稱。瀏覽器金鑰在 MQTT 上會被拒絕。在自行託管的執行個體上，OneUptime 的記錄會列出用戶端和原因（`MQTT: CONNECT rejected for client …`）。
 :::
 
 :::details 裝置在執行中卻變為離線
