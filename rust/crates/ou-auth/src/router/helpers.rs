@@ -694,11 +694,28 @@ pub(super) fn tell_owner(
     event: AccountSecurityEvent,
     origin: &RequestOrigin,
 ) {
+    tell_address(state, &user.email, user, event, origin);
+}
+
+/// The same at `address`, which may be one the account has just left.
+pub(super) fn tell_address(
+    state: &IdentityAppState,
+    address: &str,
+    user: &UserRecord,
+    event: AccountSecurityEvent,
+    origin: &RequestOrigin,
+) {
+    let language = user.language.clone();
+    let language = language.filter(|_| event.is_in_readers_language());
+    let reader = EmailReader {
+        language: language.as_deref(),
+        ..user.email_reader()
+    };
     let mail = AccountSecurityMail {
-        to: user.email.clone(),
+        to: address.to_string(),
         event,
-        origin: written_for(user, origin),
-        language: None,
+        origin: RequestOriginEmailVars::written_for(reader, Some(origin), Utc::now()),
+        language,
     };
     let mailer = Arc::clone(&state.mailer);
     state

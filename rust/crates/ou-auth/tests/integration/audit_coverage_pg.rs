@@ -511,6 +511,7 @@ fn test_user(id: &str, email: &str, name: &str) -> UserRecord {
         name: name.to_string(),
         timezone: None,
         clock_format: None,
+        language: None,
         profile_pic_id: None,
         password_hash: String::new(),
         password_salt: None,
