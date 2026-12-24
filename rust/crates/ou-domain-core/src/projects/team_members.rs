@@ -612,6 +612,77 @@ async fn load_visible_memberships_for_standings(
     Ok(by_user)
 }
 
+/// An account of the server as a suggestion names it: its ID, name and email address.
+type ServerAccount = (String, String, String);
+
+/// The server's accounts whose name or email address holds `text`: the first few by name, then
+/// the first few by address, so the same account can be in it twice (Node's
+/// `InviteSuggestions.findServerAccounts`).
+async fn find_server_accounts(
+    state: &CoreDomainState,
+    text: &str,
+) -> Result<Vec<ServerAccount>, DomainError> {
+    let Some(pool) = state.store.pg_pool() else {
+        let needle = text.to_ascii_lowercase();
+        let accounts: Vec<ServerAccount> = state
+            .store
+            .list_users()
+            .await?
+            .into_iter()
+            .map(|user| (user.id, user.name, user.email))
+            .collect();
+        let first_by = |field: fn(&ServerAccount) -> &String| {
+            let mut found: Vec<ServerAccount> = accounts
+                .iter()
+                .filter(|account| field(account).to_ascii_lowercase().contains(&needle))
+                .cloned()
+                .collect();
+            found.sort_by(|a, b| field(a).cmp(field(b)));
+            found.truncate(INVITE_SUGGESTIONS_SERVER_LIMIT);
+            found
+        };
+        return Ok([
+            first_by(|(_, name, _)| name),
+            first_by(|(_, _, email)| email),
+        ]
+        .concat());
+    };
+    let users = find_table("User")
+        .ok_or_else(|| DomainError::Internal("User table missing from schema.".to_string()))?;
+    let service = pg_service_for_read(state, pool);
+    let select = Map::from_iter(
+        ["_id", "name", "email"].map(|column| (column.to_string(), Value::Bool(true))),
+    );
+    let mut found = Vec::new();
+    for column in ["name", "email"] {
+        let query = Map::from_iter([(
+            column.to_string(),
+            json!({ "_type": "Search", "value": text }),
+        )]);
+        let sort = Map::from_iter([(column.to_string(), json!("ASC"))]);
+        let page = service
+            .find_by(
+                users,
+                query,
+                Some(&select),
+                Some(&sort),
+                0,
+                INVITE_SUGGESTIONS_SERVER_LIMIT as u32,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?;
+        found.extend(page.rows.iter().map(|row| {
+            (
+                extract_row_text(row, "_id"),
+                extract_row_text(row, "name"),
+                extract_row_text(row, "email"),
+            )
+        }));
+    }
+    Ok(found)
+}
+
 pub(super) async fn build_invite_suggestions(
     state: &CoreDomainState,
     props: &ou_db_pg::InteractionProps,
@@ -619,8 +690,8 @@ pub(super) async fn build_invite_suggestions(
     query: &str,
     team_id: Option<&str>,
 ) -> Result<Value, DomainError> {
-    let needle = query.trim().to_ascii_lowercase();
-    if needle.chars().count() < 2 {
+    let text = query.trim();
+    if text.chars().count() < 2 {
         return Err(DomainError::BadData(
             MEMBER_SEARCH_TOO_SHORT_MESSAGE.to_string(),
         ));
@@ -669,28 +740,24 @@ pub(super) async fn build_invite_suggestions(
         && may_find_server_accounts_for_invite(state, props, project_id).await?
     {
         let mut added_server = 0usize;
-        for user in state.store.list_users().await? {
+        for (user_id, name, email) in find_server_accounts(state, text).await? {
             if candidates.len() >= INVITE_SUGGESTIONS_LIMIT
                 || added_server >= INVITE_SUGGESTIONS_SERVER_LIMIT
             {
                 break;
             }
-            let uid_lower = user.id.to_ascii_lowercase();
-            let email = user.email.trim().to_ascii_lowercase();
+            let uid_lower = user_id.to_ascii_lowercase();
+            let email = email.trim().to_ascii_lowercase();
             if email.is_empty()
                 || seen_user_ids.contains(&uid_lower)
                 || seen_emails.contains(&email)
             {
                 continue;
             }
-            let name = user.name.trim().to_string();
-            if !email.contains(&needle) && !name.to_ascii_lowercase().contains(&needle) {
-                continue;
-            }
             seen_user_ids.insert(uid_lower);
             seen_emails.insert(email.clone());
             added_server += 1;
-            candidates.push((user.id, name, email));
+            candidates.push((user_id, name.trim().to_string(), email));
         }
     }
 
