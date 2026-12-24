@@ -16,10 +16,11 @@
 
 use crate::custom_channel_actions::resolve_record_of;
 use crate::escalation::{
-    PassOnOutcomeKind, PassOnRefusal, PassOnResult, PassOnRuleInfo, TriggeredRecordKind,
-    UserOnCallLogTimelineRecord,
+    ExecutionLogRecord, PassOnOutcomeKind, PassOnRefusal, PassOnResult, PassOnRuleInfo,
+    TriggeredRecordKind, UserOnCallLogTimelineRecord,
 };
 use crate::page_links::{decode_signed_claims, is_valid_page_link_token, PAGE_LINK_TOKEN_PARAM};
+use crate::record_on_call::{answer_late_acknowledgement, AcknowledgedBy};
 use crate::state::{parse_uuid, DomainError, IncidentsDomainState};
 use crate::twilio::{
     find_twilio_account_that_signed, is_js_whitespace, js_trim, values_of, TwilioCallbackKey,
@@ -31,6 +32,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Timelike, Utc};
 use ou_db_pg::DbError;
 use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
+use ou_notifications::chat_members::{ChatMember, ChatRecordKind};
 use ou_notifications::on_call_answers::{AfterKey, AskedAgain, KeyPress, OnCallKeypadAnswers};
 use ou_notifications::voice_sms::AlternativeCallGather;
 use serde::{Deserialize, Serialize};
@@ -66,6 +68,9 @@ pub const CALL_NOT_ACKNOWLEDGED_SENTENCE: &str =
 
 /// What a notification acknowledged says (`ON_CALL_NOTIFICATION_ACKNOWLEDGED_MESSAGE`).
 pub const NOTIFICATION_ACKNOWLEDGED_MESSAGE: &str = "Notification Acknowledged";
+/// What a notification an observer marked as seen says
+/// (`ON_CALL_OBSERVER_NOTIFICATION_SEEN_MESSAGE`).
+pub(crate) const OBSERVER_NOTIFICATION_SEEN_MESSAGE: &str = "Marked as seen, paged as an observer";
 
 // The claims that say how the call speaks, beside what each key answers.
 const PROMPT_CLAIM: &str = "ask";
@@ -811,31 +816,45 @@ fn call_answer<'a>(answers: &'a Map<String, Value>, key: &str) -> &'a str {
     })
 }
 
-/// Atomically acknowledges the notification the call is about, once, via a compare-and-set on
-/// its status (`ACKNOWLEDGEMENT_MOVES_ON_FROM`, `#13929`), then acknowledges the execution log.
-/// Returns `Ok(true)` iff THIS press won the CAS; concurrent presses of `1` or a press racing an
-/// escalation return `Ok(false)`.
+/// Answers the page `item` is a notification of, as its person: the notification first, at most
+/// once (`OnCallNotificationStatus.recordAcknowledgement`, `#13929`), then the page, its run and
+/// the record. The run as it is now; none when this press did not answer it, because another
+/// press did, or because the notification was passed on.
 pub(crate) async fn record_acknowledgement(
     state: &IncidentsDomainState,
     item: &UserOnCallLogTimelineRecord,
-) -> Result<bool, DomainError> {
+) -> Result<Option<ExecutionLogRecord>, DomainError> {
+    let message = if item.is_observer {
+        OBSERVER_NOTIFICATION_SEEN_MESSAGE
+    } else {
+        NOTIFICATION_ACKNOWLEDGED_MESSAGE
+    };
+    answer_page_of(state, item, ACKNOWLEDGEMENT_MOVES_ON_FROM, message).await
+}
+
+async fn answer_page_of(
+    state: &IncidentsDomainState,
+    item: &UserOnCallLogTimelineRecord,
+    moves_on_from: &[&str],
+    message: &str,
+) -> Result<Option<ExecutionLogRecord>, DomainError> {
     let claimed = state
         .oncall_store
         .claim_user_on_call_log_timeline_acknowledge(
             &item.id,
-            ACKNOWLEDGEMENT_MOVES_ON_FROM,
+            moves_on_from,
             state.clock.now(),
-            NOTIFICATION_ACKNOWLEDGED_MESSAGE,
+            message,
         )
         .await?;
     if !claimed {
-        return Ok(false);
+        return Ok(None);
     }
-    state
+    let run = state
         .escalation_engine
         .acknowledge_execution(&item.execution_log_id, &item.user_id)
         .await?;
-    Ok(true)
+    Ok(Some(run))
 }
 
 /// Does what the call said `key` does, and gives the words for it. With a prompt, the key did
@@ -855,7 +874,7 @@ async fn after_key<'a>(
             // CAS, re-read the row so a press racing an escalation ("Passed On") speaks
             // not-acknowledged, while a duplicate press after an already-completed ack does not
             // run ack again (#13929).
-            if !record_acknowledgement(state, item).await? {
+            if record_acknowledgement(state, item).await?.is_none() {
                 let latest_ack = state
                     .oncall_store
                     .get_user_on_call_log_timeline(&item.id)
@@ -1054,7 +1073,8 @@ pub async fn answer_keypad_press(
 /// Answers an on-call page from a key pressed on a call another provider than Twilio placed, as
 /// a key pressed on Twilio's call is answered: the notification at most once, then the run and
 /// the record through the escalation engine, credited to the person; a pass-on through the
-/// engine's own. The server fills the notification stores' relay with it once the domain is
+/// engine's own. And the pages of whoever presses Acknowledge in a chat on a record somebody else
+/// acknowledged. The server fills the notification stores' relay with it once the domain is
 /// built.
 #[derive(Debug)]
 pub struct DomainKeypadAnswers {
@@ -1095,26 +1115,38 @@ impl OnCallKeypadAnswers for DomainKeypadAnswers {
         let Some(item) = self.notification(timeline_id).await? else {
             return Ok(false);
         };
-        let claimed = self
-            .state
-            .oncall_store
-            .claim_user_on_call_log_timeline_acknowledge(
-                &item.id,
-                moves_on_from,
-                self.state.clock.now(),
-                status_message,
-            )
+        let answered = answer_page_of(&self.state, &item, moves_on_from, status_message)
             .await
             .map_err(keypad_db_error)?;
-        if !claimed {
-            return Ok(false);
-        }
-        self.state
-            .escalation_engine
-            .acknowledge_execution(&item.execution_log_id, &item.user_id)
+        Ok(answered.is_some())
+    }
+
+    async fn acknowledge_pressed_late(
+        &self,
+        member: &ChatMember,
+        kind: ChatRecordKind,
+        record_id: Uuid,
+    ) -> Result<usize, DbError> {
+        let kind = match kind {
+            ChatRecordKind::Incident => TriggeredRecordKind::Incident,
+            ChatRecordKind::Alert => TriggeredRecordKind::Alert,
+            ChatRecordKind::IncidentEpisode => TriggeredRecordKind::IncidentEpisode,
+            ChatRecordKind::AlertEpisode => TriggeredRecordKind::AlertEpisode,
+            // Nobody is paged about these.
+            ChatRecordKind::ScheduledMaintenance | ChatRecordKind::SecurityCase => return Ok(0),
+        };
+        let Some(pool) = self.state.incidents_store.pg_pool() else {
+            return Ok(0);
+        };
+        let pressed = AcknowledgedBy {
+            kind,
+            project_id: member.project_id,
+            record_id,
+            user_id: member.user_id,
+        };
+        answer_late_acknowledgement(pool, &self.state.escalation_engine, pressed)
             .await
-            .map_err(keypad_db_error)?;
-        Ok(true)
+            .map_err(keypad_db_error)
     }
 
     async fn pass_on(&self, timeline_id: Uuid) -> Result<bool, DbError> {

@@ -427,7 +427,7 @@ async fn in_memory_oncall_store_exercises_all_crud_cas_and_query_methods() {
         .await;
     assert_eq!(store.get_ack_timeout_started_at(&exec_id), Some(now));
     let _ = store
-        .acknowledge_triggered_record(&proj, TriggeredRecordKind::Incident, &inc_id, &user_id, now)
+        .acknowledge_triggered_record(&proj, TriggeredRecordKind::Incident, &inc_id, &user_id)
         .await;
     assert!(store
         .get_acknowledged_record(TriggeredRecordKind::Incident, &inc_id)

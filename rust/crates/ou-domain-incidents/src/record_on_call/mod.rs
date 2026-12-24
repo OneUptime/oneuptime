@@ -838,18 +838,107 @@ pub async fn on_record_state_changed(
     Ok(!is_resolved)
 }
 
+/// A record, and a member who acknowledged it, or pressed Acknowledge on it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AcknowledgedBy {
+    pub(crate) kind: TriggeredRecordKind,
+    pub(crate) project_id: Uuid,
+    pub(crate) record_id: Uuid,
+    pub(crate) user_id: Uuid,
+}
+
+/// Whoever acknowledged a record answers with it their own pages about it that somebody else's
+/// acknowledgement does not end, as with the page's own Acknowledge
+/// (`OnCallPersonPageAnswer.onRecordStateChanged`). How many runs they answered. One that cannot
+/// be answered is logged: the record is acknowledged all the same, and they can still answer
+/// their page.
+pub(crate) async fn answer_own_pages(
+    pool: &PgPool,
+    engine: &EscalationEngine,
+    acknowledged: AcknowledgedBy,
+) -> usize {
+    let AcknowledgedBy {
+        kind,
+        project_id,
+        record_id,
+        user_id,
+    } = acknowledged;
+    let runs = match unanswered_runs_of(pool, acknowledged).await {
+        Ok(runs) => runs,
+        Err(error) => {
+            tracing::error!(%record_id, %error, "Could not read the pages about a record of whoever acknowledged it");
+            return 0;
+        }
+    };
+    let user_id = user_id.to_string();
+    let (observed, paged): (Vec<_>, Vec<_>) = runs
+        .into_iter()
+        .partition(|(_, is_observer_page)| *is_observer_page);
+    let mut answered = 0;
+    for (run_id, _) in paged {
+        match engine
+            .acknowledge_execution(&run_id.to_string(), &user_id)
+            .await
+        {
+            Ok(_) => answered += 1,
+            Err(error) => {
+                tracing::error!(%run_id, %error, "Could not answer a page of whoever acknowledged its record");
+            }
+        }
+    }
+    if !observed.is_empty() {
+        match engine
+            .mark_observer_seen(
+                &project_id.to_string(),
+                kind,
+                &record_id.to_string(),
+                &user_id,
+            )
+            .await
+        {
+            Ok(_) => answered += observed.len(),
+            Err(error) => {
+                tracing::error!(%record_id, %error, "Could not note that an observer saw the record they acknowledged");
+            }
+        }
+    }
+    answered
+}
+
+/// Acknowledge pressed on a record that somebody acknowledged already answers the pages of
+/// whoever pressed it too (`OnCallPersonPageAnswer.onAcknowledgePressed`): it is the same "I'm on
+/// it". On a record nobody acknowledged, and on one that is resolved or gone, the press answers
+/// nothing.
+pub(crate) async fn answer_late_acknowledgement(
+    pool: &PgPool,
+    engine: &EscalationEngine,
+    pressed: AcknowledgedBy,
+) -> Result<usize, DomainError> {
+    let Some(spec) = RecordOnCallSpec::for_kind(pressed.kind) else {
+        return Ok(0);
+    };
+    let standing = read_record_lifecycle_state(
+        pool,
+        pressed.project_id,
+        spec.pending_kind,
+        pressed.record_id,
+    )
+    .await?;
+    if standing != RecordLifecycleState::Acknowledged {
+        return Ok(0);
+    }
+    Ok(answer_own_pages(pool, engine, pressed).await)
+}
+
 /// The runs that go on until they are answered, nobody answered yet, and still page whoever
-/// made `change` about its record: a page a person asked for, a policy a person started, an
+/// acknowledged their record: a page a person asked for, a policy a person started, an
 /// observer's page, for which it says `true`. Not a page again, which asks whether they still
 /// work on what they acknowledged before.
-pub(crate) async fn unanswered_runs_of_author(
+async fn unanswered_runs_of(
     pool: &PgPool,
-    change: &RecordStateChange,
+    acknowledged: AcknowledgedBy,
 ) -> Result<Vec<(Uuid, bool)>, DomainError> {
-    let (Some(spec), Some(author)) = (
-        RecordOnCallSpec::for_kind(change.kind),
-        change.changed_by_user_id,
-    ) else {
+    let Some(spec) = RecordOnCallSpec::for_kind(acknowledged.kind) else {
         return Ok(Vec::new());
     };
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -868,9 +957,9 @@ pub(crate) async fn unanswered_runs_of_author(
              AND {ENDS_ONLY_BY_ANSWER_SQL}"#,
         col = spec.triggered_by_col
     )))
-    .bind(change.project_id)
-    .bind(change.record_id)
-    .bind(author)
+    .bind(acknowledged.project_id)
+    .bind(acknowledged.record_id)
+    .bind(acknowledged.user_id)
     .fetch_all(pool)
     .await
     .map_err(pg_err("record_on_call"))

@@ -87,8 +87,8 @@ pub use call_keypad::{
     CallKeypadHandler, CallKeypadPrompt, InMemoryKeypadReplayGuard, KeypadPressRequest,
     KeypadPressResponse, KeypadReplayGuard, PgCallKeypadHandler, StandaloneCallKeypadHandler,
     VerifiedKeypadToken, CALL_NOT_ACKNOWLEDGED_SENTENCE, CALL_WRONG_KEY_ASKS,
-    CALL_WRONG_KEY_SENTENCE, KEYPAD_ACKNOWLEDGED_STATUS_MESSAGE, KEYPAD_PASSED_ON_STATUS_MESSAGE,
-    KEYPAD_TOKEN_EXPIRES_IN_SECONDS, KEYPAD_TOKEN_PURPOSE,
+    CALL_WRONG_KEY_SENTENCE, KEYPAD_ACKNOWLEDGED_STATUS_MESSAGE, KEYPAD_TOKEN_EXPIRES_IN_SECONDS,
+    KEYPAD_TOKEN_PURPOSE,
 };
 pub use email_handlers::is_valid_aws_sns_cert_url;
 pub use incoming_call::{
@@ -196,9 +196,6 @@ pub struct NotificationRouterState {
     /// The incidents domain's on-call duty, once the server fills it: whom an incoming call to
     /// an on-call schedule rings.
     pub on_call_duty: crate::on_call_duty::OnCallDutyRelay,
-    /// Relays on-call run endings written directly by notification keypad stores into
-    /// `ou-domain-incidents`' record feed (`OnCallDutyPolicyExecutionLogService.addRunStatusToFeed`).
-    pub run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay,
     /// The incidents domain's pages, once the server fills it: what "page @nawaz" in a chat
     /// pages people with.
     pub on_call_pages: crate::on_call_pages::OnCallPagesRelay,
@@ -402,7 +399,6 @@ impl NotificationRouterState {
             data_store: None,
             keypad_answers: crate::on_call_answers::OnCallKeypadAnswersRelay::default(),
             on_call_duty: crate::on_call_duty::OnCallDutyRelay::default(),
-            run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay::default(),
             on_call_pages: crate::on_call_pages::OnCallPagesRelay::default(),
             server_aws_trusted_principal_arn: None,
             gateway_client: None,
@@ -542,8 +538,7 @@ impl NotificationRouterState {
     ) -> Self {
         let data_store: Arc<dyn stores::NotificationDataStore> = Arc::new(
             stores::PgNotificationDataStore::new(pool.clone(), Arc::clone(&service))
-                .with_keypad_answers(self.keypad_answers.clone())
-                .with_run_feed(self.run_feed.clone()),
+                .with_keypad_answers(self.keypad_answers.clone()),
         );
         let incoming_store: Arc<dyn incoming_call::IncomingCallStore> = Arc::new(
             incoming_call::PgIncomingCallStore::new(pool.clone(), Arc::clone(&data_store))
@@ -560,8 +555,7 @@ impl NotificationRouterState {
         };
         let keypad: Arc<dyn call_keypad::CallKeypadHandler> = Arc::new(
             call_keypad::PgCallKeypadHandler::new(pool, Arc::clone(&data_store), replay_guard)
-                .with_keypad_answers(self.keypad_answers.clone())
-                .with_run_feed(self.run_feed.clone()),
+                .with_keypad_answers(self.keypad_answers.clone()),
         );
         if self.user_emails.is_none() {
             self.user_emails = Some(Arc::new(PgUserEmails::new(Arc::clone(&service))));

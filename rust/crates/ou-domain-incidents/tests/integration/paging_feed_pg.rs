@@ -112,6 +112,7 @@ const ADA: &str = "22222222-2222-4222-8222-222222222222";
 const GRACE: &str = "33333333-3333-4333-8333-333333333333";
 const INC_1: &str = "55555555-5555-4555-8555-555555555551";
 const INC_STATE: &str = "77777777-7777-4777-8777-777777777771";
+const INC_ACKNOWLEDGED: &str = "77777777-7777-4777-8777-777777777772";
 const INC_SEV: &str = "88888888-8888-4888-8888-888888888881";
 const TEAM: &str = "99999999-9999-4999-8999-999999999991";
 const POLICY: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
@@ -216,7 +217,8 @@ async fn seed(pool: &PgPool) -> TestResult {
            INSERT INTO "Project" ("_id", "name", "slug", "version", "createdByActorType", "createdAt", "updatedAt")
            VALUES ('{PROJ}', 'Acme Corp', 'acme-corp-1', 1, 'System', now(), now());
            INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState", "version", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ('{INC_STATE}', '{PROJ}', 'Investigating', 'investigating-1', '#dc2626', 1, true, false, false, 1, 'System', now(), now());
+           VALUES ('{INC_STATE}', '{PROJ}', 'Investigating', 'investigating-1', '#dc2626', 1, true, false, false, 1, 'System', now(), now()),
+                  ('{INC_ACKNOWLEDGED}', '{PROJ}', 'Acknowledged', 'acknowledged-1', '#f59e0b', 2, false, true, false, 1, 'System', now(), now());
            INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdByActorType", "createdAt", "updatedAt")
            VALUES ('{INC_SEV}', '{PROJ}', 'Critical', 'critical-1', '#dc2626', 1, 1, 'System', now(), now());
            INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version", "createdByActorType", "createdAt", "updatedAt")
@@ -832,64 +834,6 @@ async fn answered(
     .await
 }
 
-/// A key pressed on a call that another provider than Twilio placed - Sinch, Azure
-/// Communication Services, a SIP voice gateway - is written through the records' service, as
-/// one pressed on Twilio's call: Ada's 1 acknowledges the call, and its step's channel list,
-/// which did not name the call the dispatcher wrote, names it now. A second press changes
-/// nothing; a 2 on another call passes it on, and is told the same way.
-#[tokio::test]
-async fn a_key_pressed_on_another_providers_call_is_written_as_one_pressed_on_twilios() -> TestResult
-{
-    let w = ou_testkit::or_skip!(world().await?);
-    // Ada's rules email her again after ten minutes, so her page stays open until she answers.
-    w.email_again_after(ADA, 10).await?;
-    let run = w.start().await?;
-    let (_, line) = w.notification_of(&run, ADA).await?;
-    let call = insert_notification(&w.pool, &run, line, ADA, CALL, "Calling", Utc::now()).await?;
-    assert_eq!(w.channels_of_line(&run, ADA).await?, Some(json!(["Email"])));
-    let store = PgNotificationDataStore::new(w.pool.clone(), Arc::clone(&w.service));
-
-    assert!(
-        store
-            .apply_on_call_keypad_digit(&call.to_string(), "1")
-            .await?
-    );
-    assert_eq!(
-        answered(&w.pool, call).await?,
-        (Some("Acknowledged".to_string()), Some(true), true)
-    );
-    assert_eq!(
-        w.channels_of_line(&run, ADA).await?,
-        Some(json!(["Call", "Email"]))
-    );
-    assert!(
-        !store
-            .apply_on_call_keypad_digit(&call.to_string(), "1")
-            .await?
-    );
-    assert!(
-        !store
-            .apply_on_call_keypad_digit(&call.to_string(), "2")
-            .await?
-    );
-
-    let text = insert_notification(&w.pool, &run, line, ADA, SMS, "Sent", Utc::now()).await?;
-    assert!(
-        store
-            .apply_on_call_keypad_digit(&text.to_string(), "2")
-            .await?
-    );
-    assert_eq!(
-        answered(&w.pool, text).await?,
-        (Some("Passed On".to_string()), None, false)
-    );
-    assert_eq!(
-        w.channels_of_line(&run, ADA).await?,
-        Some(json!(["Call", "SMS", "Email"]))
-    );
-    Ok(())
-}
-
 #[tokio::test]
 async fn the_stuck_check_tells_the_feed_of_what_it_settles_within_a_day_only() -> TestResult {
     let w = ou_testkit::or_skip!(world().await?);
@@ -1448,9 +1392,11 @@ async fn a_custom_channels_resolve_link_resolves_the_incident_as_its_person() ->
     Ok(())
 }
 
-/// On the server, a key pressed on a call another provider placed is answered by the incidents
-/// domain as one pressed on Twilio's call: Ada's 1 on a call still ringing acknowledges her page,
-/// and the incident's feed says she did; Grace's 2 on hers passes the page on.
+/// A key pressed on a call that another provider than Twilio placed - Sinch, Azure
+/// Communication Services, a SIP voice gateway - is answered by the incidents domain as one
+/// pressed on Twilio's call: Ada's 1 on a call still ringing acknowledges her page, the
+/// incident's feed says she did, and its step's channel list, which did not name the call the
+/// dispatcher wrote, names it now. A second press changes nothing.
 #[tokio::test]
 async fn a_key_pressed_on_another_providers_call_answers_the_page_as_twilios_does() -> TestResult {
     let w = ou_testkit::or_skip!(world().await?);
@@ -1458,10 +1404,8 @@ async fn a_key_pressed_on_another_providers_call_answers_the_page_as_twilios_doe
     let run = w.start().await?;
     let (_, line) = w.notification_of(&run, ADA).await?;
     let call = insert_notification(&w.pool, &run, line, ADA, CALL, "Calling", Utc::now()).await?;
-    let answers = OnCallKeypadAnswersRelay::default();
-    assert!(answers.fill(Arc::new(DomainKeypadAnswers::new(Arc::clone(&w.state)))));
-    let store = PgNotificationDataStore::new(w.pool.clone(), Arc::clone(&w.service))
-        .with_keypad_answers(answers);
+    assert_eq!(w.channels_of_line(&run, ADA).await?, Some(json!(["Email"])));
+    let store = w.keypad_store();
 
     assert!(
         store
@@ -1471,6 +1415,10 @@ async fn a_key_pressed_on_another_providers_call_answers_the_page_as_twilios_doe
     assert_eq!(
         answered(&w.pool, call).await?,
         (Some("Acknowledged".to_string()), Some(true), true)
+    );
+    assert_eq!(
+        w.channels_of_line(&run, ADA).await?,
+        Some(json!(["Call", "Email"]))
     );
     let feed = w.feed().await?;
     assert_eq!(feed.len(), 3, "{feed:?}");
@@ -1497,11 +1445,13 @@ async fn a_key_pressed_on_another_providers_call_answers_the_page_as_twilios_doe
         ),
         "{feed:?}"
     );
-    assert!(
-        !store
-            .apply_on_call_keypad_digit(&call.to_string(), "1")
-            .await?
-    );
+    for digit in ["1", "2"] {
+        assert!(
+            !store
+                .apply_on_call_keypad_digit(&call.to_string(), digit)
+                .await?
+        );
+    }
     Ok(())
 }
 
@@ -1514,10 +1464,7 @@ async fn a_two_pressed_on_another_providers_call_passes_the_page_on() -> TestRes
     let run = w.start().await?;
     let (_, line) = w.notification_of(&run, ADA).await?;
     let call = insert_notification(&w.pool, &run, line, ADA, CALL, "Sent", Utc::now()).await?;
-    let answers = OnCallKeypadAnswersRelay::default();
-    assert!(answers.fill(Arc::new(DomainKeypadAnswers::new(Arc::clone(&w.state)))));
-    let store = PgNotificationDataStore::new(w.pool.clone(), Arc::clone(&w.service))
-        .with_keypad_answers(answers);
+    let store = w.keypad_store();
     assert_eq!(w.transports.sent.lock().len(), 1, "Ada's email");
 
     assert!(
@@ -1526,6 +1473,14 @@ async fn a_two_pressed_on_another_providers_call_passes_the_page_on() -> TestRes
             .await?
     );
     assert_eq!(w.transports.sent.lock().len(), 2, "Grace's email went out");
+    assert_eq!(
+        answered(&w.pool, call).await?,
+        (Some("Passed On".to_string()), None, false)
+    );
+    assert_eq!(
+        w.channels_of_line(&run, ADA).await?,
+        Some(json!(["Call", "Email"]))
+    );
     assert!(
         !store
             .apply_on_call_keypad_digit(&call.to_string(), "2")
@@ -1994,6 +1949,18 @@ impl World {
         .await
     }
 
+    /// The notification stores, asking the incidents domain what a key answers, as on the server.
+    fn keypad_store(&self) -> PgNotificationDataStore {
+        PgNotificationDataStore::new(self.pool.clone(), Arc::clone(&self.service))
+            .with_keypad_answers(self.keypad_answers())
+    }
+
+    fn keypad_answers(&self) -> OnCallKeypadAnswersRelay {
+        let answers = OnCallKeypadAnswersRelay::default();
+        answers.fill(Arc::new(DomainKeypadAnswers::new(Arc::clone(&self.state))));
+        answers
+    }
+
     /// A relay pre-filled with this World's `PagingFeed`, mirroring `ou-app` wiring.
     fn run_feed_relay(&self) -> OnCallRunFeedRelay {
         let relay = OnCallRunFeedRelay::default();
@@ -2187,57 +2154,44 @@ async fn a_direct_page_merged_into_an_open_page_stays_open_while_that_page_is() 
 // (OnCallRunStartedFeedPending).
 // ---------------------------------------------------------------------------
 
+/// The incident's feed says that the policy stopped paging because Ada acknowledged, once for
+/// each of her answers, whichever route of the notifications crate heard the key.
 #[tokio::test]
-async fn keypad_endings_outside_domain_incidents_tell_the_incidents_feed() -> TestResult {
+async fn a_key_answers_the_page_whichever_route_hears_it() -> TestResult {
     let w = ou_testkit::or_skip!(world().await?);
-    let relay = w.run_feed_relay();
+    let stopped = (
+        format!(
+            "On-call policy **{}** stopped paging because the incident is acknowledged or resolved.",
+            policy_link()
+        ),
+        GREEN.to_string(),
+    );
+    let stops = || async {
+        let feed = w.feed().await?;
+        Ok::<_, sqlx::Error>(feed.iter().filter(|entry| **entry == stopped).count())
+    };
 
-    // 1. `PgNotificationDataStore::apply_on_call_keypad_digit` (fallback keypad SQL).
+    // The route of the calls Sinch, Azure Communication Services and a SIP gateway place.
     w.email_again_after(ADA, 10).await?;
     let run_1 = w.start().await?;
     let (item_1, _) = w.notification_of(&run_1, ADA).await?;
-    let data_store = PgNotificationDataStore::new(w.pool.clone(), Arc::clone(&w.service))
-        .with_run_feed(relay.clone());
+    let data_store = w.keypad_store();
     assert!(
         data_store
             .apply_on_call_keypad_digit(&item_1.to_string(), "1")
             .await?
     );
-    let keypad_stopped = (
-        format!(
-            "On-call policy **{}** stopped paging.\n\nAcknowledged via phone keypad.",
-            policy_link()
-        ),
-        GREEN.to_string(),
-    );
-    let feed = w.feed().await?;
-    assert!(
-        feed.contains(&keypad_stopped),
-        "expected keypad stop entry from PgNotificationDataStore, got: {feed:?}"
-    );
+    assert_eq!(stops().await?, 1, "{:?}", w.feed().await?);
 
-    // 2. `PgCallKeypadHandler` without `keypad_answers` (fallback `acknowledge_in_pg` SQL).
+    // The route of the calls Twilio places.
     let run_2 = w.start().await?;
     let (item_2, _) = w.notification_of(&run_2, ADA).await?;
-    let handler_stopped = (
-        format!(
-            "On-call policy **{}** stopped paging.\n\nNotification acknowledged by user.",
-            policy_link()
-        ),
-        GREEN.to_string(),
-    );
-    let before_count = w
-        .feed()
-        .await?
-        .iter()
-        .filter(|e| **e == handler_stopped)
-        .count();
     let handler = PgCallKeypadHandler::new(
         w.pool.clone(),
         Arc::new(data_store),
         Arc::new(InMemoryKeypadReplayGuard::new()),
     )
-    .with_run_feed(relay);
+    .with_keypad_answers(w.keypad_answers());
     let signing_secret = "keypad-test-secret";
     let twilio_auth_token = "twilio-test-auth-token";
     let mut answers = Map::new();
@@ -2281,17 +2235,7 @@ async fn keypad_endings_outside_domain_incidents_tell_the_incidents_feed() -> Te
         })
         .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    let after_count = w
-        .feed()
-        .await?
-        .iter()
-        .filter(|e| **e == handler_stopped)
-        .count();
-    assert_eq!(
-        after_count,
-        before_count + 1,
-        "expected PgCallKeypadHandler fallback to emit one stopped entry"
-    );
+    assert_eq!(stops().await?, 2, "{:?}", w.feed().await?);
     Ok(())
 }
 
@@ -2769,16 +2713,8 @@ async fn page_again_writes_nodes_paged_again_entry_including_last() -> TestResul
     .execute(&w.pool)
     .await?;
 
-    // Seed an acknowledged state and move the incident into it (acknowledged, NOT resolved).
-    let ack_state = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState", "version", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, $2, 'Acknowledged', 'acknowledged-1', '#f59e0b', 2, false, true, false, 1, 'System', now(), now())"#,
-    )
-    .bind(ack_state)
-    .bind(proj_uuid)
-    .execute(&w.pool)
-    .await?;
+    // The incident is acknowledged, not resolved.
+    let ack_state = Uuid::parse_str(INC_ACKNOWLEDGED)?;
     sqlx::query(r#"UPDATE "Incident" SET "currentIncidentStateId" = $1 WHERE "_id" = $2"#)
         .bind(ack_state)
         .bind(inc_uuid)

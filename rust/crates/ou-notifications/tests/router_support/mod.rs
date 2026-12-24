@@ -12,9 +12,12 @@ use chrono::Utc;
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
-use ou_db_pg::{PgService, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    DbError, PgService, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+};
 use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryLedger, LedgerRead, HOUR_MS};
 use ou_http_kit::cluster_key::CLUSTER_KEY_HEADER;
+use ou_notifications::chat_members::{ChatMember, ChatRecordKind};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
@@ -23,6 +26,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::on_call_answers::{AfterKey, KeyPress, OnCallKeypadAnswers};
 use ou_notifications::router::{notification_router, NotificationRouterState};
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -654,4 +658,48 @@ pub fn failed_projects(read: &LedgerRead, channel: DeliveryChannel, config: Deli
         .iter()
         .find(|projects| projects.channel == channel && projects.config == config)
         .map_or(0, |projects| projects.last_day)
+}
+
+/// Stands in for the incidents domain, which answers a key pressed on an on-call page's call:
+/// says that it acknowledged the page when `acknowledges` does, and passes every page on.
+#[derive(Debug, Default)]
+pub struct RecordedAnswers {
+    /// Whether a page is acknowledged when a key asks for it.
+    pub acknowledges: bool,
+    /// What it was asked, in order, and for which notification.
+    pub asked: Mutex<Vec<(&'static str, Uuid)>>,
+    /// Who pressed Acknowledge on a record that was acknowledged already, and on which.
+    pub late: Mutex<Vec<(Uuid, ChatRecordKind, Uuid)>>,
+}
+
+#[async_trait]
+impl OnCallKeypadAnswers for RecordedAnswers {
+    async fn acknowledge(&self, timeline_id: Uuid, _: &[&str], _: &str) -> Result<bool, DbError> {
+        self.asked.lock().push(("acknowledge", timeline_id));
+        Ok(self.acknowledges)
+    }
+
+    async fn acknowledge_pressed_late(
+        &self,
+        member: &ChatMember,
+        kind: ChatRecordKind,
+        record_id: Uuid,
+    ) -> Result<usize, DbError> {
+        self.late.lock().push((member.user_id, kind, record_id));
+        Ok(0)
+    }
+
+    async fn pass_on(&self, timeline_id: Uuid) -> Result<bool, DbError> {
+        self.asked.lock().push(("pass on", timeline_id));
+        Ok(true)
+    }
+
+    async fn resolve(&self, timeline_id: Uuid) -> Result<Option<String>, DbError> {
+        self.asked.lock().push(("resolve", timeline_id));
+        Ok(None)
+    }
+
+    async fn press(&self, _: KeyPress<'_>) -> Result<Option<AfterKey>, DbError> {
+        Ok(None)
+    }
 }

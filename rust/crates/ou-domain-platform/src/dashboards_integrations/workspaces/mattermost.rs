@@ -1328,6 +1328,7 @@ pub(in super::super) async fn mattermost_interactive(
         let answer = match execute_chat_record_move(
             pool,
             service.as_ref(),
+            &state.on_call_answers,
             &member,
             &press.action_id,
             record_id,
