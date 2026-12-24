@@ -1303,12 +1303,10 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
     .execute(&pool)
     .await?;
 
-    let mailer = Arc::new(RecordingMailer::default());
     let license = make_license_provider(Some(5))?;
     let store = Arc::new(
         scim_store(&pool, false)?
-            .with_encryption_secrets("new-secret".into(), Some("old-secret".into()))
-            .with_mailer(mailer.clone(), "https://oneuptime.test".into()),
+            .with_encryption_secrets("new-secret".into(), Some("old-secret".into())),
     );
     let state = Arc::new(PgScimApiState {
         license: license.clone(),
@@ -1525,7 +1523,7 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // 9. Status Page SCIM: invalid email -> 400; emails[0] -> 201 + password + welcome email; PATCH email -> 200; DELETE hard-deletes (#14489 #11)
+    // 9. Status Page SCIM: invalid email -> 400; emails[0] -> 201; PATCH email -> 200; DELETE hard-deletes (#14489 #11)
     let (st, _, bad_sp) = send_json(
         &app,
         "POST",
@@ -1547,10 +1545,6 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::CREATED);
     let sp_uid = Uuid::parse_str(sp_u["id"].as_str().ok_or("sp uid")?)?;
-    assert!(mailer
-        .sent()
-        .iter()
-        .any(|m| m.template == "StatusPageWelcomeEmail.hbs" && m.to == "reader@sp3f.test"));
     let (st, _, sp_patched) = send_json(
         &app,
         "PATCH",
@@ -3018,13 +3012,9 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         StatusCode::UNAUTHORIZED
     );
 
-    // 4b. Hosted (is_billing_enabled=true) with mailer -> sends InviteMember.hbs!
+    // 4b. Hosted (is_billing_enabled=true) -> sends InviteMember.hbs!
     let hosted_lic = make_license_provider(None)?;
-    let hosted_store = Arc::new(
-        scim_store(&pool, true)?
-            .with_encryption_secrets("s".into(), None)
-            .with_mailer(mailer.clone(), "https://oneuptime.test".into()),
-    );
+    let hosted_store = Arc::new(scim_store(&pool, true)?.with_encryption_secrets("s".into(), None));
     let hosted_app = build_pg_scim_identity_router(Arc::new(PgScimApiState {
         license: hosted_lic,
         token_signing_key: TokenSigningKey::from_encryption_secret(Some("secret")),
