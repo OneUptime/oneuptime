@@ -18,6 +18,8 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use tracing::warn;
 
+pub use validation::{project_provider_type_error, used_for_error};
+
 /// Valkey generation namespace bumped when notification-related `GlobalConfig` columns change.
 pub const NOTIFICATION_GLOBAL_CONFIG_GENERATION_NAMESPACE: &str =
     "notification-global-config-generation";

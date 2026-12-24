@@ -28,6 +28,7 @@ pub(super) use url::Url;
 pub(super) use uuid::Uuid;
 
 mod added_metrics;
+mod call_sms_providers;
 mod connection_hooks;
 mod custom_channels;
 mod notification_hooks;

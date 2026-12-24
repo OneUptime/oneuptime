@@ -21,7 +21,8 @@ use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     testing::fresh_pool, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
-    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_domain_core::cloud_parity::{
     register_connection_and_credential_hooks, repair_host_credential_profile_flags,
@@ -202,6 +203,10 @@ async fn finding3_and_4_hooks_preserve_secrets_and_enforce_defaults_and_flags() 
     s1.insert("providerType".into(), json!("Vonage"));
     s1.insert("usedFor".into(), json!("Calls and SMS"));
     s1.insert(
+        "providerConfig".into(),
+        json!({ "applicationId": "app-1", "fromNumber": "+14155550100" }),
+    );
+    s1.insert(
         "providerSecrets".into(),
         json!(r#"{"apiKey":"vk1","apiSecret":"vs1","privateKey":"vpk1"}"#),
     );
@@ -244,6 +249,52 @@ async fn finding3_and_4_hooks_preserve_secrets_and_enforce_defaults_and_flags() 
     assert_eq!(r1_after["isProjectDefaultForSms"], false);
     assert_eq!(r1_after["isProjectDefaultForCalls"], false);
     let _ = id2;
+
+    // One write over several gateways leaves each its own secret.
+    let mut gateways = Vec::new();
+    for (name, secrets) in [("Gateway A", r#"{"secret":"own"}"#), ("Gateway B", "")] {
+        let gateway = json!({
+            "projectId": project_id.to_string(),
+            "name": name,
+            "slug": name.to_lowercase().replace(' ', "-"),
+            "providerType": "Gateway",
+            "isProjectDefault": false,
+            "providerConfig": { "url": "https://gateway.example.com" },
+            "providerSecrets": secrets,
+        });
+        let gateway = gateway.as_object().cloned().ok_or("no object")?;
+        let created = svc
+            .create(sms_tbl, gateway, &root, Vec::new())
+            .await?
+            .record;
+        gateways.push(Uuid::parse_str(created["_id"].as_str().ok_or("no _id")?)?);
+    }
+    let kept = || async {
+        let mut kept = Vec::new();
+        for id in &gateways {
+            let row = svc.find_one_by_id(sms_tbl, *id, None, &root).await?;
+            let row = row.ok_or("missing gateway")?;
+            kept.push((row["usedFor"].clone(), row["providerSecrets"].clone()));
+        }
+        Ok::<_, Box<dyn std::error::Error>>(kept)
+    };
+    let before = kept().await?;
+    let every_gateway = Map::from_iter([("providerType".to_string(), json!("Gateway"))]);
+    let sms_only = Map::from_iter([("usedFor".to_string(), json!("SMS only"))]);
+    svc.update_by(
+        sms_tbl,
+        UpdateBy::new(every_gateway, sms_only, root.clone()),
+    )
+    .await?;
+    let after = kept().await?;
+    assert_eq!(after.len(), 2);
+    for ((was_for, secret), (is_for, kept_secret)) in before.iter().zip(&after) {
+        assert_eq!(
+            (was_for, is_for),
+            (&json!("Calls and SMS"), &json!("SMS only"))
+        );
+        assert_eq!(kept_secret, secret);
+    }
 
     // 6. CustomNotificationChannel auto-generates signing secret on create!
     let cnc_tbl = find_table("CustomNotificationChannel").ok_or("table missing")?;

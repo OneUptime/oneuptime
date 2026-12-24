@@ -110,7 +110,7 @@ pub(crate) fn email_sent_through(
 /// A provider of SMS and calls by its stored name (`CallAndSmsProviderType`):
 /// its label, and whether it sends SMS and makes calls
 /// (`CALL_AND_SMS_PROVIDER_CATALOG`).
-fn call_and_sms_provider(name: &str) -> Option<(&'static str, bool, bool)> {
+pub(crate) fn call_and_sms_provider(name: &str) -> Option<(&'static str, bool, bool)> {
     Some(match name {
         "Twilio" => ("Twilio", true, true),
         "Gateway" => ("Custom Webhook Gateway", true, true),
