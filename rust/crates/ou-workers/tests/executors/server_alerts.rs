@@ -24,6 +24,7 @@ use ou_admin::health_catalogue::finding;
 use ou_admin::health_findings::CHECKS_MADE;
 use ou_admin::health_history::{record_check, HealthCheck};
 use ou_admin::status_health::InstallationHealthLevel;
+use ou_cache::LocalCacheBackend;
 use ou_config::setup::InstallKind;
 use ou_config::EnvSource;
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
@@ -856,6 +857,7 @@ async fn global_probes_and_background_work_are_read_from_the_server() -> TestRes
     let signals = read_subject_signals(
         &pool,
         None,
+        &LocalCacheBackend::new(10),
         None,
         &EnvSource::new(),
         &CommunityEditionFeatures,
@@ -896,6 +898,7 @@ async fn global_probes_and_background_work_are_read_from_the_server() -> TestRes
     let signals = read_subject_signals(
         &pool,
         None,
+        &LocalCacheBackend::new(10),
         None,
         &EnvSource::new(),
         &CommunityEditionFeatures,
@@ -943,6 +946,7 @@ async fn global_probes_and_background_work_are_read_from_the_server() -> TestRes
     let signals = read_subject_signals(
         &pool,
         None,
+        &LocalCacheBackend::new(10),
         None,
         &EnvSource::new(),
         &CommunityEditionFeatures,
@@ -1421,6 +1425,7 @@ async fn a_failing_custom_channel_is_read_only_while_custom_channels_are_active(
             read_subject_signals(
                 &pool,
                 None,
+                &LocalCacheBackend::new(10),
                 None,
                 &EnvSource::new(),
                 features,
@@ -1473,6 +1478,7 @@ async fn global_runners_are_read_from_their_offline_marks() -> TestResult {
             read_subject_signals(
                 &pool,
                 None,
+                &LocalCacheBackend::new(10),
                 None,
                 &env,
                 &CommunityEditionFeatures,
@@ -1991,6 +1997,7 @@ async fn the_apps_are_read_whole_from_the_entries_their_code_writes() -> TestRes
             read_subject_signals(
                 &pool,
                 None,
+                &LocalCacheBackend::new(10),
                 None,
                 &env,
                 &CommunityEditionFeatures,
@@ -2060,6 +2067,7 @@ async fn the_apps_are_read_whole_from_the_entries_their_code_writes() -> TestRes
     let slack = read_subject_signals(
         &pool,
         None,
+        &LocalCacheBackend::new(10),
         None,
         &slack_env,
         &CommunityEditionFeatures,
@@ -2125,6 +2133,7 @@ async fn a_teams_app_entra_refuses_is_told_to_each_destination_and_back() -> Tes
             let teams = read_subject_signals(
                 &deps.pool,
                 None,
+                &LocalCacheBackend::new(10),
                 None,
                 &deps.env,
                 deps.enterprise_features.as_ref(),
@@ -2258,6 +2267,7 @@ async fn backups_that_fail_are_told_to_each_destination_and_back() -> TestResult
             let backups = read_subject_signals(
                 &deps.pool,
                 None,
+                &LocalCacheBackend::new(10),
                 None,
                 &deps.env,
                 deps.enterprise_features.as_ref(),

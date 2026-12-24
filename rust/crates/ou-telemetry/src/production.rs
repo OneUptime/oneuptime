@@ -207,8 +207,8 @@ pub struct ProductionOtlpRuntime {
     pub budget_gate: Arc<PgValkeyBudgetGate>,
     /// The shedder, which reads Valkey's memory and the telemetry buffer on disk.
     pub shedder: Arc<ValkeyQueueShedder>,
-    /// ClickHouse insert-backpressure Valkey marker (when Valkey is configured).
-    pub backpressure: Option<Arc<TelemetryInsertBackpressure>>,
+    /// The marker that ClickHouse pushes back on inserts, in the server's cache.
+    pub backpressure: Arc<TelemetryInsertBackpressure>,
 }
 
 impl fmt::Debug for ProductionOtlpRuntime {
@@ -216,7 +216,7 @@ impl fmt::Debug for ProductionOtlpRuntime {
         f.debug_struct("ProductionOtlpRuntime")
             .field("service", &self.service)
             .field("shedder", &self.shedder)
-            .field("has_backpressure", &self.backpressure.is_some())
+            .field("backpressure", &self.backpressure)
             .finish_non_exhaustive()
     }
 }
@@ -258,6 +258,7 @@ pub fn build_production_otlp_router(
     config: ProductionOtlpConfig,
 ) -> Result<ProductionOtlpRuntime, WalWriterError> {
     let clock: Arc<dyn CacheClock> = Arc::new(SystemClock);
+    let server_cache: Arc<dyn CacheBackend> = config.cache.clone();
     let valkey = config.cache.as_valkey().cloned().map(Arc::new);
     let cache: Option<Arc<dyn CacheBackend>> = valkey.clone().map(|v| v as Arc<dyn CacheBackend>);
     let pubsub: Option<Arc<dyn PubSubBackend>> =
@@ -288,14 +289,10 @@ pub fn build_production_otlp_router(
         None => Arc::new(InMemoryRpmLimiter::new()),
     };
 
-    let mut shedder = ValkeyQueueShedder::new(valkey_client.clone(), config.shedder_settings);
+    let shedder = ValkeyQueueShedder::new(valkey_client.clone(), config.shedder_settings);
     // What it refuses, where OneUptime Health reads it (#12764).
-    if let Some(valkey) = &valkey {
-        shedder = shedder.with_refusals_fleet(Arc::new(TelemetryIngestRefusalsFleet::new(
-            Arc::clone(valkey),
-        )));
-    }
-    let shedder = Arc::new(shedder);
+    let refusals = TelemetryIngestRefusalsFleet::new(Arc::clone(&server_cache));
+    let shedder = Arc::new(shedder.with_refusals_fleet(Arc::new(refusals)));
 
     let budget_gate = Arc::new(PgValkeyBudgetGate::with_clock(
         config.pool.clone(),
@@ -337,11 +334,9 @@ pub fn build_production_otlp_router(
         .with_dashboard_url(config.dashboard_url),
     );
 
-    let backpressure = cache.map(TelemetryInsertBackpressure::new).map(Arc::new);
-    let mut wal_writer = WalBatchWriter::open(config.wal_config)?;
-    if let Some(bp) = &backpressure {
-        wal_writer = wal_writer.with_backpressure(Arc::clone(bp));
-    }
+    let backpressure = Arc::new(TelemetryInsertBackpressure::new(server_cache));
+    let wal_writer =
+        WalBatchWriter::open(config.wal_config)?.with_backpressure(Arc::clone(&backpressure));
     let wal_writer = Arc::new(wal_writer);
     shedder.attach_wal_writer(Arc::clone(&wal_writer));
     set_log_exception_extraction_enabled(config.log_exception_extraction_enabled);
@@ -393,8 +388,10 @@ pub async fn spawn_production_otlp_grpc_server(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::valkey_gates::is_clickhouse_pushing_back;
     use ou_db_ch::WalConfig;
     use std::net::{IpAddr, Ipv4Addr};
+    use uuid::Uuid;
 
     #[tokio::test]
     async fn production_otlp_config_apply_env_build_tasks_and_grpc_lifecycle(
@@ -433,7 +430,6 @@ mod tests {
         let runtime = build_production_otlp_router(cfg)?;
         let debug_rt = format!("{runtime:?}");
         assert!(debug_rt.contains("ProductionOtlpRuntime"));
-        assert!(runtime.backpressure.is_none());
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let clickhouse =
@@ -451,7 +447,7 @@ mod tests {
         assert_ne!(grpc.local_addr.port(), 0);
         grpc.shutdown().await;
 
-        // Also build with a Valkey backend when available to cover backpressure/refusals wiring.
+        // Also build with a Valkey backend when available.
         if let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") {
             let valkey = Arc::new(ou_cache::ValkeyCacheBackend::connect(&url).await?);
             let wal_dir_v = tempfile::tempdir()?;
@@ -462,11 +458,55 @@ mod tests {
                 "secret-current",
                 None,
             );
-            let runtime_v = build_production_otlp_router(cfg_v)?;
-            assert!(runtime_v.backpressure.is_some());
+            build_production_otlp_router(cfg_v)?;
             // The process-wide throttle is put back for the tests after this one.
             snapshot_throttle::configure(0, None);
         }
+        Ok(())
+    }
+
+    /// What the ingest refuses, and that ClickHouse pushes back, is said where OneUptime Health
+    /// reads it on a server without Valkey too (#17579).
+    #[tokio::test]
+    async fn what_goes_wrong_is_said_in_the_servers_own_cache(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let wal_dir = tempfile::tempdir()?;
+        let mut wal = WalConfig::new(wal_dir.path().to_path_buf());
+        wal.max_total_bytes = 1_000;
+        let cache = Arc::new(LocalCacheBackend::new(64));
+        let config = ProductionOtlpConfig::new(
+            pool,
+            cache.clone(),
+            WalBatcherConfig::new(wal),
+            "secret-current",
+            None,
+        );
+        let runtime = build_production_otlp_router(config)?;
+
+        // More than half of the buffer is one project's.
+        let project = Uuid::new_v4().to_string();
+        let row = format!("{{\"body\":\"{}\"}}\n", "a".repeat(600)).into_bytes();
+        let rows = vec![("LogItemV3".to_string(), row, 1)];
+        let buffer = &runtime.service.wal_writer;
+        buffer
+            .commit_request_batches_for_project(&project, rows)
+            .await?;
+        runtime.shedder.refresh().await;
+        let processes = TelemetryIngestRefusalsFleet::new(cache.clone())
+            .read_snapshots()
+            .await?;
+        let refused = processes
+            .iter()
+            .flat_map(|process| &process.write.wal_projects);
+        let refused: Vec<&str> = refused.map(|refused| refused.project_id.as_str()).collect();
+        assert_eq!(refused, [project]);
+
+        assert!(!is_clickhouse_pushing_back(cache.as_ref()).await);
+        assert!(runtime.backpressure.record().await);
+        assert!(is_clickhouse_pushing_back(cache.as_ref()).await);
         Ok(())
     }
 }
