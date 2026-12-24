@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::auto_remediation::approval::{Approver, Person};
+use crate::auto_remediation::decision_entries::describe_where;
 use crate::code_webhooks::ProductNameSource;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -81,11 +82,14 @@ fn pure_remediation_fingerprint_risk_approval_step_and_error_mapping() {
         "first"
     );
 
-    // approved_where
-    assert_eq!(approved_where("Slack"), " from Slack");
-    assert_eq!(approved_where("MicrosoftTeams"), " from Microsoft Teams");
-    assert_eq!(approved_where("Mattermost"), " from Mattermost");
-    assert_eq!(approved_where("Dashboard"), "");
+    // describe_where
+    assert_eq!(describe_where(Some("Slack")), " from Slack");
+    assert_eq!(
+        describe_where(Some("MicrosoftTeams")),
+        " from Microsoft Teams"
+    );
+    assert_eq!(describe_where(Some("Mattermost")), " from Mattermost");
+    assert_eq!(describe_where(Some("Dashboard")), "");
 
     // refusal_of_plan
     assert!(refusal_of_plan(None).is_some());
@@ -301,6 +305,7 @@ async fn approve_and_execute_suggestion_pg_and_feed_helpers_cover_all_branches()
     // 1. Not found
     let err = approve_and_execute_suggestion_pg(
         &pool,
+        &RecordFeeds::default(),
         project_id,
         Uuid::new_v4(),
         approver1,
@@ -326,6 +331,7 @@ async fn approve_and_execute_suggestion_pg_and_feed_helpers_cover_all_branches()
     .await?;
     let err = approve_and_execute_suggestion_pg(
         &pool,
+        &RecordFeeds::default(),
         project_id,
         sug_no_rb,
         approver1,
@@ -355,6 +361,7 @@ async fn approve_and_execute_suggestion_pg_and_feed_helpers_cover_all_branches()
         .await?;
     let err = approve_and_execute_suggestion_pg(
         &pool,
+        &RecordFeeds::default(),
         project_id,
         sug_no_rb,
         approver1,
@@ -382,6 +389,7 @@ async fn approve_and_execute_suggestion_pg_and_feed_helpers_cover_all_branches()
     .await?;
     let err = approve_and_execute_suggestion_pg(
         &pool,
+        &RecordFeeds::default(),
         project_id,
         sug_no_rb,
         approver1,
@@ -428,7 +436,14 @@ async fn approve_and_execute_suggestion_pg_and_feed_helpers_cover_all_branches()
 
     // Disabled server refused
     let err = approve_and_execute_suggestion_pg(
-        &pool, project_id, sug_mcp, approver1, None, None, "Slack",
+        &pool,
+        &RecordFeeds::default(),
+        project_id,
+        sug_mcp,
+        approver1,
+        None,
+        None,
+        "Slack",
     )
     .await
     .err()
@@ -445,6 +460,7 @@ async fn approve_and_execute_suggestion_pg_and_feed_helpers_cover_all_branches()
     // Expected step mismatch -> 409
     let err = approve_and_execute_suggestion_pg(
         &pool,
+        &RecordFeeds::default(),
         project_id,
         sug_mcp,
         approver1,
@@ -460,6 +476,7 @@ async fn approve_and_execute_suggestion_pg_and_feed_helpers_cover_all_branches()
     // System approver (no user_id) cannot give 1st of 2 approvals -> 400
     let err = approve_and_execute_suggestion_pg(
         &pool,
+        &RecordFeeds::default(),
         project_id,
         sug_mcp,
         approver_anon,
@@ -475,6 +492,7 @@ async fn approve_and_execute_suggestion_pg_and_feed_helpers_cover_all_branches()
     // User1 gives 1st approval
     let first = approve_and_execute_suggestion_pg(
         &pool,
+        &RecordFeeds::default(),
         project_id,
         sug_mcp,
         approver1,
@@ -488,7 +506,14 @@ async fn approve_and_execute_suggestion_pg_and_feed_helpers_cover_all_branches()
 
     // User1 trying 2nd approval -> 400 ALREADY_APPROVED_FIRST_MESSAGE
     let err = approve_and_execute_suggestion_pg(
-        &pool, project_id, sug_mcp, approver1, None, None, "Slack",
+        &pool,
+        &RecordFeeds::default(),
+        project_id,
+        sug_mcp,
+        approver1,
+        None,
+        None,
+        "Slack",
     )
     .await
     .err()
@@ -499,6 +524,7 @@ async fn approve_and_execute_suggestion_pg_and_feed_helpers_cover_all_branches()
     // System approver trying 2nd approval -> 400
     let err = approve_and_execute_suggestion_pg(
         &pool,
+        &RecordFeeds::default(),
         project_id,
         sug_mcp,
         approver_anon,
@@ -514,6 +540,7 @@ async fn approve_and_execute_suggestion_pg_and_feed_helpers_cover_all_branches()
     // User2 gives 2nd approval -> Approved + worker job enqueued
     let second = approve_and_execute_suggestion_pg(
         &pool,
+        &RecordFeeds::default(),
         project_id,
         sug_mcp,
         approver2,
@@ -533,6 +560,7 @@ async fn approve_and_execute_suggestion_pg_and_feed_helpers_cover_all_branches()
         .await?;
     let err = approve_and_execute_suggestion_pg(
         &pool,
+        &RecordFeeds::default(),
         project_id,
         sug_no_rb,
         approver1,

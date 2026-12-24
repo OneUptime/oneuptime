@@ -20,16 +20,14 @@ use crate::investigation::release_first_responder_holds_in_pg_with_feed;
 use crate::investigation_card::{bad_data, viewer_of, CardError, TenantCheck};
 use crate::investigation_report::{did_not_finish, is_uuid};
 use crate::remediation::{
-    approve_and_execute_suggestion_pg, compute_remediation_plan_fingerprint,
-    is_valid_plan_fingerprint, post_remediation_feed_with_feeds, record_feeds_for_remediation,
-    resolve_product_name, PLAN_CHANGED_MESSAGE,
+    approve_and_execute_suggestion_pg, cannot_be_approved, compute_remediation_plan_fingerprint,
+    is_valid_plan_fingerprint, record_feeds_for_remediation, resolve_product_name,
+    PLAN_CHANGED_MESSAGE,
 };
 use crate::store::{
     AiInsightAction, AiRunRecord, AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate,
 };
-use crate::unified_approval::auto_remediation::{
-    dismiss_suggestion_cas_pg, dismissal_markdown_for_fields,
-};
+use crate::unified_approval::auto_remediation::{cannot_be_dismissed, dismiss_fix};
 use crate::viewer::{Signal, Viewer};
 use crate::AiError;
 use axum::extract::State;
@@ -494,8 +492,13 @@ pub(super) async fn auto_remediation_approve(
         approver
             .user_id()
             .map_err(|_| AiError::BadData(approver_must_be_a_person_message(&product_name)))?;
+        let feeds = record_feeds_for_remediation(
+            state.dashboard_url.as_deref(),
+            state.workspace_messaging.as_ref(),
+        );
         let outcome = approve_and_execute_suggestion_pg(
             pool,
+            &feeds,
             project_uuid,
             suggestion_uuid,
             approver,
@@ -553,10 +556,7 @@ pub(super) async fn auto_remediation_approve(
     )
     .await?;
     if existing.status != "Suggested" {
-        return Err(AiError::BadData(format!(
-            "Only suggestions in 'Suggested' status can be approved (current status: '{}').",
-            existing.status
-        )));
+        return Err(AiError::BadData(cannot_be_approved(&existing.status)));
     }
     if let Some(exp) = expected_fp {
         let current = compute_remediation_plan_fingerprint(
@@ -840,7 +840,7 @@ pub(super) async fn auto_remediation_dismiss(
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let access = member_or(&state, caller.as_ref(), PipelineAccess::Write);
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
+    require_authorized_project_id(&body, caller.as_ref(), access)?;
     let acting_user = effective_user_id(&body, caller.as_ref());
     let suggestion_id = require_suggestion_id(&body)?;
 
@@ -882,10 +882,9 @@ pub(super) async fn auto_remediation_dismiss(
     )
     .await?;
     if !matches!(existing.status.as_str(), "Suggested" | "Planning") {
-        return Err(AiError::BadData(format!(
-            "Only 'Suggested' or 'Planning' remediations can be dismissed (current status: '{}').",
-            existing.status
-        )));
+        return Err(AiError::BadData(cannot_be_dismissed(Some(
+            &existing.status,
+        ))));
     }
     if let Some(exp) = opt_str(&body, "expectedPlanFingerprint") {
         let current = compute_remediation_plan_fingerprint(
@@ -905,19 +904,28 @@ pub(super) async fn auto_remediation_dismiss(
         Uuid::parse_str(&existing.project_id),
         Uuid::parse_str(suggestion_id),
     ) {
+        let feeds = record_feeds_for_remediation(
+            state.dashboard_url.as_deref(),
+            state.workspace_messaging.as_ref(),
+        );
         let user_uuid = acting_user.as_deref().and_then(|s| Uuid::parse_str(s).ok());
-        match dismiss_suggestion_cas_pg(pool, pid, sid, user_uuid, now)
+        dismiss_fix(pool, &feeds, pid, sid, user_uuid, None, now)
             .await
             .map_err(|e| AiError::Internal(format!("failed to dismiss remediation: {e}")))?
-        {
-            Ok(()) => existing,
-            Err(current_status) => {
-                return Err(AiError::BadData(format!(
-                    "Only 'Suggested' or 'Planning' remediations can be dismissed (current status: '{}').",
-                    current_status.unwrap_or_default()
-                )));
-            }
+            .map_err(|status| AiError::BadData(cannot_be_dismissed(status.as_deref())))?;
+        if let Some(messaging) = state.workspace_messaging.as_deref() {
+            let product_name = resolve_product_name(state.product_name.as_ref()).await;
+            crate::auto_remediation::chat_message::refresh_kept_messages(
+                pool,
+                messaging,
+                state.dashboard_url.as_deref(),
+                &product_name,
+                pid,
+                sid,
+            )
+            .await;
         }
+        existing
     } else {
         state
             .pipeline_store
@@ -937,58 +945,6 @@ pub(super) async fn auto_remediation_dismiss(
                 ))
             })?
     };
-
-    if let (Some(pool), Ok(pid)) = (state.pipeline_store.pg_pool(), Uuid::parse_str(&project_id)) {
-        let inc_uuid = updated
-            .incident_id
-            .as_deref()
-            .and_then(|s| Uuid::parse_str(s).ok());
-        let al_uuid = updated
-            .alert_id
-            .as_deref()
-            .and_then(|s| Uuid::parse_str(s).ok());
-        let run_uuid = updated
-            .ai_run_id
-            .as_deref()
-            .and_then(|s| Uuid::parse_str(s).ok());
-        let feed_markdown = dismissal_markdown_for_fields(
-            &updated.suggestion_type,
-            updated.command_plan.as_ref(),
-            updated.mcp_tool_call_plan.as_ref(),
-            updated.runbook_name_snapshot.as_deref(),
-            opt_str(&body, "from"),
-        );
-        let feeds = record_feeds_for_remediation(
-            state.dashboard_url.as_deref(),
-            state.workspace_messaging.as_ref(),
-        );
-        let _ = post_remediation_feed_with_feeds(
-            pool,
-            &feeds,
-            pid,
-            inc_uuid,
-            al_uuid,
-            run_uuid,
-            &feed_markdown,
-            now,
-        )
-        .await;
-        if let (Some(messaging), Ok(sid)) = (
-            state.workspace_messaging.as_deref(),
-            Uuid::parse_str(suggestion_id),
-        ) {
-            let product_name = resolve_product_name(state.product_name.as_ref()).await;
-            crate::auto_remediation::chat_message::refresh_kept_messages(
-                pool,
-                messaging,
-                state.dashboard_url.as_deref(),
-                &product_name,
-                pid,
-                sid,
-            )
-            .await;
-        }
-    }
 
     Ok(Json(json!({
         "suggestionId": updated.id,

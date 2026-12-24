@@ -44,6 +44,7 @@ async fn a_runbook_a_person_approved_waits_for_a_worker() -> TestResult {
 
     let approved = approve_and_execute_suggestion_pg(
         &world.pool,
+        &world.feeds(),
         world.project_id,
         fix,
         Approver::NotSignedIn(None),

@@ -8,7 +8,7 @@ use ou_db_pg::{
     InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission, UserType,
 };
-use serde_json::{json, Map};
+use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
@@ -65,6 +65,7 @@ fn decision_request(
 fn pure_auto_remediation_approval_helpers_and_normalization_cover_all_variants() {
     assert_eq!(approval_source(Some("Slack")), "Slack");
     assert_eq!(approval_source(Some("MicrosoftTeams")), "MicrosoftTeams");
+    assert_eq!(approval_source(Some("Mattermost")), "Mattermost");
     assert_eq!(approval_source(Some("Dashboard")), "Dashboard");
     assert_eq!(approval_source(None), "Dashboard");
 
@@ -73,6 +74,9 @@ fn pure_auto_remediation_approval_helpers_and_normalization_cover_all_variants()
         " from Microsoft Teams"
     );
     assert_eq!(describe_where(Some("Slack")), " from Slack");
+    assert_eq!(describe_where(Some("Mattermost")), " from Mattermost");
+    assert_eq!(describe_where(Some("Matrix")), " from Matrix");
+    assert_eq!(describe_where(Some("Dashboard")), "");
     assert_eq!(describe_where(None), "");
 
     assert_eq!(count_of(1, "command", "commands"), "1 command");
@@ -561,11 +565,10 @@ async fn auto_remediation_approvals_live_pg_list_find_dismiss_approve_and_produc
     assert!(!second.is_awaiting_more_approvals);
     assert_eq!(second.received_approvals, 2);
 
-    // Also test dismissal_markdown helper directly on a row map
-    let mut row_map = Map::new();
-    row_map.insert("suggestionType".to_string(), json!("Runbook"));
-    row_map.insert("runbookNameSnapshot".to_string(), json!("Restart"));
-    assert!(dismissal_markdown(&row_map, Some("Slack")).contains("from Slack"));
+    assert!(
+        dismissal_markdown_for_fields("Runbook", None, None, Some("Restart"), Some("Slack"))
+            .contains("from Slack")
+    );
 
     Ok(())
 }

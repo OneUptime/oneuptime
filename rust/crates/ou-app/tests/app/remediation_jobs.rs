@@ -15,6 +15,7 @@ use ou_app::{remediation_jobs, workers};
 use ou_base_api::InMemoryAuthResolver;
 use ou_db_pg::server_products::ServerProducts;
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::record_entries::RecordFeeds;
 use ou_workers::catalog::{find_job_spec, is_run_by_a_domain_crate, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
@@ -280,10 +281,18 @@ async fn the_job_an_approval_queues_runs_the_commands_of_its_fix() -> TestResult
     .bind(Uuid::new_v4().simple().to_string())
     .fetch_one(&pool)
     .await?;
-    let approver = Approver::NotSignedIn(None);
-    approve_and_execute_suggestion_pg(&pool, project, fix, approver, None, None, "Dashboard")
-        .await
-        .map_err(|(status, why)| format!("{status}: {why}"))?;
+    approve_and_execute_suggestion_pg(
+        &pool,
+        &RecordFeeds::default(),
+        project,
+        fix,
+        Approver::NotSignedIn(None),
+        None,
+        None,
+        "Dashboard",
+    )
+    .await
+    .map_err(|(status, why)| format!("{status}: {why}"))?;
     sqlx::query(r#"UPDATE "KubernetesCluster" SET "aiRemediationMode" = 'Disabled'"#)
         .execute(&pool)
         .await?;
