@@ -1,7 +1,7 @@
 //! Core HTTP/process runtime primitives for OneUptime Rust services:
 //! - `StartupGate` (503 HTML/JSON gate until all routes and dependencies are mounted)
 //! - `/status`, `/status/live`, `/status/ready`, `/health`, `/ready`, `/app-name`, `/version`
-//! - Tracing initialization and graceful shutdown drain coordination
+//! - The process's log ([`init_tracing`], [`log_lines`]) and graceful shutdown drain coordination
 //! - OneUptime's metrics about itself ([`app_metrics`]), in Prometheus's text format and sent over
 //!   OTLP, with the requests telemetry arrives by ([`ingest_metrics`])
 //! - A log level raised for a while from the Admin Dashboard ([`log_level`])
@@ -15,10 +15,13 @@ pub mod fleet_logs;
 pub mod ingest_metrics;
 pub mod job_places;
 pub mod log_level;
+mod log_lines;
 pub mod open_files;
 pub mod own_telemetry;
 pub mod requests;
 mod start;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 use app_metrics::{database, health, http};
 use axum::{
@@ -827,69 +830,63 @@ pub enum LogStream {
     Stderr,
 }
 
-/// Initializes structured tracing output once per process (idempotent in tests).
-pub fn init_tracing(json_logs: bool) {
-    init_tracing_on(json_logs, LogStream::Stdout);
+/// How a process's log lines look, and where they go.
+#[derive(Debug, Clone, Copy)]
+pub struct LogOutput {
+    /// The process's name in a JSON line (`service`), as its telemetry about itself names it.
+    pub service: &'static str,
+    /// One JSON object a line (`LOG_FORMAT=json`), not text.
+    pub json: bool,
+    /// Where they are written.
+    pub stream: LogStream,
 }
 
-/// `init_tracing`, writing to `stream`, at the level [`log_filter`] gives for
-/// this process's `RUST_LOG` and `LOG_LEVEL`. A `LOG_LEVEL` it cannot use is
-/// logged as a warning once the logs are set up, as Node logs it at boot.
-pub fn init_tracing_on(json_logs: bool, stream: LogStream) {
+/// Sets up this process's logs at the level [`log_filter`] gives for its `RUST_LOG` and
+/// `LOG_LEVEL`. A `LOG_LEVEL` it cannot use is logged as a warning once the logs are set up, as
+/// Node logs it at boot.
+pub fn init_tracing(output: LogOutput) {
     let rust_log = std::env::var("RUST_LOG").ok();
     let log_level = std::env::var("LOG_LEVEL").ok();
     let (directives, warning) = log_filter_directives(rust_log.as_deref(), log_level.as_deref());
-    init_tracing_with(json_logs, stream, &directives);
+    init_tracing_with_collector(output, &directives, None);
     if let Some(warning) = warning {
         tracing::warn!("{warning}");
     }
 }
 
-/// Sets up this process's logs once, as text or JSON lines on `stream`, letting through
+/// Sets up this process's logs once, printed as `output` says ([`log_lines`]), letting through
 /// what the `EnvFilter` `directives` do - and, while a raise holds, more
 /// ([`log_level::apply_raised_log_level`]): they are filtered through the process's
 /// [`log_level::LogLevelSwitch`]. A separate per-layer filtered [`sqlx_slow_query_layer`]
 /// counts `sqlx::query` slow-statement warnings in `db.client.slow_query.count` even when
-/// `LOG_LEVEL` hides `WARN` lines from stdout. The warnings and errors are held for OneUptime
-/// Health to show too ([`fleet_logs`]). A later call changes nothing.
-pub fn init_tracing_with(json_logs: bool, stream: LogStream, directives: &str) {
-    init_tracing_with_collector(json_logs, stream, directives, None);
-}
-
-/// Same as [`init_tracing_with`], additionally teeing tracing logs and spans into
-/// `collector` when provided so binaries like `oneuptime-runner` and `oneuptime-probe`
-/// can export their own OTLP logs and spans without feedback loops (`#14100`).
+/// `LOG_LEVEL` hides `WARN` lines from stdout. A later call changes nothing.
+///
+/// The logs and spans go into `collector` too when provided, so binaries like
+/// `oneuptime-runner` and `oneuptime-probe` can export their own OTLP logs and spans without
+/// feedback loops (`#14100`). Without one, the warnings and errors are held for OneUptime Health
+/// to show ([`fleet_logs`]).
 pub fn init_tracing_with_collector(
-    json_logs: bool,
-    stream: LogStream,
+    output: LogOutput,
     directives: &str,
     collector: Option<&own_telemetry::OwnTelemetryCollector>,
 ) {
-    let writer = match stream {
+    let writer = match output.stream {
         LogStream::Stdout => BoxMakeWriter::new(std::io::stdout),
         LogStream::Stderr => BoxMakeWriter::new(std::io::stderr),
     };
     app_metrics::process::starts_now();
     let (switch, filter) = log_level::LogLevelSwitch::new(directives);
-    let logs = tracing_subscriber::fmt::layer().with_writer(writer);
-    // A probe and a Runner, which have a collector, send their own lines with their check-ins.
-    let hears = collector
-        .is_none()
-        .then(|| fleet_logs::Hears(fleet_logs::this_process()));
-    let heard = LogLineCounter.and_then(hears);
-    let inner_dispatch = if json_logs {
-        tracing::Dispatch::new(
-            Registry::default()
-                .with(heard.and_then(logs.json()).with_filter(filter))
-                .with(sqlx_slow_query_layer()),
-        )
-    } else {
-        tracing::Dispatch::new(
-            Registry::default()
-                .with(heard.and_then(logs).with_filter(filter))
-                .with(sqlx_slow_query_layer()),
-        )
-    };
+    let lines = log_lines::LogLines::new(
+        writer,
+        output.json.then_some(output.service),
+        // A probe and a Runner, which have a collector, send their own lines with their check-ins.
+        collector.is_none().then(fleet_logs::this_process),
+    );
+    let inner_dispatch = tracing::Dispatch::new(
+        Registry::default()
+            .with(LogLineCounter.and_then(lines).with_filter(filter))
+            .with(sqlx_slow_query_layer()),
+    );
     let tee = match collector {
         Some(collector) => collector.tee_subscriber(inner_dispatch),
         None => own_telemetry::own_telemetry_collector()
@@ -1583,11 +1580,19 @@ mod tests {
         );
         assert_eq!(parse_vm_rss_bytes("VmRSS:\tinvalid\n"), 0);
         assert_eq!(parse_vm_rss_bytes("Name:\ttest\n"), 0);
-        init_tracing(false);
+        let output = LogOutput {
+            service: "api",
+            json: false,
+            stream: LogStream::Stdout,
+        };
+        init_tracing(output);
         assert!(tracing::dispatcher::has_been_set());
         // A second call (e.g. JSON logs requested later) leaves the first subscriber in place.
-        init_tracing(true);
-        init_tracing_on(false, LogStream::Stderr);
+        init_tracing(LogOutput {
+            json: true,
+            stream: LogStream::Stderr,
+            ..output
+        });
         assert!(tracing::dispatcher::has_been_set());
     }
 

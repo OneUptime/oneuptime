@@ -18,12 +18,12 @@ ou-http-kit.workspace = true
 ou-markdown.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
+ou-runtime.workspace = true
 ou-security.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers" }
 reqwest.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
-tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 

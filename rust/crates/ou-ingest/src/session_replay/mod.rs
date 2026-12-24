@@ -1238,7 +1238,7 @@ impl SessionReplayState {
     pub(super) fn mark_application_alive(&self, rum_application_id: &str) {
         let liveness = self.liveness.clone();
         let id = rum_application_id.to_string();
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             if let Err(err) = liveness.update_last_seen(&id).await {
                 let message = format!(
                     "Could not refresh RUM application liveness from session replay: {err}"

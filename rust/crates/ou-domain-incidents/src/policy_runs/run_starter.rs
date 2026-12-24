@@ -95,7 +95,9 @@ impl RunStarter {
         let mut paging = JoinSet::new();
         for run in runs {
             let starter = self.clone();
-            paging.spawn(async move { starter.page_first_level(&run).await });
+            ou_runtime::requests::spawn_in(&mut paging, async move {
+                starter.page_first_level(&run).await;
+            });
         }
         while let Some(paged) = paging.join_next().await {
             if let Err(error) = paged {

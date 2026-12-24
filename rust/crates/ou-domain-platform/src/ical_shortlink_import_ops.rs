@@ -856,7 +856,7 @@ pub(super) async fn run_cached_health_check(
                 // As Node's in-flight promise, the check runs to its end even when
                 // the request that started it goes away, so those that joined it
                 // get its answer and the next check can start.
-                tokio::spawn(finish_health_check(
+                ou_runtime::requests::spawn(finish_health_check(
                     Arc::clone(state),
                     check_name,
                     probe,

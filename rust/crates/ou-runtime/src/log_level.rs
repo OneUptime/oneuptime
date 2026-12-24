@@ -16,7 +16,7 @@
 //! Node's raise reached its own logger and nothing else. The process says when it starts
 //! logging at the raised level and when it goes back.
 //!
-//! The logs follow a raise only where [`crate::init_tracing_on`] set them up: they are
+//! The logs follow a raise only where [`crate::init_tracing`] set them up: they are
 //! then filtered through a [`LogLevelSwitch`] ([`log_level_switch`]). Anywhere else
 //! [`apply_raised_log_level`] says it changed nothing.
 
@@ -251,13 +251,13 @@ pub enum RaiseApplied {
     Configured,
     /// The same raise as before, or none again: nothing changed.
     Unchanged,
-    /// This process's logs were not set up to follow a raise ([`crate::init_tracing_on`]
+    /// This process's logs were not set up to follow a raise ([`crate::init_tracing`]
     /// did not set them up): nothing changed.
     NotSwitchable,
 }
 
 /// The filter of a process's logs, which a raise changes while it lasts: what
-/// [`crate::init_tracing_on`] puts under the logs' formatter. Clones share it.
+/// [`crate::init_tracing`] puts under the logs' lines. Clones share it.
 #[derive(Clone)]
 pub struct LogLevelSwitch {
     inner: Arc<SwitchInner>,
@@ -291,7 +291,7 @@ impl std::fmt::Debug for LogLevelSwitch {
 impl LogLevelSwitch {
     /// A switch over a filter letting through what the `base` directives do (an
     /// `EnvFilter`'s, as [`crate::log_filter`] reads `RUST_LOG` and `LOG_LEVEL`), and the
-    /// layer that filters through it, to put under the logs' formatter. Directives that
+    /// layer that filters through it, to put under the logs' lines. Directives that
     /// cannot be read let through INFO.
     pub fn new(base: &str) -> (Self, reload::Layer<EnvFilter, Registry>) {
         let filter = EnvFilter::try_new(base).unwrap_or_else(|_| EnvFilter::new("info"));
@@ -477,7 +477,7 @@ pub fn install_log_level_switch(switch: LogLevelSwitch) -> bool {
     SWITCH.set(switch).is_ok()
 }
 
-/// The switch of this process's logs, when [`crate::init_tracing_on`] set them up.
+/// The switch of this process's logs, when [`crate::init_tracing`] set them up.
 pub fn log_level_switch() -> Option<&'static LogLevelSwitch> {
     SWITCH.get()
 }

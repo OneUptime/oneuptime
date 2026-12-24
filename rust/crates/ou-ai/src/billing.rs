@@ -797,7 +797,7 @@ impl AiBilling {
                 updated_amount as f64 / 100.0,
                 is_automatic,
             );
-            tokio::spawn(async move {
+            ou_runtime::requests::spawn(async move {
                 if let Err(error) = notifier
                     .post_operator_slack(OperatorSlackMessage {
                         webhook_url,

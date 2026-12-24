@@ -120,7 +120,7 @@ impl UserNotificationRuleAdminEmailHooks {
             change,
             person,
         };
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             for rule in rules {
                 if let Err(error) = notice.send(&rule).await {
                     tracing::error!(

@@ -557,7 +557,7 @@ pub(super) async fn dashboard_home_overview(
                 let pid = project_id.clone();
                 let p_props = project_props.clone();
                 let p_principal = principal.clone();
-                let handle = tokio::spawn(async move {
+                let handle = ou_runtime::requests::spawn(async move {
                     match read_home_overview_signal_pg(
                         &svc,
                         &sig,
