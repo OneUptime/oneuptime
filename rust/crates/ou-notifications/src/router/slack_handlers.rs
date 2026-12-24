@@ -1,6 +1,6 @@
 //! Inbound Slack Events API, interactive actions/modals, slash commands, options-load, and Slack AI answers.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -19,11 +19,10 @@ use crate::chat_ai::{
     ChatAiAnswerer, ChatAiOutcome, ChatAiRequest, ChatAiSurface, SLACK_AI_FAILED_TEXT,
     SLACK_AI_PLACEHOLDER_TEXT, SLACK_AI_SLASH_ACK_TEXT,
 };
-use crate::chat_answers::ChatAnswer;
-use crate::chat_commands::{self, CommandInput, CommandStyle};
+use crate::chat_answers::{pressed_button, ChatAnswer};
 use crate::chat_members::{
-    assert_may_create, connected_projects, create_as_member, find_readable, member_for_record,
-    member_in_workspace, read_as_member, ChatMember, ChatRecordKind, ChatRefusal, ChatWorkspace,
+    assert_may_create, create_as_member, member_for_record, member_in_workspace, project_of_record,
+    read_as_member, ChatMember, ChatRecordKind, ChatRefusal, ChatWorkspace,
 };
 use crate::playbook_approval::{
     approve_some_modal, is_approval_action, PressedIn, SUBMIT_APPROVE_SOME,
@@ -38,19 +37,24 @@ use crate::remediation_approval::{
 };
 use crate::router::{json_error, parse_form_params, NotificationRouterState};
 use crate::slack::{build_slack_blocks, markdown_to_slack_mrkdwn, SlackBlockInput, SlackClient};
-use crate::slack_home::{
-    home_view, remember_chosen_project, resolve_home_member, summarize_for_member,
-};
+use crate::slack_home::SWITCH_PROJECT;
 use crate::workspace_app_outcomes::{self, SlackRequestWorkspace};
 use crate::workspace_user_groups::organization;
 
 use super::workspace_common::*;
 
 mod answer;
-mod form_origin;
+mod commands;
+mod create;
+pub(crate) mod form;
+pub(crate) mod form_origin;
+mod home;
 mod page;
 
-use answer::SlackPlace;
+use answer::{SlackPlace, SlackSender};
+pub(crate) use commands::handle_slack_command;
+pub(crate) use create::handle_slack_options_load;
+use form::closes;
 
 /// `POST /api/slack/events`
 pub(crate) async fn handle_slack_events(
@@ -113,32 +117,8 @@ pub(crate) async fn handle_slack_events(
                 }
             }
         }
-        "app_home_opened" => {
-            if let Some(slack_user) = event.get("user").and_then(Value::as_str) {
-                let (bot_token, view) =
-                    match resolve_home_member(pool, auth, workspace, slack_user, None).await {
-                        Ok(home) => {
-                            let summary = summarize_for_member(service, &home.member).await;
-                            (
-                                bot_token_of(&state, home.member.project_id, "Slack").await,
-                                home_view(
-                                    &summary,
-                                    Some(home.member.project_id),
-                                    Some(home.member.project_id),
-                                    &home.choices,
-                                ),
-                            )
-                        }
-                        Err(refusal) => (
-                            slack_bot_token_for_workspace(pool, &state, workspace).await,
-                            home_view(&refusal.text(workspace), None, None, &[]),
-                        ),
-                    };
-                if let Some(bot_token) = bot_token {
-                    let _ = slack.views_publish(&bot_token, slack_user, &view).await;
-                }
-            }
-        }
+        "app_home_opened" => home::opened(&state, &req_workspace, event),
+        "member_joined_channel" => home::joined_a_channel(&state, &req_workspace, event),
         "reaction_added" | "pin_added" => {
             let reaction = event.get("reaction").and_then(Value::as_str).unwrap_or("");
             let is_pin_event = event_type == "pin_added";
@@ -229,9 +209,11 @@ pub(crate) async fn handle_slack_events(
                         .or_else(|| event.get("ts"))
                         .and_then(Value::as_str),
                 ) {
-                    if let Some(chat_ai) = state.chat_ai.clone() {
-                        let raw_text = event.get("text").and_then(Value::as_str).unwrap_or("");
-                        let question = clean_slack_message_text(raw_text);
+                    let raw_text = event.get("text").and_then(Value::as_str).unwrap_or("");
+                    let question = clean_slack_message_text(raw_text);
+                    if is_im && home::is_help(&question) {
+                        home::send_help(&state, &req_workspace, ch, reply_ts);
+                    } else if let Some(chat_ai) = state.chat_ai.clone() {
                         if !question.is_empty() {
                             let state_cloned = Arc::clone(&state);
                             let pool_cloned = pool.clone();
@@ -337,208 +319,14 @@ fn note_of_form(callback_id: &str) -> Option<(ChatRecordKind, &'static str)> {
     }
 }
 
-const SUBMIT_NEW_INCIDENT: &str = "SubmitNewIncident";
-
-/// Builds the Slack modal for `/oneuptime new|declare|incident [title]` (`A4-T3-17`).
-fn build_new_incident_modal(
-    initial_title: &str,
-    severities: &[(String, String)],
-    project_id: Uuid,
-) -> Value {
-    let options: Vec<Value> = severities
-        .iter()
-        .take(100)
-        .map(|(id, name)| {
-            json!({
-                "text": { "type": "plain_text", "text": name },
-                "value": id
-            })
-        })
-        .collect();
-    let mut title_elem = json!({
-        "type": "plain_text_input",
-        "action_id": "incidentTitle",
-        "placeholder": { "type": "plain_text", "text": "Brief incident summary" }
-    });
-    if !initial_title.trim().is_empty() {
-        if let Some(obj) = title_elem.as_object_mut() {
-            obj.insert("initial_value".to_owned(), json!(initial_title.trim()));
-        }
-    }
-    let mut blocks = vec![
-        json!({
-            "type": "input",
-            "block_id": "incidentTitle",
-            "label": { "type": "plain_text", "text": "Incident Title" },
-            "element": title_elem
-        }),
-        json!({
-            "type": "input",
-            "block_id": "incidentDescription",
-            "optional": true,
-            "label": { "type": "plain_text", "text": "Description" },
-            "element": {
-                "type": "plain_text_input",
-                "action_id": "incidentDescription",
-                "multiline": true,
-                "placeholder": { "type": "plain_text", "text": "What is impacted?" }
-            }
-        }),
-    ];
-    if !options.is_empty() {
-        let mut sev_elem = json!({
-            "type": "static_select",
-            "action_id": "incidentSeverity",
-            "options": options
-        });
-        if let Some(first) = options.first() {
-            if let Some(obj) = sev_elem.as_object_mut() {
-                obj.insert("initial_option".to_owned(), first.clone());
-            }
-        }
-        blocks.push(json!({
-            "type": "input",
-            "block_id": "incidentSeverity",
-            "label": { "type": "plain_text", "text": "Severity" },
-            "element": sev_elem
-        }));
-    }
-    json!({
-        "type": "modal",
-        "callback_id": SUBMIT_NEW_INCIDENT,
-        "private_metadata": project_id.to_string(),
-        "title": { "type": "plain_text", "text": "Declare Incident" },
-        "submit": { "type": "plain_text", "text": "Declare" },
-        "close": { "type": "plain_text", "text": "Cancel" },
-        "blocks": blocks
-    })
-}
-
-async fn submit_new_incident_modal(
-    state: &NotificationRouterState,
-    pool: &PgPool,
-    service: &PgService,
-    workspace: ChatWorkspace<'_>,
-    slack_user_id: &str,
-    payload: &Value,
-) -> Response {
-    let title = payload
-        .pointer("/view/state/values/incidentTitle/incidentTitle/value")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    if title.is_empty() {
-        return (
-            StatusCode::OK,
-            Json(json!({
-                "response_action": "errors",
-                "errors": { "incidentTitle": "Incident title is required." }
-            })),
-        )
-            .into_response();
-    }
-    let description = payload
-        .pointer("/view/state/values/incidentDescription/incidentDescription/value")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    let severity_id = payload
-        .pointer("/view/state/values/incidentSeverity/incidentSeverity/selected_option/value")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let member = match member_in_workspace(
-        pool,
-        state.auth_resolver.as_deref(),
-        workspace,
-        slack_user_id,
-    )
-    .await
-    {
-        Ok(m) => m,
-        Err(refusal) => {
-            return (
-                StatusCode::OK,
-                Json(json!({
-                    "response_action": "errors",
-                    "errors": { "incidentTitle": refusal.text(workspace) }
-                })),
-            )
-                .into_response();
-        }
-    };
-
-    let created_state_id: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "IncidentState"
-           WHERE "projectId" = $1 AND "isCreatedState" = TRUE AND "deletedAt" IS NULL
-           ORDER BY "order" ASC LIMIT 1"#,
-    )
-    .bind(member.project_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    let fallback_sev_id: Option<Uuid> = if severity_id.is_none() {
-        sqlx::query_scalar(
-            r#"SELECT "_id" FROM "IncidentSeverity"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "order" ASC LIMIT 1"#,
-        )
-        .bind(member.project_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-    } else {
-        None
-    };
-
-    let mut data = Map::new();
-    data.insert("title".to_owned(), json!(title));
-    if !description.is_empty() {
-        data.insert("description".to_owned(), json!(description));
-    }
-    if let Some(sev) = severity_id
-        .map(str::to_owned)
-        .or_else(|| fallback_sev_id.map(|u| u.to_string()))
-    {
-        data.insert("incidentSeverityId".to_owned(), json!(sev));
-    }
-    if let Some(st) = created_state_id {
-        data.insert("currentIncidentStateId".to_owned(), json!(st.to_string()));
-    }
-    match create_as_member(
-        service,
-        &member,
-        "Incident",
-        data,
-        Map::new(),
-        "declare an incident",
-    )
-    .await
-    {
-        Ok(_) => (StatusCode::OK, Json(json!({ "response_action": "clear" }))).into_response(),
-        Err(refusal) => (
-            StatusCode::OK,
-            Json(json!({
-                "response_action": "errors",
-                "errors": { "incidentTitle": refusal.text(workspace) }
-            })),
-        )
-            .into_response(),
-    }
-}
-
 /// The reason a public note is rejected for, sent: the form stays open while the reason is not
 /// one to send; else what came of it is answered where Reject was pressed.
 async fn submit_reject_public_note_modal(
     state: &NotificationRouterState,
     pool: &PgPool,
-    workspace: ChatWorkspace<'_>,
+    workspace: &SlackRequestWorkspace,
     slack_user_id: &str,
     payload: &Value,
-    slack: &SlackClient,
 ) -> Response {
     let opened = decode_slack_modal_metadata(
         payload
@@ -563,7 +351,7 @@ async fn submit_reject_public_note_modal(
         state,
         pool,
         PublicNoteApprovalPress {
-            workspace,
+            workspace: ChatWorkspace::SlackRequest(workspace),
             chat_user_id: slack_user_id,
             channel_id: opened.channel_id.as_deref(),
             action_id: SUBMIT_REJECT_PUBLIC_NOTE,
@@ -572,25 +360,49 @@ async fn submit_reject_public_note_modal(
         },
     )
     .await;
-    let answer = match pressed {
-        Ok(PublicNoteApprovalPressed::Answer(answer)) => Some(ChatAnswer::of(answer)),
-        // A reason that was sent opens no form.
-        Ok(PublicNoteApprovalPressed::OpenRejectForm { .. }) => None,
-        Err(NotConnected { .. }) => Some(not_connected(workspace)),
+    let sender = SlackSender {
+        workspace: workspace.clone(),
+        slack_user_id: slack_user_id.to_owned(),
+        channel_id: opened.channel_id,
+        thread_ts: opened.thread_ts,
+        ..SlackSender::default()
     };
-    let bot_token = slack_bot_token_for_workspace(pool, state, workspace).await;
-    if let (Some(answer), Some(bot_token)) = (answer, bot_token) {
-        let place = SlackPlace {
-            slack: slack.clone(),
-            bot_token,
-            slack_user_id: slack_user_id.to_owned(),
-            channel_id: opened.channel_id,
-            thread_ts: opened.thread_ts,
-            response_url: None,
-        };
-        place.answer(&answer).await;
+    match pressed {
+        Ok(PublicNoteApprovalPressed::Answer(answer)) => {
+            let place = SlackPlace::of(state, sender, None).await;
+            place.answer(&ChatAnswer::of(answer)).await;
+        }
+        // A reason that was sent opens no form.
+        Ok(PublicNoteApprovalPressed::OpenRejectForm { .. }) => {}
+        Err(not_connected) => {
+            let value = &opened.action_value;
+            ask_to_connect(
+                state,
+                sender,
+                SUBMIT_REJECT_PUBLIC_NOTE,
+                value,
+                not_connected,
+            )
+            .await;
+        }
     }
-    (StatusCode::OK, Json(json!({ "response_action": "clear" }))).into_response()
+    closes()
+}
+
+/// Asks whoever pressed the button `action_id` with `value` to connect their account first, and
+/// returns the words.
+async fn ask_to_connect(
+    state: &NotificationRouterState,
+    sender: SlackSender,
+    action_id: &str,
+    value: &str,
+    NotConnected { project_id }: NotConnected,
+) -> String {
+    let key = state.token_signing_key.as_deref();
+    let press = pressed_button(action_id, value, key, product_name_of(state));
+    let place = SlackPlace::of(state, sender, project_id).await;
+    let refusal = ChatRefusal::NotConnected;
+    place.refuse(state, &refusal, &press, project_id).await
 }
 
 /// A submitted Add Note form: the note saved on its record as the member who submitted it,
@@ -603,7 +415,6 @@ async fn note_form_submitted(
     slack_user_id: &str,
     payload: &Value,
 ) -> Response {
-    let clear = || (StatusCode::OK, Json(json!({ "response_action": "clear" }))).into_response();
     let callback_id = payload
         .pointer("/view/callback_id")
         .and_then(Value::as_str)
@@ -618,10 +429,10 @@ async fn note_form_submitted(
         .map(str::trim)
         .unwrap_or("");
     let Some((kind, note_table)) = note_of_form(callback_id) else {
-        return clear();
+        return closes();
     };
     if note_text.is_empty() {
-        return clear();
+        return closes();
     }
     let action = format!("add a private note to this {}", kind.noun());
     let saved = async {
@@ -645,7 +456,7 @@ async fn note_form_submitted(
     }
     .await;
     match saved {
-        Ok(_) => clear(),
+        Ok(_) => closes(),
         Err(refusal) => (
             StatusCode::OK,
             Json(json!({
@@ -668,55 +479,36 @@ struct SlackActionContext<'a> {
     slack: &'a SlackClient,
 }
 
+/// Which button was pressed, or picked in a menu of buttons, and what OneUptime wrote on it.
+fn button_of(act: &Value) -> (&str, &str) {
+    let text = |at: &str| act.pointer(at).and_then(Value::as_str);
+    let action_id = text("/action_id").unwrap_or("");
+    let picked = text("/selected_option/value");
+    if action_id == "oneuptime_overflow_actions" {
+        let value = picked.unwrap_or("");
+        return value.split_once(':').unwrap_or((action_id, value));
+    }
+    (action_id, text("/value").or(picked).unwrap_or(""))
+}
+
 /// Does what a pressed button asks, and says what whoever pressed it is told.
 async fn handle_single_slack_action(
     ctx: &SlackActionContext<'_>,
-    act: &Value,
-) -> Option<ChatAnswer> {
-    let raw_action_id = act.get("action_id").and_then(Value::as_str).unwrap_or("");
-    let value = if raw_action_id == "oneuptime_overflow_actions" {
-        act.pointer("/selected_option/value")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-    } else {
-        act.get("value")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                act.pointer("/selected_option/value")
-                    .and_then(Value::as_str)
-            })
-            .unwrap_or("")
-    };
-
-    let (action_id, action_val) =
-        if raw_action_id == "oneuptime_overflow_actions" && value.contains(':') {
-            let mut parts = value.splitn(2, ':');
-            (
-                parts.next().unwrap_or(raw_action_id),
-                parts.next().unwrap_or(""),
-            )
-        } else {
-            (raw_action_id, value)
-        };
-
+    action_id: &str,
+    value: &str,
+) -> Result<Option<ChatAnswer>, NotConnected> {
     let channel_id = ctx.payload.pointer("/channel/id").and_then(Value::as_str);
     let on_a_record = RecordPress {
         workspace: ctx.workspace,
         chat_user_id: ctx.slack_user_id,
         channel_id,
         action_id,
-        value: action_val,
+        value,
     };
-    let moved = press_record_move(ctx.state, ctx.pool, ctx.service, on_a_record).await;
-    match moved {
-        Some(moved) => Some(moved.unwrap_or_else(|_| not_connected(ctx.workspace))),
-        None => press_of_another_kind(ctx, action_id, action_val, channel_id).await,
+    match press_record_move(ctx.state, ctx.pool, ctx.service, on_a_record).await {
+        Some(moved) => moved.map(Some),
+        None => press_of_another_kind(ctx, action_id, value, channel_id).await,
     }
-}
-
-/// What somebody who has not connected their account yet is told of a press.
-fn not_connected(workspace: ChatWorkspace<'_>) -> ChatAnswer {
-    ChatAnswer::plain(&ChatRefusal::NotConnected.text(workspace))
 }
 
 /// Does what a button that moves no record asks. None where nothing is said.
@@ -725,7 +517,7 @@ async fn press_of_another_kind(
     action_id: &str,
     action_val: &str,
     channel_id: Option<&str>,
-) -> Option<ChatAnswer> {
+) -> Result<Option<ChatAnswer>, NotConnected> {
     if is_remediation_action(action_id) {
         let thread_ts = ctx
             .payload
@@ -740,13 +532,12 @@ async fn press_of_another_kind(
             action_id,
             action_val,
         )
-        .await;
-        return match pressed {
-            Err(NotConnected { .. }) => Some(not_connected(ctx.workspace)),
-            Ok(RemediationPressed::Answer { markdown, .. }) => {
+        .await?;
+        return Ok(match pressed {
+            RemediationPressed::Answer { markdown, .. } => {
                 Some(ChatAnswer::of(FeedMarkdown::as_markdown(&markdown)))
             }
-            Ok(RemediationPressed::Dialog { project_id, dialog }) => {
+            RemediationPressed::Dialog { project_id, dialog } => {
                 if let (Some(trigger), Some(bot_token)) = (
                     ctx.trigger_id,
                     bot_token_of(ctx.state, project_id, "Slack").await,
@@ -756,7 +547,7 @@ async fn press_of_another_kind(
                 }
                 None
             }
-        };
+        });
     }
 
     if is_approval_action(action_id) {
@@ -773,13 +564,12 @@ async fn press_of_another_kind(
                 pressed_in: PressedIn::Slack,
             },
         )
-        .await;
-        return match pressed {
-            Err(NotConnected { .. }) => Some(not_connected(ctx.workspace)),
-            Ok(PlaybookPressed::Decided(answer) | PlaybookPressed::Refused(answer)) => {
+        .await?;
+        return Ok(match pressed {
+            PlaybookPressed::Decided(answer) | PlaybookPressed::Refused(answer) => {
                 Some(ChatAnswer::plain(&answer))
             }
-            Ok(PlaybookPressed::Form(form)) => {
+            PlaybookPressed::Form(form) => {
                 // Slack gives three seconds to open a form from a press.
                 if let (Some(trigger), Some(key), Some(bot_token)) = (
                     ctx.trigger_id,
@@ -791,11 +581,11 @@ async fn press_of_another_kind(
                 }
                 None
             }
-        };
+        });
     }
 
     if is_public_note_approval_action(action_id) {
-        return match press_public_note_approval(
+        let pressed = press_public_note_approval(
             ctx.state,
             ctx.pool,
             PublicNoteApprovalPress {
@@ -807,14 +597,13 @@ async fn press_of_another_kind(
                 reject_reason: None,
             },
         )
-        .await
-        {
-            Err(NotConnected { .. }) => Some(not_connected(ctx.workspace)),
-            Ok(PublicNoteApprovalPressed::Answer(answer)) => Some(ChatAnswer::of(answer)),
-            Ok(PublicNoteApprovalPressed::OpenRejectForm {
+        .await?;
+        return Ok(match pressed {
+            PublicNoteApprovalPressed::Answer(answer) => Some(ChatAnswer::of(answer)),
+            PublicNoteApprovalPressed::OpenRejectForm {
                 project_id,
                 signed_value,
-            }) => {
+            } => {
                 if let (Some(trigger), Some(bot_token)) = (
                     ctx.trigger_id,
                     bot_token_of(ctx.state, project_id, "Slack").await,
@@ -829,22 +618,25 @@ async fn press_of_another_kind(
                 }
                 None
             }
-        };
+        });
     }
 
     let auth = ctx.state.auth_resolver.as_deref();
     let said = match action_id {
         "AddIncidentNote" | "ViewAddIncidentNote" | "AddAlertNote" | "ViewAddAlertNote" => {
-            let (kind, note_table) = note_of_form(action_id)?;
+            let Some((kind, note_table)) = note_of_form(action_id) else {
+                return Ok(None);
+            };
             let modal_id = if kind == ChatRecordKind::Alert {
                 "AddAlertNoteModal"
             } else {
                 "AddIncidentNoteModal"
             };
             let action = format!("add a private note to this {}", kind.noun());
+            let record_id = Uuid::try_parse(action_val.trim()).ok();
             let opened = async {
-                let record_id = Uuid::try_parse(action_val.trim())
-                    .map_err(|_| ChatRefusal::Said("Invalid record ID.".to_owned()))?;
+                let record_id =
+                    record_id.ok_or_else(|| ChatRefusal::Said("Invalid record ID.".to_owned()))?;
                 let member = member_for_record(
                     ctx.pool,
                     auth,
@@ -880,67 +672,20 @@ async fn press_of_another_kind(
                 Ok::<String, ChatRefusal>("Opened note dialog.".to_owned())
             }
             .await;
-            opened.unwrap_or_else(|refusal| refusal.text(ctx.workspace))
-        }
-        "ShowOnCall" => {
-            match member_in_workspace(ctx.pool, auth, ctx.workspace, ctx.slack_user_id).await {
-                Ok(member) => {
-                    let summary = summarize_for_member(ctx.service, &member).await;
-                    // It has Slack's own marks, where one `*` is bold.
-                    return Some(ChatAnswer {
-                        markdown: summary.replace('*', "**"),
-                        text: summary,
+            match (opened, record_id) {
+                (Err(ChatRefusal::NotConnected), Some(record_id)) => {
+                    let project_id = project_of_record(ctx.pool, kind, record_id).await;
+                    return Err(NotConnected {
+                        project_id: project_id.unwrap_or_default(),
                     });
                 }
-                Err(refusal) => refusal.text(ctx.workspace),
+                (Err(refusal), _) => refusal.text(ctx.workspace),
+                (Ok(said), _) => said,
             }
         }
-        "SwitchHomeProject" => {
-            let new_pid = Uuid::try_parse(action_val.trim()).ok()?;
-            // Only a project they are a member of, connected to this workspace.
-            match resolve_home_member(
-                ctx.pool,
-                auth,
-                ctx.workspace,
-                ctx.slack_user_id,
-                Some(new_pid),
-            )
-            .await
-            {
-                Ok(home) if home.member.project_id == new_pid => {
-                    if home.is_in_several_projects {
-                        remember_chosen_project(
-                            ctx.pool,
-                            "Slack",
-                            ctx.slack_user_id,
-                            home.member.project_id,
-                        )
-                        .await;
-                    }
-                    if let Some(bot_token) =
-                        bot_token_of(ctx.state, home.member.project_id, "Slack").await
-                    {
-                        let summary = summarize_for_member(ctx.service, &home.member).await;
-                        let view = home_view(
-                            &summary,
-                            Some(home.member.project_id),
-                            Some(home.member.project_id),
-                            &home.choices,
-                        );
-                        let _ = ctx
-                            .slack
-                            .views_publish(&bot_token, ctx.slack_user_id, &view)
-                            .await;
-                    }
-                    "Switched active OneUptime project.".to_owned()
-                }
-                Ok(_) => ChatRefusal::NotConnected.text(ctx.workspace),
-                Err(refusal) => refusal.text(ctx.workspace),
-            }
-        }
-        _ => return None,
+        _ => return Ok(None),
     };
-    Some(ChatAnswer::plain(&said))
+    Ok(Some(ChatAnswer::plain(&said)))
 }
 
 /// `POST /api/slack/actions` and `POST /api/slack/interactive`
@@ -948,476 +693,120 @@ pub(crate) async fn handle_slack_actions(
     State(state): State<Arc<NotificationRouterState>>,
     body: Bytes,
 ) -> Response {
+    let taken = || (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
     let form = parse_form_params(&body);
-    let Some(payload) = form
-        .get("payload")
-        .and_then(|v| v.first())
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .or_else(|| serde_json::from_slice::<Value>(&body).ok())
-    else {
-        return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
+    if let Some(taken) = commands::older_command(&state, &form) {
+        return taken;
+    }
+    let Some(payload) = payload_of(&form, &body) else {
+        return taken();
     };
     let Some((pool, service)) = database_of(&state) else {
-        return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
+        return taken();
     };
-
-    let payload_type = payload.get("type").and_then(Value::as_str).unwrap_or("");
     let req_workspace = payload
         .as_object()
         .map(workspace_app_outcomes::slack_request_workspace)
         .unwrap_or_default();
-    let workspace = ChatWorkspace::SlackRequest(&req_workspace);
-    let slack_user_id = payload
-        .pointer("/user/id")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let response_url = payload.get("response_url").and_then(Value::as_str);
-    let trigger_id = payload.get("trigger_id").and_then(Value::as_str);
-    let slack = slack_client_for_state(&state);
-
-    if payload_type == "view_submission" {
-        let callback_id = payload.pointer("/view/callback_id").and_then(Value::as_str);
-        if callback_id == Some(SUBMIT_APPROVE_SOME) {
-            return approve_some_submitted(&state, pool, workspace, slack_user_id, &payload).await;
+    match payload.get("type").and_then(Value::as_str) {
+        Some("view_submission") => {
+            return form_submitted(&state, pool, service, &req_workspace, &payload).await;
         }
-        if callback_id == Some(SUBMIT_APPROVE_REMEDIATION) {
-            return remediation_approval_submitted(
-                &state,
-                pool,
-                workspace,
-                slack_user_id,
-                &payload,
-                &slack,
-            )
-            .await;
+        Some("shortcut") => {
+            let sender = SlackSender::of_press(&req_workspace, &payload);
+            let callback_id = payload.get("callback_id").and_then(Value::as_str);
+            commands::shortcut(&state, sender, callback_id.unwrap_or(""));
+            return taken();
         }
-        if callback_id == Some(SUBMIT_REJECT_PUBLIC_NOTE) {
-            return submit_reject_public_note_modal(
-                &state,
-                pool,
-                workspace,
-                slack_user_id,
-                &payload,
-                &slack,
-            )
-            .await;
-        }
-        if callback_id == Some(SUBMIT_NEW_INCIDENT) {
-            return submit_new_incident_modal(
-                &state,
-                pool,
-                service,
-                workspace,
-                slack_user_id,
-                &payload,
-            )
-            .await;
-        }
-        if callback_id == Some(page::SUBMIT_PAGE_SOMEONE) {
-            return page::submit_form(
-                Arc::clone(&state),
-                req_workspace.clone(),
-                slack_user_id,
-                &payload,
-            );
-        }
-        return note_form_submitted(&state, pool, service, workspace, slack_user_id, &payload)
-            .await;
+        _ => {}
     }
 
+    let sender = SlackSender::of_press(&req_workspace, &payload);
+    let slack = slack_client_for_state(&state);
     let ctx = SlackActionContext {
         state: &state,
         pool,
         service,
-        workspace,
-        slack_user_id,
-        trigger_id,
+        workspace: ChatWorkspace::SlackRequest(&req_workspace),
+        slack_user_id: &sender.slack_user_id,
+        trigger_id: sender.trigger_id.as_deref(),
         payload: &payload,
         slack: &slack,
     };
-    let mut answer: Option<ChatAnswer> = None;
-    if let Some(actions) = payload.get("actions").and_then(Value::as_array) {
-        for act in actions {
-            if let Some(told) = handle_single_slack_action(&ctx, act).await {
-                answer = Some(told);
-            }
+    let mut told: Option<String> = None;
+    let pressed = payload.get("actions").and_then(Value::as_array);
+    let pressed: Vec<(&str, &str)> = pressed.into_iter().flatten().map(button_of).collect();
+    for (action_id, value) in pressed {
+        if commands::home_button(&state, &sender, action_id, value) {
+            continue;
         }
-    }
-
-    let Some(answer) = answer else {
-        return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
-    };
-    if let Some(url) = response_url {
-        let _ = slack
-            .post_response_url(url, &answer::to_the_presser(&answer))
-            .await;
-    }
-
-    (
-        StatusCode::OK,
-        Json(json!({ "ok": true, "message": answer.text })),
-    )
-        .into_response()
-}
-
-/// The object `value` is: a select or a query written as JSON.
-fn object(value: Value) -> Map<String, Value> {
-    match value {
-        Value::Object(map) => map,
-        _ => Map::new(),
-    }
-}
-
-/// A field of a row read as a member: a string, else `None`.
-fn text_of(row: &Map<String, Value>, key: &str) -> Option<String> {
-    row.get(key)
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .filter(|s| !s.is_empty())
-}
-
-/// The name of the related row `relation` a row was read with.
-fn related_name(row: &Map<String, Value>, relation: &str) -> Option<String> {
-    row.get(relation)
-        .and_then(Value::as_object)
-        .and_then(|related| text_of(related, "name"))
-}
-
-/// The open incidents `member` may read, newest first, as `/oneuptime incident` lists them.
-async fn open_incidents_of(service: &PgService, member: &ChatMember) -> String {
-    let mut query = Map::new();
-    query.insert(
-        "currentIncidentState".to_owned(),
-        json!({ "isResolvedState": false }),
-    );
-    let select = object(json!({
-        "title": true,
-        "incidentNumberWithPrefix": true,
-        "currentIncidentState": { "name": true }
-    }));
-    let mut sort = Map::new();
-    sort.insert("createdAt".to_owned(), json!("DESC"));
-    let rows = find_readable(service, member, "Incident", query, &select, &sort, 10).await;
-    if rows.is_empty() {
-        return "No open incidents in this project.".to_owned();
-    }
-    let mut lines = vec!["*Open Incidents:*".to_owned()];
-    for row in rows {
-        let num =
-            text_of(&row, "incidentNumberWithPrefix").unwrap_or_else(|| "Incident".to_owned());
-        let title = text_of(&row, "title").unwrap_or_default();
-        let st = related_name(&row, "currentIncidentState").unwrap_or_else(|| "Open".to_owned());
-        lines.push(format!("• *{num}* — {title} ({st})"));
-    }
-    lines.join("\n")
-}
-
-/// The scheduled maintenance events `member` may read that have not ended, soonest first.
-async fn upcoming_maintenance_of(service: &PgService, member: &ChatMember) -> String {
-    let mut query = Map::new();
-    query.insert(
-        "currentScheduledMaintenanceState".to_owned(),
-        json!({ "isEndedState": false }),
-    );
-    let select = object(json!({
-        "title": true,
-        "scheduledMaintenanceNumberWithPrefix": true,
-        "currentScheduledMaintenanceState": { "name": true }
-    }));
-    let mut sort = Map::new();
-    sort.insert("startsAt".to_owned(), json!("ASC"));
-    let rows = find_readable(
-        service,
-        member,
-        "ScheduledMaintenance",
-        query,
-        &select,
-        &sort,
-        10,
-    )
-    .await;
-    if rows.is_empty() {
-        return "No upcoming or ongoing scheduled maintenance events.".to_owned();
-    }
-    let mut lines = vec!["*Scheduled Maintenance:*".to_owned()];
-    for row in rows {
-        let num = text_of(&row, "scheduledMaintenanceNumberWithPrefix")
-            .unwrap_or_else(|| "Maintenance".to_owned());
-        let title = text_of(&row, "title").unwrap_or_default();
-        let st = related_name(&row, "currentScheduledMaintenanceState")
-            .unwrap_or_else(|| "Scheduled".to_owned());
-        lines.push(format!("• *{num}* — {title} ({st})"));
-    }
-    lines.join("\n")
-}
-
-async fn readable_id_names(
-    service: &PgService,
-    member: &ChatMember,
-    table: &str,
-    sort_col: &str,
-) -> Vec<(String, String)> {
-    let mut select = Map::new();
-    select.insert("_id".to_owned(), Value::Bool(true));
-    select.insert("name".to_owned(), Value::Bool(true));
-    let mut sort = Map::new();
-    sort.insert(sort_col.to_owned(), json!("ASC"));
-    find_readable(service, member, table, Map::new(), &select, &sort, 100)
-        .await
-        .into_iter()
-        .filter_map(|row| Some((text_of(&row, "_id")?, text_of(&row, "name")?)))
-        .collect()
-}
-
-/// `POST /api/slack/command`
-pub(crate) async fn handle_slack_command(
-    State(state): State<Arc<NotificationRouterState>>,
-    body: Bytes,
-) -> Response {
-    let form = parse_form_params(&body);
-    // A field that is there and not blank.
-    let field = |name: &str| {
-        let value = form.get(name)?.first()?.trim();
-        (!value.is_empty()).then(|| value.to_owned())
-    };
-    let command = field("command").unwrap_or_else(|| "/oneuptime".to_owned());
-    let command = command.as_str();
-    let raw_text = field("text").unwrap_or_default();
-    let raw_text = raw_text.as_str();
-    let req_workspace = SlackRequestWorkspace {
-        team_id: field("team_id").unwrap_or_default(),
-        enterprise_id: field("enterprise_id"),
-        is_enterprise_install: field("is_enterprise_install").as_deref() == Some("true"),
-    };
-    let slack_user_id = field("user_id").unwrap_or_default();
-    let slack_user_id = slack_user_id.as_str();
-    let channel_id = field("channel_id");
-    let response_url = field("response_url");
-    let trigger_id = field("trigger_id");
-
-    let mut parts = raw_text.split_whitespace();
-    let sub = parts.next().unwrap_or("help").to_ascii_lowercase();
-    let rest: String = parts.collect::<Vec<_>>().join(" ");
-
-    let help_text = format!(
-        "*{command} commands:*\n• `{command} incident [title]` — list open incidents or view status\n• `{command} maintenance` — list scheduled maintenance events\n• `{command} oncall` — see who is currently on call\n• `{command} page [who] [message]` — page people, a team or a schedule\n• `{command} ask <question>` — ask OneUptime about current incidents and alerts\n• `{command} help` — show this help"
-    );
-    let ephemeral = |text: String| {
-        (
-            StatusCode::OK,
-            Json(json!({
-                "response_type": "ephemeral",
-                "text": text,
-            })),
-        )
-            .into_response()
-    };
-
-    if sub == "help" || raw_text.is_empty() {
-        return ephemeral(help_text);
-    }
-
-    let Some((pool, service)) = database_of(&state) else {
-        return ephemeral(format!("Received command `{command} {sub}`."));
-    };
-
-    let workspace = ChatWorkspace::SlackRequest(&req_workspace);
-    let member = match member_in_workspace(
-        pool,
-        state.auth_resolver.as_deref(),
-        workspace,
-        slack_user_id,
-    )
-    .await
-    {
-        Ok(member) => member,
-        Err(refusal) => {
-            let connected = connected_projects(pool, workspace)
-                .await
-                .unwrap_or_default();
-            if connected.is_empty() {
-                return ephemeral(
-                    "This Slack workspace is not connected to a OneUptime project yet.".to_owned(),
-                );
+        if action_id == SWITCH_PROJECT {
+            if let Ok(project_id) = Uuid::try_parse(value.trim()) {
+                home::switch(&state, &req_workspace, &sender.slack_user_id, project_id);
             }
-            return ephemeral(refusal.text(workspace));
+            continue;
         }
-    };
-
-    let reply = match sub.as_str() {
-        "incidents" => open_incidents_of(service, &member).await,
-        "incident" | "new" | "declare" => {
-            if let (Some(tid), Some(bot_token)) = (
-                trigger_id.as_deref(),
-                bot_token_of(&state, member.project_id, "Slack").await,
-            ) {
-                let mut probe = Map::new();
-                probe.insert("title".to_owned(), json!("-"));
-                match assert_may_create(service, &member, "Incident", probe, "declare an incident")
-                    .await
-                {
-                    Ok(()) => {
-                        let severities =
-                            readable_id_names(service, &member, "IncidentSeverity", "order").await;
-                        let view = build_new_incident_modal(&rest, &severities, member.project_id);
-                        let slack = slack_client_for_state(&state);
-                        let _ = slack.views_open(&bot_token, tid, &view).await;
-                        "Opened Declare Incident dialog.".to_owned()
-                    }
-                    Err(refusal) => refusal.text(workspace),
+        match handle_single_slack_action(&ctx, action_id, value).await {
+            Ok(None) => {}
+            Ok(Some(answer)) => {
+                if let Some(url) = &sender.response_url {
+                    let _ = slack
+                        .post_response_url(url, &answer::to_the_presser(&answer))
+                        .await;
                 }
-            } else {
-                open_incidents_of(service, &member).await
+                told = Some(answer.text);
+            }
+            Err(refused) => {
+                let sender = sender.clone();
+                told = Some(ask_to_connect(&state, sender, action_id, value, refused).await);
             }
         }
-        "maintenance" => upcoming_maintenance_of(service, &member).await,
-        "oncall" | "on-call" => summarize_for_member(service, &member).await,
-        "page" => {
-            return page::run_command(
-                Arc::clone(&state),
-                member,
-                page::PageCommand {
-                    text: raw_text.to_owned(),
-                    slack_user_id: slack_user_id.to_owned(),
-                    channel_id,
-                    channel_name: field("channel_name"),
-                    response_url,
-                    trigger_id,
-                },
-            );
+    }
+    match told {
+        Some(told) => {
+            (StatusCode::OK, Json(json!({ "ok": true, "message": told }))).into_response()
         }
-        "ask" => {
-            if rest.trim().is_empty() {
-                return ephemeral(help_text);
-            }
-            let Some(chat_ai) = state.chat_ai.clone() else {
-                return ephemeral(CHAT_AI_NOT_AVAILABLE.to_owned());
-            };
-            return respond_to_slack_slash_question(
-                &state,
-                chat_ai,
-                member,
-                command,
-                rest,
-                channel_id,
-                response_url,
-            )
-            .await;
-        }
-        other => {
-            if let CommandInput::Misspelt(misspelt) = chat_commands::parse(raw_text) {
-                let slack = CommandStyle::Slack(command);
-                let answer = slack.misspelling_answer(&misspelt, product_name_of(&state));
-                return ephemeral(markdown_to_slack_mrkdwn(&answer.markdown));
-            }
-            if let Some(chat_ai) = state.chat_ai.clone() {
-                return respond_to_slack_slash_question(
-                    &state,
-                    chat_ai,
-                    member,
-                    command,
-                    raw_text.to_owned(),
-                    channel_id,
-                    response_url,
-                )
-                .await;
-            }
-            format!("Unknown command `{other}`.\n\n{help_text}")
-        }
-    };
-
-    ephemeral(reply)
+        None => taken(),
+    }
 }
 
-/// `POST /api/slack/options-load`: the choices of a form's menu, of the records the person who
-/// opened it may read.
-pub(crate) async fn handle_slack_options_load(
-    State(state): State<Arc<NotificationRouterState>>,
-    body: Bytes,
-) -> Response {
-    let form = parse_form_params(&body);
-    let payload = form
-        .get("payload")
-        .and_then(|v| v.first())
+/// What Slack tells of a press, a sent form or a search in one.
+fn payload_of(form: &BTreeMap<String, Vec<String>>, body: &Bytes) -> Option<Value> {
+    form.get("payload")
+        .and_then(|sent| sent.first())
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .or_else(|| serde_json::from_slice::<Value>(&body).ok());
-    let none = || (StatusCode::OK, Json(json!({ "options": [] }))).into_response();
+        .or_else(|| serde_json::from_slice::<Value>(body).ok())
+}
 
-    let Some((pool, service)) = database_of(&state) else {
-        return none();
-    };
-    let Some(payload) = payload else {
-        return none();
-    };
-
-    let req_workspace = payload
-        .as_object()
-        .map(workspace_app_outcomes::slack_request_workspace)
-        .unwrap_or_default();
-    let person = payload
-        .pointer("/user/id")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let action_id = payload
-        .get("action_id")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let filter = payload
-        .get("value")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-
-    let Ok(member) = member_in_workspace(
-        pool,
-        state.auth_resolver.as_deref(),
-        ChatWorkspace::SlackRequest(&req_workspace),
-        person,
-    )
-    .await
-    else {
-        return none();
-    };
-
-    let table = if action_id.contains("severity") {
-        "IncidentSeverity"
-    } else if action_id.contains("state") {
-        "IncidentState"
-    } else if action_id.contains("monitor") {
-        "Monitor"
-    } else if action_id.contains("policy") || action_id.contains("oncall") {
-        "OnCallDutyPolicy"
-    } else if action_id.contains("team") {
-        "Team"
-    } else {
-        "IncidentState"
-    };
-    let mut query = Map::new();
-    if !filter.is_empty() {
-        query.insert(
-            "name".to_owned(),
-            json!({ "_type": "Search", "value": filter }),
-        );
+/// A sent form.
+async fn form_submitted(
+    state: &Arc<NotificationRouterState>,
+    pool: &PgPool,
+    service: &PgService,
+    req_workspace: &SlackRequestWorkspace,
+    payload: &Value,
+) -> Response {
+    let workspace = ChatWorkspace::SlackRequest(req_workspace);
+    let slack_user_id = payload.pointer("/user/id").and_then(Value::as_str);
+    let slack_user_id = slack_user_id.unwrap_or("");
+    if let Some(response) = commands::form_sent(state, req_workspace, slack_user_id, payload) {
+        return response;
     }
-    let mut select = Map::new();
-    select.insert("name".to_owned(), Value::Bool(true));
-    let mut sort = Map::new();
-    sort.insert("name".to_owned(), json!("ASC"));
-    let options: Vec<Value> = find_readable(service, &member, table, query, &select, &sort, 25)
-        .await
-        .into_iter()
-        .filter_map(|row| {
-            let id = text_of(&row, "_id")?;
-            let name = text_of(&row, "name")?;
-            Some(json!({
-                "text": { "type": "plain_text", "text": name },
-                "value": id
-            }))
-        })
-        .collect();
-
-    (StatusCode::OK, Json(json!({ "options": options }))).into_response()
+    match payload.pointer("/view/callback_id").and_then(Value::as_str) {
+        Some(SUBMIT_APPROVE_SOME) => {
+            approve_some_submitted(state, pool, workspace, slack_user_id, payload).await
+        }
+        Some(SUBMIT_APPROVE_REMEDIATION) => {
+            let slack = slack_client_for_state(state);
+            remediation_approval_submitted(state, pool, workspace, slack_user_id, payload, &slack)
+                .await
+        }
+        Some(SUBMIT_REJECT_PUBLIC_NOTE) => {
+            submit_reject_public_note_modal(state, pool, req_workspace, slack_user_id, payload)
+                .await
+        }
+        _ => note_form_submitted(state, pool, service, workspace, slack_user_id, payload).await,
+    }
 }
 
 /// Parameters for answering a Slack `@mention` or DM question asynchronously.
