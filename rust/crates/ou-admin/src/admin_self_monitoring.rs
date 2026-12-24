@@ -24,6 +24,8 @@ use ou_cache::CacheBackend;
 use std::sync::Arc;
 
 mod setup;
+mod starter_monitors;
+
 pub use setup::{
     SELF_MONITORING_BUSY_MESSAGE, SELF_MONITORING_DASHBOARD_NAME,
     SELF_MONITORING_INGESTION_KEY_NAME, SELF_MONITORING_ON_CLOUD_MESSAGE,

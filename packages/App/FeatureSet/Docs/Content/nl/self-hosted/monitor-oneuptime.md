@@ -226,6 +226,8 @@ Zeven waarschuwingen die de meeste installaties willen, met de drempels die de P
 
 Maak in een OneUptime-project een [Metrics-monitor](/docs/monitor/metrics-monitor) aan die de expressie bewaakt, zonder de selector, en met de vergelijking verplaatst naar **Wanneer waarschuwen**.
 
+A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+
 ### OneUptimeCriticalJobFailing
 
 Een taak van de wachtrij `WorkerCritical` is in 15 minuten 3 keer of vaker mislukt of over haar tijdslimiet gegaan. Die wachtrij voert de bereikbaarheidsoproepen, de escalaties en de heartbeat-, online-status- en SLA-controles uit, dus oproepen en incidenten gaan mogelijk niet de deur uit. De waarschuwing gaat na 5 minuten af, als kritiek.

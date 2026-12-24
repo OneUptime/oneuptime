@@ -73,6 +73,7 @@ use tower::ServiceExt as _;
 use url::Url;
 use uuid::Uuid;
 
+use crate::record_service::record_service;
 use crate::support::{
     cluster_key, cluster_key_gate, manual_clock, seed_master_admin, NoRows, StandInDomains,
 };
@@ -1593,6 +1594,7 @@ async fn self_monitoring_and_support_bundle_probes_cover_live_records() -> TestR
     let (auth, auth_hdr) = master_auth(master_id, Some("sess-sm"))?;
     let sm_router = build_admin_router(
         state_with_pg(pool.clone(), EncryptionSecrets::new("enc-secret", None))
+            .with_record_service(record_service(&pool, "enc-secret")?)
             .with_auth_resolver(auth),
     );
     let hdr = [("authorization", auth_hdr.as_str())];
