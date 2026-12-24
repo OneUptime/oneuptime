@@ -751,7 +751,7 @@ pub(crate) async fn measure_live_event_release_check(
     let bad = total_count.saturating_sub(good_count) as f64;
     let burn_rate = compute_burn_rate(bad, total_count as f64, slo.target_percentage)?;
     let sli_percentage =
-        (total_count > 0).then(|| (good_count as f64 / total_count as f64) * 100.0);
+        (total_count > 0).then_some((good_count as f64 / total_count as f64) * 100.0);
 
     Ok(ReleaseCheckMeasurement {
         burn_rate,

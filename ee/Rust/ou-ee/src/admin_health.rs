@@ -573,7 +573,7 @@ pub fn build_valkey_info_snapshot(
         used_memory_in_bytes: used_memory,
         max_memory_in_bytes: max_memory,
         max_memory_policy: info_text(info, "maxmemory_policy"),
-        memory_utilization_percent: (max_memory > 0.0).then(|| used_memory / max_memory * 100.0),
+        memory_utilization_percent: (max_memory > 0.0).then_some(used_memory / max_memory * 100.0),
         connected_clients,
         max_clients,
         client_utilization_percent: max_clients
