@@ -21,6 +21,7 @@ mod monitor_holds;
 mod moved_together;
 mod oncall;
 mod paging;
+mod policy_roles;
 mod postmortem_hooks;
 mod public_notes;
 mod records;
@@ -66,6 +67,7 @@ pub use oncall::{
     LAST_ACTIVE_ON_CALL_POLICY_MESSAGE, ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE,
     ON_CALL_POLICY_REQUIRED_MESSAGE, ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE,
 };
+pub(crate) use policy_roles::PagedByPolicy;
 pub use postmortem_hooks::MAX_POSTMORTEM_VERSION_NAME_LENGTH;
 pub(crate) use postmortem_hooks::TRACKED_FROM_NOTE_FLAG;
 pub use public_notes::{
