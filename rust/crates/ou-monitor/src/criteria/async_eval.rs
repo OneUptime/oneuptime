@@ -33,14 +33,22 @@ pub(super) async fn judge_filter_instantaneous(
             .get("value")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let finding = evaluate_javascript_expression(
+        let evaluated = evaluate_javascript_expression(
+            ctx.project_id,
             ctx.monitor.monitor_type,
             response,
             expr,
             ctx.keep_response_content,
         )
         .await;
-        return Ok(finding.into());
+        return Ok(evaluated.map_or_else(
+            |why| {
+                CheckJudgement::unread(format!(
+                    "JavaScript Expression - {expr} - could not be evaluated: {why}"
+                ))
+            },
+            CheckJudgement::from,
+        ));
     }
 
     // Strip evaluateOverTime flags so the instantaneous check runs cleanly.

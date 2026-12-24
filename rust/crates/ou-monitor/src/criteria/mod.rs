@@ -378,9 +378,12 @@ fn is_judged_over_time(filter: &Map<String, Value>) -> bool {
         && truthy(filter.get("evaluateOverTimeOptions"))
 }
 
-/// Whether the filter compares the check with earlier data, which may be data that cannot be read.
-pub(crate) fn reads_earlier_data(filter: &Map<String, Value>) -> bool {
-    is_judged_over_time(filter) || is_anomaly_filter_type(text_of(filter, "filterType"))
+/// Whether a check may leave the filter undecided: it compares the check with earlier data, which
+/// may be data that cannot be read, or runs an expression, which may be stopped before its end.
+pub(crate) fn may_stay_undecided(filter: &Map<String, Value>) -> bool {
+    is_judged_over_time(filter)
+        || is_anomaly_filter_type(text_of(filter, "filterType"))
+        || text_of(filter, "checkOn") == check_on::JAVASCRIPT_EXPRESSION
 }
 
 /// What every synchronous filter needs before it is judged on the check alone.
@@ -1691,6 +1694,25 @@ mod wave4_criteria_tests {
         assert!(ctx.contains("92.5"), "ctx={ctx}");
         assert!(ctx.contains("web-01"), "ctx={ctx}");
         Ok(())
+    }
+
+    #[test]
+    fn a_filter_on_earlier_data_or_with_an_expression_may_stay_undecided() {
+        let may = |filter: Value| filter.as_object().is_some_and(may_stay_undecided);
+        assert!(may(
+            json!({ "checkOn": check_on::JAVASCRIPT_EXPRESSION, "value": "true" })
+        ));
+        assert!(may(
+            json!({ "checkOn": check_on::RESPONSE_TIME, "filterType": "Anomalously High" })
+        ));
+        assert!(may(json!({
+            "checkOn": check_on::RESPONSE_TIME,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": { "timeValueInMinutes": 5 },
+        })));
+        assert!(!may(
+            json!({ "checkOn": check_on::RESPONSE_TIME, "filterType": "Greater Than" })
+        ));
     }
 
     #[test]

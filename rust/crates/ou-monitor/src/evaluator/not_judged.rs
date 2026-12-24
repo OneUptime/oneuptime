@@ -2,11 +2,12 @@
 //! (#17765).
 //!
 //! A criteria that compares a check with earlier data is undecided while that data cannot be
-//! read: it opens and resolves nothing. The log of the monitor says so at each check, but nobody
-//! reads the log of a monitor that is quiet.
+//! read, and one with a JavaScript expression while that is stopped before its end: it opens and
+//! resolves nothing. The log of the monitor says so at each check, but nobody reads the log of a
+//! monitor that is quiet.
 
 use super::{Judged, PgMonitorEvaluator};
-use crate::criteria::{reads_earlier_data, stored_id};
+use crate::criteria::{may_stay_undecided, stored_id};
 use crate::records::step_ids;
 use crate::retry_hints::judged_conditions;
 use ou_cache::{CacheBackend, CacheError};
@@ -55,7 +56,7 @@ impl PgMonitorEvaluator {
         let may_be_undecided = !undecided.is_empty()
             || judged_conditions(judged.step)
                 .into_iter()
-                .any(reads_earlier_data);
+                .any(may_stay_undecided);
         // A trap says nothing of what the polls of a device could not read.
         if judged.is_event || !may_be_undecided {
             return;
