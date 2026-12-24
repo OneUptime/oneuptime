@@ -211,7 +211,7 @@ fn the_deepest_queries_that_are_read_are_answered() -> TestResult {
 }
 
 /// One stack of a program that called itself, or others, `frames` deep: its leaf first, as it is
-/// stored.
+/// stored. The row holds what the window's samples come to as well.
 fn stack(frames: usize) -> String {
     let stacktrace: Vec<String> = (0..frames)
         .rev()
@@ -223,6 +223,10 @@ fn stack(frames: usize) -> String {
         "frameTypes": vec!["go"; frames],
         "totalValue": "250",
         "sampleCount": "5",
+        "windowTotal": "250",
+        "windowSamples": "5",
+        "functionTotal": "250",
+        "functionSamples": "5",
     })])
 }
 
