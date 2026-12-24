@@ -7,6 +7,7 @@ use ou_schema_ir::{
     openapi_spec_group, table_matches_openapi_groups, ChTableDescriptor, PgTableDescriptor,
     CH_TABLES, PG_TABLES,
 };
+use ou_wire::{DEFAULT_LIMIT, LIMIT_MAX};
 use std::collections::BTreeMap;
 
 use super::columns::{
@@ -33,9 +34,9 @@ fn build_shared_components(
         serde_json::json!({
             "type": "integer",
             "description": "Maximum number of items to return. Defaults to 10.",
-            "default": 10,
+            "default": DEFAULT_LIMIT,
             "minimum": 1,
-            "maximum": 1000
+            "maximum": LIMIT_MAX
         }),
     );
     schemas.insert(
