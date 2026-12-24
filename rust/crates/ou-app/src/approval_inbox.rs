@@ -906,6 +906,8 @@ pub struct ApprovalInboxParts {
     pub workspace_messaging: Arc<dyn ou_db_pg::workspace_messaging::WorkspaceMessaging>,
     /// Public base URL for dashboard links in refreshed chat messages.
     pub dashboard_url: Option<String>,
+    /// Optional Enterprise product branding name source for refreshed chat messages.
+    pub product_name: Option<Arc<dyn ou_ai::code_webhooks::ProductNameSource>>,
 }
 
 /// The inbox's state: every approval engine (Auto-Remediation, RunbookStep, SecurityPlaybook,
@@ -916,15 +918,15 @@ pub fn approval_inbox_state(
 ) -> UnifiedApprovalState {
     // An Ask AI answer decided here resumes its turn through Ask AI's own engine (#14462).
     let ask_ai = AskAiApprovals::new(Arc::clone(&parts.service)).with_turns(Arc::clone(&ai));
+    let mut auto_remediation =
+        AutoRemediationApprovals::new(parts.pool.clone(), Arc::clone(&parts.service))
+            .with_server_products(parts.products.clone())
+            .with_workspace_messaging(Arc::clone(&parts.workspace_messaging), parts.dashboard_url);
+    if let Some(product_name) = parts.product_name {
+        auto_remediation = auto_remediation.with_product_name(product_name);
+    }
     UnifiedApprovalState::new(ai)
-        .with_source(Arc::new(
-            AutoRemediationApprovals::new(parts.pool.clone(), Arc::clone(&parts.service))
-                .with_server_products(parts.products.clone())
-                .with_workspace_messaging(
-                    Arc::clone(&parts.workspace_messaging),
-                    parts.dashboard_url,
-                ),
-        ))
+        .with_source(Arc::new(auto_remediation))
         .with_source(Arc::new(
             RunbookStepApprovals::new(
                 Arc::clone(&parts.service),

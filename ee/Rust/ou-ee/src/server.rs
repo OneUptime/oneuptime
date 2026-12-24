@@ -60,7 +60,7 @@ use crate::billing_hooks::{
 };
 use crate::caller::EeAuth;
 use crate::cloud_marketplace_adapters::{CloudMarketplaceAdapters, CloudMarketplaceSettings};
-use crate::governance::validate_branding_image_data_url;
+use crate::governance::{validate_branding_image_data_url, SniffedImageKind};
 use crate::help_and_support::BrandingImageKind;
 use crate::license::{
     EnterpriseFeature, LicenseInputsLoader, LicenseProvider, LicenseServerRateLimiter,
@@ -881,8 +881,19 @@ impl EnterpriseModule for OneUptimeEnterprise {
             Some(cached) => cached,
             None => store.load_branding().await.ok()?,
         };
+        // Many mail clients draw neither SVG nor WebP.
+        let is_logo_email_safe = settings.logo_data_url.as_deref().is_some_and(|logo| {
+            validate_branding_image_data_url(logo, false).is_ok_and(|image| {
+                matches!(
+                    image.kind,
+                    SniffedImageKind::Png | SniffedImageKind::Jpeg | SniffedImageKind::Gif
+                )
+            })
+        });
         let branding = ProductBranding {
             product_name: settings.product_name,
+            website_url: settings.website_url,
+            is_logo_email_safe,
             favicon_url: settings
                 .favicon_data_url
                 .map(|_| BrandingImageKind::Favicon.public_path(settings.updated_at)),

@@ -1,8 +1,10 @@
 use super::runbook_and_jobs::AiBackedRunbookStepExecutor;
 use super::*;
+use crate::test_server::TestServer;
 use axum::body::Body;
 use axum::http::StatusCode;
 use http_body_util::BodyExt;
+use ou_ai::ProjectLlm;
 use ou_notifications::smpp_session::active_session_count;
 use ou_notifications::smpp_snpp::{decode_smpp_pdu, SmppCommandId, SMPP_HEADER_LENGTH};
 use ou_notifications::voice_sms::{
@@ -376,7 +378,7 @@ async fn ai_backed_runbook_step_executor_calls_real_project_llm_instead_of_echoi
 }
 
 #[tokio::test]
-async fn swappable_router_trims_trailing_slash_for_sentry_while_preserving_docs_redirects(
+async fn swappable_router_finds_a_route_with_a_slash_and_leaves_a_docs_folder_its_own(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let inner = Router::new()
         .route(
@@ -387,9 +389,10 @@ async fn swappable_router_trims_trailing_slash_for_sentry_while_preserving_docs_
                 },
             ),
         )
+        .route("/docs/{lang}", get(|| async { "docs" }))
         .route(
-            "/docs/en/intro/",
-            get(|| async { axum::http::StatusCode::MOVED_PERMANENTLY }),
+            "/docs/static/{*path}",
+            get(|uri: Uri| async move { uri.to_string() }),
         );
     let (_tx, rx) = watch::channel(Some(inner));
     let app = swappable_router(Router::new(), rx);
@@ -410,19 +413,22 @@ async fn swappable_router_trims_trailing_slash_for_sentry_while_preserving_docs_
         .to_bytes();
     assert_eq!(&bytes[..], b"envelope:42");
 
-    // Docs trailing slash stays intact so its canonical 301 handler fires.
-    let docs_resp = app
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/docs/en/intro/")
-                .body(axum::body::Body::empty())?,
-        )
-        .await?;
-    assert_eq!(
-        docs_resp.status(),
-        axum::http::StatusCode::MOVED_PERMANENTLY
-    );
+    // A page of the docs is found with a slash too, and a folder of their files keeps it.
+    for (uri, answer) in [
+        ("/docs/en/", "docs"),
+        ("/docs/en/?q=1", "docs"),
+        ("/docs/static/guide/", "/docs/static/guide/"),
+        ("/docs/static/guide/?v=1", "/docs/static/guide/?v=1"),
+        ("/docs/static/guide", "/docs/static/guide"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty())?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        let body = response.into_body().collect().await?.to_bytes();
+        assert_eq!(String::from_utf8_lossy(&body), answer, "{uri}");
+    }
     Ok(())
 }
 
@@ -530,5 +536,85 @@ async fn what_is_written_behind_is_written_before_the_server_stops(
     drain_handles(&handles(&client), Duration::from_millis(200)).await;
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(client.bytes_behind() > 0);
+    Ok(())
+}
+
+/// A model on the installation's own network (Ollama at a private address, the set-up the docs
+/// describe) answers a self-hosted server as installed. `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`
+/// keeps a project's own provider out of the private network, as OneUptime Cloud does; a global
+/// provider is the operator's and reaches it everywhere (`LLMService`'s egress guard).
+#[tokio::test]
+async fn a_model_at_a_private_address_answers_where_the_installation_lets_it(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let Some(server) = TestServer::start(&[]).await? else {
+        return Ok(());
+    };
+    let project = uuid::Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi")
+           VALUES ($1, 1, 'Acme', 'acme-llm', TRUE)"#,
+    )
+    .bind(project)
+    .execute(&server.pool)
+    .await?;
+    let use_a_provider = async |is_global: bool| {
+        sqlx::query(r#"DELETE FROM "LlmProvider""#)
+            .execute(&server.pool)
+            .await?;
+        // Nothing is at this address: a call let through finds nobody there.
+        sqlx::query(
+            r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType",
+                   "baseUrl", "modelName", "isDefault", "isGlobalLlm")
+               VALUES (gen_random_uuid(), 1, $1, 'Ollama', 'ollama-1', 'Ollama',
+                   'http://10.255.255.1:11434', 'llama3', $2, $3)"#,
+        )
+        .bind((!is_global).then_some(project))
+        .bind(!is_global)
+        .bind(is_global)
+        .execute(&server.pool)
+        .await
+    };
+    let answer = async |settings: &[(&str, &str)]| {
+        let mut env = server.env.clone();
+        for (name, value) in settings {
+            env.set(*name, *value);
+        }
+        let ai = super::ai_and_analytics::build_ai_core(WiringParts {
+            env: &env,
+            ..server.parts()
+        });
+        let mut request = ou_ai::service::AiLogRequest::new(
+            project,
+            "Workflow AI",
+            vec![ou_ai::llm::LLMMessage::user("ping")],
+        );
+        request.request_timeout_in_ms = Some(300);
+        request.request_retries = Some(0);
+        match ai.ai_service.execute_with_logging(request).await {
+            Ok(answer) => answer.content,
+            Err(error) => error.to_string(),
+        }
+    };
+    const REFUSED: &str = "Ollama API request failed: the LLM provider base URL points to an address OneUptime is not allowed to connect to.";
+    let blocking = [("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "true")];
+    let cloud = [("BILLING_ENABLED", "true")];
+
+    use_a_provider(false).await?;
+    let let_through = answer(&[]).await;
+    assert!(
+        let_through.starts_with("Ollama API request failed: ") && let_through != REFUSED,
+        "{let_through}"
+    );
+    assert_eq!(answer(&blocking).await, REFUSED);
+    assert_eq!(answer(&cloud).await, REFUSED);
+
+    use_a_provider(true).await?;
+    for settings in [&[][..], &blocking[..], &cloud[..]] {
+        let answer = answer(settings).await;
+        assert!(
+            answer.starts_with("Ollama API request failed: ") && answer != REFUSED,
+            "{settings:?}: {answer}"
+        );
+    }
     Ok(())
 }

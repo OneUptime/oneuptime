@@ -505,8 +505,12 @@ async fn each_frontend_is_served_as_node_serves_it() -> TestResult {
     Ok(())
 }
 
+/// An Enterprise build whose installation shows itself as `branding` says; `None` where its
+/// license does not allow it.
 #[derive(Debug)]
-struct BrandedEnterpriseBuild;
+struct BrandedEnterpriseBuild {
+    branding: Option<ProductBranding>,
+}
 
 #[async_trait]
 impl ou_app::EnterpriseModule for BrandedEnterpriseBuild {
@@ -519,12 +523,7 @@ impl ou_app::EnterpriseModule for BrandedEnterpriseBuild {
     }
 
     async fn product_branding(&self) -> Option<ProductBranding> {
-        Some(ProductBranding {
-            product_name: Some("Acme Status".to_string()),
-            favicon_url: Some("/api/branding/favicon?v=1".to_string()),
-            logo_url: Some("/api/branding/logo?v=1".to_string()),
-            dark_logo_url: None,
-        })
+        self.branding.clone()
     }
 
     async fn help_and_support_settings(&self) -> Result<Option<Value>, EnterpriseError> {
@@ -547,7 +546,14 @@ async fn enterprise_branding_and_help_and_support_are_carried_in_frontend_env() 
         ("VAPID_PRIVATE_KEY", concat!("configured-", "private")),
     ];
     let env = EnvSource::from_pairs(pairs);
-    let module: Arc<dyn ou_app::EnterpriseModule> = Arc::new(BrandedEnterpriseBuild);
+    let module: Arc<dyn ou_app::EnterpriseModule> = Arc::new(BrandedEnterpriseBuild {
+        branding: Some(ProductBranding {
+            product_name: Some("Acme Status".to_string()),
+            favicon_url: Some("/api/branding/favicon?v=1".to_string()),
+            logo_url: Some("/api/branding/logo?v=1".to_string()),
+            ..ProductBranding::default()
+        }),
+    });
     let enterprise = ou_app::edition::decide(&env, Some(module))?;
     let frontend =
         FrontendEnvironment::new(&env, &[], unreachable_pool()?).with_edition(&env, &enterprise);
@@ -596,6 +602,80 @@ async fn enterprise_branding_and_help_and_support_are_carried_in_frontend_env() 
     let oss_vars = oss_env.variables_for(true).await;
     assert!(!oss_vars.contains_key(PRODUCT_BRANDING_ENVIRONMENT_KEY));
     assert!(!oss_vars.contains_key(HELP_AND_SUPPORT_ENVIRONMENT_KEY));
+    Ok(())
+}
+
+/// What env.js carries as PRODUCT_BRANDING where the Enterprise module says `branding`.
+async fn branding_in_env_js(branding: Option<ProductBranding>) -> TestResult<Option<String>> {
+    let env = EnvSource::from_pairs([
+        ("VAPID_PUBLIC_KEY", "configured-public"),
+        ("VAPID_PRIVATE_KEY", concat!("configured-", "private")),
+    ]);
+    let module: Arc<dyn ou_app::EnterpriseModule> = Arc::new(BrandedEnterpriseBuild { branding });
+    let edition = ou_app::edition::decide(&env, Some(module))?;
+    let frontend =
+        FrontendEnvironment::new(&env, &[], unreachable_pool()?).with_edition(&env, &edition);
+    let script = frontend.script().await;
+    let variables = frontend.variables().await;
+    let carried = variables.get(PRODUCT_BRANDING_ENVIRONMENT_KEY);
+    assert_eq!(
+        script.contains(PRODUCT_BRANDING_ENVIRONMENT_KEY),
+        carried.is_some()
+    );
+    Ok(carried.and_then(Value::as_str).map(str::to_string))
+}
+
+/// `FrontendEnvironmentProductBranding.test.ts`: the key says that the installation may brand
+/// itself, which is what shows the White Label page in the Admin Dashboard, where a first name
+/// and logo are set.
+#[tokio::test]
+async fn env_js_says_that_the_installation_may_brand_itself_before_anything_is_set() -> TestResult {
+    assert_eq!(branding_in_env_js(None).await?, None);
+    assert_eq!(
+        branding_in_env_js(Some(ProductBranding::default()))
+            .await?
+            .as_deref(),
+        Some("{}")
+    );
+
+    let text = |value: &str| Some(value.to_string());
+    let whole = branding_in_env_js(Some(ProductBranding {
+        product_name: text("Acme \"Cloud\" & Co"),
+        website_url: text("https://acme.example"),
+        logo_url: text("/api/branding/logo?v=1"),
+        dark_logo_url: text("/api/branding/dark-logo?v=1"),
+        favicon_url: text("/api/branding/favicon?v=1"),
+        is_logo_email_safe: true,
+    }))
+    .await?
+    .ok_or("no branding")?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&whole)?,
+        json!({
+            "productName": "Acme \"Cloud\" & Co",
+            "websiteUrl": "https://acme.example",
+            "logoUrl": "/api/branding/logo?v=1",
+            "darkLogoUrl": "/api/branding/dark-logo?v=1",
+            "faviconUrl": "/api/branding/favicon?v=1",
+            "isLogoEmailSafe": true,
+        })
+    );
+
+    // Whether an email may carry the logo is said only of a logo, and what a page may not
+    // show is not sent to one.
+    let without_logo = branding_in_env_js(Some(ProductBranding {
+        product_name: text("Acme'; alert(1); //"),
+        website_url: text("javascript:alert(1)"),
+        logo_url: text("https://elsewhere.example/logo.png"),
+        is_logo_email_safe: true,
+        ..ProductBranding::default()
+    }))
+    .await?
+    .ok_or("no branding")?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&without_logo)?,
+        json!({ "productName": "Acme'; alert(1); //" })
+    );
     Ok(())
 }
 
@@ -719,7 +799,8 @@ async fn help_and_support_falls_back_to_defaults_when_enterprise_license_lapses(
         ("VAPID_PUBLIC_KEY", "configured-public"),
         ("VAPID_PRIVATE_KEY", concat!("configured-", "private")),
     ]);
-    let module: Arc<dyn ou_app::EnterpriseModule> = Arc::new(BrandedEnterpriseBuild);
+    let module: Arc<dyn ou_app::EnterpriseModule> =
+        Arc::new(BrandedEnterpriseBuild { branding: None });
     let enterprise = ou_app::edition::decide(&env, Some(Arc::clone(&module)))?;
 
     // 1. Frontend env.js: active license carries custom HELP_AND_SUPPORT; lapsed drops it.

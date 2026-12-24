@@ -3,6 +3,7 @@
 use crate::feeds::{StatusPageMaintenanceFeedData, StatusPageRssFeedData};
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, StatusCode};
+use ou_config::js;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::net::IpAddr;
@@ -14,21 +15,50 @@ use std::net::IpAddr;
 /// Default upstream product name.
 pub const DEFAULT_PRODUCT_NAME: &str = "OneUptime";
 
+/// The longest product name, counted as JavaScript counts it (`PRODUCT_NAME_MAX_LENGTH`):
+/// it sits in page titles, headers and email subjects.
+const PRODUCT_NAME_MAX_LENGTH: usize = 50;
+
 /// Neutral product branding metadata supplied by an enterprise or installation hook.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductBranding {
     /// Custom installation product name (`"OneUptime"` when unrenamed).
     pub product_name: Option<String>,
+    /// Where a "Powered by <name>" line links to. Without it, the line has no link.
+    #[serde(default)]
+    pub website_url: Option<String>,
     /// Optional custom browser favicon URL.
     pub favicon_url: Option<String>,
     /// Optional custom light-theme logo URL.
     pub logo_url: Option<String>,
     /// Optional custom dark-theme logo URL.
     pub dark_logo_url: Option<String>,
+    /// Whether the light-theme logo can go in an email: a PNG, JPEG or GIF. Many mail
+    /// clients draw neither SVG nor WebP.
+    #[serde(default)]
+    pub is_logo_email_safe: bool,
 }
 
 impl ProductBranding {
+    /// Only what a branding may show, each part only when it is usable, as
+    /// `ProductBrandingUtil.sanitize` keeps it: a name of at most 50 characters without line
+    /// breaks or `< > { }`, an http(s) website, and images that are paths on this host. The
+    /// rest is left out rather than shown.
+    #[must_use]
+    pub fn sanitized(&self) -> Self {
+        let image = |url: &Option<String>| url.clone().filter(|url| is_same_host_path(url));
+        let logo_url = image(&self.logo_url);
+        Self {
+            product_name: trimmed_if(self.product_name.as_deref(), is_usable_product_name),
+            website_url: trimmed_if(self.website_url.as_deref(), is_website_url),
+            favicon_url: image(&self.favicon_url),
+            is_logo_email_safe: self.is_logo_email_safe && logo_url.is_some(),
+            logo_url,
+            dark_logo_url: image(&self.dark_logo_url),
+        }
+    }
+
     /// Returns the effective product name (defaults to `"OneUptime"`).
     pub fn effective_product_name(&self) -> &str {
         self.product_name
@@ -51,6 +81,42 @@ impl ProductBranding {
                 .as_deref()
                 .is_some_and(|u| !u.trim().is_empty())
     }
+}
+
+/// `value` as JavaScript trims it, when `is_usable` says so of what is left.
+fn trimmed_if(value: Option<&str>, is_usable: impl Fn(&str) -> bool) -> Option<String> {
+    value
+        .map(js::trim)
+        .filter(|value| is_usable(value))
+        .map(str::to_string)
+}
+
+/// Whether a product may go by `name` (`ProductBrandingUtil.getProductNameProblem`).
+fn is_usable_product_name(name: &str) -> bool {
+    !name.is_empty()
+        && js::utf16_len(name) <= PRODUCT_NAME_MAX_LENGTH
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '<' | '>' | '{' | '}'))
+}
+
+/// Whether `url` is a whole http(s) address (`ProductBrandingUtil.isWebsiteUrl`).
+fn is_website_url(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(scheme, rest)| {
+        (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            && !rest.is_empty()
+            && !rest.starts_with(['/', '?', '#'])
+            && !rest.contains(js::is_whitespace)
+    })
+}
+
+/// Whether `url` is a path on this host, `/x`: never `//host`, which is another host, nor an
+/// address with a scheme (`ProductBrandingUtil.isSameHostPath`).
+fn is_same_host_path(url: &str) -> bool {
+    url.starts_with('/')
+        && !url.starts_with("//")
+        && !url.contains('\\')
+        && !url.contains(js::is_whitespace)
 }
 
 /// Trait hook providing active `ProductBranding` for `/manifest.json` and SPA HTML templates.

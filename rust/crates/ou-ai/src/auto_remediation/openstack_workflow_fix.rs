@@ -14,6 +14,7 @@
 //! `aiRemediationMode` is.
 
 use std::fmt;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
@@ -27,6 +28,7 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::code_webhooks::ProductNameSource;
 use crate::hooks::table;
 
 use super::command_plan::{CommandPlan, PlanExecutionStatus};
@@ -54,12 +56,15 @@ const WORKFLOW_PROPOSAL_NAME_PREFIX: &str = "Workflow \"";
 #[derive(Clone)]
 pub struct PgOpenStackFixProposer {
     remediation: RemediationServices,
+    /// Where the name the installation goes by is read, for the messages of a proposed fix.
+    product_name: Option<Arc<dyn ProductNameSource>>,
 }
 
 impl fmt::Debug for PgOpenStackFixProposer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PgOpenStackFixProposer")
             .field("remediation", &self.remediation)
+            .field("product_name", &self.product_name)
             .finish()
     }
 }
@@ -68,7 +73,17 @@ impl PgOpenStackFixProposer {
     /// Creates a new proposer backed by `remediation` (PostgreSQL pool, `PgService`, and
     /// `WorkspaceMessaging`).
     pub fn new(remediation: RemediationServices) -> Self {
-        Self { remediation }
+        Self {
+            remediation,
+            product_name: None,
+        }
+    }
+
+    /// Names the installation as `product_name` says each time a fix is proposed.
+    #[must_use]
+    pub fn with_product_name(mut self, product_name: Option<Arc<dyn ProductNameSource>>) -> Self {
+        self.product_name = product_name;
+        self
     }
 }
 
@@ -78,7 +93,14 @@ impl OpenStackFixProposer for PgOpenStackFixProposer {
         &self,
         request: OpenStackFixProposalRequest,
     ) -> Result<OpenStackFixProposalOutcome, WorkflowError> {
-        propose(&self.remediation, request).await
+        let Some(source) = &self.product_name else {
+            return propose(&self.remediation, request).await;
+        };
+        let named = self
+            .remediation
+            .clone()
+            .with_product_name(source.product_name().await);
+        propose(&named, request).await
     }
 }
 

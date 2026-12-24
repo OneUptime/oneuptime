@@ -71,36 +71,35 @@ async fn fixes_found(router: &axum::Router, host: &str) -> TestResult<Vec<String
     Ok(found)
 }
 
-/// What the machine the tests run on can have to fix, which a test cannot
-/// set: the ClickHouse every test shares has less room than the limit, or
-/// the tests running now hold nearly every connection of the PostgreSQL
-/// they share.
-const OF_THE_SHARED_MACHINE: [&str; 2] = ["clickhouse-disk", "postgres-connections"];
+/// What every new installation has to fix, as the Node release's had: the required steps of its
+/// server setup (`ServerSetupCheckTier.Required`), which these tests leave open.
+const OF_A_NEW_INSTALLATION: [&str; 3] = ["setup-email", "setup-https", "setup-signups"];
 
-/// `/status/health` answers "ok": OneUptime Health finds nothing to fix.
-/// Where all it finds is the machine's ([`OF_THE_SHARED_MACHINE`]), the
-/// server is "degraded", as any server is, and that is the answer checked;
-/// anything else to fix fails, named.
-async fn assert_health_ok(router: &axum::Router, host: &str, health: &Answer) -> TestResult {
-    if health.status == 200 {
-        assert_eq!(health.json()?, json!({"status": "ok"}));
-        return Ok(());
-    }
-    let found = fixes_found(router, host).await?;
-    let is_of_the_machine = |id: &String| OF_THE_SHARED_MACHINE.contains(&id.as_str());
-    if !found.is_empty() && found.iter().all(is_of_the_machine) {
-        eprintln!(
-            "This machine's datastores are nearly full ({found:?}): /status/health is \"degraded\", as it is on any server."
-        );
-        assert_eq!(health.status, 503);
-        assert_eq!(health.json()?, json!({"status": "degraded"}));
-        return Ok(());
-    }
-    Err(format!(
-        "/status/health answered {} {}: OneUptime Health finds to fix {found:?}",
-        health.status, health.body
-    )
-    .into())
+/// What the machine the tests run on can have to fix, which a test cannot
+/// set: the ClickHouse every test shares has less room than the limit, the
+/// tests running now hold nearly every connection of the PostgreSQL they
+/// share, or the Valkey they share says that the scheduled jobs of a test
+/// that is over no longer run.
+const OF_THE_SHARED_MACHINE: [&str; 3] = [
+    "clickhouse-disk",
+    "postgres-connections",
+    "scheduled-job-not-running",
+];
+
+/// `/status/health` says what OneUptime Health finds: a new installation is
+/// "degraded" until its setup is done, and has nothing else to fix but what
+/// the machine the tests run on has.
+async fn assert_health_of_a_new_installation(
+    router: &axum::Router,
+    host: &str,
+    health: &Answer,
+) -> TestResult {
+    let mut found = fixes_found(router, host).await?;
+    found.retain(|id| !OF_THE_SHARED_MACHINE.contains(&id.as_str()));
+    assert_eq!(found, OF_A_NEW_INSTALLATION, "{}", health.body);
+    assert_eq!(health.status, 503, "{}", health.body);
+    assert_eq!(health.json()?, json!({"status": "degraded"}));
+    Ok(())
 }
 
 /// This process recorded, lately, that OneUptime is receiving data.
@@ -741,7 +740,7 @@ async fn the_all_role_mounts_what_has_real_stores_on_its_stack() -> TestResult {
     receiving_is_recorded(&pool).await?;
     // /status/health runs live PgInstallationHealthFindings rather than returning unknown.
     let health = get(router, "/status/health", &[]).await?;
-    assert_health_ok(router, "oneuptime.example.com", &health).await?;
+    assert_health_of_a_new_installation(router, "oneuptime.example.com", &health).await?;
 
     // App-level admin & fleet routes (ou-admin) behind PgAuthResolver.
     let probe_sched = get(router, "/metrics/probe-scheduling", &own).await?;
@@ -1567,7 +1566,7 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
 
     // 1. Health & datastore status endpoints.
     let health = get(router, "/status/health", &own).await?;
-    assert_health_ok(router, "single-node.example.com", &health).await?;
+    assert_health_of_a_new_installation(router, "single-node.example.com", &health).await?;
     for path in [
         "/status/database",
         "/status/global-cache",
@@ -1806,4 +1805,79 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
     );
 
     Ok(())
+}
+
+/// A server that cannot send email any more pages nobody by email: OneUptime Health finds it, and
+/// `/status/health`, which an outside monitor watches, says that this server needs somebody.
+#[test]
+fn status_health_reflects_health_sources_attached_in_admin() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let pool = services.db.connect().await?;
+        let updated = sqlx::query(
+            r#"UPDATE "GlobalConfig"
+               SET "emailServerType" = 'Sendgrid',
+                   "sendgridApiKey" = 'SG.test-key',
+                   "sendgridFromEmail" = 'alerts@example.com',
+                   "sendgridFromName" = 'OneUptime',
+                   "serverSendingHealth" = $1
+               WHERE "deletedAt" IS NULL"#,
+        )
+        .bind(json!({
+            "email": {
+                "failingSince": "2026-10-01T00:00:00.000Z",
+                "lastError": "SMTP connection refused"
+            }
+        }))
+        .execute(&pool)
+        .await?;
+        if updated.rows_affected() == 0 {
+            sqlx::query(
+                r#"INSERT INTO "GlobalConfig" (
+                       "_id", "version", "emailServerType", "sendgridApiKey",
+                       "sendgridFromEmail", "sendgridFromName", "serverSendingHealth"
+                   ) VALUES ($1, 1, 'Sendgrid', 'SG.test-key', 'alerts@example.com', 'OneUptime', $2)"#,
+            )
+            .bind(uuid::Uuid::new_v4())
+            .bind(json!({
+                "email": {
+                    "failingSince": "2026-10-01T00:00:00.000Z",
+                    "lastError": "SMTP connection refused"
+                }
+            }))
+            .execute(&pool)
+            .await?;
+        }
+
+        let files = image()?;
+        let env = services.env(&[
+            ("ONEUPTIME_SECRET", CLUSTER),
+            ("ENCRYPTION_SECRET", ENCRYPTION_SECRET),
+            ("REGISTER_PROBE_KEY", PROBE_KEY),
+        ]);
+        let host = env.get("HOST").unwrap_or("localhost");
+        let server = compose(&env, files.path(), Vec::new()).await?;
+        mounted(&server).await?;
+
+        let found = fixes_found(&server.router, host).await?;
+        assert!(
+            found.iter().any(|id| id == "setup-email"),
+            "expected setup-email Fix finding from server_setup_source, got {found:?}"
+        );
+
+        let health = get(&server.router, "/status/health", &[("host", host)]).await?;
+        assert_eq!(
+            health.status, 503,
+            "GET /status/health must be degraded (503) when server_setup_source reports setup-email Fix: {}",
+            health.body
+        );
+        assert_eq!(health.json()?, json!({"status": "degraded"}));
+        let _ = server
+            .routes
+            .drain_background_tasks(Duration::from_secs(5))
+            .await;
+        Ok(())
+    })
 }

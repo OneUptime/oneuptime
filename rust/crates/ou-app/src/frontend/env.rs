@@ -14,7 +14,7 @@ use ou_db_pg::enterprise_features::{
 };
 use ou_frontend_host::spa::{
     frontend_environment, frontend_environment_script, inline_script_json, ProductBranding,
-    VAPID_PUBLIC_KEY_SETTING,
+    ProductBrandingProvider, VAPID_PUBLIC_KEY_SETTING,
 };
 use ou_notifications::push_support::load_or_create_vapid_keys_with_pool;
 use serde_json::{Map, Value};
@@ -22,7 +22,7 @@ use sqlx::PgPool;
 use tokio::sync::OnceCell;
 
 use crate::edition::{is_enterprise_edition_requested, Edition};
-use crate::enterprise::EnterpriseModule;
+use crate::enterprise::{EnterpriseBranding, EnterpriseModule};
 use crate::keys::DEFAULT_ENCRYPTION_SECRET;
 use crate::licensing::{server_features, LicensingRelay};
 
@@ -108,7 +108,8 @@ impl FrontendEnvironment {
 
     /// The variables, with the stored (or newly generated) browser-push key
     /// when the environment sets no key pair (Node's `VapidKeys.getPublicKey`)
-    /// and any active Enterprise `PRODUCT_BRANDING`.
+    /// and `PRODUCT_BRANDING`, while the installation may brand itself: without that, the
+    /// key is not there at all.
     pub async fn variables(&self) -> Map<String, Value> {
         self.variables_for(false).await
     }
@@ -128,13 +129,12 @@ impl FrontendEnvironment {
             }
         }
         if let Some(module) = self.enterprise.as_ref() {
-            if let Some(branding) = module.product_branding().await {
-                if let Some(serialized) = serialize_product_branding_env(&branding) {
-                    variables.insert(
-                        PRODUCT_BRANDING_ENVIRONMENT_KEY.to_string(),
-                        Value::String(serialized),
-                    );
-                }
+            let branding = EnterpriseBranding(Arc::clone(module));
+            if let Some(branding) = branding.current_branding().await {
+                variables.insert(
+                    PRODUCT_BRANDING_ENVIRONMENT_KEY.to_string(),
+                    Value::String(serialize_product_branding_env(&branding)),
+                );
             }
             if include_help_and_support
                 && help_and_support_is_active(self.enterprise_features.as_ref())
@@ -237,19 +237,27 @@ impl FrontendEnvironment {
     }
 }
 
-fn serialize_product_branding_env(branding: &ProductBranding) -> Option<String> {
-    let mut obj = Map::new();
+/// `branding` as env.js carries it, one JSON string (`ProductBrandingUtil.toEnvironmentValue`).
+/// `{}` when nothing of it is set: that the installation may brand itself is what shows the
+/// White Label page in the Admin Dashboard, where it is set.
+fn serialize_product_branding_env(branding: &ProductBranding) -> String {
+    let branding = branding.sanitized();
+    let mut carried = Map::new();
     for (key, value) in [
-        ("productName", branding.product_name.as_deref()),
-        ("faviconUrl", branding.favicon_url.as_deref()),
-        ("logoUrl", branding.logo_url.as_deref()),
-        ("darkLogoUrl", branding.dark_logo_url.as_deref()),
+        ("productName", branding.product_name),
+        ("websiteUrl", branding.website_url),
+        ("logoUrl", branding.logo_url),
+        ("darkLogoUrl", branding.dark_logo_url),
+        ("faviconUrl", branding.favicon_url),
     ] {
-        if let Some(trimmed) = value.map(str::trim).filter(|s| !s.is_empty()) {
-            obj.insert(key.to_string(), Value::String(trimmed.to_string()));
+        if let Some(value) = value {
+            carried.insert(key.to_string(), Value::String(value));
         }
     }
-    (!obj.is_empty()).then(|| Value::Object(obj).to_string())
+    if branding.is_logo_email_safe {
+        carried.insert("isLogoEmailSafe".to_string(), Value::Bool(true));
+    }
+    Value::Object(carried).to_string()
 }
 
 fn serialize_help_and_support_env(settings: &Value) -> Option<String> {

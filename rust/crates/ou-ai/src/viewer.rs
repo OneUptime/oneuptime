@@ -10,7 +10,9 @@ use serde_json::{Map, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
+use crate::ai_rules::RuleEntity;
 use crate::hooks::table;
+use crate::investigation_card::{bad_data, CardError};
 use crate::pipelines::{holds_any_permission, AiState};
 use crate::AiError;
 
@@ -44,6 +46,14 @@ impl Signal {
     pub(crate) const fn id(self) -> Uuid {
         match self {
             Self::Incident(id) | Self::Alert(id) => id,
+        }
+    }
+
+    /// Its kind, as OneUptime AI's rules name it.
+    pub(crate) const fn entity(self) -> RuleEntity {
+        match self {
+            Self::Incident(_) => RuleEntity::Incident,
+            Self::Alert(_) => RuleEntity::Alert,
         }
     }
 
@@ -106,20 +116,26 @@ impl Viewer {
 
     /// Whether they read the row `id` of `table` in this project (`findOneById` with their props).
     pub(crate) async fn reads(&self, table_name: &str, id: Uuid) -> Result<bool, AiError> {
+        match self.finds(table_name, id).await {
+            Ok(is_found) => Ok(is_found),
+            Err(error) if is_a_no(&error) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// [`Self::reads`], refused in the permission layer's own words when they may read none of
+    /// the table's rows.
+    async fn finds(&self, table_name: &str, id: Uuid) -> Result<bool, DbError> {
         let select = Map::from_iter(
             ["_id", "projectId"]
                 .into_iter()
                 .map(|column| (column.to_string(), Value::Bool(true))),
         );
-        let found = self
+        let row = self
             .service
             .find_one_by_id(table(table_name)?, id, Some(&select), &self.props)
-            .await;
-        match found {
-            Ok(row) => Ok(row.is_some_and(|row| self.is_this_project(row.get("projectId")))),
-            Err(error) if is_a_no(&error) => Ok(false),
-            Err(error) => Err(error.into()),
-        }
+            .await?;
+        Ok(row.is_some_and(|row| self.is_this_project(row.get("projectId"))))
     }
 
     /// Whether an update of the row `id` of `table` they made would change it
@@ -178,6 +194,29 @@ impl Viewer {
         Err(AiError::Forbidden(format!(
             "You do not have permission to {PAGE_NOW_ACTION}. This {} is private, so it is changed only with the permissions of the teams that own it and of the people named as its owners, and none of them lets you do this. Ask a Project Admin to give one of the teams that own it this permission, or to add you as an owner.",
             kind.noun
+        )))
+    }
+
+    /// Refuses Try again on `signal` unless they read it in this project and may change it
+    /// (`findTryAgainSubject`), in Node's words. Whether they may change it is a no when it could
+    /// not be told, as in Node.
+    pub(crate) async fn assert_may_try_again(&self, signal: Signal) -> Result<(), CardError> {
+        if !self.finds(signal.table(), signal.id()).await? {
+            return Err(bad_data(signal.not_found()));
+        }
+        match self.may_change(signal).await {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(
+                project_id = %self.project_id,
+                "AI: could not tell whether somebody may change the {} {}: {error}",
+                signal.word(),
+                signal.id()
+            ),
+        }
+        Err(CardError::NotAuthorized(format!(
+            "You do not have permission to change this {}, so you cannot ask OneUptime AI to try fixing it again.",
+            signal.word()
         )))
     }
 

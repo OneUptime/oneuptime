@@ -35,8 +35,6 @@ use ou_mcp::{
     PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend, PgMcpOAuthStore,
     PgProjectDirectory, PgProjectEventAccessGuard, WritePolicy,
 };
-use ou_model_hooks::record_entries::RecordFeeds;
-use ou_model_hooks::DashboardUrl;
 use ou_runbook::{DefaultWorkerStepExecutor, PgRunbookServerState, ServerSecurityConfig};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, McpOAuthRateLimitConfig, RateLimitStore,
@@ -45,39 +43,47 @@ use ou_security::{
 
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
-use crate::enterprise::EnterpriseContext;
 use crate::keys;
 use crate::mcp_docs::McpDocs;
 
 use super::core_and_notifications::ANALYTICS_ROUTER;
+use super::shared_wiring::{SharedWiring, WiringParts};
 use super::*;
 
-/// Shared AI stores & LLM service wired into both `ou_ai` and `ou_domain_incidents`.
-pub(super) struct AiCore {
+/// The project's AI, as every part of the server uses it: its store, what its use is counted
+/// and billed with, and the one service every model call goes through.
+#[derive(Clone)]
+pub(crate) struct AiCore {
     pub(super) store: Arc<ou_ai::store::pg::PgAiStore>,
     pub(super) usage: ou_ai::usage::AiUsage,
     pub(super) billing: ou_ai::billing::AiBilling,
     pub(super) llm: Arc<dyn ou_ai::LlmCompletionBackend>,
-    pub(super) ai_service: Arc<ou_ai::AiService>,
+    pub(crate) ai_service: Arc<ou_ai::AiService>,
     pub(super) notifier: Arc<dyn ou_ai::notifications::AiNotificationSender>,
     pub(super) dashboard_url: String,
     pub(super) has_charger: bool,
 }
 
-pub(super) fn build_ai_core(context: &Context<'_>) -> AiCore {
+/// The project's AI on `parts`. Every model call of the server goes through it - the API's, the
+/// chat's, and those of the jobs, the runbooks and the workflows - so all of them are held to
+/// the same rules: AI credits are recharged and their owners told, a failed charge is said in
+/// the operator's Slack channel (`NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE`), and a
+/// provider at a private address is refused where
+/// [`WiringParts::blocks_private_addresses`] says so.
+pub(super) fn build_ai_core(parts: WiringParts<'_>) -> AiCore {
     let store = Arc::new(ou_ai::store::pg::PgAiStore::new(
-        context.datastores.postgres.clone(),
-        context.database.service(),
+        parts.datastores.postgres.clone(),
+        parts.database.service(),
     ));
-    let counter = match context.datastores.cache.clone() {
+    let counter = match parts.datastores.cache.clone() {
         Some(valkey) => ou_ai::daily_usage::AiDailyUsageCounter::on_valkey(valkey.client().clone()),
         None => ou_ai::daily_usage::AiDailyUsageCounter::without_valkey(),
     };
     let guard = ou_ai::billing::RechargeGuard::new(
-        context.datastores.cache_backend(),
-        context.datastores.distributed_lock(),
+        parts.datastores.cache_backend(),
+        parts.datastores.distributed_lock(),
     );
-    let billing_enabled = crate::billing_enabled(context.env);
+    let billing_enabled = crate::billing_enabled(parts.env);
     let usage = ou_ai::usage::AiUsage::new(
         store.clone(),
         store.clone(),
@@ -86,21 +92,18 @@ pub(super) fn build_ai_core(context: &Context<'_>) -> AiCore {
         billing_enabled,
     );
     let mail = Arc::new(crate::mail::mail_service(
-        context.config,
-        context.env,
-        context.database,
-        Some(context.datastores.cache_backend()),
+        parts.config,
+        parts.env,
+        parts.database,
+        Some(parts.datastores.cache_backend()),
     ));
     let notifier = crate::ai_billing::build_ai_notifier(mail);
-    let dashboard_url = format!("{}/dashboard", context.config.base_url());
-    let operator_slack_webhook = context
-        .env
-        .get_non_empty("NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE");
-    let enterprise = EnterpriseContext::of(context);
-    let charger: Option<Arc<dyn ou_ai::billing::AiCreditCharger>> = context
+    let dashboard_url = parts.dashboard_url();
+    let charger = parts
         .edition
         .module()
-        .and_then(|module| module.billing_provider(&enterprise))
+        .and_then(|module| module.billing_provider(&parts.enterprise()))
+        .or_else(|| parts.database.billing_provider())
         .map(|provider| {
             Arc::new(crate::ai_billing::BillingProviderAiCreditCharger::new(
                 provider,
@@ -109,11 +112,15 @@ pub(super) fn build_ai_core(context: &Context<'_>) -> AiCore {
     let has_charger = charger.is_some();
     let billing = ou_ai::billing::AiBilling::new(store.clone(), guard, billing_enabled, charger)
         .with_notifier(Arc::clone(&notifier))
-        .with_operator_slack_webhook(operator_slack_webhook)
-        .with_atomic_cache(context.datastores.atomic_cache());
-    let block_private = code_hosts_block_private_addresses(context.env, &mut Vec::new());
-    let llm: Arc<dyn ou_ai::LlmCompletionBackend> =
-        Arc::new(ou_ai::LLMClient::new().with_block_private_addresses(block_private));
+        .with_operator_slack_webhook(
+            parts
+                .env
+                .get_non_empty("NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE"),
+        )
+        .with_atomic_cache(parts.datastores.atomic_cache());
+    let llm: Arc<dyn ou_ai::LlmCompletionBackend> = Arc::new(
+        ou_ai::LLMClient::new().with_block_private_addresses(parts.blocks_private_addresses()),
+    );
     let ai_service = Arc::new(
         ou_ai::AiService::new(
             store.clone(),
@@ -138,35 +145,51 @@ pub(super) fn build_ai_core(context: &Context<'_>) -> AiCore {
     }
 }
 
-/// Whether OneUptime AI can fix code in a project (`CodeFixReadiness`): its repositories and
-/// Runners read as OneUptime itself, its AI through `ai_core`. Global Runners stay out of a
-/// repository reached through its connection's own token where
+/// Whether OneUptime AI can fix code in a project (`CodeFixReadiness`): its repositories, read
+/// through `readers`, and Runners as OneUptime itself, its AI through `ai`. Global Runners stay
+/// out of a repository reached through its connection's own token where
 /// [`keeps_connection_tokens_off_global_runners`] says so.
-pub(super) fn code_fix_readiness(context: &Context<'_>, ai_core: &AiCore) -> Arc<CodeFixReadiness> {
+pub(super) fn code_fix_readiness(
+    parts: WiringParts<'_>,
+    ai: &AiCore,
+    readers: ou_ai::code_task::RepositoryReaders,
+) -> Arc<CodeFixReadiness> {
     let readiness = CodeFixReadiness::new(
-        context.database.service(),
-        context.datastores.postgres.clone(),
-        ai_core.store.clone(),
-        ai_core.store.clone(),
-        ai_core.billing.clone(),
-        keeps_connection_tokens_off_global_runners(context),
+        parts.database.service(),
+        parts.datastores.postgres.clone(),
+        ai.store.clone(),
+        ai.store.clone(),
+        ai.billing.clone(),
+        keeps_connection_tokens_off_global_runners(parts.env),
     );
-    Arc::new(readiness.with_readers(repository_readers(context)))
+    Arc::new(readiness.with_readers(readers))
 }
 
 /// What repositories' files are read with: GitHub's as the GitHub App, every other's through
 /// its connection and the egress guard.
-pub(super) fn repository_readers(context: &Context<'_>) -> ou_ai::code_task::RepositoryReaders {
-    let code_hosts = ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
-        context.database.service(),
-        code_hosts_block_private_addresses(context.env, &mut Vec::new()),
-    );
-    let readers = ou_ai::code_task::RepositoryReaders::new(context.database.service())
-        .with_code_hosts(code_hosts);
-    match github_app(context.env) {
+pub(super) fn repository_readers(parts: WiringParts<'_>) -> ou_ai::code_task::RepositoryReaders {
+    let readers = ou_ai::code_task::RepositoryReaders::new(parts.database.service())
+        .with_code_hosts(code_hosts(parts));
+    match github_app(parts.env) {
         Some(app) => readers.with_github_app(Arc::new(app)),
         None => readers,
     }
+}
+
+/// What a repository's shipped commits and pull requests are read with (`get_change_details`,
+/// #16581): GitHub's as the GitHub App, every other's through its connection.
+pub(super) fn code_host_commits(parts: WiringParts<'_>) -> CodeHostCommits {
+    let commits = CodeHostCommits::new(parts.database.service()).with_code_hosts(code_hosts(parts));
+    match github_app(parts.env) {
+        Some(app) => commits.with_github_app(Arc::new(app)),
+        None => commits,
+    }
+}
+
+/// The GitLab, Forgejo, Gitea and Git servers of the projects' connections, reached through the
+/// egress guard.
+fn code_hosts(parts: WiringParts<'_>) -> CodeHosts {
+    CodeHosts::guarded(parts.database.service(), parts.blocks_private_addresses())
 }
 
 /// What the OneUptime AI buttons of an exception's page ask through: the project's AI, and
@@ -199,9 +222,11 @@ pub(crate) fn github_app(env: &EnvSource) -> Option<ou_ai::GitHubApp> {
     )
 }
 
-/// Whether the GitLab, Forgejo, Gitea and Git servers this server reaches are reached with
+/// Whether the servers a project names - its Git servers, its AI providers - are reached with
 /// private addresses kept out: on OneUptime Cloud, and wherever
-/// `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` says so (`DataSourceEgressGuard`).
+/// `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` says so (`DataSourceEgressGuard`). A self-hosted server
+/// reaches a private address unless that setting is on, so an AI model on the installation's own
+/// network (Ollama) works as installed.
 pub(crate) fn code_hosts_block_private_addresses(
     env: &EnvSource,
     warnings: &mut Vec<ou_config::ConfigWarning>,
@@ -217,129 +242,117 @@ pub(crate) fn code_hosts_block_private_addresses(
 
 /// Whether global Runners stay out of repositories reached with their connection's own token:
 /// on OneUptime Cloud, and wherever `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY` says so.
-pub(super) fn keeps_connection_tokens_off_global_runners(context: &Context<'_>) -> bool {
-    crate::billing_enabled(context.env)
-        || context
-            .env
+pub(super) fn keeps_connection_tokens_off_global_runners(env: &EnvSource) -> bool {
+    crate::billing_enabled(env)
+        || env
             .get_non_empty("GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY")
             .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
 }
 
-/// The AI routes on PostgreSQL (`PgAiStore` + `PgAiPipelinesStore`), as Node's
-/// `AIService`, `AIBillingService`, and AI pipeline routers serve them.
-fn build_code_task_api_state(
-    context: &Context<'_>,
-    resolver: &Arc<dyn AuthResolver>,
-    ai_core: &AiCore,
-    code_fix_readiness: &Arc<CodeFixReadiness>,
+/// Code's tasks (`CodeTaskRuns`): what its routes serve, and what everything else starts a task
+/// with - OneUptime AI in the chat, over MCP and in an investigation, a saving's pull request,
+/// and the background jobs, which start as OneUptime itself the second round of a regressed fix
+/// (#14464), the pull requests AI Insights opens on its own (#14466) and the lasting pull request
+/// of a kubectl fix a GitOps controller puts back (#14900).
+pub(super) fn code_task_api_state(
+    parts: WiringParts<'_>,
+    ai: &AiCore,
+    readiness: &Arc<CodeFixReadiness>,
     live: &ou_ai::code_fix::live::CodeTaskLive,
+    telemetry: Arc<dyn ou_ai::code_task::telemetry::TelemetryReads>,
 ) -> Arc<ou_ai::code_task::CodeTaskApiState> {
     // The writes are refused while the server has Code switched off (`SERVER_PRODUCTS` and
     // what an admin saved), count Try again presses where every replica counts them, and
     // make a task's turns one at a time under a lock every replica takes.
     let mut warnings = Vec::new();
-    let server_products = ou_db_pg::server_products::ServerProducts::from_env(
-        context.database.service(),
-        context.env,
-        &mut warnings,
-    );
+    let server_products =
+        ServerProducts::from_env(parts.database.service(), parts.env, &mut warnings);
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
     let mut code_state = ou_ai::code_task::CodeTaskApiState::new(
-        Arc::clone(resolver),
-        context.database.service(),
-        context.datastores.postgres.clone(),
-        ai_core.store.clone(),
-        ai_core.store.clone(),
-        ai_core.usage.clone(),
-        ai_core.billing.clone(),
+        parts.resolver(),
+        parts.database.service(),
+        parts.datastores.postgres.clone(),
+        ai.store.clone(),
+        ai.store.clone(),
+        ai.usage.clone(),
+        ai.billing.clone(),
     )
     .with_server_products(server_products)
-    .with_try_again_counters(context.datastores.atomic_cache())
-    .with_dashboard_url(format!("{}/dashboard", context.config.base_url()))
+    .with_try_again_counters(parts.datastores.atomic_cache())
+    .with_dashboard_url(parts.dashboard_url())
     .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
-        context.datastores.cache.as_deref(),
+        parts.datastores.cache.as_deref(),
     ))
     .with_connection_tokens_kept_off_global_runners(keeps_connection_tokens_off_global_runners(
-        context,
+        parts.env,
     ))
     // A repository's branches and files are read from its Git server: GitHub as the GitHub
     // App, every other through its connection and the egress guard.
-    .with_code_hosts(ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
-        context.database.service(),
-        code_hosts_block_private_addresses(context.env, &mut Vec::new()),
-    ));
-    if let Some(github_app) = github_app(context.env) {
+    .with_code_hosts(code_hosts(parts));
+    if let Some(github_app) = github_app(parts.env) {
         code_state = code_state.with_github_app(Arc::new(github_app));
     }
     // A pull request asked for from a step of a fix is said on its incident's or alert's feed
     // and channels, linking to its task, in the name the installation goes by.
     code_state =
-        code_state.with_workspace_messaging(Arc::new(context.database.workspace_messaging()));
-    if let Some(module) = context.edition.module() {
-        code_state = code_state.with_product_name(Arc::new(crate::enterprise::EnterpriseBranding(
-            Arc::clone(module),
-        )));
+        code_state.with_workspace_messaging(Arc::new(parts.database.workspace_messaging()));
+    if let Some(product_name) = parts.product_name() {
+        code_state = code_state.with_product_name(product_name);
     }
-    // The traces and logs a person adds to a request, as their own pages show them.
-    let telemetry = crate::code_task_telemetry::AnalyticsTelemetryReads::new(analytics_state(
-        context,
-        Arc::clone(resolver),
-    ));
     // Fix with AI on an exception finding starts the exception's own AI task, as its page
     // starts it (#15135).
     let exception_fixes = ou_ai::code_fix::exception_fix::ExceptionFixes::new(
-        context.database.service(),
-        context.datastores.postgres.clone(),
-        Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
-        Arc::clone(code_fix_readiness),
+        parts.database.service(),
+        parts.datastores.postgres.clone(),
+        Arc::clone(&ai.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
+        Arc::clone(readiness),
     );
     // A regressed fix's second round is told the occurrences of its exception since its
     // deploy (#14464). A person asks for a pull request's production review, by its number or
     // again, on the queue the review jobs carry out.
     code_state = code_state
         .with_live(live.clone())
-        .with_telemetry(Arc::new(telemetry))
+        // The traces and logs a person adds to a request, as their own pages show them.
+        .with_telemetry(telemetry)
         .with_exception_fixes(exception_fixes)
-        .with_clickhouse(context.datastores.clickhouse.clone())
+        .with_clickhouse(parts.datastores.clickhouse.clone())
         .with_production_reviews(crate::production_reviews::ask(
-            context.env,
-            context.datastores,
-            context.database,
+            parts.env,
+            parts.datastores,
+            parts.database,
         ))
         // An outside pull request registered to be followed is read on its host first, as
         // Node's `LinkedPullRequestReader` reads it (#14464).
         .with_linked_pull_requests(Arc::new(crate::database::linked_pull_request_reader(
-            context.env,
-            &context.database.service(),
+            parts.env,
+            &parts.database.service(),
         )));
     Arc::new(code_state)
 }
 
-struct AiPipelineStateInputs {
-    resolver: Arc<dyn AuthResolver>,
-    ai_core: AiCore,
-    live: ou_ai::code_fix::live::CodeTaskLive,
+/// What the AI pipelines' routes ask about beside the shared parts.
+struct AiPipelineChecks {
     products: ServerProducts,
     block_private: bool,
     suggested_fixes: ou_ai::code_fix::suggested_fixes::SuggestedFixes,
-    code_state: Arc<ou_ai::code_task::CodeTaskApiState>,
 }
 
+/// The AI pipelines' state: Ask AI, the investigations, the insights and the fixes, on
+/// PostgreSQL (`PgAiPipelinesStore`), through the project's AI.
 fn build_ai_pipeline_state(
     context: &Context<'_>,
-    inputs: AiPipelineStateInputs,
+    shared: &SharedWiring,
+    checks: AiPipelineChecks,
 ) -> Arc<ou_ai::AiState> {
-    let AiPipelineStateInputs {
-        resolver,
-        ai_core,
-        live,
+    let AiPipelineChecks {
         products,
         block_private,
         suggested_fixes,
-        code_state,
-    } = inputs;
+    } = checks;
+    let ai_core = shared.ai.clone();
+    let parts = WiringParts::of(context);
     let default_provider = ou_ai::LLMProviderConfig {
         llm_type: ou_ai::LlmType::OpenAI,
         api_key: None,
@@ -362,7 +375,7 @@ fn build_ai_pipeline_state(
             keys::encryption_secret(context.env),
             context.env.previous_encryption_secret(),
         )
-        .with_live(live),
+        .with_live(shared.live.clone()),
     );
     let log_store = ai_core.store.clone() as Arc<dyn ou_ai::store::AiLogStore>;
     let external_mcp = external_mcp_access(context.env, context.datastores, context.database);
@@ -372,7 +385,7 @@ fn build_ai_pipeline_state(
         ai_core.llm,
         pipeline_store,
     )
-    .with_auth_resolver(resolver)
+    .with_auth_resolver(parts.resolver())
     // Every model call of the pipelines through the project's AI service (#14462, #14466).
     .with_project_llm(Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>)
     .with_llm_provider_store(ai_core.store.clone() as Arc<dyn ou_ai::store::LlmProviderStore>)
@@ -438,11 +451,11 @@ fn build_ai_pipeline_state(
     // `ServerProductRoutes` refuse them (#14462).
     .with_server_products(products)
     .with_suggested_fixes(suggested_fixes)
-    .with_code_tasks(Arc::clone(&code_state))
+    .with_code_tasks(Arc::clone(&shared.code_tasks))
     // Global Runners stay out of repositories reached with their connection's own token on
     // OneUptime Cloud, and wherever GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY says so.
     .with_connection_tokens_kept_off_global_runners(keeps_connection_tokens_off_global_runners(
-        context,
+        context.env,
     ))
     // The different wrong keys each client sends for an AI agent or a Runner on the code-fix
     // routes, counted in Valkey with the Runner routes' count.
@@ -455,7 +468,11 @@ fn build_ai_pipeline_state(
     )
     // Each person's reads of an AI fix's round and presses of Try again, counted in Valkey
     // with Code's Try again.
-    .with_remediation_round_counters(context.datastores.atomic_cache());
+    .with_remediation_round_counters(context.datastores.atomic_cache())
+    .with_enterprise_features(context.database.enterprise_features())
+    .with_remediation_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
+        context.datastores.cache.as_deref(),
+    ));
     if let Some(ch_client) = ai_clickhouse_query_client(context.env, &context.datastores.clickhouse)
     {
         state_builder = state_builder.with_clickhouse_client(ch_client);
@@ -469,29 +486,17 @@ fn build_ai_pipeline_state(
     }
     // Code fixes' pull requests are opened, and AI reviews posted, as the OneUptime GitHub
     // App; with none configured, both are refused, saying so.
-    let gh_app = github_app(context.env).map(Arc::new);
-    if let Some(app) = &gh_app {
-        state_builder = state_builder.with_github_app(Arc::clone(app));
+    if let Some(app) = github_app(context.env) {
+        state_builder = state_builder.with_github_app(Arc::new(app));
     }
-    // `get_change_details` reads shipped commits and PRs from connected repositories through
-    // the GitHub App or code host connections, matching MCP (#16581).
-    let mut code_commits = CodeHostCommits::new(context.database.service()).with_code_hosts(
-        CodeHosts::guarded(context.database.service(), inputs.block_private),
-    );
-    if let Some(app) = &gh_app {
-        code_commits = code_commits.with_github_app(Arc::clone(app));
-    }
-    let code_commits = Arc::new(code_commits);
-    ou_ai::change_code::install_code_host_commits(Arc::clone(&code_commits));
-    state_builder = state_builder.with_code_commits(code_commits);
     // The pull request a task asked from a step of an AI fix opens is linked on the fix's
     // incident's or alert's feed and channels, in the name the installation goes by.
-    let product_name: Option<Arc<dyn ou_ai::code_webhooks::ProductNameSource>> =
-        context.edition.module().map(|module| {
-            Arc::new(crate::enterprise::EnterpriseBranding(Arc::clone(module)))
-                as Arc<dyn ou_ai::code_webhooks::ProductNameSource>
-        });
+    let product_name = parts.product_name();
+    if let Some(name) = product_name.as_ref() {
+        state_builder = state_builder.with_product_name(Arc::clone(name));
+    }
     state_builder = state_builder
+        .with_code_commits(Arc::clone(&shared.code_commits))
         .with_pull_request_opened(Arc::new(
             ou_ai::auto_remediation::pull_request_notes::FixPullRequestNotes::new(
                 context.datastores.postgres.clone(),
@@ -506,47 +511,24 @@ fn build_ai_pipeline_state(
             Arc::new(PgResourceScopeStore::new(
                 context.datastores.postgres.clone(),
             )),
-        )));
-    // The code agent's production telemetry tools resolve which services a repository serves
-    // with the app's repository readers and read audience (#14464).
-    let repo_readers = repository_readers(context);
-    ou_ai::code_reads::install_repository_readers(Arc::new(repo_readers.clone()));
-    // Route remediation and covered-alert feed notes through RecordFeeds so Slack, Microsoft
-    // Teams, Mattermost, and Matrix channels receive updates (#16411).
-    ou_ai::remediation::install_record_feeds(RecordFeeds::new(
-        DashboardUrl::from_env(context.env),
-        Arc::new(context.database.workspace_messaging()),
-    ));
-    // Ask AI's docs search/read, chat code writes, Data Security cloud responses, and Data
-    // Security AI proposal execution (#16084, A4-T8-02).
-    crate::ai_startup_backends::install_ai_toolbox_backends_with_data_security(
-        &context.files.app(),
-        context.datastores.postgres.clone(),
-        context.database.service(),
-        Some(context.datastores.clickhouse.clone()),
-        Some(Arc::clone(&code_state)),
-        context.env,
-        code_hosts_block_private_addresses(context.env, &mut Vec::new()),
-        github_app(context.env).map(Arc::new),
-    );
-    state_builder = state_builder.with_telemetry_scope(Arc::new(
-        ou_ai::code_fix::telemetry_scope::TelemetryScope::new(
-            context.database.service(),
-            context.datastores.postgres.clone(),
-        )
-        .with_readers(repo_readers),
-    ));
+        )))
+        // The code agent's production telemetry tools resolve which services a repository
+        // serves with the app's repository readers and read audience (#14464).
+        .with_telemetry_scope(Arc::new(
+            ou_ai::code_fix::telemetry_scope::TelemetryScope::new(
+                context.database.service(),
+                context.datastores.postgres.clone(),
+            )
+            .with_readers(shared.repository_readers.clone()),
+        ));
     Arc::new(state_builder)
 }
 
-pub(super) fn ai(
-    context: &Context<'_>,
-    builder: &mut Builder,
-    resolver: Arc<dyn AuthResolver>,
-    ai_core: AiCore,
-    code_fix_readiness: Arc<CodeFixReadiness>,
-) -> Arc<ou_ai::code_task::CodeTaskApiState> {
+/// The AI routes, Code's among them, on the shared parts.
+pub(super) fn ai(context: &Context<'_>, builder: &mut Builder, shared: &SharedWiring) {
     let feature_set = Some(FeatureSet::BaseApi);
+    let resolver = WiringParts::of(context).resolver();
+    let (ai_core, code_state) = (&shared.ai, &shared.code_tasks);
     let state = ou_ai::api::AiApiState::new(
         Arc::clone(&resolver),
         ai_core.store.clone(),
@@ -559,20 +541,11 @@ pub(super) fn ai(
         AI_ROUTER,
         Router::new().nest("/api", ou_ai::build_router(Arc::new(state))),
     );
-    // What a code-fix run does reaches its open pages as it happens.
-    let live = ou_ai::code_fix::live::CodeTaskLive::new(
-        context.datastores.postgres.clone(),
-        context.database.emitters().realtime,
-    );
-    let code_state =
-        build_code_task_api_state(context, &resolver, &ai_core, &code_fix_readiness, &live);
-    // A saving's pull request starts its task through Code's own state (#14929).
-    let for_savings = Arc::clone(&code_state);
     // The fix pull request of an investigation, from the record's AI card: Code's gate,
     // repositories and runs, its repository resolved as a fix's is.
     let suggested_fixes = ou_ai::code_fix::suggested_fixes::SuggestedFixes::new(
-        Arc::clone(&code_state),
-        Arc::clone(&code_fix_readiness),
+        Arc::clone(code_state),
+        Arc::clone(&shared.code_fix_readiness),
     );
     // What OneUptime AI learned about a service, on its page, read with the viewer's own
     // permissions (#14411).
@@ -588,10 +561,10 @@ pub(super) fn ai(
         CODE_TASK_ROUTER,
         Router::new().nest(
             "/api",
-            ou_ai::code_task::build_code_task_router(Arc::clone(&code_state))
+            ou_ai::code_task::build_code_task_router(Arc::clone(code_state))
                 .merge(build_ai_readiness_router(
                     Arc::clone(&resolver),
-                    code_fix_readiness,
+                    Arc::clone(&shared.code_fix_readiness),
                 ))
                 .merge(service_knowledge),
         ),
@@ -610,7 +583,7 @@ pub(super) fn ai(
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
     let connection_state = ou_ai::code_connect::CodeConnectionApiState::guarded(
-        Arc::clone(&resolver),
+        resolver,
         context.database.service(),
         block_private,
         products.clone(),
@@ -624,17 +597,13 @@ pub(super) fn ai(
             ou_ai::code_connect::build_code_connection_router(Arc::new(connection_state)),
         ),
     );
-    let has_charger = ai_core.has_charger;
     let pipeline_state = build_ai_pipeline_state(
         context,
-        AiPipelineStateInputs {
-            resolver,
-            ai_core,
-            live,
+        shared,
+        AiPipelineChecks {
             products,
             block_private,
             suggested_fixes,
-            code_state: Arc::clone(&code_state),
         },
     );
     let pipeline_wiring = vec![(
@@ -642,7 +611,7 @@ pub(super) fn ai(
         pipeline_state.counts_wrong_agent_keys_together(),
     )];
     // The approval inbox, each kind of approval decided through its own engine (#14411).
-    let inbox_parts = approval_inbox_parts(context);
+    let inbox_parts = approval_inbox_parts(context, shared);
     let products = inbox_parts.products.clone();
     let approvals = Arc::new(crate::approval_inbox::approval_inbox_state(
         Arc::clone(&pipeline_state),
@@ -655,7 +624,7 @@ pub(super) fn ai(
         ou_ai::closed_loop::ClosedLoopState::new(
             Arc::clone(&pipeline_state),
             approvals,
-            code_state,
+            Arc::clone(code_state),
             context.database.service(),
             context.datastores.cache_backend(),
         )
@@ -677,20 +646,22 @@ pub(super) fn ai(
             .merge(closed_loop),
     );
     builder.wired(AI_PIPELINES_ROUTER, pipeline_wiring);
-    if !has_charger {
+    if !ai_core.has_charger {
         builder.lacks(
             feature_set,
             "AI credits charged to a payment method (POST /api/ai/recharge, Auto Recharge)",
             AI_CHARGES_LACK,
         );
     }
-    for_savings
 }
 
 /// What the approval inbox reads and decides with: the runbook engine on the runbook store,
 /// queuing a run to go on as the runbook routes do, the workflow engine on the approval
 /// requests the workflow routes keep, and the products switched off on this server.
-fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::ApprovalInboxParts {
+fn approval_inbox_parts(
+    context: &Context<'_>,
+    shared: &SharedWiring,
+) -> crate::approval_inbox::ApprovalInboxParts {
     let runbook_store = Arc::new(
         ou_runbook::PgRunbookStore::new(context.datastores.postgres.clone())
             .with_encryption_secrets(
@@ -721,16 +692,14 @@ fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::Approva
         pool: context.datastores.postgres.clone(),
         runbook_store,
         runbook_engine: runbook.engine(),
-        workflow_engine: crate::workflow::engine_with_env(
-            context.datastores,
-            context.database,
-            context.config,
-            context.env,
-            context.edition,
+        workflow_engine: crate::workflow::engine(
+            WiringParts::of(context),
+            Arc::clone(&shared.ai.ai_service),
         ),
         products,
         workspace_messaging: Arc::new(context.database.workspace_messaging()),
         dashboard_url: Some(context.config.base_url().to_owned()),
+        product_name: WiringParts::of(context).product_name(),
     }
 }
 
@@ -781,6 +750,25 @@ pub(crate) fn ai_clickhouse_query_client(
             None
         }
     }
+}
+
+/// OneUptime AI's read-only tools for the chat apps and for the workflows' AI steps. Each reads as
+/// whoever it answers: the caller asks them [`for_viewer`](ou_ai::ObservabilityToolExecutor).
+pub(crate) fn read_only_ai_tools(
+    parts: WiringParts<'_>,
+) -> Arc<dyn ou_ai::ObservabilityToolExecutor> {
+    let postgres = &parts.datastores.postgres;
+    Arc::new(
+        ou_ai::ProjectScopedToolExecutor::new(
+            postgres.clone(),
+            ai_clickhouse_query_client(parts.env, &parts.datastores.clickhouse),
+        )
+        .with_telemetry_read_scopes(Arc::new(
+            ou_analytics_api::read_scope::ReadScopes::new(Arc::new(PgResourceScopeStore::new(
+                postgres.clone(),
+            ))),
+        )),
+    )
 }
 
 /// Releases AI first-responder holds in PostgreSQL when a responder clicks
@@ -841,41 +829,53 @@ impl AnalyticsRealtimeEmitter for RealtimeAnalyticsEmitterAdapter {
     }
 }
 
+/// What the analytics API reads and writes with, telling callers apart with `resolver`.
 fn analytics_state(
-    context: &Context<'_>,
+    parts: WiringParts<'_>,
     resolver: Arc<dyn AuthResolver>,
 ) -> Arc<AnalyticsApiState> {
-    let scopes = PgResourceScopeStore::new(context.datastores.postgres.clone());
+    let scopes = PgResourceScopeStore::new(parts.datastores.postgres.clone());
     let callers = AuthenticatedCallers::new(resolver, Arc::new(scopes));
     // Each project's Prometheus- and Loki-compatible queries a minute, counted in Valkey,
     // which every server shares (`COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE`).
     let mut warnings = Vec::new();
     let query_limit = CompatibleQueryRateLimit::from_env(
-        Arc::new(CacheRateLimitStore::new(context.datastores.app_cache())),
-        context.env,
+        Arc::new(CacheRateLimitStore::new(parts.datastores.app_cache())),
+        parts.env,
         &mut warnings,
     );
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
-    let realtime_emitter = context.database.realtime_model_emitter().map(|emitter| {
+    let realtime_emitter = parts.database.realtime_model_emitter().map(|emitter| {
         Arc::new(RealtimeAnalyticsEmitterAdapter(emitter)) as Arc<dyn AnalyticsRealtimeEmitter>
     });
     Arc::new(
-        AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
-            .with_cache(SnappedWindowCache::new(context.datastores.cache_backend()))
-            .with_pg_pool(context.datastores.postgres.clone())
-            .with_encryption_secret(keys::encryption_secret(context.env))
-            .with_previous_encryption_secret(context.env.previous_encryption_secret())
+        AnalyticsApiState::new(parts.datastores.clickhouse.clone(), Arc::new(callers))
+            .with_cache(SnappedWindowCache::new(parts.datastores.cache_backend()))
+            .with_pg_pool(parts.datastores.postgres.clone())
+            .with_encryption_secret(keys::encryption_secret(parts.env))
+            .with_previous_encryption_secret(parts.env.previous_encryption_secret())
             .with_compatible_query_limit(Arc::new(query_limit))
             // Where a merge of exceptions is recorded for the person who asked (Node's
             // `TelemetryExceptionMerge.recordInAuditLog`).
             .with_audit_log(crate::enterprise::audit_log_recorder(
-                context.edition.module(),
-                context.datastores,
+                parts.edition.module(),
+                parts.datastores,
             ))
             .with_realtime_emitter(realtime_emitter),
     )
+}
+
+/// The traces, logs and profiles the analytics API answers with, for whoever OneUptime AI reads
+/// them for: the person who asked, or OneUptime itself in a job.
+pub(super) fn telemetry_reads(
+    parts: WiringParts<'_>,
+) -> Arc<dyn ou_ai::code_task::telemetry::TelemetryReads> {
+    let state = analytics_state(parts, parts.resolver());
+    Arc::new(crate::code_task_telemetry::AnalyticsTelemetryReads::new(
+        state,
+    ))
 }
 
 /// The ClickHouse models' API. Under /api, where Node's BaseAPI mounts TelemetryAPI, the
@@ -887,7 +887,7 @@ pub(super) fn analytics(
     exception_ai: ExceptionAi,
 ) {
     let feature_set = Some(FeatureSet::BaseApi);
-    let state = analytics_state(context, resolver);
+    let state = analytics_state(WiringParts::of(context), resolver);
     let wiring = vec![(
         "limits_compatible_queries",
         state.compatible_query_limit().is_some(),
@@ -1056,16 +1056,6 @@ pub(super) fn mcp(context: &Context<'_>, builder: &mut Builder) {
         allow_destructive: env.parse_switch("MCP_ALLOW_DESTRUCTIVE", true, false, &mut warnings),
     };
     let server_products = ServerProducts::from_env(context.database.service(), env, &mut warnings);
-    // get_change_details reads what a deploy shipped from its repository's host: GitHub's
-    // through the App, any other's through its connection, as the code tools reach them.
-    let mut code_commits =
-        CodeHostCommits::new(context.database.service()).with_code_hosts(CodeHosts::guarded(
-            context.database.service(),
-            code_hosts_block_private_addresses(env, &mut warnings),
-        ));
-    if let Some(app) = github_app(env) {
-        code_commits = code_commits.with_github_app(Arc::new(app));
-    }
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
@@ -1093,15 +1083,18 @@ pub(super) fn mcp(context: &Context<'_>, builder: &mut Builder) {
             // A tool of a product switched off on this server is refused.
             .with_server_products(server_products)
             // What is normal for a metric is read where no route answers it.
-            .with_analytics(analytics_state(context, Arc::clone(&resolver)));
-    // start_code_task asks AI in Code as Code's own routes do; without them, it says so.
-    if let Some(code_tasks) = builder.code_tasks.clone() {
-        backend = backend.with_code_tasks(code_tasks);
-    }
-    // get_ai_outcomes reads AI Results as its routes do; without them, it says so.
-    if let Some(ai_outcomes) = builder.ai_outcomes.clone() {
-        backend = backend.with_ai_outcomes(ai_outcomes);
-    }
+            .with_analytics(analytics_state(
+                WiringParts::of(context),
+                Arc::clone(&resolver),
+            ));
+    // start_code_task asks AI in Code as Code's own routes do, and get_ai_outcomes reads AI
+    // Results as its routes do.
+    let shared = builder.shared(context);
+    backend = backend
+        .with_code_tasks(Arc::clone(&shared.code_tasks))
+        .with_ai_outcomes(Arc::new(crate::incidents::DomainAiOutcomes(Arc::clone(
+            &shared.incidents.state,
+        ))));
     // trigger_workflow starts a run by hand as Run Workflow does, on the workflow tables and
     // queue the workflow routes write.
     backend =
@@ -1111,9 +1104,11 @@ pub(super) fn mcp(context: &Context<'_>, builder: &mut Builder) {
             context.env,
             Arc::clone(&resolver),
         )));
-    backend = backend.with_code_commits(Arc::new(code_commits));
+    // get_change_details reads what a deploy shipped from its repository's host: GitHub's
+    // through the App, any other's through its connection, as the code tools reach them.
+    backend = backend.with_code_commits(Arc::clone(&shared.code_commits));
     // search_code and read_code_file read a repository's files as Code's pages do.
-    backend = backend.with_code_readers(Arc::new(repository_readers(context)));
+    backend = backend.with_code_readers(Arc::new(shared.repository_readers.clone()));
     // search_docs and read_docs read the docs /docs serves; without them, they say so.
     match McpDocs::from_app_files(&context.files.app()) {
         Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),

@@ -39,10 +39,12 @@ use crate::AiError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_base_api::AuthResolver;
+use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::AtomicCacheBackend;
 #[cfg(any(test, feature = "testkit"))]
 use ou_cache::{DistributedLock, LocalCacheBackend};
 use ou_code_host::github::app::GitHubApp;
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
@@ -636,6 +638,12 @@ pub struct AiState {
     /// (`BILLING_ENABLED || DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, matching Node's
     /// `DataSourceEgressGuard`, #16577). Defaults to `true` (fail-closed).
     pub(super) block_private_addresses: bool,
+    /// Enterprise product branding name source used when refreshing auto-remediation chat cards.
+    pub(super) product_name: Option<Arc<dyn crate::code_webhooks::ProductNameSource>>,
+    /// Enterprise features source used by setup actions (e.g. gating SCIM Push Groups locks).
+    pub(super) enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
+    /// Per-subject distributed lock semaphore used by `POST /api/auto-remediation/try-again`.
+    pub(super) remediation_locks: Semaphore,
 }
 
 impl std::fmt::Debug for AiState {
@@ -813,6 +821,9 @@ impl AiState {
             code_tasks: None,
             code_commits: None,
             block_private_addresses: true,
+            product_name: None,
+            enterprise_features: None,
+            remediation_locks: Semaphore::in_process(),
         }
     }
 
@@ -1111,6 +1122,36 @@ impl AiState {
         self
     }
 
+    /// Attaches the Enterprise product branding name source used when refreshing kept
+    /// auto-remediation approval messages in Slack/Teams.
+    #[must_use]
+    pub fn with_product_name(
+        mut self,
+        product_name: Arc<dyn crate::code_webhooks::ProductNameSource>,
+    ) -> Self {
+        self.product_name = Some(product_name);
+        self
+    }
+
+    /// Attaches the server's live [`EnterpriseFeatures`] so setup actions (such as
+    /// `invite_people`'s SCIM Push Groups check) follow active Enterprise license state.
+    #[must_use]
+    pub fn with_enterprise_features(
+        mut self,
+        enterprise_features: Arc<dyn EnterpriseFeatures>,
+    ) -> Self {
+        self.enterprise_features = Some(enterprise_features);
+        self
+    }
+
+    /// Attaches the distributed [`Semaphore`] used to serialize per-subject
+    /// `POST /api/auto-remediation/try-again` evaluations across replicas.
+    #[must_use]
+    pub fn with_remediation_locks(mut self, locks: Semaphore) -> Self {
+        self.remediation_locks = locks;
+        self
+    }
+
     /// Attaches a [`ClosedLoopEventPublisher`] so insight triage, deploy regression, and
     /// code-fix verdict/CI status updates publish closed-loop events for MCP SSE & webhooks.
     pub fn with_closed_loop_publisher(
@@ -1207,6 +1248,7 @@ impl AiState {
             plan_limits: self.plan_limits.clone(),
             run_feed: self.run_feed.clone(),
             code_tasks: self.code_tasks.clone(),
+            enterprise_features: self.enterprise_features.clone(),
         })
     }
 

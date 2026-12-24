@@ -807,23 +807,32 @@ fn normalize_static_case(path: &str) -> Option<String> {
     None
 }
 
+/// `path` as its route is looked for: without its trailing slashes, as Express finds a route
+/// whether its address ends in a slash or not. A folder of the docs' own files (`/docs/static/`)
+/// keeps its slash: asked for without one, it is answered with a redirect to its address with one,
+/// as `serve-static` answers it, so taking that slash off again would send a browser round in
+/// circles.
+pub(crate) fn without_trailing_slashes(path: &str) -> &str {
+    let is_docs_folder = path
+        .strip_prefix("/docs/static/")
+        .is_some_and(|folder| !folder.trim_matches('/').is_empty());
+    if path.len() <= 1 || is_docs_folder {
+        return path;
+    }
+    match path.trim_end_matches('/') {
+        "" => "/",
+        stripped => stripped,
+    }
+}
+
 /// Normalizes a request path before Axum routing (Express default parity:
 /// neither `strict` nor `caseSensitive`):
-/// - Strips trailing slashes from non-root paths while preserving `"/"`.
+/// - Strips trailing slashes (`without_trailing_slashes`).
 /// - Canonicalizes known static route segments case-insensitively while
 ///   preserving path parameters (secret keys, UUIDs, base64 tokens, slugs,
 ///   and asset filenames) in their exact original case.
 pub fn normalize_path(path: &str) -> Cow<'_, str> {
-    let trimmed = if path.len() > 1 {
-        let stripped = path.trim_end_matches('/');
-        if stripped.is_empty() {
-            "/"
-        } else {
-            stripped
-        }
-    } else {
-        path
-    };
+    let trimmed = without_trailing_slashes(path);
 
     if trimmed.bytes().any(|b| b.is_ascii_uppercase())
         || trimmed.contains("pusherservice")
@@ -1036,10 +1045,13 @@ mod tests {
     use super::*;
     use axum::body::{Body, Bytes};
     use axum::extract::{Path, Query};
-    use axum::http::header::{CONNECTION, CONTENT_ENCODING};
+    use axum::http::header::{CONNECTION, CONTENT_ENCODING, LOCATION};
     use axum::http::Request as HttpRequest;
     use axum::routing::{get, post, put};
     use http_body_util::BodyExt as _;
+    use ou_frontend_host::docs::{
+        DocsContentStore, DocsEngine, DocsPlaceholderContext, DocsScreenManifest,
+    };
     use ou_ingest::auth::{TelemetryKeyPolicy, TelemetryState};
     use ou_ingest::compatible;
     use ou_security::http_guards::{
@@ -1598,6 +1610,82 @@ mod tests {
         assert_eq!(large_resp.status(), StatusCode::OK);
         let large_body: Value = serde_json::from_slice(&read_body(large_resp).await?)?;
         assert_eq!(large_body, json!({ "bytes": over_one_mib.len() }));
+        Ok(())
+    }
+
+    /// A folder of the docs' own files is served at its address with a slash, which it redirects
+    /// to: with the slash taken off again a browser went round in circles (#16897). Every other
+    /// address of the docs and the API reference is found with a slash and without.
+    #[tokio::test]
+    async fn a_docs_folder_keeps_its_slash_and_every_other_address_loses_it() -> TestResult {
+        for (asked, routed) in [
+            ("/docs/static/guide/", "/docs/static/guide/"),
+            ("/docs/static/guide", "/docs/static/guide"),
+            (
+                "/docs/static/images/screens/",
+                "/docs/static/images/screens/",
+            ),
+            ("/docs/static/", "/docs/static"),
+            ("/docs/static//", "/docs/static"),
+            ("/docs/", "/docs"),
+            ("/docs/fr/", "/docs/fr"),
+            ("/docs/llms.txt/", "/docs/llms.txt"),
+            ("/reference/", "/reference"),
+            ("/reference/en/introduction/", "/reference/en/introduction"),
+            ("/reference/static/", "/reference/static"),
+            ("//", "/"),
+        ] {
+            assert_eq!(normalize_path(asked), routed, "{asked}");
+        }
+
+        let tmp = tempfile::tempdir()?;
+        let static_dir = tmp.path().join("static");
+        std::fs::create_dir_all(static_dir.join("guide"))?;
+        std::fs::write(
+            static_dir.join("guide").join("index.html"),
+            b"<html><body>Guide Index</body></html>",
+        )?;
+        let docs_engine = DocsEngine::new(
+            "https://oneuptime.example",
+            Vec::new(),
+            DocsContentStore {
+                content_root: None,
+                static_root: Some(static_dir),
+                memory_pages: HashMap::new(),
+            },
+            DocsPlaceholderContext::default(),
+            DocsScreenManifest::default(),
+            HashMap::new(),
+        );
+        let app = wrap(Arc::new(docs_engine).into_router(), &default_settings());
+
+        let redirect_resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/docs/static/guide")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(redirect_resp.status(), StatusCode::MOVED_PERMANENTLY);
+        assert_eq!(
+            redirect_resp
+                .headers()
+                .get(LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("/docs/static/guide/")
+        );
+
+        let index_resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/docs/static/guide/")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(index_resp.status(), StatusCode::OK);
+        let html = String::from_utf8(read_body(index_resp).await?)?;
+        assert!(html.contains("Guide Index"), "{html}");
         Ok(())
     }
 }

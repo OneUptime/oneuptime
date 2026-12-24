@@ -1,7 +1,10 @@
 //! First-responder paging, AI insights, and auto-remediation pipeline handlers.
 
 use super::*;
-use crate::auto_remediation::approval::{Approver, Decision, Person};
+use crate::api::PROJECT_ID_REQUIRED_MESSAGE;
+use crate::auto_remediation::approval::{
+    approver_must_be_a_person_message, Approver, Decision, Person,
+};
 use crate::auto_remediation::cloud_dry_run;
 use crate::auto_remediation::command_plan::CommandPlan;
 use crate::auto_remediation::round::{
@@ -10,14 +13,15 @@ use crate::auto_remediation::round::{
     is_terminal_run_status, to_lifecycle_events_json, to_round_run_json, RoundTryAgainRefusal,
 };
 use crate::auto_remediation::suggestion::Subject;
-use crate::fix_rules::{evaluate_rules_for_alert, evaluate_rules_for_incident};
+use crate::fix_rules::{try_again_for_subject, RemediationTryAgainOutcome};
 use crate::governance::AI_REMEDIATION_EXECUTION_FEATURE;
 use crate::investigation::release_first_responder_holds_in_pg_with_feed;
-use crate::investigation_report::did_not_finish;
+use crate::investigation_card::{bad_data, viewer_of, CardError, TenantCheck};
+use crate::investigation_report::{did_not_finish, is_uuid};
 use crate::remediation::{
     approve_and_execute_suggestion_pg, compute_remediation_plan_fingerprint,
-    installed_record_feeds, is_valid_plan_fingerprint, post_remediation_feed_with_feeds,
-    PLAN_CHANGED_MESSAGE,
+    is_valid_plan_fingerprint, post_remediation_feed_with_feeds, record_feeds_for_remediation,
+    resolve_product_name, PLAN_CHANGED_MESSAGE,
 };
 use crate::store::{
     AiInsightAction, AiRunRecord, AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate,
@@ -31,10 +35,8 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::Json;
 use chrono::{DateTime, Utc};
-use ou_db_pg::server_products::ProductKey;
+use ou_db_pg::server_products::{product_off_message, ProductKey};
 use ou_db_pg::InteractionProps;
-use ou_model_hooks::record_entries::RecordFeeds;
-use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::sync::Arc;
@@ -47,6 +49,10 @@ use uuid::Uuid;
 /// are not read.
 pub const INVESTIGATION_FIXES_NOT_WIRED_MESSAGE: &str = "OneUptime AI's fixes from an investigation, a trace, a service or a profile are read from PostgreSQL, which this server's AI store is not on.";
 
+/// Refuses while the product of the incident or the alert `body` is about is switched off on this
+/// server (`ServerProductRoutes.refuseWhileOffFor(ProductsOfRequest.incidentOrAlert)`): the kind
+/// its `subjectType` names, else that of each ID it carries. Read from the request alone, so the
+/// answer is the same whoever asks and whatever they may read.
 async fn assert_incident_or_alert_products_enabled(
     state: &AiState,
     body: &Map<String, Value>,
@@ -54,13 +60,26 @@ async fn assert_incident_or_alert_products_enabled(
     let Some(products) = state.server_products() else {
         return Ok(());
     };
-    if opt_str(body, "incidentId").is_some_and(|s| !s.trim().is_empty()) {
-        products.assert_product_is_on(ProductKey::Incidents).await?;
+    let text = |key: &str| {
+        body.get(key)
+            .and_then(Value::as_str)
+            .map(ou_config::js::trim)
+            .unwrap_or_default()
+    };
+    let asked_about: &[ProductKey] = match text("subjectType") {
+        "incident" => &[ProductKey::Incidents],
+        "alert" => &[ProductKey::Alerts],
+        _ => match (!text("incidentId").is_empty(), !text("alertId").is_empty()) {
+            (true, true) => &[ProductKey::Incidents, ProductKey::Alerts],
+            (true, false) => &[ProductKey::Incidents],
+            (false, true) => &[ProductKey::Alerts],
+            (false, false) => &[],
+        },
+    };
+    match products.first_off(asked_about).await {
+        Some(off) => Err(AiError::Forbidden(product_off_message(off))),
+        None => Ok(()),
     }
-    if opt_str(body, "alertId").is_some_and(|s| !s.trim().is_empty()) {
-        products.assert_product_is_on(ProductKey::Alerts).await?;
-    }
-    Ok(())
 }
 
 pub(super) async fn first_responder_page_now(
@@ -488,6 +507,10 @@ pub(super) async fn auto_remediation_approve(
                 Approver::NotSignedIn(acting_user.as_deref().and_then(|s| Uuid::parse_str(s).ok()))
             }
         };
+        let product_name = resolve_product_name(state.product_name.as_ref()).await;
+        approver
+            .user_id()
+            .map_err(|_| AiError::BadData(approver_must_be_a_person_message(&product_name)))?;
         let outcome = approve_and_execute_suggestion_pg(
             pool,
             project_uuid,
@@ -510,7 +533,7 @@ pub(super) async fn auto_remediation_approve(
                 pool,
                 messaging,
                 state.dashboard_url.as_deref(),
-                crate::auto_remediation::DEFAULT_PRODUCT_NAME,
+                &product_name,
                 project_uuid,
                 suggestion_uuid,
             )
@@ -952,12 +975,10 @@ pub(super) async fn auto_remediation_dismiss(
             updated.runbook_name_snapshot.as_deref(),
             opt_str(&body, "from"),
         );
-        let feeds = state
-            .workspace_messaging
-            .as_ref()
-            .map_or_else(installed_record_feeds, |messaging| {
-                RecordFeeds::new(DashboardUrl::default(), Arc::clone(messaging))
-            });
+        let feeds = record_feeds_for_remediation(
+            state.dashboard_url.as_deref(),
+            state.workspace_messaging.as_ref(),
+        );
         let _ = post_remediation_feed_with_feeds(
             pool,
             &feeds,
@@ -973,11 +994,12 @@ pub(super) async fn auto_remediation_dismiss(
             state.workspace_messaging.as_deref(),
             Uuid::parse_str(suggestion_id),
         ) {
+            let product_name = resolve_product_name(state.product_name.as_ref()).await;
             crate::auto_remediation::chat_message::refresh_kept_messages(
                 pool,
                 messaging,
                 state.dashboard_url.as_deref(),
-                crate::auto_remediation::DEFAULT_PRODUCT_NAME,
+                &product_name,
                 pid,
                 sid,
             )
@@ -1267,80 +1289,84 @@ pub(super) fn js_trim_lowercase(text: &str) -> String {
     ou_model_hooks::js::trim(&text.to_lowercase()).to_string()
 }
 
+/// The incident or the alert a Try again names in its body (`findTryAgainSubject`): one of the
+/// two, by a valid ID.
+fn try_again_signal(body: &Map<String, Value>) -> Result<Signal, CardError> {
+    let id_of = |key: &str| match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) if id.is_empty() => Ok(None),
+        Some(value) => value
+            .as_str()
+            .map(ou_config::js::trim)
+            .filter(|id| is_uuid(id))
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .map(Some)
+            .ok_or_else(|| bad_data(format!("{key} must be a valid ID."))),
+    };
+    match (id_of("incidentId")?, id_of("alertId")?) {
+        (Some(incident), None) => Ok(Signal::Incident(incident)),
+        (None, Some(alert)) => Ok(Signal::Alert(alert)),
+        _ => Err(bad_data("Send exactly one of incidentId and alertId.")),
+    }
+}
+
+/// Try again on the Remediation step of an incident's or an alert's AI card: OneUptime AI decides
+/// again, now, how to fix it, with the project's settings of now. Refused in Node's order: somebody
+/// who pressed it too often, a record whose product is switched off, somebody who is not signed in
+/// or not in the project, a record they do not read or may not change, and one OneUptime AI does
+/// not decide about now. The step reads the new decision itself, so the answer only says that there
+/// is one.
 pub(super) async fn auto_remediation_try_again(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    assert_incident_or_alert_products_enabled(&state, &body).await?;
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+) -> Result<Json<Value>, CardError> {
+    let caller = identify_caller(&state, &headers, Some(&body)).await?;
     // Every Try again a person presses, this one and a round's.
     count_round_request(&state, caller.as_ref(), RoundBucket::TryAgain).await?;
-    let project_id = require_authorized_project_id(
-        &body,
-        caller.as_ref(),
-        member_or(&state, caller.as_ref(), PipelineAccess::Write),
-    )?;
-    state
-        .gate_ai_call(&project_id, AI_REMEDIATION_EXECUTION_FEATURE, None, None)
-        .await?;
-    let inc = opt_str(&body, "incidentId");
-    let al = opt_str(&body, "alertId");
-    if inc.is_some() && al.is_some() {
-        return Err(AiError::BadData(
-            "Send only one of incidentId or alertId.".to_string(),
-        ));
+    assert_incident_or_alert_products_enabled(&state, &body).await?;
+    let member = refuse_anonymous(caller)?
+        .map(|caller| viewer_of(caller, TenantCheck::Member))
+        .transpose()?;
+    let project_id = match &member {
+        Some(member) => member.tenant,
+        // Where nobody is asked to sign in, the request names its project.
+        None => opt_str(&body, "projectId")
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| bad_data(PROJECT_ID_REQUIRED_MESSAGE))?,
+    };
+    let signal = try_again_signal(&body)?;
+    if let Some(member) = &member {
+        Viewer::of(&state, Some(&member.props), &project_id.to_string())
+            .ok_or_else(|| {
+                AiError::Internal(
+                    "This server cannot tell who may change an incident or an alert, so OneUptime AI did not decide again."
+                        .to_string(),
+                )
+            })?
+            .assert_may_try_again(signal)
+            .await?;
     }
-    if inc.is_none() && al.is_none() {
-        return Err(AiError::BadData(
-            "incidentId or alertId is required.".to_string(),
-        ));
+    let pool = state.pipeline_store.pg_pool().ok_or_else(|| {
+        AiError::Internal(
+            "This server keeps no decisions in PostgreSQL, so OneUptime AI did not decide again."
+                .to_string(),
+        )
+    })?;
+    let entity = signal.entity();
+    let tried = try_again_for_subject(
+        pool,
+        &state.remediation_locks,
+        project_id,
+        entity,
+        signal.id(),
+    )
+    .await
+    .map_err(AiError::Internal)?;
+    match tried {
+        RemediationTryAgainOutcome::Evaluated => Ok(Json(json!({ "result": "Evaluated" }))),
+        RemediationTryAgainOutcome::Refused(refusal) => Err(bad_data(refusal.message(entity))),
     }
-    // The record read and changeable with the person's own permissions (`findTryAgainSubject`).
-    if let Some(viewer) = Viewer::of(&state, caller.as_ref(), &project_id) {
-        let signal = if let Some(id) = inc {
-            Uuid::parse_str(id.trim())
-                .map(Signal::Incident)
-                .map_err(|_| AiError::BadData("incidentId must be a valid ID.".to_string()))?
-        } else {
-            Uuid::parse_str(al.unwrap_or_default().trim())
-                .map(Signal::Alert)
-                .map_err(|_| AiError::BadData("alertId must be a valid ID.".to_string()))?
-        };
-        viewer.assert_reads(signal).await?;
-        if !viewer.may_change(signal).await? {
-            return Err(AiError::Forbidden(format!(
-                "You do not have permission to change this {}, so you cannot ask OneUptime AI to try fixing it again.",
-                signal.word()
-            )));
-        }
-    }
-
-    if let (Some(pool), Ok(pid)) = (state.pipeline_store.pg_pool(), Uuid::parse_str(&project_id)) {
-        let outcome = if let Some(inc_str) = inc {
-            let inc_uuid = Uuid::parse_str(inc_str)
-                .map_err(|_| AiError::BadData("Invalid incidentId.".to_string()))?;
-            evaluate_rules_for_incident(pool, pid, inc_uuid)
-                .await
-                .map_err(AiError::BadData)?
-        } else {
-            let al_str = al.unwrap_or_default();
-            let al_uuid = Uuid::parse_str(al_str)
-                .map_err(|_| AiError::BadData("Invalid alertId.".to_string()))?;
-            evaluate_rules_for_alert(pool, pid, al_uuid)
-                .await
-                .map_err(AiError::BadData)?
-        };
-        return Ok(Json(json!({
-            "result": "Evaluated",
-            "decisionId": outcome.decision_id.to_string(),
-            "suggestionIds": outcome.suggestion_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
-            "startedRunbookExecutionIds": outcome.started_runbook_execution_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
-            "ok": true
-        })));
-    }
-
-    Ok(Json(json!({ "result": "Evaluated", "ok": true })))
 }
 
 fn fix_subject(fix: &AutoRemediationSuggestionRecord) -> Option<Subject> {

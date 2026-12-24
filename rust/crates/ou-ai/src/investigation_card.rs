@@ -32,6 +32,7 @@ use uuid::Uuid;
 
 use crate::agentic::ObservabilityToolExecutor;
 use crate::ai_rules::{picked_llm_provider_id, RuleEntity};
+use crate::api::{NOT_AUTHORIZED_FOR_PROJECT_MESSAGE, PROJECT_ID_REQUIRED_MESSAGE};
 use crate::ask_ai::store::ThreadSubject;
 use crate::ask_ai::tools::reads_all_of_tool;
 use crate::auto_remediation::suggestion::Subject as RemediationSubject;
@@ -75,13 +76,6 @@ const USER_SESSION_REQUIRED_MESSAGE: &str = "A logged-in user session is require
 /// What a request without a project is told (`assertTenantScoped`).
 const TENANT_REQUIRED_MESSAGE: &str =
     "Project ID is required. Please pass the project ID in the 'tenantid' header.";
-
-/// What a request without a project is told (`assertAuthenticatedProjectMember`).
-const PROJECT_ID_REQUIRED_MESSAGE: &str = "Project ID is required";
-
-/// What a caller outside the project is told (`NotAuthorizedException`).
-const NOT_AUTHORIZED_FOR_PROJECT_MESSAGE: &str =
-    "You are not authorized to access this project's data.";
 
 /// What a verdict on a run that is not the subject's completed investigation is told.
 const VERDICT_RUN_NOT_FOUND_MESSAGE: &str = "The selected completed AI investigation does not exist for this subject — refresh the page before recording a verdict.";
@@ -395,13 +389,21 @@ pub(crate) async fn viewer(
     body: &Map<String, Value>,
     check: TenantCheck,
 ) -> Result<Viewer, CardError> {
-    let mut props = authenticate_user(state, headers, Some(body))
+    let caller = authenticate_user(state, headers, Some(body))
         .await?
         .ok_or_else(|| {
             CardError::Ai(AiError::Unauthorized(
                 USER_SESSION_REQUIRED_MESSAGE.to_string(),
             ))
         })?;
+    viewer_of(caller, check)
+}
+
+/// [`viewer`], of somebody whose credentials a route read before.
+pub(crate) fn viewer_of(
+    mut props: InteractionProps,
+    check: TenantCheck,
+) -> Result<Viewer, CardError> {
     let user_id = props
         .user_id
         .as_deref()

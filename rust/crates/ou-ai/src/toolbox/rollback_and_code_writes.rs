@@ -15,6 +15,7 @@ use crate::pipelines::OpenPullRequestCap;
 use crate::recent_changes::{ChangeFields, RecordedChange};
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDateTime, Utc};
+use ou_db_pg::{InteractionProps, UpdateBy, WriteSource};
 use ou_workflow::builder::{
     build_graph_from_draft, check_workflow_draft, lint_graph, read_workflow_draft,
 };
@@ -790,7 +791,14 @@ impl PgClickHouseToolExecutor {
             );
         }
 
-        let mut update_by = ou_db_pg::UpdateBy::by_id(workflow_id, patch.clone(), props.clone());
+        // As the person: what they may not change in the Builder, this does not. Saying the change
+        // is Ask AI's, so the version history keeps it as a version of its own, and the version
+        // before it is the workflow just as Ask AI found it.
+        let ask_ai_props = InteractionProps {
+            write_source: Some(WriteSource::AskAi),
+            ..props.clone()
+        };
+        let mut update_by = UpdateBy::by_id(workflow_id, patch.clone(), ask_ai_props);
         if updates_graph {
             update_by
                 .misc_data_props

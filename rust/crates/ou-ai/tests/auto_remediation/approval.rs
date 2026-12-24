@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
@@ -13,15 +14,23 @@ use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_task::{
     build_code_task_router, CodeTaskApiState, DECLARED_CODE_NOT_DECLARED_MESSAGE,
 };
+use ou_ai::code_webhooks::ProductNameSource;
 use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::store::pg::PgAiStore;
+use ou_ai::unified_approval::{
+    ApprovalContext, ApprovalSource, AutoRemediationApprovals, UnifiedApprovalDecisionAction,
+    UnifiedApprovalDecisionRequest,
+};
 use ou_ai::usage::AiUsage;
 use ou_ai::{
     approve_and_execute_suggestion_pg, build_app_pipelines_router, evaluate_rules_for_incident,
     AiState, LLMProviderConfig, LlmType, PgAiPipelinesStore,
 };
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
-use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::workspace_messaging::WorkspaceMessageBlocks;
+use ou_db_pg::{
+    InteractionProps, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -30,29 +39,25 @@ use crate::support::{TestResult, World};
 
 /// The AI routes as the server serves them - the pipelines', and Code's, which ask for a fix's
 /// step in the code that declares it - over the world's database, and who signs in.
-struct Server<'a> {
+pub(crate) struct Server<'a> {
     world: &'a World,
-    people: Arc<InMemoryAuthResolver>,
+    pub(crate) people: Arc<InMemoryAuthResolver>,
     app: Router,
 }
 
 /// Somebody signed in.
-struct Member {
-    id: Uuid,
-    token: String,
+pub(crate) struct Member {
+    pub(crate) id: Uuid,
+    pub(crate) token: String,
 }
 
 impl<'a> Server<'a> {
-    fn new(world: &'a World) -> Self {
-        Self::counting_rounds_in(world, None)
+    pub(crate) fn new(world: &'a World) -> Self {
+        Self::with(world, |state| state)
     }
 
-    /// The same, counting each person's reads of a fix's round and presses of Try again in
-    /// `counters`.
-    fn counting_rounds_in(
-        world: &'a World,
-        counters: Option<Arc<dyn ou_cache::AtomicCacheBackend>>,
-    ) -> Self {
+    /// The same, its AI routes given what `equip` gives them.
+    pub(crate) fn with(world: &'a World, equip: impl FnOnce(AiState) -> AiState) -> Self {
         let people = Arc::new(InMemoryAuthResolver::new("approval-secret"));
         people.add_project(ProjectAuthState {
             project_id: world.project_id.to_string(),
@@ -75,10 +80,7 @@ impl<'a> Server<'a> {
             Arc::clone(&world.services.db),
         )))
         .with_auth_resolver(people.clone());
-        let state = match counters {
-            Some(counters) => state.with_remediation_round_counters(counters),
-            None => state,
-        };
+        let state = equip(state);
         state.register_project(world.project_id.to_string(), 10_000);
         let store = Arc::new(PgAiStore::new(
             world.pool.clone(),
@@ -110,7 +112,7 @@ impl<'a> Server<'a> {
     }
 
     /// A member of the project who was given `permissions`.
-    async fn member(&self, permissions: Vec<UserPermission>) -> TestResult<Member> {
+    pub(crate) async fn member(&self, permissions: Vec<UserPermission>) -> TestResult<Member> {
         let id = Uuid::new_v4();
         sqlx::query(r#"INSERT INTO "User" ("_id", version, email, slug) VALUES ($1, 1, $2, $2)"#)
             .bind(id)
@@ -144,17 +146,31 @@ impl<'a> Server<'a> {
     }
 
     /// `member` posts `body` to the AI route `path`: its status, `Retry-After` and answer.
-    async fn post(
+    pub(crate) async fn post(
         &self,
         path: &str,
         body: Value,
         member: &Member,
     ) -> TestResult<(StatusCode, Option<u64>, Value)> {
-        let request = Request::post(path)
-            .header("content-type", "application/json")
-            .header("tenantid", self.world.project_id.to_string())
-            .header("authorization", format!("Bearer {}", member.token))
-            .body(Body::from(body.to_string()))?;
+        let headers = [
+            ("tenantid", self.world.project_id.to_string()),
+            ("authorization", format!("Bearer {}", member.token)),
+        ];
+        self.post_with(path, body, &headers).await
+    }
+
+    /// The same, by whoever `headers` say.
+    pub(crate) async fn post_with(
+        &self,
+        path: &str,
+        body: Value,
+        headers: &[(&str, String)],
+    ) -> TestResult<(StatusCode, Option<u64>, Value)> {
+        let mut request = Request::post(path).header("content-type", "application/json");
+        for (name, value) in headers {
+            request = request.header(*name, value);
+        }
+        let request = request.body(Body::from(body.to_string()))?;
         let answer = self.app.clone().oneshot(request).await?;
         let status = answer.status();
         let retry_after = answer
@@ -270,6 +286,142 @@ async fn a_fix_of_commands_is_approved_only_by_who_may_change_their_cluster() ->
     let fix = world.fix(fix).await?;
     assert_eq!(fix["status"], json!("Approved"));
     assert_eq!(fix["approvedByUserId"], json!(edits_clusters.id));
+    Ok(())
+}
+
+/// What an installation calls itself.
+#[derive(Debug)]
+struct Named(&'static str);
+
+#[async_trait]
+impl ProductNameSource for Named {
+    async fn product_name(&self) -> Option<String> {
+        Some(self.0.to_string())
+    }
+}
+
+/// The message Slack and Microsoft Teams keep about a fix leads to the installation, by its own
+/// name and at its own address, once somebody decided - on the fix's card, or in the inbox. An
+/// API key, which approves nothing, is told so by that name.
+#[tokio::test]
+async fn a_decided_fix_is_spoken_of_by_the_installations_own_name_and_address() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let named = || Arc::new(Named("Acme Watch"));
+    let server = Server::with(&world, |state| {
+        state
+            .with_workspace_messaging(world.channels.clone())
+            .with_dashboard_url("https://watch.acme.example/dashboard")
+            .with_product_name(named())
+    });
+    let member = server
+        .member(vec![UserPermission::allow("ProjectMember")])
+        .await?;
+    let cluster = cluster(&world).await?;
+    let leads_to = |fix: Uuid| {
+        let key = format!("RemediationFix:{fix}");
+        world
+            .channels
+            .refreshed()
+            .into_iter()
+            .filter(|(_, message, _)| *message == key)
+            .flat_map(|(_, _, blocks)| blocks)
+            .filter_map(|block| match block {
+                WorkspaceMessageBlocks::Buttons(buttons) => Some(buttons),
+                _ => None,
+            })
+            .flatten()
+            .map(|button| (button.title, button.url))
+            .collect::<Vec<_>>()
+    };
+    let to_the_incident = [(
+        "View in Acme Watch".to_string(),
+        Some(format!(
+            "https://watch.acme.example/dashboard/{}/incidents/{}",
+            world.project_id, world.incident_id
+        )),
+    )];
+    for what in ["approve", "dismiss"] {
+        let fix = kubectl_fix(&world, cluster).await?;
+        let (status, answer) = server.press(what, fix, &member).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(leads_to(fix), to_the_incident, "{what}");
+    }
+
+    let inbox = AutoRemediationApprovals::new(world.pool.clone(), Arc::clone(&world.services.db))
+        .with_workspace_messaging(
+            world.channels.clone(),
+            Some("https://watch.acme.example/dashboard".to_string()),
+        )
+        .with_product_name(named());
+    let mut props = InteractionProps::default();
+    props.user_tenant_access_permission.insert(
+        world.project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectMember")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let person = ApprovalContext::new(
+        &world.project_id.to_string(),
+        &member.id.to_string(),
+        &props,
+        Utc::now(),
+    );
+    for action in [
+        UnifiedApprovalDecisionAction::Approve,
+        UnifiedApprovalDecisionAction::Dismiss,
+    ] {
+        let fix = kubectl_fix(&world, cluster).await?;
+        let waiting = inbox
+            .find(&person, &fix.to_string())
+            .await?
+            .ok_or("the fix is not in the inbox")?;
+        let decision = UnifiedApprovalDecisionRequest {
+            action,
+            plan_fingerprint: waiting.plan_fingerprint.clone(),
+            reason: None,
+            expected_approval_step: None,
+            targets: None,
+            tool_decisions: None,
+            from: None,
+        };
+        inbox
+            .decide(&person, &fix.to_string(), &decision, &waiting)
+            .await?;
+        assert_eq!(leads_to(fix), to_the_incident, "{action:?}");
+    }
+
+    let api_key = Uuid::new_v4();
+    server.people.add_project_api_key(
+        api_key,
+        world.project_id.to_string(),
+        Uuid::new_v4().to_string(),
+        "A key",
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectAdmin")],
+            is_sso_sign_in_awaited: false,
+        },
+        false,
+    );
+    let fix = kubectl_fix(&world, cluster).await?;
+    let (status, _, answer) = server
+        .post_with(
+            "/api/auto-remediation/approve",
+            json!({ "suggestionId": fix }),
+            &[
+                ("tenantid", world.project_id.to_string()),
+                ("apikey", api_key.to_string()),
+            ],
+        )
+        .await?;
+    assert_eq!(
+        (status, &answer["message"]),
+        (
+            StatusCode::BAD_REQUEST,
+            &json!("A fix is approved by a person signed in to Acme Watch, so nothing was done.")
+        )
+    );
+    assert_eq!(world.fix(fix).await?["status"], json!("Suggested"));
     Ok(())
 }
 
@@ -627,10 +779,7 @@ async fn the_ai_routes_read_their_records_with_the_persons_own_permissions() -> 
             &opens_alerts,
         )
         .await?;
-    assert_eq!(
-        (status, answer["message"].clone()),
-        (StatusCode::BAD_REQUEST, incident_not_found.clone())
-    );
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
     let (status, _, answer) = server
         .post(
             "/api/auto-remediation/try-again",
@@ -641,7 +790,7 @@ async fn the_ai_routes_read_their_records_with_the_persons_own_permissions() -> 
     assert_eq!(
         (status, answer["message"].clone()),
         (
-            StatusCode::FORBIDDEN,
+            StatusCode::UNPROCESSABLE_ENTITY,
             json!("You do not have permission to change this incident, so you cannot ask OneUptime AI to try fixing it again.")
         )
     );
@@ -714,7 +863,9 @@ async fn a_persons_reads_of_a_round_and_presses_of_try_again_are_counted() -> Te
 
     let world = ou_testkit::or_skip!(World::new().await?);
     let counters = Arc::new(ou_cache::LocalCacheBackend::new(64));
-    let server = Server::counting_rounds_in(&world, Some(counters.clone()));
+    let server = Server::with(&world, |state| {
+        state.with_remediation_round_counters(counters.clone())
+    });
     let fix = kubectl_fix(&world, cluster(&world).await?).await?;
     let member = server
         .member(vec![UserPermission::allow("ProjectMember")])

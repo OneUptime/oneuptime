@@ -36,6 +36,7 @@ use ou_ai::code_fix::pull_request_sync::SYNC_PULL_REQUEST_STATES_JOB_NAME;
 use ou_ai::llm_connections::chat_import::{ChatSpanImporter, OtlpChatImporter};
 use ou_ai::llm_connections::read::{LLM_CONNECTION_PULL_DUE_JOB, LLM_CONNECTION_PULL_JOB};
 use ou_ai::{ProjectLlm, QueuedRunServices};
+use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_config::EnvSource;
@@ -44,9 +45,6 @@ use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::server_products::ServerProducts;
 use ou_domain_incidents::escalation::TriggeredRecordKind;
-use ou_domain_incidents::paging_feed::PagingFeed;
-use ou_domain_incidents::policy_runs::jobs::undelivered_levels;
-use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
 use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
 use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
 use ou_domain_platform::data_observability::bi_refresh_check::check_all_bi_refreshes;
@@ -112,7 +110,7 @@ use uuid::Uuid;
 
 use crate::datastores::Datastores;
 use crate::enterprise::EnterpriseBranding;
-use crate::features::Composition;
+use crate::features::{Composition, SharedWiring, WiringParts};
 use crate::{auth, core_domain, health};
 
 mod ai_executors;
@@ -188,7 +186,7 @@ fn queue_not_made(error: WorkerError) -> String {
 /// Starts the background jobs of `composition`'s server on its PostgreSQL job
 /// queue and active cache backend (Valkey in HA mode, [`ou_cache::LocalCacheBackend`]
 /// in single-node mode), building a standalone `PgAuthResolver` for internal
-/// monitor-status writes when the caller does not hold the shared resolver yet.
+/// monitor-status writes, and what every role shares, when the caller holds neither yet.
 pub async fn start(composition: &Composition) -> Result<BackgroundJobs, String> {
     let settings = auth::auth_settings(
         &composition.env,
@@ -203,36 +201,16 @@ pub async fn start(composition: &Composition) -> Result<BackgroundJobs, String> 
         )
         .with_shared_cache(composition.datastores.cache_backend()),
     );
-    start_with_auth(composition, resolver).await
-}
-
-/// Starts the background jobs of `composition`'s server on its PostgreSQL job
-/// queue (its tables made: [`ensure_queue`]) and active cache/lock backend:
-/// the core executors but those of the jobs `ou_workers::not_ported` says are
-/// not run, all 5 background queue consumers, `ou-monitor`'s
-/// `MonitorIngest` / `TelemetryMonitorEvaluation` consumers and
-/// `IncomingRequestMonitor:CheckHeartbeat`, `Workflow` / `Runbook` executors,
-/// `ValkeyRunRecorder` (or `PgRunRecorder` in single-node mode), the
-/// local `ServerAlerts:Standby` timer, the boot gate, and the driver.
-/// The Profiler's reads the insight scan finds slow code with (`ou_analytics_api::reads`), over
-/// the server's ClickHouse, telling callers apart as the API does: the scan reads as OneUptime.
-fn insight_scan_telemetry(
-    composition: &Composition,
-    resolver: Arc<dyn AuthResolver>,
-) -> Arc<dyn ou_ai::code_task::telemetry::TelemetryReads> {
-    let pool = composition.datastores.postgres.clone();
-    let scopes = ou_analytics_api::read_scope::PgResourceScopeStore::new(pool.clone());
-    let callers = ou_analytics_api::caller::AuthenticatedCallers::new(resolver, Arc::new(scopes));
-    let state = ou_analytics_api::AnalyticsApiState::new(
-        composition.datastores.clickhouse.clone(),
-        Arc::new(callers),
-    )
-    .with_pg_pool(pool)
-    .with_encryption_secret(crate::keys::encryption_secret(&composition.env))
-    .with_previous_encryption_secret(composition.env.previous_encryption_secret());
-    Arc::new(crate::code_task_telemetry::AnalyticsTelemetryReads::new(
-        Arc::new(state),
-    ))
+    let signing_key =
+        crate::keys::token_signing_key(&composition.datastores.postgres, &composition.env)
+            .await
+            .map_err(|err| format!("the background jobs cannot start: {err}"))?;
+    let shared = SharedWiring::build(WiringParts::of_composition(
+        composition,
+        &signing_key,
+        &resolver,
+    ));
+    start_with(composition, &resolver, &signing_key, &shared).await
 }
 
 struct MonitorStack {
@@ -409,8 +387,7 @@ struct CoreSecurityExecutorsInput<'a> {
     pool: &'a PgPool,
     env: &'a EnvSource,
     deps: &'a ExecutorDeps,
-    ai_service: &'a Arc<ou_ai::AiService>,
-    jobs_code_tasks: &'a Arc<ou_ai::code_task::CodeTaskApiState>,
+    shared: &'a SharedWiring,
 }
 
 fn register_core_and_security_executors(
@@ -422,9 +399,9 @@ fn register_core_and_security_executors(
         pool,
         env,
         deps,
-        ai_service,
-        jobs_code_tasks,
+        shared,
     } = input;
+    let ai_service = &shared.ai.ai_service;
     register_executors(executors, deps);
     ou_domain_incidents::register_executors(executors, deps);
     ou_domain_core::register_executors(executors, deps);
@@ -449,7 +426,7 @@ fn register_core_and_security_executors(
         executors,
         deps,
         Arc::clone(ai_service) as Arc<dyn ProjectLlm>,
-        Some(Arc::clone(jobs_code_tasks)),
+        Some(Arc::clone(&shared.code_tasks)),
     );
     let worker_realtime = composition.database.emitters().realtime;
     let step_check_executor: Arc<dyn DomainJobExecutor> = Arc::new(
@@ -486,17 +463,12 @@ fn register_core_and_security_executors(
             )),
         ),
     );
-    let transcripts_of_calls = crate::call_transcripts::call_transcripts(
-        pool,
-        &composition.database.service(),
-        env,
-        Arc::clone(ai_service),
-        Arc::new(composition.database.workspace_messaging()),
+    register_wave4_executors(
+        executors,
+        pool.clone(),
+        env.clone(),
+        shared.incidents.call_transcripts.clone(),
     );
-    composition
-        .database
-        .set_call_transcripts(transcripts_of_calls.clone());
-    register_wave4_executors(executors, pool.clone(), env.clone(), transcripts_of_calls);
 }
 
 struct AiCodeExecutorsInput<'a> {
@@ -506,10 +478,8 @@ struct AiCodeExecutorsInput<'a> {
     cache: &'a Arc<dyn CacheBackend>,
     deps: &'a ExecutorDeps,
     server_products: &'a ServerProducts,
-    runbook_signing_key: &'a ou_auth::crypto_tokens::TokenSigningKey,
-    ai_service: &'a Arc<ou_ai::AiService>,
-    insight_scan_reads: &'a Arc<dyn ou_ai::code_task::telemetry::TelemetryReads>,
-    jobs_code_tasks: &'a Arc<ou_ai::code_task::CodeTaskApiState>,
+    signing_key: &'a TokenSigningKey,
+    shared: &'a SharedWiring,
     external_mcp: &'a ou_ai::external_mcp::toolkit::ExternalMcpAccess,
 }
 
@@ -524,19 +494,22 @@ async fn register_ai_and_code_executors(
         cache,
         deps,
         server_products,
-        runbook_signing_key,
-        ai_service,
-        insight_scan_reads,
-        jobs_code_tasks,
+        signing_key,
+        shared,
         external_mcp,
     } = input;
+    let (ai_service, code_tasks, telemetry_reads) = (
+        &shared.ai.ai_service,
+        &shared.code_tasks,
+        &shared.telemetry_reads,
+    );
     crate::remediation_jobs::register_executors(
         executors,
         deps,
         server_products.clone(),
         format!("{}/dashboard", composition.config.base_url()),
         external_mcp.clone(),
-        Arc::clone(jobs_code_tasks),
+        Arc::clone(code_tasks),
     );
     let run_queue: Arc<dyn DomainJobExecutor> = Arc::new(AiRunQueueExecutor {
         pool: pool.clone(),
@@ -569,8 +542,8 @@ async fn register_ai_and_code_executors(
                 Some(Arc::clone(cache)),
             )
             .with_project_llm(Arc::clone(ai_service) as Arc<dyn ProjectLlm>)
-            .with_telemetry_reads(Arc::clone(insight_scan_reads))
-            .with_code_fixes(Arc::clone(jobs_code_tasks))
+            .with_telemetry_reads(Arc::clone(telemetry_reads))
+            .with_code_fixes(Arc::clone(code_tasks))
             .with_look_claims(composition.datastores.atomic_cache()),
         }),
     );
@@ -588,20 +561,18 @@ async fn register_ai_and_code_executors(
     }
     let chat_importer: Option<Arc<dyn ChatSpanImporter>> = match composition.otlp_service() {
         Some(otlp) => Some(Arc::new(OtlpChatImporter::shared(otlp))),
-        None => {
-            match crate::ingest::build_chat_import_otlp_service(composition, runbook_signing_key) {
-                Ok(otlp) => Some(Arc::new(OtlpChatImporter::draining(
-                    otlp,
-                    composition.datastores.clickhouse.clone(),
-                ))),
-                Err(error) => {
-                    tracing::warn!(
+        None => match crate::ingest::build_chat_import_otlp_service(composition, signing_key) {
+            Ok(otlp) => Some(Arc::new(OtlpChatImporter::draining(
+                otlp,
+                composition.datastores.clickhouse.clone(),
+            ))),
+            Err(error) => {
+                tracing::warn!(
                     "AI connections: company AI tools' conversations cannot be imported here: {error}"
                 );
-                    None
-                }
+                None
             }
-        }
+        },
     };
     let llm_reads: Arc<dyn DomainJobExecutor> = Arc::new(LlmConnectionReadsExecutor {
         pool: pool.clone(),
@@ -621,10 +592,10 @@ async fn register_ai_and_code_executors(
             verifier: fix_production_verifier(
                 composition,
                 code_hosts.clone(),
-                Arc::clone(insight_scan_reads),
+                Arc::clone(telemetry_reads),
             )
             .with_round_two(
-                Arc::clone(jobs_code_tasks),
+                Arc::clone(code_tasks),
                 Arc::clone(ai_service) as Arc<dyn ProjectLlm>,
             ),
         }),
@@ -637,7 +608,7 @@ async fn register_ai_and_code_executors(
             datastores: &composition.datastores,
             database: &composition.database,
             llm: Arc::clone(ai_service) as Arc<dyn ProjectLlm>,
-            profiles: Arc::clone(insight_scan_reads),
+            profiles: Arc::clone(telemetry_reads),
             server_products: server_products.clone(),
             dashboard_url: format!("{}/dashboard", composition.config.base_url()),
             product_name: deps
@@ -675,11 +646,23 @@ async fn register_ai_and_code_executors(
     );
 }
 
-pub async fn start_with_auth(
+/// Starts the background jobs of `composition`'s server on its PostgreSQL job
+/// queue (its tables made: [`ensure_queue`]) and active cache/lock backend:
+/// the core executors but those of the jobs `ou_workers::not_ported` says are
+/// not run, all 5 background queue consumers, `ou-monitor`'s
+/// `MonitorIngest` / `TelemetryMonitorEvaluation` consumers and
+/// `IncomingRequestMonitor:CheckHeartbeat`, `Workflow` / `Runbook` executors,
+/// `ValkeyRunRecorder` (or `PgRunRecorder` in single-node mode), the
+/// local `ServerAlerts:Standby` timer, the boot gate, and the driver. What they
+/// share with the server's other parts is `shared`.
+pub(crate) async fn start_with(
     composition: &Composition,
-    auth_resolver: Arc<dyn AuthResolver>,
+    auth: &Arc<PgAuthResolver>,
+    signing_key: &TokenSigningKey,
+    shared: &SharedWiring,
 ) -> Result<BackgroundJobs, String> {
     let env = &composition.env;
+    let parts = WiringParts::of_composition(composition, signing_key, auth);
     let pool = composition.datastores.postgres.clone();
     let queue = PgQueueBackend::new(pool.clone());
     let mut config = WorkerConfig::from_env(env);
@@ -725,7 +708,7 @@ pub async fn start_with_auth(
         composition,
         pool: &pool,
         env,
-        auth_resolver: Arc::clone(&auth_resolver),
+        auth_resolver: parts.resolver(),
         app_cache: Arc::clone(&app_cache),
         cache: Arc::clone(&cache),
         lock: Arc::clone(&lock),
@@ -734,13 +717,7 @@ pub async fn start_with_auth(
     })
     .await;
 
-    let workflow_engine = crate::workflow::engine_with_env(
-        &composition.datastores,
-        &composition.database,
-        &composition.config,
-        env,
-        &composition.edition,
-    );
+    let workflow_engine = crate::workflow::engine(parts, Arc::clone(&shared.ai.ai_service));
     let workflow_executor = Arc::new(WorkflowJobExecutor::new(workflow_engine));
 
     let runbook_limits: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(app_cache));
@@ -748,25 +725,11 @@ pub async fn start_with_auth(
         crate::keys::encryption_secret(&composition.env),
         composition.env.previous_encryption_secret(),
     ));
-    let runbook_signing_key = crate::keys::token_signing_key(&pool, env)
-        .await
-        .map_err(|err| format!("the background jobs cannot start: {err}"))?;
-    let ai_service =
-        crate::features::build_ai_service_for_composition(composition, &runbook_signing_key);
-    let runbook_step_executor = crate::features::runbook_step_executor_on(Arc::clone(&ai_service));
-    let insight_scan_reads = insight_scan_telemetry(composition, Arc::clone(&auth_resolver));
-    let jobs_code_tasks = crate::features::code_tasks_for_jobs(
-        composition,
-        Arc::clone(&auth_resolver),
-        &runbook_signing_key,
-        Arc::clone(&insight_scan_reads),
-        Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
-    );
     let pg_runbook = PgRunbookServerState::with_store(
         runbook_store,
-        runbook_step_executor,
+        crate::features::runbook_step_executor(parts, Arc::clone(&shared.ai.ai_service)),
         ServerSecurityConfig::default(),
-        Some(auth_resolver),
+        Some(parts.resolver()),
         Some(runbook_limits),
         "runbook:",
         composition.datastores.cache_backend(),
@@ -781,24 +744,6 @@ pub async fn start_with_auth(
         announces,
         scheduled_job_records(&runtime, &composition.datastores),
     );
-    composition.database.on_call_run_feed().fill(Arc::new(
-        PagingFeed::new(
-            pool.clone(),
-            composition.database.service(),
-            DashboardUrl::from_env(env),
-        )
-        .with_run_messages(RunMessageConfig {
-            encryption_secret: crate::keys::encryption_secret(env),
-            previous_encryption_secret: env.previous_encryption_secret(),
-            ..RunMessageConfig::default()
-        })
-        .with_workspace_messaging(Arc::clone(&deps.workspace_messaging))
-        .with_cache(Arc::clone(&cache)),
-    ));
-    composition
-        .database
-        .set_undelivered_levels(Arc::new(undelivered_levels(&deps)));
-
     let external_mcp =
         crate::features::external_mcp_access(env, &composition.datastores, &composition.database);
     let mut executors = DomainExecutorRegistry::ported_only();
@@ -809,8 +754,7 @@ pub async fn start_with_auth(
             pool: &pool,
             env,
             deps: &deps,
-            ai_service: &ai_service,
-            jobs_code_tasks: &jobs_code_tasks,
+            shared,
         },
     );
     register_ai_and_code_executors(
@@ -822,10 +766,8 @@ pub async fn start_with_auth(
             cache: &cache,
             deps: &deps,
             server_products: &server_products,
-            runbook_signing_key: &runbook_signing_key,
-            ai_service: &ai_service,
-            insight_scan_reads: &insight_scan_reads,
-            jobs_code_tasks: &jobs_code_tasks,
+            signing_key,
+            shared,
             external_mcp: &external_mcp,
         },
     )
@@ -922,7 +864,7 @@ pub async fn start_with_auth(
         QueuedRunServices {
             pool: pool.clone(),
             clickhouse: ai_clickhouse,
-            project_llm: ai_service as Arc<dyn ProjectLlm>,
+            project_llm: Arc::clone(&shared.ai.ai_service) as Arc<dyn ProjectLlm>,
             run_limits: Arc::new(
                 ou_ai::PgAiRunLimitsReader::new(pool.clone()).with_dashboard_url(Some(format!(
                     "{}/dashboard",

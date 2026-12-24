@@ -303,6 +303,7 @@ async fn inbox() -> Result<Option<Inbox>, Box<dyn std::error::Error + Send + Syn
             products: ServerProducts::new(service, "", false),
             workspace_messaging: Arc::new(WorkspaceMessagingRelay::new()),
             dashboard_url: Some("https://oneuptime.example".to_string()),
+            product_name: None,
         },
     );
     Ok(Some(Inbox {
