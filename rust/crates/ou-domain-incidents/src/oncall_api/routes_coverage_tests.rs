@@ -292,6 +292,8 @@ async fn oncall_api_routes_cover_current_policies_overrides_test_pages_ladders_h
             is_observer_page: true,
             triggered_by_workflow_id: None,
             triggered_by_workflow_name: None,
+            triggered_by_user_id: None,
+            page_again_number: 0,
         })
         .await;
     let ulog_id = Uuid::new_v4().to_string();
@@ -981,6 +983,8 @@ async fn wave10_oncall_api_validation_billing_test_page_and_ladder_edges() {
             is_observer_page: false,
             triggered_by_workflow_id: None,
             triggered_by_workflow_name: None,
+            triggered_by_user_id: None,
+            page_again_number: 0,
         })
         .await;
     let _ = oncall_store
@@ -1012,6 +1016,8 @@ async fn wave10_oncall_api_validation_billing_test_page_and_ladder_edges() {
             is_observer_page: false,
             triggered_by_workflow_id: None,
             triggered_by_workflow_name: None,
+            triggered_by_user_id: None,
+            page_again_number: 0,
         })
         .await;
     for (idx, st) in ["Error", "Not Answered"].iter().enumerate() {

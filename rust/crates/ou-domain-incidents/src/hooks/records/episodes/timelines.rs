@@ -9,6 +9,7 @@ pub(in crate::hooks::records) struct EpisodeTimelineHooks {
     pub(in crate::hooks::records) postgres: Option<PgPool>,
     pub(in crate::hooks::records) feeds: RecordFeeds,
     pub(in crate::hooks::records) cache: Option<Arc<dyn CacheBackend>>,
+    pub(in crate::hooks::records) run_starter: RunStarterRelay,
 }
 
 #[async_trait]
@@ -234,28 +235,26 @@ impl ModelHooks for EpisodeTimelineHooks {
                     EpisodeRecord::Incident => TriggeredRecordKind::IncidentEpisode,
                     EpisodeRecord::Alert => TriggeredRecordKind::AlertEpisode,
                 };
-                if let Err(err) = on_record_state_changed(
-                    pool,
-                    Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
-                    RecordStateChange {
-                        kind,
-                        project_id: proj_uuid,
-                        record_id: ep_uuid,
-                        state_id: state_uuid,
-                        previous_state_id: state_before
-                            .as_deref()
-                            .and_then(|id| Uuid::parse_str(id).ok()),
-                    },
-                    Utc::now(),
-                )
-                .await
-                {
-                    tracing::error!(
+                let change = RecordStateChange {
+                    kind,
+                    project_id: proj_uuid,
+                    record_id: ep_uuid,
+                    state_id: state_uuid,
+                    previous_state_id: state_before
+                        .as_deref()
+                        .and_then(|id| Uuid::parse_str(id).ok()),
+                    changed_by_user_id: changed_by(&created, &on_create.create_by.props),
+                };
+                let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
+                match on_record_state_changed(pool, Some(feed), change, Utc::now()).await {
+                    Ok(true) => self.run_starter.answer_pages(change).await,
+                    Ok(false) => {}
+                    Err(err) => tracing::error!(
                         episode_id = %ep_uuid,
                         project_id = %proj_uuid,
                         error = %err,
                         "Failed to update on-call runs on episode state change"
-                    );
+                    ),
                 }
                 if had_before && !is_grouping_reopen {
                     taken = lifecycle::cascade_episode_state_to_members(

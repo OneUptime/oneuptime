@@ -19,6 +19,7 @@
 //! - Observer `seen` records acknowledgement-free viewing (NEVER acknowledges the record).
 
 use crate::paging_feed::run_text::run_record_handled_message;
+use crate::policy_runs::page_endings::{ends_only_by_answer, RunOrigin};
 use crate::schedule_math::{
     working_hours_next_start, LayerInput, ScheduleResolution, UserOverrideRecord,
 };
@@ -329,6 +330,14 @@ pub struct ExecutionLogRecord {
     /// feed entries, its chat message and a page merged into its own say paged.
     #[serde(default)]
     pub triggered_by_workflow_name: Option<String>,
+    /// The person who started the run (`triggeredByUserId`): none for a run a record or
+    /// OneUptime itself started.
+    #[serde(default)]
+    pub triggered_by_user_id: Option<String>,
+    /// Which page again after an acknowledgement the run is (`pageAgainNumber`); 0 for a run
+    /// that is none.
+    #[serde(default)]
+    pub page_again_number: i32,
 }
 
 /// Where a run stands in its escalation. Whoever ends it or moves it on changes this.
@@ -355,6 +364,23 @@ impl RunPlace {
 }
 
 impl ExecutionLogRecord {
+    /// Whether the run goes on when somebody acknowledges its record, until one of the people
+    /// it paged answers it (`isOnCallPageEndedOnlyByAnAnswer`).
+    pub(crate) fn ends_only_by_answer(&self) -> bool {
+        ends_only_by_answer(RunOrigin {
+            page_again_number: self.page_again_number,
+            is_observer_page: self.is_observer_page,
+            is_started_by_person: self.triggered_by_user_id.is_some(),
+            is_started_by_workflow: self.triggered_by_workflow_id.is_some(),
+        })
+    }
+
+    /// Whether a person answers their page in the run as the page it is once its record is
+    /// acknowledged (`isOnCallPageAnsweredAsAPage`). An observer says they have seen it instead.
+    pub(crate) fn is_answered_as_a_page(&self) -> bool {
+        self.ends_only_by_answer() && !self.is_observer_page
+    }
+
     /// Where the run stands.
     pub fn place(&self) -> RunPlace {
         RunPlace {
@@ -552,7 +578,7 @@ pub struct AdvanceOutcome {
 /// `Types/OnCallDutyPolicy/OnCallPagePassOn.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PassOnRefusal {
-    /// Somebody took it: the run, or a page of the person's in it, was acknowledged.
+    /// Somebody took it: answered the page, or took its record.
     RecordAcknowledged,
     /// The person passed this page on already.
     AlreadyPassedOn,
