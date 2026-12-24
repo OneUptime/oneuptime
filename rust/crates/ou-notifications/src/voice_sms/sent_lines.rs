@@ -3,8 +3,9 @@
 //! `CallOutcome.ts`).
 //!
 //! The Dashboard reads these sentences back to say them in the reader's language
-//! (`OnCallSentLine.ts`), and so do an incident's feed, for how a call ended, and the check of a
-//! person's methods, for why an SMS did not arrive (`ou-domain-incidents`: `paging_feed/text.rs`,
+//! (`OnCallSentLine.ts`), and so do an incident's feed and who was told about it, for how a call
+//! ended, and the check of a person's methods, for why an SMS did not arrive
+//! (`ou-domain-incidents`: `paging_feed/text.rs`, `incidents_api/who_was_told/log_status.rs`,
 //! `readiness/deliveries.rs`). Whoever changes one changes its readers with it.
 
 use serde::{Deserialize, Serialize};
