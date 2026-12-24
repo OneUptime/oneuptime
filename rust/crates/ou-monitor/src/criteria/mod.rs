@@ -29,8 +29,7 @@ use self::types::{
     device_says_nothing_of, every_series_times, extra_check_on, find_disk_metric,
     interface_matches_scope, interfaces_with_utilization, is_anomaly_filter_type,
     is_metric_backed_monitor_type, is_only_missed, judge_interface_anomaly, monitor_type,
-    normalize_snmp_oid, row_index_of_scope, snmp_table_row_matches, to_agent_disk_path,
-    EVERY_SERIES_TIMES,
+    normalize_snmp_oid, to_agent_disk_path, walked_table, EVERY_SERIES_TIMES,
 };
 use crate::active_hours::is_criteria_active;
 use crate::anomaly::hour_baseline::BaselineWindow;

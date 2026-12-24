@@ -533,6 +533,10 @@ pub struct SnmpPollTable {
     /// Column OID prefixes to walk.
     #[serde(default)]
     pub column_oids: Vec<String>,
+    /// Columns that name the rows found, read by the index of each: they name every part of a
+    /// chassis, and a walk of them would read all of it.
+    #[serde(default)]
+    pub label_oids: Vec<String>,
     /// Maximum rows returned before truncating (`default: 200`).
     #[serde(default = "default_table_max_rows")]
     pub max_rows: usize,
@@ -667,17 +671,15 @@ impl SnmpPollConfig {
                         if key.is_empty() {
                             return None;
                         }
-                        let column_oids = item
-                            .get("columnOids")
-                            .and_then(Value::as_array)
-                            .map(|cols| {
-                                cols.iter()
-                                    .filter_map(Value::as_str)
-                                    .map(|s| s.trim().trim_start_matches('.').to_string())
-                                    .filter(|s| !s.is_empty())
-                                    .collect()
-                            })
-                            .unwrap_or_default();
+                        let oids = |field: &str| -> Vec<String> {
+                            let oids = item.get(field).and_then(Value::as_array);
+                            oids.into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str)
+                                .map(|s| s.trim().trim_start_matches('.').to_string())
+                                .filter(|s| !s.is_empty())
+                                .collect()
+                        };
                         let max_rows = item
                             .get("maxRows")
                             .and_then(Value::as_u64)
@@ -686,7 +688,8 @@ impl SnmpPollConfig {
                             .unwrap_or(200);
                         Some(SnmpPollTable {
                             key,
-                            column_oids,
+                            column_oids: oids("columnOids"),
+                            label_oids: oids("labelOids"),
                             max_rows,
                         })
                     })
@@ -1800,6 +1803,9 @@ async fn enrich_fibre_channel_interfaces(
     }
 }
 
+/// How long the tables of one poll may take, all of them together.
+const TABLE_WALK_BUDGET: Duration = Duration::from_secs(30);
+
 async fn walk_configured_tables(
     session: &mut SnmpSession,
     config: &SnmpPollConfig,
@@ -1807,27 +1813,73 @@ async fn walk_configured_tables(
     if config.tables.is_empty() {
         return None;
     }
+    let deadline = tokio::time::Instant::now() + TABLE_WALK_BUDGET;
     let mut results = Vec::with_capacity(config.tables.len());
     for table in &config.tables {
-        let mut table_vbs = Vec::new();
-        let mut failure = None;
-        let per_col_limit = table.max_rows.saturating_add(1);
-        for col in &table.column_oids {
-            match session
-                .walk_subtree(col, per_col_limit, config.timeout, 25)
-                .await
-            {
-                Ok(mut vbs) => table_vbs.append(&mut vbs),
-                Err((cause, _)) => {
-                    failure = Some(cause);
-                    break;
-                }
-            }
-        }
-        let mut assembled =
-            assemble_snmp_table(&table.key, &table.column_oids, &table_vbs, table.max_rows);
-        assembled.failure_cause = failure;
-        results.push(assembled);
+        let result = match walk_table(session, config, table, deadline).await {
+            Ok(result) => result,
+            // Without a row: what was read before the walk failed is not the table.
+            Err(cause) => SnmpTableResult {
+                key: table.key.clone(),
+                rows: Vec::new(),
+                is_truncated: None,
+                failure_cause: Some(cause),
+            },
+        };
+        results.push(result);
     }
     Some(results)
+}
+
+async fn walk_table(
+    session: &mut SnmpSession,
+    config: &SnmpPollConfig,
+    table: &SnmpPollTable,
+    deadline: tokio::time::Instant,
+) -> Result<SnmpTableResult, String> {
+    let mut varbinds = Vec::new();
+    for column in &table.column_oids {
+        let limit = table.max_rows.saturating_add(1);
+        let walk = session.walk_subtree(column, limit, config.timeout, 25);
+        let mut walked = tokio::time::timeout_at(deadline, walk)
+            .await
+            .map_err(|_| "SNMP table walk exceeded its time budget before this table was read")?
+            .map_err(|(cause, _)| cause)?;
+        varbinds.append(&mut walked);
+    }
+    let mut result = assemble_snmp_table(&table.key, &table.column_oids, &varbinds, table.max_rows);
+    let names = read_names_by_index(session, config, &table.label_oids, &mut result.rows);
+    if tokio::time::timeout_at(deadline, names).await.is_err() {
+        tracing::debug!(table = %table.key, "no time was left to read the names of a table's rows");
+    }
+    Ok(result)
+}
+
+/// Reads the names of the rows that were found. A row whose name cannot be read is sent without.
+async fn read_names_by_index(
+    session: &mut SnmpSession,
+    config: &SnmpPollConfig,
+    label_oids: &[String],
+    rows: &mut [SnmpTableResultRow],
+) {
+    let names: Vec<(usize, &String, String)> = rows
+        .iter()
+        .enumerate()
+        .flat_map(|(at, row)| {
+            let name_of_row = move |oid| (at, oid, format!("{oid}.{}", row.index));
+            label_oids.iter().map(name_of_row)
+        })
+        .collect();
+    for chunk in names.chunks(config.get_chunk_size.max(1)) {
+        let asked: Vec<String> = chunk.iter().map(|(_, _, oid)| oid.clone()).collect();
+        let Ok(read) = session.get_scalars(&asked, config.timeout).await else {
+            return;
+        };
+        for (at, label_oid, oid) in chunk {
+            if let Some(name) = read.iter().find(|varbind| varbind.oid == *oid) {
+                let name = name.value.to_json_scalar();
+                rows[*at].values.insert((*label_oid).clone(), name);
+            }
+        }
+    }
 }

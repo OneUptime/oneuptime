@@ -1264,6 +1264,7 @@ fn judge_external_status_page_filter(
 
 mod anomalies;
 mod infra_and_network;
+mod snmp_table_rows;
 mod snmp_value;
 mod telemetry;
 
@@ -1276,8 +1277,9 @@ pub use infra_and_network::{
 };
 pub(crate) use infra_and_network::{
     device_says_nothing_of, interface_matches_scope, is_check_of_trap, is_only_missed,
-    row_index_of_scope, snmp_table_row_matches,
 };
+use snmp_table_rows::judge_snmp_table_filter;
+pub(crate) use snmp_table_rows::walked_table;
 use telemetry::*;
 pub(crate) use telemetry::{
     compared_result, every_series_times, is_anomaly_filter_type, is_met_without_spans,

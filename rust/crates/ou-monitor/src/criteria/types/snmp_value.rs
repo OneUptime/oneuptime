@@ -3,31 +3,9 @@
 
 use super::extra_filter_type;
 use crate::criteria::filter_type;
+use crate::snmp_tables::leading_number;
 use ou_config::js;
 use serde_json::Value;
-
-/// The number a text begins with, and what follows it: `-95 dBm` is -95 and `80MHz` is 80. No
-/// exponent is read: `4.2e1` is 4.2 (`SnmpTableListUtil.parseNumericValue`).
-fn leading_number(text: &str) -> Option<(f64, &str)> {
-    let text = js::trim_start(text);
-    let digits_from = |start: usize| text[start..].bytes().take_while(u8::is_ascii_digit).count();
-    let sign = usize::from(text.starts_with(['-', '+']));
-    let whole = digits_from(sign);
-    let mut end = sign + whole;
-    let fraction = if text[end..].starts_with('.') {
-        digits_from(end + 1)
-    } else {
-        0
-    };
-    if fraction > 0 {
-        end += 1 + fraction;
-    }
-    if whole + fraction == 0 {
-        return None;
-    }
-    let number = text[..end].parse::<f64>().ok().filter(|n| n.is_finite())?;
-    Some((number, &text[end..]))
-}
 
 /// What a filter names, without the blanks around it; none when it names nothing.
 pub(super) fn asked_text(threshold: Option<&Value>) -> Option<String> {

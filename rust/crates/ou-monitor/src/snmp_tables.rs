@@ -1,401 +1,679 @@
-//! SNMP table definition merging, probe walk request generation, snapshot
-//! materialization, and cell-capped snapshot merging (`#14428` Finding 3,
-//! matching Node's `SnmpTableSnapshot.ts`).
+//! The SNMP tables of a network device: which its probe walks, what a walk read in them, and what
+//! the device keeps of that (`SnmpTableListUtil`).
+//!
+//! A probe is told the columns to walk and sends back raw values. What they mean stays here, in the
+//! definition of the table: the columns that name a row, the values that stand for "no reading", the
+//! values that are healthy.
 
-use crate::criteria_types::normalize_snmp_oid;
+use chrono::{DateTime, SecondsFormat, Utc};
+use ou_config::js;
+use ou_domain_core::hooks::snmp_oid_validation::validate_single_table;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap};
+use std::cmp::Ordering;
+use std::collections::HashMap;
 use uuid::Uuid;
 
-/// Maximum SNMP table definitions honored per device.
-pub const MAX_SNMP_TABLES: usize = 20;
-/// Maximum total cells kept in `NetworkDevice.snmpTableSnapshot`.
-pub const MAX_STORED_TABLE_CELLS: usize = 5_000;
-/// Default maximum rows requested per table walk.
-pub const DEFAULT_TABLE_MAX_ROWS: u32 = 256;
+mod wifi_networks;
 
-fn normalize_table_key(raw: &str) -> String {
-    raw.trim().to_ascii_lowercase()
+use wifi_networks::{network_row, NetworkRow};
+
+/// The most tables one device is walked for: 10 of its template and 10 of its own.
+const MAX_TABLES_PER_DEVICE: usize = 20;
+/// The rows read of a table that sets no limit.
+const DEFAULT_MAX_ROWS: usize = 100;
+/// The most cells a device keeps. Its tables are one column of its row, written at every walk.
+pub const MAX_STORED_TABLE_CELLS: usize = 5_000;
+/// The kind of a table that lists the networks of an access point.
+const WIFI_NETWORKS: &str = "WifiSsid";
+/// Between the parts of a row's name that is made of several columns.
+const NAME_SEPARATOR: &str = " / ";
+/// Why a table has no new rows when its probe is of before version 14.0.18.
+const PROBE_DID_NOT_WALK_TABLES: &str = "The probe that polls this device answered its last poll \
+without walking its SNMP tables. Probes released before version 14.0.18 do not walk them: update the \
+probe to the latest version.";
+
+/// A column of a table. What a device's page is told of it is written with the table's rows; the
+/// rest says how its values are read.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SnmpTableColumn {
+    oid: String,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    healthy_values: Vec<String>,
+    #[serde(skip_serializing)]
+    value_type: Option<String>,
+    #[serde(default, skip_serializing)]
+    value_labels: HashMap<String, String>,
+    #[serde(default, skip_serializing)]
+    no_reading_values: Vec<String>,
+    #[serde(skip_serializing)]
+    scale: Option<f64>,
+    #[serde(skip_serializing)]
+    offset: Option<f64>,
 }
 
-/// Resolves effective `SnmpTableDefinition`s for a device by merging any linked
-/// `NetworkDeviceOidTemplate.tables` with `device_snmp_tables` (device overrides
-/// template by normalized `key`), capped at [`MAX_SNMP_TABLES`].
+/// One value of a table: what the device sent, what is shown for it, and the number it is compared
+/// and charted as.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Cell {
+    raw: Value,
+    display: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    numeric: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_healthy: Option<bool>,
+}
+
+impl SnmpTableColumn {
+    fn cell(&self, sent: Option<&Value>) -> Cell {
+        let text = sent.map(text_of).unwrap_or_default();
+        let raw = sent.cloned().unwrap_or_default();
+        let is_healthy = (!self.healthy_values.is_empty())
+            .then(|| !raw.is_null() && is_listed(&self.healthy_values, &text));
+        if !raw.is_null() && is_listed(&self.no_reading_values, &text) {
+            return Cell {
+                raw,
+                display: String::new(),
+                numeric: None,
+                is_healthy,
+            };
+        }
+        let read = self.number_of(&raw);
+        let adjusted = read.filter(|_| self.adjusts_numbers()).map(|number| {
+            let number = number * self.scale.unwrap_or(1.0) + self.offset.unwrap_or_default();
+            // 0.1 x 155 is 15.5, and not 15.500000000000002.
+            (number * 1_000_000.0).round() / 1_000_000.0
+        });
+        let display = match (self.value_labels.get(text.trim()), adjusted) {
+            (Some(label), _) => label.clone(),
+            (None, Some(number)) => js::number_to_string(number),
+            (None, None) => text,
+        };
+        Cell {
+            raw,
+            display,
+            numeric: adjusted.or(read).map(js::json_number),
+            is_healthy,
+        }
+    }
+
+    /// The number a value stands for: `35 C` is 35, unless the column holds text.
+    fn number_of(&self, raw: &Value) -> Option<f64> {
+        if self.value_type.as_deref() == Some("Text") {
+            return None;
+        }
+        match raw {
+            Value::Number(number) => number.as_f64(),
+            Value::String(text) => leading_number(text).map(|(number, _)| number),
+            _ => None,
+        }
+    }
+
+    /// Whether the column names the networks of an access point.
+    fn is_network_name(&self) -> bool {
+        self.role.as_deref() == Some("Ssid")
+    }
+
+    fn adjusts_numbers(&self) -> bool {
+        self.scale.is_some_and(|scale| scale != 1.0)
+            || self.offset.is_some_and(|offset| offset != 0.0)
+    }
+}
+
+/// A table as a device or its OID Collection Template defines it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnmpTableDefinition {
+    key: String,
+    name: String,
+    kind: String,
+    columns: Vec<SnmpTableColumn>,
+    #[serde(default = "default_max_rows")]
+    max_rows: usize,
+    /// The columns that name a row.
+    #[serde(default)]
+    row_label_column_oids: Vec<String>,
+    /// The names are asked for by the index of each row, as their column holds far more than those.
+    #[serde(default)]
+    row_labels_by_index: bool,
+    /// The index of a row spells its name.
+    #[serde(default)]
+    row_index_is_text: bool,
+    /// Rows that hold nothing but a name are left out.
+    #[serde(default)]
+    skip_name_only_rows: bool,
+}
+
+fn default_max_rows() -> usize {
+    DEFAULT_MAX_ROWS
+}
+
+/// A row as a probe sends it.
+#[derive(Debug, Clone, Copy)]
+struct WalkedRow<'a> {
+    index: &'a str,
+    values: Option<&'a Map<String, Value>>,
+}
+
+impl<'a> WalkedRow<'a> {
+    fn of(sent: &'a Value) -> Option<Self> {
+        let index = sent.get("index").and_then(Value::as_str)?;
+        (!index.is_empty()).then(|| Self {
+            index,
+            values: sent.get("values").and_then(Value::as_object),
+        })
+    }
+
+    fn read(&self, oid: &str) -> Option<&'a Value> {
+        self.values?.get(oid)
+    }
+}
+
+impl SnmpTableDefinition {
+    /// A stored definition, or none when nobody could walk it.
+    fn of(stored: &Value) -> Option<Self> {
+        let (_, checked) = validate_single_table(stored.as_object()?, "SNMP table").ok()?;
+        serde_json::from_value(checked).ok()
+    }
+
+    /// The columns whose names are asked for by index. One whose values are shown too is walked.
+    fn names_read_by_index(&self) -> Vec<&str> {
+        if !self.row_labels_by_index {
+            return Vec::new();
+        }
+        self.row_label_column_oids
+            .iter()
+            .map(String::as_str)
+            .filter(|oid| self.columns.iter().all(|column| column.oid != *oid))
+            .collect()
+    }
+
+    /// What a probe is told of the table.
+    fn walk_request(&self) -> Value {
+        let names_read_by_index = self.names_read_by_index();
+        let mut walked: Vec<&str> = Vec::new();
+        let values = self.columns.iter().map(|column| &column.oid);
+        for oid in self.row_label_column_oids.iter().chain(values) {
+            let oid = oid.as_str();
+            if !names_read_by_index.contains(&oid) && !walked.contains(&oid) {
+                walked.push(oid);
+            }
+        }
+        let mut request = Map::from_iter([
+            ("key".to_string(), json!(self.key)),
+            ("columnOids".to_string(), json!(walked)),
+            ("maxRows".to_string(), json!(self.max_rows)),
+        ]);
+        if !names_read_by_index.is_empty() {
+            request.insert("labelOids".to_string(), json!(names_read_by_index));
+        }
+        Value::Object(request)
+    }
+
+    /// What a walk read in the table, with each row under its name.
+    fn snapshot(&self, result: &Value, collected_at: Option<DateTime<Utc>>) -> Value {
+        let walked: HashMap<&str, WalkedRow<'_>> = result
+            .get("rows")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(WalkedRow::of)
+            .map(|row| (row.index, row))
+            .collect();
+        let mut listed: Vec<WalkedRow<'_>> = Vec::new();
+        let mut left_out = LeftOutRows::default();
+        for row in walked.values() {
+            let holds_a_value = || {
+                let mut values = self
+                    .columns
+                    .iter()
+                    .filter_map(|column| row.read(&column.oid));
+                values.any(|value| !value.is_null())
+            };
+            if self.skip_name_only_rows && !holds_a_value() {
+                continue;
+            }
+            if left_out.keeps(self.network_row(row)) {
+                listed.push(*row);
+            }
+        }
+        listed.sort_by(|one, other| compare_indexes(one.index, other.index));
+        listed.truncate(self.max_rows);
+        let rows: Vec<Value> = listed
+            .iter()
+            .map(|row| {
+                let cells = self.columns.iter().map(|column| {
+                    let cell = column.cell(row.read(&column.oid));
+                    (column.oid.clone(), json!(cell))
+                });
+                json!({
+                    "index": row.index,
+                    "label": self.name_of(row, &walked),
+                    "cells": Map::from_iter(cells),
+                })
+            })
+            .collect();
+
+        let mut snapshot = Map::from_iter([
+            ("key".to_string(), json!(self.key)),
+            ("name".to_string(), json!(self.name)),
+            ("kind".to_string(), json!(self.kind)),
+            ("columns".to_string(), json!(self.columns)),
+            ("rows".to_string(), Value::Array(rows)),
+        ]);
+        left_out.add_to(&mut snapshot);
+        if result.get("isTruncated").is_some_and(js::truthy) {
+            snapshot.insert("isTruncated".to_string(), json!(true));
+        }
+        if let Some(cause) = failure_cause(result) {
+            snapshot.insert("failureCause".to_string(), json!(cause));
+        }
+        if let Some(collected_at) = collected_at {
+            let collected_at = collected_at.to_rfc3339_opts(SecondsFormat::Millis, true);
+            snapshot.insert("collectedAt".to_string(), json!(collected_at));
+        }
+        Value::Object(snapshot)
+    }
+
+    /// Whether a row is a network people join. Every row of another kind of table counts as one.
+    fn network_row(&self, row: &WalkedRow<'_>) -> NetworkRow {
+        if self.kind != WIFI_NETWORKS {
+            return NetworkRow::Joinable;
+        }
+        let names = self.columns.iter().find(|column| column.is_network_name());
+        let name = names.map(|column| column.cell(row.read(&column.oid)).display);
+        network_row(name.as_deref(), |oid| row.read(oid))
+    }
+
+    /// The name of a row: what its name columns hold, for it or for the nearest row above it, else
+    /// what its index spells, else its index.
+    fn name_of(&self, row: &WalkedRow<'_>, walked: &HashMap<&str, WalkedRow<'_>>) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        for oid in &self.row_label_column_oids {
+            let sent = row.read(oid).or_else(|| read_above(row.index, oid, walked));
+            let text = match self.columns.iter().find(|column| column.oid == *oid) {
+                Some(column) => column.cell(sent).display,
+                None => sent.map(text_of).unwrap_or_default(),
+            };
+            if !text.trim().is_empty() {
+                parts.push(text.trim().to_string());
+            }
+        }
+        if !parts.is_empty() {
+            return parts.join(NAME_SEPARATOR);
+        }
+        let spelled = self.row_index_is_text.then(|| text_of_index(row.index));
+        spelled.flatten().unwrap_or_else(|| row.index.to_string())
+    }
+}
+
+/// The rows a table of networks leaves out, counted for the device's page: it tells an access point
+/// that broadcasts nothing from a walk that read no names.
+#[derive(Debug, Default)]
+struct LeftOutRows {
+    all: u64,
+    /// Those whose name column held nothing.
+    blank: u64,
+}
+
+impl LeftOutRows {
+    fn keeps(&mut self, row: NetworkRow) -> bool {
+        self.all += u64::from(row != NetworkRow::Joinable);
+        self.blank += u64::from(row == NetworkRow::Blank);
+        row == NetworkRow::Joinable
+    }
+
+    fn add_to(&self, snapshot: &mut Map<String, Value>) {
+        for (field, more) in [("leftOutRowCount", self.all), ("blankRowCount", self.blank)] {
+            if more > 0 {
+                let before = snapshot
+                    .get(field)
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default();
+                snapshot.insert(field.to_string(), json!(before + more));
+            }
+        }
+    }
+}
+
+/// The tables of a device.
+#[derive(Debug, Clone)]
+pub struct TablesToWalk {
+    pub tables: Vec<SnmpTableDefinition>,
+    /// How many the limit left out.
+    pub left_out: usize,
+}
+
+/// The tables of a device: those of its OID Collection Template and then its own, which take the
+/// place of a table of the same key. One that nobody could walk does not keep the others from being
+/// walked.
+pub fn tables_to_walk(template: &[Value], own: &[Value]) -> TablesToWalk {
+    let mut tables: Vec<SnmpTableDefinition> = Vec::new();
+    for table in template
+        .iter()
+        .chain(own)
+        .filter_map(SnmpTableDefinition::of)
+    {
+        match tables.iter_mut().find(|known| known.key == table.key) {
+            Some(known) => *known = table,
+            None => tables.push(table),
+        }
+    }
+    let left_out = tables.len().saturating_sub(MAX_TABLES_PER_DEVICE);
+    tables.truncate(MAX_TABLES_PER_DEVICE);
+    TablesToWalk { tables, left_out }
+}
+
+/// What a probe is told of `tables`.
+pub fn to_walk_requests(tables: &[SnmpTableDefinition]) -> Vec<Value> {
+    tables
+        .iter()
+        .map(SnmpTableDefinition::walk_request)
+        .collect()
+}
+
+/// What a walk read in `tables`. A table the probe sent nothing of is not among them.
+pub fn materialize_table_snapshots(
+    tables: &[SnmpTableDefinition],
+    results: &[Value],
+    collected_at: DateTime<Utc>,
+) -> Vec<Value> {
+    tables
+        .iter()
+        .filter_map(|table| {
+            let result = table_of_key(results, &table.key)?;
+            Some(table.snapshot(result, Some(collected_at)))
+        })
+        .collect()
+}
+
+/// What a device keeps after a walk that read `current`: a table that could not be read keeps the
+/// rows it had, marked with why, and one that is not defined any more goes.
+pub fn merge_table_snapshots(
+    tables: &[SnmpTableDefinition],
+    current: &[Value],
+    stored: &[Value],
+) -> Value {
+    let mut kept: Vec<Value> = tables
+        .iter()
+        .filter_map(|table| {
+            let before = table_of_key(stored, &table.key);
+            match (table_of_key(current, &table.key), before) {
+                (Some(failed), Some(before)) if failure_cause(failed).is_some() => {
+                    Some(marked_as_failed(before, failed))
+                }
+                (Some(read), _) => Some(read.clone()),
+                (None, before) => before.cloned(),
+            }
+        })
+        .collect();
+    cut_to_what_is_stored(&mut kept);
+    Value::Array(kept)
+}
+
+/// A number of a walked table to chart, and what names it. The docs give these names.
+pub(crate) type TablePoint = (f64, [(&'static str, String); 6]);
+
+/// The numbers of the tables a walk read: table by table, row by row (`SnmpTableMetricUtil`).
+pub(crate) fn table_points(tables: &[Value]) -> impl Iterator<Item = TablePoint> + '_ {
+    fn list<'a>(of: &'a Value, field: &str) -> &'a [Value] {
+        let list = of.get(field).and_then(Value::as_array);
+        list.map(Vec::as_slice).unwrap_or_default()
+    }
+    fn text(of: &Value, field: &str) -> String {
+        let text = of.get(field).and_then(Value::as_str);
+        text.unwrap_or_default().to_string()
+    }
+    tables.iter().flat_map(|table| {
+        list(table, "rows").iter().flat_map(move |row| {
+            list(table, "columns").iter().filter_map(move |column| {
+                let oid = text(column, "oid");
+                let number = row.get("cells")?.get(&oid)?.get("numeric")?.as_f64()?;
+                Some((
+                    number,
+                    [
+                        ("snmpTableKey", text(table, "key")),
+                        ("snmpTableName", text(table, "name")),
+                        ("snmpTableColumn", text(column, "name")),
+                        ("snmpTableColumnOid", oid),
+                        ("snmpTableRow", text(row, "label")),
+                        ("snmpTableRowIndex", text(row, "index")),
+                    ],
+                ))
+            })
+        })
+    })
+}
+
+/// The tables of one device: how they are defined, and what it keeps of the last walks.
+#[derive(Debug)]
+pub(crate) struct DeviceTables {
+    pub(crate) project_id: Uuid,
+    pub(crate) oid_template_id: Option<Uuid>,
+    pub(crate) own: Vec<Value>,
+    pub(crate) stored: Vec<Value>,
+}
+
+impl DeviceTables {
+    /// What the device keeps of its tables after a poll, or none when what it has stays. What this
+    /// walk read is put into `snmp`: a criteria judges that, and never what an earlier walk read.
+    pub(crate) async fn take_in_walk(
+        &self,
+        pool: &PgPool,
+        snmp: &mut Value,
+        probe_walks_tables: bool,
+        received_at: DateTime<Utc>,
+    ) -> Result<Option<Value>, sqlx::Error> {
+        if snmp.get("isOnline") == Some(&Value::Bool(false)) {
+            return Ok(None);
+        }
+        let results = snmp.get("tableResults").and_then(Value::as_array);
+        // Most devices have no table: nothing was read, nothing is stored, and nothing is looked up.
+        let can_have_tables = !self.own.is_empty() || self.oid_template_id.is_some();
+        if results.is_none() && self.stored.is_empty() && (probe_walks_tables || !can_have_tables) {
+            return Ok(None);
+        }
+        let tables =
+            resolve_effective_tables(pool, self.project_id, self.oid_template_id, &self.own)
+                .await?;
+        if tables.is_empty() {
+            return Ok((!self.stored.is_empty()).then(|| json!([])));
+        }
+        let current = match results {
+            Some(results) => materialize_table_snapshots(&tables, results, received_at),
+            // The probe took this poll before the tables were added. Its next one walks them.
+            None if probe_walks_tables => return Ok(None),
+            None => not_walked(&tables),
+        };
+        let kept = merge_table_snapshots(&tables, &current, &self.stored);
+        if let (true, Some(snmp)) = (results.is_some(), snmp.as_object_mut()) {
+            snmp.insert("tables".to_string(), Value::Array(current));
+        }
+        Ok(Some(kept))
+    }
+}
+
+/// The tables of a device, with those of its OID Collection Template as it is now.
 pub async fn resolve_effective_tables(
     pool: &PgPool,
     project_id: Uuid,
     oid_template_id: Option<Uuid>,
-    device_snmp_tables: Option<&Value>,
-) -> Vec<Value> {
-    let mut merged: Vec<(String, Value)> = Vec::new();
-    let mut index_by_key: HashMap<String, usize> = HashMap::new();
-
-    let mut push_defs = |val: Option<&Value>| {
-        let Some(arr) = val.and_then(Value::as_array) else {
-            return;
-        };
-        for item in arr {
-            let Some(key) = item
-                .get("key")
-                .and_then(Value::as_str)
-                .map(normalize_table_key)
-                .filter(|k| !k.is_empty())
-            else {
-                continue;
-            };
-            if let Some(&pos) = index_by_key.get(&key) {
-                merged[pos] = (key, item.clone());
-            } else if merged.len() < MAX_SNMP_TABLES {
-                index_by_key.insert(key.clone(), merged.len());
-                merged.push((key, item.clone()));
-            }
-        }
-    };
-
-    if let Some(tid) = oid_template_id {
-        if let Ok(Some(row)) = sqlx::query(
+    own: &[Value],
+) -> Result<Vec<SnmpTableDefinition>, sqlx::Error> {
+    let mut template: Option<Value> = None;
+    if let Some(oid_template_id) = oid_template_id {
+        let row = sqlx::query(
             r#"SELECT "tables" FROM "NetworkDeviceOidTemplate"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL LIMIT 1"#,
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
-        .bind(tid)
+        .bind(oid_template_id)
         .bind(project_id)
         .fetch_optional(pool)
-        .await
-        {
-            let tpl_tables: Option<Value> = row.try_get("tables").ok().flatten();
-            push_defs(tpl_tables.as_ref());
+        .await?;
+        if let Some(row) = row {
+            template = row.try_get("tables")?;
         }
     }
-    push_defs(device_snmp_tables);
-
-    merged.into_iter().map(|(_, v)| v).collect()
+    let template = template.as_ref().and_then(Value::as_array);
+    Ok(tables_to_walk(template.map(Vec::as_slice).unwrap_or_default(), own).tables)
 }
 
-/// Converts `SnmpTableDefinition` JSON entries into probe `SnmpTableWalkRequest` JSON objects
-/// (`{ key, columnOids, maxRows }`) for `ou-ingest/src/probe_work.rs::claim_network_devices`.
-pub fn to_walk_requests(definitions: &[Value]) -> Vec<Value> {
-    let mut out = Vec::new();
-    for def in definitions.iter().take(MAX_SNMP_TABLES) {
-        let Some(key) = def
-            .get("key")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-        else {
-            continue;
-        };
-        let mut col_oids: Vec<String> = Vec::new();
-        if let Some(cols) = def.get("columns").and_then(Value::as_array) {
-            for col in cols {
-                if let Some(oid) = col.get("oid").and_then(Value::as_str) {
-                    let norm = normalize_snmp_oid(oid);
-                    if !norm.is_empty() && !col_oids.contains(&norm) {
-                        col_oids.push(norm);
-                    }
-                }
+/// `tables` after a poll by a probe that read the device and walked none of them.
+fn not_walked(tables: &[SnmpTableDefinition]) -> Vec<Value> {
+    let result = json!({ "failureCause": PROBE_DID_NOT_WALK_TABLES });
+    tables
+        .iter()
+        .map(|table| {
+            let mut snapshot = table.snapshot(&result, None);
+            if let Some(snapshot) = snapshot.as_object_mut() {
+                snapshot.insert("failureReason".to_string(), json!("ProbeDidNotWalkTables"));
             }
-        }
-        if col_oids.is_empty() {
-            continue;
-        }
-        let max_rows = def
-            .get("maxRows")
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .filter(|&v| v > 0)
-            .unwrap_or(DEFAULT_TABLE_MAX_ROWS);
-        out.push(json!({
-            "key": key,
-            "columnOids": col_oids,
-            "maxRows": max_rows,
-        }));
-    }
-    out
+            snapshot
+        })
+        .collect()
 }
 
-/// Materializes probe `snmpResponse.tableResults` against effective `definitions` into
-/// `Vec<SnmpTableSnapshot>` (`{ key, name, columns, rows, failureCause? }`).
-pub fn materialize_table_snapshots(definitions: &[Value], snmp_response: &Value) -> Vec<Value> {
-    let mut results_by_key: HashMap<String, &Value> = HashMap::new();
-    if let Some(arr) = snmp_response.get("tableResults").and_then(Value::as_array) {
-        for r in arr {
-            if let Some(k) = r
-                .get("key")
-                .and_then(Value::as_str)
-                .map(normalize_table_key)
-                .filter(|k| !k.is_empty())
-            {
-                results_by_key.insert(k, r);
-            }
-        }
-    }
-
-    let mut snapshots = Vec::new();
-    for def in definitions {
-        let Some(key_raw) = def
-            .get("key")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-        else {
-            continue;
-        };
-        let norm_key = normalize_table_key(key_raw);
-        let name = def
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(key_raw);
-
-        let columns = def
-            .get("columns")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-
-        let Some(raw_res) = results_by_key.get(&norm_key).copied() else {
-            continue;
-        };
-
-        let failure_cause = raw_res
-            .get("failureCause")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-
-        // Organize returned cells by row index.
-        // Probe wire format emits `rows: [{ index, values: { oid: val } }]` (`SnmpTableResultRow`);
-        // also accept legacy `cells` map and raw `entries`/`varbinds` arrays.
-        let mut raw_rows: BTreeMap<String, HashMap<String, Value>> = BTreeMap::new();
-        if let Some(rows_arr) = raw_res.get("rows").and_then(Value::as_array) {
-            for r in rows_arr {
-                let idx = r
-                    .get("index")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("")
-                    .to_string();
-                if idx.is_empty() {
-                    continue;
-                }
-                let entry = raw_rows.entry(idx).or_default();
-                if let Some(cells) = r
-                    .get("values")
-                    .or_else(|| r.get("cells"))
-                    .and_then(Value::as_object)
-                {
-                    for (oid, val) in cells {
-                        entry.insert(normalize_snmp_oid(oid), val.clone());
-                    }
-                }
-            }
-        } else if let Some(entries) = raw_res
-            .get("entries")
-            .or_else(|| raw_res.get("varbinds"))
-            .and_then(Value::as_array)
-        {
-            for item in entries {
-                let Some(full_oid) = item.get("oid").and_then(Value::as_str) else {
-                    continue;
-                };
-                let norm_full = normalize_snmp_oid(full_oid);
-                for col in &columns {
-                    let Some(col_oid_raw) = col.get("oid").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    let col_oid = normalize_snmp_oid(col_oid_raw);
-                    let prefix = format!("{col_oid}.");
-                    if let Some(row_idx) = norm_full.strip_prefix(&prefix) {
-                        if !row_idx.is_empty() {
-                            raw_rows
-                                .entry(row_idx.to_string())
-                                .or_default()
-                                .insert(col_oid, item.get("value").cloned().unwrap_or(Value::Null));
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut out_rows = Vec::with_capacity(raw_rows.len());
-        for (row_idx, cell_map) in raw_rows {
-            let mut label_parts: Vec<String> = Vec::new();
-            let mut out_cells = Map::new();
-
-            for col in &columns {
-                let Some(col_oid_raw) = col.get("oid").and_then(Value::as_str) else {
-                    continue;
-                };
-                let col_oid = normalize_snmp_oid(col_oid_raw);
-                let Some(raw_val) = cell_map.get(&col_oid) else {
-                    continue;
-                };
-                let raw_str = value_to_raw_string(raw_val);
-                let raw_num = value_to_f64(raw_val);
-
-                let scale = col.get("scale").and_then(Value::as_f64).unwrap_or(1.0);
-                let offset = col.get("offset").and_then(Value::as_f64).unwrap_or(0.0);
-                let scaled_num = raw_num.map(|n| n * scale + offset);
-
-                let display = col
-                    .get("valueLabels")
-                    .and_then(Value::as_object)
-                    .and_then(|vl| vl.get(&raw_str).and_then(Value::as_str))
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| match scaled_num {
-                        Some(n)
-                            if (scale - 1.0).abs() > f64::EPSILON
-                                || offset.abs() > f64::EPSILON =>
-                        {
-                            format!("{n}")
-                        }
-                        _ => raw_str.clone(),
-                    });
-
-                let is_healthy = col
-                    .get("healthyValues")
-                    .and_then(Value::as_array)
-                    .filter(|arr| !arr.is_empty())
-                    .map(|healthy| {
-                        healthy.iter().any(|hv| {
-                            let h_str = value_to_raw_string(hv);
-                            h_str.eq_ignore_ascii_case(&raw_str)
-                                || h_str.eq_ignore_ascii_case(&display)
-                        })
-                    });
-
-                if col.get("isRowLabel") == Some(&Value::Bool(true)) && !display.trim().is_empty() {
-                    label_parts.push(display.clone());
-                }
-
-                let mut cell_obj = Map::new();
-                cell_obj.insert("raw".to_string(), Value::String(raw_str));
-                cell_obj.insert("display".to_string(), Value::String(display));
-                if let Some(n) = scaled_num {
-                    cell_obj.insert("numeric".to_string(), json!(n));
-                }
-                if let Some(h) = is_healthy {
-                    cell_obj.insert("isHealthy".to_string(), Value::Bool(h));
-                }
-                out_cells.insert(col_oid, Value::Object(cell_obj));
-            }
-
-            let label = if label_parts.is_empty() {
-                row_idx.clone()
-            } else {
-                label_parts.join(" / ")
-            };
-            out_rows.push(json!({
-                "index": row_idx,
-                "label": label,
-                "cells": out_cells,
-            }));
-        }
-
-        let mut snap = json!({
-            "key": key_raw,
-            "name": name,
-            "columns": columns,
-            "rows": out_rows,
-        });
-        if let (Some(cause), Some(obj)) = (failure_cause, snap.as_object_mut()) {
-            obj.insert("failureCause".to_string(), Value::String(cause));
-        }
-        snapshots.push(snap);
-    }
-    snapshots
+fn table_of_key<'a>(tables: &'a [Value], key: &str) -> Option<&'a Value> {
+    let is_wanted = |table: &&Value| table.get("key").and_then(Value::as_str) == Some(key);
+    tables.iter().rfind(is_wanted)
 }
 
-/// Merges fresh `snapshots` with `previous_snapshot` stored on `NetworkDevice.snmpTableSnapshot`:
-/// a failed table preserves its previous rows, and total stored cells are capped at
-/// [`MAX_STORED_TABLE_CELLS`].
-pub fn merge_table_snapshots(snapshots: &[Value], previous_snapshot: Option<&Value>) -> Value {
-    let mut prev_by_key: HashMap<String, &Value> = HashMap::new();
-    let prev_arr = previous_snapshot.and_then(|v| {
-        v.as_array()
-            .or_else(|| v.get("tables").and_then(Value::as_array))
+fn failure_cause(table: &Value) -> Option<&str> {
+    let cause = table.get("failureCause").and_then(Value::as_str);
+    cause.filter(|cause| !cause.is_empty())
+}
+
+/// A stored table after a walk that could not read it. Its rows stay, but for those a walk leaves
+/// out today.
+fn marked_as_failed(stored: &Value, failed: &Value) -> Value {
+    let mut marked = stored.as_object().cloned().unwrap_or_default();
+    leave_out_networks_nobody_joins(&mut marked);
+    for field in ["failureCause", "failureReason"] {
+        match failed.get(field) {
+            Some(value) => marked.insert(field.to_string(), value.clone()),
+            None => marked.remove(field),
+        };
+    }
+    Value::Object(marked)
+}
+
+fn leave_out_networks_nobody_joins(stored: &mut Map<String, Value>) {
+    if stored.get("kind").and_then(Value::as_str) != Some(WIFI_NETWORKS) {
+        return;
+    }
+    let columns = stored.get("columns").and_then(Value::as_array);
+    let name_oid: Option<String> = columns.into_iter().flatten().find_map(|column| {
+        let is_name = column.get("role").and_then(Value::as_str) == Some("Ssid");
+        let oid = column.get("oid").and_then(Value::as_str)?;
+        is_name.then(|| oid.to_string())
     });
-    if let Some(arr) = prev_arr {
-        for item in arr {
-            if let Some(k) = item
-                .get("key")
-                .and_then(Value::as_str)
-                .map(normalize_table_key)
-                .filter(|k| !k.is_empty())
-            {
-                prev_by_key.insert(k, item);
-            }
-        }
+    let mut left_out = LeftOutRows::default();
+    if let Some(rows) = stored.get_mut("rows").and_then(Value::as_array_mut) {
+        rows.retain(|row| {
+            let cell = |oid: &str, part: &str| row.get("cells")?.get(oid)?.get(part);
+            let name = name_oid.as_deref().map(|oid| {
+                let shown = cell(oid, "display").and_then(Value::as_str);
+                shown.unwrap_or_default()
+            });
+            left_out.keeps(network_row(name, |oid| cell(oid, "raw")))
+        });
     }
-
-    let mut total_cells = 0usize;
-    let mut merged = Vec::with_capacity(snapshots.len());
-    for snap in snapshots {
-        let mut entry = snap.clone();
-        let has_failure = entry
-            .get("failureCause")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
-        if has_failure {
-            if let Some(key) = entry
-                .get("key")
-                .and_then(Value::as_str)
-                .map(normalize_table_key)
-            {
-                if let Some(prev) = prev_by_key.get(&key) {
-                    if let (Some(prev_rows), Some(obj)) =
-                        (prev.get("rows").cloned(), entry.as_object_mut())
-                    {
-                        obj.insert("rows".to_string(), prev_rows);
-                    }
-                }
-            }
-        }
-
-        if let Some(rows) = entry.get_mut("rows").and_then(Value::as_array_mut) {
-            let mut kept = Vec::with_capacity(rows.len());
-            for row in rows.drain(..) {
-                let row_cells = row
-                    .get("cells")
-                    .and_then(Value::as_object)
-                    .map_or(0, Map::len);
-                if total_cells + row_cells > MAX_STORED_TABLE_CELLS && !kept.is_empty() {
-                    break;
-                }
-                total_cells += row_cells;
-                kept.push(row);
-            }
-            *rows = kept;
-        }
-        merged.push(entry);
-    }
-    Value::Array(merged)
+    left_out.add_to(stored);
 }
 
-fn value_to_raw_string(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Null => String::new(),
-        other => other.to_string(),
+/// Cuts tables to what one device stores, in their order: a template's tables stay longest.
+fn cut_to_what_is_stored(tables: &mut [Value]) {
+    let mut cells_left = MAX_STORED_TABLE_CELLS;
+    for table in tables.iter_mut().filter_map(Value::as_object_mut) {
+        let columns = table.get("columns").and_then(Value::as_array);
+        let cells_per_row = columns.map_or(1, |columns| columns.len().max(1));
+        let Some(rows) = table.get_mut("rows").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let rows_that_fit = cells_left / cells_per_row;
+        let is_cut = rows.len() > rows_that_fit;
+        rows.truncate(rows_that_fit);
+        cells_left -= rows.len() * cells_per_row;
+        if is_cut {
+            table.insert("isTruncated".to_string(), json!(true));
+        }
     }
 }
 
-fn value_to_f64(v: &Value) -> Option<f64> {
-    match v {
-        Value::Number(n) => n.as_f64().filter(|f| f.is_finite()),
-        Value::String(s) => {
-            let t = s.trim();
-            if t.is_empty() {
-                None
-            } else {
-                t.parse::<f64>().ok().filter(|f| f.is_finite())
-            }
-        }
-        _ => None,
+fn text_of(sent: &Value) -> String {
+    if sent.is_null() {
+        return String::new();
     }
+    js::value_to_string(sent)
 }
+
+fn is_listed(values: &[String], text: &str) -> bool {
+    values.iter().any(|value| value == text.trim())
+}
+
+/// The number a text begins with, and what follows it: `-95 dBm` is -95 and `80MHz` is 80. No
+/// exponent is read: `4.2e1` is 4.2 (`SnmpTableListUtil.parseNumericValue`).
+pub(crate) fn leading_number(text: &str) -> Option<(f64, &str)> {
+    let text = js::trim_start(text);
+    let after_digits = |from: usize| {
+        let digits = text.bytes().skip(from).take_while(u8::is_ascii_digit);
+        from + digits.count()
+    };
+    let mut end = after_digits(usize::from(text.starts_with(['-', '+'])));
+    if text[end..].starts_with('.') && after_digits(end + 1) > end + 1 {
+        end = after_digits(end + 1);
+    }
+    let (number, rest) = text.split_at(end);
+    let number = number.parse::<f64>().ok().filter(|n| n.is_finite())?;
+    Some((number, rest))
+}
+
+/// What the nearest row above `index` holds in a column: a table can name a device once, and list
+/// its parts under it.
+fn read_above<'a>(
+    index: &str,
+    oid: &str,
+    walked: &HashMap<&str, WalkedRow<'a>>,
+) -> Option<&'a Value> {
+    let mut index = index;
+    while let Some((above, _)) = index.rsplit_once('.') {
+        if let Some(value) = walked.get(above).and_then(|row| row.read(oid)) {
+            return Some(value);
+        }
+        index = above;
+    }
+    None
+}
+
+/// The text an index spells: its length, and then a number for each byte. `4.67.111.114.112` is
+/// `Corp`.
+fn text_of_index(index: &str) -> Option<String> {
+    let (length, bytes) = index.split_once('.')?;
+    let bytes: Vec<u8> = bytes
+        .split('.')
+        .map(|byte| byte.parse().ok())
+        .collect::<Option<_>>()?;
+    let is_text =
+        length.parse() == Ok(bytes.len()) && bytes.iter().all(|byte| *byte >= 32 && *byte != 127);
+    let text = String::from_utf8(bytes).ok().filter(|_| is_text)?;
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// Indexes in the order of their numbers: `2` is before `10`, and `1.9` before `1.10`.
+fn compare_indexes(one: &str, other: &str) -> Ordering {
+    fn numbers(index: &str) -> impl Iterator<Item = Result<u64, &str>> {
+        index.split('.').map(|part| part.parse().map_err(|_| part))
+    }
+    numbers(one).cmp(numbers(other))
+}
+
+#[cfg(test)]
+mod tests;

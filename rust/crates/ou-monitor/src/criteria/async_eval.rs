@@ -185,7 +185,7 @@ async fn judge_interfaces_by_history(
 /// Resolves entity-pinning ClickHouse metric attributes (`extra_attrs`) for over-time
 /// series evaluation. Returns `None` for entity-scoped SNMP CheckOns when no specific
 /// entity is pinned (wildcard `*`, missing, or ambiguous), refusing unscoped aggregation
-/// across unrelated OIDs/interfaces/table cells (`MonitorMetricType.ts:175-260`).
+/// across unrelated OIDs/interfaces (`MonitorMetricType.ts:175-260`).
 pub(super) fn resolve_over_time_extra_attrs(
     check_on_str: &str,
     response: &Value,
@@ -247,97 +247,6 @@ pub(super) fn resolve_over_time_extra_attrs(
                 })
                 .unwrap_or_else(|| wanted.to_string());
             Some(vec![("interfaceName".to_string(), resolved)])
-        }
-        extra_check_on::SNMP_TABLE_VALUE => {
-            let opts = filter.get("snmpMonitorOptions")?;
-            let table_key = opts
-                .get("tableKey")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && *s != "*")?;
-            let raw_col_oid = opts
-                .get("tableColumnOid")
-                .or_else(|| opts.get("columnOid"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && *s != "*")?;
-            let norm_col_oid = normalize_snmp_oid(raw_col_oid);
-            if norm_col_oid.is_empty() {
-                return None;
-            }
-            let explicit_row_index = opts
-                .get("rowIndex")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && *s != "*");
-            let row_scope = opts
-                .get("tableRow")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && *s != "*");
-            if explicit_row_index.is_none() && row_scope.is_none() {
-                return None;
-            }
-
-            let snapshot = response
-                .pointer("/snmpResponse/tables")
-                .and_then(Value::as_array)
-                .and_then(|tables| {
-                    tables.iter().find(|t| {
-                        t.get("key")
-                            .and_then(Value::as_str)
-                            .is_some_and(|k| k.trim().eq_ignore_ascii_case(table_key))
-                    })
-                });
-
-            let resolved_table_key = snapshot
-                .and_then(|s| s.get("key").and_then(Value::as_str).map(str::trim))
-                .filter(|s| !s.is_empty())
-                .unwrap_or(table_key)
-                .to_string();
-
-            let resolved_col_oid = snapshot
-                .and_then(|s| s.get("columns").and_then(Value::as_array))
-                .and_then(|cols| {
-                    cols.iter().find_map(|c| {
-                        let oid_str = c.get("oid").and_then(Value::as_str)?;
-                        (normalize_snmp_oid(oid_str) == norm_col_oid).then(|| oid_str.to_string())
-                    })
-                })
-                .unwrap_or(norm_col_oid);
-
-            let resolved_row_index = if let Some(idx) = explicit_row_index {
-                idx.to_string()
-            } else {
-                let scope = row_scope?;
-                if let Some(index) = row_index_of_scope(scope) {
-                    if index.is_empty() {
-                        return None;
-                    }
-                    index.to_string()
-                } else {
-                    let rows = snapshot.and_then(|s| s.get("rows").and_then(Value::as_array))?;
-                    let matches: Vec<&Value> = rows
-                        .iter()
-                        .filter(|r| snmp_table_row_matches(r, Some(scope)))
-                        .collect();
-                    if matches.len() != 1 {
-                        return None;
-                    }
-                    matches[0]
-                        .get("index")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())?
-                        .to_string()
-                }
-            };
-
-            Some(vec![
-                ("tableKey".to_string(), resolved_table_key),
-                ("columnOid".to_string(), resolved_col_oid),
-                ("rowIndex".to_string(), resolved_row_index),
-            ])
         }
         _ => Some(Vec::new()),
     }
