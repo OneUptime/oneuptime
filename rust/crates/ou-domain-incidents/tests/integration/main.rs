@@ -113,6 +113,7 @@ mod wave6_hooks_custom_actions_stores_rules_jobs_pg;
 mod wave7_policy_runs_feeds_hooks_pg;
 mod wave8_hooks_delivery_rules_pg;
 mod wave9_rules_sla_privacy_overrides_pause_pg;
+mod what_a_save_changed_pg;
 mod who_is_paged_pg;
 mod who_is_told_pg;
 mod who_is_told_readers_pg;

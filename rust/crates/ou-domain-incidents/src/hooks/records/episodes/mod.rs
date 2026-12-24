@@ -1181,10 +1181,6 @@ impl ModelHooks for EpisodeHooks {
                         .map(|(_, p)| p.as_str())
                         .or(on_update.update_by.props.tenant_id.as_deref());
                     if let Some(proj_uuid) = proj_str.and_then(|s| Uuid::parse_str(s).ok()) {
-                        let rule_kind = match self.episode {
-                            EpisodeRecord::Incident => RuleRecordKind::IncidentEpisode,
-                            EpisodeRecord::Alert => RuleRecordKind::AlertEpisode,
-                        };
                         match reevaluate_waiting_runs_on_record_change_with_feed(
                             pool,
                             Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
@@ -1201,18 +1197,6 @@ impl ModelHooks for EpisodeHooks {
                                 error = %err,
                                 "Failed to re-evaluate waiting on-call runs on episode update"
                             ),
-                        }
-                        let record = (proj_uuid, rec_id);
-                        if let Err(err) =
-                            apply_owner_rules_again(pool, ctx.service, rule_kind, record, None)
-                                .await
-                        {
-                            tracing::error!(
-                                episode_id = %rec_id,
-                                project_id = %proj_uuid,
-                                error = %err,
-                                "Failed to re-evaluate owner rules on episode update"
-                            );
                         }
                     }
                 }
