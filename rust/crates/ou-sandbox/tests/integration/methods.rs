@@ -163,3 +163,62 @@ async fn array_methods_call_back_any_function_and_refuse_the_rest() {
         .await;
     }
 }
+
+/// A list that a function changes while a method goes through it.
+#[tokio::test]
+async fn a_list_is_read_as_it_is_when_an_items_turn_comes() {
+    returns(
+        "const seen = [];
+        const read = (name, change, ...start) => {
+            const list = [1, 2, 3, 4], items = [];
+            const answer = list[name]((...given) => {
+                const [item, place] = given.slice(-3);
+                items.push(place + ':' + item);
+                change(list);
+                return name === 'filter' || name === 'every';
+            }, ...start);
+            seen.push([name, ...items, '=', JSON.stringify(answer)].join(' '));
+        };
+        for (const name of ['forEach', 'map', 'filter', 'flatMap', 'some', 'every', 'find', 'findLast']) {
+            read(name, (list) => { list[2] = 'new'; });
+            read(name, (list) => { list.pop(); });
+            read(name, (list) => { list.push(5); });
+        }
+        for (const name of ['reduce', 'reduceRight']) {
+            read(name, (list) => { list[2] = 'new'; }, 0);
+            read(name, (list) => { list.pop(); });
+        }
+        return seen;",
+        json!([
+            "forEach 0:1 1:2 2:new 3:4 = ",
+            "forEach 0:1 1:2 = ",
+            "forEach 0:1 1:2 2:3 3:4 = ",
+            "map 0:1 1:2 2:new 3:4 = [false,false,false,false]",
+            "map 0:1 1:2 = [false,false,null,null]",
+            "map 0:1 1:2 2:3 3:4 = [false,false,false,false]",
+            r#"filter 0:1 1:2 2:new 3:4 = [1,2,"new",4]"#,
+            "filter 0:1 1:2 = [1,2]",
+            "filter 0:1 1:2 2:3 3:4 = [1,2,3,4]",
+            "flatMap 0:1 1:2 2:new 3:4 = [false,false,false,false]",
+            "flatMap 0:1 1:2 = [false,false]",
+            "flatMap 0:1 1:2 2:3 3:4 = [false,false,false,false]",
+            "some 0:1 1:2 2:new 3:4 = false",
+            "some 0:1 1:2 = false",
+            "some 0:1 1:2 2:3 3:4 = false",
+            "every 0:1 1:2 2:new 3:4 = true",
+            "every 0:1 1:2 = true",
+            "every 0:1 1:2 2:3 3:4 = true",
+            "find 0:1 1:2 2:new 3:4 = ",
+            "find 0:1 1:2 2:undefined 3:undefined = ",
+            "find 0:1 1:2 2:3 3:4 = ",
+            "findLast 3:4 2:new 1:2 0:1 = ",
+            "findLast 3:4 2:3 1:2 0:1 = ",
+            "findLast 3:4 2:3 1:2 0:1 = ",
+            "reduce 0:1 1:2 2:new 3:4 = false",
+            "reduce 1:2 2:3 = false",
+            "reduceRight 3:4 2:new 1:2 0:1 = false",
+            "reduceRight 2:3 1:2 0:1 = false",
+        ]),
+    )
+    .await;
+}

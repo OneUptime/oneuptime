@@ -274,9 +274,9 @@ impl Evaluator {
             "allSettled" => CombinedKind::AllSettled,
             "any" => CombinedKind::Any,
             _ => {
-                for item in items {
+                for item in items.iter() {
                     self.host.check_budget(1)?;
-                    let promise = self.promise_of(item, depth).await?;
+                    let promise = self.promise_of(item.clone(), depth).await?;
                     self.react(
                         &promise,
                         ReactionKind::Then {
@@ -294,9 +294,9 @@ impl Evaluator {
             return Ok(());
         }
         let combined = Combined::new(kind, Arc::clone(target), items.len());
-        for (index, item) in items.into_iter().enumerate() {
+        for (index, item) in items.iter().enumerate() {
             self.host.check_budget(1)?;
-            let promise = self.promise_of(item, depth).await?;
+            let promise = self.promise_of(item.clone(), depth).await?;
             self.react(
                 &promise,
                 ReactionKind::Item {

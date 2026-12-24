@@ -399,10 +399,10 @@ impl JsValue {
 
     /// Converts a property key `JsValue` (string, number, or `Symbol`) into the
     /// lookup key used in `JsObjectData`.
-    pub fn to_property_key(&self) -> String {
+    pub fn to_property_key(&self) -> Shared<String> {
         match self {
-            Self::Symbol(sym) => sym.property_key(),
-            other => other.to_js_string(),
+            Self::Symbol(sym) => Shared::new(sym.property_key()),
+            other => other.shared_text(),
         }
     }
 
@@ -590,7 +590,7 @@ impl JsValue {
         /// An array or an error whose parts are being written.
         struct Open {
             addr: usize,
-            parts: std::vec::IntoIter<JsValue>,
+            parts: Box<dyn Iterator<Item = JsValue>>,
             separator: &'static str,
             is_first: bool,
         }
@@ -606,10 +606,9 @@ impl JsValue {
                 match value.text_parts() {
                     // An array inside itself has no text there.
                     Some((addr, parts, separator)) if inside.insert(addr) => {
-                        clock::walk(parts.len())?;
                         open.push(Open {
                             addr,
-                            parts: parts.into_iter(),
+                            parts,
                             separator,
                             is_first: true,
                         });
@@ -638,9 +637,12 @@ impl JsValue {
 
     /// The parts that make up the text of an array or an error, with what is
     /// written between them and the address of the value.
-    fn text_parts(&self) -> Option<(usize, Vec<Self>, &'static str)> {
+    fn text_parts(&self) -> Option<(usize, Box<dyn Iterator<Item = Self>>, &'static str)> {
         match self {
-            Self::Array(cell) => Some((cell.addr(), cell.snapshot(), ",")),
+            Self::Array(cell) => {
+                let items = cell.walk().map(|(_, item)| item);
+                Some((cell.addr(), Box::new(items), ","))
+            }
             Self::Object(cell) => {
                 let kind = cell.find_in_chain(|object| match &object.proto {
                     ObjectProto::Error(kind) => Some(*kind),
@@ -657,7 +659,7 @@ impl JsValue {
                 let mut parts = vec![name];
                 parts.extend(part("message"));
                 parts.retain(|part| !matches!(part, Self::String(text) if text.is_empty()));
-                Some((cell.addr(), parts, ": "))
+                Some((cell.addr(), Box::new(parts.into_iter()), ": "))
             }
             _ => None,
         }
@@ -851,9 +853,8 @@ impl JsValue {
                     return 1;
                 }
                 visited.push(addr);
-                let items = cell.snapshot();
                 let mut deepest = 0usize;
-                for item in &items {
+                for (_, item) in cell.walk() {
                     deepest = deepest.max(item.nesting_up_to(limit - 1, visited));
                     if deepest >= limit {
                         break;
@@ -916,8 +917,7 @@ impl JsValue {
     fn steps_to_function(&self, seen: &mut HashSet<usize>, depth: usize) -> Option<Vec<String>> {
         let (mut steps, step) = match self {
             Self::Array(cell) if depth < MAX_VALUE_DEPTH && seen.insert(cell.addr()) => {
-                let items = cell.snapshot();
-                items.iter().enumerate().find_map(|(index, item)| {
+                cell.walk().find_map(|(index, item)| {
                     let steps = item.steps_to_function(seen, depth + 1)?;
                     Some((steps, format!("[{index}]")))
                 })?

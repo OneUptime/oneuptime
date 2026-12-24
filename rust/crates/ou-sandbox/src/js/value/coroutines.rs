@@ -289,7 +289,10 @@ impl Combined {
             kind,
             target,
             gathered: Mutex::new((vec![JsValue::Undefined; count], count)),
-            _charged: Charged::new(count.saturating_mul(size_of::<JsValue>())),
+            _charged: Charged::new(
+                heap::block_of::<Self>()
+                    .saturating_add(heap::allocated(count.saturating_mul(size_of::<JsValue>()))),
+            ),
         })
     }
 
