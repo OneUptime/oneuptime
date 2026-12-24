@@ -351,6 +351,7 @@ pub async fn check_cname(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
     use parking_lot::Mutex;
     use std::collections::HashMap;
 
@@ -504,6 +505,30 @@ mod tests {
                 "{url}: {refused:?}"
             );
         }
+    }
+
+    /// The test runs itself again as a child process behind an outbound proxy, which answers what
+    /// goes over http and opens no connection to a server over https (#17203).
+    #[tokio::test]
+    async fn a_domain_is_asked_through_the_outbound_proxy() -> Result<(), TestError> {
+        let http = "http://93.184.216.34/status-page-api/cname-verification/t";
+        let https = "https://93.184.216.34/status-page-api/cname-verification/t";
+        if is_behind_a_proxy() {
+            let reach = LiveDomainReach::new(true);
+            assert_eq!(reach.get(http, "Status page domain").await, Ok(200));
+            assert!(reach.get(https, "Status page domain").await.is_err());
+            return Ok(());
+        }
+        let test = "custom_domain_certificates::reach::tests::a_domain_is_asked_through_the_outbound_proxy";
+        let asked = run_behind_a_proxy(test, "").await?;
+        assert_eq!(
+            asked,
+            [
+                format!("GET {http}"),
+                "CONNECT 93.184.216.34:443".to_string()
+            ]
+        );
+        Ok(())
     }
 
     #[tokio::test]

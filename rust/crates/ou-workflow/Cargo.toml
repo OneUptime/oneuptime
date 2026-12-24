@@ -64,6 +64,7 @@ hmac.workspace = true
 http-body-util.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 ou-workflow = { path = ".", features = ["testing"] }
 rcgen.workspace = true

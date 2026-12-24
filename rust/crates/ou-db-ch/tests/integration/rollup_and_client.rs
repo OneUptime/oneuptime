@@ -13,6 +13,7 @@ use ou_db_ch::{
     RowDeletionKind, RowDeletionStatements, SortOrder, SpanProjectionRouter, SpanProjectionTarget,
     Statement, WalConfig, WalRecord,
 };
+use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::sync::{
@@ -2058,6 +2059,39 @@ async fn flush_wal_preserves_records_appended_concurrently_during_network_io(
     );
 
     server.abort();
+    Ok(())
+}
+
+/// ClickHouse is one of OneUptime's own services: the outbound proxy never sees its queries, its
+/// rows or its password (#17203). The test runs itself again as a child process behind a proxy.
+#[tokio::test]
+async fn clickhouse_is_read_and_written_past_the_outbound_proxy() -> Result<(), TestError> {
+    if is_behind_a_proxy() {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let asked = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let heard = Arc::clone(&asked);
+        let server = tokio::spawn(async move {
+            while let Ok((mut connection, _)) = listener.accept().await {
+                let Ok(Some(request)) = read_http_request(&mut connection).await else {
+                    continue;
+                };
+                heard.lock().push(request.body_text);
+                let answer = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = connection.write_all(answer.as_bytes()).await;
+            }
+        });
+        let client = ClickHouseClient::new(ClickHouseConfig::new(url))?;
+        client.execute("SELECT 1").await?;
+        client
+            .insert_json_each_row_bytes("LogItemV3", b"{\"seq\":1}\n")
+            .await?;
+        server.abort();
+        assert_eq!(*asked.lock(), ["SELECT 1", "{\"seq\":1}\n"]);
+        return Ok(());
+    }
+    let test = "rollup_and_client::clickhouse_is_read_and_written_past_the_outbound_proxy";
+    assert_eq!(run_behind_a_proxy(test, "").await?, Vec::<String>::new());
     Ok(())
 }
 

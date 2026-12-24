@@ -351,8 +351,8 @@ async fn a_request_made_on_one_replica_is_decided_and_resumed_on_another(
 }
 
 #[derive(Debug)]
-struct StaticWorkspaceAuth {
-    base_url: String,
+pub(crate) struct StaticWorkspaceAuth {
+    pub(crate) base_url: String,
 }
 
 #[async_trait]
