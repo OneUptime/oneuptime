@@ -21,6 +21,7 @@ pub mod kubernetes;
 pub mod openstack;
 pub mod proxmox;
 pub mod proxmox_native;
+pub(crate) mod proxmox_notifications;
 pub mod received_names;
 pub mod settings;
 pub mod snapshot;
@@ -34,6 +35,7 @@ use crate::service_resolution::NonServiceResourceKind;
 use chrono::{DateTime, Utc};
 use container_host::{ContainerHostInventory, ContainerRuntime, DOCKER, PODMAN};
 use docker_swarm::{SwarmInventory, SWARM_KIND_ATTRIBUTE};
+use proxmox_notifications::ProxmoxNotifications;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 
@@ -82,6 +84,7 @@ pub struct LogInventoryBatch {
     podman: ContainerHostInventory,
     swarm: SwarmInventory,
     kubernetes: kubernetes::KubernetesLogBatch,
+    proxmox_notifications: ProxmoxNotifications,
 }
 
 impl LogInventoryBatch {
@@ -128,6 +131,10 @@ impl LogInventoryBatch {
         }
         self.kubernetes
             .observe(infra_ids, attributes, body, seen_at);
+        if let Some(cluster_id) = infra_ids.get(&NonServiceResourceKind::ProxmoxCluster) {
+            self.proxmox_notifications
+                .observe(cluster_id, attributes, body, seen_at);
+        }
     }
 
     /// Whether the batch holds nothing to write.
@@ -136,6 +143,7 @@ impl LogInventoryBatch {
             && self.podman.is_empty()
             && self.swarm.is_empty()
             && self.kubernetes.is_empty()
+            && self.proxmox_notifications.is_empty()
     }
 
     /// Writes what the batch holds. Never fails: each failure is logged.
@@ -144,6 +152,7 @@ impl LogInventoryBatch {
         self.podman.flush_resources(pool, project_id, PODMAN).await;
         self.swarm.flush_resources(pool, project_id).await;
         self.kubernetes.flush(pool, project_id).await;
+        self.proxmox_notifications.flush(pool, project_id).await;
     }
 }
 

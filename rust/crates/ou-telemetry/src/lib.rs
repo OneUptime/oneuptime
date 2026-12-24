@@ -239,12 +239,11 @@ pub use span_repair::{
 pub use special_logs::{
     any_value_to_otlp_json, apply_special_log_parsers, is_genai_json_text_attribute,
     is_kubernetes_event_log_record, is_kubernetes_object_log_record,
-    is_openshift_status_log_record, is_openstack_log_record, is_proxmox_notification_log_record,
-    log_body_to_stored_string, otlp_kv_json_to_plain, parse_kubernetes_event_from_log_body,
-    parse_proxmox_backup_guests, stamp_kubernetes_event, stamp_metrickit_diagnostic_event_name,
-    stamp_openshift_status, stamp_openstack_log, stamp_proxmox_notification, strip_ansi_codes,
-    trim_kubernetes_object_any_value, trim_kubernetes_object_body_json, K8sSnapshotDedupCache,
-    ParsedKubernetesEvent, ProxmoxBackupGuestResult,
+    is_openshift_status_log_record, is_openstack_log_record, log_body_to_stored_string,
+    otlp_kv_json_to_plain, parse_kubernetes_event_from_log_body, stamp_kubernetes_event,
+    stamp_metrickit_diagnostic_event_name, stamp_openshift_status, stamp_openstack_log,
+    strip_ansi_codes, trim_kubernetes_object_any_value, trim_kubernetes_object_body_json,
+    K8sSnapshotDedupCache, ParsedKubernetesEvent,
 };
 pub use stack_trace_parser::{
     detect_mobile_app_fault, is_app_code, looks_like_stack_trace, parse_log_error_header,
