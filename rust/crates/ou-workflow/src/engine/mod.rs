@@ -1,29 +1,19 @@
 //! FIFO BFS DAG workflow execution engine, durable suspension/resume, sub-workflow
 //! authority checks, approval resumption, and `Workflow:TimeoutJobs` cursor-paginated sweeper.
 //!
-//! The steps run, the order they run in, and why a run ends are Node's
-//! `RunWorkflow`: a run that ends early logs the sentence Node logs, as do a
-//! dry run, pinned outputs and a suspension. Not ported yet, so different
-//! from Node, are the run's record around that: Node writes every log line
-//! with a timestamp, cut to a maximum length, and logs each step as
-//! "Executing Component", "Component Args", "Component Logs", "Data Returned"
-//! and "Executing Port" lines; it opens a test run's log with who started it
-//! (a request here carries only their id); it keeps the step trace in the
-//! `WorkflowStepTrace` shape the dashboard reads (`StepTrace.ts`) and the
-//! resume state in its own shape. This engine logs a step's own lines and its
-//! failure, and keeps traces and resume state in the shapes in `types.rs`.
+//! The steps run, the order they run in, why a run ends, and what it says in its log and its trace
+//! are Node's `RunWorkflow`. A run's log has a line for all it does, with the time: each step it
+//! starts, what the step was given, wrote and returned, the output it left by, and why the run
+//! stopped. Its trace has the same step by step for the Steps view (`crate::step_trace`).
 //!
-//! A `{{...}}` reference in a step's setting that resolves to nothing is left
-//! as literal text, as in Node, and said out loud: a "Warning:" line in the
-//! run's log, and a warning on the step naming the setting and the reference,
-//! which marks the setting Did not resolve in the Steps view. A run started
-//! with `failOnUnresolvedReferences` fails that step instead
-//! (`RunWorkflow.logUnresolvedReferences`). The warning names the setting by
-//! its id where Node named it by its title, which needs the component
-//! catalogue this server does not have.
+//! A `{{...}}` reference in a step's setting that resolves to nothing is left as literal text and
+//! said out loud: a "Warning:" line in the run's log, and a warning on the step naming the setting
+//! and the reference, which marks the setting Did not resolve in the Steps view. A run started
+//! with `failOnUnresolvedReferences` fails that step instead.
 
 mod run;
 mod run_job;
+mod run_log;
 mod store;
 mod sweeper;
 

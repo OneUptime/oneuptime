@@ -205,10 +205,10 @@ impl Checkout<'_> {
         let run = engine.execute(asked).await?;
         let step = run
             .step_trace
-            .into_iter()
+            .iter()
             .find(|step| step.node_id == "verify")
             .ok_or_else(|| format!("the step did not run: {}", run.logs))?;
-        Ok((step.execute_port, step.return_values))
+        Ok((step.execute_port.clone(), step.return_values.clone().into()))
     }
 }
 

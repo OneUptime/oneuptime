@@ -1211,7 +1211,7 @@ mod tests {
             let answer = json!({
                 "port": outcome.execute_port,
                 "reason": outcome.execute_port_reason,
-                "logs": ctx.logs,
+                "logs": &ctx.logs[..],
                 "returnValues": outcome.return_values,
             });
             if answer != case["answer"] {

@@ -12,6 +12,7 @@ mod nested_templates;
 mod oauth2_token;
 mod record_events;
 mod resume_state;
+mod run_log_and_trace;
 mod runs_cut_off;
 mod scheduled_runs;
 mod send_email_step;

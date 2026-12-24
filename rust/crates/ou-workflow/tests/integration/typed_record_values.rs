@@ -240,7 +240,7 @@ async fn a_saved_workflow_reads_the_value_of_a_records_dates_ids_emails_and_colo
     let typed = |kind: &str, value: &str| json!({ "_type": kind, "value": value });
     let handed_on = |step: &str| {
         let step = log.step_trace.iter().find(|ran| ran.node_id == step);
-        step.map(|step| step.return_values["model"].clone())
+        step.map(|step| Value::from(step.return_values["model"].clone()))
     };
     assert_eq!(
         handed_on("note-1"),
