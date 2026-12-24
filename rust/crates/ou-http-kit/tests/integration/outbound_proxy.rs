@@ -13,16 +13,22 @@ use std::time::Duration;
 
 use http::{HeaderMap, Method};
 use ou_http_kit::proxy::is_this_machine;
-use ou_http_kit::testing::{run_again, TestError};
-use ou_http_kit::{
-    pinned_client, send_pinned_request, unanswered_reason, AllowlistEntry, GuardedClient,
-    ProxyConfig, RetryConfig, SsrfPolicy,
+use ou_http_kit::testing::{
+    is_behind_a_proxy, run_again, run_behind_a_proxy_set_as, TestCa, TestError, THE_PROXY,
 };
+use ou_http_kit::{
+    pinned_client, send_pinned_request, through_the_outbound_proxy, through_twilios_proxy,
+    trusting_only, trusting_process_roots, unanswered_reason, AllowlistEntry, GuardedClient,
+    ProxyConfig, ProxySettingError, RetryConfig, SsrfPolicy,
+};
+use reqwest::Client;
 use serde_json::Value;
 use tokio::net::TcpListener;
 use url::Url;
 
 type TestResult = Result<(), TestError>;
+/// Environment variables and what they are set to.
+type Settings = &'static [(&'static str, &'static str)];
 
 /// Docker Compose's settings (`config.env`), and two of the kinds an operator writes.
 const COMPOSE: [(&str, &str); 9] = [
@@ -218,11 +224,15 @@ async fn a_request_whose_proxy_cannot_be_used_goes_nowhere_and_says_so() -> Test
         assert!(error.to_string().contains(said), "{error}");
 
         for url in [url.clone(), Url::parse("http://192.0.2.7/")?] {
-            let client = pinned_client(reqwest::Client::builder(), &url, found.clone()).build()?;
-            let error = client.get(url).send().await.err();
-            let error = error.ok_or("the request was answered")?;
-            let words = unanswered_reason(&error, &[]).to_string();
-            assert!(words.contains(said) && !words.contains("p4ss"), "{words}");
+            let pinned = pinned_client(Client::builder(), &url, found.clone());
+            let own = trusting_process_roots(Client::builder());
+            let twilios = through_twilios_proxy(Client::builder());
+            for client in [pinned, own, twilios] {
+                let error = client.build()?.get(url.clone()).send().await.err();
+                let error = error.ok_or("the request was answered")?;
+                let words = unanswered_reason(&error, &[]).to_string();
+                assert!(words.contains(said) && !words.contains("p4ss"), "{words}");
+            }
         }
 
         let kept_open =
@@ -266,5 +276,160 @@ async fn a_request_whose_proxy_cannot_be_used_goes_nowhere_and_says_so() -> Test
     .await?;
     counting.abort();
     assert_eq!(reached.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+/// Twilio's API, as OneUptime asks it.
+const TWILIO: &str = "https://api.twilio.com/2010-04-01/Accounts.json";
+
+/// As Node's `TwilioHttpClient.getProxyFor` had it: Twilio's own client read `HTTP_PROXY`, in
+/// capitals, and nothing else.
+#[test]
+fn twilio_takes_http_proxy_where_it_is_the_only_one_set() -> TestResult {
+    let (http, https) = ("http://http.example:3128", "http://https.example:3128");
+    let all = "http://all.example:3128";
+    let twilio = Url::parse(TWILIO)?;
+    let cases: [(Settings, Option<&str>); 15] = [
+        (&[], None),
+        (&[("HTTP_PROXY", http)], Some(http)),
+        (&[("HTTP_PROXY", http), ("HTTPS_PROXY", https)], Some(https)),
+        (&[("HTTP_PROXY", http), ("https_proxy", https)], Some(https)),
+        (&[("HTTP_PROXY", http), ("ALL_PROXY", all)], Some(all)),
+        (&[("HTTP_PROXY", http), ("HTTPS_PROXY", " ")], Some(http)),
+        (
+            &[("HTTP_PROXY", http), ("NO_PROXY", "api.twilio.com")],
+            None,
+        ),
+        (
+            &[("HTTP_PROXY", http), ("NO_PROXY", "api.twilio.com:443")],
+            None,
+        ),
+        (&[("HTTP_PROXY", http), ("NO_PROXY", ".twilio.com")], None),
+        (
+            &[
+                ("HTTPS_PROXY", https),
+                ("HTTP_PROXY", http),
+                ("NO_PROXY", "api.twilio.com"),
+            ],
+            None,
+        ),
+        // Another port of that host.
+        (
+            &[("HTTP_PROXY", http), ("NO_PROXY", "api.twilio.com:80")],
+            Some(http),
+        ),
+        // Twilio's client never read the small spelling, which every other request reads first.
+        (&[("http_proxy", http)], None),
+        (&[("http_proxy", http), ("HTTP_PROXY", " ")], None),
+        (&[("http_proxy", http), ("HTTP_PROXY", all)], Some(http)),
+        (&[("HTTP_PROXY", "http.example:3128")], Some(http)),
+    ];
+    for (settings, taken) in cases {
+        let env: BTreeMap<String, String> = settings
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+            .collect();
+        let proxies = ProxyConfig::from_map(&env);
+        let taken = taken.map(Url::parse).transpose()?;
+        assert_eq!(proxies.proxy_for_twilio(&twilio)?, taken, "{settings:?}");
+        // Every other https request goes by HTTPS_PROXY and ALL_PROXY.
+        let http_alone = taken.is_some_and(|taken| taken.host_str() == Some("http.example"));
+        if http_alone {
+            assert_eq!(proxies.proxy_for(&twilio)?, None, "{settings:?}");
+        }
+    }
+    let socks = [("HTTP_PROXY".to_string(), "socks5://proxy:1080".to_string())];
+    let refused = ProxyConfig::from_map(&BTreeMap::from(socks)).proxy_for_twilio(&twilio);
+    assert_eq!(refused, Err(ProxySettingError::NotHttp));
+    Ok(())
+}
+
+/// Sends a request to `url` with every client the server makes for itself. Whether it is answered
+/// is not asked: the proxy tells whom it was asked for.
+async fn ask_with_every_client(url: &str) -> TestResult {
+    let ca = TestCa::new("Company Root")?.pem();
+    for builder in [
+        trusting_process_roots(Client::builder()),
+        trusting_only(Client::builder(), ca.as_bytes()),
+        through_the_outbound_proxy(Client::builder()),
+    ] {
+        let _ = builder.build()?.get(url).send().await;
+    }
+    Ok(())
+}
+
+/// Docker Compose hands a container `HTTPS_PROXY` whether it is set or not. A blank one says
+/// nothing, and does not hide the `https_proxy` that names the proxy.
+#[tokio::test]
+async fn a_blank_setting_hides_no_proxy_from_a_client() -> TestResult {
+    if is_behind_a_proxy() {
+        ask_with_every_client("https://hooks.example.com/").await?;
+        return ask_with_every_client("http://hooks.example.com/").await;
+    }
+    let (asked, _) = run_behind_a_proxy_set_as(
+        "outbound_proxy::a_blank_setting_hides_no_proxy_from_a_client",
+        &[
+            ("HTTPS_PROXY", ""),
+            ("https_proxy", THE_PROXY),
+            ("HTTP_PROXY", ""),
+            ("http_proxy", THE_PROXY),
+        ],
+    )
+    .await?;
+    let tunnel = "CONNECT hooks.example.com:443";
+    let plain = "GET http://hooks.example.com/";
+    assert_eq!(asked, [tunnel, tunnel, tunnel, plain, plain, plain]);
+    Ok(())
+}
+
+/// Each form of `NO_PROXY` that Node took keeps a client from the proxy, and so does a service of
+/// OneUptime's own, which nobody names there.
+#[tokio::test]
+async fn a_client_goes_directly_where_the_settings_say_so() -> TestResult {
+    if is_behind_a_proxy() {
+        for host in ["wiki.localhost:9", "127.0.0.1:9", "app.localhost:9"] {
+            ask_with_every_client(&format!("http://{host}/")).await?;
+        }
+        return ask_with_every_client("http://localhost:10/").await;
+    }
+    let (asked, _) = run_behind_a_proxy_set_as(
+        "outbound_proxy::a_client_goes_directly_where_the_settings_say_so",
+        &[
+            ("HTTP_PROXY", THE_PROXY),
+            ("NO_PROXY", "*.localhost 127.0.0.1:9"),
+            ("SERVER_APP_HOSTNAME", "app.localhost"),
+        ],
+    )
+    .await?;
+    // The proxy runs on this machine, so what is not named is asked of it: `localhost:9` is, as it
+    // is `127.0.0.1:9`, and another port is not.
+    assert_eq!(asked, ["GET http://localhost:10/"; 3]);
+    Ok(())
+}
+
+/// The log says once which requests take `HTTP_PROXY`, which go directly, and what to set for all.
+#[tokio::test]
+async fn the_log_says_once_that_twilio_alone_takes_http_proxy() -> TestResult {
+    if is_behind_a_proxy() {
+        tracing_subscriber::fmt().with_ansi(false).init();
+        for _ in 0..2 {
+            let builder = trusting_process_roots(Client::builder());
+            let client = through_twilios_proxy(builder).build()?;
+            assert!(client.get(TWILIO).send().await.is_err());
+            assert!(client.get(TWILIO).send().await.is_err());
+        }
+        return Ok(());
+    }
+    let test = "outbound_proxy::the_log_says_once_that_twilio_alone_takes_http_proxy";
+    let said = "Every other HTTPS request of this server goes directly. To send them all through a proxy, set HTTPS_PROXY to it too.";
+    let (asked, printed) = run_behind_a_proxy_set_as(test, &[("HTTP_PROXY", THE_PROXY)]).await?;
+    assert_eq!(asked, ["CONNECT api.twilio.com:443"; 4]);
+    assert_eq!(printed.matches(said).count(), 1, "{printed}");
+    assert!(!printed.contains("p%40ss"), "{printed}");
+
+    let both = [("HTTP_PROXY", THE_PROXY), ("HTTPS_PROXY", THE_PROXY)];
+    let (asked, printed) = run_behind_a_proxy_set_as(test, &both).await?;
+    assert_eq!(asked, ["CONNECT api.twilio.com:443"; 4]);
+    assert!(!printed.contains(said), "{printed}");
     Ok(())
 }

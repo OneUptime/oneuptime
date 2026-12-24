@@ -4,7 +4,7 @@ use super::*;
 use crate::code_fix_git::SUPPORTED_CODE_HOSTS;
 use crate::code_task_outcome::CodeTaskOutcomeReport;
 use crate::governance::redact_secrets;
-use ou_http_kit::{node_tls_config_with, CertificateCheck, TrustRoots};
+use ou_http_kit::{node_tls_config_with, through_the_outbound_proxy, CertificateCheck, TrustRoots};
 use reqwest::redirect::Policy as RedirectPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -175,11 +175,12 @@ impl CodeFixBackendClient {
         });
         let tls =
             roots.and_then(|roots| node_tls_config_with(CertificateCheck::Required, roots).ok());
-        let http = tls
+        let builder = tls
             .into_iter()
             .fold(reqwest::Client::builder(), |builder, tls| {
                 builder.use_preconfigured_tls(tls)
-            })
+            });
+        let http = through_the_outbound_proxy(builder)
             .redirect(redirect_policy)
             .timeout(Duration::from_secs(60))
             .build()
