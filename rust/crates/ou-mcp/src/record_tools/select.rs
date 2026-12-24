@@ -2,6 +2,7 @@
 //! call names, or all that are not large, each state, status and severity with what it is called.
 
 use crate::tool_inputs::asked_select;
+use ou_db_pg::{effective_column_permissions, effective_relation_permissions, DatabaseRequestType};
 use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
 use serde_json::{json, Map, Value};
 
@@ -27,30 +28,48 @@ const NAMING_FIELDS: [(&str, &[&str]); 7] = [
 /// Whether `column` is left out unless a call asks for it: many of its values are far larger
 /// than all the rest of the record. A host's addresses are short, and what a custom field may be
 /// set to is what its definition is read for.
-fn is_large(table: &PgTableDescriptor, column: &PgColumnDescriptor) -> bool {
+pub(crate) fn is_large(table: &PgTableDescriptor, column: &PgColumnDescriptor) -> bool {
     matches!(column.column_type, Some("JSON" | "Very Long Text" | "HTML"))
         && (table.table_name, column.name) != ("Host", "hostIpAddresses")
         && column.name != "dropdownOptions"
 }
 
-/// Whether anybody who reads the project's records may read a field with these permissions: one
-/// whose model says nothing about it is read with the record.
-fn is_open(read_permissions: Option<&[&str]>) -> bool {
-    read_permissions.is_none_or(|readers| !readers.is_empty() && readers != ["CurrentUser"])
+/// Whether anybody but the person a record belongs to may read a field with these readers.
+fn is_open_to(readers: &[&str]) -> bool {
+    !readers.is_empty() && readers != ["CurrentUser"]
 }
 
-/// How a relation is asked for so that its record says what it is, when it is one of
+/// Whether a read may answer `column` of the project's records.
+pub(super) fn is_readable(table: &PgTableDescriptor, column: &PgColumnDescriptor) -> bool {
+    let read = DatabaseRequestType::Read;
+    is_open_to(&effective_column_permissions(table, column, read))
+}
+
+/// Whether a read may answer `relation` of the project's records.
+pub(super) fn is_readable_relation(
+    table: &PgTableDescriptor,
+    relation: &PgRelationDescriptor,
+) -> bool {
+    let read = DatabaseRequestType::Read;
+    is_open_to(&effective_relation_permissions(table, relation, read))
+}
+
+/// The fields `relation` of `table` comes back with beside its record's ID, when it is one of
 /// [`NAMING_FIELDS`]' and may be read with the record it belongs to.
-fn with_its_name(relation: &PgRelationDescriptor) -> Option<Value> {
-    let (_, fields) = NAMING_FIELDS
-        .iter()
-        .find(|(table, _)| *table == relation.target_table)?;
-    is_open(relation.declared_read_permissions()).then(|| {
-        fields
-            .iter()
-            .map(|field| ((*field).to_string(), json!(true)))
-            .collect()
-    })
+pub(crate) fn naming_fields(
+    table: &PgTableDescriptor,
+    relation: &PgRelationDescriptor,
+) -> Option<&'static [&'static str]> {
+    let target = relation.target_table;
+    let (_, fields) = NAMING_FIELDS.iter().find(|(named, _)| *named == target)?;
+    is_readable_relation(table, relation).then_some(*fields)
+}
+
+/// How a relation is asked for so that its record says what it is.
+fn with_its_name(table: &PgTableDescriptor, relation: &PgRelationDescriptor) -> Option<Value> {
+    let fields = naming_fields(table, relation)?;
+    let asked = |field: &&str| ((*field).to_string(), json!(true));
+    Some(fields.iter().map(asked).collect())
 }
 
 /// What a read answers of a record of `table` when its call does not say: every field that is
@@ -59,14 +78,14 @@ fn default_select(table: &PgTableDescriptor) -> Map<String, Value> {
     let columns = table
         .columns()
         .iter()
-        .filter(|column| is_open(column.declared_read_permissions()) && !is_large(table, column))
+        .filter(|column| is_readable(table, column) && !is_large(table, column))
         .map(|column| (column.name.to_string(), json!(true)));
     let relations = table
         .relations()
         .iter()
-        .filter(|relation| is_open(relation.declared_read_permissions()))
+        .filter(|relation| is_readable_relation(table, relation))
         .map(|relation| {
-            let asked = with_its_name(relation).unwrap_or(Value::Bool(true));
+            let asked = with_its_name(table, relation).unwrap_or(Value::Bool(true));
             (relation.property_name.to_string(), asked)
         });
     columns.chain(relations).collect()
@@ -86,7 +105,7 @@ pub(super) fn select_of(table: &PgTableDescriptor, asked: Option<&Value>) -> Map
         let by_its_id =
             !asked.contains_key(name) && relation.many_to_one_relation_column.is_some_and(is_asked);
         if is_asked(name) || by_its_id {
-            if let Some(named) = with_its_name(relation) {
+            if let Some(named) = with_its_name(table, relation) {
                 select.insert(name.to_string(), named);
             }
         }
@@ -100,7 +119,7 @@ pub(super) fn select_property(table: &PgTableDescriptor) -> Value {
         .field_order()
         .iter()
         .filter_map(|name| table.find_column(name))
-        .filter(|column| is_open(column.declared_read_permissions()) && is_large(table, column))
+        .filter(|column| is_readable(table, column) && is_large(table, column))
         .map(|column| column.name)
         .collect();
     let description = match large.is_empty() {

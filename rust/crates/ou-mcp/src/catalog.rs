@@ -6,13 +6,8 @@
 //! - Offers the tools of the toolsets a request names (`toolsets.rs`).
 //! - Enforces `MCP_READ_ONLY` and `MCP_ALLOW_DESTRUCTIVE`.
 
-use crate::always_ask::describe_writes_that_ask_a_person;
 use crate::toolsets;
-use ou_schema_ir::{
-    api_plural_name, api_singular_name, ch_tables, find_pg_table,
-    is_after_create_column_kept_from_updates, pg_tables, ChTableDescriptor, PgColumnDescriptor,
-    PgTableDescriptor,
-};
+use ou_schema_ir::{ch_tables, pg_tables, ChTableDescriptor, PgTableDescriptor};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -157,6 +152,11 @@ impl McpToolDescriptor {
         })
     }
 
+    /// Whether `name` is this tool's, or was in the first releases with this server.
+    pub(crate) fn is_called(&self, name: &str) -> bool {
+        name_now(name) == self.name
+    }
+
     /// True if this tool mutates state.
     pub const fn is_mutating(&self) -> bool {
         matches!(self.access, McpToolAccess::Write) || !self.annotations.read_only_hint
@@ -291,6 +291,14 @@ const FIRST_RELEASE_NAMES: [(&str, &str); 6] = [
         "count_scheduled_maintenance_events",
     ),
 ];
+
+/// The name a tool goes by now, when `name` is one of the first releases'.
+fn name_now(name: &str) -> &str {
+    FIRST_RELEASE_NAMES
+        .into_iter()
+        .find(|(first, _)| *first == name)
+        .map_or(name, |(_, tool)| tool)
+}
 
 /// Why a `tools/call` was not run, as Node's tool handler says it (`resolveUnavailableTool`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -499,28 +507,6 @@ pub fn tool_name_form(name: &str) -> String {
     collapsed.trim_matches('_').to_owned()
 }
 
-fn is_column_readable(col: &PgColumnDescriptor) -> bool {
-    !col.secret && !col.hashed && !col.read_permissions().is_empty()
-}
-
-fn is_column_creatable(col: &PgColumnDescriptor) -> bool {
-    !col.computed
-        && !col.primary
-        && col.server_owned != Some("always")
-        && !col.create_permissions().is_empty()
-}
-
-/// Whether an update may set `col` of `table`: not a column only OneUptime writes, nor one it
-/// keeps once the record exists that its record's update hooks do not move the record for yet
-/// (`ou_schema_ir::AFTER_CREATE_COLUMNS_AN_UPDATE_SETS`), and one some permission may update.
-fn is_column_updatable(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> bool {
-    !col.computed
-        && !col.primary
-        && col.server_owned != Some("always")
-        && !is_after_create_column_kept_from_updates(table.table_name, col)
-        && !col.update_permissions().is_empty()
-}
-
 /// The MCP tool registry compiled from `ou-schema-ir`. Tools only: Node's MCP server offers no
 /// resources or prompts (`createMCPServerInstance` declares the tools capability alone).
 #[derive(Debug)]
@@ -627,11 +613,8 @@ impl McpCatalog {
 
     /// The tool of this name, or of a name the first releases with this server gave it.
     pub fn find_tool(&self, name: &str) -> Option<&McpToolDescriptor> {
-        let name = FIRST_RELEASE_NAMES
-            .into_iter()
-            .find(|(first, _)| *first == name)
-            .map_or(name, |(_, tool)| tool);
-        self.by_name.get(name).map(|&idx| &self.tools[idx])
+        let index = self.by_name.get(name_now(name))?;
+        self.tools.get(*index)
     }
 
     /// The tools a request is offered in `tools/list` and `GET /mcp/tools`, as Node's
@@ -652,6 +635,16 @@ impl McpCatalog {
             .filter(|t| policy.allows_tool(t))
             .filter(|t| asked_for.iter().any(|set| toolsets::holds(set, t)))
             .collect()
+    }
+
+    /// The tools a request may call: those of the toolsets it named, or every one the write
+    /// policy leaves.
+    pub(crate) fn callable_tools(
+        &self,
+        explicit_toolsets: Option<&[&str]>,
+        policy: WritePolicy,
+    ) -> Vec<&McpToolDescriptor> {
+        self.list_tools(explicit_toolsets.or(Some(&["all"])), policy)
     }
 
     /// The tool a `tools/call` names, when the request may call it: one the write policy leaves
@@ -686,9 +679,8 @@ impl McpCatalog {
                     });
                 }
                 let callable: Vec<&str> = self
-                    .tools
-                    .iter()
-                    .filter(|t| policy.allows_tool(t) && in_toolsets(t))
+                    .callable_tools(explicit_toolsets, policy)
+                    .into_iter()
                     .map(|t| t.name.as_str())
                     .collect();
                 Err(ToolCallRefusal::Unknown {
@@ -699,155 +691,6 @@ impl McpCatalog {
         }
     }
 
-    /// Describes a Postgres or ClickHouse table's columns, permissions, and CRUD API path.
-    pub fn describe_resource(&self, table_name: &str) -> Option<Value> {
-        if let Some(pg) = find_pg_table(table_name) {
-            let cols: Vec<Value> = pg
-                .columns()
-                .iter()
-                .map(|c| {
-                    json!({
-                        "name": c.name,
-                        "sqlType": c.sql_type,
-                        "columnType": c.column_type,
-                        "required": c.required,
-                        "readable": is_column_readable(c),
-                        "creatable": is_column_creatable(c),
-                        "updatable": is_column_updatable(pg, c),
-                        "secret": c.secret
-                    })
-                })
-                .collect();
-            let mut described = json!({
-                "kind": "postgres",
-                "tableName": pg.table_name,
-                "singularName": pg.singular_name,
-                "pluralName": pg.plural_name,
-                "crudApiPath": pg.crud_api_path,
-                "enableMcp": pg.enable_mcp,
-                "tenantColumn": pg.tenant_column,
-                "accessControlColumn": pg.access_control_column,
-                "columns": cols
-            });
-            if let Some(asks) = describe_writes_that_ask_a_person(pg.table_name) {
-                described["asksAPerson"] = Value::String(asks);
-            }
-            return Some(described);
-        }
-        if let Some(ch) = ou_schema_ir::find_ch_table(table_name) {
-            let cols: Vec<Value> = ch
-                .columns()
-                .iter()
-                .map(|c| {
-                    json!({
-                        "key": c.key,
-                        "columnType": c.column_type,
-                        "clickhouseType": c.clickhouse_type,
-                        "required": c.required
-                    })
-                })
-                .collect();
-            return Some(json!({
-                "kind": "clickhouse",
-                "tableName": ch.table_name,
-                "singularName": ch.singular_name,
-                "pluralName": ch.plural_name,
-                "crudApiPath": ch.crud_api_path,
-                "defaultSortColumn": ch.default_sort_column,
-                "enableMcp": ch.enable_mcp,
-                "tools": telemetry_tool_names(ch.plural_name),
-                "columns": cols
-            }));
-        }
-        None
-    }
-
-    /// The table a resource's name names, in any form (`IncidentSeverity`, `Incident Severity`,
-    /// `incident_severities`), or the name of one of its tools (`list_incidents`)
-    /// (`findResource`).
-    pub fn resolve_resource(&self, name: &str) -> Option<&'static str> {
-        let wanted = tool_name_form(name);
-        if wanted.is_empty() {
-            return None;
-        }
-        let named = |names: &[&str]| names.iter().any(|n| tool_name_form(n) == wanted);
-        if let Some(table) = self
-            .find_tool(&wanted)
-            .and_then(|t| t.table_name.as_deref())
-        {
-            if let Some(pg) = pg_tables().iter().find(|t| t.table_name == table) {
-                return Some(pg.table_name);
-            }
-        }
-        if let Some(pg) = pg_tables().iter().filter(|t| t.enable_mcp).find(|t| {
-            named(&[
-                t.table_name,
-                t.singular_name,
-                t.plural_name,
-                api_singular_name(t),
-                api_plural_name(t),
-            ])
-        }) {
-            return Some(pg.table_name);
-        }
-        ch_tables()
-            .iter()
-            .filter(|t| t.enable_mcp)
-            .find(|t| {
-                let plural = tool_name_form(t.plural_name);
-                named(&[t.table_name, t.singular_name, t.plural_name])
-                    || wanted == format!("list_{plural}")
-                    || wanted == format!("count_{plural}")
-            })
-            .map(|t| t.table_name)
-    }
-
-    /// `oneuptime_describe_resource`'s answer: the fields of the resource `resource` names (or,
-    /// as this server took it before, `tableName`).
-    pub fn describe_resource_answer(
-        &self,
-        arguments: &Map<String, Value>,
-    ) -> Result<Value, String> {
-        let name = arguments
-            .get("resource")
-            .or_else(|| arguments.get("tableName"));
-        name.and_then(Value::as_str)
-            .and_then(|wanted| self.resolve_resource(wanted))
-            .and_then(|table| self.describe_resource(table))
-            .ok_or_else(|| {
-                format!(
-                    "Unknown resource {}. Use oneuptime_list_resources to see the resources.",
-                    name.map_or_else(|| "undefined".to_owned(), Value::to_string)
-                )
-            })
-    }
-
-    /// `oneuptime_list_resources`' answer: the resources whose tools this server offers, and the
-    /// telemetry, with the tools that read it.
-    pub fn list_resources_answer(&self) -> Value {
-        let pg: Vec<&str> = pg_tables()
-            .iter()
-            .filter(|t| t.enable_mcp)
-            .map(|t| t.table_name)
-            .collect();
-        let telemetry: Vec<Value> = ch_tables()
-            .iter()
-            .filter(|t| t.enable_mcp && t.crud_api_path.is_some())
-            .map(|t| {
-                json!({
-                    "name": t.table_name,
-                    "singularName": t.singular_name,
-                    "pluralName": t.plural_name,
-                    "tools": telemetry_tool_names(t.plural_name),
-                })
-            })
-            .collect();
-        json!({
-            "postgresTables": pg,
-            "telemetryTables": telemetry,
-        })
-    }
-
     /// The toolsets other than `core` and `all` that hold `tool`, the one to ask for first
     /// (`getToolsetsForTool`).
     pub fn domain_toolsets_of(&self, tool: &McpToolDescriptor) -> Vec<&'static str> {
@@ -855,14 +698,8 @@ impl McpCatalog {
     }
 }
 
-/// The tools that read a telemetry model, by what they do (`getResourceTools`).
-fn telemetry_tool_names(plural_name: &str) -> Value {
-    let plural = tool_name_form(plural_name);
-    json!({ "list": format!("list_{plural}"), "count": format!("count_{plural}") })
-}
-
 /// A tool that reads.
-fn static_tool(
+pub(crate) fn static_tool(
     name: &str,
     title: &str,
     description: &str,
@@ -885,46 +722,6 @@ fn static_tool(
 
 /// The hand-written tools, in the order Node listed them.
 fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
-    let empty_obj = json!({ "type": "object", "properties": {} });
-    let finding_ones_way = [
-        static_tool(
-            "oneuptime_help",
-            "OneUptime Help",
-            "Overview of OneUptime MCP toolsets and usage.",
-            McpToolAccess::Public,
-            empty_obj.clone(),
-        ),
-        static_tool(
-            "oneuptime_list_resources",
-            "List Resources",
-            "List MCP-enabled OneUptime resources and toolsets.",
-            McpToolAccess::Public,
-            json!({ "type": "object", "properties": { "toolset": { "type": "string" } } }),
-        ),
-        static_tool(
-            "oneuptime_describe_resource",
-            "Describe Resource",
-            "Get the fields of one OneUptime resource: what each means, and how to filter, sort and select on it. Use it before filtering or sorting a list_ or count_ tool, or to understand a field of a create_ or update_ tool.",
-            McpToolAccess::Public,
-            json!({
-                "type": "object",
-                "properties": {
-                    "resource": {
-                        "type": "string",
-                        "description": "The resource, or any of its tools. Examples: \"Incident\", \"list_incidents\".",
-                    },
-                },
-                "required": ["resource"],
-            }),
-        ),
-    ];
-    let whoami = static_tool(
-        "oneuptime_whoami",
-        "Who Am I",
-        "Identify the authenticated principal, project, and scopes.",
-        McpToolAccess::Read,
-        empty_obj,
-    );
     let call_read_tool = static_tool(
         CALL_READ_TOOL_NAME,
         "Call Read-Only Tool",
@@ -950,7 +747,7 @@ fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
     crate::workflow_tools::workflow_tool_descriptors()
         .into_iter()
         .chain(crate::data_table_tools::data_table_tool_descriptors())
-        .chain([whoami])
+        .chain([crate::whoami::whoami_tool_descriptor()])
         .chain(crate::setup_health_tool::setup_health_tool_descriptors())
         .chain([
             call_read_tool,
@@ -960,7 +757,7 @@ fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
         .chain(crate::data_security_tools::data_security_tool_descriptors())
         .chain(crate::toolbox::descriptors())
         .chain(crate::closed_loop_tools::closed_loop_tool_descriptors())
-        .chain(finding_ones_way)
+        .chain(crate::helper_tools::helper_tool_descriptors())
         .chain(crate::docs_tools::docs_tool_descriptors())
         .chain(crate::public_status_page_tools::public_status_page_tool_descriptors())
         .collect()

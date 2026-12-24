@@ -1,15 +1,21 @@
-//! What the server offers and says of itself, against what Node's server did.
-//! `fixtures/node_mcp_server.json.gz` holds that server's tools and toolsets and the answers of
-//! its helper tools, recorded from its own code.
+//! What the server offers and says of itself, against what Node's server did: its tools, and what
+//! the tools that help an agent find its way answer.
+//! `fixtures/node_mcp_server.json.gz` holds that server's tools and toolsets, the answers of its
+//! helper tools and the fields each record had, recorded from its own code. A field or a kind of
+//! record added since is no difference.
 
+use crate::tools_do_what_they_say::{call, rpc, state};
+use axum::Router;
 use flate2::read::GzDecoder;
-use ou_mcp::{McpCatalog, WritePolicy, AVAILABLE_TOOLSETS, CORE_TOOL_NAMES};
-use serde_json::Value;
+use ou_mcp::{build_router, McpCatalog, WritePolicy, AVAILABLE_TOOLSETS, CORE_TOOL_NAMES};
+use ou_schema_ir::{find_pg_table, PgColumnDescriptor};
+use serde_json::{json, Map, Value};
 use std::io::Read as _;
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+type AnyError = Box<dyn std::error::Error>;
+type TestResult = Result<(), AnyError>;
 
-fn node() -> Result<Value, Box<dyn std::error::Error>> {
+fn node() -> Result<Value, AnyError> {
     let packed = include_bytes!("../fixtures/node_mcp_server.json.gz");
     let mut text = String::new();
     GzDecoder::new(packed.as_slice()).read_to_string(&mut text)?;
@@ -32,6 +38,38 @@ const TOOLS_NOBODY_MAY_USE: [&str; 13] = [
     "create_warehouse_job",
     "delete_warehouse_job",
 ];
+
+/// The fields `table` has gained since Node's server.
+fn new_fields(node: &Value, table: &str) -> Vec<&'static str> {
+    let known = node["columns"][table].as_array();
+    let fields = find_pg_table(table).map_or(&[][..], |table| table.field_order());
+    let is_new = |name: &str| known.is_some_and(|known| !known.iter().any(|each| each == name));
+    fields.iter().copied().filter(|name| is_new(name)).collect()
+}
+
+/// A tool as the server lists it, without the fields its record has gained since Node's.
+fn as_node_knew_it(mut tool: Value, new_fields: &[&str]) -> Value {
+    let schema = &mut tool["inputSchema"];
+    let fields = schema.get_mut("properties").and_then(Value::as_object_mut);
+    if let Some(fields) = fields {
+        fields.retain(|name, _| !new_fields.contains(&name.as_str()));
+        // "Omit for all but description, customFields."
+        if let Some(Value::String(words)) = fields
+            .get_mut("select")
+            .and_then(|select| select.get_mut("description"))
+        {
+            for name in new_fields {
+                *words = words
+                    .replace(&format!(", {name}"), "")
+                    .replace(&format!("{name}, "), "");
+            }
+        }
+    }
+    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+        required.retain(|name| !name.as_str().is_some_and(|name| new_fields.contains(&name)));
+    }
+    tool
+}
 
 fn listed<'a>(catalog: &'a McpCatalog, toolsets: Option<&[&str]>) -> Vec<&'a str> {
     catalog
@@ -59,14 +97,6 @@ fn every_toolset_lists_the_tools_node_listed_in_its_order() -> TestResult {
     Ok(())
 }
 
-/// The four tools that help an agent find its way are described with what they answer.
-const HELPERS: [&str; 4] = [
-    "oneuptime_help",
-    "oneuptime_list_resources",
-    "oneuptime_describe_resource",
-    "oneuptime_whoami",
-];
-
 #[test]
 fn every_tool_is_described_as_node_described_it() -> TestResult {
     let catalog = McpCatalog::build_from_schema_ir();
@@ -74,10 +104,18 @@ fn every_tool_is_described_as_node_described_it() -> TestResult {
     let mut differences = Vec::new();
     for wanted in node["tools"].as_array().ok_or("tools")? {
         let name = wanted["name"].as_str().ok_or("name")?;
-        if TOOLS_NOBODY_MAY_USE.contains(&name) || HELPERS.contains(&name) {
+        if TOOLS_NOBODY_MAY_USE.contains(&name) {
             continue;
         }
-        let tool = catalog.find_tool(name).ok_or(name)?.to_mcp_wire_json();
+        let mut wanted = wanted.clone();
+        if name.ends_with("_service") {
+            // Nobody may write the language of a service.
+            let fields = wanted["inputSchema"]["properties"].as_object_mut();
+            fields.map(|fields| fields.remove("serviceLanguage"));
+        }
+        let tool = catalog.find_tool(name).ok_or(name)?;
+        let table = tool.table_name.as_deref().unwrap_or_default();
+        let tool = as_node_knew_it(tool.to_mcp_wire_json(), &new_fields(&node, table));
         for told in ["title", "description", "inputSchema", "annotations"] {
             if tool[told] != wanted[told] {
                 differences.push(format!(
@@ -134,10 +172,184 @@ fn a_call_takes_the_names_of_the_first_releases_and_no_list_has_them() -> TestRe
             .resolve_callable_tool(first, None, WritePolicy::default())
             .map_err(|refusal| refusal.message())?;
         assert_eq!(called.name, name);
+    }
+    Ok(())
+}
+
+/// What the server answers a caller without credentials that asks one of the tools which help an
+/// agent find its way. A refusal is written as Node's are in the fixture.
+async fn asked(app: &Router, tool: &str, arguments: Value) -> Result<Value, AnyError> {
+    let (_, body) = rpc(app, call(1, tool, arguments), None).await?;
+    let result = &body["result"];
+    let answer = result["structuredContent"].clone();
+    Ok(match result["isError"] == true {
+        true => json!({ "__thrown": answer["error"] }),
+        false => answer,
+    })
+}
+
+/// A resource as Node told of it, without the tools nobody may use. `described` is what Node said
+/// of each resource, by its table.
+fn as_offered_here(mut resource: Value, table: &str, described: &Value) -> Value {
+    let is_offered = |does: &str| {
+        let tool = described[table]["tools"][does].as_str();
+        !tool.is_some_and(|tool| TOOLS_NOBODY_MAY_USE.contains(&tool))
+    };
+    for operations in ["operations", "availableOperations"] {
+        if let Some(operations) = resource.get_mut(operations).and_then(Value::as_array_mut) {
+            operations.retain(|does| does.as_str().is_some_and(is_offered));
+        }
+    }
+    if let Some(tools) = resource.get_mut("tools").and_then(Value::as_object_mut) {
+        tools.retain(|does, _| is_offered(does));
+    }
+    resource
+}
+
+/// [`as_offered_here`] for every resource of a list.
+fn list_as_offered_here(mut list: Value, described: &Value) -> Value {
+    let resources = list.get_mut("resources").and_then(Value::as_array_mut);
+    for resource in resources.into_iter().flatten() {
+        let table = resource["name"].as_str().unwrap_or_default().to_owned();
+        *resource = as_offered_here(resource.take(), &table, described);
+    }
+    list
+}
+
+#[tokio::test]
+async fn help_says_what_node_said_and_names_tools_that_exist() -> TestResult {
+    let (state, _) = state();
+    let app = build_router(state.clone());
+    let node = node()?;
+    let is_name = |c: char| c.is_ascii_lowercase() || c == '_';
+    for (topic, wanted) in node["help"].as_object().ok_or("help")? {
+        let answer = asked(&app, "oneuptime_help", json!({ "topic": topic })).await?;
+        let wanted = match topic.as_str() {
+            "resources" => {
+                let data = list_as_offered_here(wanted["data"].clone(), &node["describe"]);
+                json!({ "success": true, "topic": topic, "data": data })
+            }
+            _ => wanted.clone(),
+        };
+        assert_eq!(answer, wanted, "{topic}");
+        let said = answer.to_string();
+        for word in said
+            .split(|c| !is_name(c))
+            .filter(|word| word.contains('_'))
+        {
+            // Words of the examples' own, and the ends of a family of names.
+            let is_example = ["_type", "error_logs", "slow_requests"].contains(&word);
+            let is_family = word.ends_with('_');
+            assert!(
+                is_example || is_family || state.catalog.find_tool(word).is_some(),
+                "{topic}: {word}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn resources_are_found_and_listed_as_node_did() -> TestResult {
+    let app = build_router(state().0);
+    let node = node()?;
+    for each in node["list"].as_array().ok_or("list")? {
+        let answer = asked(&app, "oneuptime_list_resources", each["args"].clone()).await?;
+        let wanted = list_as_offered_here(each["answer"].clone(), &node["describe"]);
+        assert_eq!(answer, wanted, "{}", each["args"]);
+    }
+    Ok(())
+}
+
+/// What Node told of `table` and this server does not: nobody sorts by a secret, and nobody reads
+/// or writes the language of a service.
+fn described_here(mut wanted: Value, table: &str) -> Value {
+    let record = find_pg_table(table);
+    let column = |name: &str| record.and_then(|record| record.find_column(name));
+    if let Some(fields) = wanted.get_mut("fields").and_then(Value::as_object_mut) {
+        for (name, field) in fields.iter_mut() {
+            if column(name).is_some_and(PgColumnDescriptor::holds_a_secret) {
+                field.as_object_mut().map(|field| field.remove("sort"));
+            }
+        }
+        if table == "Service" {
+            fields.remove("serviceLanguage");
+        }
+    }
+    wanted
+}
+
+#[tokio::test]
+async fn every_resource_is_described_as_node_described_it() -> TestResult {
+    let app = build_router(state().0);
+    let node = node()?;
+    let described = &node["describe"];
+    let mut differences = Vec::new();
+    for (table, wanted) in described.as_object().ok_or("describe")? {
+        let answer = asked(
+            &app,
+            "oneuptime_describe_resource",
+            json!({ "resource": table }),
+        )
+        .await?;
+        let wanted = as_offered_here(described_here(wanted.clone(), table), table, described);
+        let empty = Map::new();
+        let fields = |of: &Value| of["fields"].as_object().cloned().unwrap_or_default();
+        let (mut here, there) = (fields(&answer), fields(&wanted));
+        for name in new_fields(&node, table) {
+            here.remove(name);
+        }
+        for field in here
+            .keys()
+            .chain(there.keys().filter(|name| !here.contains_key(*name)))
+        {
+            if here.get(field) != there.get(field) {
+                differences.push(format!(
+                    "{table}.{field}\n  here {:?}\n  Node {:?}",
+                    here.get(field),
+                    there.get(field)
+                ));
+            }
+        }
+        let parts = answer.as_object().unwrap_or(&empty);
+        for (part, told) in parts.iter().filter(|(part, _)| *part != "fields") {
+            if *told != wanted[part] {
+                differences.push(format!(
+                    "{table} {part}\n  here {told}\n  Node {}",
+                    wanted[part]
+                ));
+            }
+        }
         assert_eq!(
-            catalog.resolve_resource(first),
-            catalog.resolve_resource(name)
+            parts.len(),
+            wanted.as_object().map_or(0, Map::len),
+            "{table}"
         );
     }
+    assert!(
+        differences.is_empty(),
+        "{} differences:\n{}",
+        differences.len(),
+        differences.join("\n")
+    );
+    // A resource is found by any of its names and by its tools', and one unknown is refused.
+    for (name, wanted) in node["describeBy"].as_object().ok_or("describeBy")? {
+        let named: Value = serde_json::from_str(name)?;
+        let answer = asked(
+            &app,
+            "oneuptime_describe_resource",
+            json!({ "resource": named }),
+        )
+        .await?;
+        assert_eq!(answer["resource"], wanted["resource"], "{name}");
+        assert_eq!(answer["__thrown"], wanted["__thrown"], "{name}");
+    }
+    // The first releases with this server took a resource's table as `tableName`.
+    let by_table = json!({ "tableName": "Incident" });
+    let answer = asked(&app, "oneuptime_describe_resource", by_table).await?;
+    assert_eq!(answer["resource"], "Incident");
+    let by_first_name = json!({ "resource": "list_maintenance_events" });
+    let answer = asked(&app, "oneuptime_describe_resource", by_first_name).await?;
+    assert_eq!(answer["tools"]["list"], "list_scheduled_maintenance_events");
     Ok(())
 }
