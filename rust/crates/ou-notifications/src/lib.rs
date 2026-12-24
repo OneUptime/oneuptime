@@ -84,6 +84,7 @@ pub mod sending_settings;
 pub mod server_aws_identity;
 mod server_delivery_reports;
 pub mod server_test_sends;
+pub mod setup_findings;
 pub mod slack;
 pub mod slack_home;
 pub mod smpp_encoding;
