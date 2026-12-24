@@ -1,15 +1,19 @@
 //! HTTP route handlers for SLO release checks, monthly reports, and recommended rules/policies.
 
+use super::recommended_adds::read_slo_id;
 use super::recommended_policy::{
-    add_recommended_policy_handler, bulk_add_recommended_policy_handler, read_slo_id,
+    add_recommended_policy_handler, bulk_add_recommended_policy_handler,
+};
+use super::recommended_rules::{
+    add_recommended_rules_handler, bulk_add_recommended_rules_handler,
+    bulk_recommended_rules_handler, recommended_rules_handler,
 };
 use super::*;
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::pg_slo::measure_live_event_release_check;
-use crate::state::{CallerPrincipal, PlatformDomainState, SloBurnRateRuleRecord, SloRecord};
+use crate::state::{CallerPrincipal, PlatformDomainState, SloRecord};
 use crate::{
-    assert_authenticated_project_principal, assert_can_write, assert_table_permission,
-    PlatformError, RequestHeaders,
+    assert_authenticated_project_principal, assert_table_permission, PlatformError, RequestHeaders,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -20,11 +24,10 @@ use chrono::{
     DateTime, Datelike, Duration, Months, NaiveDate, NaiveTime, Offset, SecondsFormat, Utc,
 };
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{find_table, DatabaseRequestType, DbError, PgRow};
+use ou_db_pg::{find_table, DatabaseRequestType, DbError};
 use ou_tz::Tz;
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -111,7 +114,7 @@ pub(super) async fn release_check_handler(
     }
 
     let options = parse_release_check_options(&merged)?;
-    let slo = get_slo_as_caller(&state, &headers, &principal, &project_id, trimmed_id, None)
+    let slo = get_slo_as_caller(&state, &headers, &principal, &project_id, trimmed_id)
         .await?
         .ok_or_else(|| {
             PlatformError::NotFound(
@@ -537,7 +540,7 @@ pub(super) async fn monthly_report_handler(
     let now = state.config.now();
     let period = parse_report_period(&query, now)?;
 
-    let slo = get_slo_as_caller(&state, &headers, &principal, &project_id, trimmed_id, None)
+    let slo = get_slo_as_caller(&state, &headers, &principal, &project_id, trimmed_id)
         .await?
         .ok_or_else(|| {
             PlatformError::NotFound(
@@ -713,29 +716,19 @@ pub(super) async fn monthly_report_handler(
 }
 
 pub(super) const SLO_TABLE: &str = "ServiceLevelObjective";
-const BURN_RATE_RULE_TABLE: &str = "ServiceLevelObjectiveBurnRateRule";
 pub(super) const POLICY_TIER_TABLE: &str = "ServiceLevelObjectiveErrorBudgetPolicyTier";
 
-const SLO_RECOMMENDED_RULES_READ_REFUSAL: &str =
-    "Seeing which recommended burn rate rules an SLO is missing takes a role that can read SLO burn rate rules.";
-const SLO_RECOMMENDED_RULES_CREATE_REFUSAL: &str =
-    "Adding recommended burn rate rules takes a role that can create SLO burn rate rules.";
 const SLO_RECOMMENDED_POLICY_READ_REFUSAL: &str =
     "Seeing which recommended error budget policy tiers an SLO is missing takes a role that can read SLO error budget policy tiers.";
-pub(super) const SLO_RECOMMENDED_POLICY_CREATE_REFUSAL: &str =
-    "Using the recommended error budget policy takes a role that can create SLO error budget policy tiers.";
 
-/// Loads an SLO strictly within the caller's RBAC, label, and ownership scope.
-/// When backed by PostgreSQL, verifies visibility via non-root `PgService::find_by` on
-/// `ServiceLevelObjective`, and on write routes (`write_child_table.is_some()`) also enforces
-/// `PgService::check_caller_may_create` on the target child table (`@OwnedThrough` + label scope).
-async fn get_slo_as_caller(
+/// Loads an SLO strictly within the caller's RBAC, label, and ownership scope: on PostgreSQL it
+/// is looked for as the caller first (`PgService::find_by`).
+pub(super) async fn get_slo_as_caller(
     state: &PlatformDomainState,
     headers: &RequestHeaders,
     principal: &CallerPrincipal,
     project_id: &str,
     slo_id: &str,
-    write_child_table: Option<&str>,
 ) -> Result<Option<SloRecord>, PlatformError> {
     if !principal.may(SLO_TABLE, DatabaseRequestType::Read) {
         return Err(PlatformError::NotAuthorized(
@@ -767,431 +760,8 @@ async fn get_slo_as_caller(
         if found.rows.is_empty() {
             return Ok(None);
         }
-        if let Some(child_table_name) = write_child_table {
-            let child_table = find_table(child_table_name).ok_or_else(|| {
-                PlatformError::Internal(format!("{child_table_name} schema descriptor missing."))
-            })?;
-            let mut probe_row = PgRow::new();
-            probe_row.insert(
-                "projectId".to_string(),
-                Value::String(project_id.to_string()),
-            );
-            probe_row.insert(
-                "serviceLevelObjectiveId".to_string(),
-                Value::String(trimmed.to_string()),
-            );
-            service
-                .check_caller_may_create(child_table, probe_row, props)
-                .await
-                .map_err(map_db_error)?;
-        }
     }
     state.store.get_slo(project_id, trimmed).await
-}
-
-/// Looks up the project's most-severe and least-severe non-archived `AlertSeverity` names
-/// matching Node's `pickSloRecommendedAlertSeverities`.
-async fn lookup_recommended_alert_severity_names(
-    state: &PlatformDomainState,
-    project_id: &str,
-) -> Result<(Option<String>, Option<String>), PlatformError> {
-    let (Some(pool), Ok(project_uuid)) =
-        (state.store.pg_pool(), Uuid::parse_str(project_id.trim()))
-    else {
-        return Ok((None, None));
-    };
-    let rows = sqlx::query(
-        r#"SELECT "name", "order"
-           FROM "AlertSeverity"
-           WHERE "projectId" = $1
-             AND "deletedAt" IS NULL
-             AND COALESCE("isArchived", FALSE) = FALSE
-           ORDER BY "order" ASC NULLS LAST, "createdAt" ASC"#,
-    )
-    .bind(project_uuid)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| {
-        PlatformError::Internal(format!("Failed reading project alert severities: {err}"))
-    })?;
-    let mut most_severe: Option<String> = None;
-    let mut least_severe_ordered: Option<String> = None;
-    for row in rows {
-        let name: Option<String> = row
-            .try_get::<Option<String>, _>("name")
-            .ok()
-            .flatten()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let order: Option<i16> = row.try_get::<Option<i16>, _>("order").ok().flatten();
-        if most_severe.is_none() {
-            most_severe.clone_from(&name);
-        }
-        if order.is_some() {
-            least_severe_ordered = name;
-        }
-    }
-    let least_severe = least_severe_ordered.or_else(|| most_severe.clone());
-    Ok((most_severe, least_severe))
-}
-
-/// Resolves non-archived `(most_severe_id, least_severe_id)` alert severities in a project
-/// (`ServiceLevelObjectiveBurnRateRuleService.ts:276-295`, `A4-T3-22`).
-async fn lookup_recommended_alert_severity_ids(
-    pool: &sqlx::PgPool,
-    project_id: &str,
-) -> Result<(Option<Uuid>, Option<Uuid>), PlatformError> {
-    let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
-        return Ok((None, None));
-    };
-    let rows = sqlx::query(
-        r#"SELECT "_id", "order"
-           FROM "AlertSeverity"
-           WHERE "projectId" = $1
-             AND "deletedAt" IS NULL
-             AND COALESCE("isArchived", FALSE) = FALSE
-           ORDER BY "order" ASC NULLS LAST, "createdAt" ASC"#,
-    )
-    .bind(project_uuid)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| {
-        PlatformError::Internal(format!("Failed reading project alert severities: {err}"))
-    })?;
-    let mut most_severe: Option<Uuid> = None;
-    let mut least_severe_ordered: Option<Uuid> = None;
-    for row in rows {
-        let id: Option<Uuid> = row.try_get::<Option<Uuid>, _>("_id").ok().flatten();
-        let order: Option<i16> = row.try_get::<Option<i16>, _>("order").ok().flatten();
-        if most_severe.is_none() {
-            most_severe = id;
-        }
-        if order.is_some() {
-            least_severe_ordered = id;
-        }
-    }
-    let least_severe = least_severe_ordered.or(most_severe);
-    Ok((most_severe, least_severe))
-}
-
-/// Persists recommended burn-rate rules through `PgService` (firing audit logs, workflows,
-/// and feed hooks) when backed by PostgreSQL (`A4-T3-22`), or falls back to `PlatformStore`
-/// for in-memory test harnesses.
-async fn persist_recommended_burn_rate_rules(
-    state: &PlatformDomainState,
-    headers: &RequestHeaders,
-    project_id: &str,
-    records: Vec<SloBurnRateRuleRecord>,
-) -> Result<Vec<String>, PlatformError> {
-    if records.is_empty() {
-        return Ok(Vec::new());
-    }
-    if let (Some(pool), Some(table)) = (state.store.pg_pool(), find_table(BURN_RATE_RULE_TABLE)) {
-        let service = state
-            .hooked_service
-            .clone()
-            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, state)));
-        let props = headers.props()?;
-        let (most_id, least_id) = lookup_recommended_alert_severity_ids(pool, project_id).await?;
-        let mut created_ids = Vec::with_capacity(records.len());
-        for rec in records {
-            let mut data = Map::new();
-            data.insert("projectId".to_string(), Value::String(rec.project_id));
-            data.insert(
-                "serviceLevelObjectiveId".to_string(),
-                Value::String(rec.slo_id),
-            );
-            data.insert("name".to_string(), Value::String(rec.name));
-            data.insert("isEnabled".to_string(), Value::Bool(rec.is_enabled));
-            data.insert(
-                "burnRateThreshold".to_string(),
-                json!(rec.burn_rate_threshold),
-            );
-            data.insert(
-                "longWindowInMinutes".to_string(),
-                json!(rec.long_window_in_minutes),
-            );
-            data.insert(
-                "shortWindowInMinutes".to_string(),
-                json!(rec.short_window_in_minutes),
-            );
-            if let Some(refire) = rec.refire_suppression_minutes {
-                data.insert("refireSuppressionMinutes".to_string(), json!(refire));
-            }
-            let sev_id = match rec.alert_severity.trim() {
-                "LeastSevere" => least_id,
-                "MostSevere" => most_id,
-                other => Uuid::parse_str(other).ok(),
-            };
-            if let Some(sid) = sev_id {
-                data.insert(
-                    "alertSeverityId".to_string(),
-                    Value::String(sid.to_string()),
-                );
-            }
-            let created = service
-                .create(table, data, props, Vec::new())
-                .await
-                .map_err(map_db_error)?;
-            let created_id = created
-                .record
-                .get("_id")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .unwrap_or(rec.id);
-            created_ids.push(created_id);
-        }
-        return Ok(created_ids);
-    }
-    let ids = records.iter().map(|r| r.id.clone()).collect();
-    state.store.add_burn_rate_rules(records).await?;
-    Ok(ids)
-}
-
-fn severity_name_for_rule<'a>(
-    rule: &RecommendedBurnRateRule,
-    most_severe: Option<&'a str>,
-    least_severe: Option<&'a str>,
-) -> Option<&'a str> {
-    if rule.alert_severity == "LeastSevere" {
-        least_severe
-    } else {
-        most_severe
-    }
-}
-
-pub(super) async fn recommended_rules_handler(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    assert_table_permission(
-        &principal,
-        BURN_RATE_RULE_TABLE,
-        DatabaseRequestType::Read,
-        SLO_RECOMMENDED_RULES_READ_REFUSAL,
-    )?;
-    let slo_id = required_body_string(&body, "serviceLevelObjectiveId")?;
-    let slo = get_slo_as_caller(&state, &headers, &principal, &project_id, &slo_id, None)
-        .await?
-        .ok_or_else(|| PlatformError::NotFound("Service Level Objective not found.".to_string()))?;
-    let existing = state.store.list_burn_rate_rules(&slo.id).await?;
-    let missing = missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing);
-    let (most_sev, least_sev) =
-        lookup_recommended_alert_severity_names(&state, &project_id).await?;
-    let rules: Vec<Value> = missing
-        .iter()
-        .map(|r| {
-            let sev_name = severity_name_for_rule(r, most_sev.as_deref(), least_sev.as_deref());
-            recommended_burn_rate_rule_to_json(r, sev_name, None)
-        })
-        .collect();
-
-    Ok(Json(json!({ "rules": rules })))
-}
-
-pub(super) async fn add_recommended_rules_handler(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    state.assert_product_is_on(ProductKey::Slos).await?;
-    assert_can_write(&principal)?;
-    assert_table_permission(
-        &principal,
-        BURN_RATE_RULE_TABLE,
-        DatabaseRequestType::Create,
-        SLO_RECOMMENDED_RULES_CREATE_REFUSAL,
-    )?;
-    let slo_id = required_body_string(&body, "serviceLevelObjectiveId")?;
-    let slo = get_slo_as_caller(
-        &state,
-        &headers,
-        &principal,
-        &project_id,
-        &slo_id,
-        Some(BURN_RATE_RULE_TABLE),
-    )
-    .await?
-    .ok_or_else(|| PlatformError::NotFound("Service Level Objective not found.".to_string()))?;
-
-    let existing = state.store.list_burn_rate_rules(&slo.id).await?;
-    let missing = missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing);
-    let (most_sev, least_sev) =
-        lookup_recommended_alert_severity_names(&state, &project_id).await?;
-    let mut created_records = Vec::with_capacity(missing.len());
-    for r in &missing {
-        let id = Uuid::new_v4().to_string();
-        created_records.push(SloBurnRateRuleRecord {
-            id,
-            slo_id: slo.id.clone(),
-            project_id: project_id.clone(),
-            name: r.name.clone(),
-            budget_percentage: r.budget_percentage,
-            burn_rate_threshold: r.burn_rate_threshold,
-            long_window_in_minutes: r.long_window_in_minutes,
-            short_window_in_minutes: r.short_window_in_minutes,
-            refire_suppression_minutes: r.refire_suppression_minutes,
-            alert_severity: r.alert_severity.clone(),
-            is_enabled: true,
-        });
-    }
-    let created_ids =
-        persist_recommended_burn_rate_rules(&state, &headers, &project_id, created_records).await?;
-    let rules_json: Vec<Value> = missing
-        .iter()
-        .enumerate()
-        .map(|(idx, r)| {
-            let sev_name = severity_name_for_rule(r, most_sev.as_deref(), least_sev.as_deref());
-            recommended_burn_rate_rule_to_json(
-                r,
-                sev_name,
-                created_ids.get(idx).map(String::as_str),
-            )
-        })
-        .collect();
-
-    Ok(Json(json!({ "rules": rules_json })))
-}
-
-pub(super) async fn bulk_recommended_rules_handler(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    assert_table_permission(
-        &principal,
-        BURN_RATE_RULE_TABLE,
-        DatabaseRequestType::Read,
-        SLO_RECOMMENDED_RULES_READ_REFUSAL,
-    )?;
-    let slo_ids = read_bulk_slo_ids(&body)?;
-    let (most_sev, least_sev) =
-        lookup_recommended_alert_severity_names(&state, &project_id).await?;
-    let mut results = Vec::with_capacity(slo_ids.len());
-    for slo_id in slo_ids {
-        let slo = match get_slo_as_caller(&state, &headers, &principal, &project_id, &slo_id, None)
-            .await
-        {
-            Ok(Some(slo)) => slo,
-            Ok(None) | Err(PlatformError::NotAuthorized(_)) => {
-                results.push(refused_bulk_result(&slo_id, "rules"));
-                continue;
-            }
-            Err(err) => return Err(err),
-        };
-        let existing = state.store.list_burn_rate_rules(&slo.id).await?;
-        let missing =
-            missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing);
-        let status = if missing.is_empty() {
-            "NothingMissing"
-        } else {
-            "Missing"
-        };
-        let rules: Vec<Value> = missing
-            .iter()
-            .map(|r| {
-                let sev_name = severity_name_for_rule(r, most_sev.as_deref(), least_sev.as_deref());
-                recommended_burn_rate_rule_to_json(r, sev_name, None)
-            })
-            .collect();
-        results.push(json!({
-            "serviceLevelObjectiveId": slo_id,
-            "status": status,
-            "rules": rules,
-            "message": null,
-        }));
-    }
-    Ok(Json(json!({ "results": results })))
-}
-
-pub(super) async fn bulk_add_recommended_rules_handler(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    state.assert_product_is_on(ProductKey::Slos).await?;
-    assert_can_write(&principal)?;
-    assert_table_permission(
-        &principal,
-        BURN_RATE_RULE_TABLE,
-        DatabaseRequestType::Create,
-        SLO_RECOMMENDED_RULES_CREATE_REFUSAL,
-    )?;
-    let slo_ids = read_bulk_slo_ids(&body)?;
-    let (most_sev, least_sev) =
-        lookup_recommended_alert_severity_names(&state, &project_id).await?;
-    let mut results = Vec::with_capacity(slo_ids.len());
-    for slo_id in slo_ids {
-        let slo = match get_slo_as_caller(
-            &state,
-            &headers,
-            &principal,
-            &project_id,
-            &slo_id,
-            Some(BURN_RATE_RULE_TABLE),
-        )
-        .await
-        {
-            Ok(Some(slo)) => slo,
-            Ok(None) | Err(PlatformError::NotAuthorized(_)) => {
-                results.push(refused_bulk_result(&slo_id, "rules"));
-                continue;
-            }
-            Err(err) => return Err(err),
-        };
-        let existing = state.store.list_burn_rate_rules(&slo.id).await?;
-        let missing =
-            missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing);
-        let mut created_records = Vec::with_capacity(missing.len());
-        for r in &missing {
-            let id = Uuid::new_v4().to_string();
-            created_records.push(SloBurnRateRuleRecord {
-                id,
-                slo_id: slo.id.clone(),
-                project_id: project_id.clone(),
-                name: r.name.clone(),
-                budget_percentage: r.budget_percentage,
-                burn_rate_threshold: r.burn_rate_threshold,
-                long_window_in_minutes: r.long_window_in_minutes,
-                short_window_in_minutes: r.short_window_in_minutes,
-                refire_suppression_minutes: r.refire_suppression_minutes,
-                alert_severity: r.alert_severity.clone(),
-                is_enabled: true,
-            });
-        }
-        let status = if created_records.is_empty() {
-            "NothingMissing"
-        } else {
-            "Added"
-        };
-        let created_ids =
-            persist_recommended_burn_rate_rules(&state, &headers, &project_id, created_records)
-                .await?;
-        let rules_json: Vec<Value> = missing
-            .iter()
-            .enumerate()
-            .map(|(idx, r)| {
-                let sev_name = severity_name_for_rule(r, most_sev.as_deref(), least_sev.as_deref());
-                recommended_burn_rate_rule_to_json(
-                    r,
-                    sev_name,
-                    created_ids.get(idx).map(String::as_str),
-                )
-            })
-            .collect();
-        results.push(json!({
-            "serviceLevelObjectiveId": slo_id,
-            "status": status,
-            "rules": rules_json,
-            "message": null,
-        }));
-    }
-    Ok(Json(json!({ "results": results })))
 }
 
 pub(super) async fn recommended_policy_handler(
@@ -1207,7 +777,7 @@ pub(super) async fn recommended_policy_handler(
         SLO_RECOMMENDED_POLICY_READ_REFUSAL,
     )?;
     let slo_id = read_slo_id(&body)?.to_string();
-    let slo = get_slo_as_caller(&state, &headers, &principal, &project_id, &slo_id, None)
+    let slo = get_slo_as_caller(&state, &headers, &principal, &project_id, &slo_id)
         .await?
         .ok_or_else(|| PlatformError::NotFound("Service Level Objective not found.".to_string()))?;
     let existing = state.store.list_policy_tiers(&slo.id).await?;
@@ -1236,8 +806,7 @@ pub(super) async fn bulk_recommended_policy_handler(
     let slo_ids = read_bulk_slo_ids(&body)?;
     let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
-        let slo = match get_slo_as_caller(&state, &headers, &principal, &project_id, &slo_id, None)
-            .await
+        let slo = match get_slo_as_caller(&state, &headers, &principal, &project_id, &slo_id).await
         {
             Ok(Some(slo)) => slo,
             Ok(None) | Err(PlatformError::NotAuthorized(_)) => {
@@ -1268,15 +837,6 @@ pub(super) async fn bulk_recommended_policy_handler(
         }));
     }
     Ok(Json(json!({ "results": results })))
-}
-
-pub(super) fn required_body_string(body: &Value, key: &str) -> Result<String, PlatformError> {
-    body.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .ok_or_else(|| PlatformError::BadData(format!("{key} is required.")))
 }
 
 /// The most SLOs one bulk request names, as

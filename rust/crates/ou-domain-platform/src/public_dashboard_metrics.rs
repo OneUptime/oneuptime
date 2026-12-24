@@ -7,7 +7,7 @@
 
 use crate::public_dashboard::{
     collect_dashboard_variable_attribute_keys, collect_public_dashboard_metrics_used,
-    is_metric_component_type,
+    is_metric_component_type, read_chart_timezone,
 };
 use crate::public_dashboard_lists::{
     is_valid_uuid, read_drawn_variables, resource_scope_attributes,
@@ -872,21 +872,7 @@ pub fn build_public_metrics_aggregate_request(
         }
     }
 
-    // Optional IANA timezone validation.
-    let timezone = match aggregate_by.get("timezone").filter(|v| !v.is_null()) {
-        Some(v) => {
-            let tz_str = v
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| PlatformError::BadData("Invalid timezone.".to_string()))?;
-            tz_str
-                .parse::<ou_tz::Tz>()
-                .map_err(|_| PlatformError::BadData("Invalid timezone.".to_string()))?;
-            Some(tz_str.to_string())
-        }
-        None => None,
-    };
+    let timezone = read_chart_timezone(aggregate_by.get("timezone"))?;
 
     // Saved service scope (#6280).
     let saved_services = collect_saved_metric_services(drawn_config);
