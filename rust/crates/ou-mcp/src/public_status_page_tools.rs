@@ -63,13 +63,14 @@ fn tool(name: &str, title: &str, description: String, input_schema: Value) -> Mc
 }
 
 fn schema(id_key: Option<(&str, &str)>) -> Value {
+    let page = match id_key {
+        Some(_) => "The status page ID (UUID) or domain name (e.g., 'status.company.com')",
+        None => "The status page ID (UUID) or domain name (e.g., 'status.company.com'). Use domain for public status pages with custom domains.",
+    };
     let mut properties = Map::new();
     properties.insert(
         "statusPageIdOrDomain".to_owned(),
-        json!({
-            "type": "string",
-            "description": "The status page ID (UUID) or domain name (e.g., 'status.company.com'). Use domain for public status pages with custom domains.",
-        }),
+        json!({ "type": "string", "description": page }),
     );
     if let Some((key, description)) = id_key {
         properties.insert(
@@ -102,7 +103,7 @@ pub fn public_status_page_tool_descriptors() -> Vec<McpToolDescriptor> {
         ),
         tool(
             SCHEDULED_MAINTENANCE_TOOL_NAME,
-            "Get Status Page Scheduled Maintenance",
+            "Get Status Page Maintenance",
             format!("Get maintenance events from a public status page.\n\n{USAGE}\n\nRETURNS:\n- List of maintenance events (upcoming and ongoing)\n- Maintenance details (title, description, scheduled times)\n- Maintenance timeline and state changes\n- Public notes/updates for each maintenance event"),
             schema(Some((
                 "scheduledMaintenanceId",
@@ -112,7 +113,7 @@ pub fn public_status_page_tool_descriptors() -> Vec<McpToolDescriptor> {
         tool(
             ANNOUNCEMENTS_TOOL_NAME,
             "Get Status Page Announcements",
-            format!("Get announcements from a public status page.\n\n{USAGE}\n\nRETURNS:\n- List of announcements (active and recent)\n- Announcement details (title, description, dates)"),
+            format!("Get announcements from a public status page.\n\n{USAGE}\n\nRETURNS:\n- List of active announcements\n- Announcement details (title, description, dates)"),
             schema(Some((
                 "announcementId",
                 "Optional: Specific announcement ID to fetch details for",

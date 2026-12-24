@@ -1,10 +1,7 @@
 //! What the description says of one field: the type of its value, an example, its default, and
 //! the marks the provider generators read.
 
-use super::{
-    effective_allowed_values, is_password_format_column, is_secret_column,
-    is_written_only_by_oneuptime, relation_tag_for_table, schema_type, OpenApiVersion,
-};
+use super::{relation_tag_for_table, schema_type, OpenApiVersion};
 use ou_schema_ir::{
     answer_envelope, AnswerEnvelope, ChColumnDescriptor, EnvelopeValue, PgColumnDescriptor,
     PgRelationDescriptor, PgTableDescriptor, PG_TABLES,
@@ -83,7 +80,7 @@ fn is_uuid(text: &str) -> bool {
 
 /// The value of `col` as plain JSON, by Common's `TableColumnType` (as ou-schema-ir holds it).
 fn plain_value(col: &PgColumnDescriptor) -> Value {
-    let allowed = effective_allowed_values(col);
+    let allowed = col.values_it_takes();
     let own_text = |placeholder| {
         text(
             col.example
@@ -138,7 +135,7 @@ fn plain_value(col: &PgColumnDescriptor) -> Value {
     if !allowed.is_empty() {
         value["enum"] = json!(allowed);
     }
-    if is_password_format_column(col) {
+    if col.is_shown_like_a_password() {
         value["format"] = json!("password");
     } else if col.shown_once && col.example.is_some_and(is_uuid) {
         value["format"] = json!("uuid");
@@ -232,10 +229,10 @@ pub(super) fn describe_pg_column(
     if let Some(default) = default_of(col.documented_default) {
         schema["default"] = default;
     }
-    if is_written_only_by_oneuptime(col) {
+    if col.is_written_only_by_oneuptime() {
         schema["readOnly"] = json!(true);
     }
-    if is_secret_column(col) {
+    if col.holds_a_secret() {
         schema["x-oneuptime-secret"] = json!(true);
     }
     if col.shown_once {
