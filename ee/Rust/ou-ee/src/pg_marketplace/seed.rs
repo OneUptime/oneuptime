@@ -61,9 +61,9 @@ async fn seed_default_teams_and_monitor_statuses(
             r#"INSERT INTO "Team" (
                    "_id", "version", "projectId", "name", "slug", "description",
                    "shouldHaveAtLeastOneMember", "isPermissionsEditable",
-                   "isTeamDeleteable", "isTeamEditable"
+                   "isTeamDeleteable", "isTeamEditable", "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, 'System')"#,
         )
         .bind(team_id)
         .bind(project_id)
@@ -79,9 +79,10 @@ async fn seed_default_teams_and_monitor_statuses(
 
         sqlx::query(
             r#"INSERT INTO "TeamPermission" (
-                   "_id", "version", "teamId", "projectId", "permission", "isBlockPermission"
+                   "_id", "version", "teamId", "projectId", "permission", "isBlockPermission",
+                   "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, false)"#,
+               VALUES ($1, 1, $2, $3, $4, false, 'System')"#,
         )
         .bind(Uuid::new_v4())
         .bind(team_id)
@@ -94,9 +95,9 @@ async fn seed_default_teams_and_monitor_statuses(
             sqlx::query(
                 r#"INSERT INTO "TeamMember" (
                        "_id", "version", "teamId", "projectId", "userId",
-                       "hasAcceptedInvitation", "invitationAcceptedAt"
+                       "hasAcceptedInvitation", "invitationAcceptedAt", "createdByActorType"
                    )
-                   VALUES ($1, 1, $2, $3, $4, true, NOW())"#,
+                   VALUES ($1, 1, $2, $3, $4, true, NOW(), 'System')"#,
             )
             .bind(Uuid::new_v4())
             .bind(team_id)
@@ -137,9 +138,9 @@ async fn seed_default_teams_and_monitor_statuses(
         sqlx::query(
             r#"INSERT INTO "MonitorStatus" (
                    "_id", "version", "projectId", "name", "slug", "description",
-                   "color", "priority", "isOperationalState", "isOfflineState"
+                   "color", "priority", "isOperationalState", "isOfflineState", "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, 'System')"#,
         )
         .bind(id)
         .bind(project_id)
@@ -194,9 +195,10 @@ async fn seed_incident_and_alert_defaults(
         sqlx::query(
             r#"INSERT INTO "IncidentState" (
                    "_id", "version", "projectId", "name", "slug", "description",
-                   "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState"
+                   "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState",
+                   "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'System')"#,
         )
         .bind(id)
         .bind(project_id)
@@ -214,9 +216,10 @@ async fn seed_incident_and_alert_defaults(
         sqlx::query(
             r#"INSERT INTO "AlertState" (
                    "_id", "version", "projectId", "name", "description",
-                   "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState"
+                   "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState",
+                   "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, 'System')"#,
         )
         .bind(Uuid::new_v4())
         .bind(project_id)
@@ -254,9 +257,10 @@ async fn seed_incident_and_alert_defaults(
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "IncidentSeverity" (
-                   "_id", "version", "projectId", "name", "slug", "description", "color", "order"
+                   "_id", "version", "projectId", "name", "slug", "description", "color", "order",
+                   "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, 'System')"#,
         )
         .bind(id)
         .bind(project_id)
@@ -286,9 +290,10 @@ async fn seed_incident_and_alert_defaults(
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "AlertSeverity" (
-                   "_id", "version", "projectId", "name", "slug", "description", "color", "order"
+                   "_id", "version", "projectId", "name", "slug", "description", "color", "order",
+                   "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, 'System')"#,
         )
         .bind(id)
         .bind(project_id)
@@ -354,9 +359,10 @@ async fn seed_maintenance_postmortem_and_role_defaults(
         sqlx::query(
             r#"INSERT INTO "ScheduledMaintenanceState" (
                    "_id", "version", "projectId", "name", "slug", "description", "color", "order",
-                   "isScheduledState", "isOngoingState", "isEndedState", "isResolvedState"
+                   "isScheduledState", "isOngoingState", "isEndedState", "isResolvedState",
+                   "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'System')"#,
         )
         .bind(id)
         .bind(project_id)
@@ -415,9 +421,9 @@ async fn seed_maintenance_postmortem_and_role_defaults(
         sqlx::query(
             r#"INSERT INTO "IncidentPostmortemStatus" (
                    "_id", "version", "projectId", "name", "slug", "description", "color", "order",
-                   "isNotStartedStatus", "isDraftStatus", "isCompletedStatus"
+                   "isNotStartedStatus", "isDraftStatus", "isCompletedStatus", "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'System')"#,
         )
         .bind(id)
         .bind(project_id)
@@ -437,9 +443,9 @@ async fn seed_maintenance_postmortem_and_role_defaults(
     sqlx::query(
         r#"INSERT INTO "IncidentRole" (
                "_id", "version", "projectId", "name", "slug", "description",
-               "color", "roleIcon", "isPrimaryRole", "isDeleteable"
+               "color", "roleIcon", "isPrimaryRole", "isDeleteable", "createdByActorType"
            )
-           VALUES ($1, 1, $2, 'Incident Commander', $3, $4, '#a855f7', 'ShieldCheck', true, false)"#,
+           VALUES ($1, 1, $2, 'Incident Commander', $3, $4, '#a855f7', 'ShieldCheck', true, false, 'System')"#,
     )
     .bind(role_id)
     .bind(project_id)
@@ -528,9 +534,9 @@ async fn seed_security_case_defaults(
                    "_id", "version", "projectId", "name", "slug", "description", "color", "order",
                    "isCriticalPriority", "isHighPriority", "isMediumPriority",
                    "isLowPriority", "isInformationalPriority",
-                   "acknowledgeWithinInMinutes", "containWithinInMinutes"
+                   "acknowledgeWithinInMinutes", "containWithinInMinutes", "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'System')"#,
         )
         .bind(id)
         .bind(project_id)
@@ -596,9 +602,10 @@ async fn seed_security_case_defaults(
         sqlx::query(
             r#"INSERT INTO "SecurityCaseStatus" (
                    "_id", "version", "projectId", "name", "slug", "description", "color", "order",
-                   "isNewStatus", "isAcknowledgedStatus", "isContainedStatus", "isClosedStatus"
+                   "isNewStatus", "isAcknowledgedStatus", "isContainedStatus", "isClosedStatus",
+                   "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'System')"#,
         )
         .bind(id)
         .bind(project_id)

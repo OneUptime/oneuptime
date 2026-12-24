@@ -19,6 +19,8 @@ mod google_service_account;
 mod identity;
 #[path = "support/logged.rs"]
 mod logged;
+#[path = "support/new_project.rs"]
+mod new_project;
 #[path = "support/put_off_check.rs"]
 mod put_off_check;
 #[path = "support/stripe.rs"]
@@ -38,9 +40,12 @@ use google_service_account::service_account_key;
 use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
 use logged::Logged;
+use new_project::{unlike_one_made_in_the_dashboard, Hearers};
+use ou_base_api::AuthResolver;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
+use ou_db_pg::PgService;
 use ou_ee::billing::StripeBillingProvider;
 use ou_ee::cloud_marketplace_adapters::{
     AwsMarketplaceAdapter, AzureMarketplaceAdapter, CloudMarketplaceAdapters,
@@ -49,7 +54,7 @@ use ou_ee::cloud_marketplace_adapters::{
 use ou_ee::cloud_marketplace_apis::{AwsSellerApi, AzureSaasApi};
 use ou_ee::marketplace::{
     build_pg_cloud_marketplace_api_router, CloudMarketplaceKind, MarketplacePurchaseResolver,
-    MarketplaceTokenRefusal, PgCloudMarketplaceState, PgMarketplaceStore,
+    MarketplaceTokenRefusal, NewProjects, PgCloudMarketplaceState, PgMarketplaceStore,
     ResolvedMarketplacePurchase, MARKETPLACE_CLAIM_COOKIE, MARKETPLACE_PURCHASE_PENDING_COOKIE,
 };
 use ou_ee::marketplace_api::{
@@ -82,6 +87,8 @@ struct Fakes {
     stripe: MockStripe,
     /// The channel where the people who run the server read of subscriptions.
     slack: FakeMarketplace,
+    /// Who hears of a new project.
+    hearers: Hearers,
 }
 
 /// A server selling through Microsoft, AWS and Google Cloud, and the buyer: signed in, the
@@ -94,6 +101,8 @@ struct World {
     fakes: Fakes,
     cache: Arc<dyn CacheBackend>,
     access: AccessChecks,
+    /// The server's records, with every table's hooks.
+    records: Arc<PgService>,
     buyer_id: Uuid,
     buyer: Header,
     project_id: Uuid,
@@ -211,6 +220,8 @@ async fn spawn_with(
         StripeBillingProvider::new("sk_test_marketplace", Some(fakes.stripe.serve().await?))?
             .with_retry_scale_ms(1),
     ));
+    state.new_projects = fakes.hearers.told_by(&env, &pool, &access.0).await?;
+    let records = Arc::clone(&state.new_projects.records);
     customize(&mut state);
     let app = build_pg_cloud_marketplace_api_router(Arc::new(state), ids.auth());
     Ok(Some((
@@ -223,6 +234,7 @@ async fn spawn_with(
             fakes,
             cache,
             access,
+            records,
             buyer_id,
             buyer,
             project_id,
@@ -300,6 +312,20 @@ impl World {
     ) -> TestResult<Header> {
         let token = self.store.record_claim(marketplace, &purchase).await?;
         Ok(cookie(&token))
+    }
+
+    /// The claim cookie of a purchase on AWS, whose agreement `agreement` is active.
+    async fn bought_on_aws(&self, agreement: &str) -> TestResult<Header> {
+        let active = json!({ "agreementId": agreement, "status": "ACTIVE" });
+        self.fakes.aws.answer_json(200, active);
+        let purchase = ResolvedMarketplacePurchase {
+            facts: MarketplacePurchaseFacts {
+                external_entitlement_id: Some(agreement.to_string()),
+                ..MarketplacePurchaseFacts::default()
+            },
+            ..ResolvedMarketplacePurchase::new(format!("license-of-{agreement}"))
+        };
+        self.claim(CloudMarketplaceKind::Aws, purchase).await
     }
 
     async fn complete(&self, cookie: Header, choice: Value) -> TestResult<(StatusCode, Value)> {
@@ -826,6 +852,107 @@ async fn a_google_purchase_is_approved_and_pays_for_a_new_project() -> TestResul
     Ok(())
 }
 
+/// The project a buyer names for a purchase is the one they would have got in the Dashboard,
+/// billed by the marketplace: with every setting and record it starts with, who made it, the
+/// campaign they came from and the retention the server's admin chose. They are let into it at
+/// once, and the people who run the server and the product's analytics hear of it, once (#17643).
+#[tokio::test]
+async fn a_project_bought_starts_as_one_made_in_the_dashboard() -> TestResult {
+    let Some((_db, world)) = spawn().await? else {
+        return Ok(());
+    };
+    for sql in [
+        r#"UPDATE "User" SET "companyName" = 'Acme', "companyPhoneNumber" = '+15550100',
+               "utmSource" = 'newsletter', "utmCampaign" = 'winter',
+               "clickIds" = '{"gclid": "g-1"}'::jsonb"#,
+        r#"INSERT INTO "GlobalConfig" (_id, version, "defaultIncidentRetentionInDays")
+           VALUES ('00000000-0000-0000-0000-000000000000', 1, 90)
+           ON CONFLICT (_id) DO UPDATE SET "defaultIncidentRetentionInDays" = 90"#,
+    ] {
+        sqlx::query(sql).execute(&world.pool).await?;
+    }
+    // The access checks remember which projects the buyer is in.
+    let buyer = world.buyer_id.to_string();
+    let known = world.access.0.get_user_global_permissions(&buyer).await?;
+    assert_eq!(known.project_ids, [world.project_id.to_string()]);
+
+    let claim = world.bought_on_aws("agmt-shop").await?;
+    let choice = json!({ "projectName": "Acme Shop", "planId": "plan_growth" });
+    let (status, answer) = world.complete(claim, choice).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let bought = answer["projectId"].as_str().ok_or("a project")?;
+    let known = world.access.0.get_user_global_permissions(&buyer).await?;
+    assert!(known.project_ids.iter().any(|project| project == bought));
+
+    let project = bought.parse()?;
+    let of_the_purchase = ["MarketplaceSubscription"];
+    let (records, pool) = (&world.records, &world.pool);
+    let unlike = unlike_one_made_in_the_dashboard(records, pool, project, &of_the_purchase);
+    assert_eq!(unlike.await?, Vec::<String>::new());
+    let kept: (i32, Option<String>) = sqlx::query_as(
+        r#"SELECT "incidentRetentionInDays", "utmCampaign" FROM "Project" WHERE _id = $1"#,
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(kept, (90, Some("winter".to_string())));
+
+    let hearers = &world.fakes.hearers;
+    let made = format!(
+        "*Project Created:*\n*Project Name:* Acme Shop\n*Project ID:* {bought}\n*Created By:* Ada Buyer (buyer@acme.test)\n*Plan:* Growth\n*Subscription Status:* active"
+    );
+    assert_eq!(hearers.slack.slack_texts(1).await, [made]);
+    let events = hearers.analytics.arrived(1).await;
+    assert_eq!(events.len(), 1);
+    let event = events[0].json();
+    assert_eq!(event["event"], json!("server/project_created"));
+    assert_eq!(event["distinct_id"], json!("buyer@acme.test"));
+    let about = &event["properties"];
+    assert_eq!(
+        [&about["project_id"], &about["plan"], &about["utm_source"]],
+        [&json!(bought), &json!("Growth"), &json!("newsletter")]
+    );
+    Ok(())
+}
+
+/// The purchase pays for its project from the moment it is linked. What the server then does for
+/// every new project can fail: the log says so, and the buyer has the project, with what nothing
+/// in it works without (#17643).
+#[tokio::test]
+async fn a_project_bought_stands_when_what_follows_its_purchase_fails() -> TestResult {
+    let nowhere = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none")?;
+    nowhere.close().await;
+    let failing = NewProjects::on(nowhere).records;
+    let Some((_db, world)) = spawn_with(|state| state.new_projects.records = failing).await? else {
+        return Ok(());
+    };
+    let claim = world.bought_on_aws("agmt-shop").await?;
+    let (logged, _guard) = Logged::start();
+    let choice = json!({ "projectName": "Acme Shop", "planId": "plan_growth" });
+    let (status, answer) = world.complete(claim, choice).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let bought = answer["projectId"].as_str().ok_or("a project")?;
+    for failed in [
+        "its default records were not made",
+        "its owner's notifications were not set up",
+        "nobody was told of it",
+    ] {
+        let line = format!("Project {bought} was made for a marketplace purchase, and {failed}: ");
+        assert_eq!(logged.with(&line).len(), 1, "{:?}", logged.with(""));
+    }
+    assert!(world.fakes.hearers.slack.seen().is_empty());
+    let has: (i64, i64) = sqlx::query_as(
+        r#"SELECT (SELECT COUNT(*) FROM "MonitorStatus" WHERE "projectId" = $1),
+                  (SELECT COUNT(*) FROM "TeamMember" WHERE "projectId" = $1 AND "userId" = $2)"#,
+    )
+    .bind(Uuid::parse_str(bought)?)
+    .bind(world.buyer_id)
+    .fetch_one(&world.pool)
+    .await?;
+    assert!(has.0 > 0 && has.1 > 0, "{has:?}");
+    Ok(())
+}
+
 /// The buyer's choice is checked before the marketplace is asked anything, and a refusal the
 /// marketplace gives is shown in its own words: nothing is linked or activated, and no
 /// project is made or moved.
@@ -892,6 +1019,17 @@ async fn a_purchase_is_refused_before_anything_is_activated_or_linked() -> TestR
             "{choice}"
         );
     }
+    // A name another project of theirs has, as the Dashboard refuses it (#17643).
+    let taken = json!({ "projectName": " ACME production ", "planId": "plan_growth" });
+    let refusal = json!({
+        "error": "You already have a project with the same name. Choose another name.",
+        "refusalCode": "name_taken",
+        "takenById": world.project_id.to_string(),
+    });
+    assert_eq!(
+        world.complete(claim, taken).await?,
+        (StatusCode::BAD_REQUEST, refusal)
+    );
     // Only master admins make projects on a server that restricts it.
     sqlx::query(
         r#"INSERT INTO "GlobalConfig" (_id, version, "disableUserProjectCreation") VALUES ($1, 1, true)
