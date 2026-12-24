@@ -1290,25 +1290,6 @@ impl ProjectStore for TwinStore {
         }
     }
 
-    async fn record_deleted_project(
-        &self,
-        project: &ProjectRecord,
-        deletion_reason: Option<&str>,
-        deleted_by_user_id: Option<&str>,
-    ) -> Result<(), DomainError> {
-        match self.pg().await? {
-            Some(pg) => {
-                pg.record_deleted_project(project, deletion_reason, deleted_by_user_id)
-                    .await
-            }
-            None => {
-                self.memory
-                    .record_deleted_project(project, deletion_reason, deleted_by_user_id)
-                    .await
-            }
-        }
-    }
-
     async fn update_billing_invoice_status(
         &self,
         project_id: &str,

@@ -1045,6 +1045,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
                 Arc::clone(governance_store),
                 billing_provider,
             )
+            .with_records(Arc::clone(&deps.service))
             .with_cache(cache)
             .with_clickhouse(datastores.clickhouse.clone())
             .with_semaphore(semaphore)
