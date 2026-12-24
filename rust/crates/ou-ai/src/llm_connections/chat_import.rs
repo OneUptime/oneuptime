@@ -53,35 +53,15 @@ pub trait ChatSpanImporter: Send + Sync {
 
 /// The server's own trace ingest ([`OtlpIngestService`]), handed the export as the project's
 /// own OTLP request, as Node's App handed its `OtelTracesIngestService`.
+#[derive(Debug)]
 pub struct OtlpChatImporter {
     otlp: Arc<OtlpIngestService>,
-    drain_to: Option<ClickHouseClient>,
-}
-
-impl std::fmt::Debug for OtlpChatImporter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OtlpChatImporter")
-            .field("drains_each_import", &self.drain_to.is_some())
-            .finish_non_exhaustive()
-    }
 }
 
 impl OtlpChatImporter {
-    /// The ingest this process runs Telemetry with: its own flusher delivers what is written.
-    pub fn shared(otlp: Arc<OtlpIngestService>) -> Self {
-        Self {
-            otlp,
-            drain_to: None,
-        }
-    }
-
-    /// An ingest of its own, for a process that runs no Telemetry: each import is delivered to
-    /// `clickhouse` before it answers, as Node's ingest wrote a batch before it returned.
-    pub fn draining(otlp: Arc<OtlpIngestService>, clickhouse: ClickHouseClient) -> Self {
-        Self {
-            otlp,
-            drain_to: Some(clickhouse),
-        }
+    /// Into `otlp`, whose flusher delivers what is written.
+    pub fn new(otlp: Arc<OtlpIngestService>) -> Self {
+        Self { otlp }
     }
 }
 
@@ -118,13 +98,6 @@ impl ChatSpanImporter for OtlpChatImporter {
             .ingest_typed_traces(&authorized, &request, None)
             .await
             .map_err(|error| error.to_string())?;
-        if let Some(clickhouse) = &self.drain_to {
-            self.otlp
-                .wal_writer
-                .flush_and_drain(clickhouse)
-                .await
-                .map_err(|error| format!("the conversations could not be written: {error}"))?;
-        }
         Ok(())
     }
 }
