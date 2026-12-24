@@ -1342,6 +1342,9 @@ fn backups_row(
         if check.is_restore_unproven {
             row.insert("isRestoreUnproven".to_string(), json!(true));
         }
+        if check.is_command_changed {
+            row.insert("isBackupCommandChanged".to_string(), json!(true));
+        }
     }
     (row, is_finished)
 }

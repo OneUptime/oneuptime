@@ -37,7 +37,7 @@ flowchart TB
 ## 開始之前
 
 - **可以建立監測器的角色**：專案擁有者、專案管理員、專案成員、監測器管理員或監測器成員，或者擁有 Create Monitor 權限的自訂角色。
-- **能夠連到該網站的探測器。** 每個新的監測器都會選取您專案的預設探測器。如果網站前面有防火牆，請允許 [OneUptime Cloud 探測器 IP 位址](/docs/configuration/ip-addresses)。私有網路中的網站需要在該網路內執行、並獲准連到私有位址的 [自訂探測器](/docs/probe/custom-probe)：請參閱 [私有網路存取](/docs/self-hosted/private-network-access)。
+- **能夠連到該網站的探測器。** 每個新的監測器都會選取您專案的預設探測器。如果網站前面有防火牆，請允許 [OneUptime Cloud 探測器 IP 位址](/docs/configuration/ip-addresses)。檢查攜帶的 `User-Agent` 是 `OneUptime-Probe/<version>`，因此機器人過濾器可以依 `OneUptime-Probe` 這個名稱放行它們。任何用戶端都可以傳送這個名稱，所以在你知道位址的地方，請以位址為準。私有網路中的網站需要在該網路內執行、並獲准連到私有位址的 [自訂探測器](/docs/probe/custom-probe)：請參閱 [私有網路存取](/docs/self-hosted/private-network-access)。
 
 ## 建立網站監測器
 
@@ -219,7 +219,7 @@ curl --cert client.crt --key client.key https://example.com/health
 :::details 監測器顯示離線，但網站在我的瀏覽器中可以開啟
 探測器得到的回應與您的瀏覽器不同。事件的根本原因，以及監測器上的 **監測日誌**，會顯示探測器看到的內容。常見原因：
 
-- 防火牆或機器人過濾器封鎖了探測器。請允許 [OneUptime Cloud 探測器 IP 位址](/docs/configuration/ip-addresses)。
+- 防火牆或機器人過濾器封鎖了探測器。請允許 [OneUptime Cloud 探測器 IP 位址](/docs/configuration/ip-addresses)。機器人過濾器也可以依檢查攜帶的 `User-Agent`（`OneUptime-Probe/<version>`）放行它們。
 - 網站只能在您的網路中連線。請在該網路內使用 [自訂探測器](/docs/probe/custom-probe)。
 - 憑證是自簽的，或來自私人憑證授權單位。開啟 **允許自簽憑證**，或以 [SSL 憑證監控](/docs/monitor/ssl-certificate-monitor) 單獨監測憑證。
 :::

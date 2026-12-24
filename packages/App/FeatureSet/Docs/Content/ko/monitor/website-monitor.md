@@ -37,7 +37,7 @@ flowchart TB
 ## 시작하기 전에
 
 - **모니터를 만들 수 있는 역할**: 프로젝트 소유자, 프로젝트 관리자, 프로젝트 구성원, 모니터 관리자 또는 모니터 구성원, 또는 Create Monitor 권한이 있는 사용자 지정 역할.
-- **사이트에 연결할 수 있는 프로브.** 모든 새 모니터에는 프로젝트의 기본 프로브가 선택됩니다. 사이트 앞에 방화벽이 있으면 [OneUptime Cloud의 프로브 IP 주소](/docs/configuration/ip-addresses)를 허용합니다. 프라이빗 네트워크의 사이트에는 그 네트워크 안에서 실행되고 프라이빗 주소에 연결하도록 허용된 [사용자 지정 프로브](/docs/probe/custom-probe)가 필요합니다. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참고하세요.
+- **사이트에 연결할 수 있는 프로브.** 모든 새 모니터에는 프로젝트의 기본 프로브가 선택됩니다. 사이트 앞에 방화벽이 있으면 [OneUptime Cloud의 프로브 IP 주소](/docs/configuration/ip-addresses)를 허용합니다. 검사는 `User-Agent`로 `OneUptime-Probe/<version>`을 보내므로, 봇 필터가 `OneUptime-Probe`라는 이름으로 통과시킬 수 있습니다. 이 이름은 어떤 클라이언트든 보낼 수 있으니, 주소를 아는 곳에서는 주소를 기준으로 하세요. 프라이빗 네트워크의 사이트에는 그 네트워크 안에서 실행되고 프라이빗 주소에 연결하도록 허용된 [사용자 지정 프로브](/docs/probe/custom-probe)가 필요합니다. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참고하세요.
 
 ## 웹사이트 모니터 만들기
 
@@ -219,7 +219,7 @@ OneUptime이 이 기본값을 바꾸기 전에 만든 모니터는 만들 때의
 :::details 모니터는 오프라인인데 브라우저에서는 사이트가 열림
 프로브가 브라우저와 다른 응답을 받았습니다. 인시던트의 근본 원인과 모니터의 **모니터링 로그**에 프로브가 본 내용이 표시됩니다. 흔한 원인:
 
-- 방화벽이나 봇 필터가 프로브를 차단합니다. [OneUptime Cloud의 프로브 IP 주소](/docs/configuration/ip-addresses)를 허용합니다.
+- 방화벽이나 봇 필터가 프로브를 차단합니다. [OneUptime Cloud의 프로브 IP 주소](/docs/configuration/ip-addresses)를 허용합니다. 봇 필터는 검사가 보내는 `User-Agent`인 `OneUptime-Probe/<version>`으로 통과시킬 수도 있습니다.
 - 사이트에 여러분의 네트워크에서만 연결할 수 있습니다. 그 안에서 [사용자 지정 프로브](/docs/probe/custom-probe)를 사용합니다.
 - 인증서가 자체 서명되었거나 사설 인증 기관에서 발급되었습니다. **자체 서명된 인증서 허용**을 켜거나, [SSL 인증서 모니터](/docs/monitor/ssl-certificate-monitor)로 인증서를 따로 감시합니다.
 :::

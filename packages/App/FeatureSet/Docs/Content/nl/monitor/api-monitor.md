@@ -35,7 +35,7 @@ Een sonde die haar eigen netwerkverbinding kwijt is, meldt geen resultaat, en ka
 ## Voordat u begint
 
 - **Een rol die monitoren mag maken**: Projecteigenaar, Projectbeheerder, Projectlid, Monitorbeheerder of Monitorlid, of een aangepaste rol met de machtiging Create Monitor.
-- **Een sonde die de API kan bereiken.** De standaardsondes van uw project worden voor elke nieuwe monitor gekozen. Staat er een firewall voor de API, sta dan de [IP-adressen van de sondes van OneUptime Cloud](/docs/configuration/ip-addresses) toe. Een API in een privénetwerk heeft een [aangepaste sonde](/docs/probe/custom-probe) in dat netwerk nodig, die privéadressen mag bereiken: zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access).
+- **Een sonde die de API kan bereiken.** De standaardsondes van uw project worden voor elke nieuwe monitor gekozen. Staat er een firewall voor de API, sta dan de [IP-adressen van de sondes van OneUptime Cloud](/docs/configuration/ip-addresses) toe. De controles dragen de `User-Agent` `OneUptime-Probe/<version>`, tenzij de monitor een eigen instelt, dus een botfilter kan ze doorlaten op de naam `OneUptime-Probe`. Elke client kan die naam sturen, dus ga af op de adressen waar u ze kent. Een API in een privénetwerk heeft een [aangepaste sonde](/docs/probe/custom-probe) in dat netwerk nodig, die privéadressen mag bereiken: zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access).
 - **Inloggegevens als monitorgeheimen.** Heeft de API een sleutel of token nodig, bewaar die dan eerst als [monitorgeheim](/docs/monitor/monitor-secrets), zodat de monitor er alleen een verwijzing naar bevat.
 
 ## Een API-monitor maken
@@ -232,7 +232,7 @@ Zet om een herstart te doorstaan **Evalueer deze criteria over een bepaalde peri
 ## Problemen oplossen
 
 :::details De API beantwoordt mijn aanvragen, maar de monitor is offline
-De sonde kreeg een ander antwoord dan u. De hoofdoorzaak van het incident, en **Monitoringlogboeken** bij de monitor, tonen wat de sonde zag. Controleer of de sonde stuurt wat de API verwacht: de methode, de header `Authorization`, de body. Ook een firewall of een rate limiter voor de API kan de sondes blokkeren: sta de [IP-adressen van de sondes van OneUptime Cloud](/docs/configuration/ip-addresses) toe.
+De sonde kreeg een ander antwoord dan u. De hoofdoorzaak van het incident, en **Monitoringlogboeken** bij de monitor, tonen wat de sonde zag. Controleer of de sonde stuurt wat de API verwacht: de methode, de header `Authorization`, de body. Ook een firewall of een rate limiter voor de API kan de sondes blokkeren: sta de [IP-adressen van de sondes van OneUptime Cloud](/docs/configuration/ip-addresses) toe. Een botfilter kan de controles ook doorlaten op de `User-Agent` die ze dragen, `OneUptime-Probe/<version>`.
 :::
 
 :::details De monitor verstuurt `{{monitorSecrets.NAME}}` letterlijk

@@ -935,6 +935,12 @@ export interface ServerSetupCheckResult {
    */
   isRestoreUnproven?: boolean | undefined;
   /*
+   * A Kubernetes install's backups said nothing since the server moved on
+   * from a release before 18.8.0, whose command for this is gone (Backups
+   * only, #18753).
+   */
+  isBackupCommandChanged?: boolean | undefined;
+  /*
    * Each app, where it stands and why it fails (Slack and Microsoft Teams
    * only, #12944): what the row says under it, and OneUptime Health's
    * findings. Left out by an older server.
@@ -2432,6 +2438,9 @@ export default class ServerSetupChecklistUtil {
                 : {}),
               ...(row["isRestoreUnproven"] === true
                 ? { isRestoreUnproven: true }
+                : {}),
+              ...(row["isBackupCommandChanged"] === true
+                ? { isBackupCommandChanged: true }
                 : {}),
             }
           : {}),

@@ -35,7 +35,7 @@ A probe that has lost its own network connection reports no result, so it cannot
 ## Before you begin
 
 - **A role that can create monitors**: Project Owner, Project Admin, Project Member, Monitor Admin or Monitor Member, or a custom role with the Create Monitor permission.
-- **A probe that can reach the API.** Your project's default probes are picked for every new monitor. If a firewall sits in front of the API, allow [OneUptime Cloud's probe IP addresses](/docs/configuration/ip-addresses). An API on a private network needs a [custom probe](/docs/probe/custom-probe) inside that network, allowed to reach private addresses: see [Private Network Access](/docs/self-hosted/private-network-access).
+- **A probe that can reach the API.** Your project's default probes are picked for every new monitor. If a firewall sits in front of the API, allow [OneUptime Cloud's probe IP addresses](/docs/configuration/ip-addresses). The checks carry the `User-Agent` `OneUptime-Probe/<version>`, unless the monitor sets one of its own, so a bot filter can let them in by `OneUptime-Probe`. Any client can send that name, so go by the addresses where you know them. An API on a private network needs a [custom probe](/docs/probe/custom-probe) inside that network, allowed to reach private addresses: see [Private Network Access](/docs/self-hosted/private-network-access).
 - **Credentials as monitor secrets.** If the API needs a key or a token, store it as a [monitor secret](/docs/monitor/monitor-secrets) first, so the monitor only holds a reference to it.
 
 ## Create an API monitor
@@ -232,7 +232,7 @@ To ride out a restart, turn on **Evaluate this criteria over a period of time** 
 ## Troubleshooting
 
 :::details The API answers my requests, but the monitor is offline
-The probe got a different answer than you. The incident's root cause, and **Monitoring Logs** on the monitor, show what the probe saw. Check that the probe sends what the API expects: the method, the `Authorization` header, the body. A firewall or a rate limiter in front of the API may also block the probes: allow [OneUptime Cloud's probe IP addresses](/docs/configuration/ip-addresses).
+The probe got a different answer than you. The incident's root cause, and **Monitoring Logs** on the monitor, show what the probe saw. Check that the probe sends what the API expects: the method, the `Authorization` header, the body. A firewall or a rate limiter in front of the API may also block the probes: allow [OneUptime Cloud's probe IP addresses](/docs/configuration/ip-addresses). A bot filter can also let the checks in by the `User-Agent` they carry, `OneUptime-Probe/<version>`.
 :::
 
 :::details The monitor sends `{{monitorSecrets.NAME}}` literally
