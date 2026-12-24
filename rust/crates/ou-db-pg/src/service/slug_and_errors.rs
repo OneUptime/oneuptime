@@ -5,6 +5,7 @@ use crate::archivable_values::archivable_value_of_table;
 use crate::metadata::{list_relation_columns, ListOrderSpec};
 use crate::props::DbError;
 use crate::query::{extract_uuid, EXAMPLE_UUID};
+use crate::unique_constraints::{field_of_unique_columns, taken_together_refusal};
 use ou_config::each_once;
 use ou_schema_ir::PgTableDescriptor;
 use rand::Rng;
@@ -357,7 +358,13 @@ impl PostgresErrorTranslator {
             .map(|c| humanize_column_name(c))
             .collect::<Vec<_>>()
             .join(", ");
-        let message = if key_columns.len() == 1 {
+        let taken_together = info
+            .table
+            .as_deref()
+            .and_then(|table| taken_together_refusal(table, &key_columns));
+        let message = if let Some(refusal) = taken_together {
+            refusal.to_string()
+        } else if key_columns.len() == 1 {
             format!("{subject} with this {fields} already exists. Please use a different value and try again.")
         } else {
             format!("{subject} with the same {fields} already exists. Please use different values and try again.")
@@ -371,17 +378,11 @@ impl PostgresErrorTranslator {
                 taken_by: None,
             });
         }
-        // Any other value, naming the field when the index holds one beside the project.
-        let mut value_columns = key_columns.iter().filter(|c| *c != "projectId");
-        let field = match (value_columns.next(), value_columns.next()) {
-            (Some(only), None) => Some(only.clone()),
-            _ => None,
-        };
         Some(DbError::ValueTaken {
             message,
+            field: field_of_unique_columns(&key_columns),
             key_columns,
             constraint,
-            field,
             taken_by: None,
         })
     }
