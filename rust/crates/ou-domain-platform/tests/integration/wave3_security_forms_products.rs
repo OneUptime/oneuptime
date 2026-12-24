@@ -13,6 +13,9 @@ use ou_db_pg::server_products::{
     product_off_message, OffProduct, ProductKey, ServerProductOffReason,
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::public_form::{
+    FORM_CAPTCHA_TOKEN_MESSAGE, FORM_CAPTCHA_TOKEN_TOO_LONG_MESSAGE, FORM_SUBMISSION_BODY_MESSAGE,
+};
 use ou_domain_platform::state::*;
 use ou_domain_platform::status_pages_forms::{FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE};
 use ou_security::rate_limit::{
@@ -21,6 +24,7 @@ use ou_security::rate_limit::{
 };
 use ou_security::CaptchaVerifier;
 use serde_json::{json, Value};
+use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -562,6 +566,34 @@ fn sign_form_session_cookie(
     Ok(format!("form-private-user-token-{form_id}={token}"))
 }
 
+/// The state and the severity that an incident of `project_id` needs; answers the severity.
+async fn seed_incident_state_and_severity(pool: &PgPool, project_id: Uuid) -> TestResult<Uuid> {
+    let severity_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" (
+               "_id", "version", "projectId", "name", "slug", "color", "order",
+               "isCreatedState", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Created', $3, '#f59e0b', 1, true, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(format!("created-{}", project_id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" (
+               "_id", "version", "projectId", "name", "slug", "color", "order",
+               "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Sev1', $3, '#ef4444', 1, NOW(), NOW())"#,
+    )
+    .bind(severity_id)
+    .bind(project_id)
+    .bind(format!("sev1-{}", project_id.simple()))
+    .execute(pool)
+    .await?;
+    Ok(severity_id)
+}
+
 #[tokio::test]
 async fn form_sessions_and_follow_up_credentials_reject_forged_headers_strangers_and_other_submitters(
 ) -> TestResult {
@@ -600,30 +632,7 @@ async fn form_sessions_and_follow_up_credentials_reject_forged_headers_strangers
     .execute(&pool)
     .await?;
 
-    let created_state_id = Uuid::new_v4();
-    let severity_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "IncidentState" (
-               "_id", "version", "projectId", "name", "slug", "color", "order",
-               "isCreatedState", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, 'Created', $3, '#f59e0b', 1, true, NOW(), NOW())"#,
-    )
-    .bind(created_state_id)
-    .bind(project_id)
-    .bind(format!("created-{}", created_state_id.simple()))
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "IncidentSeverity" (
-               "_id", "version", "projectId", "name", "slug", "color", "order",
-               "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, 'Sev1', $3, '#ef4444', 1, NOW(), NOW())"#,
-    )
-    .bind(severity_id)
-    .bind(project_id)
-    .bind(format!("sev1-{}", severity_id.simple()))
-    .execute(&pool)
-    .await?;
+    let severity_id = seed_incident_state_and_severity(&pool, project_id).await?;
 
     let open_fields = json!([
         { "id": "title", "source": "TargetField", "label": "Title", "type": "ShortText", "targetField": "title", "isRequired": true },
@@ -638,7 +647,7 @@ async fn form_sessions_and_follow_up_credentials_reject_forged_headers_strangers
              "createdAt", "updatedAt"
            ) VALUES
            ($1, 1, $2, 'Open Intake', $3, true, false, false, true, false, 'Incident', $6, $7, NOW(), NOW()),
-           ($4, 1, $2, 'Gated Intake', $5, true, true, false, true, false, 'Incident', NULL, NULL, NOW(), NOW())"#,
+           ($4, 1, $2, 'Gated Intake', $5, true, true, false, true, false, 'Incident', $6, $7, NOW(), NOW())"#,
     )
     .bind(open_form_id)
     .bind(project_id)
@@ -732,7 +741,7 @@ async fn form_sessions_and_follow_up_credentials_reject_forged_headers_strangers
         Method::POST,
         &format!("/api/form/public/{gated_share_key}/submit"),
         &forged_hdrs,
-        &json!({ "answers": { "title": "Spoofed" } }),
+        &json!({ "data": { "answers": { "title": "Spoofed", "email": "alice@acme.test" } } }),
     )
     .await?;
     assert_eq!(submit_forged.status, StatusCode::UNAUTHORIZED);
@@ -849,11 +858,16 @@ async fn form_sessions_and_follow_up_credentials_reject_forged_headers_strangers
         Method::POST,
         &format!("/api/form/public/{gated_share_key}/submit"),
         &valid_hdrs,
-        &json!({ "answers": { "title": "Signed-in request" } }),
+        &json!({ "data": { "answers": { "title": "Signed-in request", "email": "bob@acme.test" } } }),
     )
     .await?;
     assert_eq!(submit_ok.status, StatusCode::OK);
-    let gated_submission_id = submit_ok.json()?["submissionId"]
+    // Whoever is signed in follows it, whatever address was typed.
+    assert_eq!(
+        submit_ok.json()?["followUp"]["emailedTo"],
+        "alice@acme.test"
+    );
+    let gated_submission_id = submit_ok.json()?["followUp"]["submissionId"]
         .as_str()
         .ok_or("missing submissionId")?
         .to_string();
@@ -1014,8 +1028,7 @@ async fn form_sessions_and_follow_up_credentials_reject_forged_headers_strangers
 }
 
 #[tokio::test]
-async fn r2_t3_07_empty_fields_form_enforces_captcha_and_per_form_hourly_limit_with_zero_writes(
-) -> TestResult {
+async fn a_form_without_questions_is_submitted_like_any_other() -> TestResult {
     let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = Uuid::new_v4();
     let form_id = Uuid::new_v4();
@@ -1030,28 +1043,29 @@ async fn r2_t3_07_empty_fields_form_enforces_captcha_and_per_form_hourly_limit_w
     .bind(format!("acme-{}", project_id.simple()))
     .execute(&pool)
     .await?;
+    let severity_id = seed_incident_state_and_severity(&pool, project_id).await?;
 
     sqlx::query(
         r#"INSERT INTO "Form" (
              "_id", "version", "projectId", "name", "shareKey", "isEnabled",
              "requireSignIn", "requireSsoForLogin", "enableFollowUps",
-             "allowSignedInVisitorsToSeeAllRequests", "targetType", "fields",
+             "allowSignedInVisitorsToSeeAllRequests", "targetType", "fields", "targetSettings",
              "createdAt", "updatedAt"
            ) VALUES (
              $1, 1, $2, 'Empty Fields Form', $3, true, false, false, true, false,
-             'Incident', '[]'::jsonb, NOW(), NOW()
+             'Incident', '[]'::jsonb, $4, NOW(), NOW()
            )"#,
     )
     .bind(form_id)
     .bind(project_id)
     .bind(share_key)
+    .bind(json!({ "incidentSeverityId": severity_id.to_string() }))
     .execute(&pool)
     .await?;
 
     let submit_path = format!("/api/form/public/{share_key}/submit");
 
-    // 1. CAPTCHA enabled: submitting without "data" and without a valid captchaToken is rejected (400)
-    //    and writes ZERO FormSubmission rows!
+    // 1. With a captcha, a submission without its token is refused, and nothing is written.
     let captcha_cfg = PlatformConfig {
         captcha: CaptchaVerifier::new(true, Some("test-hcaptcha-secret".to_string())),
         ..PlatformConfig::default()
@@ -1073,7 +1087,7 @@ async fn r2_t3_07_empty_fields_form_enforces_captcha_and_per_form_hourly_limit_w
             ("origin", "https://oneuptime.com"),
             ("x-forwarded-for", "203.0.113.10"),
         ],
-        &json!({ "answers": { "note": "bypass attempt" }, "submitterEmail": "a@acme.test" }),
+        &json!({ "data": {} }),
     )
     .await?;
     assert_eq!(resp_no_captcha.status, StatusCode::BAD_REQUEST);
@@ -1084,8 +1098,7 @@ async fn r2_t3_07_empty_fields_form_enforces_captcha_and_per_form_hourly_limit_w
             .await?;
     assert_eq!(count_after_captcha, 0);
 
-    // 2. Per-form hourly limit = 1 (CAPTCHA off): 1st submission without "data" succeeds,
-    //    2nd submission from a DIFFERENT IP hits per-form hourly ceiling -> 429 and zero extra rows!
+    // 2. One submission an hour, whoever sends it. What is refused before does not count.
     let rl_cfg = PlatformConfig::default();
     let rl_store = Arc::new(PgPlatformStore::new(pool.clone(), &rl_cfg));
     let mut rl_state = PlatformDomainState::with_components(
@@ -1104,46 +1117,45 @@ async fn r2_t3_07_empty_fields_form_enforces_captcha_and_per_form_hourly_limit_w
     );
     let rl_router = common::router(Arc::new(rl_state));
 
-    // Unrecognized attacker-supplied recordType is rejected with 400 and does NOT consume allowance.
-    let bad_type = send_json(
-        &rl_router,
-        Method::POST,
-        &submit_path,
-        &[
-            ("origin", "https://oneuptime.com"),
-            ("x-forwarded-for", "203.0.113.11"),
-        ],
-        &json!({ "answers": { "note": "ok" }, "recordType": "internal-secret" }),
-    )
-    .await?;
-    assert_eq!(bad_type.status, StatusCode::BAD_REQUEST);
+    let submit = |address: &'static str, body: Value| {
+        let (router, submit_path) = (&rl_router, &submit_path);
+        async move {
+            let headers = [
+                ("origin", "https://oneuptime.com"),
+                ("x-forwarded-for", address),
+            ];
+            send_json(router, Method::POST, submit_path, &headers, &body).await
+        }
+    };
+    let token = |length: usize| json!({ "data": {}, "captchaToken": "x".repeat(length) });
+    for (body, why) in [
+        (json!({}), FORM_SUBMISSION_BODY_MESSAGE),
+        (
+            json!({ "answers": { "note": "ok" }, "recordType": "alert" }),
+            FORM_SUBMISSION_BODY_MESSAGE,
+        ),
+        (json!({ "data": [] }), FORM_SUBMISSION_BODY_MESSAGE),
+        (
+            json!({ "data": {}, "captchaToken": 1 }),
+            FORM_CAPTCHA_TOKEN_MESSAGE,
+        ),
+        (token(16_385), FORM_CAPTCHA_TOKEN_TOO_LONG_MESSAGE),
+    ] {
+        let refused = submit("203.0.113.11", body).await?;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{why}");
+        assert_eq!(refused.json()?["message"], why);
+    }
 
-    let first_ok = send_json(
-        &rl_router,
-        Method::POST,
-        &submit_path,
-        &[
-            ("origin", "https://oneuptime.com"),
-            ("x-forwarded-for", "203.0.113.12"),
-        ],
-        &json!({ "answers": { "note": "first" }, "submitterEmail": "a@acme.test" }),
-    )
-    .await?;
-    assert_eq!(first_ok.status, StatusCode::OK);
+    let first = submit("203.0.113.12", token(16_384)).await?;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text()?);
+    let created: Vec<String> = sqlx::query_scalar(r#"SELECT "title" FROM "Incident""#)
+        .fetch_all(&pool)
+        .await?;
+    assert_eq!(created, ["Empty Fields Form"]);
 
-    let second_limited = send_json(
-        &rl_router,
-        Method::POST,
-        &submit_path,
-        &[
-            ("origin", "https://oneuptime.com"),
-            ("x-forwarded-for", "203.0.113.99"),
-        ],
-        &json!({ "answers": { "note": "second" }, "submitterEmail": "b@acme.test" }),
-    )
-    .await?;
-    assert_eq!(second_limited.status, StatusCode::TOO_MANY_REQUESTS);
-    assert!(second_limited.header("retry-after").is_some());
+    let second = submit("203.0.113.99", json!({ "data": {} })).await?;
+    assert_eq!(second.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(second.header("retry-after").is_some());
 
     let final_count: i64 =
         sqlx::query_scalar(r#"SELECT COUNT(*) FROM "FormSubmission" WHERE "formId" = $1"#)
@@ -1257,21 +1269,23 @@ async fn r2_t3_08_public_and_embedded_forms_enforce_growth_plan_and_reject_block
         .execute(&pool)
         .await?;
 
+        let severity_id = seed_incident_state_and_severity(&pool, project_id).await?;
         sqlx::query(
             r#"INSERT INTO "Form" (
                    "_id", "version", "projectId", "name", "shareKey", "isEnabled",
                    "requireSignIn", "requireSsoForLogin", "enableFollowUps",
                    "allowSignedInVisitorsToSeeAllRequests", "targetType", "fields",
-                   "createdAt", "updatedAt"
+                   "targetSettings", "createdAt", "updatedAt"
                ) VALUES (
                    $1, 1, $2, $3, $4, true, false, false, true, false,
-                   'Incident', '[]'::jsonb, NOW(), NOW()
+                   'Incident', '[]'::jsonb, $5, NOW(), NOW()
                )"#,
         )
         .bind(form_id)
         .bind(project_id)
         .bind(format!("Form {}", c.label))
         .bind(share_key)
+        .bind(json!({ "incidentSeverityId": severity_id.to_string() }))
         .execute(&pool)
         .await?;
 
@@ -1356,7 +1370,7 @@ async fn r2_t3_08_public_and_embedded_forms_enforce_growth_plan_and_reject_block
             Method::POST,
             &format!("/api/form/public/{share_key}/submit"),
             &[("origin", "https://oneuptime.com")],
-            &json!({ "answers": { "note": "hi" } }),
+            &json!({ "data": {} }),
         )
         .await?;
         assert_eq!(pub_submit.status, expected, "public POST for {}", c.label);
