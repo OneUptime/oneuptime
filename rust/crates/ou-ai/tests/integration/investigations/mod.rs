@@ -8,6 +8,7 @@ mod code_repositories;
 mod covered_alerts;
 mod in_chat;
 mod in_the_team_s_language;
+mod mcp_servers;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -285,7 +286,7 @@ impl World {
             clickhouse: None,
             project_llm: Arc::clone(model) as Arc<dyn ProjectLlm>,
             run_limits: Arc::new(PgAiRunLimitsReader::new(self.pool.clone())),
-            external_mcp: None,
+            external_mcp: Some(self.mcp_access()),
             model_service: None,
             remediation: None,
             recording_sample_percent: 100,

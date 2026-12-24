@@ -11,6 +11,7 @@ use super::*;
 use crate::ai_rules::RuleFix;
 use crate::billing::{AiBilling, RechargeGuard};
 use crate::daily_usage::AiDailyUsageCounter;
+use crate::external_mcp::toolkit::McpServerAllowance;
 use crate::store::pg::PgAiStore;
 use crate::usage::AiUsage;
 
@@ -91,6 +92,7 @@ async fn start_exception_fix_covers_all_skip_and_refusal_gates() -> TestResult {
         wait_minutes: 0,
         llm_provider_id: None,
         investigation_repositories: EVERY_CODE_REPOSITORY,
+        mcp_servers: McpServerAllowance::Every,
         repositories: EVERY_CODE_REPOSITORY.clone(),
     };
 

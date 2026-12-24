@@ -10,7 +10,8 @@ use crate::agentic::{
 };
 use crate::ai_context::AiContextActivity;
 use crate::ai_rules::{
-    ai_context_rules, code_repository_allowance, mcp_server_allowance, RuleEntity,
+    ai_context_rules, code_repository_allowance, mcp_server_allowance, InvestigationAllowance,
+    RuleEntity,
 };
 use crate::ask_ai::history::strip_fabricated_citation_markers;
 use crate::ask_ai::prompt::build_run_system_prompt;
@@ -20,14 +21,15 @@ use crate::code_fix::fix_from_incident::{auto_enqueue_from_recommended_investiga
 use crate::code_fix::instrumentation_fix::enqueue_for_inconclusive_investigation;
 use crate::command_reach::CommandReach;
 use crate::external_mcp::toolkit::{
-    ExternalMcpAccess, McpPurpose, McpRunToolkit, CALL_MCP_TOOL, LIST_MCP_TOOLS,
+    ExternalMcpAccess, McpPurpose, McpRunToolkit, McpServerAllowance,
 };
+use crate::external_mcp::toolkit::{CALL_MCP_TOOL, LIST_MCP_TOOLS};
 use crate::governance::{
     AIAgentRunLimits, AIRunLane, AI_ALERT_INVESTIGATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
     AI_INSIGHT_TRIAGE_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
 use crate::incident_follow_up::{check_again_if_due, why_again, WhyAgain};
-use crate::insight_triage::{code_repositories_of_triage, insight_summary, keep_triage};
+use crate::insight_triage::{allowance_of_triage, insight_summary, keep_triage};
 use crate::investigation_card::SubjectKind;
 use crate::investigation_context::{self, log_stall, RunSubject, StartingContext};
 use crate::investigation_coverage::{CoveredAlerts, Opening};
@@ -55,7 +57,6 @@ use crate::service::ProjectLlm;
 use crate::toolbox::{build_full_toolbox_definitions, ClickHouseQueryClient};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use ou_code_host::allowance::CodeRepositoryAllowance;
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::read_audience_reader::ReadAudienceSubject;
@@ -632,18 +633,15 @@ async fn covered_alerts(
     Some(Arc::new(covered))
 }
 
-/// The project's MCP servers the run may use (`McpInvestigationTools`): those the rules that
-/// investigate the incident or alert allow. A failure leaves the run with every other tool.
+/// The project's MCP servers that the run is `allowed` (`McpInvestigationTools`). A failure
+/// leaves the run with every other tool.
 async fn mcp_servers(
     services: &InvestigationServices,
     run: &InvestigationToRun,
+    allowed: &McpServerAllowance,
 ) -> Option<McpRunToolkit> {
     let access = services.external_mcp.clone()?;
-    // An insight's triage uses none: which it may is its AI rules' to say (#14466).
-    let entity = RuleEntity::of_kind(run.subject_kind)?;
-    let allowance =
-        mcp_server_allowance(&services.pool, run.project_id, entity, run.subject_id).await;
-    McpRunToolkit::for_run(access, run.project_id, &allowance, McpPurpose::Investigation)
+    McpRunToolkit::for_run(access, run.project_id, allowed, McpPurpose::Investigation)
         .await
         .unwrap_or_else(|error| {
             tracing::error!(run_id = %run.run_id, "AI: could not offer the project's external MCP servers; investigating without them: {error}");
@@ -674,14 +672,17 @@ async fn ai_context(
     Some(ai_context)
 }
 
-/// The code repositories the run may read: those that the AI rules that investigate its incident
-/// or alert name, or those of the product whose problem its insight is.
-async fn code_repositories(pool: &PgPool, run: &InvestigationToRun) -> CodeRepositoryAllowance {
+/// The code repositories and the MCP servers the run may use: those that the AI rules that
+/// investigate its incident or alert name, or those of the product whose problem its insight is.
+async fn allowance(pool: &PgPool, run: &InvestigationToRun) -> InvestigationAllowance {
+    let (project_id, subject_id) = (run.project_id, run.subject_id);
     match RuleEntity::of_kind(run.subject_kind) {
-        Some(entity) => {
-            code_repository_allowance(pool, run.project_id, entity, run.subject_id).await
-        }
-        None => code_repositories_of_triage(pool, run.project_id, run.subject_id).await,
+        Some(entity) => InvestigationAllowance {
+            code_repositories: code_repository_allowance(pool, project_id, entity, subject_id)
+                .await,
+            mcp_servers: mcp_server_allowance(pool, project_id, entity, subject_id).await,
+        },
+        None => allowance_of_triage(pool, project_id, subject_id).await,
     }
 }
 
@@ -721,10 +722,11 @@ pub async fn run_agentic_investigation(
             ..ActivityEvent::default()
         })
         .await;
+    let allowed = allowance(pool, &run).await;
     // Everyone who may see the incident, alert or insight reads what the run writes. Without
     // them nothing is read.
     let readers = match run.readers(services).await {
-        Ok(readers) => readers.with_code_repositories(code_repositories(pool, &run).await),
+        Ok(readers) => readers.with_code_repositories(allowed.code_repositories),
         Err(error) => {
             attempt.fail(pool, &activity, &error, false).await;
             return Err(error);
@@ -742,7 +744,7 @@ pub async fn run_agentic_investigation(
     }
 
     let ai_context = ai_context(pool, &run, &activity).await;
-    let mcp = mcp_servers(services, &run).await;
+    let mcp = mcp_servers(services, &run, &allowed.mcp_servers).await;
     let prompt_time = Utc::now();
     let briefing = brief(
         services,
