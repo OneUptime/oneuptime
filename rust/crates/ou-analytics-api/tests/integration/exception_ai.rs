@@ -1224,6 +1224,98 @@ async fn the_explanation_reads_the_latest_occurrence_of_an_exception_merged_into
     Ok(())
 }
 
+/// What the model explains a minified error with: the line of source, and the line of the bundle.
+const MINIFIED_ANSWER: &str = r#"{"summary": "onSelect reads owner of an item that is not there.", "rootCause": "Nothing was selected.", "suggestedFix": "Return early when there is no item.", "confidence": "high", "category": "code", "suspectFrames": [{"file": "src/latest.ts", "line": 6}, {"file": "https://shop.example.com/assets/main.abc123.js", "line": 1}], "nextSteps": []}"#;
+
+/// An error of a web app: its page shows each frame as the source maps of its release name it,
+/// and so does the explanation, whose "Where to look" names files that are there to open.
+#[tokio::test]
+async fn the_explanation_of_a_minified_error_names_the_files_of_its_source_maps() -> TestResult {
+    let Some(h) = telemetry_harness(&[MINIFIED_ANSWER; 4]).await? else {
+        return Ok(());
+    };
+    const BUNDLE: &str = "https://shop.example.com/assets/main.abc123.js";
+    sqlx::query(
+        r#"UPDATE "TelemetryException"
+           SET "stackTrace" = $2, "lastSeenInRelease" = 'v1.4.1', "firstSeenInRelease" = 'v1.4.0'
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(TARGET)
+    .bind(format!(
+        "TypeError: item is undefined\n    at t.n ({BUNDLE}:1:46)"
+    ))
+    .execute(&h.pool)
+    .await?;
+    // A map of the same bundle for each release, naming a file of its own. The latest occurrence
+    // was in v1.4.2.
+    let releases = [
+        ("v1.4.2", "latest"),
+        ("v1.4.1", "last"),
+        ("v1.4.0", "first"),
+    ];
+    for (release, file) in releases {
+        let map = json!({
+            "version": 3,
+            "names": ["greet", "name", "onSelect"],
+            "sources": [format!("webpack://my-app/./src/{file}.ts")],
+            "mappings": "AAAgBA,oBACRC,yBAIQC,eACPF",
+        })
+        .to_string();
+        sqlx::query(
+            r#"INSERT INTO "TelemetrySourceMap" ("_id", "version", "projectId", "serviceId",
+                "serviceVersion", "bundlePath", "content", "sizeInBytes")
+            VALUES ($1, 1, $2::uuid, $3::uuid, $4, 'assets/main.abc123.js', $5, $6)"#,
+        )
+        .bind(uuid::Uuid::new_v4())
+        .bind(PROJECT)
+        .bind(SVC_CHECKOUT)
+        .bind(release)
+        .bind(&map)
+        .bind(i32::try_from(map.len())?)
+        .execute(&h.pool)
+        .await?;
+    }
+
+    // Each release's map is used while no map of a release before it in the order is there, and
+    // without any the trace is told as it was sent.
+    let told_by = [
+        (
+            Some("src/latest.ts:6"),
+            json!([{ "file": "src/latest.ts", "line": 6 }]),
+        ),
+        (Some("src/last.ts:6"), json!([])),
+        (Some("src/first.ts:6"), json!([])),
+        (None, json!([{ "file": BUNDLE, "line": 1 }])),
+    ];
+    for (at, (line, suspect_frames)) in told_by.into_iter().enumerate() {
+        if let Some((before, _)) = at.checked_sub(1).and_then(|before| releases.get(before)) {
+            sqlx::query(r#"DELETE FROM "TelemetrySourceMap" WHERE "serviceVersion" = $1"#)
+                .bind(before)
+                .execute(&h.pool)
+                .await?;
+        }
+        let path = format!("/telemetry-exception/ai-explanation/{TARGET}");
+        let (status, answer) = h.json(Method::POST, &path).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let sent = h.model.sent();
+        let prompt = sent.last().ok_or("no model was asked")?.messages[1]
+            .content
+            .as_str();
+        match line {
+            Some(line) => {
+                assert!(prompt.contains(line), "{line} missing from {prompt}");
+                assert!(!prompt.contains(BUNDLE), "the bundle is in {prompt}");
+            }
+            None => assert!(prompt.contains(BUNDLE), "no stack trace in {prompt}"),
+        }
+        assert_eq!(
+            answer["explanation"]["suspectFrames"], suspect_frames,
+            "{line:?}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn without_a_provider_the_ai_buttons_are_refused_before_a_model_is_asked() -> TestResult {
     let Some(h) = telemetry_harness(&[EXPLANATION_ANSWER, DIGEST_ANSWER]).await? else {
