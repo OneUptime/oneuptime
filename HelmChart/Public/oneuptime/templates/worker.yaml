@@ -1,13 +1,13 @@
 {{- $workerEnabled := eq (include "oneuptime.worker.enabled" (dict "Values" $.Values)) "true" }}
 {{- if and $workerEnabled (not $.Values.deployment.disableDeployments) }}
 {{- $workerEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "worker" "Configured" $.Values.worker.resources) | fromYaml }}
-{{- $workerExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.worker.extraVolumes "Root" $) }}
-{{- $workerExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.worker.extraVolumeMounts "Root" $) }}
+{{- $workerExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.worker.extraVolumes "Root" $ "TelemetryWal" "worker") }}
+{{- $workerExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.worker.extraVolumeMounts "Root" $ "TelemetryWal" "worker") }}
 {{- $postgresPasswordVolume := include "oneuptime.postgres.passwordFile.volume" $ }}
 {{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
 {{- $enterpriseLicenseVolume := include "oneuptime.enterpriseLicense.offlineToken.volume" $ }}
 {{- $enterpriseLicenseVolumeMount := include "oneuptime.enterpriseLicense.offlineToken.volumeMount" $ }}
-{{- $workerExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.worker.extraEnv "Root" $) }}
+{{- $workerExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.worker.extraEnv "Root" $ "TelemetryWal" "worker") }}
 {{- $workerHpaActive := and (not $.Values.worker.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.worker.autoscaling)) "true") }}
 {{- $workerKedaActive := and (not $.Values.worker.disableAutoscaler) $.Values.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $.Values "Tier" "worker")) }}
 # OneUptime worker Deployment
@@ -62,7 +62,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.worker.podSecurityContext "User" "node" "Indent" 6) }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.worker.podSecurityContext "User" "node" "Indent" 6 "TelemetryWal" "worker") }}
       {{- if $.Values.worker.hostAliases }}
       hostAliases:
         {{- toYaml $.Values.worker.hostAliases | nindent 8 }}

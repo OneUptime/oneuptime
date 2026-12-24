@@ -179,6 +179,8 @@ ClickHouse のボリュームは、測定したインストールではなく [�
 
 プロファイルが大きさを決めるのは新しいボリュームだけです。すでにボリュームがあるインストールでは、大きいサイズを設定して `helm upgrade` を実行してください。ストレージクラスが許す場合、チャートは各ボリュームをその場で拡張します。
 
+テレメトリを受け取る各 Pod は、ClickHouse が保存するまで、ノード自身のディスク上のログにもそれを書き込みます。ノードのディスクが小さい場合や遅い場合は、このログにボリュームを割り当ててください。チャートの `telemetryWal.volume` を、より速い `telemetryWal.storageClass` とともに `claim` に設定するか、`memory` に設定します。それぞれの違いはチャートの[設定ページ](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#telemetrys-write-ahead-log)で比べられます。
+
 これらの段階は OneUptime のバックエンドのサイジングです。監視対象の各クラスターにインストールするエージェントについては [Kubernetes エージェント](/docs/telemetry/kubernetes-agent)のページで説明しており、送信するデータ量を減らす方法も紹介しています。
 
 ## 高可用性
