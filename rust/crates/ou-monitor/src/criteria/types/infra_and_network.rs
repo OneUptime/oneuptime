@@ -1,4 +1,6 @@
+use super::snmp_value::{asked_in_words, asked_text, SnmpValue};
 use super::*;
+use ou_config::js;
 
 // ============================================================================
 // 7. Server Monitor (`#14430` Findings 2 & 3)
@@ -434,63 +436,30 @@ pub(super) fn genuine_number(val: &Value) -> Option<f64> {
     }
 }
 
+/// The finding of a table's cell that is what the filter asks for, compared as any value an SNMP
+/// device sends.
 pub(super) fn cmp_table_cell(
     subject: &str,
     cell: &Value,
     threshold: Option<&Value>,
     ft: &str,
 ) -> Option<String> {
-    let is_numeric_only = matches!(
-        ft,
-        filter_type::GREATER_THAN
-            | filter_type::GREATER_THAN_OR_EQUAL_TO
-            | filter_type::LESS_THAN
-            | filter_type::LESS_THAN_OR_EQUAL_TO
-    );
-    if is_numeric_only {
-        let num = cell
+    let raw = cell
+        .get("raw")
+        .map_or_else(|| val_to_string(cell), val_to_string);
+    let value = SnmpValue {
+        raw: &raw,
+        display: cell.get("display").and_then(Value::as_str).unwrap_or(&raw),
+        number: cell
             .get("numeric")
             .and_then(Value::as_f64)
             .or_else(|| cell.get("raw").and_then(genuine_number))
-            .or_else(|| genuine_number(cell));
-        return cmp_num(subject, num, parse_float(threshold), ft);
-    }
-
-    let raw_str = cell
-        .get("raw")
-        .map(val_to_string)
-        .unwrap_or_else(|| val_to_string(cell));
-    let display_str = cell
-        .get("display")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| raw_str.clone());
-
-    if matches!(ft, filter_type::EQUAL_TO | filter_type::NOT_EQUAL_TO) {
-        if let (Some(n), Some(t)) = (
-            cell.get("numeric")
-                .and_then(Value::as_f64)
-                .or_else(|| cell.get("raw").and_then(genuine_number)),
-            parse_float(threshold),
-        ) {
-            if let Some(res) = cmp_num(subject, Some(n), Some(t), ft) {
-                return Some(res);
-            }
-            if ft == filter_type::NOT_EQUAL_TO {
-                return None;
-            }
-        }
-    }
-
-    let is_negative = matches!(ft, filter_type::NOT_EQUAL_TO | filter_type::NOT_CONTAINS);
-    if is_negative {
-        let r_ok = cmp_str(subject, &raw_str, threshold, ft)?;
-        let _d_ok = cmp_str(subject, &display_str, threshold, ft)?;
-        Some(r_ok)
-    } else {
-        cmp_str(subject, &display_str, threshold, ft)
-            .or_else(|| cmp_str(subject, &raw_str, threshold, ft))
-    }
+            .or_else(|| genuine_number(cell)),
+    };
+    value.meets(ft, threshold).then(|| {
+        cmp_num(subject, value.number, parse_float(threshold), ft)
+            .unwrap_or_else(|| format!("{subject} {}.", asked_in_words(ft, threshold)))
+    })
 }
 
 /// Whether a device's check says nothing of what `check_on` is about, nor lets the checks before
@@ -637,7 +606,7 @@ pub(super) fn judge_network_device_filter(
             cmp_str(check_on, &oid, norm_threshold.as_ref(), ft)
         }
         extra_check_on::SNMP_TRAP_VARBIND => {
-            judge_snmp_trap_varbind_filter(trap, filter, check_on, ft, threshold)
+            judge_snmp_trap_varbind_filter(trap, filter, ft, threshold)
         }
         other => {
             tracing::warn!(
@@ -1143,78 +1112,84 @@ fn judge_snmp_transceiver_filter(
     }
 }
 
+/// The most of a varbind's value an incident's text repeats, in UTF-16 code units.
+const MAX_VARBIND_LENGTH_IN_FINDING: usize = 200;
+
+/// The varbinds in scope are those whose OID is the filter's or lies under it (an instance such
+/// as `.0`), or all of them when it names none. A filter that says what a value is not (Not Equal
+/// To, Not Contains, Is Empty) is met when no varbind in scope is that, so also by a trap that
+/// carries none (`SnmpTableCriteria.evaluateTrapVarbind`).
 fn judge_snmp_trap_varbind_filter(
     trap: Option<&Value>,
     filter: &Map<String, Value>,
-    check_on: &str,
     ft: &str,
     threshold: Option<&Value>,
 ) -> Option<String> {
-    let varbinds = trap
-        .and_then(|t| t.get("varbinds"))
-        .and_then(Value::as_array)?;
-    let target_oid = filter
+    let trap = trap?;
+    let positive = match ft {
+        filter_type::NOT_EQUAL_TO => filter_type::EQUAL_TO,
+        filter_type::NOT_CONTAINS => filter_type::CONTAINS,
+        extra_filter_type::IS_EMPTY => extra_filter_type::IS_NOT_EMPTY,
+        other => other,
+    };
+    let is_negative = ft != positive;
+    if is_negative && ft != extra_filter_type::IS_EMPTY && asked_text(threshold).is_none() {
+        return None;
+    }
+
+    let scope = filter
         .get("snmpMonitorOptions")
-        .and_then(|o| o.get("oid"))
+        .and_then(|options| options.get("oid"))
         .and_then(Value::as_str)
         .map(normalize_snmp_oid)
-        .filter(|s| !s.is_empty());
-    let matching_vbs: Vec<&Value> = varbinds
-        .iter()
-        .filter(|vb| {
-            let Some(ref scope) = target_oid else {
-                return true;
-            };
-            vb.get("oid").and_then(Value::as_str).is_some_and(|raw| {
-                let norm = normalize_snmp_oid(raw);
-                norm == *scope || norm.starts_with(&format!("{scope}."))
-            })
+        .filter(|oid| !oid.is_empty());
+    let is_in_scope = |oid: &str| {
+        scope.as_deref().is_none_or(|scope| {
+            normalize_snmp_oid(oid)
+                .strip_prefix(scope)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
         })
-        .collect();
-
-    if ft == extra_filter_type::IS_EMPTY {
-        let all_empty = matching_vbs.iter().all(|vb| {
-            vb.get("value")
-                .map(val_to_string)
-                .is_none_or(|s| s.trim().is_empty())
+    };
+    let text_at = |value: &Value, key: &str| {
+        let text = value.get(key).and_then(Value::as_str);
+        text.unwrap_or_default().to_string()
+    };
+    let found = trap
+        .get("varbinds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|varbind| {
+            let value = varbind.get("value").map(val_to_string);
+            (text_at(varbind, "oid"), value.unwrap_or_default())
+        })
+        .find(|(oid, value)| {
+            is_in_scope(oid) && SnmpValue::of_text(value).meets(positive, threshold)
         });
-        return all_empty.then(|| format!("{check_on} is empty."));
-    }
-    if ft == extra_filter_type::IS_NOT_EMPTY {
-        let any_non_empty = matching_vbs.iter().any(|vb| {
-            vb.get("value")
-                .map(val_to_string)
-                .is_some_and(|s| !s.trim().is_empty())
-        });
-        return any_non_empty.then(|| format!("{check_on} is not empty."));
-    }
 
-    if matches!(ft, filter_type::NOT_EQUAL_TO | filter_type::NOT_CONTAINS) {
-        if matching_vbs.is_empty() {
-            return None;
+    let finding = match (found, is_negative) {
+        (Some((oid, value)), false) => {
+            let shown = js::utf16_prefix(&value, MAX_VARBIND_LENGTH_IN_FINDING);
+            let cut = if shown.len() < value.len() { "…" } else { "" };
+            let asked = asked_in_words(ft, threshold);
+            format!("varbind {oid} = \"{shown}{cut}\" {asked}")
         }
-        let positive_ft = if ft == filter_type::NOT_EQUAL_TO {
-            filter_type::EQUAL_TO
-        } else {
-            filter_type::CONTAINS
-        };
-        let any_positive = matching_vbs.iter().any(|vb| {
-            vb.get("value")
-                .and_then(|val| cmp_str(check_on, &val_to_string(val), threshold, positive_ft))
-                .is_some()
-        });
-        return (!any_positive)
-            .then(|| format!("No matching {check_on} matched the excluded value."));
-    }
-
-    for vb in matching_vbs {
-        if let Some(val) = vb.get("value") {
-            if let Some(res) = cmp_str(check_on, &val_to_string(val), threshold, ft) {
-                return Some(res);
-            }
+        (None, true) => {
+            let under = scope.map(|oid| format!(" under {oid}")).unwrap_or_default();
+            let asked = if ft == extra_filter_type::IS_EMPTY {
+                "has a value".to_string()
+            } else {
+                asked_in_words(positive, threshold)
+            };
+            format!("no varbind{under} {asked}")
         }
-    }
-    None
+        _ => return None,
+    };
+    Some(format!(
+        "SNMP trap {} from {}: {finding}.",
+        text_at(trap, "trapOid"),
+        text_at(trap, "sourceIpAddress"),
+    ))
 }
 
 // ============================================================================

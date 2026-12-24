@@ -41,6 +41,7 @@ mod security_events;
 mod series_records;
 mod silent_devices;
 mod silent_series;
+mod snmp_traps;
 mod unread_windows;
 mod watched_resource;
 mod wave3_monitor_metrics_and_server;

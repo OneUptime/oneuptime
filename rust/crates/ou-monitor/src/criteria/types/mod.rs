@@ -1213,6 +1213,7 @@ fn judge_external_status_page_filter(
 
 mod anomalies;
 mod infra_and_network;
+mod snmp_value;
 mod telemetry;
 
 pub(crate) use anomalies::{interfaces_with_utilization, judge_interface_anomaly};
