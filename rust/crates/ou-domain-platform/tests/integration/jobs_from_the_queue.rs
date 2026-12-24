@@ -235,10 +235,12 @@ impl Server {
         ai::jobs::queue_scan_tuning(pool, project).await;
         ai::jobs::queue_telemetry_fixes(pool, project).await;
 
+        case_closed_job(&project_id, &case_id)
+            .queue_on(&mut *pool.acquire().await?)
+            .await?;
         let queue = PgJobQueue::new(pool.clone());
         for job in [
             case_reached_priority_job(&project_id, &case_id, None),
-            case_closed_job(&project_id, &case_id),
             collect_store_job(&DueStoreCollection {
                 project_id: project,
                 data_store_id: STORE,

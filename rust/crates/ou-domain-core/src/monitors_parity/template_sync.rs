@@ -1,4 +1,5 @@
 use super::*;
+use serde::{Deserialize, Serialize};
 
 /// Validates and deduplicates a step's `doNotSyncFields` array (`MonitorTemplateSyncFieldUtil.parse`).
 pub fn parse_do_not_sync_fields(
@@ -992,7 +993,8 @@ pub fn clear_monitor_criteria(monitor_steps: &Value) -> Value {
 
 /// Auto-resolving incident and alert template IDs keyed by criteria ID
 /// (`MonitorAutoResolveTemplateIds` in `MonitorAutoResolveTemplates.ts`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AutoResolveTemplateIds {
     /// `criteriaId -> [incidentTemplateId (may be empty string if template had no id)]`.
     pub incidents: HashMap<String, Vec<String>>,
