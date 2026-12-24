@@ -134,9 +134,22 @@ fn prune_empty_channel(
     }
 }
 
+/// Where a server without Valkey keeps what the next server needs when this one is killed.
+pub trait KeptStore: CacheBackend + AtomicCacheBackend + std::fmt::Debug {}
+
+impl<T: CacheBackend + AtomicCacheBackend + std::fmt::Debug> KeptStore for T {}
+
+/// The keys of `namespaces` are in `store`, and never in the memory.
+#[derive(Clone)]
+struct KeptOutside {
+    namespaces: &'static [&'static str],
+    store: Arc<dyn KeptStore>,
+}
+
 /// Single-node in-process cache, lock manager, and broadcast pub/sub backend.
 #[derive(Clone)]
 pub struct LocalCacheBackend {
+    kept_outside: Option<KeptOutside>,
     pub(crate) cache: Cache<String, TimedEntry>,
     pub(crate) locks: Arc<Mutex<LocalLockTable>>,
     pub(crate) channels: Arc<Mutex<HashMap<String, broadcast::Sender<String>>>>,
@@ -237,6 +250,7 @@ impl LocalCacheBackend {
             u32::try_from(entries).unwrap_or(u32::MAX)
         };
         Self {
+            kept_outside: None,
             cache: Cache::builder()
                 .max_capacity(max_entries)
                 .weigher(weight)
@@ -247,6 +261,30 @@ impl LocalCacheBackend {
             locks: Arc::new(Mutex::new(LocalLockTable::new())),
             channels: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// The same store, but for the values of `namespaces`: they are read and written in `store`
+    /// alone, so that they outlive this process. The key of such a value is its namespace, `-`
+    /// and its name.
+    pub fn keeping_in(
+        self,
+        store: Arc<dyn KeptStore>,
+        namespaces: &'static [&'static str],
+    ) -> Self {
+        Self {
+            kept_outside: Some(KeptOutside { namespaces, store }),
+            ..self
+        }
+    }
+
+    /// Where the value of `key` is, when it is not in this process's memory.
+    fn kept_outside(&self, key: &str) -> Option<&dyn KeptStore> {
+        let kept = self.kept_outside.as_ref()?;
+        let is_kept = kept.namespaces.iter().any(|namespace| {
+            key.strip_prefix(namespace)
+                .is_some_and(|name| name.starts_with('-'))
+        });
+        is_kept.then(|| kept.store.as_ref())
     }
 
     /// Runs pending `moka` maintenance tasks (such as capacity eviction callbacks) immediately.
@@ -276,6 +314,9 @@ fn is_due(told_at: &mut Option<Instant>, now: Instant) -> bool {
 #[async_trait]
 impl CacheBackend for LocalCacheBackend {
     async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.get(key).await;
+        }
         let found = self.cache.get(key).await.map(|entry| entry.value);
         let outcome = if found.is_some() {
             CacheOutcome::Hit
@@ -287,6 +328,9 @@ impl CacheBackend for LocalCacheBackend {
     }
 
     async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.set(key, value, ttl).await;
+        }
         self.cache
             .insert(key.to_string(), TimedEntry::kept_for(ttl, value))
             .await;
@@ -294,6 +338,9 @@ impl CacheBackend for LocalCacheBackend {
     }
 
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.delete(key).await;
+        }
         self.cache.invalidate(key).await;
         Ok(())
     }
@@ -320,6 +367,9 @@ impl AtomicCacheBackend for LocalCacheBackend {
         value: String,
         ttl: Duration,
     ) -> Result<bool, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.set_if_absent(key, value, ttl).await;
+        }
         let stored = self
             .cache
             .entry_by_ref(key)
@@ -334,6 +384,9 @@ impl AtomicCacheBackend for LocalCacheBackend {
     }
 
     async fn take(&self, key: &str) -> Result<Option<String>, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.take(key).await;
+        }
         let taken = self
             .cache
             .entry_by_ref(key)
@@ -349,6 +402,9 @@ impl AtomicCacheBackend for LocalCacheBackend {
     }
 
     async fn delete_if_value(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.delete_if_value(key, expected).await;
+        }
         let deleted = self
             .cache
             .entry_by_ref(key)
@@ -366,6 +422,9 @@ impl AtomicCacheBackend for LocalCacheBackend {
         delta: u64,
         ttl: Duration,
     ) -> Result<u64, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.increment_by_with_expiry(key, delta, ttl).await;
+        }
         let delta = i64::try_from(delta).map_err(|_| not_an_integer())?;
         let count_on = |held: Option<Entry<String, TimedEntry>>| {
             // The window starts with the first increment and never moves after it.
@@ -393,6 +452,9 @@ impl AtomicCacheBackend for LocalCacheBackend {
         limit: u64,
         ttl: Duration,
     ) -> Result<Option<u64>, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.increment_if_below(key, limit, ttl).await;
+        }
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let count_on = |held: Option<Entry<String, TimedEntry>>| {
             let held = held.map(Entry::into_value);
@@ -417,6 +479,9 @@ impl AtomicCacheBackend for LocalCacheBackend {
     }
 
     async fn increment_if_exists(&self, key: &str) -> Result<Option<u64>, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.increment_if_exists(key).await;
+        }
         let count_on = |held: Option<Entry<String, TimedEntry>>| {
             let Some(held) = held.map(Entry::into_value) else {
                 return Ok::<_, CacheError>(Op::Nop);
@@ -441,6 +506,9 @@ impl AtomicCacheBackend for LocalCacheBackend {
         value: String,
         ttl: Duration,
     ) -> Result<bool, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.set_if_changed(key, value, ttl).await;
+        }
         let updated = self
             .cache
             .entry_by_ref(key)
@@ -465,6 +533,9 @@ impl AtomicCacheBackend for LocalCacheBackend {
         now_ms: i64,
         pace: &AttemptPace,
     ) -> Result<PacedAttempt, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.start_paced_attempt(key, now_ms, pace).await;
+        }
         let mut decided = None;
         let mut decide = |held: Option<Entry<String, TimedEntry>>| {
             let counted = match &held {
@@ -495,6 +566,9 @@ impl AtomicCacheBackend for LocalCacheBackend {
         now_ms: i64,
         bound: &FailedSignInBound,
     ) -> Result<FailedSignInCount, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.count_failed_sign_in(key, now_ms, bound).await;
+        }
         let mut decided = None;
         let mut decide = |held: Option<Entry<String, TimedEntry>>| {
             let counted = match &held {

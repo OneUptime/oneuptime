@@ -22,6 +22,7 @@ pub mod hooks;
 pub mod instance_change_events;
 pub mod job_with_record;
 mod kept_columns;
+pub mod kept_values;
 pub mod labelled_references;
 pub mod list_order;
 pub mod metadata;
