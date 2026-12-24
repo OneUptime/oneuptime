@@ -29,7 +29,7 @@ use ou_delivery_ledger::{
     CustomChannelIdentity, DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryOutcome,
     DeliveryProvider,
 };
-use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
+use ou_http_kit::ssrf::{pinned_client, SsrfPolicy};
 use ou_notifications::custom_channel::{
     record_custom_channel_health, send_custom_channel, ssrf_policy_from_webhook_env,
     CustomChannelConfig, MqttChannelConfig, CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE,
@@ -1038,13 +1038,12 @@ impl ChannelDispatcher {
             .webhook_ssrf_policy
             .validate_url_and_ips(base, &ips)
             .map_err(|error| error.to_string())?;
-        let mut builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+        let builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30));
-        if let Some(url::Host::Domain(domain)) = checked.host() {
-            builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(domain, ips)));
-        }
-        builder.build().map_err(|error| error.to_string())
+        pinned_client(builder, &checked, ips)
+            .build()
+            .map_err(|error| error.to_string())
     }
 
     /// Overrides the SSRF policy applied to webhooks and alternative telephony providers.

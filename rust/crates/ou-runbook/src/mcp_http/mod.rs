@@ -28,8 +28,8 @@ use base64::Engine as _;
 use bytes::Bytes;
 use ou_http_kit::egress::{check_address, ip_literal, BlockedAddress};
 use ou_http_kit::{
-    certificate_name_mismatch, certificate_problem, node_tls_config_with, AllowlistEntry,
-    CertificateCheck, CertificateProblem, NameMismatch, PinnedDnsResolver, ProxyConfig, TrustRoots,
+    certificate_name_mismatch, certificate_problem, node_tls_config_with, pinned_client_direct,
+    AllowlistEntry, CertificateCheck, CertificateProblem, NameMismatch, ProxyConfig, TrustRoots,
 };
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
@@ -202,9 +202,7 @@ impl<'a> Egress<'a> {
             .and_then(|proxy| reqwest::Proxy::all(proxy).ok())
         {
             Some(proxy) => builder.proxy(proxy),
-            None if is_name => builder
-                .no_proxy()
-                .dns_resolver(Arc::new(PinnedDnsResolver::new(host, addresses))),
+            None if is_name => pinned_client_direct(builder, &host, addresses),
             None => builder.no_proxy(),
         };
         let failed = |error: reqwest::Error| connection_failure(&error);

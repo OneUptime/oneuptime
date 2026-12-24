@@ -72,13 +72,10 @@ pub(super) async fn call_pinned_server(
                 .to_owned(),
         ));
     }
-    let mut builder = trusting_process_roots(Client::builder())
+    let builder = trusting_process_roots(Client::builder())
         .redirect(redirect::Policy::none())
         .timeout(Duration::from_secs(30));
-    if let Some(Host::Domain(domain)) = validated.host() {
-        builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(domain, resolved_ips)));
-    }
-    let client = builder
+    let client = pinned_client(builder, &validated, resolved_ips)
         .build()
         .map_err(|err| refused(format!("Failed to build HTTP client: {err}")))?;
     let mut request = client.request(method, validated).bearer_auth(token);

@@ -79,6 +79,8 @@ ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-domain-core = { path = ".", features = ["testkit"] }
 ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
+# An outbound proxy, and tests run again in a child process behind it.
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true

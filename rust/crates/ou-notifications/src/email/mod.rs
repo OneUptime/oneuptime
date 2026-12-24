@@ -21,8 +21,9 @@ pub(super) use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 pub(super) use ou_cache::CacheBackend;
 pub(super) use ou_http_kit::aws_sigv4::sha256_hex;
 pub(super) use ou_http_kit::{
-    parse_retry_after, sign_aws_request, trusting_process_roots, verify_standard_webhook,
-    AwsSignInput, PinnedDnsResolver, SsrfPolicy, TrustRoots, DEFAULT_TIMESTAMP_TOLERANCE_SECS,
+    parse_retry_after, pinned_client, sign_aws_request, trusting_process_roots,
+    verify_standard_webhook, AwsSignInput, SsrfPolicy, TrustRoots,
+    DEFAULT_TIMESTAMP_TOLERANCE_SECS,
 };
 pub(super) use ou_markdown::{
     EmailInlineImage, EmailInlineImages, EmailOwnImage, EmailPlainText, EmailSize, MAX_EMAIL_BYTES,
@@ -46,7 +47,7 @@ pub(super) use tokio::net::TcpStream;
 pub(super) use tokio::sync::Semaphore;
 pub(super) use tokio::time::{timeout_at, Instant};
 pub(super) use tokio_rustls::TlsConnector;
-pub(super) use url::{Host, Url};
+pub(super) use url::Url;
 pub(super) use uuid::Uuid;
 
 pub(super) use crate::email_address::{cc_addresses, reply_to_address, to_one_line};

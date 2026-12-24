@@ -14,8 +14,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use ou_http_kit::egress::{check_address, BlockedAddress};
 use ou_http_kit::{
-    certificate_name_mismatch, certificate_problem, node_tls_config_with, AllowlistEntry,
-    CertificateCheck, CertificateProblem, NameMismatch, PinnedDnsResolver, ProxyConfig, TrustRoots,
+    certificate_name_mismatch, certificate_problem, node_tls_config_with, pinned_client_direct,
+    AllowlistEntry, CertificateCheck, CertificateProblem, NameMismatch, ProxyConfig, TrustRoots,
 };
 
 use super::error::{FailureKind, McpError};
@@ -265,9 +265,7 @@ impl McpEgress {
         // to dialing the target directly without the proxy (#16413).
         builder = match resolve_reqwest_proxy(&self.proxies, &url)? {
             Some(proxy) => builder.proxy(proxy),
-            None if is_name => builder
-                .no_proxy()
-                .dns_resolver(Arc::new(PinnedDnsResolver::new(host, addresses))),
+            None if is_name => pinned_client_direct(builder, &host, addresses),
             None => builder.no_proxy(),
         };
         let failed = |error: reqwest::Error| connection_failure(&error);

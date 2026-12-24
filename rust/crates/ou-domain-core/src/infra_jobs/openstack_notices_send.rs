@@ -20,8 +20,8 @@ use futures::StreamExt;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{CreateBy, DbError, InteractionProps, PgRow};
 use ou_http_kit::{
-    classify_ip, is_forbidden_hostname, is_private_hostname, trusting_process_roots, AddressTier,
-    PinnedDnsResolver, SsrfError, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
+    classify_ip, is_forbidden_hostname, is_private_hostname, pinned_client, trusting_process_roots,
+    AddressTier, SsrfError, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
 };
 use ou_markdown::email::render_email_markdown;
 use ou_model_hooks::openstack_notice_deliveries::{record_if_new, DeliveryToRecord};
@@ -44,7 +44,6 @@ use sqlx::{PgPool, Row};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::Arc;
 use std::time::Duration;
 use url::{Host, Url};
 use uuid::Uuid;
@@ -1039,13 +1038,10 @@ async fn send_webhook(
     };
     // A public host could otherwise send this server on to an internal address: no redirect is
     // followed.
-    let mut builder = trusting_process_roots(reqwest::Client::builder())
+    let builder = trusting_process_roots(reqwest::Client::builder())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(WEBHOOK_TIMEOUT);
-    if let Some(Host::Domain(domain)) = target.host() {
-        builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(domain, ips)));
-    }
-    let client = match builder.build() {
+    let client = match pinned_client(builder, &target, ips).build() {
         Ok(client) => client,
         Err(error) => {
             return Outcome::not_sent(
@@ -1376,6 +1372,8 @@ async fn set_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
+    use std::sync::Arc;
 
     #[test]
     fn a_title_is_cut_where_its_column_ends() {
@@ -1535,6 +1533,60 @@ mod tests {
         if let Err(err) = client.get("http://127.0.0.1:1/hook").send().await {
             assert!(!request_error(&err, Duration::from_secs(5)).is_empty());
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_notice_s_webhook_goes_through_a_proxy_named_by_its_host_name(
+    ) -> Result<(), TestError> {
+        if is_behind_a_proxy() {
+            let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none")?;
+            pool.close().await;
+            let service = Arc::new(ou_db_pg::PgService::new(
+                Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+                ou_db_pg::PgServiceConfig::default(),
+            ));
+            let cache = Arc::new(ou_cache::LocalCacheBackend::new(10));
+            let mut deps = ExecutorDeps::new(pool, service, cache);
+            deps.env = Arc::new(ou_config::EnvSource::from_pairs([(
+                "PRIVATE_NETWORK_WEBHOOK_ALLOWLIST",
+                "ip6-localhost",
+            )]));
+            let delivery = Delivery {
+                id: Uuid::new_v4(),
+                project_id: Uuid::new_v4(),
+                cloud_id: Uuid::new_v4(),
+                notice_id: Uuid::new_v4(),
+                open_stack_project_id: "tenant-1".to_string(),
+                event: "Incident Opened".to_string(),
+                dedupe_key: String::new(),
+                part_key: String::new(),
+                incident_id: None,
+                scheduled_maintenance_id: None,
+                facts: json!({}),
+                attempts: 0,
+                next_attempt_at: None,
+                closed_at: None,
+            };
+            let notice = NoticeMessage {
+                subject: "Checkout is down".to_string(),
+                markdown: "Checkout is down".to_string(),
+                webhook: json!({ "event": "Incident Opened" }),
+            };
+            send_webhook(&deps, &delivery, "http://ip6-localhost:8096/hook", &notice).await;
+            return Ok(());
+        }
+        // Another name of this machine than `localhost`, to which no notice may be sent. A
+        // machine without IPv6 may have none.
+        if tokio::net::lookup_host("ip6-localhost:8096").await.is_err() {
+            return Ok(());
+        }
+        let asked = run_behind_a_proxy(
+            "infra_jobs::openstack_notices_send::tests::a_notice_s_webhook_goes_through_a_proxy_named_by_its_host_name",
+            "",
+        )
+        .await?;
+        assert_eq!(asked, ["POST http://ip6-localhost:8096/hook"]);
         Ok(())
     }
 

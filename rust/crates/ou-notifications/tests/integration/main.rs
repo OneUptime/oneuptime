@@ -16,6 +16,7 @@ mod alt_provider_dispatch_and_callbacks;
 mod alternative_telephony;
 mod audit_p1_16128;
 mod aws_credentials;
+mod behind_a_proxy;
 mod blocked_projects;
 mod call_and_sms_gateway;
 mod chat_actions_as_member;

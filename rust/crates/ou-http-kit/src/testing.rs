@@ -3,7 +3,12 @@
 //! environment of its own (a test may not change its own: that is `unsafe`,
 //! which the workspace forbids). A process reads `NODE_EXTRA_CA_CERTS` once
 //! (see [`crate::TrustRoots::of_process`]), so each setting is a child's.
+//!
+//! And an outbound proxy for the requests of such a child ([`run_behind_a_proxy`]).
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use parking_lot::Mutex;
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::ffi::OsString;
@@ -11,6 +16,8 @@ use std::fmt;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
 
 /// Why a test's setup failed.
 pub type TestError = Box<dyn std::error::Error + Send + Sync>;
@@ -100,6 +107,102 @@ pub async fn run_again(
         return Err(format!("the child ran no test named {test}:\n{stdout}").into());
     }
     Ok(stdout)
+}
+
+/// Set in the children of [`run_behind_a_proxy`].
+const BEHIND_A_PROXY: &str = "OU_TEST_IS_BEHIND_A_PROXY";
+
+/// The user name and the password the proxy of [`run_behind_a_proxy`] asks for.
+const PROXY_SIGN_IN: &str = "us@er:p@ss:word";
+
+/// Whether this process is a child of [`run_behind_a_proxy`], and is to make the requests.
+pub fn is_behind_a_proxy() -> bool {
+    std::env::var_os(BEHIND_A_PROXY).is_some()
+}
+
+/// Runs the test named `test` again (see [`run_again`]) in a child process whose `HTTPS_PROXY`
+/// and `HTTP_PROXY` name a proxy by its host name, with a user name and a password that hold an
+/// "@" and a ":". What the proxy was asked for comes back: "CONNECT hooks.example.com:443" of an
+/// https URL, "POST http://hooks.example.com/alert" of an http one. The proxy refuses the first
+/// and answers the second with `{}`.
+///
+/// `no_proxy` is the child's `NO_PROXY`.
+pub async fn run_behind_a_proxy(test: &str, no_proxy: &str) -> Result<Vec<String>, TestError> {
+    let proxy = TcpListener::bind("127.0.0.1:0").await?;
+    // The HTTP client takes four numbers for an address and `127.1` for a name to look up, which
+    // the system finds without asking a DNS server. `localhost` is left to the tests' targets.
+    let address = OsString::from(format!(
+        "http://us%40er:p%40ss%3Aword@127.1:{}",
+        proxy.local_addr()?.port()
+    ));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&asked);
+    let serving = tokio::spawn(async move {
+        while let Ok((mut connection, _)) = proxy.accept().await {
+            let _ = answer_as_a_proxy(&mut connection, &heard).await;
+        }
+    });
+    let ran = run_again(
+        test,
+        &[
+            (BEHIND_A_PROXY, "yes".into()),
+            ("HTTPS_PROXY", address.clone()),
+            ("HTTP_PROXY", address),
+            ("NO_PROXY", no_proxy.into()),
+        ],
+        &[
+            "https_proxy",
+            "http_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "no_proxy",
+        ],
+    )
+    .await;
+    serving.abort();
+    ran?;
+    let asked = std::mem::take(&mut *asked.lock());
+    Ok(asked)
+}
+
+/// Reads the one request of a connection to the proxy, keeps what it asks for in `asked`, and
+/// answers it.
+async fn answer_as_a_proxy(
+    connection: &mut TcpStream,
+    asked: &Mutex<Vec<String>>,
+) -> std::io::Result<()> {
+    let mut reader = BufReader::new(connection);
+    let mut head: Vec<String> = Vec::new();
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).await?;
+        match line.trim_end() {
+            "" => break,
+            line => head.push(line.to_string()),
+        }
+    }
+    let header = |name: &str| {
+        head.iter().skip(1).find_map(|line| {
+            let (named, value) = line.split_once(':')?;
+            named.eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+    };
+    let length = header("content-length").and_then(|length| length.parse().ok());
+    let mut body = vec![0; length.unwrap_or(0)];
+    let line = head.first().map(String::as_str).unwrap_or_default();
+    let mut request = line.trim_end_matches(" HTTP/1.1").to_string();
+    let signed_in = format!("Basic {}", STANDARD.encode(PROXY_SIGN_IN));
+    if header("proxy-authorization") != Some(signed_in.as_str()) {
+        request.push_str(" (without the proxy's user name and password)");
+    }
+    let answer = if request.starts_with("CONNECT ") {
+        "HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    } else {
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}"
+    };
+    asked.lock().push(request);
+    reader.read_exact(&mut body).await?;
+    reader.get_mut().write_all(answer.as_bytes()).await
 }
 
 #[cfg(test)]

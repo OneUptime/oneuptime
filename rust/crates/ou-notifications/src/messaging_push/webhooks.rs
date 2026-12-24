@@ -330,14 +330,12 @@ pub async fn send_unified_push(
         &subscription.auth,
         None,
     )?;
-    let mut builder = trusting_process_roots(Client::builder())
+    let builder = trusting_process_roots(Client::builder())
         .redirect(redirect::Policy::none())
         .timeout(Duration::from_secs(15));
-    // Pin hostnames strictly to the IP addresses that passed SSRF validation.
-    if let Some(Host::Domain(domain)) = validated.host() {
-        builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(domain, resolved_ips)));
-    }
-    let client = builder.build().map_err(transport_error)?;
+    let client = pinned_client(builder, &validated, resolved_ips)
+        .build()
+        .map_err(transport_error)?;
     let resp = client
         .post(validated)
         .header(http::header::CONTENT_ENCODING, "aes128gcm")
@@ -593,7 +591,7 @@ pub(super) fn read_retry_after(headers: &HeaderMap) -> Option<Duration> {
 /// Sends an outgoing webhook as Node's `WebhookService` does: `Content-Type`,
 /// `User-Agent: OneUptime-Webhook/1.0`, `X-OneUptime-Event` and, with a secret,
 /// `X-OneUptime-Signature: sha256=<hex>` over a body of at most `200,000` characters,
-/// validated and DNS-pinned via `ou-http-kit` (`SsrfPolicy` + `PinnedDnsResolver`).
+/// validated and DNS-pinned via `ou-http-kit` (`SsrfPolicy` + `pinned_client`).
 ///
 /// Up to 3 attempts. An answer of `429` or `5xx` is tried again after the wait its
 /// `Retry-After` asks for (at most 5s) or else `retry_delays` (`[1s, 2s]`). A request
@@ -781,15 +779,13 @@ pub async fn send_signed_webhook_checked(
             trusting_process_roots(Client::builder()).danger_accept_invalid_certs(true)
         }
     };
-    let mut builder = builder
+    let builder = builder
         .redirect(redirect::Policy::none())
         .timeout(WEBHOOK_REQUEST_TIMEOUT);
-    // A host name is dialed only at the addresses its check approved.
-    if let Some(Host::Domain(domain)) = validated.host() {
-        builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(domain, resolved_ips)));
-    }
-    // Never a client without the pinned resolver: a build failure fails the send.
-    let client = builder.build().map_err(transport_error)?;
+    // Never a client that is not pinned: a build failure fails the send.
+    let client = pinned_client(builder, &validated, resolved_ips)
+        .build()
+        .map_err(transport_error)?;
 
     let mut delivery = SignedWebhookDelivery {
         delivered: false,

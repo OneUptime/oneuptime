@@ -2,9 +2,7 @@
 
 use super::egress::resolve_and_pin_host;
 use super::*;
-use ou_http_kit::{trusting_process_roots, PinnedDnsResolver, SsrfPolicy};
-use std::net::IpAddr;
-use std::sync::Arc;
+use ou_http_kit::{pinned_client, trusting_process_roots, SsrfPolicy};
 
 // ============================================================================
 // ClickHouse over HTTP (`ClickHouseHttpApi.ts` + `ClickHouseCatalog`)
@@ -276,21 +274,17 @@ impl ClickHouseHttpClient {
         policy: &SsrfPolicy,
     ) -> Result<Self, String> {
         let pinned_ips = resolve_and_pin_host(&connection.host, connection.port, policy).await?;
-        let bare_host = connection
-            .host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .to_string();
-        let mut builder = trusted_cas
+        let address = Url::parse(&format!("http://{}:{}/", connection.host, connection.port))
+            .map_err(|e| e.to_string())?;
+        let builder = trusted_cas
             .trusted_by(trusting_process_roots(Client::builder()))
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(
                 CLICKHOUSE_STATEMENT_TIMEOUT_IN_SECONDS + 15,
             ));
-        if bare_host.parse::<IpAddr>().is_err() {
-            builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(bare_host, pinned_ips)));
-        }
-        let http = builder.build().map_err(|e| e.to_string())?;
+        let http = pinned_client(builder, &address, pinned_ips)
+            .build()
+            .map_err(|e| e.to_string())?;
         Ok(Self {
             connection,
             http,

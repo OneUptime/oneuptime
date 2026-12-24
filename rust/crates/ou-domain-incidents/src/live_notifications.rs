@@ -45,7 +45,7 @@ use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 #[cfg(test)]
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_delivery_ledger::{CustomChannelIdentity, DeliveryChannel};
-use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfError, SsrfPolicy};
+use ou_http_kit::ssrf::{pinned_client, SsrfError, SsrfPolicy};
 use ou_notifications::custom_channel::{ssrf_policy_from_webhook_env, CustomChannelConfig};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{
@@ -1227,11 +1227,11 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
                     _ => encode_calendar_read_error(ExternalCalendarReadError::NotAllowed, None),
                 })?;
 
-            let client = if let Some(url::Host::Domain(domain)) = validated.host() {
-                ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+            let client = if matches!(validated.host(), Some(url::Host::Domain(_))) {
+                let builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
                     .redirect(reqwest::redirect::Policy::none())
-                    .timeout(HOLIDAY_CALENDAR_FETCH_TIMEOUT)
-                    .dns_resolver(Arc::new(PinnedDnsResolver::new(domain, resolved_ips)))
+                    .timeout(HOLIDAY_CALENDAR_FETCH_TIMEOUT);
+                pinned_client(builder, &validated, resolved_ips)
                     .build()
                     .map_err(|_| {
                         encode_calendar_read_error(ExternalCalendarReadError::Unreachable, None)

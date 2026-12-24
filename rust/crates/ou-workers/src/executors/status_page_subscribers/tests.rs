@@ -16,6 +16,8 @@ use chrono::{Datelike, Duration as ChronoDuration, TimeZone, Timelike};
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::{find_table, InteractionProps};
+use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_i18n::ServerTranslator;
 use ou_notifications::email_settings::EmailServer;
 use ou_notifications::email_templates::render_email_template;
@@ -4655,5 +4657,27 @@ async fn live_pg_failed_note_and_state_subscriber_delivery_posts_workspace_notif
         "failed IncidentCreated delivery must NOT post workspace notification"
     );
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_subscriber_s_webhook_goes_through_a_proxy_named_by_its_host_name(
+) -> Result<(), TestError> {
+    if is_behind_a_proxy() {
+        let allowing_localhost = SsrfPolicy {
+            allowlist: vec![AllowlistEntry::ExactHost("localhost".to_string())],
+            ..SsrfPolicy::default()
+        };
+        let told = json!({ "text": "Checkout is down" });
+        let url = "http://localhost:8093/hook";
+        assert!(send_unsigned_subscriber_webhook(url, &told, &allowing_localhost).await);
+        return Ok(());
+    }
+    let asked = run_behind_a_proxy(
+        "executors::status_page_subscribers::tests::a_subscriber_s_webhook_goes_through_a_proxy_named_by_its_host_name",
+        "",
+    )
+    .await?;
+    assert_eq!(asked, ["POST http://localhost:8093/hook"]);
     Ok(())
 }

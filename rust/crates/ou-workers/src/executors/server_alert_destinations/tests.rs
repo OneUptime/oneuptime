@@ -18,6 +18,7 @@ use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
     CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgServiceConfig,
 };
+use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -905,5 +906,34 @@ async fn live_sender_local_remote_pd_opsgenie_chat_and_tell_destinations() -> Te
         .resolve_target("ftp://example.com/hook")
         .await
         .is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_alert_to_the_server_s_admins_goes_through_a_proxy_named_by_its_host_name(
+) -> Result<(), TestError> {
+    if is_behind_a_proxy() {
+        let poster = DestinationPoster::new(SsrfPolicy {
+            allowlist: vec![AllowlistEntry::ExactHost("ip6-localhost".to_string())],
+            ..SsrfPolicy::default()
+        });
+        let alert = json!({ "text": "Backups are late" });
+        let sent = poster
+            .post("http://ip6-localhost:8094/hook", &alert, &[], None, None)
+            .await;
+        assert!(sent.took, "{sent:?}");
+        return Ok(());
+    }
+    // Another name of this machine than `localhost`, to which no alert may be sent. A machine
+    // without IPv6 may have none.
+    if tokio::net::lookup_host("ip6-localhost:8094").await.is_err() {
+        return Ok(());
+    }
+    let asked = run_behind_a_proxy(
+        "executors::server_alert_destinations::tests::an_alert_to_the_server_s_admins_goes_through_a_proxy_named_by_its_host_name",
+        "",
+    )
+    .await?;
+    assert_eq!(asked, ["POST http://ip6-localhost:8094/hook"]);
     Ok(())
 }
