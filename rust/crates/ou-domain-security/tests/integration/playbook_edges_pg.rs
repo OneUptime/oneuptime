@@ -2347,8 +2347,11 @@ async fn live_pg_respond_automate_escalate_and_block_deep_edges() -> TestResult 
     let Some((_db, pool)) = fresh_pool().await? else {
         return Ok(());
     };
-    // Intentionally DO NOT call PgJobQueue::ensure_schema() yet so enqueue_runbook_execution_job
-    // fails and exercises RunbookStarter's rollback-to-Failed + NotQueued refusal path!
+    // No job queue yet, so enqueue_runbook_execution_job fails and exercises RunbookStarter's
+    // rollback-to-Failed + NotQueued refusal path.
+    sqlx::query(r#"DROP TABLE "ou_jobs""#)
+        .execute(&pool)
+        .await?;
     let project = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "securityCaseNumberPrefix", "createdAt", "updatedAt")
@@ -2499,6 +2502,7 @@ async fn live_pg_respond_automate_escalate_and_block_deep_edges() -> TestResult 
         .is_some_and(|e| e.contains("switched off")));
 
     // 2. RunRunbook when job queue table does not exist -> rolls back RunbookExecution to Failed + NotQueued!
+    sqlx::query("DROP TABLE ou_jobs").execute(&pool).await?;
     let rb_nq = execute(&ctx_for(&deps, &ai_run, &s_rb, &case_row)).await;
     assert_eq!(rb_nq.status, StepStatus::Failed);
     let rb_exec_status: String = sqlx::query_scalar(

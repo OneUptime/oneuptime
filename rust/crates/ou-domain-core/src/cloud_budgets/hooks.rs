@@ -316,13 +316,6 @@ pub struct CloudBudgetHooks;
 /// without making the write wait - queued for the worker's `Cloud:EvaluateCloudBudgets`, which
 /// checks only it. A queue that cannot be written is logged: the hourly check catches up.
 pub async fn evaluate_soon(pool: &PgPool, budget_id: Uuid) {
-    let queue = PgJobQueue::new(pool.clone());
-    if let Err(error) = queue.ensure_schema().await {
-        tracing::error!(
-            "Cloud budget {budget_id} could not be checked after it was saved: {error}"
-        );
-        return;
-    }
     // One job a write: a change made while the budget's last check still runs is checked too.
     let job = EnqueueJob::new(
         WORKER_QUEUE_NAME,
@@ -331,7 +324,7 @@ pub async fn evaluate_soon(pool: &PgPool, budget_id: Uuid) {
             "data": { "cloudBudgetId": budget_id.to_string() },
         }),
     );
-    if let Err(error) = queue.enqueue(&job).await {
+    if let Err(error) = PgJobQueue::new(pool.clone()).enqueue(&job).await {
         tracing::error!(
             "Cloud budget {budget_id} could not be checked after it was saved: {error}"
         );

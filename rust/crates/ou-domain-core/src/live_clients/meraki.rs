@@ -8,7 +8,6 @@ pub struct LiveControllerProber {
     pub(super) meraki_base_url: Option<String>,
     pub(super) encryption_secret: Option<String>,
     pub(super) previous_encryption_secret: Option<String>,
-    pub(super) schema_ready: OnceCell<()>,
 }
 
 impl LiveControllerProber {
@@ -20,7 +19,6 @@ impl LiveControllerProber {
             meraki_base_url: None,
             encryption_secret: None,
             previous_encryption_secret: None,
-            schema_ready: OnceCell::new(),
         }
     }
 
@@ -32,7 +30,6 @@ impl LiveControllerProber {
             meraki_base_url: Some(meraki_base_url.into().trim_end_matches('/').to_string()),
             encryption_secret: None,
             previous_encryption_secret: None,
-            schema_ready: OnceCell::new(),
         }
     }
 
@@ -46,22 +43,6 @@ impl LiveControllerProber {
         self.encryption_secret = Some(primary.into());
         self.previous_encryption_secret = previous;
         self
-    }
-
-    pub(super) async fn ensure_jobs_schema(&self) -> Result<(), DomainError> {
-        self.schema_ready
-            .get_or_try_init(|| async {
-                PgJobQueue::new(self.pool.clone())
-                    .ensure_schema()
-                    .await
-                    .map_err(|e| {
-                        DomainError::ServiceUnavailable(format!(
-                            "Could not initialize job queue schema: {e}"
-                        ))
-                    })
-            })
-            .await
-            .copied()
     }
 
     pub(super) async fn load_saved_meraki(
@@ -612,7 +593,6 @@ impl ControllerProber for LiveControllerProber {
             Some(true) => {}
         }
 
-        self.ensure_jobs_schema().await?;
         let queue = PgJobQueue::new(self.pool.clone());
         let job = connection_read_job(
             NETWORK_CONTROLLER_READ_QUEUE,
@@ -764,7 +744,6 @@ mod tests {
 
         let client =
             LiveControllerProber::new(pool.clone()).with_encryption_secrets("test-sec", None);
-        client.ensure_jobs_schema().await?;
 
         // 1. load_saved_meraki: with project_id, without project_id, missing
         assert!(client

@@ -3738,6 +3738,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-db-pg",
+ "ou-jobs",
  "ou-runtime",
  "ou-schema-ir",
  "ou-testkit",

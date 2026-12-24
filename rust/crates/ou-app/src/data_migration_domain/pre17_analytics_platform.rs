@@ -1464,13 +1464,16 @@ mod tests {
         let mut deps = ExecutorDeps::new(pool.clone(), service, cache_backend);
         deps.clickhouse = Some(ch);
 
-        // 0. Before ou_cron_leases schema exists, cron lease store reports Unavailable
+        // 0. Without the ou_cron_leases table, the cron lease store reports Unavailable
+        sqlx::query(r#"DROP TABLE "ou_cron_leases""#)
+            .execute(&pool)
+            .await?;
         assert!(backfill_product_analytics_from_kept_sessions(&deps, &locks)
             .await
             .err()
             .is_some_and(|e| e.contains("cron lease store unavailable")));
 
-        // Install job queue & cron lease schema so partition backfill acquires lease cleanly!
+        // With it, the partition backfill acquires its lease.
         ou_jobs::PgJobQueue::new(pool.clone())
             .ensure_schema()
             .await?;

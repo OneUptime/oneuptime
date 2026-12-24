@@ -1211,11 +1211,7 @@ fn read_job(connection_id: Uuid) -> EnqueueJob {
 ///
 /// When the queue cannot be written.
 pub async fn enqueue_read(pool: &PgPool, connection_id: Uuid) -> Result<(), String> {
-    let queue = PgJobQueue::new(pool.clone());
-    if let Err(error) = queue.ensure_schema().await {
-        tracing::warn!("AI connections: the job queue could not be checked: {error}");
-    }
-    queue
+    PgJobQueue::new(pool.clone())
         .enqueue(&read_job(connection_id))
         .await
         .map(|_| ())
@@ -1236,9 +1232,6 @@ pub async fn enqueue_due_reads(
     out_of_time: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<u64, String> {
     let queue = PgJobQueue::new(pool.clone());
-    if let Err(error) = queue.ensure_schema().await {
-        tracing::warn!("AI connections: the job queue could not be checked: {error}");
-    }
     let mut queued = 0u64;
     loop {
         if out_of_time() {
