@@ -10,6 +10,8 @@ use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::State as Shared;
 use axum::http::{Method, Request, StatusCode, Uri};
 use axum::{Json, Router};
+use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::server_products::ServerProducts;
 use ou_domain_incidents::on_call_page::{DomainOnCallPages, OnCallPager};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::on_call_pages::OnCallPagesRelay;
@@ -217,6 +219,14 @@ pub(crate) fn said(card: &Value) -> String {
     (said + rest).replace(['*', '\\'], "")
 }
 
+/// What a card says without its first word, the mention of whoever is answered.
+pub(crate) fn told(card: &Value) -> String {
+    let said = said(card);
+    said.strip_prefix("<at>Somebody</at> ")
+        .unwrap_or(&said)
+        .to_string()
+}
+
 /// A field of a card.
 pub(crate) fn field<'a>(card: &'a Value, id: &str) -> Option<&'a Value> {
     let fields = card["body"].as_array()?;
@@ -236,6 +246,8 @@ pub(crate) fn buttons(card: &Value) -> Vec<&str> {
 pub(crate) struct Teams {
     pub(crate) on_call: OnCallWorld,
     pub(crate) microsoft: Microsoft,
+    /// What the installation's servers share.
+    pub(crate) cache: Arc<LocalCacheBackend>,
     bot: SignedBot,
     address: String,
     app: Router,
@@ -244,6 +256,11 @@ pub(crate) struct Teams {
 impl Teams {
     /// `None` when there is no database to test on.
     pub(crate) async fn new() -> TestResult<Option<Self>> {
+        Self::on_a_server_with("everything").await
+    }
+
+    /// The same on a server that has only these products switched on.
+    pub(crate) async fn on_a_server_with(products: &str) -> TestResult<Option<Self>> {
         let Some(on_call) = OnCallWorld::new().await? else {
             return Ok(None);
         };
@@ -283,7 +300,12 @@ impl Teams {
             on_call.run_messages.clone(),
         )));
         let bot = SignedBot::start().await?;
+        let cache = Arc::new(LocalCacheBackend::new(1_000));
+        let shared: Arc<dyn CacheBackend> = cache.clone();
+        let products = ServerProducts::new(Arc::clone(&service), products, false);
         let state = NotificationRouterState {
+            cache: Some(shared),
+            server_products: Some(products),
             bot_verifier: Some(Arc::new(bot.verifier())),
             teams_client: Some(Arc::new(client)),
             teams_app,
@@ -298,6 +320,7 @@ impl Teams {
         let teams = Self {
             on_call,
             microsoft,
+            cache,
             bot,
             address,
             app: notification_router(Arc::new(state)),

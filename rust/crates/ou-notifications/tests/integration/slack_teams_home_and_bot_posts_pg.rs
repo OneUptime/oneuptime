@@ -662,20 +662,19 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
     .execute(&pool).await?;
 
     let maint_sched = Uuid::new_v4();
-    let maint_ongoing = Uuid::new_v4();
-    let maint_ended = Uuid::new_v4();
-    for (sid, name, order, is_s, is_o, is_e) in [
-        (maint_sched, "Scheduled", 1_i16, true, false, false),
-        (maint_ongoing, "Ongoing", 2_i16, false, true, false),
-        (maint_ended, "Completed", 3_i16, false, false, true),
+    for (sid, name, order) in [
+        (maint_sched, "Scheduled", 1_i16),
+        (Uuid::new_v4(), "Ongoing", 2_i16),
+        (Uuid::new_v4(), "Ended", 3_i16),
+        (Uuid::new_v4(), "Completed", 4_i16),
     ] {
         sqlx::query(
             r#"INSERT INTO "ScheduledMaintenanceState"
-               ("_id", "projectId", "name", "slug", "color", "order", "isScheduledState", "isOngoingState", "isEndedState", "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, $3, $4, '#08f', $5, $6, $7, $8, NOW(), NOW(), 1)"#,
+               ("_id", "projectId", "name", "slug", "color", "order", "isScheduledState", "isOngoingState", "isEndedState", "isResolvedState", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3::text, $4, '#08f', $5, $3::text = 'Scheduled', $3::text = 'Ongoing', $3::text = 'Ended', $3::text = 'Completed', NOW(), NOW(), 1)"#,
         )
         .bind(sid).bind(project_a).bind(name).bind(format!("ms-{}", sid.simple()))
-        .bind(order).bind(is_s).bind(is_o).bind(is_e)
+        .bind(order)
         .execute(&pool).await?;
     }
     let maint_id = Uuid::new_v4();
@@ -1092,19 +1091,19 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
         }]
     }))
     .await?;
-    assert_eq!(r.json()?["message"], "Alert marked as Acknowledged.");
+    assert_eq!(r.json()?["message"], "You acknowledged Alert ALT-7");
 
     for (aid, val, expected) in [
-        ("ResolveAlert", alert_id, "Alert marked as Resolved."),
+        ("ResolveAlert", alert_id, "You resolved Alert ALT-7"),
         (
             "MarkAsOngoing",
             maint_id,
-            "Scheduled maintenance marked as Ongoing.",
+            "You marked Scheduled Maintenance SM-3 as ongoing",
         ),
         (
             "MarkAsComplete",
             maint_id,
-            "Scheduled maintenance marked as Completed.",
+            "You completed Scheduled Maintenance SM-3",
         ),
     ] {
         let r = post_action(json!({

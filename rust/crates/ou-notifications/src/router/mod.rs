@@ -117,8 +117,7 @@ pub use twilio_callbacks::{
     TwilioSigner, TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
 };
 pub use workspace_common::{
-    add_chat_record_note, assert_may_add_chat_record_note, execute_chat_record_move,
-    is_chat_record_move_action, CHAT_AI_NOT_AVAILABLE,
+    add_chat_record_note, assert_may_add_chat_record_note, CHAT_AI_NOT_AVAILABLE,
 };
 
 use callback_gateway_handlers::{
