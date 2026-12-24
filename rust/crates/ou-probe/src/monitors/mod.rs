@@ -5,6 +5,7 @@ pub(crate) mod cadence;
 pub(crate) mod check_budget;
 pub mod custom_code;
 pub(crate) mod database;
+mod device_pings;
 mod dispatch;
 pub mod dns_domain;
 pub(crate) mod dns_monitor;
@@ -36,6 +37,7 @@ use crate::config::ProbeConfig;
 use crate::monitors::check_budget::{cap_attempt_timeout, CheckLimit};
 use crate::monitors::custom_code::{execute_custom_code, script_without_result, CustomCodeOptions};
 use crate::monitors::database::{execute_database_monitor, CounterHistory, DatabaseMonitorConfig};
+use crate::monitors::device_pings::DevicePings;
 use crate::monitors::dns_domain::{
     is_valid_domain, lookup_domain, normalize_domain, query_dnssec, system_dns_servers, RdapEgress,
     DEFAULT_WHOIS_SERVER, DNS_PORT,
@@ -91,7 +93,7 @@ use ou_http_kit::SsrfPolicy;
 use ou_runtime::app_metrics::probe as metrics;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -173,6 +175,8 @@ pub struct MonitorExecutor {
     head_refusals: Arc<HeadRequestRefusals>,
     /// What Ping and IP checks ping with.
     ping_program: PingProgram,
+    /// The pings of the network devices that are polled.
+    device_pings: DevicePings,
     /// Whether they can ping, or connect to their destination's port 80 instead.
     icmp: IcmpCapability,
     /// What a check of port 25 knows of the probe's way to mail servers.
@@ -203,6 +207,7 @@ impl MonitorExecutor {
         .with_trusted_cas(config.trusted_cas.clone())
         .with_proxy(config.proxy.clone());
         let private_network_hint = config.private_network_refusal_hint().to_string();
+        let ping_program = PingProgram::default();
         Self {
             ssrf_policy,
             target_policy,
@@ -237,7 +242,8 @@ impl MonitorExecutor {
             online_check,
             database_counters: CounterHistory::default(),
             head_refusals: Arc::new(HeadRequestRefusals::new()),
-            ping_program: PingProgram::default(),
+            device_pings: DevicePings::new(ping_program.many()),
+            ping_program,
             icmp: IcmpCapability::default(),
             smtp_egress: SmtpEgress::default(),
         }
@@ -371,6 +377,30 @@ impl MonitorExecutor {
             }
             Err(refusal) => device_reachability_refused(refusal.failure_cause),
         }
+    }
+
+    /// Whether a network device whose poll starts now answers a ping. The devices with an IPv4
+    /// address whose polls start together are pinged by one `fping`; one that does not answer
+    /// that, and any other, is pinged on its own.
+    pub(crate) async fn check_polled_device(
+        &self,
+        host: &str,
+        approved_ips: &[IpAddr],
+        timeout: Duration,
+    ) -> DeviceReachabilityCheck {
+        let address: Option<Ipv4Addr> =
+            PingTarget::new(host).and_then(|target| target.address().parse().ok());
+        let may_be_pinged = |address: &Ipv4Addr| {
+            let permitted_ips = self.filter_approved_ips(approved_ips);
+            !self.icmp.is_fallback_active() && permitted_ips.contains(&IpAddr::V4(*address))
+        };
+        if let Some(address) = address.filter(may_be_pinged) {
+            if let Some(check) = self.device_pings.reach(address, timeout).await {
+                return check;
+            }
+        }
+        let alone = self.check_device_reachability_pinned(host, approved_ips, timeout);
+        alone.await.0
     }
 
     /// Runs a bounded ping check using pre-validated, pinned IP addresses (no unvalidated DNS).
@@ -620,6 +650,7 @@ impl MonitorExecutor {
     /// Pings with `program` (fake scripts in tests).
     #[cfg(test)]
     pub(crate) fn with_ping_program(mut self, program: PingProgram) -> Self {
+        self.device_pings = DevicePings::new(program.many());
         self.ping_program = program;
         self
     }
@@ -1708,6 +1739,7 @@ mod tests {
     use tokio::net::{TcpListener, UdpSocket};
     use tokio_rustls::TlsAcceptor;
 
+    mod device_pings;
     mod older_servers;
     mod private_networks;
     mod time_servers;

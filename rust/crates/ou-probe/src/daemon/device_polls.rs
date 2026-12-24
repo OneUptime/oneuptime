@@ -5,8 +5,8 @@
 use super::*;
 use crate::device_poll_places::RunningPoll;
 use crate::network_device::{
-    poll_network_device, DevicePollBatch, DevicePollConfig, DeviceReachabilityCheck,
-    NetworkDevicePollReport,
+    poll_network_device, read_inventory_again, DevicePollBatch, DevicePollConfig,
+    DeviceReachabilityCheck, NetworkDevicePollReport,
 };
 use ou_runtime::ShutdownController;
 use rand::Rng;
@@ -185,7 +185,9 @@ async fn poll_and_report(
         format!("Network device {}", device.network_device_id),
         unreadable::part(poll_network_device(&executor, &device)),
     );
-    let report = match tokio::time::timeout(deadline, poll).await {
+    let polled = tokio::time::timeout(deadline, poll).await;
+    let mut has_arrived = matches!(polled, Ok(Some(_)));
+    let report = match polled {
         // A device whose polls never came to an end would keep its status.
         Ok(None) => {
             let mode = mode();
@@ -222,7 +224,11 @@ async fn poll_and_report(
     if let Some(report) = report {
         if let Err(err) = batcher.enqueue(report).await {
             tracing::warn!(error = %err, "failed to report network device poll");
+            has_arrived = false;
         }
+    }
+    if !has_arrived {
+        read_inventory_again(&device);
     }
 }
 
