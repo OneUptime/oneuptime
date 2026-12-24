@@ -294,9 +294,8 @@ impl ModelHooks for IncidentAlertHooks {
             return Ok(created);
         }
 
-        if let (Some(pool), Ok(proj_uuid), Ok(inc_uuid), Ok(alert_uuid)) = (
+        if let (Some(pool), Ok(inc_uuid), Ok(alert_uuid)) = (
             self.postgres.as_ref(),
-            Uuid::parse_str(&project_id),
             Uuid::parse_str(&incident_id),
             Uuid::parse_str(&alert_id),
         ) {
@@ -313,102 +312,15 @@ impl ModelHooks for IncidentAlertHooks {
                 tracing::error!(incident_id = %inc_uuid, error = %err, "Failed updating Incident.lastAlertLinkedAt");
             }
 
-            // Bring newly linked alert along if the incident is already acknowledged or resolved.
-            if let Ok(Some(cur_inc_state)) = sqlx::query_scalar::<_, Uuid>(
-                r#"SELECT "currentIncidentStateId"
-                   FROM "Incident"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(inc_uuid)
-            .bind(proj_uuid)
-            .fetch_optional(pool)
-            .await
-            {
-                if let Ok(inc_states) =
-                    load_state_definitions(pool, "IncidentState", proj_uuid).await
-                {
-                    let inc_str = cur_inc_state.to_string();
-                    let is_res = is_resolved_among(&inc_states, &inc_str);
-                    let is_ack = is_acknowledged_among(&inc_states, &inc_str);
-                    if is_res || is_ack {
-                        let settings: Option<(bool, bool)> = sqlx::query_as(
-                            r#"SELECT COALESCE("acknowledgeLinkedAlertsWhenIncidentAcknowledged", TRUE),
-                                      COALESCE("resolveLinkedAlertsWhenIncidentResolved", TRUE)
-                               FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                        )
-                        .bind(proj_uuid)
-                        .fetch_optional(pool)
-                        .await
-                        .ok()
-                        .flatten();
-                        let (ack_on, res_on) = settings.unwrap_or((true, true));
-                        let want_res = is_res && res_on;
-                        let want_ack = !want_res && is_ack && ack_on;
-                        if want_res || want_ack {
-                            if let Ok(alert_states) =
-                                load_state_definitions(pool, "AlertState", proj_uuid).await
-                            {
-                                let target = if want_res {
-                                    alert_states.iter().find(|s| s.is_resolved_state)
-                                } else {
-                                    alert_states.iter().find(|s| s.is_acknowledged_state)
-                                };
-                                let cur_alert: Option<Uuid> = sqlx::query_scalar(
-                                    r#"SELECT "currentAlertStateId" FROM "Alert" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                                )
-                                .bind(alert_uuid)
-                                .fetch_optional(pool)
-                                .await
-                                .ok()
-                                .flatten();
-                                if let (Some(target_st), Some(cur_a)) = (target, cur_alert) {
-                                    let cur_a_str = cur_a.to_string();
-                                    let needs_move = if want_res {
-                                        !is_resolved_among(&alert_states, &cur_a_str)
-                                    } else {
-                                        !is_acknowledged_among(&alert_states, &cur_a_str)
-                                            && !is_resolved_among(&alert_states, &cur_a_str)
-                                    };
-                                    if needs_move {
-                                        if let Ok(tl_tbl) = table("AlertStateTimeline") {
-                                            let row = object([
-                                                ("projectId", json!(project_id)),
-                                                ("alertId", json!(alert_id)),
-                                                ("alertStateId", json!(&target_st.id)),
-                                                ("startsAt", json!(now_text())),
-                                                (
-                                                    "rootCause",
-                                                    json!(if want_res {
-                                                        "Alert resolved because it was linked to a resolved incident."
-                                                    } else {
-                                                        "Alert acknowledged because it was linked to an acknowledged incident."
-                                                    }),
-                                                ),
-                                            ]);
-                                            if let Err(err) = ctx
-                                                .service
-                                                .create(
-                                                    tl_tbl,
-                                                    row,
-                                                    &InteractionProps::root(),
-                                                    Vec::new(),
-                                                )
-                                                .await
-                                            {
-                                                tracing::error!(
-                                                    incident_id = %inc_uuid,
-                                                    alert_id = %alert_uuid,
-                                                    error = %err,
-                                                    "Failed bringing newly linked alert along with incident state"
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+            let incident =
+                WorkspaceRecord::new(&project_id, WorkspaceEventType::Incident, &incident_id);
+            if let Err(err) = follow_as_linked(ctx, pool, &incident, alert_uuid).await {
+                tracing::error!(
+                    incident_id = %inc_uuid,
+                    alert_id = %alert_uuid,
+                    error = %err,
+                    "Failed bringing newly linked alert along with incident state"
+                );
             }
         }
 
@@ -471,7 +383,7 @@ impl ModelHooks for IncidentAlertHooks {
             .iter()
             .map(|id| id.to_string().to_ascii_lowercase())
             .collect();
-        let mut touched_incidents: HashSet<(Uuid, Uuid)> = HashSet::new();
+        let mut touched_incidents: HashSet<Uuid> = HashSet::new();
 
         for row in carried.rows {
             if !deleted_set.contains(&id_of(&row, "_id").to_ascii_lowercase()) {
@@ -483,9 +395,7 @@ impl ModelHooks for IncidentAlertHooks {
             if project_id.is_empty() || incident_id.is_empty() || alert_id.is_empty() {
                 continue;
             }
-            if let (Ok(p), Ok(i)) = (Uuid::parse_str(&project_id), Uuid::parse_str(&incident_id)) {
-                touched_incidents.insert((p, i));
-            }
+            touched_incidents.extend(Uuid::parse_str(&incident_id).ok());
             write_link_entries(
                 ctx.service,
                 &self.feeds,
@@ -503,32 +413,9 @@ impl ModelHooks for IncidentAlertHooks {
         }
 
         if let Some(pool) = self.postgres.as_ref() {
-            for (proj_uuid, inc_uuid) in touched_incidents {
+            for inc_uuid in touched_incidents {
                 if let Err(err) = recount_linked_alerts(pool, inc_uuid).await {
                     tracing::error!(incident_id = %inc_uuid, error = %err, "Failed updating Incident.linkedAlertCount on unlink");
-                }
-                let auto_resolve: bool = sqlx::query_scalar(
-                    r#"SELECT COALESCE("resolveIncidentWhenAllLinkedAlertsResolved", FALSE)
-                       FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(proj_uuid)
-                .fetch_optional(pool)
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(false);
-                if auto_resolve {
-                    if let Err(err) = maybe_resolve_incident_if_all_linked_alerts_resolved(
-                        ctx,
-                        pool,
-                        proj_uuid,
-                        inc_uuid,
-                        Utc::now(),
-                    )
-                    .await
-                    {
-                        tracing::error!(incident_id = %inc_uuid, error = %err, "Failed checking incident auto-resolve after alert unlink");
-                    }
                 }
             }
         }

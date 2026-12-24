@@ -18,9 +18,8 @@ use parking_lot::Mutex;
 use std::future::Future;
 use std::sync::Arc;
 
-/// The records an incident episode takes along: its incidents, and the alerts linked to them.
-pub(super) const OF_INCIDENT_EPISODE: &[WorkspaceEventType] =
-    &[WorkspaceEventType::Incident, WorkspaceEventType::Alert];
+/// The records an incident episode takes along.
+pub(super) const INCIDENTS: &[WorkspaceEventType] = &[WorkspaceEventType::Incident];
 
 /// The records an alert episode takes along, and an incident its linked ones.
 pub(super) const ALERTS: &[WorkspaceEventType] = &[WorkspaceEventType::Alert];
@@ -35,31 +34,39 @@ pub(super) struct MovedRecord {
     state_before_id: Option<String>,
 }
 
+/// What moved along with another record.
+#[derive(Debug, Default)]
+pub(super) struct Taken {
+    /// The records that moved, whose channels are still to be told ([`tell`]).
+    pub(super) moved: Vec<MovedRecord>,
+    /// The incidents among them whose linked alerts are still to follow.
+    pub(super) incidents: Vec<TakenAlongBy>,
+}
+
 /// The records moving along in a task.
 #[derive(Debug, Clone)]
 struct Along {
     kinds: &'static [WorkspaceEventType],
-    moved: Arc<Mutex<Vec<MovedRecord>>>,
+    taken: Arc<Mutex<Taken>>,
 }
 
 tokio::task_local! {
     static ALONG: Along;
 }
 
-/// Runs `work`, which moves records of `kinds` along with another one: its answer, and the records
-/// that moved, whose channels are still to be told ([`tell`]).
+/// Runs `work`, which moves records of `kinds` along with another one: its answer, and what moved.
 pub(super) async fn take_along<F: Future>(
     kinds: &'static [WorkspaceEventType],
     work: F,
-) -> (F::Output, Vec<MovedRecord>) {
+) -> (F::Output, Taken) {
     let along = Along {
         kinds,
-        moved: Arc::default(),
+        taken: Arc::default(),
     };
-    let moved = Arc::clone(&along.moved);
+    let taken = Arc::clone(&along.taken);
     let answer = ALONG.scope(along, work).await;
-    let moved = std::mem::take(&mut *moved.lock());
-    (answer, moved)
+    let taken = std::mem::take(&mut *taken.lock());
+    (answer, taken)
 }
 
 /// Whether the record of `change` moves along with another, and is kept to be told with the rest.
@@ -68,7 +75,7 @@ pub(super) fn is_along(change: &StateChange<'_>) -> bool {
         .try_with(|along| {
             let is_kept = along.kinds.contains(&change.record.event_type);
             if is_kept && change.is_current && change.state_before_id.is_some() {
-                along.moved.lock().push(MovedRecord {
+                along.taken.lock().moved.push(MovedRecord {
                     record: change.record.clone(),
                     state_id: change.state_id.to_string(),
                     state_before_id: change.state_before_id.map(str::to_string),
@@ -77,6 +84,20 @@ pub(super) fn is_along(change: &StateChange<'_>) -> bool {
             is_kept
         })
         .unwrap_or(false)
+}
+
+/// Keeps an incident that moves along with its episode, whose linked alerts follow with those of
+/// the others. Gives back one that moves on its own.
+pub(super) fn keep_incident(incident: TakenAlongBy) -> Option<TakenAlongBy> {
+    let along = ALONG.try_with(|along| {
+        let is_kept = along.kinds.contains(&WorkspaceEventType::Incident);
+        is_kept.then(|| Arc::clone(&along.taken))
+    });
+    let Ok(Some(taken)) = along else {
+        return Some(incident);
+    };
+    taken.lock().incidents.push(incident);
+    None
 }
 
 /// What took records along into a state.
@@ -88,8 +109,8 @@ pub(super) struct TakenAlongBy {
     pub(super) posted_as: Option<Vec<WorkspaceUpdateKind>>,
 }
 
-/// Writes in an incident's feed how many of its linked alerts moved along, and posts it as the
-/// incident's own move was posted.
+/// Writes in an incident's feed how many of its linked alerts moved along into which state, and
+/// posts it as the incident's own move was posted.
 pub(super) async fn write_linked_alerts_moved(
     ctx: HookContext<'_>,
     feeds: &RecordFeeds,
@@ -101,15 +122,26 @@ pub(super) async fn write_linked_alerts_moved(
     };
     let written = async {
         let states = RecordStates::read(ctx.service, &first.record).await?;
-        let Some(state) = states.get(&first.state_id) else {
+        let mut moved_into: Vec<(usize, &str)> = Vec::new();
+        for one in moved {
+            let known = moved_into.iter_mut().find(|(_, id)| *id == one.state_id);
+            match known {
+                Some((count, _)) => *count += 1,
+                None => moved_into.push((1, &one.state_id)),
+            }
+        }
+        let mut counts: Vec<(usize, StateMeaning)> = moved_into
+            .into_iter()
+            .filter_map(|(count, id)| Some((count, states.get(id)?)))
+            .collect();
+        // The resolved ones first: it is what the incident's move did to most of them.
+        counts.sort_by_key(|(_, state)| !state.is_complete);
+        let incident = feeds.name(ctx.service, &by.record).await?.markdown();
+        let Some(said) = linked_alerts_moved(&counts, &incident) else {
             return Ok::<_, DbError>(());
         };
-        let incident = feeds.name(ctx.service, &by.record).await?.markdown();
-        let mut entry = RecordEntry::new(
-            "IncidentStateChanged",
-            linked_alerts_moved(moved.len(), &state, &incident),
-        );
-        if let Some(color) = state.color {
+        let mut entry = RecordEntry::new("IncidentStateChanged", said);
+        if let Some(color) = counts.first().and_then(|(_, state)| state.color.as_ref()) {
             entry = entry.color(color);
         }
         if let Some(kinds) = &by.posted_as {
@@ -127,19 +159,41 @@ pub(super) async fn write_linked_alerts_moved(
     }
 }
 
-/// `✅ **2 linked alerts** moved to **Resolved** with **[Incident INC-7](…)**.`
-fn linked_alerts_moved(count: usize, state: &StateMeaning, incident: &MarkdownText) -> String {
-    let alerts = format!("{count} linked alert{}", if count == 1 { "" } else { "s" });
+/// `✅ **5 linked alerts** moved to **Resolved**, and **2** to **Acknowledged**, with **[Incident
+/// INC-7](…)**.` (`getLinkedAlertsMovedMarkdown`). None when no alert moved.
+fn linked_alerts_moved(
+    counts: &[(usize, StateMeaning)],
+    incident: &MarkdownText,
+) -> Option<String> {
+    let ((count, state), others) = counts.split_first()?;
+    let alerts = format!("{count} linked alert{}", if *count == 1 { "" } else { "s" });
     let opening = format!("{} **", state.stage.emoji());
-    FeedMarkdown::template(
-        &[&opening, "** moved to **", "** with **", "**."],
+    let mut others: String = others
+        .iter()
+        .map(|(count, state)| {
+            FeedMarkdown::template(
+                &[", and **", "** to **", "**"],
+                &[
+                    MarkdownArg::Text(&count.to_string()),
+                    MarkdownArg::Text(&state.name),
+                ],
+            )
+            .into_string()
+        })
+        .collect();
+    if !others.is_empty() {
+        others.push(',');
+    }
+    let said = FeedMarkdown::template(
+        &[&opening, "** moved to **", "**", " with **", "**."],
         &[
             MarkdownArg::Text(&alerts),
             MarkdownArg::Text(&state.name),
+            MarkdownArg::Markdown(&FeedMarkdown::as_markdown(&others)),
             MarkdownArg::Markdown(incident),
         ],
-    )
-    .into_string()
+    );
+    Some(said.into_string())
 }
 
 /// Tells the channels of the records that moved along with another, in the background. Where that
@@ -154,7 +208,7 @@ pub(super) async fn tell(
         let (kept, rest) = moved
             .drain(..)
             .partition::<Vec<_>, _>(|one| along.kinds.contains(&one.record.event_type));
-        along.moved.lock().extend(kept);
+        along.taken.lock().moved.extend(kept);
         moved = rest;
     });
     while let Some(first) = moved.first() {
@@ -293,19 +347,30 @@ mod tests {
 
     #[test]
     fn an_incident_s_feed_counts_the_linked_alerts_that_moved_with_it() {
-        let resolved = StateMeaning {
-            name: "Resolved".to_string(),
+        let state = |name: &str, stage: StateStage| StateMeaning {
+            name: name.to_string(),
             color: None,
-            stage: StateStage::Over,
-            is_complete: true,
-            is_last: true,
+            is_complete: stage == StateStage::Over,
+            is_last: stage == StateStage::Over,
+            stage,
         };
+        let resolved = state("Resolved", StateStage::Over);
+        let is_maintenance = false;
+        let acknowledged = state("Acknowledged", StateStage::UnderWay { is_maintenance });
         let incident = FeedMarkdown::as_markdown("[Incident INC-7](https://ou.test/i)");
-        assert_eq!(
-            linked_alerts_moved(2, &resolved, &incident),
-            "✅ **2 linked alerts** moved to **Resolved** with **[Incident INC-7](https://ou.test/i)**."
-        );
-        assert!(linked_alerts_moved(1, &resolved, &incident).contains("**1 linked alert**"));
+        for (counts, said) in [
+            (
+                vec![(2, resolved.clone())],
+                "✅ **2 linked alerts** moved to **Resolved** with **[Incident INC-7](https://ou.test/i)**.",
+            ),
+            (
+                vec![(1, resolved), (3, acknowledged)],
+                "✅ **1 linked alert** moved to **Resolved**, and **3** to **Acknowledged**, with **[Incident INC-7](https://ou.test/i)**.",
+            ),
+        ] {
+            assert_eq!(linked_alerts_moved(&counts, &incident).as_deref(), Some(said));
+        }
+        assert_eq!(linked_alerts_moved(&[], &incident), None);
     }
 
     #[tokio::test]
@@ -313,7 +378,7 @@ mod tests {
         let props = InteractionProps::root();
         let alert = change(WorkspaceEventType::Alert, Some("created"), &props);
         assert!(!is_along(&alert));
-        let (answer, moved) = take_along(&[WorkspaceEventType::Alert], async {
+        let (answer, taken) = take_along(ALERTS, async {
             (
                 is_along(&alert),
                 is_along(&change(WorkspaceEventType::Incident, Some("x"), &props)),
@@ -323,7 +388,23 @@ mod tests {
         })
         .await;
         assert_eq!(answer, (true, false, true));
-        assert_eq!(moved.len(), 1);
-        assert_eq!(moved[0].state_before_id.as_deref(), Some("created"));
+        assert_eq!(taken.moved.len(), 1);
+        assert_eq!(taken.moved[0].state_before_id.as_deref(), Some("created"));
+    }
+
+    #[tokio::test]
+    async fn the_alerts_of_an_incident_follow_with_those_of_its_episode_s_others() {
+        let incident = || TakenAlongBy {
+            record: WorkspaceRecord::new("p", WorkspaceEventType::Incident, "i"),
+            posted_as: None,
+        };
+        let (is_on_its_own, taken) =
+            take_along(INCIDENTS, async { keep_incident(incident()).is_some() }).await;
+        assert!(!is_on_its_own);
+        assert_eq!(taken.incidents.len(), 1);
+        assert!(keep_incident(incident()).is_some());
+        let (is_on_its_own, _) =
+            take_along(ALERTS, async { keep_incident(incident()).is_some() }).await;
+        assert!(is_on_its_own);
     }
 }

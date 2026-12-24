@@ -210,7 +210,6 @@ impl ModelHooks for TimelineHooks {
             .as_ref()
             .and_then(|held| held.state_before(names.timeline_state_keys[0]));
         let has_state_after = held.as_ref().is_some_and(|held| held.after.is_some());
-        let mut moved_alerts = Vec::new();
         let timelines = table(names.timeline_table)?;
         let root = InteractionProps::root();
         let value_of = |column: &str| created.get(column).cloned().unwrap_or(Value::Null);
@@ -281,7 +280,7 @@ impl ModelHooks for TimelineHooks {
                 .filter(|_| is_root_cause_written),
         };
 
-        let mut incident_is_resolved = false;
+        let mut incident_stage = lifecycle::IncidentStage::default();
         if is_current {
             if let (Some(ref pool), Ok(proj_uuid), Ok(rec_uuid), Ok(state_uuid)) = (
                 &self.postgres,
@@ -320,28 +319,25 @@ impl ModelHooks for TimelineHooks {
 
                 match self.record {
                     Record::Incident => {
-                        let (alerts, is_resolved) =
-                            lifecycle::run_incident_state_change_follow_ups(
-                                ctx,
-                                pool,
-                                lifecycle::IncidentStateFollowUp {
-                                    project_id: proj_uuid,
-                                    incident_id: rec_uuid,
-                                    new_state_id: state_uuid,
-                                    starts_at,
-                                    had_before,
-                                    actor_user_id: on_create.create_by.props.user_id.as_deref(),
-                                    checked_monitor: checked_monitor(&on_create.create_by),
-                                    grading: &grading,
-                                },
-                            )
-                            .await;
-                        moved_alerts = alerts;
-                        incident_is_resolved = is_resolved;
+                        incident_stage = lifecycle::run_incident_state_change_follow_ups(
+                            ctx,
+                            pool,
+                            lifecycle::IncidentStateFollowUp {
+                                project_id: proj_uuid,
+                                incident_id: rec_uuid,
+                                new_state_id: state_uuid,
+                                starts_at,
+                                had_before,
+                                actor_user_id: on_create.create_by.props.user_id.as_deref(),
+                                checked_monitor: checked_monitor(&on_create.create_by),
+                                grading: &grading,
+                            },
+                        )
+                        .await;
                     }
                     Record::Alert => {
                         lifecycle::run_alert_state_change_follow_ups(
-                            ctx, pool, proj_uuid, rec_uuid, state_uuid, starts_at, &grading,
+                            ctx, pool, proj_uuid, rec_uuid, state_uuid, &grading,
                         )
                         .await;
                     }
@@ -373,12 +369,17 @@ impl ModelHooks for TimelineHooks {
             record: change.record,
             posted_as,
         };
-        moved_together::write_linked_alerts_moved(ctx, &self.feeds, &by, &moved_alerts).await;
-        moved_together::tell(ctx, &self.feeds, by, moved_alerts).await;
+        if let (Some(pool), true) = (&self.postgres, incident_stage.is_acknowledged) {
+            lifecycle::follow_incident(ctx, pool, &self.feeds, by);
+        }
         // A workspace rule conditioned on a later state (for example, Acknowledged) may now match:
         // start its video call while the incident is still open (`startVideoCallsOnStateTransition`,
         // #15694). Runs after `tell_state_changed` so any newly matching rule's channel exists.
-        if self.record == Record::Incident && is_current && had_before && !incident_is_resolved {
+        if self.record == Record::Incident
+            && is_current
+            && had_before
+            && !incident_stage.is_resolved
+        {
             self.feeds
                 .workspace_messaging
                 .start_video_calls_for_record(&ws_record_for_calls)

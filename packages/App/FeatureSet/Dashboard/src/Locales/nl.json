@@ -40980,6 +40980,7 @@
   "Resolved and reopened, severity changes, public notes and the postmortem.": "Opgelost en heropend, wijzigingen van de ernst, openbare notities en de postmortem.",
   "Resolved and reopened.": "Opgelost en heropend.",
   "Resolved at {{time}}": "Opgelost: {{time}}",
+  "Resolved automatically because all linked alerts were resolved.": "Automatisch opgelost omdat alle gekoppelde waarschuwingen zijn opgelost.",
   "Resolved because every alert in it is resolved.": "Opgelost omdat alle waarschuwingen erin zijn opgelost.",
   "Resolved because every incident in it is resolved.": "Opgelost omdat alle incidenten erin zijn opgelost.",
   "Resolved because linked Incident was resolved.": "Opgelost omdat het gekoppelde incident is opgelost.",

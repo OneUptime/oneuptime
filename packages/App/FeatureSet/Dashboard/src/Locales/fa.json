@@ -40980,6 +40980,7 @@
   "Resolved and reopened, severity changes, public notes and the postmortem.": "برطرف‌شده و بازگشایی‌شده، تغییرات شدت، یادداشت‌های عمومی و گزارش پس از حادثه.",
   "Resolved and reopened.": "برطرف‌شده و بازگشایی‌شده.",
   "Resolved at {{time}}": "رفع‌شده: {{time}}",
+  "Resolved automatically because all linked alerts were resolved.": "به‌طور خودکار برطرف شد، چون همه هشدارهای پیوندشده برطرف شدند.",
   "Resolved because every alert in it is resolved.": "برطرف شد، چون همه هشدارهای آن برطرف شده‌اند.",
   "Resolved because every incident in it is resolved.": "برطرف شد، چون همه حادثه‌های آن برطرف شده‌اند.",
   "Resolved because linked Incident was resolved.": "برطرف شد، چون حادثه پیوندشده برطرف شد.",

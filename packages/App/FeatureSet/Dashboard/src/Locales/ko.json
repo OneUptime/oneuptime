@@ -40980,6 +40980,7 @@
   "Resolved and reopened, severity changes, public notes and the postmortem.": "해결 및 다시 열림, 심각도 변경, 공개 노트, 포스트모템.",
   "Resolved and reopened.": "해결 및 다시 열림.",
   "Resolved at {{time}}": "해결 시각: {{time}}",
+  "Resolved automatically because all linked alerts were resolved.": "연결된 모든 경고가 해결되어 자동으로 해결되었습니다.",
   "Resolved because every alert in it is resolved.": "포함된 모든 경고가 해결되어 에피소드가 해결되었습니다.",
   "Resolved because every incident in it is resolved.": "포함된 모든 인시던트가 해결되어 에피소드가 해결되었습니다.",
   "Resolved because linked Incident was resolved.": "연결된 인시던트가 해결되어 함께 해결되었습니다.",
