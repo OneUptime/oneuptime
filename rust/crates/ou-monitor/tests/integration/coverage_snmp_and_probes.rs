@@ -1246,10 +1246,8 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
     enrich_trap_interface_name(&pool, dev_id, &mut rmon_trap).await;
     assert_eq!(rmon_trap["interfaceName"], json!("Gi0/1"));
 
-    assert_eq!(
-        find_unmatched_trap_home(&pool, probe_id, &json!({})).await?,
-        Some(project_id)
-    );
+    let home = find_unmatched_trap_home(&pool, probe_id, &json!({})).await?;
+    assert_eq!(home.map(|home| home.project_id), Some(project_id));
     assert_eq!(
         find_unmatched_trap_home(
             &pool,
