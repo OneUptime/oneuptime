@@ -10,6 +10,7 @@ pub mod json;
 pub mod lexer;
 pub mod parser;
 pub mod regexp;
+mod regexp_automaton;
 pub mod regexp_backtrack;
 pub mod regexp_case;
 mod regexp_linear;
