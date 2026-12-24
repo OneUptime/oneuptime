@@ -92,6 +92,59 @@ pub(crate) async fn post_signed(
     request.body(raw_body).send().await.ok()
 }
 
+/// How many seconds a report waits each time before it is sent again: ten minutes in all, which
+/// OneUptime is back within after a restart or an update.
+const SENT_AGAIN_AFTER: [u64; 12] = [1, 2, 4, 8, 15, 30, 60, 60, 60, 120, 120, 120];
+
+/// How long OneUptime has to answer a report.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(30);
+
+/// What became of a call, or a key that was pressed on it, for the address OneUptime gave for it.
+pub(crate) struct Report {
+    pub(crate) url: String,
+    pub(crate) raw_body: String,
+    pub(crate) secret: Option<String>,
+}
+
+impl Report {
+    /// Posts it, signed. `false` when OneUptime did not take it and may do so another time: nobody
+    /// answers there, or it has a failure of its own.
+    pub(crate) async fn is_settled(&self) -> bool {
+        let post = post_signed(&self.url, self.raw_body.clone(), self.secret.as_deref());
+        let answer = tokio::time::timeout(ANSWERS_WITHIN, post).await;
+        let status = answer.ok().flatten().map(|answer| answer.status());
+        let said = status.map_or_else(|| "no answer".to_owned(), |status| status.to_string());
+        if status.is_none_or(|status| {
+            status.is_server_error() || matches!(status.as_u16(), 408 | 425 | 429)
+        }) {
+            tracing::warn!(%said, "OneUptime did not take what became of a call");
+            return false;
+        }
+        if status.is_some_and(|status| !status.is_success()) {
+            tracing::warn!(%said, "OneUptime refused what became of a call");
+        }
+        true
+    }
+
+    /// Sends it again until it is settled: a pressed key that got lost would have its person
+    /// called again, or the next one.
+    pub(crate) async fn send_again(&self) -> bool {
+        self.send_again_after(SENT_AGAIN_AFTER.map(Duration::from_secs))
+            .await
+    }
+
+    async fn send_again_after(&self, waits: impl IntoIterator<Item = Duration>) -> bool {
+        for wait in waits {
+            tokio::time::sleep(wait).await;
+            if self.is_settled().await {
+                return true;
+            }
+        }
+        tracing::error!("What became of a call is given up, as OneUptime did not take it");
+        false
+    }
+}
+
 /// Reads at most `max_bytes` from `response`'s body; returns `None` if the body exceeds
 /// `max_bytes` or fails to stream.
 pub(crate) async fn read_bounded_response_text(
@@ -117,9 +170,80 @@ mod tests {
     use hyper::body::{Bytes, Incoming};
     use hyper::service::service_fn;
     use hyper_util::rt::TokioIo;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// Where the next requests are answered so in turn, each after its connection's first bytes:
+    /// nothing is a connection that breaks. What they posted comes back when all were made.
+    async fn answering(
+        answers: &'static [&'static str],
+    ) -> std::io::Result<(
+        String,
+        tokio::task::JoinHandle<std::io::Result<Vec<String>>>,
+    )> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/report", listener.local_addr()?);
+        let asked = tokio::spawn(async move {
+            let mut asked = Vec::new();
+            for answer in answers {
+                let (mut stream, _) = listener.accept().await?;
+                let mut request = Vec::new();
+                while !request.ends_with(b"}") {
+                    if stream.read_buf(&mut request).await? == 0 {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&request).into_owned();
+                let (_, body) = request.split_once("\r\n\r\n").unwrap_or_default();
+                asked.push(body.to_owned());
+                if !answer.is_empty() {
+                    let answer = format!(
+                        "HTTP/1.1 {answer}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                    );
+                    stream.write_all(answer.as_bytes()).await?;
+                }
+            }
+            Ok(asked)
+        });
+        Ok((url, asked))
+    }
+
+    fn report_to(url: String) -> Report {
+        Report {
+            url,
+            raw_body: r#"{"digit":"1"}"#.to_owned(),
+            secret: Some("top-secret".to_owned()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pressed_key_is_sent_again_until_oneuptime_takes_it() -> TestResult {
+        const SOON: [Duration; 5] = [Duration::from_millis(5); 5];
+        let (url, asked) = answering(&["", "503 Service Unavailable", "200 OK"]).await?;
+        let report = report_to(url);
+        assert!(!report.is_settled().await);
+        assert!(report.send_again_after(SOON).await);
+        assert_eq!(asked.await??, [r#"{"digit":"1"}"#; 3]);
+
+        // Nobody listens there now.
+        assert!(!report.is_settled().await);
+        assert!(!report.send_again_after(SOON).await);
+
+        assert!(SENT_AGAIN_AFTER.iter().sum::<u64>() >= 60);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_report_that_is_refused_is_not_sent_again() -> TestResult {
+        for refused in [&["403 Forbidden"], &["404 Not Found"], &["302 Found"]] {
+            let (url, asked) = answering(refused).await?;
+            assert!(report_to(url).is_settled().await, "{refused:?}");
+            assert_eq!(asked.await??.len(), 1, "{refused:?}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn validates_callback_url_schemes_and_signatures() {
