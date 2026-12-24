@@ -8,6 +8,33 @@ use ou_config::js::json_number;
 // 6. Exact ClickHouse JSONEachRow Row Models (Schema-IR Compliant)
 // ============================================================================
 
+/// A column that a row has nothing for is stored as an empty text or `0`. `NULL` is neither equal
+/// nor unequal to anything, so a filter for all that is not of one trace, model or release would
+/// leave out what has none (#18918).
+mod nothing {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<T, S>(value: &Option<T>, row: S) -> Result<S::Ok, S::Error>
+    where
+        T: Default + Serialize,
+        S: Serializer,
+    {
+        match value {
+            Some(value) => value.serialize(row),
+            None => T::default().serialize(row),
+        }
+    }
+
+    pub(super) fn deserialize<'de, T, D>(row: D) -> Result<Option<T>, D::Error>
+    where
+        T: Default + Deserialize<'de> + PartialEq,
+        D: Deserializer<'de>,
+    {
+        let value = Option::<T>::deserialize(row)?;
+        Ok(value.filter(|value| *value != T::default()))
+    }
+}
+
 /// The 6 scalar denormalized entity key columns shared by every V3 telemetry table.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -133,14 +160,18 @@ pub struct LogItemV3 {
     #[serde(flatten)]
     pub scalar_entity_keys: ScalarEntityKeys,
     /// Optional 32-char trace ID.
+    #[serde(default, with = "nothing")]
     pub trace_id: Option<String>,
     /// Optional 16-char span ID.
+    #[serde(default, with = "nothing")]
     pub span_id: Option<String>,
     /// Session replay correlation ID (`""` when absent).
     pub session_id: String,
     /// Log body text.
+    #[serde(default, with = "nothing")]
     pub body: Option<String>,
     /// Observed timestamp in Unix nanoseconds.
+    #[serde(default, with = "nothing")]
     pub observed_time_unix_nano: Option<u64>,
     /// Dropped attributes count.
     pub dropped_attributes_count: Option<u32>,
@@ -262,8 +293,10 @@ pub struct SpanItemV3 {
     /// Session replay session ID (`""` when absent).
     pub session_id: String,
     /// Optional parent span ID.
+    #[serde(default, with = "nothing")]
     pub parent_span_id: Option<String>,
     /// Optional W3C trace state.
+    #[serde(default, with = "nothing")]
     pub trace_state: Option<String>,
     /// Flattened string-string attribute map.
     pub attributes: BTreeMap<String, String>,
@@ -299,16 +332,22 @@ pub struct SpanItemV3 {
     /// True when this span is an LLM/GenAI/agent operation.
     pub is_llm_span: bool,
     /// Normalized provider (`"openai"`, `"anthropic"`, `"azure.ai.openai"`, ...).
+    #[serde(default, with = "nothing")]
     pub llm_system: Option<String>,
     /// Operation (`"chat"`, `"embeddings"`, `"execute_tool"`, ...).
+    #[serde(default, with = "nothing")]
     pub llm_operation: Option<String>,
     /// Requested model ID.
+    #[serde(default, with = "nothing")]
     pub llm_request_model: Option<String>,
     /// Served response model ID.
+    #[serde(default, with = "nothing")]
     pub llm_response_model: Option<String>,
     /// Agent name.
+    #[serde(default, with = "nothing")]
     pub llm_agent_name: Option<String>,
     /// Tool name.
+    #[serde(default, with = "nothing")]
     pub llm_tool_name: Option<String>,
     /// Input token count (including cache read & write tokens).
     pub llm_input_tokens: i32,
@@ -321,10 +360,13 @@ pub struct SpanItemV3 {
     /// Conversation/session ID grouping LLM calls.
     pub llm_conversation_id: String,
     /// Internal employee user ID (never downstream customer!).
+    #[serde(default, with = "nothing")]
     pub llm_user_id: Option<String>,
     /// Internal employee user email.
+    #[serde(default, with = "nothing")]
     pub llm_user_email: Option<String>,
     /// Team / cost center.
+    #[serde(default, with = "nothing")]
     pub llm_team: Option<String>,
     /// Call classification (`"answer"`, `"agent"`, `"tool"`, `"embedding"`, `"retrieval"`, `"other"`, or `""`).
     pub llm_call_kind: String,
@@ -358,8 +400,10 @@ pub struct ProfileItemV3 {
     /// Profile ID hex.
     pub profile_id: String,
     /// Linked trace ID.
+    #[serde(default, with = "nothing")]
     pub trace_id: Option<String>,
     /// Linked span ID.
+    #[serde(default, with = "nothing")]
     pub span_id: Option<String>,
     /// Profile start time.
     pub start_time: String,
@@ -376,8 +420,10 @@ pub struct ProfileItemV3 {
     /// Sample unit (e.g. `"nanoseconds"`, `"count"`).
     pub unit: String,
     /// Period type.
+    #[serde(default, with = "nothing")]
     pub period_type: Option<String>,
     /// Sampling period.
+    #[serde(default, with = "nothing")]
     pub period: Option<u64>,
     /// Attributes map.
     pub attributes: BTreeMap<String, String>,
@@ -391,6 +437,7 @@ pub struct ProfileItemV3 {
     /// Number of samples in this profile.
     pub sample_count: u64,
     /// Original payload format.
+    #[serde(default, with = "nothing")]
     pub original_payload_format: Option<String>,
     /// TTL retention expiration timestamp.
     pub retention_date: String,
@@ -414,8 +461,10 @@ pub struct ProfileSampleItemV3 {
     /// Parent profile ID.
     pub profile_id: String,
     /// Optional trace ID.
+    #[serde(default, with = "nothing")]
     pub trace_id: Option<String>,
     /// Optional span ID.
+    #[serde(default, with = "nothing")]
     pub span_id: Option<String>,
     /// Sample timestamp.
     pub time: String,
@@ -476,18 +525,24 @@ pub struct ExceptionItemV3 {
     /// Occurrence timestamp in Unix nanoseconds.
     pub time_unix_nano: u64,
     /// Exception class / type name.
+    #[serde(default, with = "nothing")]
     pub exception_type: Option<String>,
     /// Post-scrub stack trace text.
+    #[serde(default, with = "nothing")]
     pub stack_trace: Option<String>,
     /// Post-scrub exception message.
+    #[serde(default, with = "nothing")]
     pub message: Option<String>,
     /// Span status code if extracted from a span.
+    #[serde(default, with = "nothing")]
     pub span_status_code: Option<i32>,
     /// Whether the exception escaped the span scope.
     pub escaped: Option<bool>,
     /// Associated trace ID.
+    #[serde(default, with = "nothing")]
     pub trace_id: Option<String>,
     /// Associated span ID.
+    #[serde(default, with = "nothing")]
     pub span_id: Option<String>,
     /// Session replay session ID (`""` when absent).
     pub session_id: String,
@@ -498,12 +553,16 @@ pub struct ExceptionItemV3 {
     /// Resolved group fingerprint (64 lowercase hex chars).
     pub fingerprint: String,
     /// Span name if extracted from a span.
+    #[serde(default, with = "nothing")]
     pub span_name: Option<String>,
     /// Service release / version.
+    #[serde(default, with = "nothing")]
     pub release: Option<String>,
     /// Deployment environment.
+    #[serde(default, with = "nothing")]
     pub environment: Option<String>,
     /// Optional serialized parsed frames JSON.
+    #[serde(default, with = "nothing")]
     pub parsed_frames: Option<String>,
     /// Attributes map.
     pub attributes: BTreeMap<String, String>,
