@@ -38,8 +38,8 @@ pub const DBT_TEST_ERRORED_STATUS: &str = "Errored";
 /// not run.
 pub const CHECK_RUN_FAILED_STATUS: &str = "Failed";
 
-/// The most checks one refresh reads (`MAX_CHECKS_PER_REFRESH`).
-pub const MAX_CHECKS_PER_REFRESH: usize = 1_000;
+/// How many checks a refresh reads at once: batch follows batch until each is refreshed.
+const CHECKS_PER_BATCH: usize = 1_000;
 
 /// How a check stands now, in a word (`DataCheckHealth`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -262,30 +262,27 @@ pub async fn monitors_with_open_public_alerts(
 }
 
 /// `DataCheckHealthSync.refreshChecks`: works out the health of the checks
-/// `check_ids` (at most [`MAX_CHECKS_PER_REFRESH`], of `project_id` when given)
-/// now and writes each one that changed. Returns how many were written. Never
-/// fails: what cannot be read or written is logged, and stays as it was.
+/// `check_ids` (of `project_id` when given) now, batch after batch, and writes
+/// each one that changed. Returns how many were written. Never fails: what
+/// cannot be read or written is logged, and stays as it was.
 pub async fn refresh_checks(pool: &PgPool, check_ids: &[Uuid], project_id: Option<Uuid>) -> usize {
     let mut seen = HashSet::new();
     let ids: Vec<Uuid> = check_ids
         .iter()
         .copied()
         .filter(|id| seen.insert(*id))
-        .take(MAX_CHECKS_PER_REFRESH)
         .collect();
-    if ids.is_empty() {
-        return 0;
-    }
-    match read_check_health_rows(pool, &ids, project_id).await {
-        Ok(rows) => write_health_of(pool, &rows).await,
-        Err(error) => {
-            tracing::error!(
+    let mut written = 0;
+    for batch in ids.chunks(CHECKS_PER_BATCH) {
+        match read_check_health_rows(pool, batch, project_id).await {
+            Ok(rows) => written += write_health_of(pool, &rows).await,
+            Err(error) => tracing::error!(
                 "Data Observability: could not keep the health of {} checks: {error}",
-                ids.len()
-            );
-            0
+                batch.len()
+            ),
         }
     }
+    written
 }
 
 /// `DataCheckHealthSync.writeHealthOf`: works out each check's health with the

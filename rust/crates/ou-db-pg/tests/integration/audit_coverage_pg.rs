@@ -402,6 +402,61 @@ async fn data_check_health_refreshes_rows_and_respects_public_vs_private_and_res
     Ok(())
 }
 
+/// A run of dbt brings 2,500 results, more than twice as many as are read at once: each test has
+/// its health afterwards, the last one's too.
+#[tokio::test]
+async fn data_check_health_is_refreshed_for_every_check_of_a_long_run() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let asset_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'DO', 'do', 1)"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"WITH store AS (
+               INSERT INTO "DataStore" ("projectId", "name", "storeKey", "kind", "version")
+               VALUES ($2, 'Warehouse', 'manual:wh', 'PostgreSQL', 1) RETURNING "_id"
+           )
+           INSERT INTO "DataAsset" ("_id", "projectId", "dataStoreId", "name", "assetKey", "version")
+           SELECT $1, $2, "_id", 'orders', 'public.orders', 1 FROM store"#,
+    )
+    .bind(asset_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let ids: Vec<Uuid> = (0..2_500).map(|_| Uuid::new_v4()).collect();
+    sqlx::query(
+        r#"INSERT INTO "DataCheck" ("_id", "projectId", "dataAssetId", "name", "checkType", "lastRunAt",
+                                    "lastRunStatus", "version")
+           SELECT test."id", $2, $3, 'test_' || test."n", 'dbt Test', now(),
+                  CASE test."n" WHEN 2500 THEN 'Failed' ELSE 'Passed' END, 1
+           FROM unnest($1::uuid[]) WITH ORDINALITY AS test("id", "n")"#,
+    )
+    .bind(&ids)
+    .bind(project_id)
+    .bind(asset_id)
+    .execute(&pool)
+    .await?;
+
+    assert_eq!(refresh_checks(&pool, &ids, Some(project_id)).await, 2_500);
+    let by_health: Vec<(Option<String>, i64)> = sqlx::query_as(
+        r#"SELECT "health", COUNT(*) FROM "DataCheck" GROUP BY "health" ORDER BY "health""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        by_health,
+        [
+            (Some("Failing".to_string()), 1),
+            (Some("Passing".to_string()), 2_499)
+        ]
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn release_and_bridge_migrations_apply_idempotently_and_run_before_applying() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
