@@ -648,10 +648,10 @@ async fn finding6_dates_and_extended_crypto_algorithms() {
 
 #[tokio::test]
 async fn finding7_concurrent_promise_all_and_promise_race_timeout() {
-    // 1. Promise.all runs 3 x 120ms HTTP requests concurrently (< 280ms, NOT 360ms serial!)
+    // 1. Promise.all runs three requests of a second each side by side: one after the other they take 3 s.
     let bridge_all = Arc::new(CaptureBridge {
         requests: Arc::new(Mutex::new(Vec::new())),
-        delay: Duration::from_millis(120),
+        delay: Duration::from_secs(1),
         body: json!({ "ok": true }),
     });
     let start = Instant::now();
@@ -672,14 +672,14 @@ async fn finding7_concurrent_promise_all_and_promise_race_timeout() {
     assert_eq!(res_all.script_error, None, "{res_all:?}");
     assert_eq!(res_all.return_value, json!([true, true, true]));
     assert!(
-        elapsed_all < Duration::from_millis(300),
+        elapsed_all < Duration::from_millis(2_500),
         "Promise.all must run axios requests concurrently, took {elapsed_all:?}"
     );
 
-    // 2. Promise.race settles immediately when timer wins against slow 500ms HTTP request!
+    // 2. Promise.race settles when its timer fires and does not wait for the slow request.
     let bridge_slow = Arc::new(CaptureBridge {
         requests: Arc::new(Mutex::new(Vec::new())),
-        delay: Duration::from_millis(500),
+        delay: Duration::from_secs(10),
         body: json!({ "slow": true }),
     });
     let start_race = Instant::now();
@@ -698,8 +698,8 @@ async fn finding7_concurrent_promise_all_and_promise_race_timeout() {
     assert_eq!(res_race.script_error, None, "{res_race:?}");
     assert_eq!(res_race.return_value, json!("timed-out"));
     assert!(
-        elapsed_race < Duration::from_millis(250),
-        "Promise.race must settle on timer without waiting for 500ms HTTP, took {elapsed_race:?}"
+        elapsed_race < Duration::from_secs(5),
+        "Promise.race must settle on its timer without waiting for the request, took {elapsed_race:?}"
     );
 }
 

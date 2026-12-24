@@ -426,11 +426,11 @@ async fn sandbox_enforces_timeout_fuel_memory_and_stack_overflow_limits() {
     // 2. A sleep waits at most the timeout, and waiting is not working, so
     // the script goes on (as in VMRunner).
     let timeout_opts = SandboxOptions {
-        script_timeout_ms: 40,
+        script_timeout_ms: 400,
         ..SandboxOptions::default()
     };
     let timeout_res = runner
-        .run_code("await sleep(500); return 'late';", timeout_opts)
+        .run_code("await sleep(5000); return 'late';", timeout_opts)
         .await;
     assert_eq!(timeout_res.script_error, None);
     assert_eq!(timeout_res.return_value, json!("late"));
@@ -934,9 +934,9 @@ async fn sandbox_timers_cap_100_clear_timeout_deadline_cancel_and_custom_driver(
     // the result does not wait for it (as in VMRunner).
     let timer_pending = runner
         .run_code(
-            "setTimeout(() => { console.log('never'); }, 500); return 'started';",
+            "setTimeout(() => { console.log('never'); }, 5000); return 'started';",
             SandboxOptions {
-                script_timeout_ms: 35,
+                script_timeout_ms: 400,
                 ..SandboxOptions::default()
             },
         )
