@@ -2,16 +2,19 @@
 //! OneUptime recommends for a cloud waits for the alerts on what it stands on (#17286).
 
 use crate::support::{TestResult, World};
+use ou_model_hooks::link_older_monitors;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
-/// The steps of three alerts, as the Dashboard sends them. The last two wait for the first.
+/// The steps of four alerts, as the Dashboard sends them. The others wait for the first.
 const STEPS: &str = include_str!("../fixtures/openstack_alert_steps.json");
 const RABBITMQ_DOWN: &str = "openstack-rabbitmq-down";
 const COMPUTE_DOWN: &str = "openstack-compute-service-down";
 /// A monitor of the cloud's logs.
 const CONNECTION_LOST: &str = "openstack-rabbitmq-connection-lost";
+/// An alert that waited for nothing at first.
+const LOAD_BALANCERS_DOWN: &str = "openstack-load-balancer-api-down";
 
 impl World {
     async fn monitor_status(&self) -> TestResult<Uuid> {
@@ -128,6 +131,36 @@ async fn a_clouds_alerts_wait_for_what_they_stand_on_whichever_is_made_first() -
     let rabbitmq = format!("lab - {RABBITMQ_DOWN}");
     let now = BTreeSet::from([website.clone(), rabbitmq]);
     assert_eq!(told, [[BTreeSet::from([website]), now]]);
+    Ok(())
+}
+
+/// The alerts on some services came to the list later. Their monitors that were there before are
+/// linked once, and a link that a person took off another one stays off (#18690).
+#[tokio::test]
+async fn an_older_monitor_of_an_alert_that_was_listed_later_is_linked_too() -> TestResult {
+    let world = ou_testkit::or_skip!(World::with_monitors().await?);
+    let mut clouds = Vec::new();
+    for cloud in ["ops", "lab"] {
+        let rabbitmq = world.alert_on((RABBITMQ_DOWN, cloud), as_it_is).await?;
+        let compute = world.alert_on((COMPUTE_DOWN, cloud), as_it_is).await?;
+        let balancers = world
+            .alert_on((LOAD_BALANCERS_DOWN, cloud), as_it_is)
+            .await?;
+        let waits_for = world.waits_for(balancers).await?;
+        assert_eq!(waits_for, BTreeSet::from([rabbitmq]));
+        clouds.push((rabbitmq, compute, balancers));
+    }
+    sqlx::query(r#"DELETE FROM "MonitorDependency""#)
+        .execute(&world.pool)
+        .await?;
+    for _ in 0..2 {
+        assert_eq!(link_older_monitors(&world.pool, &world.svc).await?, 2);
+    }
+    for (rabbitmq, compute, balancers) in clouds {
+        let waits_for = world.waits_for(balancers).await?;
+        assert_eq!(waits_for, BTreeSet::from([rabbitmq]));
+        assert_eq!(world.waits_for(compute).await?, BTreeSet::new());
+    }
     Ok(())
 }
 

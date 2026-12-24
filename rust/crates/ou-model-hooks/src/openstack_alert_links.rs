@@ -5,7 +5,8 @@
 //! monitor that is one of the alerts OneUptime recommends for a cloud waits for the monitors of
 //! what it stands on, and the monitors of what stands on it wait for it, whichever was made
 //! first. These are the links of a monitor's Dependencies page, where a person can take one off:
-//! only a new monitor is linked, so nothing puts it back.
+//! only a new monitor is linked, so nothing puts it back. The older monitors of an alert that
+//! came to the list later are linked once ([`link_older_monitors`]).
 //!
 //! An alert is known by what its monitor watches ([`step_fingerprint`]). Once somebody has
 //! changed that, the monitor is not the alert any more.
@@ -35,6 +36,22 @@ const WAITS_FOR: &[&str] = &["dependsOnMonitors"];
 
 /// The name of the cloud in the list of the alerts.
 const ANY_CLOUD: &str = "{{cloud}}";
+
+/// The alerts that waited for nothing at first.
+const LISTED_LATER: [&str; 9] = [
+    "openstack-bare-metal-conductor-down",
+    "openstack-database-api-down",
+    "openstack-dns-api-down",
+    "openstack-key-manager-api-down",
+    "openstack-load-balancer-api-down",
+    "openstack-metric-api-down",
+    "openstack-object-store-api-down",
+    "openstack-share-service-down",
+    "openstack-shared-file-systems-api-down",
+];
+
+/// How many monitors [`link_older_monitors`] reads at a time.
+const MONITORS_AT_A_TIME: i64 = 500;
 
 /// The alerts that wait for another one, or have others waiting for them: a list made from the
 /// Dashboard's templates (`CHILDREN_OF_PARENT_TEMPLATE`), which a TypeScript test holds it to.
@@ -85,6 +102,36 @@ pub(crate) async fn link_new_monitor(
             "Could not link a new monitor to its cloud's others"
         );
     })
+}
+
+/// Links the monitors that were made while their alerts waited for nothing yet, and says how many
+/// there are. It runs once: after that a person may have taken a link off.
+pub async fn link_older_monitors(pool: &PgPool, service: &PgService) -> Result<usize, DbError> {
+    let (mut found, mut last) = (0, Uuid::nil());
+    loop {
+        let monitors: Vec<(Uuid, Uuid, Value)> = sqlx::query_as(
+            r#"SELECT "_id", "projectId", "monitorSteps" FROM "Monitor"
+               WHERE "_id" > $1 AND "monitorType" = 'OpenStack' AND "monitorSteps" IS NOT NULL
+                 AND "deletedAt" IS NULL
+               ORDER BY "_id" LIMIT $2"#,
+        )
+        .bind(last)
+        .bind(MONITORS_AT_A_TIME)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| database(&error))?;
+        let Some((id, ..)) = monitors.last() else {
+            return Ok(found);
+        };
+        last = *id;
+        for (monitor, project, steps) in &monitors {
+            let alert = steps_in(steps).find_map(alert_of);
+            if let Some((alert, cloud)) = alert.filter(|(alert, _)| LISTED_LATER.contains(alert)) {
+                link(pool, service, (*project, *monitor), (alert, &cloud)).await?;
+                found += 1;
+            }
+        }
+    }
 }
 
 async fn link(
@@ -172,7 +219,7 @@ async fn link(
 mod tests {
     use super::*;
 
-    /// Steps as the Dashboard sends them for three of the alerts.
+    /// Steps as the Dashboard sends them for four of the alerts.
     const STEPS: &str = include_str!("../tests/fixtures/openstack_alert_steps.json");
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -180,7 +227,7 @@ mod tests {
     #[test]
     fn a_step_is_the_alert_whose_template_it_was_made_from() -> TestResult {
         let steps: HashMap<String, Value> = serde_json::from_str(&STEPS.replace(ANY_CLOUD, "ops"))?;
-        assert_eq!(steps.len(), 3);
+        assert_eq!(steps.len(), 4);
         for (alert, mut step) in steps {
             let step = step["value"].as_object_mut().ok_or("no step")?;
             assert_eq!(alert_of(step), Some((alert.as_str(), "ops".to_string())));
@@ -198,5 +245,9 @@ mod tests {
         let named: BTreeSet<&String> = waiting.chain(ALERTS.waited_for_by.keys()).collect();
         assert_eq!(named, ALERTS.watches.keys().collect());
         assert!(named.len() > 30);
+        for alert in LISTED_LATER {
+            let mut waiting = ALERTS.waited_for_by.values();
+            assert!(waiting.any(|waiting| waiting.contains(alert)), "{alert}");
+        }
     }
 }
