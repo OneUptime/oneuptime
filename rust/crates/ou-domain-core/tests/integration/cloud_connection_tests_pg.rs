@@ -6,6 +6,8 @@ use super::leaving_a_project_pg::TestResult;
 use super::local_service::LocalService;
 use axum::http::StatusCode;
 use ou_db_pg::testing::fresh_pool;
+use ou_domain_core::cloud_savings::aws::AwsKeys;
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::live_clients::LiveCloudConnectionClient;
 use ou_domain_core::state::{CloudConnectionClient, ConnectionTestContext};
 use ou_testkit::or_skip;
@@ -42,9 +44,22 @@ async fn a_saved_connection_is_tested_with_what_its_form_would_store() -> TestRe
     .execute(&pool)
     .await?;
     let aws = LocalService::start().await?;
-    aws.answer("/", StatusCode::OK, json!(WHO_AM_I));
+    aws.answer("/aws/sts/us-east-1/", StatusCode::OK, json!(WHO_AM_I));
+    // Its one VM is in a Region that the saved connection does not read.
+    let vm = json!({
+        "Namespace": "AWS/EC2",
+        "MetricName": "CPUUtilization",
+        "Dimensions": [{ "Name": "InstanceId", "Value": "i-0a1b2c3d4e5f60718" }],
+    });
+    let listed = json!({ "Metrics": [vm] });
+    aws.answer("/aws/monitoring/eu-west-1/", StatusCode::OK, listed);
+    let of_the_server = AwsKeys {
+        access_key_id: "AKIASERVER".to_string(),
+        secret_access_key: "a made-up secret of the server".to_string(),
+        session_token: None,
+    };
     let client = LiveCloudConnectionClient::new(pool.clone())
-        .with_probe_override_url(aws.url(""))
+        .with_clouds(Clouds::local(&aws.url(""), of_the_server)?)
         .with_encryption_secrets(SECRET, None);
     let ctx = ConnectionTestContext {
         project_id: Some(project.to_string()),
@@ -59,12 +74,17 @@ async fn a_saved_connection_is_tested_with_what_its_form_would_store() -> TestRe
     });
     let answer = client.test_connection(&ctx, &form).await?;
     assert_eq!(answer["status"], "pass", "{answer}");
-    assert_eq!(answer["regions"], json!([]), "{answer}");
+    let regions = json!([{ "region": "eu-west-1", "count": 1 }]);
+    assert_eq!(answer["regions"], regions, "{answer}");
     let asked = aws.take_asked();
-    assert!(!asked.is_empty());
+    let sign_ins: Vec<_> = asked
+        .iter()
+        .filter(|request| request.path.starts_with("/aws/sts/"))
+        .map(|request| String::from_utf8_lossy(&request.body))
+        .collect();
+    assert_eq!(sign_ins.len(), 1, "{sign_ins:?}");
+    assert!(sign_ins[0].contains("Action=GetCallerIdentity"));
     for request in &asked {
-        let body = String::from_utf8_lossy(&request.body);
-        assert!(body.contains("Action=GetCallerIdentity"), "{body}");
         let signed = request.headers["authorization"].to_str()?;
         assert!(signed.contains(KEY_ID), "{signed}");
     }

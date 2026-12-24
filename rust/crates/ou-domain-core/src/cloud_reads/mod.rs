@@ -35,7 +35,8 @@
 //!   and AWS Health ([`aws_changes`]), the Azure Activity Log ([`azure_changes`]), Google Cloud's
 //!   audit log and Service Health ([`gcp_changes`]), written once each ([`changes`]) from where
 //!   the last read stopped ([`change_window`]);
-//! - [`look_back`]: the same, read for an investigation as it starts.
+//! - [`look_back`]: the same, read for an investigation as it starts;
+//! - [`first_look`]: what a test of a connection finds of all this before the first read.
 
 pub mod account_reads;
 pub mod added_metric_readers;
@@ -60,6 +61,7 @@ pub mod change_window;
 pub mod changes;
 pub mod collection;
 pub mod collector_queues;
+pub mod first_look;
 pub mod gcp_added;
 pub mod gcp_catalog;
 pub mod gcp_changes;
