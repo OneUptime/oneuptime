@@ -437,7 +437,7 @@ impl NetworkCheckOptions {
             target.port
         ))
         .map_err(|err| err.to_string())?;
-        let way = |url| {
+        let way = |url: &Url| {
             let way = self.proxies.proxy_for(url);
             way.map_err(|problem| problem.to_string())
         };

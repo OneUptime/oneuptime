@@ -298,7 +298,7 @@ fn is_in_range(address: IpAddr, base: &str, prefix: &str) -> bool {
     let is_v6 = base.contains(':');
     // Only an IPv6 address is written in brackets.
     let base = if is_v6 { bare_host(base) } else { base };
-    let is_written_plainly = prefix == "0" || prefix.starts_with(|c| matches!(c, '1'..='9'));
+    let is_written_plainly = prefix == "0" || prefix.starts_with(|c: char| matches!(c, '1'..='9'));
     let (Some(base), Ok(prefix), true) =
         (address_of(base), prefix.parse::<u32>(), is_written_plainly)
     else {

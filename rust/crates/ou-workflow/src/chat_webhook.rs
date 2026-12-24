@@ -457,6 +457,9 @@ mod tests {
         let said = [
             Unanswered::Other(format!("{tunnel}unsuccessful")),
             Unanswered::Other(format!("{tunnel}proxy authorization required")),
+            Unanswered::Other(format!(
+                "{tunnel}failed to create underlying connection: dns error"
+            )),
             Unanswered::NotSent("The outbound proxy cannot be used.".to_string()),
             Unanswered::HungUp,
         ]
@@ -470,6 +473,7 @@ mod tests {
             [
                 "The outbound proxy did not open a connection to hooks.slack.com:443, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.",
                 "The outbound proxy answered 407 Proxy Authentication Required: it did not take OneUptime's user name and password, so the request to hooks.slack.com:443 was not sent. Ask whoever runs this OneUptime server to check the user name and password in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY.",
+                "The outbound proxy could not be reached, so the request to hooks.slack.com:443 was not sent. Ask whoever runs this OneUptime server to check the proxy set in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY.",
                 "The outbound proxy cannot be used.",
                 "Could not reach Slack (ECONNRESET).",
             ]
