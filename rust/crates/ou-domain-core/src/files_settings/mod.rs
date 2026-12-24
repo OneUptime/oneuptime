@@ -42,7 +42,7 @@ pub(super) use ou_db_pg::{
     find_table, plan_required_message, DatabaseRequestType, InteractionProps, PlanType, UserType,
 };
 pub(super) use ou_notifications::node_url::refused_value;
-pub(super) use ou_notifications::telephony_config::load_server_telephony_config_with_pool;
+pub(super) use ou_notifications::telephony_config::ServerTelephonyConfig;
 pub(super) use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
     CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayPayloadInput, TelephonyProviderKind,

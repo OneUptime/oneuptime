@@ -1,18 +1,16 @@
-//! Unified server telephony/messaging configuration loader (environment first,
-//! else `GlobalConfig` per send/request), high-risk country pricing, GSM-7 owner
-//! SMS shortening (`NotificationSms`), owner email burst bundling (`EmailRollupWriter`),
-//! user-local timestamp formatting, and channel verification message builders
-//! (`#14451`, `#14454`, `#14455`, `#14422`).
+//! What the server's own SMS and calls go out through ([`ServerTelephonyConfig`]), high-risk
+//! country pricing, GSM-7 owner SMS shortening (`NotificationSms`), owner email burst bundling
+//! (`EmailRollupWriter`), user-local timestamp formatting, and channel verification message
+//! builders (`#14451`, `#14454`, `#14455`, `#14422`).
 
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
 use ou_wire::is_empty_error_phrase;
 use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
@@ -21,585 +19,16 @@ use crate::email_templates::EmailEnvelope;
 /// The category (`RollupCategory`'s stored value) an email of a
 /// `UserNotificationSetting.eventType` rolls up in, from Node's table.
 pub use crate::rollup_category::rollup_category_for_event;
-use crate::router::alt_callbacks::{parse_telephony_provider_kind, provider_kind_db_name};
 use crate::tzif::to_local_wall_clock;
-use crate::voice_sms::{
-    parse_secrets_object, write_code_for_call, AlternativeProviderConfig, CallAndSmsGatewayClient,
-    ProviderOwner, ProviderSettings, TelephonyProviderKind, TwilioClient, TwimlStep,
-};
+use crate::voice_sms::{write_code_for_call, TwimlStep};
 
-const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
+mod server;
+mod twilio_variables;
 
-// ============================================================================
-// 1. Unified Server Telephony & Messaging Loader (#14454 Finding 3, #14455 Finding 5)
-// ============================================================================
-
-/// Server-wide Twilio account configuration resolved from environment or `GlobalConfig`.
-#[derive(Debug, Clone)]
-pub struct ServerTwilioConfig {
-    pub account_sid: String,
-    pub auth_token: String,
-    pub primary_phone_number: String,
-    pub secondary_phone_numbers: Vec<String>,
-    pub sms_phone_numbers: Vec<String>,
-    pub used_for: String,
-    pub call_voice: Option<String>,
-}
-
-impl ServerTwilioConfig {
-    /// Whether this server Twilio account is permitted to send SMS (`usedFor` parity).
-    pub fn can_send_sms(&self) -> bool {
-        let u = self.used_for.trim();
-        u.is_empty()
-            || u.eq_ignore_ascii_case("Calls and SMS")
-            || u.eq_ignore_ascii_case("SMS only")
-            || u.eq_ignore_ascii_case("SmsOnly")
-            || u.eq_ignore_ascii_case("Both")
-    }
-
-    /// Whether this server Twilio account is permitted to place voice calls (`usedFor` parity).
-    pub fn can_send_calls(&self) -> bool {
-        let u = self.used_for.trim();
-        u.is_empty()
-            || u.eq_ignore_ascii_case("Calls and SMS")
-            || u.eq_ignore_ascii_case("Calls only")
-            || u.eq_ignore_ascii_case("CallsOnly")
-            || u.eq_ignore_ascii_case("Both")
-    }
-
-    /// Preferred "From" phone number for SMS sends (first SMS-specific number, else primary).
-    pub fn sms_from_number(&self) -> &str {
-        self.sms_phone_numbers
-            .first()
-            .map(String::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&self.primary_phone_number)
-    }
-
-    /// Builds a [`TwilioClient`] for SMS (`is_call == false`) or voice calls (`is_call == true`).
-    pub fn to_client(&self, is_call: bool, base_url_override: Option<String>) -> TwilioClient {
-        let from = if is_call {
-            self.primary_phone_number.clone()
-        } else {
-            self.sms_from_number().to_owned()
-        };
-        TwilioClient::new(
-            self.account_sid.clone(),
-            self.auth_token.clone(),
-            from,
-            base_url_override,
-        )
-    }
-}
-
-/// Server-wide WhatsApp Cloud API configuration resolved from `GlobalConfig` / environment.
-#[derive(Debug, Clone, Default)]
-pub struct ServerWhatsAppConfig {
-    pub access_token: Option<String>,
-    pub phone_number_id: Option<String>,
-    pub app_secret: Option<String>,
-    pub webhook_verify_token: Option<String>,
-}
-
-/// Server-wide Telegram Bot configuration resolved from `GlobalConfig`.
-#[derive(Debug, Clone, Default)]
-pub struct ServerTelegramConfig {
-    pub bot_token: Option<String>,
-    pub bot_username: Option<String>,
-    pub webhook_secret_token: Option<String>,
-    pub poll_for_updates: bool,
-}
-
-/// Server-wide Call & SMS Gateway configuration resolved from `GlobalConfig` / environment.
-#[derive(Debug, Clone)]
-pub struct ServerGatewayConfig {
-    pub url: String,
-    pub secret: String,
-}
-
-impl ServerGatewayConfig {
-    pub fn to_client(&self) -> CallAndSmsGatewayClient {
-        CallAndSmsGatewayClient::new(self.url.clone(), self.secret.clone())
-    }
-}
-
-/// Complete server-level telephony, WhatsApp, and Telegram configuration read fresh
-/// per send/request (environment overrides `GlobalConfig`, matching Node's `Config.ts`).
-#[derive(Debug, Clone, Default)]
-pub struct ServerTelephonyConfig {
-    pub twilio: Option<ServerTwilioConfig>,
-    pub gateway: Option<ServerGatewayConfig>,
-    pub sms_alt_provider: Option<AlternativeProviderConfig>,
-    pub call_alt_provider: Option<AlternativeProviderConfig>,
-    pub whatsapp: ServerWhatsAppConfig,
-    pub telegram: ServerTelegramConfig,
-}
-
-impl ServerTelephonyConfig {
-    /// Returns `(account_sid, auth_token, from_number)` when server Twilio is configured
-    /// and allowed for SMS (`is_call == false`) or calls (`is_call == true`).
-    pub fn twilio_credentials(&self, is_call: bool) -> Option<(String, String, String)> {
-        let tw = self.twilio.as_ref()?;
-        if is_call {
-            if !tw.can_send_calls() || tw.primary_phone_number.is_empty() {
-                return None;
-            }
-            Some((
-                tw.account_sid.clone(),
-                tw.auth_token.clone(),
-                tw.primary_phone_number.clone(),
-            ))
-        } else {
-            if !tw.can_send_sms() {
-                return None;
-            }
-            let from = tw.sms_from_number();
-            if from.is_empty() {
-                return None;
-            }
-            Some((
-                tw.account_sid.clone(),
-                tw.auth_token.clone(),
-                from.to_owned(),
-            ))
-        }
-    }
-
-    /// Returns server Twilio auth token if configured (for webhook verification).
-    pub fn twilio_auth_token(&self) -> Option<&str> {
-        self.twilio
-            .as_ref()
-            .map(|t| t.auth_token.as_str())
-            .filter(|s| !s.is_empty())
-    }
-
-    /// Returns `(url, secret)` when Call & SMS Gateway is configured on this server.
-    pub fn gateway_config(&self) -> Option<(String, String)> {
-        let gw = self.gateway.as_ref()?;
-        Some((gw.url.clone(), gw.secret.clone()))
-    }
-
-    /// Finds the provider of the SMS and of the calls, where the environment names none.
-    fn add_channel_providers(&mut self, sms: &ChannelColumns, call: &ChannelColumns) {
-        let gateway = self.gateway.as_ref();
-        let sms_provider = channel_provider(sms, call, gateway, false);
-        let call_provider = channel_provider(call, sms, gateway, true);
-        self.sms_alt_provider = self.sms_alt_provider.take().or(sms_provider);
-        self.call_alt_provider = self.call_alt_provider.take().or(call_provider);
-    }
-
-    /// What the webhooks of `kind` about the messages this server sends on its own account (its
-    /// calls, when `is_call`) are checked with. None when that channel is another provider's, or
-    /// has no such secret.
-    pub fn webhook_secret(&self, kind: TelephonyProviderKind, is_call: bool) -> Option<&str> {
-        let channel = if is_call {
-            &self.call_alt_provider
-        } else {
-            &self.sms_alt_provider
-        };
-        let config = channel.as_ref().filter(|config| config.kind == kind)?;
-        config.webhook_secret.as_deref()
-    }
-}
-
-fn split_csv_numbers(raw: Option<&str>) -> Vec<String> {
-    raw.unwrap_or("")
-        .split([',', '\n'])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
-fn non_empty_env(get_env: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
-    get_env(name)
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty())
-}
-
-fn parse_env_alt_provider(
-    get_env: &dyn Fn(&str) -> Option<String>,
-    provider_key: &str,
-    config_json_key: &str,
-    secrets_json_key: &str,
-) -> Option<AlternativeProviderConfig> {
-    let kind = parse_telephony_provider_kind(&non_empty_env(get_env, provider_key)?)?;
-    let object = |name| parse_secrets_object(non_empty_env(get_env, name).as_deref());
-    let saved = ProviderSettings::new(object(config_json_key), object(secrets_json_key));
-    AlternativeProviderConfig::from_saved(kind, ProviderOwner::Server, saved)
-}
-
-/// What `GlobalConfig` has for the server's SMS, or for its calls.
-struct ChannelColumns {
-    /// The provider chosen for them.
-    provider: Option<String>,
-    settings: Map<String, Value>,
-    secrets: Map<String, Value>,
-}
-
-impl ChannelColumns {
-    fn new(provider: Option<String>, settings: Option<&Value>, secrets: Option<&str>) -> Self {
-        Self {
-            provider,
-            settings: settings
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default(),
-            secrets: parse_secrets_object(secrets),
-        }
-    }
-
-    /// The provider chosen, when it is one that can do it.
-    fn chosen(&self, is_call: bool) -> Option<TelephonyProviderKind> {
-        parse_telephony_provider_kind(self.provider.as_deref()?).filter(|kind| kind.can(is_call))
-    }
-}
-
-/// What is saved for `kind`. The dashboard saves it under the provider's name, so that what was
-/// typed for another one is there when an admin goes back to it (Node `extractProviderBucket`).
-fn saved_for(kind: TelephonyProviderKind, saved: &Map<String, Value>) -> Map<String, Value> {
-    if let Some(Value::Object(own)) = saved.get(provider_kind_db_name(kind)) {
-        return own.clone();
-    }
-    if saved.values().all(Value::is_object) {
-        // Others' alone.
-        return Map::new();
-    }
-    saved.clone()
-}
-
-/// The provider that sends the SMS, or makes the calls, of `channel`, unless it is Twilio (Node
-/// `CallAndSmsProviderResolver.getGlobalProviderSettings`). What `channel` has no settings or no
-/// secrets for is taken from the `other` one: who uses a provider for both types them once.
-fn channel_provider(
-    channel: &ChannelColumns,
-    other: &ChannelColumns,
-    gateway: Option<&ServerGatewayConfig>,
-    is_call: bool,
-) -> Option<AlternativeProviderConfig> {
-    let Some(kind) = channel.chosen(is_call) else {
-        return gateway.map(gateway_to_alt_config);
-    };
-    let first_filled = |own, others| {
-        let own = saved_for(kind, own);
-        if own.is_empty() {
-            saved_for(kind, others)
-        } else {
-            own
-        }
-    };
-    let saved = ProviderSettings::new(
-        first_filled(&channel.settings, &other.settings),
-        first_filled(&channel.secrets, &other.secrets),
-    );
-    let config = AlternativeProviderConfig::from_saved(kind, ProviderOwner::Server, saved)?;
-    match gateway {
-        // Set up before there was a provider for each channel.
-        Some(gateway) if kind == TelephonyProviderKind::Gateway && config.base_url.is_empty() => {
-            Some(gateway_to_alt_config(gateway))
-        }
-        _ => Some(config),
-    }
-}
-
-fn pg_row_str(row: &PgRow, col: &str) -> Option<String> {
-    let val = row.get(col)?;
-    if val.is_null() {
-        return None;
-    }
-    if let Some(s) = val.as_str() {
-        let t = s.trim();
-        return (!t.is_empty()).then(|| t.to_owned());
-    }
-    if let Some(obj) = val.as_object() {
-        if let Some(s) = obj.get("value").and_then(Value::as_str) {
-            let t = s.trim();
-            return (!t.is_empty()).then(|| t.to_owned());
-        }
-    }
-    None
-}
-
-/// Loads [`ServerTelephonyConfig`] from environment first, falling back to `GlobalConfig`
-/// via [`PgService`] (which automatically decrypts every encrypted `GlobalConfig` column).
-/// When `GlobalConfig` cannot be read, what the environment says is all there is to send with.
-pub async fn load_server_telephony_config_via_service(
-    service: &PgService,
-    get_env: &(dyn Fn(&str) -> Option<String> + Sync),
-) -> ServerTelephonyConfig {
-    read_server_telephony_config(service, get_env)
-        .await
-        .unwrap_or_else(|_| load_env_telephony_portion(get_env))
-}
-
-/// [`load_server_telephony_config_via_service`], with an error when `GlobalConfig` cannot be read.
-pub(crate) async fn read_server_telephony_config(
-    service: &PgService,
-    get_env: &(dyn Fn(&str) -> Option<String> + Sync),
-) -> Result<ServerTelephonyConfig, DbError> {
-    let mut cfg = load_env_telephony_portion(get_env);
-
-    let Some(table) = find_table("GlobalConfig") else {
-        return Ok(cfg);
-    };
-    let Some(row) = service
-        .find_one_by_id(table, GLOBAL_CONFIG_ID, None, &InteractionProps::root())
-        .await?
-    else {
-        return Ok(cfg);
-    };
-
-    if cfg.twilio.is_none() {
-        if let (Some(sid), Some(tok), Some(primary)) = (
-            pg_row_str(&row, "twilioAccountSID"),
-            pg_row_str(&row, "twilioAuthToken"),
-            pg_row_str(&row, "twilioPrimaryPhoneNumber"),
-        ) {
-            cfg.twilio = Some(ServerTwilioConfig {
-                account_sid: sid,
-                auth_token: tok,
-                primary_phone_number: primary,
-                secondary_phone_numbers: split_csv_numbers(
-                    pg_row_str(&row, "twilioSecondaryPhoneNumbers").as_deref(),
-                ),
-                sms_phone_numbers: split_csv_numbers(
-                    pg_row_str(&row, "twilioSmsPhoneNumbers").as_deref(),
-                ),
-                used_for: pg_row_str(&row, "twilioUsedFor")
-                    .unwrap_or_else(|| "Calls and SMS".to_owned()),
-                call_voice: pg_row_str(&row, "twilioCallVoice"),
-            });
-        }
-    }
-
-    let gw_provider = pg_row_str(&row, "callAndSmsProvider");
-    let gw_url = pg_row_str(&row, "callAndSmsGatewayUrl");
-    let gw_secret = pg_row_str(&row, "callAndSmsGatewaySecret");
-    if cfg.gateway.is_none() {
-        let is_gateway_mode = gw_provider.as_deref().is_some_and(|p| {
-            p.eq_ignore_ascii_case("Gateway") || p.eq_ignore_ascii_case("CallAndSmsGateway")
-        });
-        if is_gateway_mode || (gw_url.is_some() && gw_secret.is_some()) {
-            if let (Some(url), Some(secret)) = (gw_url.clone(), gw_secret.clone()) {
-                cfg.gateway = Some(ServerGatewayConfig { url, secret });
-            }
-        }
-    }
-
-    let channel = |provider: &str, settings: &str, secrets: &str| {
-        ChannelColumns::new(
-            pg_row_str(&row, provider),
-            row.get(settings),
-            pg_row_str(&row, secrets).as_deref(),
-        )
-    };
-    cfg.add_channel_providers(
-        &channel("smsProvider", "smsProviderConfig", "smsProviderSecrets"),
-        &channel("callProvider", "callProviderConfig", "callProviderSecrets"),
-    );
-
-    cfg.whatsapp = ServerWhatsAppConfig {
-        access_token: pg_row_str(&row, "metaWhatsAppAccessToken"),
-        phone_number_id: pg_row_str(&row, "metaWhatsAppPhoneNumberId"),
-        app_secret: pg_row_str(&row, "metaWhatsAppAppSecret"),
-        webhook_verify_token: pg_row_str(&row, "metaWhatsAppWebhookVerifyToken"),
-    };
-    cfg.telegram = ServerTelegramConfig {
-        bot_token: pg_row_str(&row, "telegramBotToken"),
-        bot_username: pg_row_str(&row, "telegramBotUsername"),
-        webhook_secret_token: pg_row_str(&row, "telegramWebhookSecretToken"),
-        poll_for_updates: row
-            .get("telegramPollForUpdates")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-    };
-
-    Ok(cfg)
-}
-
-/// Loads [`ServerTelephonyConfig`] from environment first, else `GlobalConfig` via raw `PgPool`
-/// and a caller-provided decryption closure (for `ou-workers` / `ou-domain-incidents`).
-pub async fn load_server_telephony_config_with_pool<F>(
-    pool: &PgPool,
-    get_env: &(dyn Fn(&str) -> Option<String> + Sync),
-    decrypt: F,
-) -> ServerTelephonyConfig
-where
-    F: Fn(Option<String>) -> Option<String> + Send + Sync,
-{
-    let mut cfg = load_env_telephony_portion(get_env);
-
-    let row = match sqlx::query(
-        r#"SELECT "twilioAccountSID", "twilioAuthToken", "twilioPrimaryPhoneNumber",
-                  "twilioSecondaryPhoneNumbers", "twilioSmsPhoneNumbers", "twilioUsedFor",
-                  "twilioCallVoice", "callAndSmsProvider", "callAndSmsGatewayUrl",
-                  "callAndSmsGatewaySecret", "smsProvider", "smsProviderConfig",
-                  "smsProviderSecrets", "callProvider", "callProviderConfig",
-                  "callProviderSecrets", "metaWhatsAppAccessToken", "metaWhatsAppPhoneNumberId",
-                  "metaWhatsAppAppSecret", "metaWhatsAppWebhookVerifyToken",
-                  "telegramBotToken", "telegramBotUsername", "telegramWebhookSecretToken",
-                  COALESCE("telegramPollForUpdates", FALSE) AS "telegramPollForUpdates"
-           FROM "GlobalConfig"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(GLOBAL_CONFIG_ID)
-    .fetch_optional(pool)
-    .await
-    {
-        Ok(Some(row)) => row,
-        _ => return cfg,
-    };
-
-    let str_col = |col: &str| -> Option<String> {
-        row.try_get::<Option<String>, _>(col)
-            .ok()
-            .flatten()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-    };
-    let dec_col = |col: &str| -> Option<String> { decrypt(str_col(col)) };
-
-    if cfg.twilio.is_none() {
-        if let (Some(sid), Some(tok), Some(primary)) = (
-            str_col("twilioAccountSID"),
-            dec_col("twilioAuthToken"),
-            str_col("twilioPrimaryPhoneNumber"),
-        ) {
-            cfg.twilio = Some(ServerTwilioConfig {
-                account_sid: sid,
-                auth_token: tok,
-                primary_phone_number: primary,
-                secondary_phone_numbers: split_csv_numbers(
-                    str_col("twilioSecondaryPhoneNumbers").as_deref(),
-                ),
-                sms_phone_numbers: split_csv_numbers(str_col("twilioSmsPhoneNumbers").as_deref()),
-                used_for: str_col("twilioUsedFor").unwrap_or_else(|| "Calls and SMS".to_owned()),
-                call_voice: str_col("twilioCallVoice"),
-            });
-        }
-    }
-
-    let gw_provider = str_col("callAndSmsProvider");
-    let gw_url = str_col("callAndSmsGatewayUrl");
-    let gw_secret = dec_col("callAndSmsGatewaySecret");
-    if cfg.gateway.is_none() {
-        let is_gateway_mode = gw_provider.as_deref().is_some_and(|p| {
-            p.eq_ignore_ascii_case("Gateway") || p.eq_ignore_ascii_case("CallAndSmsGateway")
-        });
-        if is_gateway_mode || (gw_url.is_some() && gw_secret.is_some()) {
-            if let (Some(url), Some(secret)) = (gw_url, gw_secret) {
-                cfg.gateway = Some(ServerGatewayConfig { url, secret });
-            }
-        }
-    }
-
-    let channel = |provider: &str, settings: &str, secrets: &str| {
-        let settings: Option<Value> = row.try_get(settings).ok().flatten();
-        ChannelColumns::new(
-            str_col(provider),
-            settings.as_ref(),
-            dec_col(secrets).as_deref(),
-        )
-    };
-    cfg.add_channel_providers(
-        &channel("smsProvider", "smsProviderConfig", "smsProviderSecrets"),
-        &channel("callProvider", "callProviderConfig", "callProviderSecrets"),
-    );
-
-    cfg.whatsapp = ServerWhatsAppConfig {
-        access_token: dec_col("metaWhatsAppAccessToken"),
-        phone_number_id: str_col("metaWhatsAppPhoneNumberId"),
-        app_secret: dec_col("metaWhatsAppAppSecret"),
-        webhook_verify_token: dec_col("metaWhatsAppWebhookVerifyToken"),
-    };
-    cfg.telegram = ServerTelegramConfig {
-        bot_token: dec_col("telegramBotToken"),
-        bot_username: str_col("telegramBotUsername"),
-        webhook_secret_token: dec_col("telegramWebhookSecretToken"),
-        poll_for_updates: row
-            .try_get::<bool, _>("telegramPollForUpdates")
-            .unwrap_or(false),
-    };
-
-    cfg
-}
-
-fn load_env_telephony_portion(get_env: &dyn Fn(&str) -> Option<String>) -> ServerTelephonyConfig {
-    let mut cfg = ServerTelephonyConfig::default();
-
-    if let (Some(sid), Some(tok), Some(primary)) = (
-        non_empty_env(get_env, "GLOBAL_TWILIO_ACCOUNT_SID"),
-        non_empty_env(get_env, "GLOBAL_TWILIO_AUTH_TOKEN"),
-        non_empty_env(get_env, "GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER"),
-    ) {
-        cfg.twilio = Some(ServerTwilioConfig {
-            account_sid: sid,
-            auth_token: tok,
-            primary_phone_number: primary,
-            secondary_phone_numbers: split_csv_numbers(
-                non_empty_env(get_env, "GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS").as_deref(),
-            ),
-            sms_phone_numbers: split_csv_numbers(
-                non_empty_env(get_env, "GLOBAL_TWILIO_SMS_PHONE_NUMBERS").as_deref(),
-            ),
-            used_for: non_empty_env(get_env, "GLOBAL_TWILIO_USED_FOR")
-                .unwrap_or_else(|| "Calls and SMS".to_owned()),
-            call_voice: non_empty_env(get_env, "GLOBAL_TWILIO_CALL_VOICE"),
-        });
-    }
-
-    cfg.sms_alt_provider = parse_env_alt_provider(
-        get_env,
-        "GLOBAL_SMS_PROVIDER",
-        "GLOBAL_SMS_PROVIDER_CONFIG_JSON",
-        "GLOBAL_SMS_PROVIDER_SECRETS_JSON",
-    );
-    cfg.call_alt_provider = parse_env_alt_provider(
-        get_env,
-        "GLOBAL_CALL_PROVIDER",
-        "GLOBAL_CALL_PROVIDER_CONFIG_JSON",
-        "GLOBAL_CALL_PROVIDER_SECRETS_JSON",
-    );
-
-    if let Some(ref sms) = cfg.sms_alt_provider {
-        if sms.kind == TelephonyProviderKind::Gateway
-            && !sms.base_url.is_empty()
-            && !sms.api_key.is_empty()
-        {
-            cfg.gateway = Some(ServerGatewayConfig {
-                url: sms.base_url.clone(),
-                secret: sms.api_key.clone(),
-            });
-        }
-    }
-    if cfg.gateway.is_none() {
-        if let Some(ref call) = cfg.call_alt_provider {
-            if call.kind == TelephonyProviderKind::Gateway
-                && !call.base_url.is_empty()
-                && !call.api_key.is_empty()
-            {
-                cfg.gateway = Some(ServerGatewayConfig {
-                    url: call.base_url.clone(),
-                    secret: call.api_key.clone(),
-                });
-            }
-        }
-    }
-
-    cfg
-}
-
-fn gateway_to_alt_config(gw: &ServerGatewayConfig) -> AlternativeProviderConfig {
-    AlternativeProviderConfig {
-        kind: TelephonyProviderKind::Gateway,
-        base_url: gw.url.clone(),
-        api_key: gw.secret.clone(),
-        ..AlternativeProviderConfig::default()
-    }
-}
+pub use server::{SentThrough, ServerTelegramConfig, ServerTelephonyConfig, ServerWhatsAppConfig};
 
 // ============================================================================
-// 2. High-Risk Country Dialing Codes (#14454 Finding 5)
+// 1. High-Risk Country Dialing Codes (#14454 Finding 5)
 // ============================================================================
 
 /// Country dialing codes flagged as high-risk for IRSF / SMS pumping fraud
@@ -633,7 +62,7 @@ pub fn is_high_risk_phone_number(phone_number: &str) -> bool {
 }
 
 // ============================================================================
-// 3. GSM-7 Owner SMS Shortening (`NotificationSms.ts` + `Gsm7Text.ts`, #14422 Finding 4)
+// 2. GSM-7 Owner SMS Shortening (`NotificationSms.ts` + `Gsm7Text.ts`, #14422 Finding 4)
 // ============================================================================
 
 /// Standard footer appended to team-member notification SMS (`NOTIFICATION_SMS_TURN_OFF`).
@@ -797,7 +226,7 @@ pub fn to_gsm7_message(text: &str) -> String {
 }
 
 // ============================================================================
-// 3b. A whole text message as OneUptime writes its own (`Gsm7Text.writeSmsMessage`, #15502)
+// 2b. A whole text message as OneUptime writes its own (`Gsm7Text.writeSmsMessage`, #15502)
 // ============================================================================
 
 /// A whole text message as OneUptime writes its own (a status page's to its subscribers,
@@ -1174,7 +603,7 @@ pub fn fit_notification_sms_for_sending(message: &str) -> String {
 }
 
 // ============================================================================
-// 4. Owner Email Burst Bundling (`EmailRollupWriter.ts`, #14422 Finding 4)
+// 3. Owner Email Burst Bundling (`EmailRollupWriter.ts`, #14422 Finding 4)
 // ============================================================================
 
 /// First N owner emails per `(project, user, address, category)` in 30 minutes go immediately.
@@ -1401,7 +830,7 @@ pub async fn record_or_defer_owner_email(
 }
 
 // ============================================================================
-// 5. User-Local Timestamp Formatting (#14422 Finding 2)
+// 4. User-Local Timestamp Formatting (#14422 Finding 2)
 // ============================================================================
 
 /// Formats an instant in the user's preferred IANA timezone and 12h/24h clock format
@@ -1432,7 +861,7 @@ pub fn format_time_in_user_preference(
 }
 
 // ============================================================================
-// 6. Channel Verification Message & Telegram Linking Helpers (#14451 Findings 1 & 2)
+// 5. Channel Verification Message & Telegram Linking Helpers (#14451 Findings 1 & 2)
 // ============================================================================
 
 /// Dashboard-compatible response payload for Telegram linking dialog
@@ -1728,58 +1157,7 @@ mod tests {
     }
 
     #[test]
-    fn telephony_config_transliteration_segments_pg_row_str_and_env_gateway_derivation() {
-        // pg_row_str wrapped {"value": "..."} and non-string
-        let mut row = PgRow::new();
-        row.insert("wrapped".to_owned(), json!({ "value": "  hello  " }));
-        row.insert("blank".to_owned(), json!({ "value": "   " }));
-        row.insert("num".to_owned(), json!(123));
-        assert_eq!(pg_row_str(&row, "wrapped").as_deref(), Some("hello"));
-        assert_eq!(pg_row_str(&row, "blank"), None);
-        assert_eq!(pg_row_str(&row, "num"), None);
-
-        // ServerTelephonyConfig::twilio_credentials primary fallback & gateway derivation from call_alt_provider
-        let env_map = std::collections::HashMap::from([
-            ("GLOBAL_CALL_PROVIDER", "Gateway"),
-            (
-                "GLOBAL_CALL_PROVIDER_CONFIG_JSON",
-                r#"{"url":"https://gw.example.com","fromNumber":"+15550000001"}"#,
-            ),
-            (
-                "GLOBAL_CALL_PROVIDER_SECRETS_JSON",
-                r#"{"secret":"gw-sec-from-call"}"#,
-            ),
-        ]);
-        let derived = load_env_telephony_portion(&|k| env_map.get(k).map(|v| (*v).to_owned()));
-        assert_eq!(
-            derived.gateway_config(),
-            Some((
-                "https://gw.example.com".to_owned(),
-                "gw-sec-from-call".to_owned()
-            ))
-        );
-
-        let tw_only = ServerTelephonyConfig {
-            twilio: Some(ServerTwilioConfig {
-                account_sid: "AC1".to_owned(),
-                auth_token: "tok1".to_owned(),
-                primary_phone_number: "+15550000099".to_owned(),
-                secondary_phone_numbers: vec![],
-                sms_phone_numbers: vec![],
-                used_for: "Calls and SMS".to_owned(),
-                call_voice: None,
-            }),
-            ..ServerTelephonyConfig::default()
-        };
-        assert_eq!(
-            tw_only.twilio_credentials(false),
-            Some((
-                "AC1".to_owned(),
-                "tok1".to_owned(),
-                "+15550000099".to_owned()
-            ))
-        );
-
+    fn telephony_config_transliteration_and_segments() {
         // GSM-7 extended chars + UCS-2 fallback in count_sms_segments
         assert_eq!(count_sms_segments("hello ^€{}[]~|"), 1);
         assert!(count_sms_segments(&"€".repeat(90)) >= 2);
@@ -1820,7 +1198,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn telephony_config_gateway_fallback_and_email_rollup_categories_and_fail_open(
+    async fn telephony_config_email_rollup_categories_and_fail_open(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
@@ -1843,20 +1221,6 @@ mod tests {
         .bind(format!("tcu-{}", user_id.simple()))
         .execute(&pool)
         .await?;
-
-        // GlobalConfig with gateway URL/secret (no smsProvider/callProvider) -> sets both sms_alt_provider and call_alt_provider via gateway_to_alt_config
-        sqlx::query(
-            r#"INSERT INTO "GlobalConfig" ("_id", "callAndSmsGatewayUrl", "callAndSmsGatewaySecret", "createdAt", "updatedAt", "version")
-               VALUES ($1, 'https://gw.test', 'gw-secret', NOW(), NOW(), 1)
-               ON CONFLICT ("_id") DO UPDATE SET "callAndSmsGatewayUrl" = EXCLUDED."callAndSmsGatewayUrl", "callAndSmsGatewaySecret" = EXCLUDED."callAndSmsGatewaySecret""#,
-        )
-        .bind(Uuid::nil())
-        .execute(&pool)
-        .await?;
-        let loaded =
-            load_server_telephony_config_with_pool(&pool, &|_| None, |s| s.to_owned()).await;
-        assert!(loaded.sms_alt_provider.is_some());
-        assert!(loaded.call_alt_provider.is_some());
 
         // EmailRollup across alerts, alert-episodes, incident-episodes, and unknown category + currentStatus/currentStatusColor fallback
         let now = Utc::now();

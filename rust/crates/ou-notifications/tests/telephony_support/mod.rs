@@ -13,7 +13,11 @@ use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::on_call_answers::OnCallKeypadAnswersRelay;
 use ou_notifications::provider_webhooks::vonage_private_key;
 use ou_notifications::router::{NotificationRouterState, ProjectCallSmsConfigRecord};
-use ou_notifications::voice_sms::OutgoingMessage;
+use ou_notifications::telephony_config::{SentThrough, ServerTelephonyConfig};
+use ou_notifications::twilio_numbers::TwilioNumbers;
+use ou_notifications::voice_sms::{
+    OutgoingMessage, ProviderOwner, TelephonyProviderKind, TwilioAccount,
+};
 use ou_notifications::{
     project_call_sms_config_to_alternative_config, AlternativeProviderConfig,
     AlternativeTelephonyDispatcher, TwimlStep,
@@ -46,12 +50,44 @@ pub fn project_config(
         id: "c2b7d1c4-0c39-4a8c-9e6a-6d2f0e7a1b22".to_owned(),
         project_id: "5a0d4d6e-6c0e-4e38-8a55-1f8f5f0b9c11".to_owned(),
         provider_type: Some(provider.to_owned()),
-        twilio_account_sid: None,
-        twilio_auth_token: None,
-        twilio_primary_phone_number: None,
-        twilio_call_voice: None,
         provider_config: Some(settings),
         provider_secrets: Some(secrets.to_string()),
+        ..ProjectCallSmsConfigRecord::default()
+    }
+}
+
+/// The server's settings when its SMS and its calls go out through its gateway at `url`.
+pub fn servers_gateway(url: &str, secret: &str) -> ServerTelephonyConfig {
+    let gateway = || {
+        SentThrough::Other(Box::new(AlternativeProviderConfig {
+            kind: TelephonyProviderKind::Gateway,
+            base_url: url.to_owned(),
+            api_key: secret.to_owned(),
+            ..AlternativeProviderConfig::default()
+        }))
+    };
+    ServerTelephonyConfig {
+        sms: gateway(),
+        calls: gateway(),
+        gateway_secrets: vec![secret.to_owned()],
+        ..ServerTelephonyConfig::default()
+    }
+}
+
+/// The server's settings when both go out through its Twilio account, from `number`.
+pub fn servers_twilio(account_sid: &str, auth_token: &str, number: &str) -> ServerTelephonyConfig {
+    ServerTelephonyConfig {
+        twilio: Some(TwilioAccount {
+            owner: ProviderOwner::Server,
+            account_sid: account_sid.to_owned(),
+            auth_token: auth_token.to_owned(),
+            numbers: TwilioNumbers {
+                primary: Some(number.to_owned()),
+                ..TwilioNumbers::default()
+            },
+            call_voice: None,
+        }),
+        ..ServerTelephonyConfig::default()
     }
 }
 

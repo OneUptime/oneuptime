@@ -54,10 +54,9 @@ use ou_notifications::router::stores::{
     UserPushDeviceRecord,
 };
 use ou_notifications::router::{AuthResolverSessions, NotificationRouterState};
-use ou_notifications::telephony_config::{ServerGatewayConfig, ServerTelephonyConfig};
-use ou_notifications::voice_sms::{
-    AlternativeProviderConfig, AlternativeTelephonyDispatcher, TelephonyProviderKind,
-};
+use ou_notifications::saved_telephony::save_server_telephony;
+use ou_notifications::telephony_config::ServerTelephonyConfig;
+use ou_notifications::voice_sms::AlternativeTelephonyDispatcher;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -68,6 +67,7 @@ use uuid::Uuid;
 use crate::router_support::{
     get_with_headers, post_json, post_json_with_headers, router, send, TestResult,
 };
+use crate::telephony_support::{servers_gateway, servers_twilio};
 
 type HeaderSet = Vec<(String, String)>;
 type ResolverWithHeaders = (Arc<InMemoryAuthResolver>, Vec<HeaderSet>);
@@ -624,15 +624,13 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
 // ============================================================================
 
 #[derive(Debug)]
-struct GatewayOnlyStore {
-    gateway_url: String,
-    gateway_secret: String,
-    twilio: Option<(String, String, String)>,
+struct ServerSettingsStore {
+    telephony: ServerTelephonyConfig,
     health_recorded: Arc<Mutex<Vec<String>>>,
 }
 
 #[async_trait]
-impl NotificationDataStore for GatewayOnlyStore {
+impl NotificationDataStore for ServerSettingsStore {
     async fn find_call_sms_config(
         &self,
         _: &str,
@@ -693,34 +691,7 @@ impl NotificationDataStore for GatewayOnlyStore {
         }])
     }
     async fn load_server_telephony_config(&self) -> Result<ServerTelephonyConfig, DbError> {
-        let mut cfg = ServerTelephonyConfig::default();
-        if !self.gateway_url.is_empty() {
-            cfg.gateway = Some(ServerGatewayConfig {
-                url: self.gateway_url.clone(),
-                secret: self.gateway_secret.clone(),
-            });
-            // As the settings are loaded: the gateway is each channel's provider.
-            let gateway = AlternativeProviderConfig {
-                kind: TelephonyProviderKind::Gateway,
-                base_url: self.gateway_url.clone(),
-                api_key: self.gateway_secret.clone(),
-                ..AlternativeProviderConfig::default()
-            };
-            cfg.sms_alt_provider = Some(gateway.clone());
-            cfg.call_alt_provider = Some(gateway);
-        }
-        if let Some((sid, tok, from)) = &self.twilio {
-            cfg.twilio = Some(ou_notifications::telephony_config::ServerTwilioConfig {
-                account_sid: sid.clone(),
-                auth_token: tok.clone(),
-                primary_phone_number: from.clone(),
-                secondary_phone_numbers: vec![],
-                sms_phone_numbers: vec![],
-                used_for: "Calls and SMS".to_owned(),
-                call_voice: None,
-            });
-        }
-        Ok(cfg)
+        Ok(self.telephony.clone())
     }
     async fn record_server_sending_health(
         &self,
@@ -774,7 +745,7 @@ async fn user_routes_gateway_server_tests_push_smtp_and_aws_identity() -> TestRe
     }));
     let (expo_url, expo_handle) = spawn_axum(expo_app).await?;
 
-    // Mock Twilio accepting messages/calls for server_cfg.twilio_credentials fallback.
+    // Twilio, which accepts what the server's own account sends.
     let tw_app = Router::new().fallback(any(|| async {
         (
             StatusCode::CREATED,
@@ -802,10 +773,8 @@ async fn user_routes_gateway_server_tests_push_smtp_and_aws_identity() -> TestRe
         alternative_dispatcher: Arc::new(
             AlternativeTelephonyDispatcher::new().with_ssrf_policy(localhost_ssrf_policy()),
         ),
-        data_store: Some(Arc::new(GatewayOnlyStore {
-            gateway_url: gw_url.clone(),
-            gateway_secret: "sec-123".to_owned(),
-            twilio: None,
+        data_store: Some(Arc::new(ServerSettingsStore {
+            telephony: servers_gateway(&gw_url, "sec-123"),
             health_recorded: Arc::clone(&recorded),
         })),
         expo_client: Some(Arc::new(ExpoPushClient::new(
@@ -963,21 +932,15 @@ async fn user_routes_gateway_server_tests_push_smtp_and_aws_identity() -> TestRe
         post_json_with_headers(&empty_app, "/server-test/push", &ma_refs, &json!({})).await?;
     assert_eq!(r_push_unset.json()?["result"], "not-set-up");
 
-    // GlobalConfig server_cfg.twilio_credentials fallback (no state.twilio_client)
+    // Through the server's own Twilio account.
     let tw_fb_state = NotificationRouterState {
         auth_resolver: Some(Arc::clone(&auth_dyn)),
         request_sessions: Some(
             Arc::clone(&sessions) as Arc<dyn ou_notifications::router::RequestSessions>
         ),
         twilio_api_base_url_override: Some(tw_url),
-        data_store: Some(Arc::new(GatewayOnlyStore {
-            gateway_url: String::new(),
-            gateway_secret: String::new(),
-            twilio: Some((
-                "AC_SRV".to_owned(),
-                "tok_srv".to_owned(),
-                "+15550000099".to_owned(),
-            )),
+        data_store: Some(Arc::new(ServerSettingsStore {
+            telephony: servers_twilio("AC_SRV", "tok_srv", "+15550000099"),
             health_recorded: Arc::clone(&recorded),
         })),
         ..NotificationRouterState::default()
@@ -2420,22 +2383,19 @@ async fn a4_t3_15_and_16_server_gateway_atomic_cas_timeline_and_plivo_test_answe
     }));
     let (mock_url, mock_handle) = spawn_axum(mock_app).await?;
 
-    // Seed GlobalConfig with a server-level Call & SMS Gateway (A4-T3-15).
-    let gc_uuid = Uuid::try_parse(GLOBAL_CONFIG_ID)?;
-    sqlx::query(
-        r#"INSERT INTO "GlobalConfig" (
-               "_id", "callAndSmsGatewayUrl", "callAndSmsGatewaySecret",
-               "createdAt", "updatedAt", "version"
-           ) VALUES ($1, $2, 'srv-gw-secret', NOW(), NOW(), 1)
-           ON CONFLICT ("_id") DO UPDATE SET
-               "callAndSmsGatewayUrl" = EXCLUDED."callAndSmsGatewayUrl",
-               "callAndSmsGatewaySecret" = EXCLUDED."callAndSmsGatewaySecret",
-               "twilioAccountSID" = NULL,
-               "twilioAuthToken" = NULL"#,
+    // The server's SMS and calls go out through its gateway, which reports what becomes of them.
+    let gateway = json!({
+        "Gateway": { "url": format!("{mock_url}/srv-gw"), "enableStatusCallback": true },
+    });
+    save_server_telephony(
+        &pool,
+        &json!({
+            "smsProvider": "Gateway",
+            "smsProviderConfig": gateway,
+            "smsProviderSecrets": { "Gateway": { "secret": "srv-gw-secret" } },
+            "callProvider": "Gateway",
+        }),
     )
-    .bind(gc_uuid)
-    .bind(format!("{mock_url}/srv-gw"))
-    .execute(&pool)
     .await?;
 
     let store = Arc::new(PgNotificationDataStore::new(pool.clone(), Arc::clone(&svc)));
@@ -2610,16 +2570,6 @@ async fn a4_t3_15_and_16_server_gateway_atomic_cas_timeline_and_plivo_test_answe
             );
         }
     }
-
-    // Restore GlobalConfig gateway columns so other tests sharing PG are unaffected.
-    sqlx::query(
-        r#"UPDATE "GlobalConfig"
-           SET "callAndSmsGatewayUrl" = NULL, "callAndSmsGatewaySecret" = NULL
-           WHERE "_id" = $1"#,
-    )
-    .bind(gc_uuid)
-    .execute(&pool)
-    .await?;
 
     mock_handle.abort();
     Ok(())

@@ -103,6 +103,7 @@ mod router_workspace_endpoints;
 mod server_credentials_checks;
 mod server_email_credentials_checks;
 mod server_providers_pg;
+mod server_sender_routes_pg;
 mod signed_webhook;
 mod sip_voice_gateway_contract;
 mod slack_blocks;

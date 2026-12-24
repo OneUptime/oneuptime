@@ -49,7 +49,6 @@ use ou_notifications::teams::{
     BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
 use ou_notifications::telegram_updates::DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES;
-use ou_notifications::voice_sms::{CallAndSmsGatewayClient, TwilioClient};
 use ou_notifications::whatsapp_store::PgWhatsAppStatusStore;
 use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use ou_security::{
@@ -320,25 +319,6 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
             Some(token),
         ))
     });
-    let twilio_sid = env
-        .get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID")
-        .or_else(|| env.get_non_empty("TWILIO_ACCOUNT_SID"));
-    let twilio_token = env
-        .get_non_empty("GLOBAL_TWILIO_AUTH_TOKEN")
-        .or_else(|| env.get_non_empty("TWILIO_AUTH_TOKEN"));
-    let twilio_from = env
-        .get_non_empty("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER")
-        .or_else(|| env.get_non_empty("TWILIO_PHONE_NUMBER"));
-    let twilio_client = match (twilio_sid, twilio_token.clone(), twilio_from) {
-        (Some(sid), Some(tok), Some(from)) => {
-            Some(Arc::new(TwilioClient::new(sid, tok, from, None)))
-        }
-        _ => None,
-    };
-
-    let (gateway_client, gateway_callback_token, alt_callback_secrets) =
-        parse_global_telephony_clients_and_secrets(env);
-
     let teams_cloud = MicrosoftTeamsCloud::parse(
         env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref(),
     )
@@ -398,16 +378,12 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
     let state = NotificationRouterState {
         mail_service: Some(mail),
         user_emails: Some(Arc::new(PgUserEmails::new(context.database.service()))),
-        twilio_client,
-        twilio_webhook_auth_token: twilio_token,
         twilio_public_base_url: context.config.base_url(),
         twilio_status_callback_checks: Some(Arc::new(twilio_status_callback_checks)),
         keypad_signing_secret: context.signing_key.active_key().to_string(),
         keypad_answers: context.database.keypad_answers(),
         on_call_duty: context.database.on_call_duty(),
         run_feed: context.database.on_call_run_feed(),
-        gateway_client,
-        gateway_callback_token,
         telegram_client: Some(Arc::new(TelegramClient::default())),
         whatsapp_client: Some(Arc::new(WhatsAppClient::default())),
         whatsapp_app_secret: env.get_non_empty("WHATSAPP_META_APP_SECRET"),
@@ -450,7 +426,7 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
         })),
         chat_ai: Some(chat_ai_answerer),
         email_event_secrets: context.email_event_secrets.clone(),
-        alt_callback_secrets,
+        alt_callback_secrets: telephony_webhook_secrets(env),
         client_ip_resolver: ClientIpResolver::from_env(env),
         verification_code_expiry_minutes: env.parse_int(
             "NOTIFICATION_VERIFICATION_CODE_EXPIRY_MINUTES",
@@ -687,35 +663,21 @@ pub(super) async fn load_email_event_secrets(
     })
 }
 
-/// Parses optional server-level `CallAndSmsGatewayClient`, gateway callback token,
-/// and alternative telephony webhook verification secrets from the registered
+/// What the SMS and call providers' webhooks are checked with, from the registered
 /// `GLOBAL_SMS_PROVIDER_*` and `GLOBAL_CALL_PROVIDER_*` settings (`#13848`).
-pub(super) fn parse_global_telephony_clients_and_secrets(
-    env: &EnvSource,
-) -> (
-    Option<Arc<CallAndSmsGatewayClient>>,
-    Option<String>,
-    AltProviderCallbackSecrets,
-) {
-    let mut gateway_client: Option<Arc<CallAndSmsGatewayClient>> = None;
-    let mut gateway_callback_token: Option<String> = None;
+fn telephony_webhook_secrets(env: &EnvSource) -> AltProviderCallbackSecrets {
     let mut alt = AltProviderCallbackSecrets::default();
 
-    for (provider_key, cfg_key, secrets_key) in [
+    for (cfg_key, secrets_key) in [
         (
-            "GLOBAL_SMS_PROVIDER",
             "GLOBAL_SMS_PROVIDER_CONFIG_JSON",
             "GLOBAL_SMS_PROVIDER_SECRETS_JSON",
         ),
         (
-            "GLOBAL_CALL_PROVIDER",
             "GLOBAL_CALL_PROVIDER_CONFIG_JSON",
             "GLOBAL_CALL_PROVIDER_SECRETS_JSON",
         ),
     ] {
-        let provider_kind = env
-            .get_non_empty(provider_key)
-            .map(|s| s.trim().to_ascii_lowercase());
         let cfg_obj = env
             .get_non_empty(cfg_key)
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
@@ -731,18 +693,6 @@ pub(super) fn parse_global_telephony_clients_and_secrets(
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
         };
-
-        if provider_kind.as_deref() == Some("gateway") && gateway_client.is_none() {
-            let url = str_from(cfg_obj.as_ref(), &["url", "gatewayUrl", "endpointUrl"]);
-            let secret = str_from(
-                sec_obj.as_ref(),
-                &["secret", "gatewaySecret", "authSecret", "apiKey"],
-            );
-            if let (Some(url), Some(secret)) = (url, secret) {
-                gateway_callback_token = Some(secret.clone());
-                gateway_client = Some(Arc::new(CallAndSmsGatewayClient::new(url, secret)));
-            }
-        }
 
         if let Some(tok) = str_from(
             sec_obj.as_ref(),
@@ -786,7 +736,7 @@ pub(super) fn parse_global_telephony_clients_and_secrets(
         }
     }
 
-    (gateway_client, gateway_callback_token, alt)
+    alt
 }
 
 /// Whether the pages load Google Tag Manager (Node's `GoogleTagManagerEnabled`): only
@@ -1209,13 +1159,11 @@ mod tests {
     }
 
     #[test]
-    fn parse_global_telephony_clients_and_secrets_extracts_gateway_and_all_alt_providers() {
+    fn telephony_webhook_secrets_are_read_for_every_provider() {
         let env = EnvSource::from_pairs([
-            ("GLOBAL_SMS_PROVIDER", "gateway"),
             (
                 "GLOBAL_SMS_PROVIDER_CONFIG_JSON",
                 &json!({
-                    "url": "https://gw.example.com/send",
                     "telnyxPublicKey": "telnyx-pk",
                     "sinchApplicationKey": "sinch-app-key"
                 })
@@ -1224,7 +1172,6 @@ mod tests {
             (
                 "GLOBAL_SMS_PROVIDER_SECRETS_JSON",
                 &json!({
-                    "secret": "gw-secret",
                     "awsWebhookVerifyToken": "aws-tok",
                     "vonageSignatureSecret": "vonage-sec",
                     "plivoAuthToken": "plivo-tok",
@@ -1234,15 +1181,12 @@ mod tests {
                 })
                 .to_string(),
             ),
-            ("GLOBAL_CALL_PROVIDER", "other"),
             (
                 "GLOBAL_CALL_PROVIDER_SECRETS_JSON",
                 &json!({ "publicKey": "telnyx-call-pk" }).to_string(),
             ),
         ]);
-        let (gw, token, alt) = parse_global_telephony_clients_and_secrets(&env);
-        assert!(gw.is_some());
-        assert_eq!(token.as_deref(), Some("gw-secret"));
+        let alt = telephony_webhook_secrets(&env);
         assert_eq!(alt.aws_webhook_verify_tokens, vec!["aws-tok"]);
         assert_eq!(alt.telnyx_public_keys, vec!["telnyx-pk", "telnyx-call-pk"]);
         assert_eq!(alt.vonage_signature_secrets, vec!["vonage-sec"]);

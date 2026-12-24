@@ -61,7 +61,6 @@ use ou_notifications::rules::{
 };
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
-use ou_notifications::telephony_config::load_server_telephony_config_with_pool;
 use ou_notifications::voice_sms::AlternativeTelephonyDispatcher;
 use ou_runtime::app_metrics::notification::TriggerType;
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout, SendResultObserver};
@@ -118,7 +117,6 @@ const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 pub struct LiveNotificationDispatcher {
     pool: PgPool,
     mail_service: Option<Arc<MailService>>,
-    twilio_accounts: Arc<dyn TwilioAccountSource>,
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
     expo_push_client: ExpoPushClient,
@@ -166,7 +164,6 @@ impl fmt::Debug for LiveNotificationDispatcher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LiveNotificationDispatcher")
             .field("has_mail_service", &self.mail_service.is_some())
-            .field("twilio_accounts", &self.twilio_accounts)
             .field("webhook_ssrf_policy", &self.webhook_ssrf_policy)
             .field("calendar_ssrf_policy", &self.calendar_ssrf_policy)
             .field("enterprise_features", &self.enterprise_features)
@@ -190,12 +187,13 @@ struct DueRule<'a> {
 }
 
 impl LiveNotificationDispatcher {
-    /// Creates a new live notification dispatcher over `pool`, optional `mail_service`,
-    /// `twilio_accounts`, and the installation's encryption secret(s).
+    /// Creates a new live notification dispatcher over `pool`, optional `mail_service`, and
+    /// the installation's encryption secret(s). `_twilio_accounts` is not asked: the server's
+    /// settings say what a page goes out through (`ServerTelephonyConfig`).
     pub fn new(
         pool: PgPool,
         mail_service: Option<Arc<MailService>>,
-        twilio_accounts: Arc<dyn TwilioAccountSource>,
+        _twilio_accounts: Arc<dyn TwilioAccountSource>,
         encryption_secret: impl Into<String>,
         previous_encryption_secret: Option<String>,
     ) -> Self {
@@ -214,7 +212,6 @@ impl LiveNotificationDispatcher {
         Self {
             pool,
             mail_service,
-            twilio_accounts,
             encryption_secret: enc,
             previous_encryption_secret: previous_encryption_secret.filter(|s| !s.is_empty()),
             expo_push_client: default_expo_client,
@@ -307,7 +304,7 @@ impl LiveNotificationDispatcher {
         self
     }
 
-    async fn build_channel_dispatcher(&self) -> ChannelDispatcher {
+    fn build_channel_dispatcher(&self) -> ChannelDispatcher {
         let mut env = self
             .env
             .clone()
@@ -317,64 +314,6 @@ impl LiveNotificationDispatcher {
         }
         if let Some(ref prev) = self.previous_encryption_secret {
             env.set("ENCRYPTION_SECRET_PREVIOUS", prev.clone());
-        }
-        if let Some(account) = self.twilio_accounts.server_account().await {
-            if env.get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID").is_none() {
-                env.set("GLOBAL_TWILIO_ACCOUNT_SID", account.account_sid);
-            }
-            if env.get_non_empty("GLOBAL_TWILIO_AUTH_TOKEN").is_none() {
-                env.set("GLOBAL_TWILIO_AUTH_TOKEN", account.auth_token);
-            }
-        }
-        // Resolve server telephony/messaging settings (environment first, falling back to
-        // GlobalConfig with decryption, `#14454` Finding 3).
-        let server_cfg = load_server_telephony_config_with_pool(
-            &self.pool,
-            &|k| env.get(k).map(str::to_owned),
-            |raw| self.decrypt_secret(raw),
-        )
-        .await;
-        if let Some(tw) = server_cfg.twilio {
-            if env.get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID").is_none() {
-                env.set("GLOBAL_TWILIO_ACCOUNT_SID", tw.account_sid);
-            }
-            if env.get_non_empty("GLOBAL_TWILIO_AUTH_TOKEN").is_none() {
-                env.set("GLOBAL_TWILIO_AUTH_TOKEN", tw.auth_token);
-            }
-            if env
-                .get_non_empty("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER")
-                .is_none()
-                && !tw.primary_phone_number.is_empty()
-            {
-                env.set(
-                    "GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER",
-                    tw.primary_phone_number,
-                );
-            }
-            if env
-                .get_non_empty("GLOBAL_TWILIO_SMS_PHONE_NUMBERS")
-                .is_none()
-            {
-                if !tw.sms_phone_numbers.is_empty() {
-                    env.set(
-                        "GLOBAL_TWILIO_SMS_PHONE_NUMBERS",
-                        tw.sms_phone_numbers.join(","),
-                    );
-                } else if !tw.secondary_phone_numbers.is_empty() {
-                    env.set(
-                        "GLOBAL_TWILIO_SMS_PHONE_NUMBERS",
-                        tw.secondary_phone_numbers.join(","),
-                    );
-                }
-            }
-            if env.get_non_empty("GLOBAL_TWILIO_USED_FOR").is_none() && !tw.used_for.is_empty() {
-                env.set("GLOBAL_TWILIO_USED_FOR", tw.used_for);
-            }
-            if env.get_non_empty("GLOBAL_TWILIO_CALL_VOICE").is_none() {
-                if let Some(voice) = tw.call_voice {
-                    env.set("GLOBAL_TWILIO_CALL_VOICE", voice);
-                }
-            }
         }
         let mut dispatcher = ChannelDispatcher::new(
             self.pool.clone(),

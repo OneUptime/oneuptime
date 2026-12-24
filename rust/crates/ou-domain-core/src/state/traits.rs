@@ -1,6 +1,7 @@
 //! Area storage traits (`ProjectStore`, `UserStore`, `ChannelStore`, `GlobalConfigStore`, `SettingsStore`, `MonitorStore`, `NetworkInventoryStore`, `CoreStore`).
 
 use super::*;
+use ou_notifications::telephony_config::ServerTelephonyConfig;
 
 // ============================================================================
 // CoreStore Trait + InMemoryCoreStore
@@ -534,6 +535,11 @@ pub trait GlobalConfigStore: Send + Sync {
         &self,
     ) -> Result<Option<ou_workers::update_check::StoredUpdateCheck>, DomainError> {
         Ok(None)
+    }
+    /// What the server's own SMS and calls go out through, as their sender reads
+    /// it. A store that keeps no such settings has nothing set up.
+    async fn get_server_telephony(&self) -> Result<ServerTelephonyConfig, DomainError> {
+        Ok(ServerTelephonyConfig::default())
     }
 }
 
