@@ -34,7 +34,7 @@ use thiserror::Error;
 use crate::email_address::is_valid_email_address;
 use crate::email_providers::MailgunRegion;
 use crate::handlebars::{is_js_space, js_number_to_string};
-use crate::node_url::{
+use ou_db_pg::typed_values::{
     hostname_from_text, is_valid_hostname, is_valid_port, port_from_text, refused_value,
     url_from_string,
 };

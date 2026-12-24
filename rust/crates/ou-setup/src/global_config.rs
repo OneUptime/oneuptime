@@ -12,9 +12,10 @@
 //! it, from the data migration step ([`update_global_config_from_env`]).
 
 use crate::data_migrations::REPAIRS;
-use crate::node_values;
+use ou_config::js;
 use ou_config::setup::{ClickhouseCapacitySettings, MessagingSettings};
 use ou_crypto::encrypt;
+use ou_db_pg::typed_values::{email, hostname_from_string, phone};
 use ou_db_pg::Baseline;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -36,6 +37,20 @@ const VERSION_BEFORE_UPDATE: i64 = 1;
 const DEFAULT_PRUNING_THRESHOLD_PERCENT: u32 = 90;
 const DEFAULT_PRUNING_TARGET_PERCENT: u32 = 80;
 
+/// The SMTP port a new server starts with (`getSeededSmtpPort`): `value`
+/// when it is a whole number from 1 to 65535, else none.
+fn seeded_smtp_port(value: &str) -> Option<u16> {
+    let text = js::trim(value);
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let digits = text.trim_start_matches('0');
+    if digits.len() > 5 {
+        return None;
+    }
+    digits.parse::<u16>().ok().filter(|port| *port >= 1)
+}
+
 /// What `UpdateGlobalConfigFromEnv` writes from the mail and Twilio
 /// settings, column by column, as the Node release's types write it:
 /// credentials encrypted with `secret`, a phone number, a host name and an
@@ -50,13 +65,17 @@ pub fn messaging_values(
     let smtp_host = if messaging.smtp_host.is_empty() {
         None
     } else {
-        Some(node_values::hostname(&messaging.smtp_host)?)
+        Some(hostname_from_string(&messaging.smtp_host)?)
     };
-    let smtp_from_email = node_values::email(&messaging.smtp_from_email)?;
+    let smtp_from_email = if messaging.smtp_from_email.is_empty() {
+        None
+    } else {
+        Some(email(&messaging.smtp_from_email)?)
+    };
     let twilio_phone_number = if messaging.twilio_phone_number.is_empty() {
         None
     } else {
-        Some(node_values::phone(&messaging.twilio_phone_number)?)
+        Some(phone(&messaging.twilio_phone_number)?)
     };
 
     let mut values = Map::new();
@@ -80,7 +99,7 @@ pub fn messaging_values(
     if let Some(smtp_host) = smtp_host {
         values.insert("smtpHost".into(), json!(smtp_host));
     }
-    if let Some(port) = node_values::seeded_smtp_port(&messaging.smtp_port) {
+    if let Some(port) = seeded_smtp_port(&messaging.smtp_port) {
         values.insert("smtpPort".into(), json!(port));
     }
     values.insert("isSMTPSecure".into(), json!(messaging.smtp_is_secure));
@@ -431,6 +450,19 @@ mod tests {
             .keys()
             .map(|column| (column.clone(), node[column].clone()))
             .collect()
+    }
+
+    #[test]
+    fn the_seeded_smtp_port_is_a_whole_number_from_1_to_65535() {
+        assert_eq!(seeded_smtp_port(" 2525 "), Some(2525));
+        assert_eq!(seeded_smtp_port("070"), Some(70));
+        assert_eq!(seeded_smtp_port("65535"), Some(65535));
+        assert_eq!(seeded_smtp_port("65536"), None);
+        assert_eq!(seeded_smtp_port("0"), None);
+        assert_eq!(seeded_smtp_port("000000000025"), Some(25));
+        assert_eq!(seeded_smtp_port("1234567"), None);
+        assert_eq!(seeded_smtp_port("25a"), None);
+        assert_eq!(seeded_smtp_port(""), None);
     }
 
     #[test]

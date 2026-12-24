@@ -15,7 +15,7 @@ mod vonage;
 use std::time::Duration;
 
 use http::{HeaderMap, Method, StatusCode};
-use ou_setup::node_values::phone;
+use ou_db_pg::typed_values::phone;
 use serde_json::Value;
 use url::Url;
 

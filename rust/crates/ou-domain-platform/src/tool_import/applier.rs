@@ -8,8 +8,8 @@
 
 mod resources;
 
+use ou_db_pg::typed_values::refused_value;
 use ou_notifications::email_address::is_valid_email_address;
-use ou_notifications::node_url::refused_value;
 
 use super::monitors::{build_monitor, MonitorDefaults};
 use super::planner::normalize_import_name;

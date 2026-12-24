@@ -1,0 +1,365 @@
+//! The columns Node reads through a type of its own (`DatabaseProperty`): an email address, a phone
+//! number, a link, a domain, a version, a color and a person's name.
+//!
+//! A write sends such a value as text or as `{"_type": "Email", "value": "..."}`. The typed form is
+//! read before anything looks at the write ([`read_typed_values`]), as the request that holds it
+//! is; the text once the hooks have run ([`store_typed_values`]), for some of them have their own
+//! words for a value they cannot use.
+
+use crate::metadata::{find_column, keeps_its_value_when_sent_empty};
+use crate::props::DbError;
+use crate::query::unwrap_typed_wire_scalar;
+use crate::typed_values::{domain, email, phone, refused_value, url_from_string, version};
+use ou_config::js;
+use ou_crypto::ENCRYPTED_VALUE_PREFIX;
+use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
+use serde_json::{Map, Value};
+
+/// How a column reads its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Email,
+    Phone,
+    Url,
+    Domain,
+    Version,
+    /// A color or a name: any text, and no value when it is empty.
+    Text,
+}
+
+/// The columns declared as an address, a number or a name that Node stores as they are typed.
+const STORED_AS_TYPED: [(&str, &str); 16] = [
+    ("DeletedProject", "projectCreatedByUserName"),
+    ("DeletedProject", "projectDeletedByUserName"),
+    ("ExternalMcpServer", "oauthTokenUrl"),
+    ("ExternalMcpServer", "url"),
+    ("GlobalConfig", "sendgridFromEmail"),
+    ("GlobalConfig", "smtpTokenUrl"),
+    ("LlmProvider", "baseUrl"),
+    ("MarketplaceSubscription", "purchaserEmail"),
+    ("OpenSourceDeployment", "companyPhoneNumber"),
+    ("OpenSourceDeployment", "email"),
+    ("ProjectSCIMLog", "affectedUserEmail"),
+    ("ProjectSMTPConfig", "tokenUrl"),
+    ("StatusPageSCIMLog", "affectedUserEmail"),
+    ("User", "tempAlertPhoneNumber"),
+    ("VercelMarketplaceInstallation", "contactEmail"),
+    ("WorkflowVariable", "oauthTokenUrl"),
+];
+
+fn kind_of(table: &PgTableDescriptor, column: &PgColumnDescriptor) -> Option<Kind> {
+    let named = (table.table_name, column.name);
+    if STORED_AS_TYPED.contains(&named) {
+        return None;
+    }
+    // The one address declared as plain text.
+    if named == ("PromoCode", "userEmail") {
+        return Some(Kind::Email);
+    }
+    match column.column_type? {
+        "Email" => Some(Kind::Email),
+        "Phone" => Some(Kind::Phone),
+        "URL" | "Short URL" => Some(Kind::Url),
+        "Domain" => Some(Kind::Domain),
+        "Version" => Some(Kind::Version),
+        "Color" | "Name" => Some(Kind::Text),
+        _ => None,
+    }
+}
+
+impl Kind {
+    /// What the column stores of `text`, or the words it is refused with.
+    fn read(self, text: &str) -> Result<String, String> {
+        match self {
+            Kind::Email => email(text),
+            Kind::Phone => phone(text),
+            Kind::Url => url_from_string(text),
+            Kind::Domain => domain(text),
+            Kind::Version => version(text),
+            Kind::Text => Ok(text.to_string()),
+        }
+    }
+}
+
+/// The value inside a typed one (`{"_type": "Phone", "value": ...}`), and `None` for any other. A
+/// typed list or object is none: it is refused where it is bound.
+fn typed_value_mut(value: &mut Value) -> Option<&mut Value> {
+    let inner = unwrap_typed_wire_scalar(value).ok()?;
+    if !value.is_object() || inner.is_object() || inner.is_array() {
+        return None;
+    }
+    let typed = value.as_object_mut()?;
+    Some(typed.entry("value").or_insert(Value::Null))
+}
+
+/// The text of a value inside a typed one. Nothing, `0` and `false` are an empty text.
+fn text_of(value: &Value) -> String {
+    if js::truthy(value) {
+        js::value_to_string(value)
+    } else {
+        String::new()
+    }
+}
+
+/// Reads the values a write sends typed (Node's `JSONFunctions.deserialize`): each becomes what its
+/// column stores, or is refused. An address that is none, of a person or of a page, and a domain
+/// without a name stay as they were sent, for a hook that has its own words for one and for
+/// [`store_typed_values`].
+pub(crate) fn read_typed_values(
+    table: &PgTableDescriptor,
+    data: &mut Map<String, Value>,
+) -> Result<(), DbError> {
+    for (name, value) in data.iter_mut() {
+        let Some(kind) = find_column(table, name).and_then(|column| kind_of(table, column)) else {
+            continue;
+        };
+        if kind == Kind::Text {
+            continue;
+        }
+        let Some(typed) = typed_value_mut(value) else {
+            continue;
+        };
+        let text = text_of(typed);
+        match kind.read(&text) {
+            Ok(stored) => *typed = Value::String(stored),
+            Err(_) if kind == Kind::Url => {}
+            Err(_) if kind == Kind::Email && !js::trim(&text).is_empty() => {}
+            Err(_) if kind == Kind::Domain && text.is_empty() => *typed = Value::String(text),
+            Err(refusal) => return Err(DbError::BadData(refusal)),
+        }
+    }
+    Ok(())
+}
+
+/// Makes every typed column of a write what it stores (Node's `toDatabase`), or refuses the write.
+/// An empty text is no value, and so is an address of nothing but `https://`, which is what an
+/// empty one is completed to. In an update of a secret it stays empty, which leaves the secret as
+/// it is.
+pub(crate) fn store_typed_values(
+    table: &PgTableDescriptor,
+    data: &mut Map<String, Value>,
+    is_update: bool,
+) -> Result<(), DbError> {
+    for (name, value) in data.iter_mut() {
+        let Some(column) = find_column(table, name) else {
+            continue;
+        };
+        let Some(kind) = kind_of(table, column) else {
+            continue;
+        };
+        let nothing = if is_update && keeps_its_value_when_sent_empty(column) {
+            Value::String(String::new())
+        } else {
+            Value::Null
+        };
+        let stored_value = |stored: String| {
+            if kind == Kind::Url && stored == "https://" {
+                nothing.clone()
+            } else {
+                Value::String(stored)
+            }
+        };
+        if let Some(typed) = typed_value_mut(value) {
+            if typed.is_null() {
+                continue;
+            }
+            let text = text_of(typed);
+            let stored = kind.read(&text).map_err(|refusal| {
+                DbError::BadData(match kind {
+                    Kind::Url => format!("URL {} is not in valid format.", refused_value(&text)),
+                    _ => refusal,
+                })
+            })?;
+            // An address was completed when it was read, and is not completed a second time.
+            *typed = stored_value(if kind == Kind::Url { text } else { stored });
+            continue;
+        }
+        if value.is_null() {
+            continue;
+        }
+        if !js::truthy(value) {
+            *value = nothing;
+            continue;
+        }
+        // A list, or an object of another kind, is refused where it is bound.
+        if value.is_array() || value.is_object() {
+            continue;
+        }
+        let text = js::value_to_string(value);
+        if column.encrypted && text.starts_with(ENCRYPTED_VALUE_PREFIX) {
+            continue;
+        }
+        *value = stored_value(kind.read(&text).map_err(DbError::BadData)?);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metadata::find_table;
+    use serde_json::json;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// What the last Node server stores of each value or refuses it with: the request's JSON read
+    /// as its API reads it (`JSONFunctions.deserialize`), then the column's own transformer.
+    const NODE: &str = include_str!("../tests/fixtures/typed_values.json");
+
+    fn written(table: &str, column: &str, value: &Value) -> Result<Value, String> {
+        let table = find_table(table).ok_or_else(|| format!("no {table}"))?;
+        let mut data = Map::from_iter([(column.to_string(), value.clone())]);
+        read_typed_values(table, &mut data).map_err(|error| error.to_string())?;
+        store_typed_values(table, &mut data, false).map_err(|error| error.to_string())?;
+        let stored = data.remove(column).unwrap_or_default();
+        unwrap_typed_wire_scalar(&stored).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_typed_column_stores_what_node_stored() -> TestResult {
+        let cases: Vec<Value> = serde_json::from_str(NODE)?;
+        let mut differences = Vec::new();
+        let mut compared = 0;
+        for case in &cases {
+            let (table, column) = match case["type"].as_str() {
+                Some("Email") => ("ProjectSMTPConfig", "fromEmail"),
+                Some("Phone") => ("StatusPageSubscriber", "subscriberPhone"),
+                Some("URL") => ("Service", "runbookUrl"),
+                Some("Color") => ("Label", "color"),
+                Some("Domain") => ("Domain", "domain"),
+                Some("Version") => ("Probe", "probeVersion"),
+                Some("Name") => ("User", "name"),
+                other => return Err(format!("no column of {other:?}").into()),
+            };
+            // Node stored a number, a list or an object sent to one of these as text nobody typed
+            // ("5", "[object Object]"): they are refused, see below.
+            if !case["value"].is_string() && !case["value"].is_null() {
+                continue;
+            }
+            compared += 1;
+            let is_typed = case["typed"] == json!(true);
+            let sent = if is_typed {
+                json!({ "_type": case["type"], "value": case["value"] })
+            } else {
+                case["value"].clone()
+            };
+            let node = match case["refused"].as_str() {
+                Some(refusal) => Err(refusal.to_string()),
+                // An address of nothing is none, where Node kept "https://".
+                None if case["stored"] == json!("https://") => Ok(Value::Null),
+                // A typed color or name of nothing at all.
+                None if is_typed && case["value"].is_null() => Ok(Value::Null),
+                None => Ok(case["stored"].clone()),
+            };
+            let rust = written(table, column, &sent);
+            // Node names a blank address with its spaces.
+            let same = match (&rust, &node) {
+                (Err(rust), Err(node)) => rust.split_whitespace().eq(node.split_whitespace()),
+                (rust, node) => rust == node,
+            };
+            if !same {
+                differences.push(format!("{sent}\n  rust {rust:?}\n  node {node:?}"));
+            }
+        }
+        assert!(differences.is_empty(), "{}", differences.join("\n"));
+        assert!(compared > 380, "{compared}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_value_that_is_no_text_is_read_as_its_text() -> TestResult {
+        let number = json!(4155550100_u64);
+        assert_eq!(
+            written("StatusPageSubscriber", "subscriberPhone", &number)?,
+            json!("4155550100")
+        );
+        for (table, column, value, refusal) in [
+            (
+                "ProjectSMTPConfig",
+                "fromEmail",
+                json!(5),
+                "Email 5 is not in valid format.",
+            ),
+            (
+                "StatusPageSubscriber",
+                "subscriberPhone",
+                json!({ "_type": "Phone", "value": 5 }),
+                "Phone is not in valid format: 5",
+            ),
+            (
+                "Probe",
+                "probeVersion",
+                json!(true),
+                "Version is not in valid format.",
+            ),
+        ] {
+            assert_eq!(
+                written(table, column, &value),
+                Err(refusal.to_string()),
+                "{value}"
+            );
+        }
+        assert_eq!(written("User", "name", &json!(0))?, Value::Null);
+        // A list is left for the binder, which refuses it.
+        for list in [
+            json!(["a@example.com"]),
+            json!({ "_type": "Email", "value": ["a@example.com"] }),
+        ] {
+            assert!(written("ProjectSMTPConfig", "fromEmail", &list)?.is_array());
+        }
+        Ok(())
+    }
+
+    /// Every link a page prints is one of these columns: none of them, of any table, takes an
+    /// address that runs as a script.
+    #[test]
+    fn no_link_column_takes_a_script() -> TestResult {
+        let mut links = 0;
+        for table in ou_schema_ir::pg_tables() {
+            for column in table.columns() {
+                if kind_of(table, column) != Some(Kind::Url) {
+                    continue;
+                }
+                links += 1;
+                for script in [
+                    "javascript:alert(document.domain)",
+                    " JavaScript:alert(1)",
+                    "data:text/html,<script>alert(1)</script>",
+                    "vbscript:x",
+                ] {
+                    for sent in [json!(script), json!({ "_type": "URL", "value": script })] {
+                        let answer = written(table.table_name, column.name, &sent);
+                        assert!(
+                            answer.is_err(),
+                            "{}.{} {answer:?}",
+                            table.table_name,
+                            column.name
+                        );
+                    }
+                }
+            }
+        }
+        assert!(links >= 28, "{links}");
+        Ok(())
+    }
+
+    /// A text already encrypted is no address to read: it is stored as it is. And an update that
+    /// sends an encrypted address empty leaves the one it has.
+    #[test]
+    fn an_encrypted_address_is_left_alone() -> TestResult {
+        let table = find_table("StatusPageSubscriber").ok_or("StatusPageSubscriber")?;
+        let encrypted = ou_crypto::encrypt("https://hooks.example.com/x", "a secret of the tests");
+        for (sent, created, updated) in [
+            (json!(encrypted), json!(encrypted), json!(encrypted)),
+            (json!(""), Value::Null, json!("")),
+            (Value::Null, Value::Null, Value::Null),
+        ] {
+            for (is_update, stored) in [(false, created), (true, updated)] {
+                let mut data = Map::from_iter([("subscriberWebhook".to_string(), sent.clone())]);
+                store_typed_values(table, &mut data, is_update)?;
+                assert_eq!(data["subscriberWebhook"], stored, "{sent} {is_update}");
+            }
+        }
+        Ok(())
+    }
+}

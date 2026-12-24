@@ -68,7 +68,6 @@ mod messaging_rules_router_e2e;
 mod microsoft_teams_app_check;
 mod model_hooks;
 mod nested_templates;
-mod node_url;
 mod notifications_channels_and_webhooks_parity;
 mod notifications_slack_sts_ses_parity;
 mod on_call_notification_repeat;

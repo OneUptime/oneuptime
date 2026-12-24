@@ -849,7 +849,7 @@ pub fn retarget_device_monitor_steps(
         if monitor_type.trim() == "IP" && !is_ip {
             return refuse(IP_MONITOR_NEEDS_IP_ADDRESS);
         }
-        if !is_ip && !ou_notifications::node_url::is_valid_hostname(address) {
+        if !is_ip && !ou_db_pg::typed_values::is_valid_hostname(address) {
             return refuse(&format!("Hostname \"{address}\" is not in valid format."));
         }
     }

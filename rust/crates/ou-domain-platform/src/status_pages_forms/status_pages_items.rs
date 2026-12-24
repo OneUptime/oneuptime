@@ -23,6 +23,7 @@ use axum::Json;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_crypto::sign_hs256_jwt;
 use ou_database_agent::rows::js_date_parse;
+use ou_db_pg::typed_values::stored_url;
 use ou_http_kit::request_host::{normalize_request_host, request_host};
 use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
 use serde_json::{json, Map, Value};
@@ -757,7 +758,7 @@ pub(super) async fn status_page_sso(
                 if let Some(url) = sign_on_url {
                     obj.insert(
                         "signOnURL".to_string(),
-                        json!({ "_type": "URL", "value": url }),
+                        json!({ "_type": "URL", "value": stored_url(&url) }),
                     );
                 }
                 Ok(Value::Object(obj))

@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
@@ -29,12 +30,14 @@ pub struct Server {
     pub pool: PgPool,
     pub project: String,
     app: Router,
+    cache: Arc<LocalCacheBackend>,
 }
 
 /// Who asks: a person's session.
 pub struct Caller {
     /// The person's user id.
     pub id: String,
+    session: String,
     credential: (&'static str, String),
 }
 
@@ -65,7 +68,7 @@ impl Server {
         };
         let cache = Arc::new(LocalCacheBackend::new(10_000));
         let hook_cache: Arc<dyn HookCache> = cache.clone();
-        let auth_cache: Arc<dyn CacheBackend> = cache;
+        let auth_cache: Arc<dyn CacheBackend> = cache.clone();
         let mut hooks = PgHookRegistry::new();
         register_model_hooks(
             &mut hooks,
@@ -104,6 +107,7 @@ impl Server {
             pool,
             project: new_id(),
             app,
+            cache,
         };
         server
             .run(
@@ -184,7 +188,7 @@ impl Server {
                 timezone: None,
                 is_master_admin,
                 is_global_login: true,
-                session_id: session,
+                session_id: session.clone(),
                 signed_in_at_ms: None,
                 last_active_at_ms: None,
             },
@@ -193,8 +197,20 @@ impl Server {
         );
         Ok(Caller {
             id: user,
+            session,
             credential: ("authorization", format!("Bearer {token}")),
         })
+    }
+
+    /// `caller` confirms it's them in their session, as `POST /user/reauthentication` keeps it.
+    pub async fn confirms(&self, caller: &Caller) -> TestResult {
+        let kept = json!({
+            "userId": caller.id, "confirmedAt": chrono::Utc::now().timestamp_millis(),
+        });
+        let key = format!("reauthentication:confirmed:{}", caller.session);
+        let ten_minutes = Duration::from_secs(600);
+        self.cache.set(&key, kept.to_string(), ten_minutes).await?;
+        Ok(())
     }
 
     /// Asks `path` under `/api` as `caller`, in the project: the status and the body.

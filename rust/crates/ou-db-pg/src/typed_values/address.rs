@@ -6,39 +6,10 @@
 //! it for a token. A project's posted host and port are read with `new Hostname` and
 //! `new Port`.
 
-use std::sync::LazyLock;
-
+use super::refused_value;
+use ou_config::js;
 use regex_automata::meta::Regex;
-
-use crate::email_address::is_valid_email_address;
-use crate::handlebars::is_js_space;
-
-/// The most of a refused value a message repeats (`MAX_REFUSED_VALUE_LENGTH`).
-const MAX_REFUSED_VALUE_LENGTH: usize = 80;
-
-/// As much of a refused value as its message repeats (`refusedValue`): 80 UTF-16
-/// units, never half of an astral character, then `…`.
-pub fn refused_value(text: &str) -> String {
-    if text.encode_utf16().count() <= MAX_REFUSED_VALUE_LENGTH {
-        return text.to_string();
-    }
-    let mut kept = String::new();
-    let mut units = 0;
-    for c in text.chars() {
-        if units + c.len_utf16() > MAX_REFUSED_VALUE_LENGTH {
-            break;
-        }
-        units += c.len_utf16();
-        kept.push(c);
-    }
-    kept.push('…');
-    kept
-}
-
-/// `text` with JavaScript's `trim` applied.
-fn js_trim(text: &str) -> &str {
-    ou_config::js::trim(text)
-}
+use std::sync::LazyLock;
 
 /// What comes before the first `separator` in `text`, or all of it
 /// (`text.split(separator)[0]`).
@@ -53,19 +24,19 @@ fn before(text: &str, separator: char) -> &str {
 /// The number `Number.parseInt(text, 10)` reads: the decimal digits after any white
 /// space and sign, up to the first character that is not one. `None` is `NaN`.
 fn js_parse_int(text: &str) -> Option<f64> {
-    let parsed = ou_config::js::parse_int(text, Some(10));
+    let parsed = js::parse_int(text, Some(10));
     (!parsed.is_nan()).then_some(parsed)
 }
 
 /// Whether Node's `Port.isValid` takes `text`: the number `parseInt` reads of it
 /// is from 0 to 65535. `"2.5"` is port 2, and `"587abc"` port 587.
 pub fn is_valid_port(text: &str) -> bool {
-    js_parse_int(js_trim(text)).is_some_and(|number| (0.0..=65535.0).contains(&number))
+    js_parse_int(js::trim(text)).is_some_and(|number| (0.0..=65535.0).contains(&number))
 }
 
 /// The port `new Port(text)` holds, or the message it refuses `text` with.
 pub fn port_from_text(text: &str) -> Result<u16, String> {
-    let text = js_trim(text);
+    let text = js::trim(text);
     let number = js_parse_int(text)
         .ok_or_else(|| format!("Invalid number: \"{}\".", refused_value(text)))?;
     if number < 0.0 {
@@ -166,8 +137,8 @@ fn is_host_label_run(host: &str) -> bool {
 /// `Hostname.isValid`: a host name of letter, digit, `_` and `-` labels, with a port
 /// after it or a user before it, or an IPv6 address, bracketed or not.
 pub fn is_valid_hostname(value: &str) -> bool {
-    let with_user = js_trim(value);
-    if with_user.is_empty() || with_user.encode_utf16().count() > 512 {
+    let with_user = js::trim(value);
+    if with_user.is_empty() || js::utf16_len(with_user) > 512 {
         return false;
     }
     let authority = match with_user.rfind('@') {
@@ -176,7 +147,7 @@ pub fn is_valid_hostname(value: &str) -> bool {
             // `USER_INFO_REGEX`: no `@`, `/`, `?`, `#`, brackets or white space.
             if user
                 .chars()
-                .any(|c| matches!(c, '@' | '/' | '?' | '#' | '[' | ']') || is_js_space(c))
+                .any(|c| matches!(c, '@' | '/' | '?' | '#' | '[' | ']') || js::is_whitespace(c))
             {
                 return false;
             }
@@ -206,7 +177,7 @@ pub fn hostname_from_text(text: &str) -> Result<String, String> {
     if text.is_empty() {
         return Ok(String::new());
     }
-    let value = js_trim(text);
+    let value = js::trim(text);
     if is_valid_hostname(value) {
         Ok(value.to_string())
     } else {
@@ -219,7 +190,7 @@ pub fn hostname_from_text(text: &str) -> Result<String, String> {
 
 /// `HostAddressUtil.stripBrackets`: an IPv6 address without its brackets.
 fn strip_brackets(host: &str) -> &str {
-    let trimmed = js_trim(host);
+    let trimmed = js::trim(host);
     match trimmed
         .strip_prefix('[')
         .and_then(|rest| rest.strip_suffix(']'))
@@ -269,8 +240,8 @@ fn hostname_from_authority(authority: &str) -> Result<String, String> {
 }
 
 /// `Hostname.fromString(text).toString()`: a host and perhaps its port.
-fn hostname_from_string(text: &str) -> Result<String, String> {
-    let value = js_trim(text);
+pub fn hostname_from_string(text: &str) -> Result<String, String> {
+    let value = js::trim(text);
     if is_ipv6_authority(value) {
         return hostname_from_authority(value);
     }
@@ -312,7 +283,7 @@ fn scheme_of(text: &str) -> Option<&str> {
 /// `URL.rejectUnsupportedScheme`: an address that names a scheme Node cannot hold
 /// (`scheme://`, or a scheme dangerous in a link) is refused, not read as a host.
 fn reject_unsupported_scheme(url: &str) -> Result<(), String> {
-    let trimmed = js_trim(url);
+    let trimmed = js::trim(url);
     let Some(scheme) = scheme_of(trimmed) else {
         return Ok(());
     };
@@ -410,7 +381,7 @@ fn query_suffix(query: &str) -> String {
 /// `tel:` and `sms:` numbers (`URL.isValidOpaqueValue`): numbers of digits and
 /// `-.()`, perhaps after a `+`, split by `,`, then `;name=value` parameters.
 fn is_valid_opaque_value(value: &str) -> bool {
-    if value.is_empty() || value.encode_utf16().count() > 256 {
+    if value.is_empty() || js::utf16_len(value) > 256 {
         return false;
     }
     let mut parts = value.split(';');
@@ -463,7 +434,7 @@ pub fn url_from_string(text: &str) -> Result<String, String> {
     match protocol {
         "mailto:" => {
             let address = before(rest, '?');
-            let shown = if is_valid_email_address(address) {
+            let shown = if js::is_valid_email_strict(address) {
                 address.to_ascii_lowercase()
             } else {
                 hostname_from_string(address)?
@@ -472,7 +443,7 @@ pub fn url_from_string(text: &str) -> Result<String, String> {
         }
         "tel:" | "sms:" => {
             let number = before(rest, '?');
-            let value = js_trim(number);
+            let value = js::trim(number);
             if !is_valid_opaque_value(value) {
                 return Err(format!(
                     "Phone number {} is not in valid format.",
@@ -510,5 +481,149 @@ pub fn url_from_string(text: &str) -> Result<String, String> {
             shown.push_str(&query_suffix(query));
             Ok(shown)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipv6_addresses_are_read_as_ip_reads_them() {
+        for address in [
+            "::1",
+            "::",
+            "1::",
+            "2001:db8::1",
+            "1:2:3:4:5:6:7:8",
+            "::ffff:192.0.2.1",
+            "2001:db8::1:192.0.2.1",
+            "FE80::1%eth0",
+        ] {
+            assert!(is_ipv6_address(address), "{address}");
+        }
+        for not_one in [
+            "1.2.3.4",
+            "host",
+            "2001:0db8:85a3:::8a2e:0370:7334",
+            "::ffff:01.2.3.4",
+        ] {
+            assert!(!is_ipv6_address(not_one), "{not_one}");
+        }
+    }
+
+    #[test]
+    fn host_names_are_written_as_hostname_writes_them() {
+        assert_eq!(
+            hostname_from_string(" smtp.fixture.example ").as_deref(),
+            Ok("smtp.fixture.example")
+        );
+        assert_eq!(
+            hostname_from_string("smtp.example:0587").as_deref(),
+            Ok("smtp.example:587")
+        );
+        assert_eq!(
+            hostname_from_string("user@smtp.example").as_deref(),
+            Ok("user@smtp.example")
+        );
+        assert_eq!(
+            hostname_from_string("user@smtp.example:25").as_deref(),
+            Ok("user@smtp.example:25")
+        );
+        assert_eq!(hostname_from_string(":25").as_deref(), Ok(":25"));
+        assert_eq!(hostname_from_string("::1").as_deref(), Ok("::1"));
+        assert_eq!(hostname_from_string("[::1]").as_deref(), Ok("[::1]"));
+        assert_eq!(hostname_from_string("[::1]:25").as_deref(), Ok("[::1]:25"));
+        assert_eq!(
+            hostname_from_string("user@[::1]:25").as_deref(),
+            Ok("[::1]:25")
+        );
+        assert_eq!(
+            hostname_from_string("[::1]:"),
+            Err("Hostname [::1]: is not in valid format.".to_string())
+        );
+        assert_eq!(hostname_from_string("[x]@").as_deref(), Ok(""));
+        assert_eq!(
+            hostname_from_string("user@"),
+            Err("Hostname user@ is not in valid format.".to_string())
+        );
+        assert_eq!(
+            hostname_from_string("[::1]@smtp.example:25:x"),
+            Err("Hostname smtp.example:25:x is not in valid format.".to_string())
+        );
+        assert_eq!(
+            hostname_from_string("[::1]@smtp.example:").as_deref(),
+            Ok("smtp.example")
+        );
+        assert_eq!(
+            hostname_from_string("[::1]@smtp.example:26").as_deref(),
+            Ok("smtp.example:26")
+        );
+        assert_eq!(
+            hostname_from_string("[::1]@smtp.example").as_deref(),
+            Ok("smtp.example")
+        );
+        assert_eq!(
+            hostname_from_string("bad host"),
+            Err("Hostname bad host is not in valid format.".to_string())
+        );
+        assert_eq!(
+            hostname_from_string("smtp.example:port"),
+            Err("Invalid number: \"port\".".to_string())
+        );
+        assert_eq!(
+            hostname_from_string("smtp.example:-5"),
+            Err("positiveNumber cannot be less than 0".to_string())
+        );
+        assert_eq!(
+            hostname_from_string("smtp.example:-0").as_deref(),
+            Ok("smtp.example:0")
+        );
+        assert_eq!(
+            hostname_from_string("smtp.example:+25").as_deref(),
+            Ok("smtp.example:25")
+        );
+        assert_eq!(
+            hostname_from_string("smtp.example:70000"),
+            Err("Port is not in valid format.".to_string())
+        );
+        assert_eq!(
+            hostname_from_string("smtp.example:99999999999999999999999"),
+            Err("Port is not in valid format.".to_string())
+        );
+        assert_eq!(
+            hostname_from_string("smtp.example:25abc").as_deref(),
+            Ok("smtp.example:25")
+        );
+        assert_eq!(
+            hostname_from_string("host:25:extra"),
+            Err("Hostname host:25:extra is not in valid format.".to_string())
+        );
+        assert_eq!(
+            hostname_from_string("[nope]:25"),
+            Err("Hostname [nope] is not in valid format.".to_string())
+        );
+    }
+
+    #[test]
+    fn host_names_are_checked_as_hostname_checks_them() {
+        assert!(is_valid_hostname("smtp.example"));
+        assert!(is_valid_hostname("smtp.example."));
+        assert!(is_valid_hostname("user:pass@smtp.example:25"));
+        assert!(is_valid_hostname("[::1]:25"));
+        assert!(is_valid_hostname("u@[2001:db8::1]"));
+        assert!(!is_valid_hostname(""));
+        assert!(!is_valid_hostname(&"a".repeat(513)));
+        assert!(!is_valid_hostname("us er@host"));
+        assert!(!is_valid_hostname("user@"));
+        assert!(!is_valid_hostname("[1.2.3.4]"));
+        assert!(is_valid_hostname("1:2"));
+        assert!(!is_valid_hostname("1:2:3"));
+        assert!(!is_valid_hostname("host:123456"));
+        assert!(!is_valid_hostname("-host"));
+        assert!(!is_valid_hostname("[::1]x"));
+        assert!(!is_valid_hostname("[::1]:x"));
+        assert!(!is_valid_hostname("[]"));
+        assert!(!is_valid_hostname("[zz]"));
     }
 }

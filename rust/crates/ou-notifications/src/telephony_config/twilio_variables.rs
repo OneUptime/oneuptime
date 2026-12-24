@@ -5,7 +5,7 @@
 //! the auth token.
 
 use ou_config::EnvSource;
-use ou_setup::node_values::{phone, refused_value};
+use ou_db_pg::typed_values::{phone, refused_value};
 
 use crate::twilio_numbers::{listed_numbers, TwilioNumbers, TwilioUse};
 use crate::voice_sms::{ProviderOwner, TwilioAccount};

@@ -38,10 +38,10 @@ pub(super) use ou_db_pg::server_products::{
 pub(super) use ou_db_pg::table_permission::{
     check_model_permissions, check_table_level_permissions, ModelPermissions,
 };
+pub(super) use ou_db_pg::typed_values::refused_value;
 pub(super) use ou_db_pg::{
     find_table, plan_required_message, DatabaseRequestType, InteractionProps, PlanType, UserType,
 };
-pub(super) use ou_notifications::node_url::refused_value;
 pub(super) use ou_notifications::telephony_config::ServerTelephonyConfig;
 pub(super) use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, AlternativeProviderConfig, AlternativeTelephonyDispatcher,

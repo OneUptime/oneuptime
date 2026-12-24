@@ -9,6 +9,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::query::written_boolean;
+use ou_db_pg::typed_values::email;
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
@@ -812,6 +813,11 @@ impl ModelHooks for UserEmailChangeHooks {
                     ));
                 }
             }
+        }
+        // Nobody signs in to an account without an address again, nor to one whose address is
+        // none: refused, whoever writes it.
+        if let Some(sent) = update_by.data.get("email") {
+            email(&read_email_field(sent).unwrap_or_default()).map_err(DbError::BadData)?;
         }
         if update_by.props.is_root || update_by.props.is_master_admin {
             return Ok(OnUpdate::new(update_by));

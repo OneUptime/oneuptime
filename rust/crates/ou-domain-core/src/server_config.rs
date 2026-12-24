@@ -214,7 +214,7 @@ pub fn call_voice_problems(env: &EnvSource, is_billing_enabled: bool) -> Vec<Str
     if !voice.is_empty() && !crate::project_defaults::CALL_VOICE_VALUES.contains(&voice) {
         problems.push(format!(
             "{CALL_VOICE_SETTING}: \"{}\" is not a voice OneUptime offers, so calls speak with your Twilio account's default voice. Set it to one of {}, or leave it empty to choose the voice in the Admin Dashboard.",
-            ou_notifications::node_url::refused_value(voice),
+            ou_db_pg::typed_values::refused_value(voice),
             crate::project_defaults::CALL_VOICE_VALUES.join(", "),
         ));
     }
@@ -232,7 +232,7 @@ pub fn call_voice_problems(env: &EnvSource, is_billing_enabled: bool) -> Vec<Str
     } else if !matches!(choose.to_lowercase().as_str(), "true" | "false") {
         problems.push(format!(
             "{LET_PROJECTS_CHOOSE_CALL_VOICE_SETTING}: \"{}\" is neither true nor false, so projects speak with the server's voice until it is fixed. Set it to true or false, or leave it empty to set Let projects choose their call voice in the Admin Dashboard.",
-            ou_notifications::node_url::refused_value(choose),
+            ou_db_pg::typed_values::refused_value(choose),
         ));
     }
     problems
